@@ -3641,7 +3641,13 @@ fn apply_theme(pref: ThemePref, cx: &mut App) {
     Theme::update(cx, |t| {
         t.font_family = platform_font_family().into();
         t.font_size = px(13.);
-        t.colors.background = p.canvas;
+        // macOS 原生液态玻璃模式下，gpui-component 的 RootPlugin 会用 `t.colors.background` 铺满整窗；
+        // 这里设为透明才能让底层的原生 `NSGlassEffectView` 真正透出来（右侧内容/阅读区各自显式绘制实色底）。
+        t.colors.background = if crate::palette::glass_enabled() {
+            crate::palette::transparent()
+        } else {
+            p.canvas
+        };
         t.colors.foreground = p.text;
         t.colors.border = p.border;
         t.colors.muted_foreground = p.text_secondary;
