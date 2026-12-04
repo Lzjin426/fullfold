@@ -249,7 +249,7 @@ def terminate_quietly(proc: subprocess.Popen[str] | None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="一键生成 Fullfold 液态玻璃宣发图")
     parser.add_argument("--theme", choices=["light", "dark"], default="light")
-    parser.add_argument("--scenes", default="clips,gallery,settings")
+    parser.add_argument("--scenes", default="clips,gallery")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--settle", type=float, default=1.6, help="窗口就绪后等待缩略图与毛玻璃稳定秒数")
     args = parser.parse_args()

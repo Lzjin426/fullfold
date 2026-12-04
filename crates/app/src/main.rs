@@ -9,6 +9,7 @@ mod clipboard;
 mod fake;
 mod hotkey;
 mod motion;
+mod native_glass;
 mod palette;
 mod quiet_cli;
 mod settings;
@@ -605,6 +606,8 @@ pub(crate) struct AppView {
     pub settings: Settings,
     pub viewport_w: f32,
     pub viewport_h: f32,
+    /// macOS 原生 `NSGlassEffectView` 液态玻璃侧栏句柄。
+    native_glass: native_glass::NativeSidebarGlass,
     boot: Instant,
     ready_logged: bool,
 }
@@ -783,6 +786,7 @@ impl AppView {
             settings,
             viewport_w: 1280.0,
             viewport_h: 820.0,
+            native_glass: native_glass::NativeSidebarGlass::default(),
             boot: Instant::now(),
             ready_logged: false,
         };
@@ -964,8 +968,8 @@ impl AppView {
             self.inspector_spring.set(0.0);
         }
         self.nav = NavSel::All;
-        // 首屏落点：计数回来后收件箱有货则切到收件箱，否则留在全部。
-        self.landing_pending = true;
+        // 首屏落点：计数回来后收件箱有货则切到收件箱，否则留在全部（宣发场景下保持固定场景不被覆盖）。
+        self.landing_pending = self.showcase_scene.is_none();
         self.search_open = false;
         self.search_focused = false;
         self.search_dirty_at = None;
@@ -3443,6 +3447,13 @@ impl Render for AppView {
 
         let focus = self.grid_focus.clone();
         let is_fullscreen = window.is_fullscreen();
+        let glass_sidebar_w = if (is_clips && self.clip_focus_mode) || self.sidebar_collapsed {
+            0.0
+        } else {
+            self.sidebar_spring.value.clamp(0.0, 400.0)
+        };
+        self.native_glass
+            .sync(glass_sidebar_w, self.palette.is_dark, is_fullscreen, window);
         let mut root = h_flex()
             .size_full()
             .bg(crate::palette::glass_window(&self.palette, is_fullscreen))
@@ -3660,7 +3671,12 @@ fn main() {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.), px(20.))),
             }),
-            WindowBackgroundAppearance::Blurred,
+            // 支持 macOS 26+ 原生 NSGlassEffectView 时使用 Transparent，避免旧 NSVisualEffectView 叠白冲淡液态玻璃
+            if crate::native_glass::supported() {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Blurred
+            },
             true,
         );
 

@@ -73,19 +73,13 @@ impl AppView {
         let width = self.inspector_spring.value.max(0.0);
         let floating = self.space == crate::AppSpace::Clips;
 
-        let fullscreen = window.is_fullscreen();
-        let bg = if floating {
-            crate::palette::glass_pill(&p)
-        } else {
-            crate::palette::glass_panel(&p, fullscreen)
-        };
+        let _ = window;
+        let bg = if floating { p.raised } else { p.sidebar };
         let mut outer = v_flex()
             .w(px(width))
             .h_full()
             .flex_shrink_0()
             .bg(bg)
-            .border_t_1()
-            .border_color(crate::palette::glass_highlight(&p))
             .when(width > 0.5, |d| d.border_l_1().border_color(p.divider))
             .when(floating && width > 0.5, |d| {
                 d.absolute()

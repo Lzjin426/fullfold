@@ -96,27 +96,35 @@ pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
     }
 }
 
-/// 侧栏与图库检查器的液态玻璃着色层：单层极低不透明度，让桌面壁纸色彩柔和透出，
-/// 同时维持文字 4.5:1+ 的高清晰对比度；全屏时自动切为干净实色。
+/// 侧栏的液态玻璃着色层：
+/// - macOS 原生 `NSGlassEffectView` 就绪时，浅色模式完全透明（0 遮挡，真实液态玻璃折射直接透出），
+///   深色模式铺克制深色压底保证白字在亮壁纸上清晰可读（与 Quiet.md 相同策略）；
+/// - 旧版 macOS `Blurred` 铺极轻着色；全屏或非玻璃平台自动切为纯净实色。
 pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
     if glass_enabled() && !fullscreen {
-        if p.is_dark {
+        if crate::native_glass::supported() {
+            if p.is_dark {
+                with_alpha(0x161618, 0.72)
+            } else {
+                transparent()
+            }
+        } else if p.is_dark {
             with_alpha(0x161618, 0.36)
         } else {
-            with_alpha(0xFFFFFF, 0.26)
+            with_alpha(0xFFFFFF, 0.10)
         }
     } else {
         p.sidebar
     }
 }
 
-/// 侧栏选中项药丸底：玻璃态下用明亮柔光晶片浮在透出壁纸的侧栏上（对齐 Quiet / macOS 26）。
+/// 侧栏选中项药丸底：玻璃态下用轻柔半透晶片浮在液态玻璃侧栏上（对齐 Quiet / macOS 26）。
 pub fn sidebar_active(p: &Palette, fullscreen: bool) -> Hsla {
     if glass_enabled() && !fullscreen {
         if p.is_dark {
             with_alpha(0xFFFFFF, 0.14)
         } else {
-            with_alpha(0xFFFFFF, 0.62)
+            with_alpha(0xFFFFFF, 0.50)
         }
     } else {
         p.active

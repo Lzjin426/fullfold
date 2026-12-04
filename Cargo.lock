@@ -1910,11 +1910,14 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "chrono",
+ "core-graphics 0.24.0",
  "embed-resource",
  "fullfold-bridge",
  "fullfold-core",
  "gpui-kit",
+ "objc",
  "pulldown-cmark",
+ "raw-window-handle",
  "rfd",
  "serde_json",
 ]
