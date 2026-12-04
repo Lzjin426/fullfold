@@ -1,0 +1,258 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (e.g. v0.0.1)'
+        required: true
+        default: 'v0.0.1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Resolve release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - id: resolve
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
+
+  extension:
+    name: Browser Extension (Chromium MV3)
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Install, test, and build extension
+        working-directory: extension
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Package Chromium extension zip
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          ./scripts/package_release.sh "${TAG}" --only-ext --skip-build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-extension
+          path: dist/${{ needs.meta.outputs.tag }}/fullfold-extension-chromium-*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS (arm64 + x86_64)
+    needs: meta
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain and x86_64 target
+        run: |
+          rustc --version
+          rustup target add x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          env-vars: MACOSX_DEPLOYMENT_TARGET
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Build & package macOS Apple Silicon (arm64)
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          ./scripts/package_release.sh "${TAG}" --only-app
+
+      - name: Build & package macOS Intel (x86_64)
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          ./scripts/package_release.sh "${TAG}" --only-app --target x86_64-apple-darwin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/${{ needs.meta.outputs.tag }}/Fullfold-*-macos-*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x64)
+    needs: meta
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Test, build, and package Windows x64 zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ needs.meta.outputs.tag }}"
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ tools were not found' }
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+
+          & cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+
+          & cargo build --release --locked -p fullfold-app
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+
+          $outDir = "dist/$tag"
+          $stage = Join-Path $env:RUNNER_TEMP "fullfold-win-$tag/Fullfold"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/fullfold.exe" "$stage/Fullfold.exe"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+
+          $zipPath = "$outDir/Fullfold-$tag-windows-x64.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $stage -DestinationPath $zipPath
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/${{ needs.meta.outputs.tag }}/Fullfold-*-windows-x64.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux (x86_64)
+    needs: meta
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GPUI Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libssl-dev
+
+      - name: Setup Rust toolchain
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Test, build, and package Linux x86_64 tar.gz
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          cargo test --workspace --locked
+          cargo build --release --locked -p fullfold-app
+
+          OUT_DIR="dist/${TAG}"
+          STAGE="${RUNNER_TEMP}/fullfold-linux-${TAG}/fullfold-${TAG}-linux-x86_64"
+          mkdir -p "${OUT_DIR}" "${STAGE}"
+          cp target/release/fullfold "${STAGE}/fullfold"
+          cp assets/icons/fullfold-512.png "${STAGE}/fullfold.png"
+          cp LICENSE "${STAGE}/LICENSE"
+          tar -czf "${OUT_DIR}/Fullfold-${TAG}-linux-x86_64.tar.gz" -C "${RUNNER_TEMP}/fullfold-linux-${TAG}" "fullfold-${TAG}-linux-x86_64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/${{ needs.meta.outputs.tag }}/Fullfold-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, extension, macos, windows, linux]
+    if: always() && needs.extension.result == 'success' && (needs.macos.result == 'success' || needs.windows.result == 'success' || needs.linux.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+          cat > ../release-notes.md <<EOF
+          ## Fullfold ${TAG}
+
+          Local-first native web clipper and visual library built with Rust + GPUI.
+
+          ### Downloads
+          - **macOS (Apple Silicon)**: \`Fullfold-${TAG}-macos-arm64.dmg\`
+          - **macOS (Intel)**: \`Fullfold-${TAG}-macos-x86_64.dmg\`
+          - **Windows (x64)**: \`Fullfold-${TAG}-windows-x64.zip\`
+          - **Linux (x86_64)**: \`Fullfold-${TAG}-linux-x86_64.tar.gz\`
+          - **Browser Extension (Chrome / Arc / Edge / Brave / Dia / Vivaldi)**: \`fullfold-extension-chromium-${TAG}.zip\`
+
+          ### Installation Notes
+          - **macOS**: Drag **Fullfold.app** into \`/Applications\`. Alpha builds are ad-hoc signed; if macOS Gatekeeper blocks the first launch, run once:
+            \`\`\`bash
+            xattr -cr /Applications/Fullfold.app
+            \`\`\`
+          - **Browser Extension**: Unzip \`fullfold-extension-chromium-${TAG}.zip\`, open \`chrome://extensions\` (or \`edge://extensions\` / \`brave://extensions\`), enable **Developer mode**, click **Load unpacked**, and select the \`fullfold-extension\` folder. Then copy the 6-digit pairing code from **Fullfold → Settings (\`⌘,\`) → Browser Extension**.
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" * --clobber
+            gh release edit "${TAG}" --notes-file ../release-notes.md
+          else
+            gh release create "${TAG}" * \
+              --title "Fullfold ${TAG}" \
+              --notes-file ../release-notes.md
+          fi
