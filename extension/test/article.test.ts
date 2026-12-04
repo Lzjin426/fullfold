@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import {
+  cleanupBrokenMarkdownBreaks,
   extractArticleFromHtml,
+  extractArticleFromLiveDocument,
   extractInlineImages,
   extractXPostFromHtml,
   htmlToText,
@@ -105,5 +107,49 @@ describe('文章提取（Defuddle）', () => {
     expect(upgradeImageUrl('https://pbs.twimg.com/media/a?format=jpg&name=small')).toBe(
       'https://pbs.twimg.com/media/a?format=jpg&name=large',
     );
+  });
+
+  it('extractArticleFromLiveDocument 还原 Flex 隐形 <br>、过滤隐藏节点且不修改原 DOM', () => {
+    document.title = '动手学深度学习';
+    document.body.innerHTML = `
+      <main>
+        <h1>动手学深度学习</h1>
+        <p>我们不仅结合文字、公式和图示来阐明深度学习中常用的模型和算法，还详细说明如何从零开始实现它们，利用真实数据为用户提供交互式的学习体验。</p>
+        <div class="hidden-banner" style="display: none">不应该出现的隐藏广告内容</div>
+        <div class="collapsed" style="max-height: 0px; overflow: hidden">不应该出现的折叠隐藏区域</div>
+        <div class="institute" style="display: flex; flex-flow: row wrap">
+          阿巴辛大学伊斯兰堡校区、<br>
+          亚历山大大学、<br>
+          那<br>加雅典耀大学、<br>
+          巴纳德<br>学院、<br>
+          北京林业大学
+        </div>
+        <p>普通段落第一行<br>普通段落第二行，继续补充足够的长度确保正文评分稳定通过。</p>
+      </main>
+    `;
+
+    const origBrCount = document.querySelectorAll('.institute br').length;
+    expect(origBrCount).toBe(6);
+
+    const res = extractArticleFromLiveDocument(document, window);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    // 1. 不改动原页面 DOM
+    expect(document.querySelectorAll('.institute br').length).toBe(6);
+
+    // 2. Flex 内的 <br> 已还原为连贯流式文本，不再断行或腰斩词语
+    expect(res.article.markdown).toContain('阿巴辛大学伊斯兰堡校区、亚历山大大学、那加雅典耀大学、巴纳德学院、北京林业大学');
+    expect(res.article.markdown).not.toContain('不应该出现的隐藏广告内容');
+    expect(res.article.markdown).not.toContain('不应该出现的折叠隐藏区域');
+    expect(res.article.markdown).toContain('普通段落第一行');
+    expect(res.article.markdown).toContain('普通段落第二行');
+  });
+
+  it('cleanupBrokenMarkdownBreaks 修复行首孤立中文标点硬换行并保护代码块', () => {
+    const raw =
+      '阿姆里塔大学  \n、安娜大学  \n，清华大学\n\n```text\n第一行  \n、代码里不合并\n```';
+    const cleaned = cleanupBrokenMarkdownBreaks(raw);
+    expect(cleaned).toBe('阿姆里塔大学、安娜大学，清华大学\n\n```text\n第一行  \n、代码里不合并\n```');
   });
 });

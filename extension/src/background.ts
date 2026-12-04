@@ -1,4 +1,4 @@
-import { extractArticleFromHtml } from './lib/article';
+import { extractArticleFromTab } from './lib/tabExtract';
 import { probeBridge, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from './lib/imageFetch';
 import {
@@ -254,53 +254,15 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
       return;
     }
     setBadge('…', '#0a84ff');
-    const [injection] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => {
-        // 先克隆并还原懒加载图片属性（不改原页面 DOM）
-        const clone = document.documentElement.cloneNode(true) as HTMLElement;
-        const lazyAttrs = ['data-src', 'data-actualsrc', 'data-original', 'data-lazy-src', 'data-url'];
-        for (const img of Array.from(clone.querySelectorAll('img'))) {
-          const cur = (img.getAttribute('src') || '').trim();
-          const placeholder =
-            !cur ||
-            cur.startsWith('data:image/svg') ||
-            cur.startsWith('data:image/gif') ||
-            cur.startsWith('blob:');
-          if (placeholder) {
-            for (const attr of lazyAttrs) {
-              const v = (img.getAttribute(attr) || '').trim();
-              if (v && !/^(data|blob|javascript):/i.test(v)) {
-                try {
-                  img.setAttribute('src', new URL(v, location.href).href);
-                  break;
-                } catch {
-                  // ignore
-                }
-              }
-            }
-          }
-        }
-        return {
-          html: '<!doctype html>\n' + clone.outerHTML,
-          url: location.href,
-          title: document.title,
-        };
-      },
-    });
-    const page = injection?.result;
-    if (!page?.html) {
-      await fail('无法读取页面内容。');
+    const page = await extractArticleFromTab(tab.id);
+    if (!page.extraction.ok) {
+      await fail(page.extraction.error);
       return;
     }
-
-    const extraction = await extractArticleFromHtml(page.url, page.title, page.html);
-    if (!extraction.ok) {
-      await fail(extraction.error);
-      return;
-    }
-    const article = extraction.article;
-    const source = sourceFromPage(page.url, page.title);
+    const article = page.extraction.article;
+    const pageUrl = page.url || tab.url;
+    const pageTitle = page.title || tab.title || '';
+    const source = sourceFromPage(pageUrl, pageTitle);
     source.title = article.title || source.title;
     source.site = article.site || source.site;
     source.author = article.author;
@@ -314,7 +276,7 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
       cover: article.cover,
       inlineImages: article.inlineImages,
     });
-    const { payload } = await enrichPayloadWithImageBytes(rawPayload, page.url);
+    const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
     await sendOrQueue(payload, '已保存文章');
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);

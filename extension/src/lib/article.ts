@@ -1,10 +1,16 @@
 /**
- * 整页文章提取：
- * 1. 先对懒加载图片（微信 data-src、知乎 data-actualsrc / data-original 等）做 DOM 预处理；
- * 2. 对 X / Twitter 推文与长推走专用提取器（完整保留正文、外链、引用推文与高清配图）；
- * 3. 其余网页交给 Defuddle（MIT）清洗提取 Markdown + HTML + 元数据。
+ * 整页文章提取（对齐 Obsidian Web Clipper 的活 DOM 架构）：
+ * 1. 在目标标签页内直接基于真实渲染的 `document` + `window.getComputedStyle` 构造无副作用克隆 DOM：
+ *    - 还原微信/知乎等站点的懒加载图片属性（data-src / data-actualsrc / data-original 等）；
+ *    - 把 `display: flex / grid` 容器直属子节点的隐形 `<br>` 还原为空格/无缝连接（防止 Flex 布局 + 浏览器翻译炸碎段落）；
+ *    - 用真实计算样式标记隐藏/折叠容器（display:none / visibility:hidden / opacity:0 / max-height:0）；
+ *    - 补充图片真实渲染尺寸，让 Defuddle 的小图过滤准确生效；
+ *    - 挂载原页面 `styleSheets`，恢复 Defuddle 移动端布局识别能力。
+ * 2. 对 X / Twitter 推文与长推走专用提取器（完整保留正文、外链与高清配图）。
+ * 3. 其余网页交给浏览器原生版 `defuddle/full` 提取干净 HTML + Markdown + 元数据。
  */
 
+import Defuddle from 'defuddle/full';
 import { upgradeImageUrl } from './imageFetch';
 
 export interface ExtractedArticle {
@@ -24,43 +30,199 @@ export interface ExtractedArticle {
 export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
 
 const LAZY_SRC_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-lazy-src', 'data-url'];
+const FLEX_OR_GRID_RE = /^(?:inline-)?(?:flex|grid)$/i;
+const CJK_TRAILING_PUNCT_RE = /^[、，。；：！？）》】」』]/;
+const CJK_LEADING_PUNCT_RE = /[、，。（《【「『]$/;
 
 /**
- * 预处理页面 HTML：把微信/知乎等站点的懒加载属性还原到 `src`，
- * 避免 Defuddle 提取正文后丢图或保留空白 svg 占位。
+ * 预处理页面 HTML 字符串：把微信/知乎等站点的懒加载属性还原到 `src`，
+ * 避免提取正文后丢图或保留空白 svg 占位。
  */
 export function hydrateLazyImagesInHtml(pageHtml: string, pageUrl: string): string {
   if (typeof DOMParser === 'undefined') return pageHtml;
   try {
     const doc = new DOMParser().parseFromString(pageHtml, 'text/html');
-    for (const img of Array.from(doc.querySelectorAll('img'))) {
-      const current = (img.getAttribute('src') ?? '').trim();
-      const isPlaceholder =
-        !current ||
-        current.startsWith('data:image/svg') ||
-        current.startsWith('data:image/gif') ||
-        current.startsWith('blob:') ||
-        current === 'about:blank';
-      let chosen: string | null = null;
-      if (isPlaceholder) {
-        for (const attr of LAZY_SRC_ATTRS) {
-          const cand = absolutize(img.getAttribute(attr), pageUrl);
-          if (cand) {
-            chosen = cand;
-            break;
-          }
-        }
-      } else {
-        chosen = absolutize(current, pageUrl);
-      }
-      if (chosen) {
-        img.setAttribute('src', upgradeImageUrl(chosen));
-      }
-    }
+    hydrateLazyImagesInRoot(doc, pageUrl);
     return '<!doctype html>\n' + doc.documentElement.outerHTML;
   } catch {
     return pageHtml;
   }
+}
+
+function hydrateLazyImagesInRoot(root: Document | Element, pageUrl: string): void {
+  for (const img of Array.from(root.querySelectorAll('img'))) {
+    hydrateSingleImage(img, pageUrl);
+  }
+}
+
+function hydrateSingleImage(img: Element, pageUrl: string): void {
+  const current = (img.getAttribute('src') ?? '').trim();
+  const isPlaceholder =
+    !current ||
+    current.startsWith('data:image/svg') ||
+    current.startsWith('data:image/gif') ||
+    current.startsWith('blob:') ||
+    current === 'about:blank';
+  let chosen: string | null = null;
+  if (isPlaceholder) {
+    for (const attr of LAZY_SRC_ATTRS) {
+      const cand = absolutize(img.getAttribute(attr), pageUrl);
+      if (cand) {
+        chosen = cand;
+        break;
+      }
+    }
+  } else {
+    chosen = absolutize(current, pageUrl);
+  }
+  if (chosen) {
+    img.setAttribute('src', upgradeImageUrl(chosen));
+  }
+}
+
+/**
+ * 在不改动真实页面 DOM 的前提下，基于活 `document` 与 `window.getComputedStyle`
+ * 构造一份保留浏览器真实渲染语义的克隆 Document 供 Defuddle 解析。
+ */
+export function prepareLiveDocumentClone(
+  liveDoc: Document,
+  win: Window,
+  pageUrl: string,
+): Document {
+  const cloneDoc = liveDoc.cloneNode(true) as Document;
+  const origBody = liveDoc.body;
+  const cloneBody = cloneDoc.body;
+
+  if (origBody && cloneBody) {
+    const origEls = Array.from(origBody.querySelectorAll('*'));
+    const cloneEls = Array.from(cloneBody.querySelectorAll('*'));
+    const count = Math.min(origEls.length, cloneEls.length);
+    const flexGridBrs: Element[] = [];
+    const hiddenEls: Element[] = [];
+
+    for (let i = 0; i < count; i += 1) {
+      const origEl = origEls[i];
+      const cloneEl = cloneEls[i];
+      const tag = origEl.tagName.toLowerCase();
+
+      // 1. 懒加载图片还原 + 真实渲染尺寸回填（供 Defuddle removeSmallImages 精准判断）
+      if (tag === 'img') {
+        hydrateSingleImage(cloneEl, pageUrl);
+        if (!cloneEl.getAttribute('width') && !cloneEl.getAttribute('height')) {
+          const imgEl = origEl as HTMLImageElement;
+          const rect = safeRect(origEl);
+          const w = Math.round(rect?.width || imgEl.naturalWidth || 0);
+          const h = Math.round(rect?.height || imgEl.naturalHeight || 0);
+          if (w > 0 && h > 0) {
+            cloneEl.setAttribute('width', String(w));
+            cloneEl.setAttribute('height', String(h));
+          }
+        }
+      }
+
+      // 2. 读取真实计算样式，收集不可见元素与 Flex/Grid 下的隐形 <br>
+      const style = safeComputedStyle(win, origEl);
+      if (style && isHiddenByComputedStyle(origEl, style)) {
+        hiddenEls.push(cloneEl);
+        continue;
+      }
+
+      if (tag === 'br' && origEl.parentElement) {
+        const parentStyle = safeComputedStyle(win, origEl.parentElement);
+        if (parentStyle && FLEX_OR_GRID_RE.test(parentStyle.display || '')) {
+          flexGridBrs.push(cloneEl);
+        }
+      }
+    }
+
+    // 3. 把 Flex/Grid 容器下在浏览器中本不换行的 <br> 替换为合理的文本连接（倒序处理避免干扰）
+    for (let i = flexGridBrs.length - 1; i >= 0; i -= 1) {
+      replaceFlexBrWithText(flexGridBrs[i], cloneDoc);
+    }
+
+    // 4. 移除真实计算样式中不可见或折叠收起态的元素
+    for (let i = hiddenEls.length - 1; i >= 0; i -= 1) {
+      hiddenEls[i].remove();
+    }
+  }
+
+  // 4. 挂载原页面 styleSheets，让 Defuddle 的移动端样式分析照常工作
+  try {
+    if (liveDoc.styleSheets && liveDoc.styleSheets.length > 0) {
+      Object.defineProperty(cloneDoc, 'styleSheets', {
+        value: liveDoc.styleSheets,
+        configurable: true,
+      });
+    }
+  } catch {
+    // 某些环境不允许覆盖只读属性，静默跳过即可
+  }
+
+  return cloneDoc;
+}
+
+function safeComputedStyle(win: Window, el: Element): CSSStyleDeclaration | null {
+  try {
+    return typeof win.getComputedStyle === 'function' ? win.getComputedStyle(el) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeRect(el: Element): DOMRect | null {
+  try {
+    return typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isHiddenByComputedStyle(el: Element, style: CSSStyleDeclaration): boolean {
+  // 保留数学公式无障碍节点（与 Defuddle hidden.js 一致）
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'math' || el.querySelector('math, [data-mathml], .katex-mathml')) {
+    return false;
+  }
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return true;
+  }
+  // 折叠收起态容器（如 max-height: 0; overflow: hidden 且未展开时）
+  if (
+    (style.overflow === 'hidden' || style.overflow === 'clip' || style.overflowY === 'hidden') &&
+    (style.maxHeight === '0px' || style.height === '0px')
+  ) {
+    const rect = safeRect(el);
+    if (!rect || rect.height === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function replaceFlexBrWithText(br: Element, doc: Document): void {
+  const prevNode = br.previousSibling;
+  const nextNode = br.nextSibling;
+  const prevText = (prevNode?.textContent ?? '').trimEnd();
+  const nextText = (nextNode?.textContent ?? '').trimStart();
+  const omitSpace =
+    CJK_LEADING_PUNCT_RE.test(prevText) ||
+    CJK_TRAILING_PUNCT_RE.test(nextText) ||
+    (isCjkChar(prevText.slice(-1)) && isCjkChar(nextText.slice(0, 1)));
+  if (omitSpace) {
+    if (prevNode && prevNode.nodeType === 3) {
+      prevNode.textContent = prevText;
+    }
+    if (nextNode && nextNode.nodeType === 3) {
+      nextNode.textContent = nextText;
+    }
+    br.remove();
+  } else {
+    br.replaceWith(doc.createTextNode(' '));
+  }
+}
+
+function isCjkChar(ch: string): boolean {
+  return /[\u3400-\u9fff\uf900-\ufaff]/.test(ch);
 }
 
 /**
@@ -71,22 +233,31 @@ export function extractXPostFromHtml(
   pageTitle: string,
   pageHtml: string,
 ): ExtractedArticle | null {
+  if (typeof DOMParser === 'undefined') return null;
   const host = hostnameOf(pageUrl).toLowerCase();
-  if (
-    typeof DOMParser === 'undefined' ||
-    (host !== 'x.com' && host !== 'twitter.com' && !host.endsWith('.x.com'))
-  ) {
+  if (host !== 'x.com' && host !== 'twitter.com' && !host.endsWith('.x.com')) {
+    return null;
+  }
+  const doc = new DOMParser().parseFromString(pageHtml, 'text/html');
+  return extractXPostFromDocument(pageUrl, pageTitle, doc);
+}
+
+export function extractXPostFromDocument(
+  pageUrl: string,
+  pageTitle: string,
+  doc: Document,
+): ExtractedArticle | null {
+  const host = hostnameOf(pageUrl).toLowerCase();
+  if (host !== 'x.com' && host !== 'twitter.com' && !host.endsWith('.x.com')) {
     return null;
   }
 
-  const doc = new DOMParser().parseFromString(pageHtml, 'text/html');
   const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
   if (articles.length === 0) return null;
 
   const statusIdMatch = pageUrl.match(/\/status\/(\d+)/);
   const statusId = statusIdMatch?.[1] ?? null;
 
-  // 找到主推文（匹配当前 URL 的 status id，否则取第一条）
   let mainIndex = 0;
   if (statusId) {
     const found = articles.findIndex((art) =>
@@ -100,7 +271,6 @@ export function extractXPostFromHtml(
   const mainArt = articles[mainIndex];
   const mainAuthor = parseXAuthor(mainArt);
 
-  // 收集主推文及紧随其后的同作者长推（thread）
   const thread: Element[] = [mainArt];
   if (mainAuthor.handle) {
     for (let i = mainIndex + 1; i < articles.length; i += 1) {
@@ -132,7 +302,6 @@ export function extractXPostFromHtml(
       if (html) htmlBlocks.push(`<p>${html}</p>`);
     }
 
-    // 收集推文图片（排除头像 profile_images 与 emoji）
     for (const img of Array.from(node.querySelectorAll('img[src]'))) {
       const raw = absolutize(img.getAttribute('src'), pageUrl);
       if (!raw) continue;
@@ -194,11 +363,11 @@ function serializeXTextNode(node: Element, baseUrl: string): { md: string; html:
   let md = '';
   let html = '';
   for (const child of Array.from(node.childNodes)) {
-    if (child.nodeType === Node.TEXT_NODE) {
+    if (child.nodeType === 3 /* TEXT_NODE */) {
       const value = child.textContent ?? '';
       md += value;
       html += escapeHtml(value);
-    } else if (child.nodeType === Node.ELEMENT_NODE) {
+    } else if (child.nodeType === 1 /* ELEMENT_NODE */) {
       const el = child as Element;
       const tag = el.tagName.toLowerCase();
       if (tag === 'br') {
@@ -237,6 +406,74 @@ function escapeHtml(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/**
+ * 清理 Markdown 中因网页 `<br>` / 浏览器翻译导致的孤立中文标点折行（如行首 `、` / `，` / `。`），
+ * 不碰围栏代码块。
+ */
+export function cleanupBrokenMarkdownBreaks(markdown: string): string {
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = '';
+
+  for (const raw of lines) {
+    const trimmed = raw.trimStart();
+    if (!inFence && (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
+      inFence = true;
+      fenceChar = trimmed[0];
+      out.push(raw);
+      continue;
+    }
+    if (inFence) {
+      out.push(raw);
+      if (trimmed.startsWith(fenceChar.repeat(3))) {
+        inFence = false;
+      }
+      continue;
+    }
+
+    // 如果上一行是 Markdown 硬换行（末尾 >= 2 空格），且当前行以中文标点开头，则无缝拼回上一行
+    if (out.length > 0 && / {2,}$/.test(out[out.length - 1]) && CJK_TRAILING_PUNCT_RE.test(trimmed)) {
+      const prev = out[out.length - 1].replace(/ +$/, '');
+      out[out.length - 1] = `${prev}${trimmed}`;
+      continue;
+    }
+    out.push(raw);
+  }
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * 在目标标签页内直接对活的 `document` + `window` 运行 Defuddle 提取文章（与 Obsidian Web Clipper 同架构）。
+ */
+export function extractArticleFromLiveDocument(liveDoc: Document, win: Window): ArticleExtraction {
+  try {
+    const contentType = liveDoc.contentType || '';
+    if (contentType && !/^text\/html|application\/xhtml/i.test(contentType)) {
+      return { ok: false, error: `不支持的内容类型：${contentType}` };
+    }
+
+    const pageUrl = win.location?.href || liveDoc.URL || '';
+    const pageTitle = liveDoc.title || '';
+
+    // X / Twitter 优先走专用提取器，完整捕获推文流与高清配图
+    const xPost = extractXPostFromDocument(pageUrl, pageTitle, liveDoc);
+    if (xPost) {
+      return { ok: true, article: xPost };
+    }
+
+    const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl);
+    return runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: `正文提取失败：${detail}` };
+  }
+}
+
+/**
+ * 从 HTML 字符串提取正文（用于单元测试或无法注入活 DOM 时的回退）。
+ */
 export async function extractArticleFromHtml(
   pageUrl: string,
   pageTitle: string,
@@ -245,69 +482,58 @@ export async function extractArticleFromHtml(
   try {
     const normalizedHtml = hydrateLazyImagesInHtml(pageHtml, pageUrl);
 
-    // X / Twitter 优先走专用提取器，避免 Defuddle 在 SPA 推文流上抓残
     const xPost = extractXPostFromHtml(pageUrl, pageTitle, normalizedHtml);
     if (xPost) {
       return { ok: true, article: xPost };
     }
 
-    const { Defuddle } = await import('defuddle/node');
-    const originalGetComputedStyle =
-      typeof window !== 'undefined' ? window.getComputedStyle : undefined;
-    if (typeof window !== 'undefined' && originalGetComputedStyle) {
-      window.getComputedStyle = function (
-        this: Window,
-        element: Element,
-        pseudoElement?: string | null,
-      ): CSSStyleDeclaration {
-        try {
-          return originalGetComputedStyle.call(window, element, pseudoElement ?? undefined);
-        } catch {
-          return null as unknown as CSSStyleDeclaration;
-        }
-      } as typeof window.getComputedStyle;
-    }
-
-    try {
-      const result = await Defuddle(normalizedHtml, pageUrl, {
-        separateMarkdown: true,
-        useAsync: false,
-        removeSmallImages: true,
-      });
-
-      const html = (result.content ?? '').trim();
-      if (!html) {
-        return { ok: false, error: '未能提取正文（可能是动态页面或不受支持的页面类型）。' };
-      }
-      const text = htmlToText(html);
-      const markdown = (result.contentMarkdown ?? '').trim() || text;
-      const inlineImages = extractInlineImages(html, pageUrl);
-      const cover = absolutize(result.image, pageUrl) ?? inlineImages[0] ?? null;
-      return {
-        ok: true,
-        article: {
-          title: (result.title || pageTitle || '').trim(),
-          author: clean(result.author),
-          published_at: clean(result.published),
-          excerpt: clean(result.description),
-          site: (result.domain || hostnameOf(pageUrl)).trim(),
-          cover,
-          markdown,
-          html,
-          text,
-          inlineImages,
-          wordCount: typeof result.wordCount === 'number' ? result.wordCount : 0,
-        },
-      };
-    } finally {
-      if (typeof window !== 'undefined' && originalGetComputedStyle) {
-        window.getComputedStyle = originalGetComputedStyle;
-      }
-    }
+    const doc = new DOMParser().parseFromString(normalizedHtml, 'text/html');
+    return runDefuddleOnDocument(doc, pageUrl, pageTitle);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { ok: false, error: `正文提取失败：${detail}` };
   }
+}
+
+function runDefuddleOnDocument(
+  doc: Document,
+  pageUrl: string,
+  pageTitle: string,
+): ArticleExtraction {
+  const defuddle = new Defuddle(doc, {
+    url: pageUrl,
+    separateMarkdown: true,
+    useAsync: false,
+    removeSmallImages: true,
+  });
+  const result = defuddle.parse();
+
+  const html = (result.content ?? '').trim();
+  if (!html) {
+    return { ok: false, error: '未能提取正文（可能是动态页面或不受支持的页面类型）。' };
+  }
+  const text = htmlToText(html);
+  const rawMarkdown = (result.contentMarkdown ?? '').trim() || text;
+  const markdown = cleanupBrokenMarkdownBreaks(rawMarkdown);
+  const inlineImages = extractInlineImages(html, pageUrl);
+  const cover = absolutize(result.image, pageUrl) ?? inlineImages[0] ?? null;
+
+  return {
+    ok: true,
+    article: {
+      title: (result.title || pageTitle || '').trim(),
+      author: clean(result.author),
+      published_at: clean(result.published),
+      excerpt: clean(result.description),
+      site: (result.domain || hostnameOf(pageUrl)).trim(),
+      cover,
+      markdown,
+      html,
+      text,
+      inlineImages,
+      wordCount: typeof result.wordCount === 'number' ? result.wordCount : 0,
+    },
+  };
 }
 
 export function htmlToText(html: string): string {

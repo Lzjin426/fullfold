@@ -12,7 +12,7 @@ import {
 import type { CaptureOptions } from '../lib/payload';
 import { collectPageImages } from '../lib/collect';
 import type { CollectedPageImage, CollectPageImagesResult } from '../lib/collect';
-import { extractArticleFromHtml } from '../lib/article';
+import { extractArticleFromTab } from '../lib/tabExtract';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
 import {
   clearToken,
@@ -550,34 +550,17 @@ async function handleSaveArticle(): Promise<void> {
 
   setBusy(true);
   try {
-    showMessage('正在读取页面内容…', 'info', 0);
-    const [injection] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => ({
-        html: '<!doctype html>\n' + document.documentElement.outerHTML,
-        url: location.href,
-        title: document.title,
-        contentType: document.contentType || '',
-      }),
-    });
-    const page = injection?.result;
-    if (!page?.html) throw new Error('无法读取页面内容');
-    if (page.contentType && !/^text\/html|application\/xhtml/i.test(page.contentType)) {
-      throw new Error(`不支持的内容类型：${page.contentType}`);
-    }
-    if (page.html.length > 10 * 1024 * 1024) {
-      throw new Error('页面 HTML 超过 10MB，暂不支持。');
-    }
-
-    showMessage('正在提取正文与配图…', 'info', 0);
-    const extraction = await extractArticleFromHtml(page.url, page.title, page.html);
-    if (!extraction.ok) {
-      showMessage(extraction.error, 'error');
+    showMessage('正在页面内运行 Defuddle 提取正文与配图…', 'info', 0);
+    const page = await extractArticleFromTab(tab.id);
+    if (!page.extraction.ok) {
+      showMessage(page.extraction.error, 'error');
       return;
     }
 
-    const article = extraction.article;
-    const source = sourceFromPage(page.url, page.title);
+    const article = page.extraction.article;
+    const pageUrl = page.url || tab.url || '';
+    const pageTitle = page.title || tab.title || '';
+    const source = sourceFromPage(pageUrl, pageTitle);
     source.title = article.title || source.title;
     source.site = article.site || source.site;
     source.author = article.author;
@@ -599,7 +582,7 @@ async function handleSaveArticle(): Promise<void> {
     let finalPayload = rawPayload;
     if (rawPayload.images.length > 0) {
       showMessage(`正在浏览器内本地化 ${rawPayload.images.length} 张配图…`, 'info', 0);
-      const enriched = await enrichPayloadWithImageBytes(rawPayload, page.url, (done, total) => {
+      const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl, (done, total) => {
         showMessage(`正在本地化配图 ${done}/${total}…`, 'info', 0);
       });
       finalPayload = enriched.payload;
