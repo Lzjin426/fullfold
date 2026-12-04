@@ -78,29 +78,33 @@ Fullfold 的产品形态与交互细节参考并致敬了以下优秀软件与�
 
 ## 快速开始
 
-### 1. 运行桌面应用
+### 方式一：从 GitHub Releases 直接下载安装（推荐）
+
+前往 [GitHub Releases](https://github.com/Lzjin426/fullfold/releases) 下载对应安装包：
+
+1. **桌面应用（macOS Apple Silicon）**：打开 `Fullfold-v*.dmg`，将 **Fullfold** 拖入「应用程序（Applications）」。
+   > 早期版本使用本地 ad-hoc 签名（暂未走 Apple 公证），如果首次打开被 macOS 拦截，在终端执行一次：
+   > ```bash
+   > xattr -cr /Applications/Fullfold.app
+   > ```
+2. **浏览器扩展（Chrome / Arc / Edge / Brave / Dia / Vivaldi 全系 Chromium 通用）**：
+   - 下载并解压 `fullfold-extension-chromium-v*.zip`（无需安装 Node.js）。
+   - 打开 `chrome://extensions`（Edge 为 `edge://extensions`，Brave 为 `brave://extensions`），开启右上角「开发者模式」。
+   - 点击「加载已解压的扩展程序」，选择解压后的 `fullfold-extension` 文件夹。
+3. **配对**：在 Fullfold 按 **`⌘,`**（或点击侧栏左下角 **⚙**）进入「设置 → 浏览器扩展」，复制 6 位配对码粘贴进扩展弹窗即可。
+
+### 方式二：从源码构建
 
 ```bash
-# 开发运行
+# 桌面端开发运行 / 正式构建
 cargo run -p fullfold-app
-
-# 正式构建
 cargo build --release -p fullfold-app
+
+# 浏览器扩展构建（产物在 extension/dist）
+cd extension && npm install && npm run build
 ```
 
-### 2. 构建并加载浏览器扩展
-
-```bash
-cd extension
-npm install
-npm run build
-```
-
-1. 在 Chrome / Edge / Arc 打开 `chrome://extensions` 并开启「开发者模式」。
-2. 点击「加载已解压的扩展程序」，选择本项目的 `extension/dist` 目录。
-3. 在 Fullfold 按 **`⌘,`**（或点击侧栏左下角 **⚙** 按钮）进入「设置 → 浏览器扩展」，复制 6 位配对码填入扩展弹窗即可完成配对。
-
-### 3. 运行测试
+### 运行测试
 
 ```bash
 cargo test --workspace

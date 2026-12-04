@@ -118,16 +118,31 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
     }
 }
 
-/// 侧栏选中项药丸底：玻璃态下用轻柔半透晶片浮在液态玻璃侧栏上（对齐 Quiet / macOS 26）。
+/// 侧栏选中项药丸底：浅色液态玻璃态采用微暗中性透明叠层（对齐 Quiet / macOS 原生侧栏，避免发白糊掉玻璃层次），
+/// 深色玻璃态采用轻柔亮透叠层。
 pub fn sidebar_active(p: &Palette, fullscreen: bool) -> Hsla {
     if glass_enabled() && !fullscreen {
         if p.is_dark {
             with_alpha(0xFFFFFF, 0.14)
         } else {
-            with_alpha(0xFFFFFF, 0.50)
+            with_alpha(0x000000, 0.085)
         }
     } else {
         p.active
+    }
+}
+
+/// 侧栏内轻质胶囊（顶部 +/- 按钮与空间切换滑块）：
+/// 在液态玻璃侧栏上降低白色不透明度，避免出现刺眼的纯白补丁。
+pub fn sidebar_pill(p: &Palette, fullscreen: bool) -> Hsla {
+    if glass_enabled() && !fullscreen {
+        if p.is_dark {
+            with_alpha(0xFFFFFF, 0.14)
+        } else {
+            with_alpha(0xFFFFFF, 0.42)
+        }
+    } else {
+        glass_pill(p)
     }
 }
 

@@ -52,7 +52,6 @@ impl AppView {
         } else {
             transparent()
         };
-        let glass_chip = selected && crate::palette::glass_enabled() && !fullscreen && !p.is_dark;
         div()
             .id(key.to_string())
             .h(px(31.))
@@ -61,12 +60,6 @@ impl AppView {
             .pr(px(10.))
             .rounded(px(9.))
             .bg(bg)
-            .border_1()
-            .border_color(if glass_chip {
-                crate::palette::glass_highlight(&p)
-            } else {
-                transparent()
-            })
             .flex()
             .items_center()
             .gap(px(8.))
@@ -107,8 +100,10 @@ impl AppView {
             .h_full()
             .flex_shrink_0()
             .bg(crate::palette::glass_panel(&p, fullscreen))
-            .border_t_1()
-            .border_color(crate::palette::glass_highlight(&p))
+            .when(!(crate::native_glass::supported() && !fullscreen), |d| {
+                d.border_t_1()
+                    .border_color(crate::palette::glass_highlight(&p))
+            })
             .when(width > 1.0, |d| d.border_r_1().border_color(p.divider))
             .overflow_hidden();
 
@@ -139,7 +134,7 @@ impl AppView {
                 .p(px(2.))
                 .gap(px(2.))
                 .rounded(px(14.))
-                .bg(crate::palette::glass_pill(&p))
+                .bg(crate::palette::sidebar_pill(&p, fullscreen))
                 .border_1()
                 .border_color(p.border)
                 .items_center()
@@ -233,10 +228,10 @@ impl AppView {
                         .gap(px(5.))
                         .rounded(px(7.))
                         .bg(if is_clips {
-                    crate::palette::glass_pill(&p)
-                } else {
-                    transparent()
-                })
+                            crate::palette::sidebar_pill(&p, fullscreen)
+                        } else {
+                            transparent()
+                        })
                         .when(is_clips, |d| d.shadow(pill_shadow(p.is_dark)))
                         .items_center()
                         .justify_center()
@@ -273,10 +268,10 @@ impl AppView {
                         .gap(px(5.))
                         .rounded(px(7.))
                         .bg(if !is_clips {
-                    crate::palette::glass_pill(&p)
-                } else {
-                    transparent()
-                })
+                            crate::palette::sidebar_pill(&p, fullscreen)
+                        } else {
+                            transparent()
+                        })
                         .when(!is_clips, |d| d.shadow(pill_shadow(p.is_dark)))
                         .items_center()
                         .justify_center()

@@ -78,29 +78,34 @@ Fullfold stands on the shoulders of great desktop tools and open-source projects
 
 ## Quick Start
 
-### 1. Build & Run the Desktop App
+### Option A: Install from GitHub Releases (Recommended)
+
+Download the latest packages from [GitHub Releases](https://github.com/Lzjin426/fullfold/releases):
+
+1. **Desktop App (macOS Apple Silicon)**: Open `Fullfold-v*.dmg` and drag **Fullfold** into `/Applications`.
+   > Because early alpha builds are ad-hoc signed (not yet Apple-notarized), run this once if macOS blocks the first launch:
+   > ```bash
+   > xattr -cr /Applications/Fullfold.app
+   > ```
+2. **Browser Extension (Chrome / Arc / Edge / Brave / Dia / Vivaldi)**:
+   - Unzip `fullfold-extension-chromium-v*.zip` (no Node.js required).
+   - Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`) and enable **Developer mode**.
+   - Click **Load unpacked** and select the unzipped `fullfold-extension` folder.
+3. **Pair**: In Fullfold, press **`⌘,`** (or click **⚙** at the bottom-left of the sidebar) → **Browser Extension**, copy the 6-digit pairing code, and paste it into the extension popup.
+
+### Option B: Build from Source
 
 ```bash
-# Development run
+# Desktop app
 cargo run -p fullfold-app
-
-# Release build
+# or release build
 cargo build --release -p fullfold-app
+
+# Browser extension (produces extension/dist)
+cd extension && npm install && npm run build
 ```
 
-### 2. Build & Load the Browser Extension
-
-```bash
-cd extension
-npm install
-npm run build
-```
-
-1. Open `chrome://extensions` in Chrome / Edge / Arc and enable **Developer mode**.
-2. Click **Load unpacked** and select `extension/dist`.
-3. In Fullfold, press **`⌘,`** (or click **⚙** at the bottom-left of the sidebar) → **Browser Extension**, copy the 6-digit pairing code, and paste it into the extension popup.
-
-### 3. Run Tests
+### Run Tests
 
 ```bash
 cargo test --workspace
