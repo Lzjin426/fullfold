@@ -1,0 +1,2213 @@
+//! 网页剪藏模式第三栏：常驻沉浸阅读器 + 划词高亮与批注 + 底部快捷归类栏 + 网页单图预览。
+
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState, TextViewStyle};
+use gpui_kit::component::{h_flex, v_flex, Sizable};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::api::{Highlight, Item, ItemId, ItemKind, ItemStatus, Patch};
+use crate::bg::Job;
+use crate::palette::{alpha_mul, folder_color, transparent};
+use crate::site_name;
+use crate::ui::widgets::*;
+use crate::AppView;
+
+pub(crate) const HL_COLORS: [(&str, &str, u32); 5] = [
+    ("yellow", "黄", 0xFACC15),
+    ("green", "绿", 0x4ADE80),
+    ("blue", "蓝", 0x60A5FA),
+    ("pink", "粉", 0xF472B6),
+    ("purple", "紫", 0xC084FC),
+];
+
+pub(crate) fn highlight_hsla(name: &str, is_dark: bool) -> Hsla {
+    let hex = HL_COLORS
+        .iter()
+        .find(|(k, _, _)| *k == name)
+        .map(|(_, _, h)| *h)
+        .unwrap_or(0xFACC15);
+    let mut c: Hsla = rgb(hex).into();
+    c.a = if is_dark { 0.38 } else { 0.44 };
+    c
+}
+
+pub(crate) fn highlight_dot_hsla(name: &str) -> Hsla {
+    let hex = HL_COLORS
+        .iter()
+        .find(|(k, _, _)| *k == name)
+        .map(|(_, _, h)| *h)
+        .unwrap_or(0xFACC15);
+    rgb(hex).into()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingSelection {
+    pub start: usize,
+    pub end: usize,
+    pub quote: String,
+}
+
+pub(crate) struct ClipReaderState {
+    pub id: ItemId,
+    pub item: Option<Item>,
+    pub dir: Option<PathBuf>,
+    pub snapshot: Option<PathBuf>,
+    pub markdown: Option<String>,
+    pub error: Option<String>,
+    pub loading: bool,
+    pub tv_state: Option<Entity<TextViewState>>,
+    pub _tv_sub: Option<Subscription>,
+    pub was_selecting: bool,
+    pub sync_sel_frames: u8,
+    pub active_hl_color: String,
+    pub sel_anchor_pos: Option<Point<Pixels>>,
+    pub sel_popover_pos: Option<Point<Pixels>>,
+    pub pending_sel: Option<PendingSelection>,
+    pub typography_open: bool,
+    pub annotations_open: bool,
+    pub bottom_folder_open: bool,
+    pub tag_input: Option<(Entity<InputState>, Subscription)>,
+    pub editing_hl: Option<(String, Entity<InputState>, Subscription)>,
+}
+
+impl ClipReaderState {
+    pub fn loading(id: ItemId) -> Self {
+        Self {
+            id,
+            item: None,
+            dir: None,
+            snapshot: None,
+            markdown: None,
+            error: None,
+            loading: true,
+            tv_state: None,
+            _tv_sub: None,
+            was_selecting: false,
+            sync_sel_frames: 0,
+            active_hl_color: "yellow".to_string(),
+            sel_anchor_pos: None,
+            sel_popover_pos: None,
+            pending_sel: None,
+            typography_open: false,
+            annotations_open: false,
+            bottom_folder_open: false,
+            tag_input: None,
+            editing_hl: None,
+        }
+    }
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn resolve_link_url(href: &str, base: Option<&str>) -> Option<String> {
+    let raw = href.trim();
+    if raw.is_empty() || raw.starts_with('#') {
+        return None;
+    }
+    if raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("mailto:") {
+        return Some(raw.to_string());
+    }
+    let base = base?.trim();
+    if let Some(rest) = raw.strip_prefix("//") {
+        let scheme = base.split_once("://").map(|(s, _)| s).unwrap_or("https");
+        return Some(format!("{scheme}://{rest}"));
+    }
+    if raw.starts_with('/') {
+        let (scheme, after) = base.split_once("://")?;
+        let origin = after.split('/').next()?;
+        return Some(format!("{scheme}://{origin}{raw}"));
+    }
+    let base_dir = base.rsplit_once('/').map(|(d, _)| d).unwrap_or(base);
+    Some(format!("{base_dir}/{raw}"))
+}
+
+fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std::ops::Range<usize>> {
+    if hl.start < hl.end
+        && hl.end <= markdown.len()
+        && markdown.is_char_boundary(hl.start)
+        && markdown.is_char_boundary(hl.end)
+    {
+        let slice = &markdown[hl.start..hl.end];
+        if hl.quote.is_empty() || slice == hl.quote || slice.contains(&hl.quote) {
+            return Some(hl.start..hl.end);
+        }
+    }
+    if !hl.quote.is_empty() {
+        if let Some(pos) = markdown.find(&hl.quote) {
+            return Some(pos..pos + hl.quote.len());
+        }
+    }
+    if hl.start < hl.end
+        && hl.end <= markdown.len()
+        && markdown.is_char_boundary(hl.start)
+        && markdown.is_char_boundary(hl.end)
+    {
+        return Some(hl.start..hl.end);
+    }
+    None
+}
+
+impl AppView {
+    pub fn open_clip_in_pane(&mut self, id: ItemId) {
+        if let Some(cur) = &self.clip_reader {
+            if cur.id == id {
+                return;
+            }
+        }
+        let prev_anno = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.annotations_open)
+            .unwrap_or(false);
+        let mut next = ClipReaderState::loading(id.clone());
+        next.annotations_open = prev_anno;
+        self.clip_reader = Some(next);
+        self.bg.send(Job::ArticleFull(id.clone()));
+        let _ = self.original_for_preview(&id);
+    }
+
+    pub fn apply_article_full(
+        &mut self,
+        id: ItemId,
+        item_res: std::result::Result<Item, String>,
+        dir: Option<PathBuf>,
+        markdown: Option<std::result::Result<String, String>>,
+        snapshot: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(clip) = &mut self.clip_reader else {
+            return;
+        };
+        if clip.id != id {
+            return;
+        }
+        clip.loading = false;
+        clip.dir = dir;
+        clip.snapshot = snapshot;
+        match item_res {
+            Ok(item) => {
+                let is_article = item.kind == ItemKind::Article;
+                let unread = !item.read;
+                clip.item = Some(item);
+                if is_article {
+                    match markdown {
+                        Some(Ok(md)) => {
+                            clip.markdown = Some(md);
+                            clip.error = None;
+                            self.rebuild_clip_text_view(cx);
+                        }
+                        Some(Err(e)) => {
+                            clip.markdown = None;
+                            clip.error = Some(e);
+                            clip.tv_state = None;
+                            clip._tv_sub = None;
+                        }
+                        None => {}
+                    }
+                } else {
+                    clip.markdown = None;
+                    clip.error = None;
+                    clip.tv_state = None;
+                    clip._tv_sub = None;
+                }
+                // 打开即自动标记为已读（Cubox 标准体验）
+                if unread {
+                    self.set_read_for(vec![id], true, false, cx);
+                }
+            }
+            Err(e) => {
+                clip.error = Some(e);
+            }
+        }
+    }
+
+    fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
+        let Some(md) = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.markdown.clone())
+        else {
+            return;
+        };
+        let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
+        let sub = cx.observe(&tv, |this, state, cx| {
+            let (is_sel, src_range, text) = {
+                let s = state.read(cx);
+                (s.is_selecting(), s.selected_source_range(), s.selected_text())
+            };
+            if let Some(clip) = &mut this.clip_reader {
+                if is_sel {
+                    clip.was_selecting = true;
+                    clip.sync_sel_frames = 2;
+                } else if let Some(range) = src_range {
+                    let fallback = clip
+                        .markdown
+                        .as_deref()
+                        .and_then(|m| m.get(range.clone()))
+                        .unwrap_or("");
+                    let quote = if !text.trim().is_empty() {
+                        text.trim().to_string()
+                    } else {
+                        fallback.trim().to_string()
+                    };
+                    if !quote.is_empty() && range.start < range.end {
+                        clip.pending_sel = Some(PendingSelection {
+                            start: range.start,
+                            end: range.end,
+                            quote,
+                        });
+                    }
+                    clip.was_selecting = false;
+                    clip.sync_sel_frames = 1;
+                } else if clip.was_selecting {
+                    // 刚结束一次拖选，选区坐标可能在下一帧 paint 才写入 document，安排 2 帧后置同步。
+                    clip.was_selecting = false;
+                    clip.sync_sel_frames = 2;
+                }
+                // 注意：当外部点击导致 TextSelection 清空选区时，不在这里直接抹掉 pending_sel，
+                // 避免用户刚按下高亮条按钮（MouseDown）就提前销毁浮动条与选区。
+            }
+            cx.notify();
+        });
+        if let Some(clip) = &mut self.clip_reader {
+            clip.tv_state = Some(tv);
+            clip._tv_sub = Some(sub);
+            clip.pending_sel = None;
+        }
+        self.sync_clip_highlights(cx);
+    }
+
+    pub fn sync_clip_highlights(&mut self, cx: &mut Context<Self>) {
+        let is_dark = self.palette.is_dark;
+        let Some(clip) = &self.clip_reader else {
+            return;
+        };
+        let (Some(tv), Some(md), Some(item)) = (&clip.tv_state, &clip.markdown, &clip.item) else {
+            return;
+        };
+        let highlights = item.highlights.clone();
+        let md = md.clone();
+        let tv = tv.clone();
+        tv.update(cx, |state, cx| {
+            let rendered = state.rendered_text();
+            let mut ranges = Vec::new();
+            for hl in &highlights {
+                let mapped = resolve_highlight_source_range(&md, hl)
+                    .and_then(|src_range| rendered.range_for_source(src_range))
+                    .or_else(|| {
+                        let q = hl.quote.trim();
+                        if q.is_empty() {
+                            return None;
+                        }
+                        let pos = rendered.as_str().find(q)?;
+                        Some(pos..pos + q.len())
+                    });
+                if let Some(r_range) = mapped {
+                    ranges.push(RangeHighlight::new(r_range, highlight_hsla(&hl.color, is_dark)));
+                }
+            }
+            let _ = state.set_range_highlights(ranges, cx);
+        });
+    }
+
+    pub fn create_highlight_from_pending(
+        &mut self,
+        sel: PendingSelection,
+        color: &str,
+        open_note: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, hl, mut next_list, tv_opt) = {
+            let Some(clip) = &mut self.clip_reader else {
+                return;
+            };
+            clip.pending_sel = None;
+            clip.sel_popover_pos = None;
+            clip.active_hl_color = color.to_string();
+            let Some(item) = &mut clip.item else {
+                return;
+            };
+            let hl_id = format!("hl_{:x}", now_unix_ms());
+            let hl = Highlight {
+                id: hl_id,
+                start: sel.start,
+                end: sel.end,
+                quote: sel.quote,
+                color: color.to_string(),
+                note: String::new(),
+                created_at: now_unix_ms(),
+            };
+            item.highlights.push(hl.clone());
+            item.highlights.sort_by_key(|h| h.start);
+            if open_note {
+                clip.annotations_open = true;
+            }
+            (
+                clip.id.clone(),
+                hl,
+                item.highlights.clone(),
+                clip.tv_state.clone(),
+            )
+        };
+        if let Some(tv) = tv_opt {
+            tv.update(cx, |s, cx| s.clear_selection(cx));
+        }
+        self.sync_clip_highlights(cx);
+        self.bg.send(Job::Patch {
+            id,
+            patch: Patch {
+                highlights: Some(std::mem::take(&mut next_list)),
+                ..Default::default()
+            },
+        });
+        if open_note {
+            self.start_edit_highlight_note(hl.id, String::new(), window, cx);
+        } else {
+            self.show_notice("已添加划词高亮".into());
+        }
+        cx.notify();
+    }
+
+    pub fn start_edit_highlight_note(
+        &mut self,
+        hl_id: String,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("写下你的批注，Enter 保存…");
+            if !initial.is_empty() {
+                st.set_value(initial, window, cx);
+            }
+            st
+        });
+        let fh = input.read(cx).focus_handle(cx);
+        fh.focus(window, cx);
+        let hl_id_sub = hl_id.clone();
+        let sub = cx.subscribe_in(&input, window, move |this, ent, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                let text = ent.read(cx).value().trim().to_string();
+                this.commit_highlight_note(&hl_id_sub, text, cx);
+            }
+        });
+        if let Some(clip) = &mut self.clip_reader {
+            clip.editing_hl = Some((hl_id, input, sub));
+        }
+        cx.notify();
+    }
+
+    pub fn commit_highlight_note(&mut self, hl_id: &str, note: String, cx: &mut Context<Self>) {
+        let (id, list) = {
+            let Some(clip) = &mut self.clip_reader else {
+                return;
+            };
+            clip.editing_hl = None;
+            let Some(item) = &mut clip.item else {
+                return;
+            };
+            if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
+                h.note = note;
+            }
+            (clip.id.clone(), item.highlights.clone())
+        };
+        self.bg.send(Job::Patch {
+            id,
+            patch: Patch {
+                highlights: Some(list),
+                ..Default::default()
+            },
+        });
+        self.show_notice("已保存批注".into());
+        cx.notify();
+    }
+
+    pub fn update_highlight_color(&mut self, hl_id: &str, color: &str, cx: &mut Context<Self>) {
+        let (id, list) = {
+            let Some(clip) = &mut self.clip_reader else {
+                return;
+            };
+            let Some(item) = &mut clip.item else {
+                return;
+            };
+            if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
+                h.color = color.to_string();
+            }
+            (clip.id.clone(), item.highlights.clone())
+        };
+        self.sync_clip_highlights(cx);
+        self.bg.send(Job::Patch {
+            id,
+            patch: Patch {
+                highlights: Some(list),
+                ..Default::default()
+            },
+        });
+        cx.notify();
+    }
+
+    pub fn delete_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+        let (id, list) = {
+            let Some(clip) = &mut self.clip_reader else {
+                return;
+            };
+            if matches!(&clip.editing_hl, Some((eid, _, _)) if eid == hl_id) {
+                clip.editing_hl = None;
+            }
+            let Some(item) = &mut clip.item else {
+                return;
+            };
+            item.highlights.retain(|h| h.id != hl_id);
+            (clip.id.clone(), item.highlights.clone())
+        };
+        self.sync_clip_highlights(cx);
+        self.bg.send(Job::Patch {
+            id,
+            patch: Patch {
+                highlights: Some(list),
+                ..Default::default()
+            },
+        });
+        self.show_notice("已删除高亮".into());
+        cx.notify();
+    }
+
+    pub fn reveal_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+        let Some(clip) = &self.clip_reader else {
+            return;
+        };
+        let (Some(tv), Some(md), Some(item)) = (&clip.tv_state, &clip.markdown, &clip.item) else {
+            return;
+        };
+        let Some(hl) = item.highlights.iter().find(|h| h.id == hl_id).cloned() else {
+            return;
+        };
+        let src_range = resolve_highlight_source_range(md, &hl);
+        let tv = tv.clone();
+        tv.update(cx, |state, cx| {
+            let rendered = state.rendered_text();
+            let mapped = src_range
+                .and_then(|r| rendered.range_for_source(r))
+                .or_else(|| {
+                    let q = hl.quote.trim();
+                    if q.is_empty() {
+                        return None;
+                    }
+                    let pos = rendered.as_str().find(q)?;
+                    Some(pos..pos + q.len())
+                });
+            if let Some(r_range) = mapped {
+                let _ = state.reveal_range(r_range, cx);
+            }
+        });
+    }
+
+    pub fn copy_all_highlights_md(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.clip_reader.as_ref().and_then(|c| c.item.as_ref()) else {
+            return;
+        };
+        if item.highlights.is_empty() {
+            self.show_notice("当前文章还没有高亮标注".into());
+            return;
+        }
+        let mut out = format!("# {} · 高亮标注\n\n", item.title);
+        if let Some(url) = &item.source_url {
+            out.push_str(&format!("> 原文：{url}\n\n"));
+        }
+        for hl in &item.highlights {
+            out.push_str(&format!("> {}\n", hl.quote.replace('\n', "\n> ")));
+            if !hl.note.trim().is_empty() {
+                out.push_str(&format!("\n批注：{}\n", hl.note.trim()));
+            }
+            out.push('\n');
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(out));
+        self.show_notice(format!("已复制 {} 条高亮标注", item.highlights.len()));
+        cx.notify();
+    }
+
+    /// 剪藏右栏复制：若用户在正文里有划词选区，只复制选区；否则复制整篇（Markdown + HTML）。
+    pub fn clip_reader_copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let selected = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.tv_state.as_ref())
+            .map(|tv| tv.read(cx).selected_text())
+            .filter(|s| !s.is_empty());
+        if let Some(text) = selected {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.show_notice("已复制选中文字".into());
+            cx.notify();
+            return true;
+        }
+        let Some(clip) = &self.clip_reader else {
+            return false;
+        };
+        let Some(item) = &clip.item else {
+            return false;
+        };
+        if item.kind == ItemKind::Image {
+            self.bg.send(Job::CopyItems(vec![item.id.clone()]));
+            return true;
+        }
+        let Some(markdown) = clip.markdown.clone() else {
+            self.show_notice("正文还在加载，稍后再试".into());
+            cx.notify();
+            return true;
+        };
+        let title = item.title.clone();
+        let source = clip_source_line(item);
+        let dir = clip.dir.clone();
+        let plain = match &dir {
+            Some(dir) => crate::absolutize_markdown_images(&markdown, dir),
+            None => markdown.clone(),
+        };
+        let img_src = {
+            let dir = dir.clone();
+            move |dest: &str| match &dir {
+                Some(dir) if !dest.contains("://") => crate::clipboard::file_url(&dir.join(dest)),
+                _ => dest.to_string(),
+            }
+        };
+        let html = crate::clipboard::render_html(&title, &source, &markdown, img_src);
+        let dual = crate::clipboard::write_text_and_html(&plain, &html);
+        if !dual {
+            cx.write_to_clipboard(ClipboardItem::new_string(plain));
+            self.show_notice("已复制到剪贴板（Markdown）".into());
+        } else {
+            self.show_notice("已复制到剪贴板（Markdown + HTML）".into());
+        }
+        cx.notify();
+        true
+    }
+
+    pub fn open_current_clip_source_url(&mut self) {
+        let url = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.item.as_ref())
+            .and_then(|it| it.source_url.clone())
+            .or_else(|| {
+                self.sel_item
+                    .as_ref()
+                    .and_then(|(_, it, _)| it.source_url.clone())
+            });
+        match url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(u) => self.bg.send(Job::OpenUrl(u)),
+            None => self.show_notice("该条目没有原网页链接".into()),
+        }
+    }
+
+    fn start_bottom_tag_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签名，Enter 添加"));
+        let fh = input.read(cx).focus_handle(cx);
+        fh.focus(window, cx);
+        let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                let raw = ent.read(cx).value().trim().to_string();
+                if let Some(clip) = &mut this.clip_reader {
+                    clip.tag_input = None;
+                    let id = clip.id.clone();
+                    if !raw.is_empty() {
+                        let tags: Vec<String> = raw
+                            .split(|c: char| c.is_whitespace() || c == ',' || c == '，')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect();
+                        if !tags.is_empty() {
+                            this.bg.send(Job::Patch {
+                                id,
+                                patch: Patch {
+                                    add_tags: tags,
+                                    ..Default::default()
+                                },
+                            });
+                        }
+                    }
+                }
+                cx.notify();
+            }
+        });
+        if let Some(clip) = &mut self.clip_reader {
+            clip.tag_input = Some((input, sub));
+        }
+        cx.notify();
+    }
+
+    fn reader_tool_btn(
+        &self,
+        key: &str,
+        icon: IconName,
+        label: Option<&str>,
+        active: bool,
+        tint: Option<Hsla>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = self.hover_value(key);
+        let bg = if active {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let fg = tint.unwrap_or(if active { p.accent } else { p.text_secondary });
+        let mut btn = h_flex()
+            .id(key.to_string())
+            .h(px(28.))
+            .flex_shrink_0()
+            .px(px(if label.is_some() { 8. } else { 6. }))
+            .gap(px(4.))
+            .rounded(px(7.))
+            .bg(bg)
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon_el(icon, 14., fg));
+        if let Some(text) = label {
+            btn = btn.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(fg)
+                    .child(text.to_string()),
+            );
+        }
+        btn
+    }
+
+    pub fn render_reader_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let mut outer = v_flex()
+            .relative()
+            .flex_1()
+            .min_w(px(360.))
+            .h_full()
+            .bg(p.canvas)
+            .overflow_hidden();
+
+        let Some(clip_id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
+            return outer
+                .items_center()
+                .justify_center()
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(icon_el(IconName::BookOpen, 34., p.text_tertiary))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_secondary)
+                                .child("选择一篇剪藏开始阅读"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_tertiary)
+                                .child("点击中间列表即点即读 · 浏览器按 Alt+Shift+S 一键剪藏"),
+                        ),
+                );
+        };
+
+        let item_opt = self.clip_reader.as_ref().and_then(|c| c.item.clone());
+        let is_article = item_opt
+            .as_ref()
+            .map(|i| i.kind == ItemKind::Article)
+            .unwrap_or(true);
+        let has_snapshot = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.snapshot.as_ref())
+            .is_some();
+        let snapshot_path = self.clip_reader.as_ref().and_then(|c| c.snapshot.clone());
+        let hl_count = item_opt.as_ref().map(|i| i.highlights.len()).unwrap_or(0);
+        let is_archived = item_opt
+            .as_ref()
+            .map(|i| i.status == ItemStatus::Archived)
+            .unwrap_or(false);
+        let source_url = item_opt.as_ref().and_then(|i| i.source_url.clone());
+        let focus_mode = self.clip_focus_mode;
+        let typo_open = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.typography_open)
+            .unwrap_or(false);
+        let anno_open = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.annotations_open)
+            .unwrap_or(false);
+
+        // ---------- 顶部 52px 工具栏 ----------
+        let mut header = h_flex()
+            .h(px(52.))
+            .px(px(14.))
+            .gap(px(4.))
+            .flex_shrink_0()
+            .items_center()
+            .border_b_1()
+            .border_color(p.divider)
+            .bg(p.canvas);
+
+        if focus_mode && cfg!(target_os = "macos") {
+            header = header.pl(px(crate::MAC_TRAFFIC_LIGHT_SAFE_W));
+        }
+
+        // 左：全屏专注展开/收起 + 离线快照（保持顶栏极简，窄窗也不拥挤）
+        header = header.child(
+            self.reader_tool_btn(
+                "rp:focus",
+                if focus_mode {
+                    IconName::Minimize2
+                } else {
+                    IconName::Maximize2
+                },
+                None,
+                focus_mode,
+                None,
+            )
+            .flex_shrink_0()
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:focus", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.clip_focus_mode = !this.clip_focus_mode;
+                this.layout_sig = (255, 0, 0, 0, false);
+                cx.notify();
+            })),
+        );
+
+        if has_snapshot {
+            if let Some(snap) = snapshot_path {
+                header = header.child(
+                    self.reader_tool_btn("rp:snap", IconName::Globe, Some("快照"), false, None)
+                        .flex_shrink_0()
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("rp:snap", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::OpenPath(snap.clone()));
+                            this.show_notice("已在浏览器打开离线快照".into());
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+
+        // 中间空白区可拖窗
+        header = header.child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        );
+
+        // 右：跳回原网页 / 排版 / 已读 / 星标 / 标注 / 复制 / Quiet / 归档 / 详情
+        if let Some(url) = source_url.clone() {
+            header = header.child(
+                self.reader_tool_btn("rp:origin", IconName::ExternalLink, Some("原文"), false, None)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("rp:origin", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.bg.send(Job::OpenUrl(url.clone()));
+                        cx.notify();
+                    })),
+            );
+        }
+
+        if is_article {
+            header = header.child(
+                self.reader_tool_btn("rp:typo", IconName::Type, Some("排版"), typo_open, None)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("rp:typo", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(c) = &mut this.clip_reader {
+                            c.typography_open = !c.typography_open;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        if is_article {
+            let lbl = if hl_count > 0 {
+                Some(format!("{hl_count}"))
+            } else {
+                None
+            };
+            header = header.child(
+                self.reader_tool_btn(
+                    "rp:anno",
+                    IconName::Highlighter,
+                    lbl.as_deref(),
+                    anno_open,
+                    None,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:anno", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(c) = &mut this.clip_reader {
+                        c.annotations_open = !c.annotations_open;
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+
+        header = header.child(
+            self.reader_tool_btn("rp:copy", IconName::Copy, None, false, None)
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:copy", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.clip_reader_copy(cx);
+                })),
+        );
+
+        {
+            let id_q = clip_id.clone();
+            header = header.child(
+                self.reader_tool_btn("rp:quiet", IconName::Send, Some("Quiet"), false, None)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("rp:quiet", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_quiet_export_dialog(vec![id_q.clone()], window, cx);
+                    })),
+            );
+        }
+
+        {
+            let id_arch = clip_id.clone();
+            header = header.child(
+                self.reader_tool_btn(
+                    "rp:archive",
+                    if is_archived {
+                        IconName::ArchiveRestore
+                    } else {
+                        IconName::Archive
+                    },
+                    None,
+                    false,
+                    None,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:archive", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let target = if is_archived {
+                        ItemStatus::Filed
+                    } else {
+                        ItemStatus::Archived
+                    };
+                    let msg = if is_archived { "已取消归档" } else { "已归档" };
+                    this.set_status_for(vec![id_arch.clone()], target, msg.into(), cx);
+                })),
+            );
+        }
+
+        header = header.child(
+            self.reader_tool_btn(
+                "rp:insp",
+                IconName::Info,
+                None,
+                !self.inspector_collapsed,
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:insp", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.inspector_collapsed = !this.inspector_collapsed;
+                this.inspector_spring.set(if this.inspector_collapsed {
+                    0.0
+                } else {
+                    crate::INSPECTOR_W
+                });
+                cx.notify();
+            })),
+        );
+
+        outer = outer.child(header);
+
+        // ---------- 中间正文区（主阅读 + 可选右侧标注抽屉） ----------
+        let mut main_row = h_flex().flex_1().min_h(px(0.)).w_full().overflow_hidden();
+
+        let main_body: AnyElement = if self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.loading)
+            .unwrap_or(false)
+        {
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .text_color(p.text_tertiary)
+                .child("正在载入内容…")
+                .into_any_element()
+        } else if let Some(err) = self.clip_reader.as_ref().and_then(|c| c.error.clone()) {
+            div()
+                .flex_1()
+                .h_full()
+                .p(px(32.))
+                .text_size(px(13.))
+                .text_color(p.danger)
+                .child(format!("加载失败：{err}"))
+                .into_any_element()
+        } else if let Some(item) = item_opt.clone() {
+            if item.kind == ItemKind::Article {
+                self.render_article_body(&item, window, cx).into_any_element()
+            } else {
+                self.render_clipped_image_body(&item, cx)
+            }
+        } else {
+            div().flex_1().h_full().into_any_element()
+        };
+
+        main_row = main_row.child(main_body);
+
+        if is_article && anno_open {
+            if let Some(item) = item_opt.clone() {
+                main_row = main_row.child(self.render_annotations_sidebar(&item, window, cx));
+            }
+        }
+
+        outer = outer.child(main_row);
+
+        // ---------- 底部常驻快捷归类栏（标签 + 收藏夹） ----------
+        if let Some(item) = item_opt {
+            outer = outer.child(self.render_reader_bottom_bar(&item, window, cx));
+        }
+
+        // ---------- 排版设置弹层 ----------
+        if is_article && typo_open {
+            outer = outer.child(self.render_typography_popover(cx));
+        }
+
+        outer
+    }
+
+    fn render_article_body(
+        &mut self,
+        item: &Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let max_w: f32 = match self.settings.reader_width.as_str() {
+            "narrow" => 620.0,
+            "wide" => 880.0,
+            _ => 740.0,
+        };
+        let font_size = self.settings.reader_font_size.clamp(13, 22) as f32;
+        let line_height = (self.settings.reader_line_height.clamp(145, 215) as f32) / 100.0;
+
+        let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
+        let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
+
+        // 兜底同步一次选区（解决快拖/双击在 paint 之后才写出 selected_source_range 的帧差）
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.sync_sel_frames > 0 {
+                clip.sync_sel_frames -= 1;
+                window.request_animation_frame();
+            }
+        }
+        if let Some(tv) = &tv_state {
+            let (is_sel, src_range, text) = {
+                let s = tv.read(cx);
+                (s.is_selecting(), s.selected_source_range(), s.selected_text())
+            };
+            if !is_sel {
+                if let Some(range) = src_range {
+                    if range.start < range.end {
+                        if let Some(clip) = &mut self.clip_reader {
+                            let fallback = clip
+                                .markdown
+                                .as_deref()
+                                .and_then(|m| m.get(range.clone()))
+                                .unwrap_or("");
+                            let quote = if !text.trim().is_empty() {
+                                text.trim().to_string()
+                            } else {
+                                fallback.trim().to_string()
+                            };
+                            if !quote.is_empty() {
+                                clip.pending_sel = Some(PendingSelection {
+                                    start: range.start,
+                                    end: range.end,
+                                    quote,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let source_line = clip_source_line(item);
+        let source_url_for_click = item.source_url.clone();
+        let source_url_for_links = item.source_url.clone();
+        let failed_count = item.failed_images.len();
+
+        let mut col = v_flex()
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .items_center()
+            .overflow_hidden();
+
+        // 标题与元信息区（不随滚动丢弃层级，紧凑置顶）
+        let mut head_box = v_flex()
+            .w_full()
+            .max_w(px(max_w))
+            .px(px(28.))
+            .pt(px(22.))
+            .pb(px(12.))
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .text_size(px((font_size + 7.0).min(26.0)))
+                    .line_height(relative(1.35))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.text)
+                    .child(item.title.clone()),
+            );
+
+        if !source_line.is_empty() {
+            let mut src_el = h_flex()
+                .id("rp:source-line")
+                .gap(px(6.))
+                .items_center()
+                .text_size(px(12.5))
+                .text_color(p.text_tertiary)
+                .child(source_line);
+            if let Some(u) = source_url_for_click {
+                src_el = src_el
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(p.accent))
+                    .child(icon_el(IconName::ExternalLink, 11., p.text_tertiary))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.bg.send(Job::OpenUrl(u.clone()));
+                        cx.notify();
+                    }));
+            }
+            head_box = head_box.child(src_el);
+        }
+
+        if failed_count > 0 {
+            head_box = head_box.child(
+                h_flex()
+                    .mt(px(4.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(8.))
+                    .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0xB45309))
+                            .child(format!(
+                                "提示：有 {failed_count} 张外链图片未能本地化（保留原远程链接）"
+                            )),
+                    ),
+            );
+        }
+
+        col = col.child(head_box);
+
+        // 状态化虚拟滚动 Markdown 正文（高亮条已移至窗口根层 absolute 悬浮，彻底零抖动）
+        if let Some(state) = tv_state {
+            let image_dir = dir.clone();
+            let base_url = source_url_for_links.clone();
+            let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
+            let reader_view = div()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .max_w(px(max_w))
+                .px(px(28.))
+                .pb(px(28.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        // 记录拖选起点并收起旧悬浮条
+                        if let Some(c) = &mut this.clip_reader {
+                            c.sel_anchor_pos = Some(ev.position);
+                            if c.pending_sel.is_some() || c.sel_popover_pos.is_some() {
+                                c.pending_sel = None;
+                                c.sel_popover_pos = None;
+                                cx.notify();
+                            }
+                        }
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseUpEvent, _window, cx| {
+                        // 计算选区上方居中锚点，并安排 2 帧后置同步以读取 paint 后的选区范围
+                        if let Some(c) = &mut this.clip_reader {
+                            let anchor = c.sel_anchor_pos.unwrap_or(ev.position);
+                            let mid_x = (anchor.x.as_f32() + ev.position.x.as_f32()) * 0.5;
+                            let top_y = anchor.y.as_f32().min(ev.position.y.as_f32());
+                            c.sel_popover_pos = Some(point(px(mid_x), px(top_y)));
+                            c.sync_sel_frames = c.sync_sel_frames.max(2);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                    // 正文滚动时自动收起悬浮标注条，避免与选区错位漂移
+                    if let Some(c) = &mut this.clip_reader {
+                        if c.pending_sel.is_some() {
+                            c.pending_sel = None;
+                            c.sel_popover_pos = None;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .child(
+                    TextView::new(&state)
+                        .scrollable(true)
+                        .selectable(true)
+                        .style(tv_style)
+                        .size_full()
+                        .text_size(px(font_size))
+                        .line_height(relative(line_height))
+                        .image_source(move |uri: &SharedUri| {
+                            let dest = uri.to_string();
+                            if dest.contains("://") {
+                                return ImageSource::from(dest);
+                            }
+                            match &image_dir {
+                                Some(dir) => ImageSource::from(dir.join(dest)),
+                                None => ImageSource::from(dest),
+                            }
+                        })
+                        .on_link_click(move |url: &SharedString, _, _, cx| {
+                            if let Some(target) = resolve_link_url(url.as_ref(), base_url.as_deref())
+                            {
+                                cx.open_url(&target);
+                            }
+                        }),
+                );
+            col = col.child(reader_view);
+        }
+
+        col
+    }
+
+    /// 窗口根层悬浮划词标注条（Cubox 风格双层紧凑胶囊：上层 5 色点 + 下层高亮/批注/复制，零页面抖动）。
+    pub fn render_selection_popover(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.space != crate::AppSpace::Clips {
+            return None;
+        }
+        if self.quiet_dialog.is_some()
+            || self.dialog.is_some()
+            || self.pair_open
+            || self.welcome.is_some()
+        {
+            return None;
+        }
+        let clip = self.clip_reader.as_ref()?;
+        let sel_snap = clip.pending_sel.clone()?;
+        let active_color = clip.active_hl_color.clone();
+        let active_dot = highlight_dot_hsla(&active_color);
+        let p = self.palette;
+
+        let pop_w = 176.0f32;
+        let pop_h = 78.0f32;
+        let sb = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.sidebar_spring.value.max(0.0)
+        };
+        let feed = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.content_w
+        };
+        let reader_left = sb + feed;
+        let fallback_x = reader_left + ((self.viewport_w - reader_left) * 0.5).max(120.0);
+        let anchor = clip
+            .sel_popover_pos
+            .unwrap_or_else(|| point(px(fallback_x), px(150.0)));
+
+        let min_x = (reader_left + 12.0).min((self.viewport_w - pop_w - 12.0).max(12.0));
+        let max_x = (self.viewport_w - pop_w - 12.0).max(min_x);
+        let left = (anchor.x.as_f32() - pop_w * 0.5).clamp(min_x, max_x);
+        let top = if anchor.y.as_f32() >= 142.0 {
+            anchor.y.as_f32() - pop_h - 10.0
+        } else {
+            (anchor.y.as_f32() + 24.0).min((self.viewport_h - pop_h - 56.0).max(64.0))
+        };
+
+        let sel_hl = sel_snap.clone();
+        let sel_note = sel_snap.clone();
+        let active_for_hl = active_color.clone();
+        let active_for_note = active_color.clone();
+        let quote_copy = sel_snap.quote.clone();
+
+        // 上层：5 色圆点胶囊
+        let color_pill = h_flex()
+            .h(px(34.))
+            .px(px(10.))
+            .gap(px(9.))
+            .rounded(px(11.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .items_center()
+            .children(HL_COLORS.iter().map(|(key, _label, hex)| {
+                let color_key = *key;
+                let is_active = active_color == color_key;
+                let sel_c = sel_snap.clone();
+                div()
+                    .id(format!("rp:hl-pick:{color_key}"))
+                    .w(px(18.))
+                    .h(px(18.))
+                    .rounded(px(9.))
+                    .bg(rgb(*hex))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .when(is_active, |d| {
+                        d.child(
+                            div()
+                                .w(px(6.))
+                                .h(px(6.))
+                                .rounded(px(3.))
+                                .bg(p.raised),
+                        )
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.create_highlight_from_pending(
+                                sel_c.clone(),
+                                color_key,
+                                false,
+                                window,
+                                cx,
+                            );
+                        }),
+                    )
+            }));
+
+        // 下层：高亮 / 批注 / 复制 / 关闭 图标胶囊
+        let action_pill = h_flex()
+            .h(px(36.))
+            .px(px(6.))
+            .gap(px(4.))
+            .rounded(px(11.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .items_center()
+            .child(
+                div()
+                    .id("rp:hl-quick")
+                    .w(px(32.))
+                    .h(px(26.))
+                    .rounded(px(7.))
+                    .hover(|s| s.bg(p.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(IconName::Highlighter, 15., active_dot))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.create_highlight_from_pending(
+                                sel_hl.clone(),
+                                &active_for_hl,
+                                false,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("rp:hl-note")
+                    .w(px(32.))
+                    .h(px(26.))
+                    .rounded(px(7.))
+                    .hover(|s| s.bg(p.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(IconName::Pencil, 14.5, p.text))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.create_highlight_from_pending(
+                                sel_note.clone(),
+                                &active_for_note,
+                                true,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+            )
+            .child(div().w(px(1.)).h(px(16.)).bg(p.divider))
+            .child(
+                div()
+                    .id("rp:hl-copy")
+                    .w(px(32.))
+                    .h(px(26.))
+                    .rounded(px(7.))
+                    .hover(|s| s.bg(p.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(IconName::Copy, 14., p.text_secondary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            cx.write_to_clipboard(ClipboardItem::new_string(quote_copy.clone()));
+                            if let Some(c) = &mut this.clip_reader {
+                                c.pending_sel = None;
+                                c.sel_popover_pos = None;
+                            }
+                            this.show_notice("已复制选中文本".into());
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("rp:hl-dismiss")
+                    .w(px(28.))
+                    .h(px(26.))
+                    .rounded(px(7.))
+                    .hover(|s| s.bg(p.hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(IconName::X, 13., p.text_tertiary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(c) = &mut this.clip_reader {
+                                c.pending_sel = None;
+                                c.sel_popover_pos = None;
+                                if let Some(tv) = c.tv_state.clone() {
+                                    tv.update(cx, |s, cx| s.clear_selection(cx));
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+
+        Some(
+            v_flex()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .gap(px(5.))
+                .items_start()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(color_pill)
+                .child(action_pill),
+        )
+    }
+
+    fn render_clipped_image_body(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let orig = self
+            .original_for_preview(&item.id)
+            .or_else(|| self.thumb_for(&item.id, 1024))
+            .or_else(|| self.thumb_for(&item.id, 512));
+        let source_url = item.source_url.clone();
+        let id = item.id.clone();
+
+        let mut col = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .p(px(28.))
+            .gap(px(14.))
+            .items_center()
+            .overflow_y_scrollbar();
+
+        // 标题与来源
+        let mut head = v_flex()
+            .w_full()
+            .max_w(px(780.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(item.title.clone()),
+            );
+        if let Some(url) = source_url {
+            let site = site_name(Some(&url)).unwrap_or_else(|| url.clone());
+            head = head.child(
+                h_flex()
+                    .id("rp:img-origin")
+                    .gap(px(5.))
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .text_color(p.accent)
+                    .child(site)
+                    .child(icon_el(IconName::ExternalLink, 11., p.accent))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.bg.send(Job::OpenUrl(url.clone()));
+                        cx.notify();
+                    })),
+            );
+        }
+        col = col.child(head);
+
+        // 图片本体（点击或按空格进全屏缩放灯箱）
+        let img_box = div()
+            .id("rp:img-preview")
+            .w_full()
+            .max_w(px(780.))
+            .min_h(px(240.))
+            .max_h(px(560.))
+            .rounded(px(12.))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.card_border)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(ix) = this.items.iter().position(|i| i.id == id) {
+                    this.open_preview(ix);
+                    cx.notify();
+                }
+            }))
+            .children(orig.map(|path| {
+                img(path)
+                    .max_w_full()
+                    .max_h(px(540.))
+                    .object_fit(ObjectFit::Contain)
+            }));
+        col = col.child(img_box);
+
+        if !item.note.trim().is_empty() {
+            col = col.child(
+                div()
+                    .w_full()
+                    .max_w(px(780.))
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(p.subtle)
+                    .text_size(px(13.))
+                    .line_height(relative(1.6))
+                    .text_color(p.text_secondary)
+                    .child(item.note.clone()),
+            );
+        }
+
+        col.into_any_element()
+    }
+
+    fn render_annotations_sidebar(
+        &mut self,
+        item: &Item,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let editing_id = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.editing_hl.as_ref().map(|(id, _, _)| id.clone()));
+        let editing_input = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.editing_hl.as_ref().map(|(_, inp, _)| inp.clone()));
+
+        let mut panel = v_flex()
+            .w(px(276.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(p.sidebar)
+            .border_l_1()
+            .border_color(p.divider)
+            .overflow_hidden();
+
+        panel = panel.child(
+            h_flex()
+                .h(px(40.))
+                .px(px(12.))
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(p.divider)
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(format!("划词标注（{}）", item.highlights.len())),
+                )
+                .child(
+                    div()
+                        .id("rp:anno-copy-all")
+                        .px(px(7.))
+                        .h(px(22.))
+                        .rounded(px(6.))
+                        .bg(p.hover)
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(p.text_secondary)
+                        .child("复制全部")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.copy_all_highlights_md(cx);
+                        })),
+                ),
+        );
+
+        let mut list = v_flex()
+            .id("rp:anno-list")
+            .flex_1()
+            .min_h(px(0.))
+            .p(px(10.))
+            .gap(px(8.))
+            .overflow_y_scrollbar();
+
+        if item.highlights.is_empty() {
+            list = list.child(
+                div()
+                    .pt(px(24.))
+                    .px(px(8.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child("在左侧正文中拖动选中任意文字，松手即可选择颜色高亮并添加批注。"),
+            );
+        } else {
+            for hl in &item.highlights {
+                let hl_id = hl.id.clone();
+                let hl_id_click = hl.id.clone();
+                let hl_id_edit = hl.id.clone();
+                let hl_id_del = hl.id.clone();
+                let hl_note_init = hl.note.clone();
+                let is_editing = editing_id.as_deref() == Some(hl.id.as_str());
+                let dot = highlight_dot_hsla(&hl.color);
+
+                let mut card = v_flex()
+                    .id(format!("rp:hl-card:{hl_id}"))
+                    .p(px(10.))
+                    .gap(px(6.))
+                    .rounded(px(10.))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.border)
+                    .child(
+                        h_flex()
+                            .id(format!("rp:hl-jump:{hl_id}"))
+                            .gap(px(6.))
+                            .items_start()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.reveal_highlight(&hl_id_click, cx);
+                            }))
+                            .child(
+                                div()
+                                    .mt(px(3.))
+                                    .w(px(3.))
+                                    .h(px(24.))
+                                    .rounded(px(2.))
+                                    .bg(dot)
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.5))
+                                    .line_height(relative(1.5))
+                                    .text_color(p.text)
+                                    .child(hl.quote.clone()),
+                            ),
+                    );
+
+                if is_editing {
+                    if let Some(inp) = &editing_input {
+                        card = card.child(Input::new(inp).small());
+                    }
+                } else if !hl.note.trim().is_empty() {
+                    card = card.child(
+                        div()
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(6.))
+                            .bg(p.subtle)
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .child(hl.note.clone()),
+                    );
+                }
+
+                // 底部操作行：换色点 + 批注 + 删除
+                let mut actions = h_flex().gap(px(6.)).items_center().justify_between();
+                let mut dots = h_flex().gap(px(5.)).items_center();
+                for (ckey, _, hex) in HL_COLORS {
+                    let hid = hl.id.clone();
+                    let active = hl.color == ckey;
+                    dots = dots.child(
+                        div()
+                            .id(format!("rp:hl-recolor:{hid}:{ckey}"))
+                            .w(px(12.))
+                            .h(px(12.))
+                            .rounded(px(6.))
+                            .bg(rgb(hex))
+                            .when(active, |d| d.border_2().border_color(p.text))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.update_highlight_color(&hid, ckey, cx);
+                            })),
+                    );
+                }
+                actions = actions.child(dots).child(
+                    h_flex()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .id(format!("rp:hl-edit:{hl_id}"))
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .hover(|s| s.text_color(p.accent))
+                                .cursor_pointer()
+                                .child(if hl.note.is_empty() { "批注" } else { "改批注" })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.start_edit_highlight_note(
+                                        hl_id_edit.clone(),
+                                        hl_note_init.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(format!("rp:hl-del:{hl_id}"))
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .hover(|s| s.text_color(p.danger))
+                                .cursor_pointer()
+                                .child("删除")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.delete_highlight(&hl_id_del, cx);
+                                })),
+                        ),
+                );
+                card = card.child(actions);
+                list = list.child(card);
+            }
+        }
+
+        panel.child(list)
+    }
+
+    fn render_reader_bottom_bar(
+        &mut self,
+        item: &Item,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let id = item.id.clone();
+        let tag_input = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.tag_input.as_ref().map(|(inp, _)| inp.clone()));
+        let folder_open = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.bottom_folder_open)
+            .unwrap_or(false);
+
+        let folder_label = if item.folders.is_empty() {
+            "未分类".to_string()
+        } else {
+            item.folders
+                .iter()
+                .filter_map(|fid| self.folders.iter().find(|f| &f.id == fid))
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join("、")
+        };
+
+        let mut tags_row = h_flex().flex_1().min_w(px(0.)).gap(px(5.)).items_center();
+        for tag in item.tags.iter().take(6) {
+            let t = tag.clone();
+            let id_rm = id.clone();
+            tags_row = tags_row.child(
+                h_flex()
+                    .id(format!("rp:btag:{t}"))
+                    .h(px(22.))
+                    .px(px(7.))
+                    .gap(px(4.))
+                    .rounded(px(11.))
+                    .bg(p.subtle)
+                    .items_center()
+                    .text_size(px(11.5))
+                    .text_color(p.text_secondary)
+                    .child(format!("#{t}"))
+                    .child(
+                        div()
+                            .id(format!("rp:btag-x:{t}"))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::X, 10., p.text_tertiary))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.bg.send(Job::Patch {
+                                    id: id_rm.clone(),
+                                    patch: Patch {
+                                        remove_tags: vec![t.clone()],
+                                        ..Default::default()
+                                    },
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
+        if let Some(inp) = tag_input {
+            tags_row = tags_row.child(div().w(px(150.)).child(Input::new(&inp).small()));
+        } else {
+            tags_row = tags_row.child(
+                div()
+                    .id("rp:add-tag-btn")
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .hover(|s| s.bg(p.hover).text_color(p.text_secondary))
+                    .child("添加标签…")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.start_bottom_tag_input(window, cx);
+                    })),
+            );
+        }
+
+        let mut bar = h_flex()
+            .relative()
+            .h(px(38.))
+            .px(px(16.))
+            .gap(px(10.))
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .border_t_1()
+            .border_color(p.divider)
+            .bg(p.canvas)
+            .child(tags_row)
+            .child(
+                h_flex()
+                    .id("rp:folder-btn")
+                    .h(px(24.))
+                    .px(px(8.))
+                    .gap(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .items_center()
+                    .hover(|s| s.bg(p.hover))
+                    .child(icon_el(IconName::Folder, 13., p.text_tertiary))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .child(folder_label),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(c) = &mut this.clip_reader {
+                            c.bottom_folder_open = !c.bottom_folder_open;
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        if folder_open {
+            let item_folders = item.folders.clone();
+            let folders = self.folders.clone();
+            let mut pop = v_flex()
+                .absolute()
+                .right(px(12.))
+                .bottom(px(42.))
+                .w(px(220.))
+                .max_h(px(260.))
+                .p(px(6.))
+                .gap(px(2.))
+                .rounded(px(10.))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .shadow(popup_shadow(p.is_dark))
+                .occlude()
+                .overflow_y_scrollbar()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            if folders.is_empty() {
+                pop = pop.child(
+                    div()
+                        .p(px(8.))
+                        .text_size(px(12.))
+                        .text_color(p.text_tertiary)
+                        .child("暂无收藏夹，可在左侧栏新建"),
+                );
+            } else {
+                for f in folders {
+                    let has = item_folders.contains(&f.id);
+                    let fid = f.id.clone();
+                    let id_f = id.clone();
+                    pop = pop.child(
+                        h_flex()
+                            .id(format!("rp:fpick:{}", f.id))
+                            .h(px(28.))
+                            .flex_shrink_0()
+                            .px(px(8.))
+                            .gap(px(7.))
+                            .rounded(px(6.))
+                            .bg(if has { p.accent_soft } else { transparent() })
+                            .hover(|s| s.bg(p.hover))
+                            .items_center()
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Folder, 13., folder_color(&f.id)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.5))
+                                    .text_color(p.text)
+                                    .text_ellipsis()
+                                    .child(f.name.clone()),
+                            )
+                            .when(has, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                let patch = if has {
+                                    Patch {
+                                        remove_folders: vec![fid.clone()],
+                                        ..Default::default()
+                                    }
+                                } else {
+                                    Patch {
+                                        add_folders: vec![fid.clone()],
+                                        ..Default::default()
+                                    }
+                                };
+                                this.bg.send(Job::Patch {
+                                    id: id_f.clone(),
+                                    patch,
+                                });
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
+            bar = bar.child(pop);
+        }
+
+        bar
+    }
+
+    fn render_typography_popover(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let fs = self.settings.reader_font_size;
+        let lh = self.settings.reader_line_height;
+        let rw = self.settings.reader_width.clone();
+
+        v_flex()
+            .absolute()
+            .top(px(56.))
+            .right(px(90.))
+            .w(px(236.))
+            .p(px(12.))
+            .gap(px(10.))
+            .rounded(px(12.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .child(format!("字号 {fs}px")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .id("rp:fs-dec")
+                                    .w(px(28.))
+                                    .h(px(24.))
+                                    .rounded(px(6.))
+                                    .bg(p.subtle)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child("A-")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.settings.reader_font_size =
+                                            this.settings.reader_font_size.saturating_sub(1).max(13);
+                                        this.save_preferences();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("rp:fs-inc")
+                                    .w(px(28.))
+                                    .h(px(24.))
+                                    .rounded(px(6.))
+                                    .bg(p.subtle)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child("A+")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.settings.reader_font_size =
+                                            (this.settings.reader_font_size + 1).min(22);
+                                        this.save_preferences();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .child("行距"),
+                    )
+                    .child(
+                        h_flex().gap(px(4.)).children(
+                            [(155u32, "紧凑"), (175, "舒适"), (200, "宽松")].into_iter().map(
+                                |(v, lbl)| {
+                                    let active = lh == v;
+                                    div()
+                                        .id(format!("rp:lh:{v}"))
+                                        .px(px(7.))
+                                        .h(px(24.))
+                                        .rounded(px(6.))
+                                        .bg(if active { p.accent_soft } else { p.subtle })
+                                        .text_size(px(11.5))
+                                        .text_color(if active {
+                                            p.accent
+                                        } else {
+                                            p.text_secondary
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .child(lbl)
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            this.settings.reader_line_height = v;
+                                            this.save_preferences();
+                                            cx.notify();
+                                        }))
+                                },
+                            ),
+                        ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .child("版宽"),
+                    )
+                    .child(
+                        h_flex().gap(px(4.)).children(
+                            [("narrow", "窄"), ("medium", "中"), ("wide", "宽")]
+                                .into_iter()
+                                .map(|(v, lbl)| {
+                                    let active = rw == v;
+                                    div()
+                                        .id(format!("rp:rw:{v}"))
+                                        .px(px(9.))
+                                        .h(px(24.))
+                                        .rounded(px(6.))
+                                        .bg(if active { p.accent_soft } else { p.subtle })
+                                        .text_size(px(11.5))
+                                        .text_color(if active {
+                                            p.accent
+                                        } else {
+                                            p.text_secondary
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .child(lbl)
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            this.settings.reader_width = v.to_string();
+                                            this.save_preferences();
+                                            cx.notify();
+                                        }))
+                                }),
+                        ),
+                    ),
+            )
+    }
+}
+
+pub(crate) fn clip_source_line(item: &Item) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(site) = site_name(item.source_url.as_deref()) {
+        parts.push(site);
+    }
+    if let Some(author) = item
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(author.to_string());
+    }
+    if let Some(date) = item
+        .published_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(date.to_string());
+    }
+    if item.reading_min > 0 {
+        parts.push(format!("{} 分钟", item.reading_min));
+    }
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn resolves_relative_and_absolute_links() {
+        assert_eq!(
+            resolve_link_url("https://example.com/a", None).as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            resolve_link_url("/docs/1", Some("https://x.com/user/status/123")).as_deref(),
+            Some("https://x.com/docs/1")
+        );
+        assert_eq!(
+            resolve_link_url("sub.html", Some("https://example.com/blog/post")).as_deref(),
+            Some("https://example.com/blog/sub.html")
+        );
+        assert_eq!(resolve_link_url("#section", Some("https://example.com")), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn recovers_highlight_range_even_when_offsets_drift() {
+        let md = "第一段文字。\n\n鼠标斜着移向子菜单时可以多等一下。\n";
+        let exact_start = md.find("鼠标斜着").unwrap();
+        let quote = "鼠标斜着移向子菜单时可以多等一下".to_string();
+        let exact = Highlight {
+            id: "h1".into(),
+            start: exact_start,
+            end: exact_start + quote.len(),
+            quote: quote.clone(),
+            color: "yellow".into(),
+            note: String::new(),
+            created_at: 0,
+        };
+        assert_eq!(
+            resolve_highlight_source_range(md, &exact),
+            Some(exact_start..exact_start + quote.len())
+        );
+        let drifted = Highlight {
+            start: 0,
+            end: 3,
+            ..exact
+        };
+        assert_eq!(
+            resolve_highlight_source_range(md, &drifted),
+            Some(exact_start..exact_start + quote.len())
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn highlight_alpha_is_visible_in_light_and_dark() {
+        let light = highlight_hsla("yellow", false);
+        let dark = highlight_hsla("blue", true);
+        assert!(light.a >= 0.40);
+        assert!(dark.a >= 0.35);
+    }
+}

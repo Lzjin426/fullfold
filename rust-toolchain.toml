@@ -1,0 +1,4 @@
+[toolchain]
+# gpui-pre 0.3.15 用到 String::trim_prefix，该 API 在 Rust 1.100.0 才稳定；
+# 本机默认 stable 仍是 1.94.1，这里按仓库固定 1.100.1。
+channel = "1.100.1"

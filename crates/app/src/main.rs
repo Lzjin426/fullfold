@@ -1,0 +1,3592 @@
+//! Fullfold（tuxia）桌面界面。
+//!
+//! 架构：所有 backend 调用走 `bg` 后台线程，UI 只收发消息；
+//! 全出血 Resurf 风格三栏布局 + 跨平台原生适配 + 完整拖拽归类/右键菜单/快捷键/高清预览闭环。
+
+mod api;
+mod bg;
+mod clipboard;
+mod fake;
+mod hotkey;
+mod motion;
+mod palette;
+mod quiet_cli;
+mod settings;
+mod ui;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use chrono::Local;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::scroll::ScrollbarHandle;
+use gpui_kit::component::{h_flex, Theme, ThemeMode, VirtualListScrollHandle};
+use gpui_kit::*;
+
+use api::*;
+use bg::{Bg, Job, Msg};
+use motion::*;
+use palette::Palette;
+use settings::Settings;
+
+pub(crate) const SIDEBAR_W: f32 = 224.0;
+pub(crate) const SIDEBAR_MIN_W: f32 = 180.0;
+pub(crate) const SIDEBAR_MAX_W: f32 = 360.0;
+/// 剪藏三栏模式中栏默认宽度与可拖动范围
+pub(crate) const CLIP_FEED_W: f32 = 336.0;
+pub(crate) const CLIP_FEED_MIN_W: f32 = 240.0;
+pub(crate) const CLIP_FEED_MAX_W: f32 = 520.0;
+pub(crate) const CLIP_PAD_X: f32 = 8.0;
+pub(crate) const CLIP_CARD_GAP: f32 = 8.0;
+/// macOS 红绿灯右侧水平安全区（x=16 起点 + 52px 宽度 + 16px 对称留白）
+pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 84.0;
+pub(crate) const INSPECTOR_W: f32 = 308.0;
+pub(crate) const MASONRY_BAND: f32 = 800.0;
+pub(crate) const GRID_GAP: f32 = 12.0;
+pub(crate) const GRID_PAD_X: f32 = 16.0;
+pub(crate) const TOP_SAFE_H: f32 = 56.0;
+pub(crate) const TOP_BANNER_EXTRA_H: f32 = 42.0;
+pub(crate) const BOTTOM_SAFE_H: f32 = 72.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneDragKind {
+    Sidebar,
+    ClipFeed,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PaneDrag {
+    pub kind: PaneDragKind,
+    pub start_x: f32,
+    pub start_w: f32,
+}
+
+// ---------- 基础枚举 ----------
+
+/// 顶层工作空间：彻底分离「网页剪藏（三栏阅读）」与「图库（瀑布流素材库）」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppSpace {
+    Clips,
+    Gallery,
+}
+
+impl AppSpace {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AppSpace::Clips => "clips",
+            AppSpace::Gallery => "gallery",
+        }
+    }
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "gallery" => AppSpace::Gallery,
+            _ => AppSpace::Clips,
+        }
+    }
+    pub fn scope(self) -> ScopeFilter {
+        match self {
+            AppSpace::Clips => ScopeFilter::Clips,
+            AppSpace::Gallery => ScopeFilter::Gallery,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewMode {
+    Waterfall,
+    Rows,
+    List,
+}
+
+impl ViewMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            ViewMode::Waterfall => "waterfall",
+            ViewMode::Rows => "rows",
+            ViewMode::List => "list",
+        }
+    }
+    fn from_str(s: &str) -> Self {
+        match s {
+            "rows" => ViewMode::Rows,
+            "list" => ViewMode::List,
+            _ => ViewMode::Waterfall,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum NavSel {
+    All,
+    Unread,
+    Inbox,
+    Archived,
+    Favorites,
+    Highlighted,
+    Uncategorized,
+    Untagged,
+    Tag(String),
+    Folder(String),
+    Trash,
+}
+
+/// 瀑布流卡片位置：逐张放最矮列。
+#[derive(Clone, Copy)]
+pub struct CardPos {
+    pub ix: usize,
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+}
+
+/// 历史快照：导航 + 搜索 + 筛选 + 排序，供 ←→ 回退/前进（≤50 步）。
+#[derive(Clone)]
+pub struct NavSnap {
+    nav: NavSel,
+    text: String,
+    sort: Sort,
+    colors: Vec<String>,
+    exts: Vec<String>,
+    tags: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThemePref {
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemePref {
+    fn as_str(self) -> &'static str {
+        match self {
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+            ThemePref::System => "system",
+        }
+    }
+    fn from_str(s: &str) -> Self {
+        match s {
+            "dark" => ThemePref::Dark,
+            "system" => ThemePref::System,
+            _ => ThemePref::Light,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PopupKind {
+    Filter,
+    ImportMenu,
+    InfoMenu,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditField {
+    Title,
+    Note,
+    Tag,
+    SourceUrl,
+}
+
+// ---------- 拖拽载荷与幽灵视图 ----------
+
+/// 库内素材拖拽载荷：单选或多选整组拖到侧栏文件夹 / 标签 / 收藏 / 回收站。
+#[derive(Clone)]
+pub(crate) struct DragItems {
+    pub ids: Vec<ItemId>,
+    pub label: String,
+}
+
+/// 侧栏文件夹拖拽载荷：调整父子层级。
+#[derive(Clone)]
+pub(crate) struct DragFolder {
+    pub id: FolderId,
+    pub name: String,
+}
+
+pub(crate) struct DragGhost {
+    pub label: String,
+    pub icon: IconName,
+    pub accent: Hsla,
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(30.))
+            .px(px(12.))
+            .gap(px(6.))
+            .rounded(px(15.))
+            .bg(self.accent)
+            .text_color(white())
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.22),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(18.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(ui::widgets::icon_el(self.icon, 13., white()))
+            .child(self.label.clone())
+    }
+}
+
+/// 素材拖拽幽灵：缩略图本体（替代旧文字药丸）。
+/// gpui-pre 把预览左上角锚定在 `鼠标 - 按压点偏移`，即等价于被拖元素的原始位置；
+/// 因此幽灵按「原缩略图盒 × 0.9」绘制、以 pad 内缩居中覆盖原缩略图，
+/// 按压点在图内的相对位置全程不变，起拖无跳变、移动跟手。
+pub(crate) struct DragThumbGhost {
+    /// 可见幽灵尺寸（原盒 × 0.9）
+    pub w: f32,
+    pub h: f32,
+    /// 补偿位移：让幽灵居中覆盖原缩略图在原元素盒中的位置
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub radius: f32,
+    pub thumb: Option<PathBuf>,
+    pub bg: Hsla,
+    pub border: Hsla,
+    pub badge: Hsla,
+    pub count: usize,
+}
+
+impl Render for DragThumbGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut box_el = div()
+            .relative()
+            .w(px(self.w))
+            .h(px(self.h))
+            .rounded(px(self.radius))
+            .bg(self.bg)
+            .border_1()
+            .border_color(self.border)
+            .overflow_hidden()
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.30),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(28.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .children(
+                self.thumb
+                    .as_ref()
+                    .map(|p| img(p.as_path()).size_full().object_fit(ObjectFit::Cover)),
+            );
+        if self.count > 1 {
+            box_el = box_el.child(
+                div()
+                    .absolute()
+                    .bottom(px(7.))
+                    .right(px(7.))
+                    .h(px(18.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .bg(self.badge)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(hsla(0., 0., 1., 0.92))
+                            .child(self.count.to_string()),
+                    ),
+            );
+        }
+        div().pl(px(self.pad_x)).pt(px(self.pad_y)).child(box_el)
+    }
+}
+
+// ---------- 右键上下文菜单 & 弹窗 ----------
+
+#[derive(Clone)]
+pub(crate) enum ContextMenuKind {
+    Item(ItemId),
+    Folder { id: FolderId, name: String },
+    Tag(String),
+    TrashNav,
+}
+
+#[derive(Clone)]
+pub(crate) struct ContextMenu {
+    pub kind: ContextMenuKind,
+    pub pos: Point<Pixels>,
+}
+
+#[derive(Clone)]
+pub(crate) enum DialogKind {
+    NewFolder {
+        parent: Option<FolderId>,
+        parent_name: Option<String>,
+    },
+    NewTag,
+    ConfirmDeleteTag {
+        name: String,
+    },
+    RenameFolder {
+        id: FolderId,
+    },
+    ConfirmDeleteFolder {
+        id: FolderId,
+        name: String,
+    },
+    ConfirmEmptyTrash,
+    ConfirmPurge(Vec<ItemId>),
+}
+
+pub(crate) struct DialogState {
+    pub kind: DialogKind,
+    pub input: Option<Entity<InputState>>,
+    pub _sub: Option<Subscription>,
+    pub anim: Spring,
+    pub closing: bool,
+}
+
+pub(crate) struct UndoTrash {
+    pub ids: Vec<ItemId>,
+    pub at: Instant,
+}
+
+// ---------- 子状态 ----------
+
+pub(crate) enum EditInput {
+    Single(Entity<InputState>),
+    Multi(Entity<TextareaState>),
+}
+
+pub(crate) struct Editing {
+    pub field: EditField,
+    pub input: EditInput,
+    pub _sub: Subscription,
+}
+
+pub(crate) struct PreviewState {
+    pub index: usize,
+    pub zoom: f32,
+    pub pan: Point<Pixels>,
+    pub drag: Option<Point<Pixels>>,
+    pub dragged: bool,
+    pub anim: Tween,
+    pub closing: bool,
+}
+
+/// 阅读页叠层状态：文章元数据 + 正文加载。
+pub(crate) struct ReaderState {
+    pub id: ItemId,
+    pub title: String,
+    pub author: Option<String>,
+    pub published_at: Option<String>,
+    pub source_url: Option<String>,
+    pub reading_min: u32,
+    /// 条目目录（正文图片相对此目录解析）。
+    pub dir: Option<PathBuf>,
+    pub cover: Option<PathBuf>,
+    pub markdown: Option<String>,
+    pub error: Option<String>,
+    pub anim: Tween,
+    pub closing: bool,
+}
+
+/// 文章卡用的轻量元数据缓存条目。
+#[derive(Clone)]
+pub(crate) struct ArticleMeta {
+    pub author: Option<String>,
+    pub published_at: Option<String>,
+    pub reading_min: u32,
+    pub source_url: Option<String>,
+    pub cover: Option<PathBuf>,
+    pub dir: Option<PathBuf>,
+}
+
+pub(crate) struct ImportAnim {
+    pub progress: f32,
+    pub target: f32,
+}
+
+pub(crate) struct Welcome {
+    pub anim: Spring,
+    pub closing: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub can_cancel: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ThumbCache {
+    entries: HashMap<(ItemId, u32), PathBuf>,
+    order: HashMap<u32, VecDeque<ItemId>>,
+    pending: HashSet<(ItemId, u32)>,
+    failed: HashSet<(ItemId, u32)>,
+}
+
+const THUMB_CAP_512: usize = 1000;
+const THUMB_CAP_1024: usize = 48;
+
+impl ThumbCache {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.pending.clear();
+        self.failed.clear();
+    }
+
+    fn get(&mut self, id: &str, px: u32) -> Option<PathBuf> {
+        let key = (id.to_string(), px);
+        let path = self.entries.get(&key).cloned()?;
+        if let Some(q) = self.order.get_mut(&px) {
+            if let Some(pos) = q.iter().position(|x| x == id) {
+                q.remove(pos);
+            }
+            q.push_back(id.to_string());
+        }
+        Some(path)
+    }
+
+    fn insert(&mut self, id: String, px: u32, path: PathBuf) {
+        let key = (id.clone(), px);
+        self.entries.insert(key, path);
+        self.pending.remove(&(id.clone(), px));
+        let q = self.order.entry(px).or_default();
+        q.push_back(id.clone());
+        let cap = if px >= 1024 {
+            THUMB_CAP_1024
+        } else {
+            THUMB_CAP_512
+        };
+        while q.len() > cap {
+            if let Some(old) = q.pop_front() {
+                self.entries.remove(&(old, px));
+            }
+        }
+    }
+
+    fn mark_failed(&mut self, id: &str, px: u32) {
+        self.pending.remove(&(id.to_string(), px));
+        self.failed.insert((id.to_string(), px));
+    }
+}
+
+// ---------- 应用主状态 ----------
+
+pub(crate) struct AppView {
+    pub palette: Palette,
+    pub theme_pref: ThemePref,
+
+    pub bg: Bg,
+    pub is_fake: bool,
+    pub lib: Option<LibraryInfo>,
+    pub welcome: Option<Welcome>,
+    pub thumbs: ThumbCache,
+    pub orig_cache: HashMap<ItemId, PathBuf>,
+    pub orig_pending: HashSet<ItemId>,
+
+    pub space: AppSpace,
+    pub clip_kind_filter: Option<ItemKind>,
+    pub clip_focus_mode: bool,
+    pub clip_reader: Option<ui::reader_pane::ClipReaderState>,
+    pub quiet_dialog: Option<ui::quiet_modal::QuietExportDialog>,
+
+    pub nav: NavSel,
+    pub sort: Sort,
+    pub view_mode: ViewMode,
+    pub tile_scale: f32,
+    pub popup: Option<PopupKind>,
+    pub popup_anchor_left: bool,
+    pub popup_anim: Tween,
+    pub context_menu: Option<ContextMenu>,
+
+    pub search: Entity<InputState>,
+    pub search_focused: bool,
+    pub search_text: String,
+    pub search_open: bool,
+    pub search_dirty_at: Option<Instant>,
+    pub filter_colors: Vec<String>,
+    pub filter_exts: Vec<String>,
+    pub filter_tags: Vec<String>,
+    pub hist: Vec<NavSnap>,
+    pub hist_ix: usize,
+    /// 打开库后的首屏落点待定（计数回来后决定 收件箱 / 全部）。
+    pub landing_pending: bool,
+    pub tags_expanded: bool,
+    pub collapsed_folders: HashSet<FolderId>,
+
+    pub items: Rc<Vec<ItemSummary>>,
+    pub rows: Rc<Vec<Size<Pixels>>>,
+    pub total: usize,
+    pub counts: Counts,
+    pub tags: Vec<TagCount>,
+    pub folders: Vec<Folder>,
+
+    pub selection: Vec<ItemId>,
+    pub anchor_ix: Option<usize>,
+    pub sel_item: Option<(ItemId, Item, Option<Exif>)>,
+    pub sel_items: Vec<Item>,
+
+    pub list_handle: VirtualListScrollHandle,
+    pub sidebar_w: f32,
+    pub clip_feed_w: f32,
+    pub pane_drag: Option<PaneDrag>,
+    pub sidebar_spring: Spring,
+    pub inspector_spring: Spring,
+    pub sidebar_collapsed: bool,
+    pub inspector_collapsed: bool,
+
+    pub layout_sig: (u8, usize, usize, u32, bool),
+    pub mason: Rc<Vec<CardPos>>,
+    pub mason_bands: Rc<Vec<Vec<CardPos>>>,
+    pub mason_h: f32,
+    pub cols: usize,
+    pub tile_w: f32,
+    pub avail_w: f32,
+    pub content_w: f32,
+    pub reset_scroll_pending: bool,
+
+    pub last_frame: Instant,
+    pub hover: HashMap<String, (f32, f32)>,
+    pub thumb_fade: HashMap<ItemId, f32>,
+    pub thumb_faded: HashSet<ItemId>,
+    pub roll_total: RollingNumber,
+    pub view_fade: Tween,
+
+    pub dialog: Option<DialogState>,
+    pub overlay: Option<PreviewState>,
+    pub reader: Option<ReaderState>,
+    /// 本地桥句柄；打开库后启动，换库/退出时 drop 停止。
+    pub bridge: Option<fullfold_bridge::BridgeHandle>,
+    /// 桥启动失败原因（端口全占用等），显示在 ⓘ 菜单里。
+    pub bridge_error: Option<String>,
+    /// 浏览器扩展配对弹层是否打开。
+    pub pair_open: bool,
+    /// 配对弹层「已连接」缓存与上次检查时间。
+    pub pair_connected: bool,
+    pub pair_conn_at: Option<Instant>,
+    /// 桥的 StatusProvider 共享快照（库 ID + 收件箱数）。
+    pub bridge_status: std::sync::Arc<std::sync::Mutex<fullfold_bridge::BridgeStatus>>,
+    /// 文章卡元数据缓存；`None` 表示加载失败（不再重试）。
+    pub article_meta: HashMap<ItemId, Option<ArticleMeta>>,
+    pub article_meta_pending: HashSet<ItemId>,
+    pub undo_trash: Option<UndoTrash>,
+    pub tag_picker_open: bool,
+    pub folder_picker_open: bool,
+    pub editing: Option<Editing>,
+    pub import: Option<ImportAnim>,
+    pub import_hint: Option<(String, Instant)>,
+    pub exif_open: bool,
+    pub clipboard_hint: Option<(String, Instant)>,
+    /// 外部文件拖入的路径数（0 = 无拖放高亮）
+    pub drag_count: usize,
+    /// 全局捕获热键注册结果（false = 被占用，已提示）。
+    pub capture_hotkey_ok: bool,
+    /// 当前导入是否来自全局捕获（决定完成 toast 文案）。
+    pub capture_import_pending: bool,
+
+    pub query_gen: u64,
+    pub query_clear_on_apply: bool,
+    pub pending_deleted_folder: Option<FolderId>,
+
+    pub grid_focus: FocusHandle,
+    focused_once: bool,
+
+    pub perf_on: bool,
+    pub frame_dts: VecDeque<Duration>,
+    pub frames_since_report: usize,
+
+    subscriptions: Vec<Subscription>,
+    pub settings: Settings,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+    boot: Instant,
+    ready_logged: bool,
+}
+
+impl AppView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let bg = Bg::start();
+        let settings = settings::load();
+        let fake = std::env::var("FULLFOLD_FAKE").ok().as_deref() == Some("1");
+        let theme_pref = ThemePref::from_str(&settings.theme);
+        apply_theme(theme_pref, cx);
+        let palette = resolve_palette(theme_pref, cx);
+        let space = AppSpace::from_str(&settings.space);
+        let view_mode = ViewMode::from_str(&settings.view_mode);
+        let tile_scale = (settings.tile_scale as f32).clamp(140.0, 360.0);
+        let sidebar_w = (settings.sidebar_width as f32).clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+        let clip_feed_w = (settings.clip_feed_width as f32).clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W);
+
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、备注、标签、文件名…"));
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(&search, window, {
+            let search = search.clone();
+            move |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let next = search.read(cx).value().to_string();
+                    if next != this.search_text {
+                        this.search_text = next;
+                        this.search_dirty_at = Some(Instant::now());
+                        this.request_query(true);
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    if this.search_dirty_at.take().is_some() {
+                        this.hist_push();
+                    }
+                    this.dismiss_search_bar(window, cx);
+                }
+                InputEvent::Focus => this.search_focused = true,
+                InputEvent::Blur => this.search_focused = false,
+                _ => {}
+            }
+        }));
+
+        let mut app = Self {
+            palette,
+            theme_pref,
+            bg,
+            is_fake: fake,
+            lib: None,
+            welcome: None,
+            thumbs: ThumbCache::default(),
+            orig_cache: HashMap::new(),
+            orig_pending: HashSet::new(),
+            space,
+            clip_kind_filter: None,
+            clip_focus_mode: false,
+            clip_reader: None,
+            quiet_dialog: None,
+            nav: NavSel::All,
+            sort: Sort::AddedDesc,
+            view_mode,
+            tile_scale,
+            popup: None,
+            popup_anchor_left: false,
+            popup_anim: Tween::new(0.0),
+            context_menu: None,
+            search,
+            search_focused: false,
+            search_text: String::new(),
+            search_open: false,
+            search_dirty_at: None,
+            filter_colors: Vec::new(),
+            filter_exts: Vec::new(),
+            filter_tags: Vec::new(),
+            hist: Vec::new(),
+            hist_ix: 0,
+            landing_pending: false,
+            tags_expanded: false,
+            collapsed_folders: HashSet::new(),
+            items: Rc::new(Vec::new()),
+            rows: Rc::new(Vec::new()),
+            total: 0,
+            counts: Counts::default(),
+            tags: Vec::new(),
+            folders: Vec::new(),
+            selection: Vec::new(),
+            anchor_ix: None,
+            sel_item: None,
+            sel_items: Vec::new(),
+            list_handle: VirtualListScrollHandle::new(),
+            sidebar_w,
+            clip_feed_w,
+            pane_drag: None,
+            sidebar_spring: Spring::new(sidebar_w),
+            inspector_spring: Spring::new(0.0),
+            sidebar_collapsed: false,
+            inspector_collapsed: true,
+            layout_sig: (255, 0, 0, 0, false),
+            mason: Rc::new(Vec::new()),
+            mason_bands: Rc::new(Vec::new()),
+            mason_h: 0.0,
+            cols: 4,
+            tile_w: 210.0,
+            avail_w: 900.0,
+            content_w: 932.0,
+            reset_scroll_pending: false,
+            last_frame: Instant::now(),
+            hover: HashMap::new(),
+            thumb_fade: HashMap::new(),
+            thumb_faded: HashSet::new(),
+            roll_total: RollingNumber::new(0),
+            view_fade: Tween::new(1.0),
+            dialog: None,
+            overlay: None,
+            reader: None,
+            bridge: None,
+            bridge_error: None,
+            pair_open: false,
+            pair_connected: false,
+            pair_conn_at: None,
+            bridge_status: std::sync::Arc::new(std::sync::Mutex::new(
+                fullfold_bridge::BridgeStatus::default(),
+            )),
+            article_meta: HashMap::new(),
+            article_meta_pending: HashSet::new(),
+            undo_trash: None,
+            tag_picker_open: false,
+            folder_picker_open: false,
+            editing: None,
+            import: None,
+            import_hint: None,
+            exif_open: false,
+            clipboard_hint: None,
+            drag_count: 0,
+            capture_hotkey_ok: true,
+            capture_import_pending: false,
+            query_gen: 0,
+            query_clear_on_apply: true,
+            pending_deleted_folder: None,
+            grid_focus: cx.focus_handle(),
+            focused_once: false,
+            perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
+            frame_dts: VecDeque::with_capacity(240),
+            frames_since_report: 0,
+            subscriptions: Vec::new(),
+            settings,
+            viewport_w: 1280.0,
+            viewport_h: 820.0,
+            boot: Instant::now(),
+            ready_logged: false,
+        };
+        app.subscriptions = subs;
+
+        // 全局捕获热键：独立线程注册 Ctrl+Alt+V，命中后在 UI 线程读剪贴板走导入管线。
+        let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
+        hotkey::spawn(hot_tx);
+        cx.spawn(async move |this, cx| {
+            while let Ok(ev) = hot_rx.recv().await {
+                match ev {
+                    hotkey::HotkeyEvent::Registered(ok) => {
+                        this.update(cx, |this, cx| {
+                            this.capture_hotkey_ok = ok;
+                            if !ok {
+                                this.show_notice("全局捕获快捷键被占用".into());
+                                cx.notify();
+                            }
+                        });
+                    }
+                    hotkey::HotkeyEvent::Pressed => {
+                        this.update(cx, |this, cx| {
+                            this.handle_global_capture(cx);
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+
+        if fake {
+            app.bg.send(Job::SetFake);
+        } else if let Some(last) = app.settings.last.clone() {
+            app.bg.send(Job::Open {
+                path: PathBuf::from(last),
+            });
+        } else {
+            app.open_welcome(false);
+        }
+        app
+    }
+
+    pub fn save_preferences(&mut self) {
+        if self.is_fake {
+            return;
+        }
+        self.settings.theme = self.theme_pref.as_str().to_string();
+        self.settings.space = self.space.as_str().to_string();
+        self.settings.view_mode = self.view_mode.as_str().to_string();
+        self.settings.tile_scale = self.tile_scale.round().clamp(140.0, 360.0) as u32;
+        self.settings.sidebar_width = self
+            .sidebar_w
+            .round()
+            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W) as u32;
+        self.settings.clip_feed_width = self
+            .clip_feed_w
+            .round()
+            .clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W) as u32;
+        settings::save(&self.settings);
+    }
+
+    pub fn set_space(&mut self, next: AppSpace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space == next {
+            return;
+        }
+        self.space = next;
+        self.clip_focus_mode = false;
+        self.context_menu = None;
+        self.popup = None;
+        // 剪藏与图库的文件夹和标签互相隔离，切换空间时重置跨空间的导航与筛选
+        if matches!(
+            self.nav,
+            NavSel::Unread | NavSel::Highlighted | NavSel::Folder(_) | NavSel::Tag(_)
+        ) {
+            self.nav = NavSel::All;
+        }
+        self.filter_tags.clear();
+        self.filter_colors.clear();
+        self.filter_exts.clear();
+        if next == AppSpace::Clips {
+            // 剪藏三栏默认收起右侧检查器（按需悬浮展开）
+            self.inspector_collapsed = true;
+            self.inspector_spring.set(0.0);
+        }
+        self.layout_sig = (255, 0, 0, 0, false);
+        self.reset_scroll_pending = true;
+        self.save_preferences();
+        self.refresh_stats();
+        self.request_query(true);
+        self.restart_view_fade();
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn has_top_banner(&self) -> bool {
+        (self.space == AppSpace::Clips && self.search_open)
+            || self.nav == NavSel::Trash
+            || self.has_active_filters()
+    }
+
+    pub fn has_active_filters(&self) -> bool {
+        !self.search_text.trim().is_empty()
+            || !self.filter_tags.is_empty()
+            || !self.filter_colors.is_empty()
+            || !self.filter_exts.is_empty()
+    }
+
+    pub fn current_folder_id(&self) -> Option<FolderId> {
+        match &self.nav {
+            NavSel::Folder(id) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    // ---------- 库与欢迎层 ----------
+
+    pub fn open_welcome(&mut self, can_cancel: bool) {
+        if self.welcome.is_some() {
+            if let Some(w) = &mut self.welcome {
+                w.can_cancel = can_cancel;
+                w.busy = false;
+                w.error = None;
+            }
+            return;
+        }
+        let mut anim = Spring::new(0.0);
+        anim.set(1.0);
+        self.welcome = Some(Welcome {
+            anim,
+            closing: false,
+            busy: false,
+            error: None,
+            can_cancel,
+        });
+    }
+
+    pub fn close_welcome(&mut self) {
+        if let Some(w) = &mut self.welcome {
+            if w.can_cancel {
+                w.closing = true;
+                w.anim.set(0.0);
+            }
+        }
+    }
+
+    fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.bg.root = Some(info.root.clone());
+        self.lib = Some(info.clone());
+        self.thumbs.clear();
+        self.orig_cache.clear();
+        self.orig_pending.clear();
+        self.items = Rc::new(Vec::new());
+        self.total = 0;
+        self.selection.clear();
+        self.anchor_ix = None;
+        self.sel_item = None;
+        self.sel_items.clear();
+        self.overlay = None;
+        self.reader = None;
+        self.clip_reader = None;
+        self.quiet_dialog = None;
+        self.article_meta.clear();
+        self.article_meta_pending.clear();
+        self.thumb_fade.clear();
+        self.thumb_faded.clear();
+        self.dialog = None;
+        self.editing = None;
+        self.context_menu = None;
+        self.undo_trash = None;
+        self.collapsed_folders.clear();
+        self.clip_focus_mode = false;
+        self.clip_kind_filter = None;
+        if self.space == AppSpace::Clips {
+            self.inspector_collapsed = true;
+            self.inspector_spring.set(0.0);
+        }
+        self.nav = NavSel::All;
+        // 首屏落点：计数回来后收件箱有货则切到收件箱，否则留在全部。
+        self.landing_pending = true;
+        self.search_open = false;
+        self.search_focused = false;
+        self.search_dirty_at = None;
+        self.search_text.clear();
+        let search = self.search.clone();
+        search.update(cx, |state, cx| state.set_value("", window, cx));
+        self.filter_colors.clear();
+        self.filter_exts.clear();
+        self.filter_tags.clear();
+        self.hist.clear();
+        self.hist_ix = 0;
+        self.hist_push();
+        self.layout_sig = (255, 0, 0, 0, false);
+        self.reset_scroll_pending = true;
+        self.roll_total = RollingNumber::new(0);
+        if !self.is_fake {
+            self.settings.remember(&info.root.display().to_string());
+            self.save_preferences();
+        }
+        self.request_query(true);
+        self.refresh_stats();
+        self.start_bridge(&info.root, &info.id);
+        if let Some(w) = &mut self.welcome {
+            w.closing = true;
+            w.anim.set(0.0);
+        }
+    }
+
+    // ---------- 本地桥（浏览器扩展） ----------
+
+    /// 打开库后启动桥；换库时旧句柄 drop 自动停，失败只记状态不崩。
+    fn start_bridge(&mut self, root: &std::path::Path, lib_id: &str) {
+        self.bridge = None;
+        self.bridge_error = None;
+        if let Ok(mut st) = self.bridge_status.lock() {
+            st.library = Some(lib_id.to_string());
+        }
+        let pair_code = fullfold_bridge::generate_pair_code();
+        let (capture_tx, capture_rx) =
+            std::sync::mpsc::channel::<fullfold_bridge::CaptureRequest>();
+        let (job_tx, pending) = self.bg.forwarder();
+        let _ = std::thread::Builder::new()
+            .name("fullfold-bridge-relay".into())
+            .spawn(move || {
+                while let Ok(req) = capture_rx.recv() {
+                    pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let _ = job_tx.send(Job::SaveCapture {
+                        payload: req.payload,
+                        reply: req.reply,
+                    });
+                }
+            });
+        let status = self.bridge_status.clone();
+        let shared_backend = self.bg.shared_backend.clone();
+        struct AppBridgeProvider {
+            status: std::sync::Arc<std::sync::Mutex<fullfold_bridge::BridgeStatus>>,
+            backend: std::sync::Arc<std::sync::Mutex<Option<bg::SharedBackend>>>,
+        }
+        impl fullfold_bridge::StatusProvider for AppBridgeProvider {
+            fn status(&self) -> fullfold_bridge::BridgeStatus {
+                let mut st = self
+                    .status
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                if let Some(b) = self.backend.lock().ok().and_then(|g| g.clone()) {
+                    if let Ok(fs) = b.folders_for(Some(ScopeFilter::Clips)) {
+                        st.folders = fs
+                            .into_iter()
+                            .map(|f| fullfold_bridge::BridgeFolder {
+                                id: f.id,
+                                name: f.name,
+                                parent: f.parent,
+                            })
+                            .collect();
+                    }
+                    if let Ok(ts) = b.tags_for(Some(ScopeFilter::Clips)) {
+                        st.tags = ts.into_iter().map(|t| t.name).collect();
+                    }
+                }
+                st
+            }
+            fn check_url(&self, url: &str) -> Option<String> {
+                let b = self.backend.lock().ok()?.clone()?;
+                b.find_by_source_url(url).ok().flatten()
+            }
+        }
+        let provider: std::sync::Arc<dyn fullfold_bridge::StatusProvider> =
+            std::sync::Arc::new(AppBridgeProvider {
+                status,
+                backend: shared_backend,
+            });
+        let config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
+            .with_token_path(fullfold_bridge::token_path_for(root));
+        match fullfold_bridge::start(config) {
+            Ok(handle) => {
+                println!("BRIDGE listening on {}", handle.addr());
+                self.bridge = Some(handle);
+            }
+            Err(error) => {
+                self.bridge_error = Some(format!("本地桥启动失败：{error}"));
+            }
+        }
+    }
+
+    /// 打开配对弹层：每次打开都生成新码（旧码随关闭失效）。
+    pub fn open_pair_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = &self.bridge {
+            handle.refresh_pair_code();
+            self.pair_open = true;
+            self.pair_conn_at = None;
+        } else {
+            self.pair_open = true;
+            self.pair_conn_at = None;
+        }
+        cx.notify();
+    }
+
+    /// 关闭配对弹层：立即作废当前展示的配对码。
+    pub fn close_pair_dialog(&mut self) {
+        if self.pair_open {
+            self.pair_open = false;
+            if let Some(handle) = &self.bridge {
+                handle.refresh_pair_code();
+            }
+        }
+    }
+
+    /// 已连接判定：本进程配对用过，或库内 token 文件已有 token。
+    pub fn pair_connected_now(&mut self) -> bool {
+        let Some(handle) = &self.bridge else {
+            return false;
+        };
+        let used = handle.pair_code().used;
+        let token_present = self
+            .lib
+            .as_ref()
+            .map(|info| fullfold_bridge::token_path_for(&info.root))
+            .filter(|path| path.is_file())
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .map(|v| {
+                v.get("tokens")
+                    .and_then(|t| t.as_array())
+                    .map(|arr| !arr.is_empty())
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        used || token_present
+    }
+
+    // ---------- 消息处理 ----------
+
+    fn pump_bg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        loop {
+            match self.bg.rx.try_recv() {
+                Ok(msg) => self.handle_msg(msg, window, cx),
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn handle_msg(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        match msg {
+            Msg::Opened(Ok(info)) => {
+                println!(
+                    "OPENED {} in {}ms",
+                    info.root.display(),
+                    self.boot.elapsed().as_millis()
+                );
+                self.attach_library(info, window, cx);
+            }
+            Msg::Opened(Err(e)) => {
+                if self.welcome.is_none() {
+                    self.open_welcome(self.lib.is_some());
+                }
+                if let Some(w) = &mut self.welcome {
+                    w.busy = false;
+                    w.error = Some(e);
+                }
+            }
+            Msg::Query { generation, page } => {
+                if generation == self.query_gen {
+                    match page {
+                        Ok(page) => {
+                            self.total = page.total;
+                            self.items = Rc::new(page.items);
+                            self.roll_total.set(self.total);
+                            if self.query_clear_on_apply {
+                                self.selection.clear();
+                                self.anchor_ix = None;
+                                self.sel_item = None;
+                                self.sel_items.clear();
+                                self.tag_picker_open = false;
+                                self.folder_picker_open = false;
+                            } else {
+                                // 保留仍然存在于当前视图中的选中项
+                                let valid: HashSet<&str> =
+                                    self.items.iter().map(|i| i.id.as_str()).collect();
+                                self.selection.retain(|id| valid.contains(id.as_str()));
+                                if self.selection.is_empty() {
+                                    self.sel_item = None;
+                                    self.sel_items.clear();
+                                }
+                            }
+                            self.layout_sig = (255, 0, 0, 0, false);
+                            // 剪藏三栏模式下：若当前右栏无内容（或当前项已不在列表），自动打开首条剪藏
+                            if self.space == AppSpace::Clips {
+                                let cur_valid = self
+                                    .clip_reader
+                                    .as_ref()
+                                    .map(|c| self.items.iter().any(|i| i.id == c.id))
+                                    .unwrap_or(false);
+                                if !cur_valid {
+                                    if let Some(first) = self.items.first().cloned() {
+                                        self.selection = vec![first.id.clone()];
+                                        self.anchor_ix = Some(0);
+                                        self.load_selection();
+                                        self.open_clip_in_pane(first.id);
+                                    } else {
+                                        self.clip_reader = None;
+                                    }
+                                }
+                            }
+                            if !self.ready_logged {
+                                self.ready_logged = true;
+                                println!(
+                                    "READY total={} in {}ms",
+                                    self.total,
+                                    self.boot.elapsed().as_millis()
+                                );
+                            }
+                        }
+                        Err(e) => self.show_notice(e),
+                    }
+                }
+            }
+            Msg::Counts(Ok(c)) => {
+                let inbox = c.inbox;
+                self.counts = c;
+                if let Ok(mut st) = self.bridge_status.lock() {
+                    st.inbox = inbox;
+                }
+                if self.landing_pending {
+                    self.landing_pending = false;
+                    if inbox > 0 {
+                        self.nav = NavSel::Inbox;
+                        self.request_query(true);
+                        self.hist_push();
+                        self.reset_scroll_pending = true;
+                    }
+                }
+            }
+            Msg::Tags(Ok(t)) => {
+                if let Ok(mut st) = self.bridge_status.lock() {
+                    st.tags = t.iter().map(|tc| tc.name.clone()).collect();
+                }
+                self.tags = t;
+            }
+            Msg::Folders(Ok(f)) => {
+                if let Ok(mut st) = self.bridge_status.lock() {
+                    st.folders = f
+                        .iter()
+                        .map(|fld| fullfold_bridge::BridgeFolder {
+                            id: fld.id.clone(),
+                            name: fld.name.clone(),
+                            parent: fld.parent.clone(),
+                        })
+                        .collect();
+                }
+                self.folders = f;
+            }
+            Msg::Counts(Err(e)) | Msg::Tags(Err(e)) | Msg::Folders(Err(e)) => {
+                self.show_notice(e);
+            }
+            Msg::Item { id, item, exif } => {
+                if self.selection.first().map(|s| s == &id).unwrap_or(false) {
+                    match item {
+                        Ok(it) => self.sel_item = Some((id, it, exif.and_then(|e| e.ok()))),
+                        Err(e) => {
+                            self.show_notice(e);
+                            self.sel_item = None;
+                        }
+                    }
+                }
+            }
+            Msg::ArticleMeta { id, result } => {
+                self.article_meta_pending.remove(&id);
+                match result {
+                    Ok((item, dir)) => {
+                        let cover = item.cover.as_ref().and_then(|rel| {
+                            dir.as_ref().map(|d| d.join(rel.replace('\\', "/")))
+                        });
+                        let meta = ArticleMeta {
+                            author: item.author.clone(),
+                            published_at: item.published_at.clone(),
+                            reading_min: item.reading_min,
+                            source_url: item.source_url.clone(),
+                            cover,
+                            dir,
+                        };
+                        if let Some(rd) = &mut self.reader {
+                            if rd.id == id {
+                                rd.author = meta.author.clone();
+                                rd.published_at = meta.published_at.clone();
+                                rd.source_url = meta.source_url.clone();
+                                rd.reading_min = meta.reading_min;
+                                rd.dir = meta.dir.clone();
+                                rd.cover = meta.cover.clone();
+                            }
+                        }
+                        self.article_meta.insert(id, Some(meta));
+                    }
+                    Err(_) => {
+                        self.article_meta.insert(id, None);
+                    }
+                }
+            }
+            Msg::ArticleDoc { id, markdown } => {
+                if let Some(rd) = &mut self.reader {
+                    if rd.id == id {
+                        match markdown {
+                            Ok(text) => {
+                                rd.markdown = Some(text);
+                                rd.error = None;
+                            }
+                            Err(e) => {
+                                rd.markdown = None;
+                                rd.error = Some(e);
+                            }
+                        }
+                    }
+                }
+            }
+            Msg::ArticleFull {
+                id,
+                item,
+                dir,
+                markdown,
+                snapshot,
+            } => {
+                self.apply_article_full(id, item, dir, markdown, snapshot, cx);
+            }
+            Msg::QuietDone(result) => match result {
+                Ok(path) => self.show_notice(format!("已导出 {}", path.display())),
+                Err(e) => self.show_notice(format!("导出失败：{e}")),
+            },
+            Msg::QuietLibraries(res) => self.handle_quiet_libraries(res),
+            Msg::QuietFolders { library, result } => self.handle_quiet_folders(library, result),
+            Msg::QuietFolderCreated { library, result } => {
+                self.handle_quiet_folder_created(library, result);
+            }
+            Msg::QuietCliDone(res) => self.handle_quiet_cli_done(res),
+            Msg::CaptureSaved {
+                accepted,
+                duplicates,
+            } => {
+                let msg = if duplicates > 0 {
+                    format!("已收入收件箱 {accepted} 项，重复 {duplicates} 项")
+                } else {
+                    format!("已收入收件箱 {accepted} 项")
+                };
+                self.show_notice(msg);
+                self.refresh_stats();
+                self.request_query(false);
+            }
+            Msg::Items(items) => {
+                self.sel_items = items;
+            }
+            Msg::Patched { id, result } => match result {
+                Ok(item) => {
+                    // 同步更新单选详情、多选列表与画廊卡片（确保星标/标题立即同步）
+                    if matches!(&self.sel_item, Some((cur, _, _)) if cur == &id) {
+                        let exif = self.sel_item.as_ref().and_then(|(_, _, e)| e.clone());
+                        self.sel_item = Some((id.clone(), item.clone(), exif));
+                    }
+                    if let Some(slot) = self.sel_items.iter_mut().find(|i| i.id == id) {
+                        *slot = item.clone();
+                    }
+                    if let Some(slot) = Rc::make_mut(&mut self.items)
+                        .iter_mut()
+                        .find(|i| i.id == id)
+                    {
+                        slot.title = item.title.clone();
+                        slot.favorite = item.favorite;
+                        slot.read = item.read;
+                        slot.highlight_count = item.highlights.len();
+                        slot.tags = item.tags.clone();
+                    }
+                    let mut sync_hl = false;
+                    if let Some(clip) = &mut self.clip_reader {
+                        if clip.id == id {
+                            let prev_hl = clip
+                                .item
+                                .as_ref()
+                                .map(|i| i.highlights.clone())
+                                .unwrap_or_default();
+                            sync_hl = prev_hl != item.highlights;
+                            clip.item = Some(item.clone());
+                        }
+                    }
+                    if sync_hl {
+                        self.sync_clip_highlights(cx);
+                    }
+                    self.refresh_stats();
+                    if self.edit_may_change_view() {
+                        self.request_query(false);
+                    }
+                }
+                Err(e) => self.show_notice(e),
+            },
+            Msg::OpDone { what, result } => match result {
+                Ok(()) => {
+                    self.refresh_stats();
+                    match what {
+                        "trash" | "restore" | "purge" | "empty_trash" => {
+                            self.request_query(true);
+                        }
+                        "patch_many" => {
+                            self.load_selection();
+                            self.request_query(false);
+                        }
+                        "delete_folder" => {
+                            if let Some(del_id) = self.pending_deleted_folder.take() {
+                                if self.nav == NavSel::Folder(del_id) {
+                                    self.nav = NavSel::All;
+                                    self.reset_scroll_pending = true;
+                                }
+                            }
+                            self.load_selection();
+                            self.request_query(false);
+                        }
+                        "create_folder"
+                        | "rename_folder"
+                        | "move_folder"
+                        | "create_tag"
+                        | "delete_tag" => {
+                            self.load_selection();
+                            self.request_query(false);
+                        }
+                        _ => {
+                            if self.edit_may_change_view() {
+                                self.request_query(false);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.pending_deleted_folder = None;
+                    self.show_notice(e);
+                }
+            },
+            Msg::ImportProgress(p) => {
+                if let Some(im) = &mut self.import {
+                    if p.total > 0 {
+                        im.target = (p.done as f32 / p.total as f32).clamp(0.0, 1.0);
+                    } else {
+                        im.target = (im.target + 0.07).min(0.9);
+                    }
+                }
+            }
+            Msg::ImportDone(result) => {
+                self.import = None;
+                match result {
+                    Ok(report) => {
+                        let msg = if std::mem::take(&mut self.capture_import_pending) {
+                            if report.failed.is_empty() {
+                                format!(
+                                    "已收入收件箱 {} 项，重复 {} 项",
+                                    report.imported, report.duplicates
+                                )
+                            } else {
+                                format!(
+                                    "已收入收件箱 {} 项，重复 {} 项，失败 {} 项",
+                                    report.imported,
+                                    report.duplicates,
+                                    report.failed.len()
+                                )
+                            }
+                        } else if report.duplicates == 0 && report.failed.is_empty() {
+                            format!("已导入 {} 张素材", report.imported)
+                        } else {
+                            format!(
+                                "导入完成：新增 {}，重复 {}，失败 {}",
+                                report.imported,
+                                report.duplicates,
+                                report.failed.len()
+                            )
+                        };
+                        self.show_notice(msg);
+                        self.refresh_stats();
+                        self.request_query(false);
+                    }
+                    Err(e) => self.show_notice(e),
+                }
+            }
+            Msg::Thumb { id, px, path } => match path {
+                Ok(p) => self.thumbs.insert(id, px, p),
+                Err(_) => self.thumbs.mark_failed(&id, px),
+            },
+            Msg::OriginalPath { id, path } => {
+                self.orig_pending.remove(&id);
+                if let Ok(p) = path {
+                    self.orig_cache.insert(id, p);
+                }
+            }
+            Msg::CopyReady {
+                paths,
+                image_bytes,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.show_notice(err);
+                } else if let Some((bytes, ext)) = image_bytes {
+                    let fmt = match ext.as_str() {
+                        "jpg" | "jpeg" => ImageFormat::Jpeg,
+                        "gif" => ImageFormat::Gif,
+                        "webp" => ImageFormat::Webp,
+                        "bmp" => ImageFormat::Bmp,
+                        "tif" | "tiff" => ImageFormat::Tiff,
+                        _ => ImageFormat::Png,
+                    };
+                    let img = Image::from_bytes(fmt, bytes);
+                    cx.write_to_clipboard(ClipboardItem::new_image(&img));
+                    self.show_notice("已复制原图到剪贴板".into());
+                } else if !paths.is_empty() {
+                    let joined = paths
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    cx.write_to_clipboard(ClipboardItem::new_string(joined));
+                    self.show_notice(format!("已复制 {} 个文件路径到剪贴板", paths.len()));
+                }
+            }
+            Msg::Notice(msg) => self.show_notice(msg),
+            Msg::Rescanned(result) => {
+                self.show_notice(match result {
+                    Ok(()) => "图库扫描完成".to_string(),
+                    Err(e) => e,
+                });
+                self.request_query(false);
+                self.refresh_stats();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn show_notice(&mut self, msg: String) {
+        self.import_hint = Some((msg, Instant::now()));
+    }
+
+    fn edit_may_change_view(&self) -> bool {
+        !self.search_text.trim().is_empty()
+            || matches!(self.sort, Sort::TitleAsc | Sort::TitleDesc)
+            || matches!(
+                self.nav,
+                NavSel::Unread
+                    | NavSel::Inbox
+                    | NavSel::Archived
+                    | NavSel::Favorites
+                    | NavSel::Highlighted
+                    | NavSel::Uncategorized
+                    | NavSel::Untagged
+                    | NavSel::Tag(_)
+                    | NavSel::Folder(_)
+            )
+            || !self.filter_colors.is_empty()
+            || !self.filter_exts.is_empty()
+            || !self.filter_tags.is_empty()
+    }
+
+    pub fn refresh_stats(&mut self) {
+        let scope = Some(self.space.scope());
+        self.bg.send(Job::Counts(scope));
+        self.bg.send(Job::Tags(scope));
+        self.bg.send(Job::Folders(scope));
+    }
+
+    pub fn start_import_into(&mut self, sources: Vec<ImportSource>, folder: Option<FolderId>) {
+        self.import = Some(ImportAnim {
+            progress: 0.0,
+            target: 0.02,
+        });
+        self.import_hint = None;
+        self.bg.send(Job::ImportInto { sources, folder });
+    }
+
+    pub fn import_from_clipboard(&mut self, folder: Option<FolderId>, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            self.show_notice("剪贴板里没有图片或文件".into());
+            return;
+        };
+        let stamp = Local::now().format("%Y%m%d-%H%M%S");
+        let mut sources: Vec<ImportSource> = Vec::new();
+        for (idx, entry) in item.entries().iter().enumerate() {
+            match entry {
+                ClipboardEntry::Image(img) => {
+                    let ext = if img.format() == ImageFormat::Jpeg {
+                        "jpg"
+                    } else {
+                        "png"
+                    };
+                    let suffix = if idx == 0 {
+                        String::new()
+                    } else {
+                        format!("-{}", idx + 1)
+                    };
+                    sources.push(ImportSource::Bytes {
+                        bytes: img.bytes().to_vec(),
+                        filename: format!("剪贴板_{stamp}{suffix}.{ext}"),
+                    });
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    sources.push(ImportSource::Paths(paths.paths().to_vec()));
+                }
+                _ => {}
+            }
+        }
+        if sources.is_empty() {
+            self.show_notice("剪贴板里没有可导入的图片".into());
+        } else {
+            self.start_import_into(sources, folder);
+        }
+    }
+
+    /// 全局捕获（Ctrl+Alt+V）：图片字节或图片路径 → 导入当前库（默认收入收件箱）。
+    /// 文本 / 空剪贴板只提示；不改窗口焦点、不前置。
+    pub fn handle_global_capture(&mut self, cx: &mut Context<Self>) {
+        if self.lib.is_none() {
+            self.show_notice("先打开一个图库".into());
+            cx.notify();
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            self.show_notice("剪贴板里没有图片".into());
+            cx.notify();
+            return;
+        };
+        let stamp = Local::now().format("%Y%m%d-%H%M%S");
+        let mut sources: Vec<ImportSource> = Vec::new();
+        for (idx, entry) in item.entries().iter().enumerate() {
+            match entry {
+                ClipboardEntry::Image(img) => {
+                    let ext = if img.format() == ImageFormat::Jpeg {
+                        "jpg"
+                    } else {
+                        "png"
+                    };
+                    let suffix = if idx == 0 {
+                        String::new()
+                    } else {
+                        format!("-{}", idx + 1)
+                    };
+                    sources.push(ImportSource::Bytes {
+                        bytes: img.bytes().to_vec(),
+                        filename: format!("剪贴板_{stamp}{suffix}.{ext}"),
+                    });
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    sources.push(ImportSource::Paths(paths.paths().to_vec()));
+                }
+                _ => {}
+            }
+        }
+        if sources.is_empty() {
+            self.show_notice("剪贴板里没有图片".into());
+            cx.notify();
+            return;
+        }
+        self.capture_import_pending = true;
+        self.start_import_into(sources, None);
+        cx.notify();
+    }
+
+    // ---------- 通用动作（供快捷键 / 右键菜单 / 检查器 / 预览复用） ----------
+
+    pub fn trash_items(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let count = ids.len();
+        self.undo_trash = Some(UndoTrash {
+            ids: ids.clone(),
+            at: Instant::now(),
+        });
+        self.selection.retain(|s| !ids.contains(s));
+        self.load_selection();
+        self.bg.send(Job::Trash(ids));
+        self.show_notice(format!("已将 {count} 项移入回收站"));
+        cx.notify();
+    }
+
+    pub fn undo_last_trash(&mut self, cx: &mut Context<Self>) {
+        if let Some(u) = self.undo_trash.take() {
+            self.bg.send(Job::Restore(u.ids));
+            self.show_notice("已撤回删除并恢复到图库".into());
+            cx.notify();
+        }
+    }
+
+    /// 批量改状态（收件箱整理 / 归档 / 取消归档）。
+    /// 先发补丁再发查询：后台线程 FIFO，查询一定看到新状态。
+    pub fn set_status_for(
+        &mut self,
+        ids: Vec<ItemId>,
+        status: ItemStatus,
+        toast: String,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let patch = Patch {
+            status: Some(status),
+            ..Default::default()
+        };
+        if ids.len() == 1 {
+            self.bg.send(Job::Patch {
+                id: ids[0].clone(),
+                patch,
+            });
+        } else {
+            self.bg.send(Job::PatchMany { ids, patch });
+        }
+        self.selection.clear();
+        self.load_selection();
+        self.request_query(true);
+        self.show_notice(toast);
+        cx.notify();
+    }
+
+    pub fn toggle_favorite_for(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let all_fav = ids.iter().all(|id| {
+            self.items
+                .iter()
+                .find(|i| &i.id == id)
+                .map(|i| i.favorite)
+                .unwrap_or(false)
+        });
+        let next = !all_fav;
+        // 乐观更新本地视图星标
+        {
+            let list = Rc::make_mut(&mut self.items);
+            for it in list.iter_mut() {
+                if ids.contains(&it.id) {
+                    it.favorite = next;
+                }
+            }
+        }
+        if let Some((cur_id, cur_item, _)) = &mut self.sel_item {
+            if ids.contains(cur_id) {
+                cur_item.favorite = next;
+            }
+        }
+        if let Some(clip) = &mut self.clip_reader {
+            if ids.contains(&clip.id) {
+                if let Some(it) = &mut clip.item {
+                    it.favorite = next;
+                }
+            }
+        }
+        let patch = Patch {
+            favorite: Some(next),
+            ..Default::default()
+        };
+        if ids.len() == 1 {
+            self.bg.send(Job::Patch {
+                id: ids[0].clone(),
+                patch,
+            });
+        } else {
+            self.bg.send(Job::PatchMany { ids, patch });
+        }
+        cx.notify();
+    }
+
+    pub fn set_read_for(
+        &mut self,
+        ids: Vec<ItemId>,
+        read: bool,
+        show_toast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        {
+            let list = Rc::make_mut(&mut self.items);
+            for it in list.iter_mut() {
+                if ids.contains(&it.id) {
+                    it.read = read;
+                }
+            }
+        }
+        if let Some((cur_id, cur_item, _)) = &mut self.sel_item {
+            if ids.contains(cur_id) {
+                cur_item.read = read;
+            }
+        }
+        if let Some(clip) = &mut self.clip_reader {
+            if ids.contains(&clip.id) {
+                if let Some(it) = &mut clip.item {
+                    it.read = read;
+                }
+            }
+        }
+        let patch = Patch {
+            read: Some(read),
+            ..Default::default()
+        };
+        if ids.len() == 1 {
+            self.bg.send(Job::Patch {
+                id: ids[0].clone(),
+                patch,
+            });
+        } else {
+            self.bg.send(Job::PatchMany { ids, patch });
+        }
+        if show_toast {
+            self.show_notice(if read {
+                "已标为已读".into()
+            } else {
+                "已标为未读".into()
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn add_items_to_folder(&mut self, ids: Vec<ItemId>, folder_id: FolderId, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let folder_name = self
+            .folders
+            .iter()
+            .find(|f| f.id == folder_id)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| "文件夹".into());
+        let count = ids.len();
+        let patch = Patch {
+            add_folders: vec![folder_id],
+            ..Default::default()
+        };
+        if ids.len() == 1 {
+            self.bg.send(Job::Patch {
+                id: ids[0].clone(),
+                patch,
+            });
+        } else {
+            self.bg.send(Job::PatchMany { ids, patch });
+        }
+        self.show_notice(format!("已将 {count} 项归入「{folder_name}」"));
+        cx.notify();
+    }
+
+    pub fn add_tag_to_items(&mut self, ids: Vec<ItemId>, tag: String, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let count = ids.len();
+        let patch = Patch {
+            add_tags: vec![tag.clone()],
+            ..Default::default()
+        };
+        if ids.len() == 1 {
+            self.bg.send(Job::Patch {
+                id: ids[0].clone(),
+                patch,
+            });
+        } else {
+            self.bg.send(Job::PatchMany { ids, patch });
+        }
+        self.show_notice(format!("已为 {count} 项添加标签 #{tag}"));
+        cx.notify();
+    }
+
+    pub fn export_items(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_title("选择导出目标文件夹")
+                .pick_folder()
+                .await
+            else {
+                return;
+            };
+            let dest_dir = handle.path().to_path_buf();
+            let _ = this.update(cx, |this, cx| {
+                this.bg.send(Job::Export { ids, dest_dir });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn adjust_tile_scale(&mut self, delta: f32) {
+        let next = if delta == 0.0 {
+            215.0
+        } else {
+            (self.tile_scale + delta).clamp(140.0, 360.0)
+        };
+        if (next - self.tile_scale).abs() > 0.5 {
+            self.tile_scale = next;
+            self.layout_sig = (255, 0, 0, 0, false);
+            self.save_preferences();
+        }
+    }
+
+    pub fn original_for_preview(&mut self, id: &str) -> Option<PathBuf> {
+        if let Some(p) = self.orig_cache.get(id) {
+            return Some(p.clone());
+        }
+        if !self.orig_pending.contains(id) {
+            self.orig_pending.insert(id.to_string());
+            self.bg.send(Job::OriginalForPreview(id.to_string()));
+        }
+        None
+    }
+
+    // ---------- 数据请求 ----------
+
+    fn build_filter(&self) -> Filter {
+        let mut filter = Filter {
+            text: self.search_text.clone(),
+            colors: self.filter_colors.clone(),
+            exts: self.filter_exts.clone(),
+            tags: self.filter_tags.clone(),
+            scope: Some(self.space.scope()),
+            kind: if self.space == AppSpace::Clips {
+                self.clip_kind_filter
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        match &self.nav {
+            NavSel::All => {}
+            NavSel::Unread => filter.unread = true,
+            NavSel::Inbox => filter.inbox = true,
+            NavSel::Archived => filter.archived = true,
+            NavSel::Favorites => filter.favorite = true,
+            NavSel::Highlighted => filter.has_highlights = true,
+            NavSel::Uncategorized => filter.uncategorized = true,
+            NavSel::Untagged => filter.untagged = true,
+            NavSel::Tag(t) => {
+                if !filter.tags.contains(t) {
+                    filter.tags.push(t.clone());
+                }
+            }
+            NavSel::Folder(f) => filter.folders = vec![f.clone()],
+            NavSel::Trash => filter.trashed = true,
+        }
+        filter
+    }
+
+    pub fn request_query(&mut self, clear_selection: bool) {
+        self.query_gen += 1;
+        self.query_clear_on_apply = clear_selection;
+        self.bg.send(Job::Query {
+            generation: self.query_gen,
+            filter: self.build_filter(),
+            sort: self.sort,
+        });
+    }
+
+    pub fn load_selection(&mut self) {
+        self.exif_open = false;
+        self.sel_item = None;
+        self.sel_items.clear();
+        match self.selection.len() {
+            0 => {}
+            1 => {
+                self.bg.send(Job::Item {
+                    id: self.selection[0].clone(),
+                    want_exif: true,
+                });
+            }
+            _ => {
+                self.bg.send(Job::Items(self.selection.clone()));
+            }
+        }
+    }
+
+    pub fn select_index(&mut self, ix: usize, extend: bool, cx: &mut Context<Self>) {
+        if self.items.is_empty() {
+            return;
+        }
+        let ix = ix.min(self.items.len() - 1);
+        if extend {
+            let anchor = self.anchor_ix.unwrap_or(ix);
+            let (lo, hi) = if anchor <= ix {
+                (anchor, ix)
+            } else {
+                (ix, anchor)
+            };
+            self.selection = self.items[lo..=hi].iter().map(|i| i.id.clone()).collect();
+        } else {
+            self.selection = vec![self.items[ix].id.clone()];
+            self.anchor_ix = Some(ix);
+        }
+        self.load_selection();
+        if self.space == AppSpace::Clips && self.selection.len() == 1 {
+            self.open_clip_in_pane(self.selection[0].clone());
+        }
+        self.scroll_index_into_view(ix);
+        cx.notify();
+    }
+
+    fn scroll_index_into_view(&self, ix: usize) {
+        if self.space == AppSpace::Clips {
+            self.list_handle
+                .scroll_to_item(ix + 1, ScrollStrategy::Nearest);
+            return;
+        }
+        match self.view_mode {
+            ViewMode::List => {
+                self.list_handle
+                    .scroll_to_item(ix + 1, ScrollStrategy::Nearest);
+            }
+            ViewMode::Rows => {
+                let row = ix / self.cols.max(1);
+                self.list_handle
+                    .scroll_to_item(row + 1, ScrollStrategy::Nearest);
+            }
+            ViewMode::Waterfall => {
+                if let Some(card) = self.mason.get(ix) {
+                    let viewport = self.list_handle.bounds().size.height.as_f32().max(200.0);
+                    let cur_y = -self.list_handle.offset().y.as_f32();
+                    let top_safe = TOP_SAFE_H + if self.has_top_banner() { TOP_BANNER_EXTRA_H } else { 0.0 };
+                    if card.y < cur_y + top_safe {
+                        let target = (card.y - top_safe - 12.0).max(0.0);
+                        self.list_handle.set_offset(point(px(0.), px(-target)));
+                    } else if card.y + card.h > cur_y + viewport - 24.0 {
+                        let target = (card.y + card.h - viewport + 36.0).max(0.0);
+                        self.list_handle.set_offset(point(px(0.), px(-target)));
+                    }
+                }
+            }
+        }
+    }
+
+    fn navigate_arrow(&mut self, dir: &str, shift: bool, cx: &mut Context<Self>) {
+        if self.items.is_empty() {
+            return;
+        }
+        let cur = self
+            .selection
+            .last()
+            .and_then(|id| self.items.iter().position(|i| &i.id == id));
+        let Some(cur_ix) = cur else {
+            self.select_index(0, false, cx);
+            return;
+        };
+
+        let next_ix = if self.space == AppSpace::Clips {
+            match dir {
+                "up" | "left" => cur_ix.saturating_sub(1),
+                "down" | "right" => (cur_ix + 1).min(self.items.len() - 1),
+                _ => cur_ix,
+            }
+        } else {
+            match self.view_mode {
+            ViewMode::List => match dir {
+                "up" | "left" => cur_ix.saturating_sub(1),
+                "down" | "right" => (cur_ix + 1).min(self.items.len() - 1),
+                _ => cur_ix,
+            },
+            ViewMode::Rows => {
+                let cols = self.cols.max(1);
+                match dir {
+                    "left" => cur_ix.saturating_sub(1),
+                    "right" => (cur_ix + 1).min(self.items.len() - 1),
+                    "up" => cur_ix.saturating_sub(cols),
+                    "down" => (cur_ix + cols).min(self.items.len() - 1),
+                    _ => cur_ix,
+                }
+            }
+            ViewMode::Waterfall => {
+                let Some(cur_card) = self.mason.get(cur_ix).copied() else {
+                    return;
+                };
+                let cx0 = cur_card.x + self.tile_w * 0.5;
+                let cy0 = cur_card.y + cur_card.h * 0.5;
+                let mut best: Option<(usize, f32)> = None;
+                for c in self.mason.iter() {
+                    if c.ix == cur_ix {
+                        continue;
+                    }
+                    let cx1 = c.x + self.tile_w * 0.5;
+                    let cy1 = c.y + c.h * 0.5;
+                    let dx = cx1 - cx0;
+                    let dy = cy1 - cy0;
+                    let (ok, score) = match dir {
+                        "left" => (dx < -10.0, dx.abs() + dy.abs() * 2.2),
+                        "right" => (dx > 10.0, dx.abs() + dy.abs() * 2.2),
+                        "up" => (dy < -10.0 && dx.abs() < self.tile_w * 0.6, dy.abs() + dx.abs() * 4.0),
+                        "down" => (dy > 10.0 && dx.abs() < self.tile_w * 0.6, dy.abs() + dx.abs() * 4.0),
+                        _ => (false, f32::MAX),
+                    };
+                    if ok && best.map(|(_, s)| score < s).unwrap_or(true) {
+                        best = Some((c.ix, score));
+                    }
+                }
+                best.map(|(ix, _)| ix).unwrap_or(cur_ix)
+            }
+        }
+        };
+        self.select_index(next_ix, shift, cx);
+    }
+
+    pub fn on_tile_mouse_down(
+        &mut self,
+        ix: usize,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        if self.search_open {
+            // 点击图片直接失焦关闭输入条，保留当前搜索词与结果！
+            self.dismiss_search_bar(window, cx);
+        }
+        if ev.button != MouseButton::Left {
+            return;
+        }
+        self.grid_focus.focus(window, cx);
+        let mods = ev.modifiers;
+
+        if ev.click_count >= 2 {
+            if self.space == AppSpace::Clips {
+                if let Some(item) = self.items.get(ix) {
+                    if item.kind == ItemKind::Image {
+                        self.open_preview(ix);
+                    } else {
+                        self.clip_focus_mode = !self.clip_focus_mode;
+                        self.layout_sig = (255, 0, 0, 0, false);
+                    }
+                }
+            } else {
+                self.open_any(ix);
+            }
+            cx.notify();
+            return;
+        }
+
+        let Some(item) = self.items.get(ix) else {
+            return;
+        };
+        let id = item.id.clone();
+        if mods.control || mods.platform {
+            if let Some(pos) = self.selection.iter().position(|x| x == &id) {
+                self.selection.remove(pos);
+            } else {
+                self.selection.push(id.clone());
+                self.anchor_ix = Some(ix);
+            }
+        } else if mods.shift {
+            let anchor = self.anchor_ix.unwrap_or(ix);
+            let (lo, hi) = if anchor <= ix {
+                (anchor, ix)
+            } else {
+                (ix, anchor)
+            };
+            self.selection = self.items[lo..=hi].iter().map(|i| i.id.clone()).collect();
+        } else {
+            self.selection = vec![id.clone()];
+            self.anchor_ix = Some(ix);
+        }
+        // 不再强行弹开已手动关闭的检查器，避免瀑布流抖动
+        self.load_selection();
+        if self.space == AppSpace::Clips && self.selection.len() == 1 {
+            self.open_clip_in_pane(id);
+        }
+        cx.notify();
+    }
+
+    pub fn on_tile_right_click(
+        &mut self,
+        ix: usize,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid_focus.focus(window, cx);
+        let Some(item) = self.items.get(ix) else {
+            return;
+        };
+        let id = item.id.clone();
+        if !self.selection.iter().any(|s| s == &id) {
+            self.selection = vec![id.clone()];
+            self.anchor_ix = Some(ix);
+            self.load_selection();
+        }
+        self.context_menu = Some(ContextMenu {
+            kind: ContextMenuKind::Item(id),
+            pos,
+        });
+        cx.notify();
+    }
+
+    pub fn open_preview(&mut self, ix: usize) {
+        if self.items.is_empty() {
+            return;
+        }
+        let idx = ix.min(self.items.len() - 1);
+        let mut st = PreviewState {
+            index: idx,
+            zoom: 1.0,
+            pan: point(px(0.), px(0.)),
+            drag: None,
+            dragged: false,
+            anim: Tween::new(0.0),
+            closing: false,
+        };
+        st.anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        self.overlay = Some(st);
+        if let Some(it) = self.items.get(idx) {
+            let id = it.id.clone();
+            let _ = self.original_for_preview(&id);
+        }
+    }
+
+    pub fn preview_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.items.len();
+        if n == 0 {
+            return;
+        }
+        let step = if delta >= 0 { 1isize } else { -1isize };
+        let new_idx = if let Some(ov) = &mut self.overlay {
+            let mut candidate = ov.index;
+            for _ in 0..n {
+                candidate = ((candidate as isize + step).rem_euclid(n as isize)) as usize;
+                if self
+                    .items
+                    .get(candidate)
+                    .map(|i| i.kind == ItemKind::Image)
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+            ov.index = candidate;
+            ov.zoom = 1.0;
+            ov.pan = point(px(0.), px(0.));
+            candidate
+        } else {
+            return;
+        };
+        // 同步更新主画廊选区，关闭预览后直接停留在最后看到的那张
+        self.select_index(new_idx, false, cx);
+        if let Some(it) = self.items.get(new_idx) {
+            let id = it.id.clone();
+            let _ = self.original_for_preview(&id);
+        }
+    }
+
+    pub fn close_preview(&mut self) {
+        if let Some(ov) = &mut self.overlay {
+            ov.closing = true;
+            let now = Instant::now();
+            ov.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+        }
+    }
+
+    // ---------- 文章卡与阅读页 ----------
+
+    /// 双击/回车入口：剪藏模式下打开右栏阅读（图片进全屏灯箱）；图库模式走大图预览。
+    pub fn open_any(&mut self, ix: usize) {
+        if self.space == AppSpace::Clips {
+            if let Some(it) = self.items.get(ix).cloned() {
+                if it.kind == ItemKind::Article {
+                    self.open_clip_in_pane(it.id);
+                } else {
+                    self.open_preview(ix);
+                }
+            }
+            return;
+        }
+        match self.items.get(ix).map(|it| it.kind) {
+            Some(ItemKind::Article) => self.open_reader(ix),
+            _ => self.open_preview(ix),
+        }
+    }
+
+    pub fn request_article_meta(&mut self, id: &ItemId) {
+        if self.article_meta.contains_key(id) || self.article_meta_pending.contains(id) {
+            return;
+        }
+        self.article_meta_pending.insert(id.clone());
+        self.bg.send(Job::ArticleMeta(id.clone()));
+    }
+
+    /// 渲染期间调用：返回缓存，未命中则触发后台加载。
+    pub fn article_meta_for(&mut self, id: &ItemId) -> Option<ArticleMeta> {
+        if let Some(meta) = self.article_meta.get(id) {
+            return meta.clone();
+        }
+        self.request_article_meta(id);
+        None
+    }
+
+    pub fn open_reader(&mut self, ix: usize) {
+        let Some(summary) = self.items.get(ix) else {
+            return;
+        };
+        if summary.kind != ItemKind::Article {
+            return;
+        }
+        let id = summary.id.clone();
+        let title = summary.title.clone();
+        let meta = self.article_meta.get(&id).cloned().flatten();
+        let mut st = ReaderState {
+            id: id.clone(),
+            title,
+            author: meta.as_ref().and_then(|m| m.author.clone()),
+            published_at: meta.as_ref().and_then(|m| m.published_at.clone()),
+            source_url: meta.as_ref().and_then(|m| m.source_url.clone()),
+            reading_min: meta.as_ref().map(|m| m.reading_min).unwrap_or(0),
+            dir: meta.as_ref().and_then(|m| m.dir.clone()),
+            cover: meta.as_ref().and_then(|m| m.cover.clone()),
+            markdown: None,
+            error: None,
+            anim: Tween::new(0.0),
+            closing: false,
+        };
+        st.anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        self.reader = Some(st);
+        if meta.is_none() {
+            self.request_article_meta(&id);
+        }
+        self.bg.send(Job::ArticleDoc(id));
+    }
+
+    pub fn close_reader(&mut self) {
+        if let Some(rd) = &mut self.reader {
+            rd.closing = true;
+            let now = Instant::now();
+            rd.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+        }
+    }
+
+    /// 来源行：站点 · 作者 · 日期（缺项跳过）。
+    pub(crate) fn reader_source_line(&self) -> String {
+        let Some(rd) = &self.reader else {
+            return String::new();
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(site) = site_name(rd.source_url.as_deref()) {
+            parts.push(site);
+        }
+        if let Some(author) = rd.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(author.to_string());
+        }
+        if let Some(date) = rd
+            .published_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(date.to_string());
+        }
+        if rd.reading_min > 0 {
+            parts.push(format!("{} 分钟", rd.reading_min));
+        }
+        parts.join(" · ")
+    }
+
+    /// 阅读页「复制」：text/plain（正文 Markdown，图片改绝对 file 路径）+ text/html。
+    pub fn reader_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(rd) = &self.reader else {
+            return;
+        };
+        let Some(markdown) = rd.markdown.clone() else {
+            self.show_notice("正文还在加载，稍后再试".into());
+            cx.notify();
+            return;
+        };
+        let title = rd.title.clone();
+        let source = self.reader_source_line();
+        let dir = rd.dir.clone();
+        let plain = match &dir {
+            Some(dir) => absolutize_markdown_images(&markdown, dir),
+            None => markdown.clone(),
+        };
+        let img_src = {
+            let dir = dir.clone();
+            move |dest: &str| match &dir {
+                Some(dir) if !dest.contains("://") => clipboard::file_url(&dir.join(dest)),
+                _ => dest.to_string(),
+            }
+        };
+        let html = clipboard::render_html(&title, &source, &markdown, img_src);
+        let dual = clipboard::write_text_and_html(&plain, &html);
+        if !dual {
+            cx.write_to_clipboard(ClipboardItem::new_string(plain));
+            self.show_notice("已复制到剪贴板（Markdown）".into());
+        } else {
+            self.show_notice("已复制到剪贴板（Markdown + HTML）".into());
+        }
+        cx.notify();
+    }
+
+    /// 导出本地 Quiet `.xml` + `.assets/` 文件（无 CLI 时的兜底方式）。
+    pub fn export_quiet_xml_file(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        let title = self
+            .clip_reader
+            .as_ref()
+            .filter(|c| c.id == id)
+            .and_then(|c| c.item.as_ref())
+            .map(|i| i.title.clone())
+            .or_else(|| {
+                self.reader
+                    .as_ref()
+                    .filter(|r| r.id == id)
+                    .map(|r| r.title.clone())
+            })
+            .or_else(|| {
+                self.items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|i| i.title.clone())
+            })
+            .unwrap_or_else(|| "article".into());
+        let default_name = format!("{}.xml", clipboard::slugify(&title));
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_title("导出 Quiet XML")
+                .set_file_name(&default_name)
+                .add_filter("Quiet XML", &["xml"])
+                .save_file()
+                .await
+            else {
+                return;
+            };
+            let dest = handle.path().to_path_buf();
+            let _ = this.update(cx, |this, cx| {
+                this.bg.send(Job::QuietExport {
+                    id: id.clone(),
+                    dest,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 阅读页「导出 Quiet」：保存对话框 → 后台写 .xml（资源复制到 `.assets/`）。
+    pub fn reader_export_quiet(&mut self, cx: &mut Context<Self>) {
+        let Some(rd) = &self.reader else {
+            return;
+        };
+        let id = rd.id.clone();
+        self.export_quiet_xml_file(id, cx);
+    }
+
+    pub fn open_popup(&mut self, kind: PopupKind, anchor_left: bool) {
+        self.context_menu = None;
+        self.popup = Some(kind);
+        self.popup_anchor_left = anchor_left;
+        let now = Instant::now();
+        self.popup_anim.jump(0.0);
+        self.popup_anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, now);
+    }
+
+    pub fn close_popup(&mut self) {
+        let now = Instant::now();
+        self.popup_anim
+            .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+    }
+
+    pub fn nav_name(&self) -> String {
+        match &self.nav {
+            NavSel::All => "全部".into(),
+            NavSel::Unread => "未读".into(),
+            NavSel::Inbox => "收件箱".into(),
+            NavSel::Archived => "归档".into(),
+            NavSel::Favorites => "星标".into(),
+            NavSel::Highlighted => "标注".into(),
+            NavSel::Uncategorized => "未分类".into(),
+            NavSel::Untagged => "未打标签".into(),
+            NavSel::Tag(t) => format!("#{t}"),
+            NavSel::Folder(id) => self
+                .folders
+                .iter()
+                .find(|f| &f.id == id)
+                .map(|f| f.name.clone())
+                .unwrap_or_else(|| "文件夹".into()),
+            NavSel::Trash => "回收站".into(),
+        }
+    }
+
+    /// 仅关闭搜索输入浮层、失焦回画廊，保留当前搜索词与匹配结果！
+    pub fn dismiss_search_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_dirty_at.take().is_some() {
+            self.hist_push();
+        }
+        self.search_open = false;
+        self.search_focused = false;
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 彻底清空搜索词并重新查询。
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.search_focused = false;
+        self.search_dirty_at = None;
+        let had = !self.search_text.trim().is_empty();
+        self.search_text.clear();
+        let input = self.search.clone();
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+        if had {
+            self.request_query(true);
+            self.hist_push();
+        }
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn clear_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_colors.clear();
+        self.filter_exts.clear();
+        self.filter_tags.clear();
+        self.search_text.clear();
+        self.search_open = false;
+        self.search_focused = false;
+        let input = self.search.clone();
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+        self.request_query(true);
+        self.hist_push();
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn set_nav(&mut self, nav: NavSel, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.nav = nav;
+        self.reset_scroll_pending = true;
+        self.request_query(true);
+        self.hist_push();
+        self.restart_view_fade();
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn hist_push(&mut self) {
+        let snap = NavSnap {
+            nav: self.nav.clone(),
+            text: self.search_text.clone(),
+            sort: self.sort,
+            colors: self.filter_colors.clone(),
+            exts: self.filter_exts.clone(),
+            tags: self.filter_tags.clone(),
+        };
+        if self.hist_ix < self.hist.len() {
+            self.hist.truncate(self.hist_ix);
+        }
+        if let Some(last) = self.hist.last() {
+            if last.nav == snap.nav
+                && last.text == snap.text
+                && last.sort == snap.sort
+                && last.colors == snap.colors
+                && last.exts == snap.exts
+                && last.tags == snap.tags
+            {
+                return;
+            }
+        }
+        self.hist.push(snap);
+        if self.hist.len() > 50 {
+            self.hist.remove(0);
+        }
+        self.hist_ix = self.hist.len();
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.hist_ix > 1
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.hist_ix < self.hist.len()
+    }
+
+    fn hist_apply(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snap) = self.hist.get(ix).cloned() else {
+            return;
+        };
+        self.nav = snap.nav;
+        self.search_text = snap.text.clone();
+        self.sort = snap.sort;
+        self.filter_colors = snap.colors;
+        self.filter_exts = snap.exts;
+        self.filter_tags = snap.tags;
+        let text = snap.text.clone();
+        self.search
+            .clone()
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.hist_ix = ix + 1;
+        self.reset_scroll_pending = true;
+        self.request_query(true);
+        self.restart_view_fade();
+        cx.notify();
+    }
+
+    pub fn hist_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_go_back() {
+            self.hist_apply(self.hist_ix - 2, window, cx);
+        }
+    }
+
+    pub fn hist_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_go_forward() {
+            self.hist_apply(self.hist_ix, window, cx);
+        }
+    }
+
+    pub fn restart_view_fade(&mut self) {
+        let now = Instant::now();
+        self.view_fade.jump(0.0);
+        self.view_fade
+            .retarget(1.0, FADE_IN_MS, Curve::EaseOut, now);
+    }
+
+    pub fn set_hover_target(&mut self, key: &str, target: f32) {
+        let entry = self
+            .hover
+            .entry(key.to_string())
+            .or_insert((0.0f32, 0.0f32));
+        entry.1 = target;
+    }
+
+    pub fn hover_value(&self, key: &str) -> f32 {
+        self.hover.get(key).map(|(v, _)| *v).unwrap_or(0.0)
+    }
+
+    pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        self.theme_pref = match self.theme_pref {
+            ThemePref::Light => ThemePref::Dark,
+            ThemePref::Dark => ThemePref::System,
+            ThemePref::System => ThemePref::Light,
+        };
+        apply_theme(self.theme_pref, cx);
+        self.palette = resolve_palette(self.theme_pref, cx);
+        self.sync_clip_highlights(cx);
+        self.save_preferences();
+        cx.notify();
+    }
+
+    pub fn thumb_for(&mut self, id: &str, px: u32) -> Option<PathBuf> {
+        if let Some(p) = self.thumbs.get(id, px) {
+            return Some(p);
+        }
+        let key = (id.to_string(), px);
+        if !self.thumbs.pending.contains(&key) && !self.thumbs.failed.contains(&key) {
+            self.thumbs.pending.insert(key);
+            self.bg.send(Job::Thumb {
+                id: id.to_string(),
+                px,
+            });
+        }
+        None
+    }
+
+    // ---------- 布局 ----------
+
+    pub fn clip_cover_h(avail_w: f32) -> f32 {
+        (avail_w * 0.40).clamp(108.0, 152.0).round()
+    }
+
+    pub fn clip_card_height(item: &ItemSummary, avail_w: f32) -> f32 {
+        if item.has_cover {
+            Self::clip_cover_h(avail_w) + 64.0
+        } else if item
+            .excerpt
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        {
+            92.0
+        } else {
+            60.0
+        }
+    }
+
+    fn sync_layout(&mut self) {
+        let is_clips = self.space == AppSpace::Clips;
+        let window_width = self.viewport_w;
+        let sb = self.sidebar_spring.value.max(0.0);
+        let insp = if is_clips {
+            0.0
+        } else {
+            self.inspector_spring.value.max(0.0)
+        };
+        let content_w = if is_clips {
+            if self.clip_focus_mode {
+                0.0
+            } else {
+                // macOS 收起侧栏时，红绿灯 + 展开钮 + 标题 + 按钮组需要至少 300px 防裁切
+                let min_feed = if cfg!(target_os = "macos") && self.sidebar_collapsed {
+                    300.0
+                } else {
+                    CLIP_FEED_MIN_W
+                };
+                let max_feed = (window_width - sb - 380.0).max(min_feed);
+                self.clip_feed_w
+                    .clamp(min_feed, CLIP_FEED_MAX_W.min(max_feed))
+            }
+        } else {
+            (window_width - sb - insp).max(240.0)
+        };
+        let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
+        let avail = (content_w - pad_x * 2.0).max(160.0);
+        let mode = if is_clips {
+            3u8
+        } else {
+            match self.view_mode {
+                ViewMode::Waterfall => 0u8,
+                ViewMode::Rows => 1u8,
+                ViewMode::List => 2u8,
+            }
+        };
+        let gap = GRID_GAP;
+        let target_w = self.tile_scale.clamp(140.0, 360.0);
+        let cols = if mode >= 2 {
+            1
+        } else {
+            let ideal = ((avail + gap) / (target_w + gap)).round() as usize;
+            let max_by_min_w = ((avail + gap) / (135.0 + gap)).floor().max(1.0) as usize;
+            ideal.min(max_by_min_w).clamp(2, 9)
+        };
+        self.content_w = content_w;
+        let banner = self.has_top_banner();
+        let sig = (mode, cols, self.items.len(), (avail * 2.0) as u32, banner);
+        if sig != self.layout_sig {
+            self.layout_sig = sig;
+            self.cols = cols;
+            self.avail_w = avail;
+            self.tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
+            self.rebuild_rows();
+            if self.reset_scroll_pending {
+                self.list_handle.scroll_to_item(0, ScrollStrategy::Top);
+                self.reset_scroll_pending = false;
+            }
+        }
+    }
+
+    pub fn tile_h(&self, s: &ItemSummary) -> f32 {
+        let aspect = s.width.max(1) as f32 / s.height.max(1) as f32;
+        (self.tile_w / aspect.max(0.06)).round().clamp(84.0, 1200.0)
+    }
+
+    fn rebuild_rows(&mut self) {
+        let n = self.items.len();
+        let gap = GRID_GAP;
+        let top_h = TOP_SAFE_H
+            + if self.has_top_banner() {
+                TOP_BANNER_EXTRA_H
+            } else {
+                0.0
+            };
+        let mut rows = Vec::new();
+        if self.space == AppSpace::Clips {
+            let clips_top_h = if self.has_top_banner() { 94.0 } else { 54.0 };
+            rows.push(size(px(self.avail_w), px(clips_top_h)));
+            for item in self.items.iter() {
+                let h = Self::clip_card_height(item, self.avail_w) + CLIP_CARD_GAP;
+                rows.push(size(px(self.avail_w), px(h)));
+            }
+            rows.push(size(px(self.avail_w), px(16.0)));
+            self.mason = Rc::new(Vec::new());
+            self.mason_bands = Rc::new(Vec::new());
+            self.mason_h = 0.0;
+            self.rows = Rc::new(rows);
+            return;
+        }
+        match self.view_mode {
+            ViewMode::List => {
+                rows.push(size(px(self.avail_w), px(top_h)));
+                for _ in 0..n {
+                    rows.push(size(px(self.avail_w), px(48.0)));
+                }
+                rows.push(size(px(self.avail_w), px(BOTTOM_SAFE_H)));
+                self.mason = Rc::new(Vec::new());
+                self.mason_bands = Rc::new(Vec::new());
+                self.mason_h = 0.0;
+            }
+            ViewMode::Rows => {
+                let row_tile_h = (self.tile_scale * 0.84).clamp(130.0, 260.0).round();
+                rows.push(size(px(self.avail_w), px(top_h)));
+                let rc = n.div_ceil(self.cols.max(1));
+                for _ in 0..rc {
+                    rows.push(size(px(self.avail_w), px(row_tile_h + gap)));
+                }
+                rows.push(size(px(self.avail_w), px(BOTTOM_SAFE_H)));
+                self.mason = Rc::new(Vec::new());
+                self.mason_bands = Rc::new(Vec::new());
+                self.mason_h = 0.0;
+            }
+            ViewMode::Waterfall => {
+                let cols = self.cols.max(1);
+                let mut heights = vec![top_h; cols];
+                let mut cards: Vec<CardPos> = Vec::with_capacity(n);
+                for (ix, item) in self.items.iter().enumerate() {
+                    let mut c = 0usize;
+                    for k in 1..cols {
+                        if heights[k] < heights[c] {
+                            c = k;
+                        }
+                    }
+                    let h = self.tile_h(item);
+                    cards.push(CardPos {
+                        ix,
+                        x: c as f32 * (self.tile_w + gap),
+                        y: heights[c],
+                        h,
+                    });
+                    heights[c] += h + gap;
+                }
+                let total = heights.iter().cloned().fold(top_h, f32::max) + BOTTOM_SAFE_H;
+                let count = ((total / MASONRY_BAND).ceil() as usize).max(1);
+                let mut bands: Vec<Vec<CardPos>> = vec![Vec::new(); count];
+                for card in &cards {
+                    let b = ((card.y / MASONRY_BAND).floor() as usize).min(count - 1);
+                    bands[b].push(*card);
+                }
+                self.mason_h = total;
+                self.mason = Rc::new(cards);
+                self.mason_bands = Rc::new(bands);
+                for i in 0..count {
+                    let h = if i + 1 == count {
+                        (total - i as f32 * MASONRY_BAND).max(1.0)
+                    } else {
+                        MASONRY_BAND
+                    };
+                    rows.push(size(px(self.avail_w), px(h)));
+                }
+            }
+        }
+        self.rows = Rc::new(rows);
+    }
+
+    // ---------- 每帧动画与后台轮询 ----------
+
+    fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pump_bg(window, cx);
+
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0, 0.05);
+        self.last_frame = now;
+        let mut active = false;
+
+        active |= self.sidebar_spring.step(dt);
+        active |= self.inspector_spring.step(dt);
+        active |= self.roll_total.step(dt);
+
+        // 搜索历史防抖（停顿 450ms 记录一次历史，避免击键污染）
+        if let Some(dirty_at) = self.search_dirty_at {
+            if dirty_at.elapsed() >= Duration::from_millis(450) {
+                self.search_dirty_at = None;
+                self.hist_push();
+            } else {
+                active = true;
+            }
+        }
+
+        if let Some(d) = &mut self.dialog {
+            active |= d.anim.step(dt);
+            if d.closing && d.anim.value < 0.02 {
+                self.dialog = None;
+            }
+        }
+        if let Some(w) = &mut self.welcome {
+            active |= w.anim.step(dt);
+            if w.closing && w.anim.value < 0.02 {
+                self.welcome = None;
+            }
+        }
+
+        let mut done = Vec::new();
+        for (k, (v, t)) in self.hover.iter_mut() {
+            *v = approach(*v, *t, dt, HOVER_MS);
+            if (*v - *t).abs() > 0.002 {
+                active = true;
+            } else if *t == 0.0 {
+                done.push(k.clone());
+            }
+        }
+        for k in done {
+            self.hover.remove(&k);
+        }
+
+        if !self.thumb_fade.is_empty() {
+            let mut finished = Vec::new();
+            for (id, p) in self.thumb_fade.iter_mut() {
+                *p = (*p + dt / (FADE_IN_MS / 1000.0)).min(1.0);
+                active = true;
+                if *p >= 1.0 {
+                    finished.push(id.clone());
+                }
+            }
+            for id in finished {
+                self.thumb_fade.remove(&id);
+                self.thumb_faded.insert(id);
+            }
+        }
+
+        if !self.view_fade.done(now) {
+            active = true;
+        }
+        if self.popup.is_some() {
+            if !self.popup_anim.done(now) {
+                active = true;
+            } else if self.popup_anim.value(now) <= 0.001 {
+                self.popup = None;
+            }
+        }
+        if let Some(ov) = &mut self.overlay {
+            if !ov.anim.done(now) {
+                active = true;
+            } else if ov.closing {
+                self.overlay = None;
+            }
+        }
+        if let Some(rd) = &mut self.reader {
+            if !rd.anim.done(now) {
+                active = true;
+            } else if rd.closing {
+                self.reader = None;
+            }
+        }
+        if self.pair_open {
+            active = true;
+        }
+        if let Some(im) = &mut self.import {
+            active = true;
+            im.progress = approach(im.progress, im.target, dt, 240.0);
+        }
+        if let Some((_, at)) = &self.clipboard_hint {
+            if at.elapsed() > Duration::from_millis(1600) {
+                self.clipboard_hint = None;
+            } else {
+                active = true;
+            }
+        }
+        if let Some((_, at)) = &self.import_hint {
+            if at.elapsed() > Duration::from_millis(4500) {
+                self.import_hint = None;
+            } else {
+                active = true;
+            }
+        }
+        if let Some(u) = &self.undo_trash {
+            if u.at.elapsed() > Duration::from_secs(8) {
+                self.undo_trash = None;
+            } else {
+                active = true;
+            }
+        }
+
+        if self.bg.busy() {
+            active = true;
+        }
+
+        if self.perf_on {
+            self.frame_dts.push_back(Duration::from_secs_f32(dt));
+            if self.frame_dts.len() > 240 {
+                self.frame_dts.pop_front();
+            }
+            self.frames_since_report += 1;
+            if self.frames_since_report >= 120 {
+                let mut ms: Vec<f32> = self
+                    .frame_dts
+                    .iter()
+                    .map(|d| d.as_secs_f32() * 1000.0)
+                    .collect();
+                ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let avg = ms.iter().sum::<f32>() / ms.len() as f32;
+                let p95 = ms[(ms.len() * 95 / 100).min(ms.len() - 1)];
+                let max = ms[ms.len() - 1];
+                let over_20 = ms.iter().filter(|v| **v > 20.0).count();
+                println!(
+                    "FRAME avg={avg:.2}ms p95={p95:.2}ms max={max:.2}ms over20ms={over_20}/{}",
+                    ms.len()
+                );
+                self.frames_since_report = 0;
+            }
+        }
+
+        if active {
+            window.request_animation_frame();
+        }
+    }
+
+    // ---------- 键盘快捷键 ----------
+
+    fn handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        let mods = ev.keystroke.modifiers;
+        let cmd = mods.control || mods.platform;
+
+        // 0. Quiet.md 导出弹窗
+        if self.quiet_dialog.is_some() {
+            if key == "escape" {
+                self.close_quiet_export_dialog();
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.2 剪藏右栏内联输入态（底部添加标签 / 编辑批注）
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.tag_input.is_some() || clip.editing_hl.is_some() {
+                if key == "escape" {
+                    clip.tag_input = None;
+                    clip.editing_hl = None;
+                    cx.notify();
+                }
+                return;
+            }
+        }
+
+        // 0.3 阅读页叠层快捷键
+        if self.reader.is_some() {
+            match key {
+                "escape" => self.close_reader(),
+                "c" if cmd => self.reader_copy(cx),
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        // 0.5 浏览器扩展配对弹层
+        if self.pair_open {
+            if key == "escape" {
+                self.close_pair_dialog();
+            }
+            cx.notify();
+            return;
+        }
+
+        // 1. 空格大图预览内快捷键
+        if self.overlay.is_some() {
+            match key {
+                "escape" | "space" => self.close_preview(),
+                "left" => self.preview_step(-1, cx),
+                "right" => self.preview_step(1, cx),
+                "0" => {
+                    if let Some(ov) = &mut self.overlay {
+                        ov.zoom = 1.0;
+                        ov.pan = point(px(0.), px(0.));
+                    }
+                }
+                "1" => {
+                    if let Some(ov) = &mut self.overlay {
+                        ov.zoom = 2.0;
+                        ov.pan = point(px(0.), px(0.));
+                    }
+                }
+                "f" if !cmd => {
+                    if let Some(id) = self
+                        .overlay
+                        .as_ref()
+                        .and_then(|ov| self.items.get(ov.index))
+                        .map(|i| i.id.clone())
+                    {
+                        self.toggle_favorite_for(vec![id], cx);
+                    }
+                }
+                "c" if cmd => {
+                    if let Some(id) = self
+                        .overlay
+                        .as_ref()
+                        .and_then(|ov| self.items.get(ov.index))
+                        .map(|i| i.id.clone())
+                    {
+                        self.bg.send(Job::CopyItems(vec![id]));
+                    }
+                }
+                "delete" | "backspace" => {
+                    if let Some(ov_idx) = self.overlay.as_ref().map(|ov| ov.index) {
+                        if let Some(id) = self.items.get(ov_idx).map(|i| i.id.clone()) {
+                            if self.nav == NavSel::Trash {
+                                self.close_preview();
+                                self.open_confirm_purge_dialog(vec![id], cx);
+                            } else {
+                                if self.items.len() <= 1 {
+                                    self.close_preview();
+                                } else if let Some(ov) = &mut self.overlay {
+                                    if ov.index + 1 >= self.items.len() {
+                                        ov.index = ov.index.saturating_sub(1);
+                                    }
+                                    ov.zoom = 1.0;
+                                    ov.pan = point(px(0.), px(0.));
+                                }
+                                self.trash_items(vec![id], cx);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        // 2. 欢迎页
+        if self.welcome.is_some() {
+            if key == "escape" {
+                self.close_welcome();
+                cx.notify();
+            }
+            return;
+        }
+
+        // 3. 对话框（含确认弹窗与输入弹窗）
+        if self.dialog.is_some() {
+            match key {
+                "escape" => {
+                    self.cancel_dialog(cx);
+                }
+                "enter" | "return" => {
+                    self.confirm_dialog(cx);
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // 4. 搜索输入框聚焦态
+        if self.search_focused {
+            if key == "escape" {
+                if self.search_text.trim().is_empty() {
+                    self.dismiss_search_bar(window, cx);
+                } else {
+                    self.clear_search(window, cx);
+                }
+            }
+            return;
+        }
+
+        // 5. 检查器原地编辑态
+        if self.editing.is_some() {
+            if key == "escape" {
+                self.editing = None;
+                cx.notify();
+            } else if cmd && matches!(key, "enter" | "return") {
+                self.commit_edit(window, cx);
+                cx.notify();
+            }
+            return;
+        }
+
+        // 6. 画廊主视图快捷键
+        match key {
+            "escape" => {
+                if self
+                    .clip_reader
+                    .as_ref()
+                    .and_then(|c| c.pending_sel.as_ref())
+                    .is_some()
+                {
+                    if let Some(c) = &mut self.clip_reader {
+                        c.pending_sel = None;
+                        if let Some(tv) = c.tv_state.clone() {
+                            tv.update(cx, |s, cx| s.clear_selection(cx));
+                        }
+                    }
+                } else if self.context_menu.is_some() {
+                    self.context_menu = None;
+                } else if self.search_open {
+                    self.dismiss_search_bar(window, cx);
+                } else if self.popup.is_some() {
+                    self.close_popup();
+                } else if self.tag_picker_open || self.folder_picker_open {
+                    self.tag_picker_open = false;
+                    self.folder_picker_open = false;
+                } else if !self.selection.is_empty() {
+                    self.selection.clear();
+                    self.load_selection();
+                } else if !self.search_text.trim().is_empty() {
+                    self.clear_search(window, cx);
+                }
+            }
+            "space" | "enter" | "return" => {
+                if let Some(ix) = self
+                    .selection
+                    .first()
+                    .and_then(|id| self.items.iter().position(|i| &i.id == id))
+                {
+                    self.open_any(ix);
+                } else if !self.items.is_empty() {
+                    self.select_index(0, false, cx);
+                    self.open_any(0);
+                }
+            }
+            "left" | "right" | "up" | "down" => {
+                self.navigate_arrow(key, mods.shift, cx);
+            }
+            "a" if cmd => {
+                self.selection = self.items.iter().map(|i| i.id.clone()).collect();
+                self.anchor_ix = if self.items.is_empty() { None } else { Some(0) };
+                self.load_selection();
+            }
+            "c" if cmd => {
+                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
+                    self.clip_reader_copy(cx);
+                } else if !self.selection.is_empty() {
+                    self.bg.send(Job::CopyItems(self.selection.clone()));
+                }
+            }
+            "1" if cmd => self.set_space(AppSpace::Clips, window, cx),
+            "2" if cmd => self.set_space(AppSpace::Gallery, window, cx),
+            "o" | "O" if !cmd && !mods.alt => {
+                self.open_current_clip_source_url();
+            }
+            "v" if cmd => {
+                let target_folder = self.current_folder_id();
+                self.import_from_clipboard(target_folder, cx);
+            }
+            "f" if cmd => {
+                if self.search_open {
+                    self.dismiss_search_bar(window, cx);
+                } else {
+                    self.search_open = true;
+                    let fh = self.search.read(cx).focus_handle(cx);
+                    fh.focus(window, cx);
+                }
+            }
+            "f" if !cmd => {
+                if !self.selection.is_empty() {
+                    let ids = self.selection.clone();
+                    self.toggle_favorite_for(ids, cx);
+                }
+            }
+            "e" | "E" => {
+                if !cmd && !mods.alt && !self.selection.is_empty() {
+                    let ids = self.selection.clone();
+                    let n = ids.len();
+                    if mods.shift {
+                        self.set_status_for(
+                            ids,
+                            ItemStatus::Archived,
+                            format!("已归档 {n} 项"),
+                            cx,
+                        );
+                    } else {
+                        self.set_status_for(ids, ItemStatus::Filed, format!("已整理 {n} 项"), cx);
+                    }
+                }
+            }
+            "u" | "U" => {
+                if !cmd && self.nav == NavSel::Archived && !self.selection.is_empty() {
+                    let ids = self.selection.clone();
+                    let n = ids.len();
+                    self.set_status_for(ids, ItemStatus::Filed, format!("已取消归档 {n} 项"), cx);
+                }
+            }
+            "\\" if cmd => {
+                self.sidebar_collapsed = !self.sidebar_collapsed;
+                self.sidebar_spring
+                    .set(if self.sidebar_collapsed { 0.0 } else { self.sidebar_w });
+            }
+            "i" if cmd => {
+                self.inspector_collapsed = !self.inspector_collapsed;
+                self.inspector_spring.set(if self.inspector_collapsed {
+                    0.0
+                } else {
+                    INSPECTOR_W
+                });
+            }
+            "[" if cmd => self.hist_back(window, cx),
+            "]" if cmd => self.hist_forward(window, cx),
+            "=" | "+" if cmd => self.adjust_tile_scale(28.0),
+            "-" if cmd => self.adjust_tile_scale(-28.0),
+            "0" if cmd => self.adjust_tile_scale(0.0),
+            "delete" | "backspace" => {
+                if !self.selection.is_empty() {
+                    let ids = self.selection.clone();
+                    if self.nav == NavSel::Trash {
+                        self.open_confirm_purge_dialog(ids, cx);
+                    } else {
+                        self.trash_items(ids, cx);
+                    }
+                }
+            }
+            "pagedown" | "pageup" | "home" | "end" => {
+                let viewport = self.list_handle.bounds().size.height.as_f32();
+                let content = self.list_handle.content_size().height.as_f32();
+                let current = -self.list_handle.offset().y.as_f32();
+                let target = match key {
+                    "pagedown" => current + viewport * 0.9,
+                    "pageup" => current - viewport * 0.9,
+                    "home" => 0.0,
+                    _ => (content - viewport).max(0.0),
+                }
+                .clamp(0.0, (content - viewport).max(0.0));
+                self.list_handle.set_offset(point(px(0.), px(-target)));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vp = window.viewport_size();
+        self.viewport_w = vp.width.as_f32();
+        self.viewport_h = vp.height.as_f32();
+        if !self.focused_once {
+            self.grid_focus.focus(window, cx);
+            self.focused_once = true;
+        }
+        self.tick_animations(window, cx);
+        self.sync_layout();
+
+        let is_clips = self.space == AppSpace::Clips;
+        let sidebar = if is_clips && self.clip_focus_mode {
+            div().w(px(0.)).h_full().overflow_hidden()
+        } else {
+            self.render_sidebar(window, cx)
+        };
+        let content = self.render_content(window, cx);
+        let reader_pane = if is_clips {
+            Some(self.render_reader_pane(window, cx))
+        } else {
+            None
+        };
+        let inspector = self.render_inspector(window, cx);
+        let root_toasts = self.render_root_toasts(cx);
+        let sel_popover = self.render_selection_popover(cx);
+        let root_popup = self.render_root_popup(window, cx);
+        let ctx_menu = self.render_context_menu(window, cx);
+        let overlay = self.render_overlay(window, cx);
+        let reader = self.render_reader(window, cx);
+        let pair = self.render_pair_dialog(window, cx);
+        let quiet_dlg = self.render_quiet_export_dialog(window, cx);
+        let dialog = self.render_dialog(window, cx);
+        let welcome = self.render_welcome(window, cx);
+        if !cx.has_active_drag() {
+            self.drag_count = 0;
+        }
+        let drag = self.render_drag_overlay(self.drag_count);
+
+        let show_sidebar_splitter = !(is_clips && self.clip_focus_mode) && !self.sidebar_collapsed;
+        let show_feed_splitter = is_clips && !self.clip_focus_mode;
+        let drag_active = self.pane_drag.map(|d| d.kind);
+
+        let make_splitter = |id: &'static str, kind: PaneDragKind, cx: &mut Context<Self>| {
+            let p = self.palette;
+            let active = drag_active == Some(kind);
+            let hover = self.hover_value(id);
+            let line_alpha = if active { 0.9 } else { hover * 0.65 };
+            let line_bg = if line_alpha > 0.01 {
+                crate::palette::alpha_mul(p.accent, line_alpha)
+            } else {
+                crate::palette::transparent()
+            };
+            div()
+                .id(id)
+                .w(px(6.))
+                .ml(px(-3.))
+                .mr(px(-3.))
+                .h_full()
+                .flex_shrink_0()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .flex()
+                .justify_center()
+                .child(div().w(px(2.)).h_full().bg(line_bg))
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(id, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let start_w = match kind {
+                            PaneDragKind::Sidebar => this.sidebar_w,
+                            PaneDragKind::ClipFeed => this.clip_feed_w,
+                        };
+                        this.pane_drag = Some(PaneDrag {
+                            kind,
+                            start_x: ev.position.x.as_f32(),
+                            start_w,
+                        });
+                        cx.notify();
+                    }),
+                )
+        };
+
+        let sb_splitter = if show_sidebar_splitter {
+            Some(make_splitter("split:sidebar", PaneDragKind::Sidebar, cx))
+        } else {
+            None
+        };
+        let feed_splitter = if show_feed_splitter {
+            Some(make_splitter("split:feed", PaneDragKind::ClipFeed, cx))
+        } else {
+            None
+        };
+
+        let focus = self.grid_focus.clone();
+        let mut root = h_flex()
+            .size_full()
+            .bg(crate::palette::glass_window(&self.palette))
+            .text_color(self.palette.text)
+            .text_size(px(13.))
+            .track_focus(&focus)
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                let Some(drag) = this.pane_drag else {
+                    return;
+                };
+                let dx = ev.position.x.as_f32() - drag.start_x;
+                match drag.kind {
+                    PaneDragKind::Sidebar => {
+                        let max_sb = (this.viewport_w - 520.0)
+                            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+                        let next = (drag.start_w + dx).clamp(SIDEBAR_MIN_W, max_sb);
+                        this.sidebar_w = next;
+                        this.sidebar_spring.snap(next);
+                    }
+                    PaneDragKind::ClipFeed => {
+                        let max_feed = (this.viewport_w - this.sidebar_spring.value - 380.0)
+                            .clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W);
+                        let next = (drag.start_w + dx).clamp(CLIP_FEED_MIN_W, max_feed);
+                        this.clip_feed_w = next;
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                    if this.pane_drag.take().is_some() {
+                        this.save_preferences();
+                        cx.notify();
+                    } else if let Some(c) = &mut this.clip_reader {
+                        if c.was_selecting {
+                            let anchor = c.sel_anchor_pos.unwrap_or(ev.position);
+                            let mid_x = (anchor.x.as_f32() + ev.position.x.as_f32()) * 0.5;
+                            let top_y = anchor.y.as_f32().min(ev.position.y.as_f32());
+                            c.sel_popover_pos = Some(point(px(mid_x), px(top_y)));
+                            c.sync_sel_frames = c.sync_sel_frames.max(2);
+                            cx.notify();
+                        }
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_key(ev, window, cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                let p = paths.paths().to_vec();
+                this.drag_count = 0;
+                if !p.is_empty() && this.lib.is_some() {
+                    // 在某文件夹视图下拖入文件，默认直接归入该文件夹！
+                    let target = this.current_folder_id();
+                    this.start_import_into(vec![ImportSource::Paths(p)], target);
+                }
+                cx.notify();
+            }))
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, ev: &DragMoveEvent<ExternalPaths>, _window, cx| {
+                    this.drag_count = ev.drag(cx).paths().len();
+                    cx.notify();
+                },
+            ))
+            .child(sidebar)
+            .children(sb_splitter)
+            .child(content);
+
+        if let Some(rp) = reader_pane {
+            root = root.children(feed_splitter).child(rp);
+        } else {
+            root = root.child(inspector);
+            return div()
+                .size_full()
+                .relative()
+                .child(root)
+                .children(root_toasts)
+                .children(root_popup)
+                .children(drag)
+                .children(ctx_menu)
+                .children(dialog)
+                .children(overlay)
+                .children(reader)
+                .children(pair)
+                .children(quiet_dlg)
+                .children(welcome);
+        }
+
+        div()
+            .size_full()
+            .relative()
+            .child(root)
+            .child(inspector)
+            .children(root_toasts)
+            .children(sel_popover)
+            .children(root_popup)
+            .children(drag)
+            .children(ctx_menu)
+            .children(dialog)
+            .children(overlay)
+            .children(reader)
+            .children(pair)
+            .children(quiet_dlg)
+            .children(welcome)
+    }
+}
+
+fn resolve_palette(pref: ThemePref, cx: &mut App) -> Palette {
+    let dark = match pref {
+        ThemePref::Light => false,
+        ThemePref::Dark => true,
+        ThemePref::System => Theme::global(cx).is_dark(),
+    };
+    if dark {
+        Palette::dark()
+    } else {
+        Palette::light()
+    }
+}
+
+/// URL → 站点名（host 去 www.）；解析不出时返回 None。
+pub(crate) fn site_name(url: Option<&str>) -> Option<String> {
+    let url = url?.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let rest = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    let host = host.trim_start_matches("www.");
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+/// 把正文 Markdown 中的本地图片目的地（`files/...`）改成绝对 `file:///` 路径。
+fn absolutize_markdown_images(markdown: &str, dir: &std::path::Path) -> String {
+    let base = clipboard::file_url(dir);
+    let base = base.trim_end_matches('/');
+    markdown
+        .replace("](<files/", &format!("](<{base}/files/"))
+        .replace("](files/", &format!("]({base}/files/"))
+        .replace("src=\"files/", &format!("src=\"{base}/files/"))
+        .replace("src='files/", &format!("src='{base}/files/"))
+}
+
+fn platform_font_family() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        ".AppleSystemUIFont"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Segoe UI Variable"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "sans-serif"
+    }
+}
+
+fn apply_theme(pref: ThemePref, cx: &mut App) {
+    match pref {
+        ThemePref::Light => Theme::change(ThemeMode::Light, None, cx),
+        ThemePref::Dark => Theme::change(ThemeMode::Dark, None, cx),
+        ThemePref::System => Theme::sync_system_appearance(None, cx),
+    }
+    let p = resolve_palette(pref, cx);
+    Theme::update(cx, |t| {
+        t.font_family = platform_font_family().into();
+        t.font_size = px(13.);
+        t.colors.background = p.canvas;
+        t.colors.foreground = p.text;
+        t.colors.border = p.border;
+        t.colors.muted_foreground = p.text_secondary;
+        t.colors.input = p.border;
+        t.colors.accent = p.hover;
+        t.colors.accent_foreground = p.text;
+        t.colors.primary = p.accent;
+        t.colors.primary_foreground = rgb(0xFFFFFF).into();
+        t.colors.selection = crate::palette::alpha_mul(p.accent, 0.24);
+        t.colors.sidebar = p.sidebar;
+        t.colors.sidebar_foreground = p.text;
+        t.colors.sidebar_border = p.divider;
+    });
+}
+
+fn main() {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        apply_theme(ThemePref::Light, cx);
+
+        #[cfg(target_os = "macos")]
+        let (titlebar, window_background, use_display_p3) = (
+            Some(TitlebarOptions {
+                title: None,
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(20.))),
+            }),
+            WindowBackgroundAppearance::Blurred,
+            true,
+        );
+
+        #[cfg(not(target_os = "macos"))]
+        let (titlebar, window_background, use_display_p3) = (
+            Some(TitlebarOptions {
+                title: Some("Fullfold".into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            // 液态玻璃：优先交给系统模糊（Windows 走 Acrylic/DWM）；
+            // 系统不支持时保持透明，由半透明叠层 + 高光兜底。
+            WindowBackgroundAppearance::Blurred,
+            false,
+        );
+
+        let window_options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),
+            window_min_size: Some(size(px(1040.), px(660.))),
+            titlebar,
+            window_background,
+            use_display_p3,
+            ..Default::default()
+        };
+
+        gpui_kit::open_window(window_options, cx, |window, cx| {
+            cx.new(|cx| AppView::new(window, cx))
+        })
+        .expect("无法打开窗口");
+    });
+}

@@ -1,0 +1,1088 @@
+//! SQLite（FTS5）可重建索引。删掉 `index.db` 后由 `item.json` 全量重建。
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
+use walkdir::WalkDir;
+
+use crate::api::{
+    CoreError, Counts, Filter, FolderId, ItemId, ItemKind, ItemSummary, Page, Result, ScopeFilter,
+    Sort, TagCount,
+};
+use crate::article;
+use crate::model::{ItemJson, LibraryJson, read_item_json};
+use crate::palette::{COLOR_MATCH_DISTANCE_SQ, parse_hex};
+use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
+
+const SCHEMA_VERSION: &str = "4";
+
+/// 一条扫描结果：条目与是否位于回收站。
+pub(crate) struct ScannedItem {
+    pub item: ItemJson,
+    pub trashed: bool,
+    pub article_text: Option<String>,
+}
+
+/// 扫描结果。
+pub(crate) struct ScanOutcome {
+    pub items: Vec<ScannedItem>,
+    pub failed: usize,
+}
+
+/// 索引连接。
+pub(crate) struct Index {
+    conn: Connection,
+}
+
+/// 索引里定位条目所需的少量字段。
+pub(crate) struct IndexedRow {
+    pub added_at: i64,
+    pub deleted_at: Option<i64>,
+    pub sha256: String,
+}
+
+impl Index {
+    /// 打开（必要时创建）索引库。
+    pub(crate) fn open(path: &Path) -> Result<(Self, bool)> {
+        let existed = path.exists();
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // 一万条库的索引不大，给足页缓存并 mmap，避免冷启动反复读盘。
+        conn.execute_batch(
+            "PRAGMA cache_size=-65536;
+             PRAGMA mmap_size=268435456;
+             PRAGMA temp_store=MEMORY;",
+        )?;
+        let mut index = Self { conn };
+        index.init_schema()?;
+        Ok((index, existed))
+    }
+
+    fn init_schema(&mut self) -> Result<()> {
+        self.conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS items (
+                rowid INTEGER PRIMARY KEY,
+                id TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                ext TEXT NOT NULL,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                bytes INTEGER NOT NULL,
+                added_at INTEGER NOT NULL,
+                favorite INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'filed',
+                kind TEXT NOT NULL DEFAULT 'image',
+                deleted_at INTEGER,
+                sha256 TEXT NOT NULL,
+                original_filename TEXT NOT NULL,
+                source_path TEXT,
+                source_url TEXT,
+                source_url_norm TEXT NOT NULL DEFAULT '',
+                author TEXT,
+                excerpt TEXT,
+                reading_min INTEGER NOT NULL DEFAULT 0,
+                read INTEGER NOT NULL DEFAULT 0,
+                highlight_count INTEGER NOT NULL DEFAULT 0,
+                has_cover INTEGER NOT NULL DEFAULT 0,
+                palette TEXT NOT NULL DEFAULT '',
+                search TEXT NOT NULL DEFAULT '',
+                article_text TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_items_added ON items(added_at);
+            CREATE INDEX IF NOT EXISTS idx_items_sha ON items(sha256);
+            CREATE INDEX IF NOT EXISTS idx_items_deleted ON items(deleted_at);
+            CREATE INDEX IF NOT EXISTS idx_items_title ON items(title COLLATE NOCASE);
+            CREATE INDEX IF NOT EXISTS idx_items_bytes ON items(bytes);
+            CREATE TABLE IF NOT EXISTS item_tags (
+                item_id TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                PRIMARY KEY (item_id, tag)
+            );
+            CREATE INDEX IF NOT EXISTS idx_tags_tag ON item_tags(tag);
+            CREATE TABLE IF NOT EXISTS item_folders (
+                item_id TEXT NOT NULL,
+                folder_id TEXT NOT NULL,
+                PRIMARY KEY (item_id, folder_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_item_folders_folder ON item_folders(folder_id);
+            CREATE TABLE IF NOT EXISTS item_colors (
+                item_id TEXT NOT NULL,
+                r INTEGER NOT NULL,
+                g INTEGER NOT NULL,
+                b INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_colors_item ON item_colors(item_id, r, g, b);
+            CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+                id UNINDEXED,
+                search,
+                tokenize='trigram'
+            );
+            "#,
+        )?;
+
+        let version: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match version {
+            Some(version) if version == SCHEMA_VERSION => {}
+            Some(_version) => {
+                // 索引不是真相源，版本不符直接丢弃重建。
+                self.conn.execute_batch(
+                    "DROP TABLE IF EXISTS items_fts;
+                     DROP TABLE IF EXISTS item_colors;
+                     DROP TABLE IF EXISTS item_folders;
+                     DROP TABLE IF EXISTS item_tags;
+                     DROP TABLE IF EXISTS items;
+                     DELETE FROM meta;",
+                )?;
+                self.init_schema()?;
+                return Ok(());
+            }
+            None => {
+                // meta 丢失但旧 items 表还在时，先丢掉旧表再建，避免缺 kind/article_text。
+                if !self.items_have_v4_columns()? {
+                    self.conn.execute_batch(
+                        "DROP TABLE IF EXISTS items_fts;
+                         DROP TABLE IF EXISTS item_colors;
+                         DROP TABLE IF EXISTS item_folders;
+                         DROP TABLE IF EXISTS item_tags;
+                         DROP TABLE IF EXISTS items;
+                         DELETE FROM meta;",
+                    )?;
+                    self.init_schema()?;
+                    return Ok(());
+                }
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?1)",
+                    params![SCHEMA_VERSION],
+                )?;
+                self.set_dirty(true)?;
+            }
+        }
+        // 放在版本检查之后：旧库的 items 还没有新列，先重建再加索引。
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);
+             CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind);
+             CREATE INDEX IF NOT EXISTS idx_items_read ON items(read);
+             CREATE INDEX IF NOT EXISTS idx_items_hl ON items(highlight_count);
+             CREATE INDEX IF NOT EXISTS idx_items_source_norm ON items(source_url_norm);
+             CREATE INDEX IF NOT EXISTS idx_items_article_key
+                 ON items(kind, source_url_norm, sha256);",
+        )?;
+        Ok(())
+    }
+
+    fn items_have_v4_columns(&self) -> Result<bool> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(items)")?;
+        let mut has_kind = false;
+        let mut has_article_text = false;
+        let mut has_read = false;
+        let mut has_hl = false;
+        let mut has_cover = false;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for name in rows {
+            match name?.as_str() {
+                "kind" => has_kind = true,
+                "article_text" => has_article_text = true,
+                "read" => has_read = true,
+                "highlight_count" => has_hl = true,
+                "has_cover" => has_cover = true,
+                _ => {}
+            }
+        }
+        Ok(has_kind && has_article_text && has_read && has_hl && has_cover)
+    }
+
+    /// 索引是否处于「重建中」状态。
+    pub(crate) fn is_dirty(&self) -> Result<bool> {
+        let value: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key='dirty'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(value.as_deref() == Some("1"))
+    }
+
+    /// 设置重建中标记。
+    pub(crate) fn set_dirty(&self, dirty: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('dirty', ?1)",
+            params![if dirty { "1" } else { "0" }],
+        )?;
+        Ok(())
+    }
+
+    /// 全量重建；`progress` 每写入一条调用一次，返回写入失败的条数。
+    pub(crate) fn rebuild(
+        &mut self,
+        items: &[ScannedItem],
+        progress: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<usize> {
+        self.set_dirty(true)?;
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM items_fts;
+             DELETE FROM item_colors;
+             DELETE FROM item_folders;
+             DELETE FROM item_tags;
+             DELETE FROM items;",
+        )?;
+        let mut failed = 0usize;
+        {
+            let mut insert = ItemInserter::new(&tx);
+            for (index, scanned) in items.iter().enumerate() {
+                if insert
+                    .insert(
+                        &scanned.item,
+                        scanned.trashed,
+                        scanned.article_text.as_deref().unwrap_or(""),
+                    )
+                    .is_err()
+                {
+                    // 单条坏数据不阻断重建，计入失败数。
+                    failed += 1;
+                }
+                progress(index + 1, items.len(), &scanned.item.title);
+            }
+        }
+        // 有写入失败时保留 dirty 标记，下次打开会再重建。
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('dirty', ?1)",
+            params![if failed > 0 { "1" } else { "0" }],
+        )?;
+        tx.commit()?;
+        Ok(failed)
+    }
+
+    /// 回收站里的条目 ID。
+    pub(crate) fn trashed_ids(&self) -> Result<Vec<ItemId>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM items WHERE deleted_at IS NOT NULL ORDER BY added_at")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 按 sha256 找已有条目（含回收站）。
+    pub(crate) fn find_by_sha(&self, sha256: &str) -> Result<Option<ItemId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM items WHERE sha256 = ?1 LIMIT 1",
+                params![sha256],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// 定位条目所需字段。
+    pub(crate) fn row(&self, id: &str) -> Result<Option<IndexedRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT added_at, deleted_at, sha256 FROM items WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(IndexedRow {
+                        added_at: row.get(0)?,
+                        deleted_at: row.get(1)?,
+                        sha256: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// 已有条目的正文索引；用于 patch/trash 时保留文章正文。
+    fn stored_article_text(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT article_text FROM items WHERE id=?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// 写入或替换一条索引。`article_text` 为 `None` 时沿用库里已有的正文。
+    pub(crate) fn upsert(
+        &self,
+        item: &ItemJson,
+        trashed: bool,
+        article_text: Option<&str>,
+    ) -> Result<()> {
+        let text = match article_text {
+            Some(text) => text.to_string(),
+            None => self.stored_article_text(&item.id)?.unwrap_or_default(),
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut inserter = ItemInserter::new(&tx);
+            inserter.insert(item, trashed, &text)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 文章去重：规范化 URL + markdown sha256。
+    pub(crate) fn find_article_duplicate(
+        &self,
+        source_url_norm: &str,
+        sha256: &str,
+    ) -> Result<Option<ItemId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM items
+                 WHERE kind='article' AND source_url_norm=?1 AND sha256=?2 LIMIT 1",
+                params![source_url_norm, sha256],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// 按规范化来源 URL 查找未进回收站的条目（供浏览器扩展去重提示）。
+    pub(crate) fn find_by_source_url(&self, source_url_norm: &str) -> Result<Option<ItemId>> {
+        if source_url_norm.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM items
+                 WHERE deleted_at IS NULL AND source_url_norm=?1
+                 ORDER BY CASE WHEN kind='article' THEN 0 ELSE 1 END, added_at DESC
+                 LIMIT 1",
+                params![source_url_norm],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// 只更新可编辑字段，避免重复写 colors。
+    pub(crate) fn update_fields(&self, item: &ItemJson, trashed: bool) -> Result<()> {
+        let added_at = rfc3339_to_ms(&item.added_at)
+            .ok_or_else(|| CoreError::Corrupt(format!("条目 {} 的 added_at 无效", item.id)))?;
+        let deleted_at = item
+            .deleted_at
+            .as_deref()
+            .and_then(rfc3339_to_ms)
+            .or(if trashed { Some(now_ms()) } else { None });
+        let tags = normalize_tags(&item.tags);
+        let palette = item.palette.join(" ");
+        let article_text = self.stored_article_text(&item.id)?.unwrap_or_default();
+        let search = combined_search(item, &article_text);
+        let source_url_norm = article::normalize_url(item.source_url.as_deref());
+        let has_cover = item
+            .cover
+            .as_deref()
+            .map(|c| !c.trim().is_empty())
+            .unwrap_or(false) as i64;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE items SET title=?2, note=?3, ext=?4, width=?5, height=?6, bytes=?7,
+                added_at=?8, favorite=?9, deleted_at=?10, original_filename=?11,
+                source_path=?12, source_url=?13, palette=?14, search=?15, status=?16,
+                kind=?17, source_url_norm=?18, author=?19, excerpt=?20, reading_min=?21,
+                read=?22, highlight_count=?23, has_cover=?24
+             WHERE id=?1",
+            params![
+                item.id,
+                item.title,
+                item.note,
+                item.ext.to_lowercase(),
+                item.width,
+                item.height,
+                item.bytes as i64,
+                added_at,
+                item.favorite as i64,
+                deleted_at,
+                item.original_filename,
+                item.source_path,
+                item.source_url,
+                palette,
+                search,
+                item.status.as_json(),
+                item.kind.as_json(),
+                source_url_norm,
+                item.author,
+                item.excerpt,
+                item.reading_min as i64,
+                item.read as i64,
+                item.highlights.len() as i64,
+                has_cover,
+            ],
+        )?;
+        tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
+        for tag in &tags {
+            insert_tag(&tx, &item.id, tag)?;
+        }
+        tx.execute(
+            "DELETE FROM item_folders WHERE item_id=?1",
+            params![item.id],
+        )?;
+        for folder in &item.folders {
+            insert_folder(&tx, &item.id, folder)?;
+        }
+        tx.execute("DELETE FROM items_fts WHERE id=?1", params![item.id])?;
+        insert_fts(&tx, &item.id, &search)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 删除一条索引。
+    pub(crate) fn delete(&self, id: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM items WHERE id=?1", params![id])?;
+        tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![id])?;
+        tx.execute("DELETE FROM item_folders WHERE item_id=?1", params![id])?;
+        tx.execute("DELETE FROM item_colors WHERE item_id=?1", params![id])?;
+        tx.execute("DELETE FROM items_fts WHERE id=?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 某组文件夹下挂着的条目 ID。
+    pub(crate) fn item_ids_with_tag(&self, tag: &str, scope: ScopeFilter) -> Result<Vec<ItemId>> {
+        let scope_sql = scope_clause(Some(scope), "i");
+        let sql = format!(
+            "SELECT DISTINCT t.item_id
+             FROM item_tags t
+             JOIN items i ON i.id = t.item_id
+             WHERE t.tag = ?1 AND {scope_sql}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![tag], |row| row.get(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub(crate) fn item_ids_in_folders(&self, folders: &[FolderId]) -> Result<Vec<ItemId>> {
+        if folders.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT DISTINCT item_id FROM item_folders WHERE folder_id IN ({})",
+            placeholders(folders.len())
+        );
+        let values: Vec<Value> = folders
+            .iter()
+            .map(|folder| Value::Text(folder.clone()))
+            .collect();
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |row| row.get(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 删除文件夹时清掉所有归属关系；条目本身保留。
+    pub(crate) fn remove_folder_assignments(&self, folders: &[FolderId]) -> Result<()> {
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let placeholders = placeholders(folders.len());
+        let sql = format!("DELETE FROM item_folders WHERE folder_id IN ({placeholders})");
+        let values: Vec<Value> = folders
+            .iter()
+            .map(|folder| Value::Text(folder.clone()))
+            .collect();
+        self.conn.execute(&sql, params_from_iter(values.iter()))?;
+        Ok(())
+    }
+
+    /// 侧栏计数。归档与回收站互不重复计入。
+    pub(crate) fn counts_for(&self, scope: Option<ScopeFilter>) -> Result<Counts> {
+        let scope_sql = scope_clause(scope, "items");
+        let sql = format!(
+            r#"
+            SELECT
+                COALESCE(SUM(CASE WHEN deleted_at IS NULL
+                    AND status IN ('inbox','filed') THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN deleted_at IS NULL
+                    AND status='inbox' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN deleted_at IS NULL
+                    AND status='archived' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN deleted_at IS NULL
+                    AND status IN ('inbox','filed') AND favorite=1 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN deleted_at IS NULL
+                    AND status IN ('inbox','filed') AND NOT EXISTS (
+                        SELECT 1 FROM item_folders f WHERE f.item_id=items.id)
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN deleted_at IS NULL
+                    AND status IN ('inbox','filed') AND NOT EXISTS (
+                        SELECT 1 FROM item_tags t WHERE t.item_id=items.id)
+                    THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN deleted_at IS NULL
+                    AND status IN ('inbox','filed') AND read=0 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN deleted_at IS NULL
+                    AND status IN ('inbox','filed') AND highlight_count > 0 THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0)
+            FROM items
+            WHERE {scope_sql}
+            "#
+        );
+        let (all, inbox, archived, favorite, uncategorized, untagged, unread, highlighted, trashed) =
+            self.conn.query_row(&sql, [], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            })?;
+        Ok(Counts {
+            all: all as usize,
+            inbox: inbox as usize,
+            archived: archived as usize,
+            favorite: favorite as usize,
+            uncategorized: uncategorized as usize,
+            untagged: untagged as usize,
+            unread: unread as usize,
+            highlighted: highlighted as usize,
+            trashed: trashed as usize,
+        })
+    }
+
+    /// 标签云。
+    pub(crate) fn tags_for(&self, scope: Option<ScopeFilter>) -> Result<Vec<TagCount>> {
+        let scope_sql = scope_clause(scope, "i");
+        let sql = format!(
+            r#"
+            SELECT t.tag, COUNT(*)
+            FROM item_tags t
+            JOIN items i ON i.id = t.item_id
+            WHERE i.deleted_at IS NULL AND i.status IN ('inbox','filed') AND {scope_sql}
+            GROUP BY t.tag
+            ORDER BY COUNT(*) DESC, t.tag ASC
+            "#
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |row| {
+            Ok(TagCount {
+                name: row.get(0)?,
+                count: row.get::<_, i64>(1)? as usize,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 每个文件夹（含全部子文件夹）去重后的条目数，与点击父文件夹的查询结果一致。
+    pub(crate) fn folder_counts_for(
+        &self,
+        library: &LibraryJson,
+        scope: Option<ScopeFilter>,
+    ) -> Result<Vec<(FolderId, usize)>> {
+        let scope_sql = scope_clause(scope, "i");
+        let sql = format!(
+            r#"
+            SELECT f.folder_id, f.item_id
+            FROM item_folders f
+            JOIN items i ON i.id = f.item_id
+            WHERE i.deleted_at IS NULL AND i.status IN ('inbox','filed') AND {scope_sql}
+            "#
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut by_folder: std::collections::HashMap<FolderId, std::collections::HashSet<ItemId>> =
+            std::collections::HashMap::new();
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (fid, iid) = row?;
+            by_folder.entry(fid).or_default().insert(iid);
+        }
+        let mut out = Vec::with_capacity(library.folders.len());
+        for record in &library.folders {
+            let mut merged: std::collections::HashSet<&ItemId> = std::collections::HashSet::new();
+            for sub in library.subtree_ids(&record.id) {
+                if let Some(set) = by_folder.get(&sub) {
+                    merged.extend(set.iter());
+                }
+            }
+            out.push((record.id.clone(), merged.len()));
+        }
+        Ok(out)
+    }
+
+    /// 分页查询。
+    pub(crate) fn query(
+        &self,
+        filter: &Filter,
+        sort: Sort,
+        offset: usize,
+        limit: usize,
+        library: &LibraryJson,
+    ) -> Result<Page> {
+        let mut where_parts: Vec<String> = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+
+        if filter.trashed {
+            where_parts.push("i.deleted_at IS NOT NULL".to_string());
+        } else {
+            where_parts.push("i.deleted_at IS NULL".to_string());
+            // trashed > archived > 默认 > inbox。
+            if filter.archived {
+                where_parts.push("i.status = 'archived'".to_string());
+            } else if filter.inbox {
+                where_parts.push("i.status = 'inbox'".to_string());
+            } else {
+                where_parts.push("i.status IN ('inbox','filed')".to_string());
+            }
+        }
+
+        if let Some(scope) = filter.scope {
+            where_parts.push(scope_clause(Some(scope), "i").to_string());
+        }
+        if let Some(kind) = filter.kind {
+            where_parts.push("i.kind = ?".to_string());
+            values.push(Value::Text(kind.as_json().to_string()));
+        }
+        if filter.favorite {
+            where_parts.push("i.favorite = 1".to_string());
+        }
+        if filter.unread {
+            where_parts.push("i.read = 0".to_string());
+        }
+        if filter.has_highlights {
+            where_parts.push("i.highlight_count > 0".to_string());
+        }
+        if filter.uncategorized {
+            where_parts
+                .push("NOT EXISTS (SELECT 1 FROM item_folders f WHERE f.item_id=i.id)".to_string());
+        }
+        if filter.untagged {
+            where_parts
+                .push("NOT EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id=i.id)".to_string());
+        }
+
+        let text = filter.text.trim().to_lowercase();
+        if !text.is_empty() {
+            for token in text.split_whitespace() {
+                if token.chars().count() >= 3 {
+                    where_parts.push(
+                        "i.id IN (SELECT id FROM items_fts WHERE items_fts MATCH ?)".to_string(),
+                    );
+                    values.push(Value::Text(format!("\"{}\"", token.replace('"', "\"\""))));
+                } else {
+                    where_parts.push("i.search LIKE ? ESCAPE '\\'".to_string());
+                    values.push(Value::Text(format!("%{}%", escape_like(token))));
+                }
+            }
+        }
+
+        for tag in normalize_tags(&filter.tags) {
+            where_parts.push(
+                "EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id=i.id AND t.tag=?)".to_string(),
+            );
+            values.push(Value::Text(tag));
+        }
+
+        if !filter.folders.is_empty() {
+            let mut expanded: Vec<FolderId> = Vec::new();
+            for folder in &filter.folders {
+                for id in library.subtree_ids(folder) {
+                    if !expanded.contains(&id) {
+                        expanded.push(id);
+                    }
+                }
+            }
+            where_parts.push(format!(
+                "EXISTS (SELECT 1 FROM item_folders f WHERE f.item_id=i.id AND f.folder_id IN ({}))",
+                placeholders(expanded.len())
+            ));
+            values.extend(expanded.into_iter().map(Value::Text));
+        }
+
+        let colors: Vec<[i32; 3]> = filter
+            .colors
+            .iter()
+            .filter_map(|color| parse_hex(color))
+            .collect();
+        if !colors.is_empty() {
+            // 先用 RGB 包围盒缩小候选，再算精确距离。
+            let radius = (COLOR_MATCH_DISTANCE_SQ as f64).sqrt().ceil() as i32;
+            let mut color_clauses = Vec::with_capacity(colors.len());
+            for [r, g, b] in &colors {
+                let (r, g, b) = (*r, *g, *b);
+                color_clauses.push(
+                    "(c.r BETWEEN ? AND ? AND c.g BETWEEN ? AND ? AND c.b BETWEEN ? AND ?
+                      AND ((c.r-?)*(c.r-?)+(c.g-?)*(c.g-?)+(c.b-?)*(c.b-?) <= ?))"
+                        .to_string(),
+                );
+                for value in [
+                    r - radius,
+                    r + radius,
+                    g - radius,
+                    g + radius,
+                    b - radius,
+                    b + radius,
+                    r,
+                    r,
+                    g,
+                    g,
+                    b,
+                    b,
+                ] {
+                    values.push(Value::Integer(value as i64));
+                }
+                values.push(Value::Integer(COLOR_MATCH_DISTANCE_SQ as i64));
+            }
+            where_parts.push(format!(
+                "EXISTS (SELECT 1 FROM item_colors c WHERE c.item_id=i.id AND ({}))",
+                color_clauses.join(" OR ")
+            ));
+        }
+
+        if !filter.exts.is_empty() {
+            let exts: Vec<String> = filter
+                .exts
+                .iter()
+                .map(|ext| ext.trim().trim_start_matches('.').to_lowercase())
+                .filter(|ext| !ext.is_empty())
+                .collect();
+            if !exts.is_empty() {
+                where_parts.push(format!("i.ext IN ({})", placeholders(exts.len())));
+                values.extend(exts.into_iter().map(Value::Text));
+            }
+        }
+
+        let where_sql = where_parts.join(" AND ");
+        let count_sql = format!("SELECT COUNT(*) FROM items i WHERE {where_sql}");
+        let total: i64 =
+            self.conn
+                .query_row(&count_sql, params_from_iter(values.iter()), |row| {
+                    row.get(0)
+                })?;
+
+        let order = match sort {
+            Sort::AddedDesc => "i.added_at DESC, i.rowid DESC",
+            Sort::AddedAsc => "i.added_at ASC, i.rowid ASC",
+            Sort::TitleAsc => "i.title COLLATE NOCASE ASC, i.added_at DESC",
+            Sort::TitleDesc => "i.title COLLATE NOCASE DESC, i.added_at DESC",
+            Sort::SizeDesc => "i.bytes DESC, i.added_at DESC",
+            Sort::SizeAsc => "i.bytes ASC, i.added_at DESC",
+        };
+        let page_sql = format!(
+            "SELECT i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
+                    i.favorite, i.palette, i.source_url, i.author, i.excerpt,
+                    i.reading_min, i.read, i.highlight_count, i.has_cover
+             FROM items i WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?"
+        );
+        let mut page_values = values.clone();
+        page_values.push(Value::Integer(limit as i64));
+        page_values.push(Value::Integer(offset as i64));
+
+        let mut stmt = self.conn.prepare(&page_sql)?;
+        let rows = stmt.query_map(params_from_iter(page_values.iter()), |row| {
+            let palette: String = row.get(9)?;
+            Ok(ItemSummary {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                kind: ItemKind::from_json(row.get::<_, Option<String>>(2)?.as_deref()),
+                ext: row.get(3)?,
+                width: row.get(4)?,
+                height: row.get(5)?,
+                bytes: row.get::<_, i64>(6)? as u64,
+                added_at: row.get(7)?,
+                favorite: row.get::<_, i64>(8)? != 0,
+                tags: Vec::new(),
+                palette: palette
+                    .split_whitespace()
+                    .map(|color| color.to_string())
+                    .collect(),
+                source_url: row.get(10)?,
+                author: row.get(11)?,
+                excerpt: row.get(12)?,
+                reading_min: row.get::<_, i64>(13)? as u32,
+                read: row.get::<_, i64>(14)? != 0,
+                highlight_count: row.get::<_, i64>(15)? as usize,
+                has_cover: row.get::<_, i64>(16)? != 0,
+            })
+        })?;
+        let mut items = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if !items.is_empty() {
+            let ids: Vec<Value> = items
+                .iter()
+                .map(|item| Value::Text(item.id.clone()))
+                .collect();
+            let sql = format!(
+                "SELECT item_id, tag FROM item_tags WHERE item_id IN ({}) ORDER BY tag ASC",
+                placeholders(ids.len())
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let tag_rows = stmt.query_map(params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+            for row in tag_rows {
+                let (id, tag) = row?;
+                tags.entry(id).or_default().push(tag);
+            }
+            for item in &mut items {
+                if let Some(tags) = tags.remove(&item.id) {
+                    item.tags = tags;
+                }
+            }
+        }
+
+        Ok(Page {
+            items,
+            total: total as usize,
+        })
+    }
+}
+
+fn insert_tag(conn: &Connection, id: &str, tag: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO item_tags(item_id, tag) VALUES(?1, ?2)",
+        params![id, tag],
+    )?;
+    Ok(())
+}
+
+fn insert_folder(conn: &Connection, id: &str, folder: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO item_folders(item_id, folder_id) VALUES(?1, ?2)",
+        params![id, folder],
+    )?;
+    Ok(())
+}
+
+fn insert_fts(conn: &Connection, id: &str, search: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO items_fts(id, search) VALUES(?1, ?2)",
+        params![id, search],
+    )?;
+    Ok(())
+}
+
+fn combined_search(item: &ItemJson, article_text: &str) -> String {
+    let mut search = item.search_text();
+    if !article_text.is_empty() {
+        search.push(' ');
+        search.push_str(article_text);
+    }
+    search
+}
+
+fn truncate_text(value: &str) -> String {
+    article::truncate_utf8(value, article::ARTICLE_TEXT_LIMIT)
+}
+
+/// 插入或替换一条条目的全部索引数据。
+struct ItemInserter<'a> {
+    conn: &'a Connection,
+}
+
+impl<'a> ItemInserter<'a> {
+    fn new(conn: &'a Connection) -> Self {
+        Self { conn }
+    }
+
+    fn insert(&mut self, item: &ItemJson, trashed: bool, article_text: &str) -> Result<()> {
+        let added_at = rfc3339_to_ms(&item.added_at)
+            .ok_or_else(|| CoreError::Corrupt(format!("条目 {} 的 added_at 无效", item.id)))?;
+        let deleted_at = match item.deleted_at.as_deref() {
+            Some(value) => rfc3339_to_ms(value),
+            None => None,
+        }
+        .or(if trashed { Some(now_ms()) } else { None });
+        let tags = normalize_tags(&item.tags);
+        let palette = item.palette.join(" ");
+        let search = combined_search(item, article_text);
+        let source_url_norm = article::normalize_url(item.source_url.as_deref());
+
+        let has_cover = item
+            .cover
+            .as_deref()
+            .map(|c| !c.trim().is_empty())
+            .unwrap_or(false) as i64;
+
+        self.conn
+            .execute("DELETE FROM items WHERE id=?1", params![item.id])?;
+        self.conn.execute(
+            "INSERT INTO items(
+                id, title, note, ext, width, height, bytes, added_at, favorite,
+                status, kind, deleted_at, sha256, original_filename, source_path,
+                source_url, source_url_norm, author, excerpt, reading_min,
+                read, highlight_count, has_cover, palette, search, article_text
+             ) VALUES(
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26
+             )",
+            params![
+                item.id,
+                item.title,
+                item.note,
+                item.ext.to_lowercase(),
+                item.width,
+                item.height,
+                item.bytes as i64,
+                added_at,
+                item.favorite as i64,
+                item.status.as_json(),
+                item.kind.as_json(),
+                deleted_at,
+                item.sha256.to_lowercase(),
+                item.original_filename,
+                item.source_path,
+                item.source_url,
+                source_url_norm,
+                item.author,
+                item.excerpt,
+                item.reading_min as i64,
+                item.read as i64,
+                item.highlights.len() as i64,
+                has_cover,
+                palette,
+                search,
+                truncate_text(article_text),
+            ],
+        )?;
+        self.conn
+            .execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
+        for tag in &tags {
+            insert_tag(self.conn, &item.id, tag)?;
+        }
+        self.conn.execute(
+            "DELETE FROM item_folders WHERE item_id=?1",
+            params![item.id],
+        )?;
+        for folder in &item.folders {
+            insert_folder(self.conn, &item.id, folder)?;
+        }
+        self.conn
+            .execute("DELETE FROM item_colors WHERE item_id=?1", params![item.id])?;
+        for color in &item.palette {
+            if let Some([r, g, b]) = parse_hex(color) {
+                self.conn.execute(
+                    "INSERT INTO item_colors(item_id, r, g, b) VALUES(?1, ?2, ?3, ?4)",
+                    params![item.id, r, g, b],
+                )?;
+            }
+        }
+        self.conn
+            .execute("DELETE FROM items_fts WHERE id=?1", params![item.id])?;
+        insert_fts(self.conn, &item.id, &search)?;
+        Ok(())
+    }
+}
+
+fn scope_clause(scope: Option<ScopeFilter>, alias: &str) -> String {
+    match scope {
+        None => "1=1".to_string(),
+        Some(ScopeFilter::Gallery) => format!("{alias}.kind = 'image'"),
+        Some(ScopeFilter::Clips) => format!("{alias}.kind = 'article'"),
+    }
+}
+
+fn placeholders(count: usize) -> String {
+    std::iter::repeat_n("?", count)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn scanned_article_text(item: &ItemJson, dir: &Path) -> Option<String> {
+    if item.kind != ItemKind::Article {
+        return None;
+    }
+    std::fs::read_to_string(dir.join("files").join("content.md"))
+        .ok()
+        .map(|markdown| article::index_text(&markdown))
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// 扫描库根与回收站；坏条目计入失败数但不阻断。
+pub(crate) fn scan(root: &Path) -> ScanOutcome {
+    let mut items = Vec::new();
+    let mut failed = 0usize;
+
+    for entry in WalkDir::new(root)
+        .max_depth(4)
+        .into_iter()
+        .filter_entry(|entry| {
+            let n = entry.file_name();
+            n != ".fullfold" && n != ".tuxia"
+        })
+        .filter_map(|entry| entry.ok())
+    {
+        if !entry.file_type().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy();
+        if !name.starts_with("cap_") {
+            continue;
+        }
+        let dir = entry.path();
+        if !dir.join("item.json").is_file() {
+            continue;
+        }
+        match read_item_json(dir) {
+            Ok(item) => {
+                let article_text = scanned_article_text(&item, dir);
+                items.push(ScannedItem {
+                    item,
+                    trashed: false,
+                    article_text,
+                });
+            }
+            Err(_) => failed += 1,
+        }
+    }
+
+    let trash = crate::util::meta_dir(root).join("trash");
+    if let Ok(entries) = std::fs::read_dir(&trash) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() || !dir.join("item.json").is_file() {
+                continue;
+            }
+            match read_item_json(&dir) {
+                Ok(item) => {
+                    let article_text = scanned_article_text(&item, &dir);
+                    items.push(ScannedItem {
+                        item,
+                        trashed: true,
+                        article_text,
+                    });
+                }
+                Err(_) => failed += 1,
+            }
+        }
+    }
+
+    ScanOutcome { items, failed }
+}
+
+impl From<rusqlite::Error> for CoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        CoreError::Corrupt(format!("索引错误：{error}"))
+    }
+}

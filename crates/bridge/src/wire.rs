@@ -1,0 +1,141 @@
+//! 浏览器载荷 JSON → 核心库 `CapturePayload`。
+
+use serde::Deserialize;
+use fullfold_core::{CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource};
+
+use crate::{MAX_HTML_BYTES, MAX_IMAGES, MAX_MARKDOWN_BYTES};
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CaptureBody {
+    kind: String,
+    #[serde(default)]
+    source: WireSource,
+    #[serde(default)]
+    images: Vec<WireImage>,
+    #[serde(default)]
+    article: Option<WireArticle>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    folders: Vec<String>,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WireSource {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    site: String,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    excerpt: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WireImage {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    alt: String,
+    #[serde(default)]
+    caption: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    #[serde(default = "default_role")]
+    role: String,
+    #[serde(default)]
+    data_base64: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WireArticle {
+    #[serde(default)]
+    markdown: String,
+    #[serde(default)]
+    html: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    reading_min: u32,
+}
+
+fn default_role() -> String {
+    "inline".to_string()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WireError {
+    BadRequest(&'static str),
+    Unsupported,
+    TooLarge(&'static str),
+}
+
+pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
+    let body: CaptureBody =
+        serde_json::from_slice(bytes).map_err(|_| WireError::BadRequest("bad_request"))?;
+    if body.images.len() > MAX_IMAGES {
+        return Err(WireError::TooLarge("too_many_images"));
+    }
+    let kind = match body.kind.as_str() {
+        "images" => CaptureKind::Images,
+        "article" => CaptureKind::Article,
+        _ => return Err(WireError::Unsupported),
+    };
+    let article = match kind {
+        CaptureKind::Images => None,
+        CaptureKind::Article => {
+            let article = body
+                .article
+                .ok_or(WireError::BadRequest("missing_article"))?;
+            if article.markdown.len() > MAX_MARKDOWN_BYTES {
+                return Err(WireError::TooLarge("markdown_too_large"));
+            }
+            if article.html.len() > MAX_HTML_BYTES {
+                return Err(WireError::TooLarge("html_too_large"));
+            }
+            Some(CaptureArticle {
+                markdown: article.markdown,
+                html: article.html,
+                text: article.text,
+                reading_min: article.reading_min,
+            })
+        }
+    };
+    Ok(CapturePayload {
+        kind,
+        source: CaptureSource {
+            url: body.source.url,
+            title: body.source.title,
+            site: body.source.site,
+            author: body.source.author,
+            published_at: body.source.published_at,
+            excerpt: body.source.excerpt,
+        },
+        images: body
+            .images
+            .into_iter()
+            .map(|image| CaptureImage {
+                url: image.url,
+                alt: image.alt,
+                caption: image.caption,
+                width: image.width,
+                height: image.height,
+                role: image.role,
+                data_base64: image.data_base64,
+            })
+            .collect(),
+        article,
+        tags: body.tags,
+        folders: body.folders,
+        note: body.note,
+    })
+}

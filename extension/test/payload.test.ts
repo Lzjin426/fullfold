@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildArticlePayload,
+  buildImagesPayload,
+  checkPayloadLimits,
+  MAX_IMAGES_PER_CAPTURE,
+  readMinutes,
+  sourceFromPage,
+} from '../src/lib/payload';
+import type { CollectedPageImage } from '../src/lib/collect';
+
+describe('capture 载荷构建', () => {
+  it('sourceFromPage 提取站点域名并保留空元数据', () => {
+    const source = sourceFromPage('https://example.com/post?a=1', '页面标题');
+    expect(source).toEqual({
+      url: 'https://example.com/post?a=1',
+      title: '页面标题',
+      site: 'example.com',
+      author: null,
+      published_at: null,
+      excerpt: null,
+    });
+  });
+
+  it('buildImagesPayload 映射字段并限制图片数量', () => {
+    const images: CollectedPageImage[] = Array.from({ length: 60 }, (_, i) => ({
+      url: `https://example.com/${i}.jpg`,
+      alt: '',
+      caption: '',
+      width: 10,
+      height: 20,
+    }));
+    const payload = buildImagesPayload(sourceFromPage('https://example.com', 't'), images);
+    expect(payload.kind).toBe('images');
+    expect(payload.images).toHaveLength(MAX_IMAGES_PER_CAPTURE);
+    expect(payload.images[0]).toEqual({
+      url: 'https://example.com/0.jpg',
+      alt: '',
+      caption: '',
+      width: 10,
+      height: 20,
+      role: 'cover',
+    });
+  });
+
+  it('readMinutes 至少 1 分钟', () => {
+    expect(readMinutes('')).toBe(1);
+    expect(readMinutes('word '.repeat(440))).toBe(2);
+    expect(readMinutes('中'.repeat(800))).toBe(2);
+  });
+
+  it('buildArticlePayload 把封面放首位并对内联图去重', () => {
+    const payload = buildArticlePayload(sourceFromPage('https://example.com/a', '文章'), {
+      markdown: '# 标题',
+      html: '<h1>标题</h1>',
+      text: '标题',
+      cover: 'https://example.com/cover.jpg',
+      inlineImages: [
+        'https://example.com/inline.jpg',
+        'https://example.com/cover.jpg',
+        'https://example.com/inline.jpg#frag',
+      ],
+    });
+    expect(payload.kind).toBe('article');
+    expect(payload.images).toEqual([
+      { url: 'https://example.com/cover.jpg', role: 'cover' },
+      { url: 'https://example.com/inline.jpg', role: 'inline' },
+    ]);
+    expect(payload.article.reading_min).toBe(1);
+  });
+
+  it('checkPayloadLimits 拦住超过 1MB 的 markdown', () => {
+    const payload = buildArticlePayload(sourceFromPage('https://example.com/a', '文章'), {
+      markdown: 'a'.repeat(1024 * 1024 + 1),
+      html: '<p>a</p>',
+      text: 'a',
+      cover: null,
+      inlineImages: [],
+    });
+    expect(checkPayloadLimits(payload)).toContain('1MB');
+  });
+
+  it('checkPayloadLimits 对正常内容返回 null', () => {
+    const payload = buildImagesPayload(sourceFromPage('https://example.com', 't'), [
+      { url: 'https://example.com/a.jpg', alt: '', caption: '', width: 1, height: 1 },
+    ]);
+    expect(checkPayloadLimits(payload)).toBeNull();
+  });
+});

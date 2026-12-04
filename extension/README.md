@@ -1,0 +1,112 @@
+# Fullfold浏览器捕获扩展
+
+Manifest V3 + TypeScript + Vite 的 Chrome/Edge 扩展，配合 Fullfold 桌面端的本地桥
+（协议见 `docs/CONTRACT-v4.md` 第 1 节，扩展范围见第 3 节）。
+
+- 右键图片「存入 Fullfold」：带页面标题、URL、alt、figure 图注、宽高。
+- 弹窗列出当前页图片：`currentSrc`、`srcset` 最大候选（含 `<picture><source>`）、
+  `data-src`/`data-original` 等懒加载属性、`background-image`；打开弹窗时先自动滚一遍
+  触发懒加载，再收集；多选保存（单次上限 50 张）。
+- 「保存整页文章」：用 [Defuddle](https://github.com/kepano/defuddle)（MIT，npm 依赖）
+  提取正文，发送 markdown / html / text / 元数据与正文内联图片。
+- 配对：输入 6 位配对码换 token，存 `chrome.storage.local`；弹窗显示配对状态、图库名与
+  收件箱数量；app 未启动、未配对、令牌失效均有明确提示，不静默失败。
+- 本地桥客户端：依次探测 `127.0.0.1` 的 47800–47809 端口，`GET /v1/health` 确认
+  `app: "fullfold"`；其余请求带 `Authorization: Bearer <token>`，调 `/v1/status` 与
+  `/v1/capture`，错误码按契约映射（400/401/409/413/422/500）。
+
+## 目录结构
+
+```
+extension/
+  public/manifest.json   MV3 清单（contextMenus, activeTab, scripting, storage；host 仅 127.0.0.1）
+  popup.html             弹窗入口
+  src/background.ts      右键菜单、单图捕获、角标反馈
+  src/popup/             弹窗 UI（配对、图片网格、存文章）
+  src/lib/bridge.ts      本地桥客户端（探测 / 配对 / 状态 / 捕获）
+  src/lib/collect.ts     页面图片收集（作为注入函数在页面执行）
+  src/lib/article.ts     Defuddle 文章提取（弹窗内解析页面 HTML）
+  src/lib/payload.ts     契约载荷构建与大小/数量预检
+  test/mock-bridge.mjs   本地假桥（可配对、收捕获、打印 payload）
+  test/*.test.ts         自动化测试
+```
+
+## 开发
+
+```bash
+cd extension
+npm ci
+npm run build        # tsc --noEmit + vite build → dist/
+npm test             # vitest
+```
+
+### 加载扩展（Chrome / Edge）
+
+1. `npm run build` 生成 `extension/dist`。
+2. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启右上角「开发者模式」。
+3. 「加载已解压的扩展程序」→ 选择 `extension/dist` 目录。
+4. 修改代码后重新 `npm run build`，在扩展卡片上点刷新。
+
+> Chrome 137 起品牌版移除了 `--load-extension` 命令行参数，请用上面的手动加载方式
+> （自动化测试可用 Playwright 的 Chromium，或用 Chrome 的 `Extensions.loadUnpacked`）。
+
+### 配对
+
+1. 启动 Fullfold 桌面端（本地桥监听 47800–47809；生成配对码的设置界面由桌面端实现，
+   见契约第 4 节）。
+2. 点工具栏的扩展图标，在弹窗输入 6 位配对码 → 配对成功。
+3. 状态行显示「图库：<名称> · 收件箱 N」。token 保存在 `chrome.storage.local`；
+   令牌失效时弹窗会提示重新配对。
+4. 需要解绑时，在扩展 Service Worker 控制台执行
+   `chrome.storage.local.remove('Fullfold.bridgeToken')`。
+
+### 用 mock 桥联调（不启动桌面端）
+
+```bash
+cd extension
+npm run mock-bridge -- --code 123456 --library lib-demo
+# 可选：--port 47800、--no-library
+```
+
+终端会打印监听端口与配对码。在扩展弹窗输入该配对码，之后存图 / 存文章，
+mock 桥会把收到的 JSON payload 打印在终端。
+
+## 调试
+
+- Service Worker：`chrome://extensions` → 扩展卡片「服务工作进程」→ 检查视图。
+- 弹窗：右键扩展图标 →「检查弹出内容」，或加载后刷新弹窗页面。
+- 请求观察：mock 桥终端输出即为请求体；也可在 SW DevTools 的 Network 中查看。
+
+## 测试
+
+- `test/collect.test.ts`：图片收集输出形状——`srcset` 取最大、`data-src` 优先于
+  `data:` 占位、`figcaption` 作 caption、`background-image`、去重、忽略 `data:`/`blob:`。
+- `test/payload.test.ts`：载荷字段、50 张上限、大小预检、阅读时长、文章图片角色与去重。
+- `test/article.test.ts`：Defuddle 提取产出 markdown/html/text/元数据/内联图片。
+- `test/integration.test.ts`：对 mock 桥跑配对、单图、批量、文章、错误码、收件箱计数，
+  断言并打印请求体。
+
+此外用真实 Chrome 158 做过一次端到端验收（脚本未随仓库提交）：`Extensions.loadUnpacked`
+加载 `dist` → 与 mock 桥配对 → 扫描本地测试页（4 种图片形态）→ 批量存图 → 保存整页文章，
+mock 收到的 payload 全部符合契约。
+
+## 实现取舍
+
+- 弹窗与右键/快捷键均优先在浏览器上下文内（继承用户代理、登录态与动态 `Referer`）直接拉取图片字节并转成 Base64 传给本地 Fullfold，AVIF/HEIC 自动经 `OffscreenCanvas` 转 PNG，避免桌面端直连防盗链或代理超时。
+- 支持 X / Twitter 推文与长推专用提取器、微信 `data-src` 与知乎 `data-actualsrc` 懒加载还原，其余站点走 `defuddle/node`。
+- 支持快捷键 `Alt+Shift+S` 一键剪藏、右键存图/存整页文章/存选中片段、弹窗内直接选收藏夹与打标签、桌面端未启动时暂存离线队列自动同步。
+- 本地预检：body ≤ 64MB、markdown ≤ 1MB、html ≤ 4MB、图片 ≤ 50 张。
+
+## 已知限制
+
+- 仅支持 http/https 页面；`chrome://`、扩展页、`file://` 不支持。
+- 不捕获 `data:`/`blob:` 图片与 1×1 跟踪像素；iframe / Shadow DOM 内的图片不扫描。
+- 懒加载滚动只滚动主文档，最多 40 步；内层滚动容器可能漏图。
+- 暂未提供自定义图标（Chrome 显示默认拼图图标）。
+- 不做 Firefox/Safari、视频下载、云同步。
+
+## 许可与来源
+
+- Defuddle：MIT，© kepano，https://github.com/kepano/defuddle ，以 npm 依赖引入。
+- 其随包依赖：linkedom（ISC，© Andrea Giammarchi）、turndown（MIT）、temml（MIT）、
+  mathml-to-latex（MIT）。不包含 AGPL 代码。

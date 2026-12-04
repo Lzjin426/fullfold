@@ -1,0 +1,208 @@
+//! 捕获图片下载：阻塞 HTTP、15s 超时、最多 3 次重定向、单图 20MB。
+
+use std::io::Read;
+use std::time::Duration;
+
+use image::ImageFormat;
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use crate::api::CaptureImage;
+use crate::meta;
+use crate::palette;
+use crate::util::hex_lower;
+
+const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// 单张图片上限。
+pub(crate) const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+/// 单次捕获图片数量上限。
+pub(crate) const MAX_IMAGES: usize = 50;
+/// 文章 Markdown 上限。
+pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
+/// 文章 HTML 上限。
+pub(crate) const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
+
+/// 下载或解码后的图片。
+#[derive(Clone)]
+pub(crate) struct DownloadedImage {
+    pub bytes: Vec<u8>,
+    pub ext: &'static str,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+    pub palette: Vec<String>,
+}
+
+/// 优先使用扩展直接上传的图片字节，缺失时回退为桌面端带 Referer 下载。
+pub(crate) fn resolve_image(
+    image: &CaptureImage,
+    referer: Option<&str>,
+) -> std::result::Result<DownloadedImage, String> {
+    if let Some(raw) = image.data_base64.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match decode_inline_base64(raw) {
+            Ok(decoded) => return Ok(decoded),
+            Err(err) => {
+                if image.url.trim().is_empty() {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    download_image(&image.url, referer)
+}
+
+/// 解码扩展传来的 Base64（支持裸 Base64 或 `data:image/...;base64,...`）。
+pub(crate) fn decode_inline_base64(raw: &str) -> std::result::Result<DownloadedImage, String> {
+    let payload = if let Some(rest) = raw.strip_prefix("data:") {
+        let Some((_meta, data)) = rest.split_once(";base64,") else {
+            return Err("bad_data_url".to_string());
+        };
+        data
+    } else {
+        raw
+    };
+    let bytes = decode_base64(payload).ok_or_else(|| "bad_base64".to_string())?;
+    decode_image_bytes(bytes)
+}
+
+/// 下载图片；失败返回简短原因，供 `CaptureReport.failed` 使用。
+pub(crate) fn download_image(
+    url: &str,
+    referer: Option<&str>,
+) -> std::result::Result<DownloadedImage, String> {
+    let parsed = Url::parse(url).map_err(|_| "bad_url".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("unsupported_scheme".to_string());
+    }
+
+    let agent = ureq::builder()
+        .timeout(Duration::from_secs(15))
+        .redirects(3)
+        .build();
+    let mut req = agent
+        .get(url)
+        .set("User-Agent", BROWSER_UA)
+        .set(
+            "Accept",
+            "image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8",
+        );
+    if let Some(referer) = referer.map(str::trim).filter(|r| !r.is_empty()) {
+        if let Ok(ref_url) = Url::parse(referer) {
+            if matches!(ref_url.scheme(), "http" | "https") {
+                req = req.set("Referer", referer);
+            }
+        }
+    }
+    let response = req.call().map_err(|error| match error {
+        ureq::Error::Status(code, _) => format!("http_{code}"),
+        ureq::Error::Transport(_) => "network_error".to_string(),
+    })?;
+
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "read_error".to_string())?;
+    decode_image_bytes(bytes)
+}
+
+pub(crate) fn decode_image_bytes(bytes: Vec<u8>) -> std::result::Result<DownloadedImage, String> {
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("too_large".to_string());
+    }
+    if bytes.is_empty() {
+        return Err("empty_body".to_string());
+    }
+
+    let format = image::guess_format(&bytes).map_err(|_| "unsupported_image".to_string())?;
+    let ext = image_ext(format).ok_or_else(|| "unsupported_image".to_string())?;
+    let decoded = image::load_from_memory_with_format(&bytes, format)
+        .map_err(|_| "unsupported_image".to_string())?;
+    let orientation = meta::orientation_bytes(&bytes);
+    let image = meta::apply_orientation(decoded, orientation);
+    let width = image.width();
+    let height = image.height();
+    let palette = palette::extract(&image);
+    drop(image);
+    let sha256 = hex_lower(&Sha256::digest(&bytes));
+
+    Ok(DownloadedImage {
+        bytes,
+        ext,
+        sha256,
+        width,
+        height,
+        palette,
+    })
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = [0u8; 4];
+    let mut n = 0usize;
+    let mut pad = 0usize;
+
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            buf[n] = 0;
+            n += 1;
+            pad += 1;
+        } else {
+            if pad > 0 {
+                return None;
+            }
+            let val = match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' | b'-' => 62,
+                b'/' | b'_' => 63,
+                _ => return None,
+            };
+            buf[n] = val;
+            n += 1;
+        }
+        if n == 4 {
+            out.push((buf[0] << 2) | (buf[1] >> 4));
+            if pad < 2 {
+                out.push((buf[1] << 4) | (buf[2] >> 2));
+            }
+            if pad == 0 {
+                out.push((buf[2] << 6) | buf[3]);
+            }
+            if out.len() as u64 > MAX_IMAGE_BYTES + 1 {
+                return Some(out);
+            }
+            n = 0;
+            pad = 0;
+        }
+    }
+    if n == 1 {
+        return None;
+    }
+    if n == 2 {
+        out.push((buf[0] << 2) | (buf[1] >> 4));
+    } else if n == 3 {
+        out.push((buf[0] << 2) | (buf[1] >> 4));
+        out.push((buf[1] << 4) | (buf[2] >> 2));
+    }
+    Some(out)
+}
+
+fn image_ext(format: ImageFormat) -> Option<&'static str> {
+    match format {
+        ImageFormat::Jpeg => Some("jpg"),
+        ImageFormat::Png => Some("png"),
+        ImageFormat::Gif => Some("gif"),
+        ImageFormat::WebP => Some("webp"),
+        ImageFormat::Bmp => Some("bmp"),
+        ImageFormat::Tiff => Some("tiff"),
+        ImageFormat::Ico => Some("ico"),
+        _ => None,
+    }
+}

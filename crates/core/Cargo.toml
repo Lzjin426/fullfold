@@ -1,0 +1,33 @@
+[package]
+name = "fullfold-core"
+description = "Fullfold 核心库：本地网页剪藏、图库存储、索引、缩略图与全文搜索"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ammonia = "4.2"
+chrono = "0.4"
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "tiff",
+    "webp",
+] }
+kamadak-exif = "0.6"
+pulldown-cmark = "0.13"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+ureq = "2.12"
+url = "2"
+walkdir = "2"
+
+[dev-dependencies]
+quick-xml = "0.37"
+tempfile = "3"

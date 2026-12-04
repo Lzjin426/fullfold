@@ -1,0 +1,496 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
+
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
+use quick_xml::Reader;
+use quick_xml::events::Event;
+use fullfold_core::{
+    Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter,
+    ImportSource, ItemKind, ItemStatus, Patch, Sort, Fullfold,
+};
+
+fn filter() -> Filter {
+    Filter::default()
+}
+
+fn png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+    let pixels: Vec<u8> = color
+        .iter()
+        .copied()
+        .cycle()
+        .take((width * height * 4) as usize)
+        .collect();
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(&pixels, width, height, ExtendedColorType::Rgba8)
+        .expect("编码 PNG");
+    bytes
+}
+
+fn write_source(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn item_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for year in fs::read_dir(root).unwrap().flatten() {
+        if !year.file_type().unwrap().is_dir() {
+            continue;
+        }
+        let name = year.file_name();
+        if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        for month in fs::read_dir(year.path()).unwrap().flatten() {
+            if !month.file_type().unwrap().is_dir() {
+                continue;
+            }
+            for item in fs::read_dir(month.path()).unwrap().flatten() {
+                if item.file_name().to_string_lossy().starts_with("cap_")
+                    && item.path().join("item.json").is_file()
+                {
+                    out.push(item.path());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn dir_of(root: &Path, id: &str) -> PathBuf {
+    item_dirs(root)
+        .into_iter()
+        .find(|dir| {
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join("item.json")).unwrap()).unwrap();
+            json["id"] == serde_json::json!(id)
+        })
+        .unwrap_or_else(|| panic!("找不到条目目录 {id}"))
+}
+
+fn read_json(dir: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(dir.join("item.json")).unwrap()).unwrap()
+}
+
+struct HttpServer {
+    base: String,
+    _handle: JoinHandle<()>,
+}
+
+impl HttpServer {
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+}
+
+fn spawn_http_server() -> HttpServer {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cover = png(24, 18, [220, 30, 30, 255]);
+    let inline = png(12, 12, [30, 180, 30, 255]);
+    let handle = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let Ok(reader_stream) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = BufReader::new(reader_stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) if line == "\r\n" || line == "\n" => break,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            let (status, body, content_type) = match path.as_str() {
+                "/cover.png" => ("200 OK", cover.as_slice(), "image/png"),
+                "/inline.png" => ("200 OK", inline.as_slice(), "image/png"),
+                _ => ("404 Not Found", b"missing".as_slice(), "text/plain"),
+            };
+            let header = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(body);
+            let _ = stream.flush();
+        }
+    });
+    HttpServer {
+        base: format!("http://{addr}"),
+        _handle: handle,
+    }
+}
+
+fn source() -> CaptureSource {
+    CaptureSource {
+        url: "https://example.com/post".to_string(),
+        title: "测试文章".to_string(),
+        site: "example.com".to_string(),
+        author: Some("作者甲".to_string()),
+        published_at: Some("2026-12-03".to_string()),
+        excerpt: Some("文章摘要".to_string()),
+    }
+}
+
+fn article_payload(server: &HttpServer) -> CapturePayload {
+    let cover = server.url("/cover.png");
+    let inline = server.url("/inline.png");
+    let missing = server.url("/missing.png");
+    let markdown = format!(
+        "# 测试文章\n\n独特正文短语在这里。\n\n## 小节\n\n- 列表一\n- 列表二\n\n1. 有序一\n2. 有序二\n\n> 引用内容\n\n**粗体** *斜体* `行内代码` [链接](https://example.com/link)\n\n![封面]({cover})\n![内联]({inline})\n![缺失]({missing})\n"
+    );
+    let html = format!(
+        "<html><body><h1>测试文章</h1><p>独特正文短语<script>alert(1)</script></p><iframe src=\"https://evil\"></iframe><form><input></form><p class=\"intro\" style=\"color:red\" onclick=\"x()\">段落</p><img src=\"{cover}\" onerror=\"alert(1)\"><img src=\"{inline}\" class=\"pic\"><img src=\"{missing}\"></body></html>"
+    );
+    CapturePayload {
+        kind: CaptureKind::Article,
+        source: source(),
+        images: vec![
+            CaptureImage {
+                url: cover,
+                alt: "封面".to_string(),
+                caption: String::new(),
+                width: 0,
+                height: 0,
+                role: "cover".to_string(),
+                data_base64: None,
+            },
+            CaptureImage {
+                url: inline.clone(),
+                alt: "内联".to_string(),
+                caption: String::new(),
+                width: 0,
+                height: 0,
+                role: "inline".to_string(),
+                data_base64: None,
+            },
+            CaptureImage {
+                url: missing,
+                alt: "缺失".to_string(),
+                caption: String::new(),
+                width: 0,
+                height: 0,
+                role: "inline".to_string(),
+                data_base64: None,
+            },
+        ],
+        article: Some(CaptureArticle {
+            markdown,
+            html,
+            text: String::new(),
+            reading_min: 6,
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn article_capture_cleans_searches_and_exports_quiet() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let payload = article_payload(&server);
+
+    let mut progress = Vec::new();
+    let report = backend
+        .save_capture(&payload, &mut |p| progress.push((p.done, p.total)))
+        .unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.duplicates, 0);
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(progress, vec![(1, 1)]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, server.url("/missing.png"));
+    assert_eq!(report.failed[0].1, "http_404");
+
+    let id = report.items[0].clone();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.kind, ItemKind::Article);
+    assert_eq!(item.status, ItemStatus::Inbox);
+    assert_eq!(item.source_url.as_deref(), Some("https://example.com/post"));
+    assert_eq!(item.author.as_deref(), Some("作者甲"));
+    assert_eq!(item.published_at.as_deref(), Some("2026-12-03"));
+    assert_eq!(item.excerpt.as_deref(), Some("文章摘要"));
+    assert_eq!(item.reading_min, 6);
+    assert!(item.cover.as_deref().unwrap().starts_with("files/cover."));
+
+    let counts = backend.counts().unwrap();
+    assert_eq!((counts.all, counts.inbox), (1, 1));
+
+    let dir = dir_of(&library, &id);
+    assert!(dir.join("files/content.md").is_file());
+    assert!(dir.join("files/snapshot.html").is_file());
+    assert!(dir.join(item.cover.as_deref().unwrap()).is_file());
+    assert_eq!(
+        backend.original_path(&id).unwrap(),
+        dir.join(item.cover.as_deref().unwrap())
+    );
+    assert!(backend.thumbnail(&id, 512).unwrap().is_file());
+    let inline_files: Vec<PathBuf> = fs::read_dir(dir.join("files/inline"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(inline_files.len(), 1);
+    assert!(inline_files[0].file_name().unwrap().to_string_lossy().len() >= 12);
+
+    let markdown = fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert!(markdown.contains("files/inline/"));
+    assert!(
+        markdown.contains(&server.url("/missing.png")),
+        "失败图片保留远程 URL"
+    );
+    assert!(!markdown.contains(&server.url("/inline.png")));
+
+    let snapshot = fs::read_to_string(dir.join("files/snapshot.html")).unwrap();
+    assert!(!snapshot.contains("<script"), "{snapshot}");
+    assert!(!snapshot.contains("<iframe"), "{snapshot}");
+    assert!(!snapshot.contains("<form"), "{snapshot}");
+    assert!(!snapshot.contains("onerror"), "{snapshot}");
+    assert!(!snapshot.contains("onclick"), "{snapshot}");
+    assert!(snapshot.contains("files/inline/"), "{snapshot}");
+    assert!(snapshot.contains(&server.url("/missing.png")), "{snapshot}");
+    assert!(snapshot.contains("class=\"intro\""));
+    assert!(snapshot.contains("style=\"color:red\""));
+
+    let json = read_json(&dir);
+    assert_eq!(json["kind"], "article");
+    assert_eq!(json["status"], "inbox");
+    assert_eq!(json["author"], "作者甲");
+    assert_eq!(json["reading_min"], 6);
+    assert!(json["cover"].as_str().unwrap().starts_with("files/cover."));
+
+    let mut search = filter();
+    search.text = "独特正文短语".to_string();
+    let page = backend.query(&search, Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1, "正文应命中搜索");
+    assert_eq!(page.items[0].id, id);
+
+    let doc = backend.article(&id).unwrap();
+    assert!(doc.markdown_path.is_file());
+    assert!(doc.html_path.is_file());
+    assert!(doc.text.contains("独特正文短语"));
+
+    let quiet = backend.export_quiet(&id).unwrap();
+    assert!(
+        quiet.xml.contains("<title>测试文章</title>"),
+        "{}",
+        quiet.xml
+    );
+    assert!(quiet.xml.contains("<h1>"), "{}", quiet.xml);
+    assert!(quiet.xml.contains("<h2>"), "{}", quiet.xml);
+    assert!(quiet.xml.contains("<ul>"), "{}", quiet.xml);
+    assert!(quiet.xml.contains("<ol>"), "{}", quiet.xml);
+    assert!(quiet.xml.contains("<blockquote>"), "{}", quiet.xml);
+    assert!(quiet.xml.contains("<strong>"), "{}", quiet.xml);
+    assert!(quiet.xml.contains("<em>"), "{}", quiet.xml);
+    assert!(quiet.xml.contains("<code>"), "{}", quiet.xml);
+    assert!(
+        quiet.xml.contains("<a href=\"https://example.com/link\">"),
+        "{}",
+        quiet.xml
+    );
+    assert!(quiet.xml.contains("<img src=\".assets/"), "{}", quiet.xml);
+    assert!(
+        quiet.xml.contains("<cite>https://example.com/post</cite>"),
+        "{}",
+        quiet.xml
+    );
+    assert!(
+        quiet.xml.contains(&server.url("/missing.png")),
+        "失败图片在 XML 里保留远程 URL"
+    );
+    assert_eq!(quiet.assets.len(), 2);
+    assert!(quiet.assets.iter().all(|path| path.is_file()));
+    let xml = quiet.xml.replace("><", ">\n<");
+    println!(
+        "QUIET_XML_BEGIN\n{}\nQUIET_XML_END",
+        xml.lines().take(20).collect::<Vec<_>>().join("\n")
+    );
+
+    let mut reader = Reader::from_str(&quiet.xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(error) => panic!("Quiet XML 解析失败：{error}"),
+        }
+    }
+
+    // 同 URL（规范化后）+ 同 markdown 去重。
+    let mut duplicate = payload.clone();
+    duplicate.source.url = "https://EXAMPLE.com/post/#section".to_string();
+    let report = backend.save_capture(&duplicate, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 0);
+    assert_eq!(report.duplicates, 1);
+
+    // 同 URL 但正文变化，视为新文章。
+    let mut changed = payload.clone();
+    changed.source.url = "https://example.com/post".to_string();
+    changed.article.as_mut().unwrap().markdown = "# 变化\n\n另一段内容。\n".to_string();
+    let report = backend.save_capture(&changed, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.duplicates, 0);
+    assert_eq!(backend.counts().unwrap().all, 2);
+    assert_eq!(backend.query(&search, Sort::AddedDesc, 0, 10).unwrap().total, 1);
+
+    // trash/restore 不改 kind。
+    backend.trash(&[id.clone()]).unwrap();
+    assert_eq!(backend.item(&id).unwrap().kind, ItemKind::Article);
+    backend.restore(&[id.clone()]).unwrap();
+    assert_eq!(backend.item(&id).unwrap().kind, ItemKind::Article);
+    assert_eq!(backend.query(&search, Sort::AddedDesc, 0, 10).unwrap().total, 1);
+
+    // 删索引后重建，正文仍可搜索（scan 从 content.md 提取）。
+    drop(backend);
+    let index = library.join(".fullfold/index.db");
+    let _ = fs::remove_file(&index);
+    let _ = fs::remove_file(index.with_extension("db-wal"));
+    let _ = fs::remove_file(index.with_extension("db-shm"));
+    let backend = Fullfold::open(&library).unwrap();
+    let page = backend.query(&search, Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1, "索引重建后正文仍可搜索");
+    assert!(backend.article(&id).unwrap().text.contains("独特正文短语"));
+}
+
+#[test]
+fn image_capture_deduplicates_and_reports_404() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+    let cover = server.url("/cover.png");
+    let missing = server.url("/missing.png");
+    let payload = CapturePayload {
+        kind: CaptureKind::Images,
+        source: source(),
+        images: vec![
+            CaptureImage {
+                url: cover.clone(),
+                alt: "图片一".to_string(),
+                caption: "图注".to_string(),
+                width: 24,
+                height: 18,
+                role: "inline".to_string(),
+                data_base64: None,
+            },
+            CaptureImage {
+                url: cover.clone(),
+                alt: "重复图".to_string(),
+                caption: String::new(),
+                width: 0,
+                height: 0,
+                role: "inline".to_string(),
+                data_base64: None,
+            },
+            CaptureImage {
+                url: missing.clone(),
+                alt: "缺失图".to_string(),
+                caption: String::new(),
+                width: 0,
+                height: 0,
+                role: "inline".to_string(),
+                data_base64: None,
+            },
+        ],
+        article: None,
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.duplicates, 1);
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0], (missing.clone(), "http_404".to_string()));
+
+    let id = report.items[0].clone();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.kind, ItemKind::Image);
+    assert_eq!(item.status, ItemStatus::Inbox);
+    assert_eq!(item.title, "图片一");
+    assert_eq!(item.source_url.as_deref(), Some("https://example.com/post"));
+    assert_eq!(item.author.as_deref(), Some("作者甲"));
+    let dir = dir_of(tmp.path().join("library").as_path(), &id);
+    assert!(dir.join("files/original.png").is_file());
+    assert!(backend.thumbnail(&id, 512).unwrap().is_file());
+
+    // 同图再捕获：按 sha256 去重。
+    let only_cover = CapturePayload {
+        kind: CaptureKind::Images,
+        source: source(),
+        images: vec![payload.images[0].clone()],
+        article: None,
+        ..Default::default()
+    };
+    let report = backend.save_capture(&only_cover, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 0);
+    assert_eq!(report.duplicates, 1);
+}
+
+#[test]
+fn legacy_import_still_defaults_to_image_kind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let path = write_source(
+        &tmp.path().join("src"),
+        "old.png",
+        &png(5, 5, [1, 2, 3, 255]),
+    );
+    backend
+        .import(vec![ImportSource::Paths(vec![path])], &mut |_| {})
+        .unwrap();
+    let id = backend
+        .query(&filter(), Sort::AddedDesc, 0, 1)
+        .unwrap()
+        .items[0]
+        .id
+        .clone();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.kind, ItemKind::Image);
+    assert_eq!(item.reading_min, 0);
+    assert!(item.author.is_none() && item.cover.is_none());
+    backend
+        .patch(
+            &id,
+            &Patch {
+                status: Some(ItemStatus::Filed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(backend.item(&id).unwrap().kind, ItemKind::Image);
+
+    // 旧 item.json 没有 kind：重建索引后仍按 image 读。
+    let dir = dir_of(&library, &id);
+    drop(backend);
+    let mut json = read_json(&dir);
+    json.as_object_mut().unwrap().remove("kind");
+    fs::write(
+        dir.join("item.json"),
+        serde_json::to_vec_pretty(&json).unwrap(),
+    )
+    .unwrap();
+    let index = library.join(".fullfold/index.db");
+    let _ = fs::remove_file(&index);
+    let _ = fs::remove_file(index.with_extension("db-wal"));
+    let _ = fs::remove_file(index.with_extension("db-shm"));
+    let backend = Fullfold::open(&library).unwrap();
+    assert_eq!(backend.item(&id).unwrap().kind, ItemKind::Image);
+}

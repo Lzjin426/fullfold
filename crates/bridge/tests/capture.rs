@@ -1,0 +1,207 @@
+mod common;
+
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use serde_json::json;
+use fullfold_bridge::{CaptureReport, CaptureRequest, generate_pair_code, token_path_for};
+use fullfold_core::CaptureKind;
+
+use common::{request, request_declared, start_bridge, token};
+
+#[test]
+fn capture_images_and_article_are_forwarded() {
+    let (tx, rx) = mpsc::channel();
+    let handle = start_bridge(Some("lib1"), None, tx, None);
+    let addr = handle.addr();
+    let token = token(addr);
+
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        for _ in 0..2 {
+            let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let CaptureRequest { payload, reply } = request;
+            reply
+                .send(Ok(CaptureReport {
+                    accepted: 1,
+                    duplicates: 0,
+                    failed: vec![("https://bad/image.png".to_string(), "http_404".to_string())],
+                    items: vec!["cap_test".to_string()],
+                }))
+                .unwrap();
+            seen_tx.send(payload).unwrap();
+        }
+    });
+
+    let images = serde_json::to_vec(&json!({
+        "kind": "images",
+        "source": {
+            "url": "https://example.com/post",
+            "title": "页面标题",
+            "site": "example.com",
+            "author": "作者"
+        },
+        "images": [
+            {"url": "https://example.com/a.jpg", "alt": "A", "caption": "CA", "width": 10, "height": 20, "role": "cover"}
+        ]
+    }))
+    .unwrap();
+    let (status, body) = request(addr, "POST", "/v1/capture", Some(&token), Some(&images));
+    assert_eq!(status, 200);
+    assert_eq!(body["accepted"], 1);
+    assert_eq!(body["failed"][0]["reason"], "http_404");
+    assert_eq!(body["items"][0], "cap_test");
+
+    let article = serde_json::to_vec(&json!({
+        "kind": "article",
+        "source": {"url": "https://example.com/post", "title": "文章", "site": "example.com"},
+        "article": {"markdown": "# 文章\n\n正文", "html": "<h1>文章</h1>", "text": "正文", "reading_min": 3}
+    }))
+    .unwrap();
+    let (status, _) = request(addr, "POST", "/v1/capture", Some(&token), Some(&article));
+    assert_eq!(status, 200);
+
+    worker.join().unwrap();
+    let first = seen_rx.recv().unwrap();
+    assert_eq!(first.kind, CaptureKind::Images);
+    assert_eq!(first.source.url, "https://example.com/post");
+    assert_eq!(first.source.title, "页面标题");
+    assert_eq!(first.images.len(), 1);
+    assert_eq!(first.images[0].alt, "A");
+    assert_eq!(first.images[0].role, "cover");
+    let second = seen_rx.recv().unwrap();
+    assert_eq!(second.kind, CaptureKind::Article);
+    assert_eq!(second.article.as_ref().unwrap().reading_min, 3);
+    assert_eq!(second.article.as_ref().unwrap().markdown, "# 文章\n\n正文");
+}
+
+#[test]
+fn limits_bad_json_unknown_kind_and_bad_token() {
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_bridge(Some("lib1"), None, tx, None);
+    let addr = handle.addr();
+    let token = token(addr);
+
+    let (status, body) = request_declared(
+        addr,
+        "POST",
+        "/v1/capture",
+        Some(&token),
+        fullfold_bridge::MAX_BODY_BYTES + 1,
+        &[],
+    );
+    assert_eq!(status, 413);
+    assert_eq!(body["error"], "too_large");
+
+    let mut many = Vec::new();
+    for index in 0..=fullfold_bridge::MAX_IMAGES {
+        many.push(json!({"url": format!("https://example.com/{index}.jpg")}));
+    }
+    let body = serde_json::to_vec(&json!({
+        "kind": "images",
+        "source": {"url": "https://example.com"},
+        "images": many
+    }))
+    .unwrap();
+    let (status, body) = request(addr, "POST", "/v1/capture", Some(&token), Some(&body));
+    assert_eq!(status, 413);
+    assert_eq!(body["error"], "too_many_images");
+
+    let long_markdown = "a".repeat(fullfold_bridge::MAX_MARKDOWN_BYTES + 1);
+    let body = serde_json::to_vec(&json!({
+        "kind": "article",
+        "article": {"markdown": long_markdown, "html": "", "text": "", "reading_min": 1}
+    }))
+    .unwrap();
+    let (status, body) = request(addr, "POST", "/v1/capture", Some(&token), Some(&body));
+    assert_eq!(status, 413, "markdown body={body}");
+    assert_eq!(body["error"], "markdown_too_large");
+
+    let long_html = "a".repeat(fullfold_bridge::MAX_HTML_BYTES + 1);
+    let body = serde_json::to_vec(&json!({
+        "kind": "article",
+        "article": {"markdown": "# x", "html": long_html, "text": "", "reading_min": 1}
+    }))
+    .unwrap();
+    let (status, body) = request(addr, "POST", "/v1/capture", Some(&token), Some(&body));
+    assert_eq!(status, 413, "html body={body}");
+    assert_eq!(body["error"], "html_too_large");
+
+    let (status, body) = request(addr, "POST", "/v1/capture", Some(&token), Some(b"{bad"));
+    assert_eq!(status, 400);
+    assert_eq!(body["error"], "bad_request");
+
+    let (status, body) = request(
+        addr,
+        "POST",
+        "/v1/capture",
+        Some(&token),
+        Some(br#"{"kind":"video"}"#),
+    );
+    assert_eq!(status, 422);
+    assert_eq!(body["error"], "unsupported_type");
+
+    let (status, body) = request(addr, "POST", "/v1/capture", Some("nope"), Some(b"{}"));
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "bad_token");
+
+    // 端口探测/生成器基本形状。
+    assert_eq!(token_path_for("C:/lib").file_name().unwrap(), "bridge.json");
+    assert_eq!(generate_pair_code().len(), 6);
+}
+
+#[test]
+fn capture_forwards_inline_base64_tags_folders_note_and_check_url() {
+    let (tx, rx) = mpsc::channel();
+    let handle = start_bridge(Some("lib1"), None, tx, None);
+    let addr = handle.addr();
+    let token = token(addr);
+
+    let (status, body) = request(
+        addr,
+        "GET",
+        "/v1/check?url=https%3A%2F%2Fexample.com%2Fpost",
+        Some(&token),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(body["saved"], false);
+
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let req = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        req.reply
+            .send(Ok(CaptureReport {
+                accepted: 1,
+                ..Default::default()
+            }))
+            .unwrap();
+        seen_tx.send(req.payload).unwrap();
+    });
+
+    let body = serde_json::to_vec(&json!({
+        "kind": "images",
+        "source": {"url": "https://x.com/test/status/1", "title": "推文图", "site": "x.com"},
+        "images": [{
+            "url": "https://pbs.twimg.com/media/abc.png",
+            "role": "inline",
+            "data_base64": "data:image/png;base64,iVBORw0KGgo="
+        }],
+        "tags": ["design", "x"],
+        "folders": ["fld_01"],
+        "note": "好图"
+    }))
+    .unwrap();
+    let (status, _) = request(addr, "POST", "/v1/capture", Some(&token), Some(&body));
+    assert_eq!(status, 200);
+    worker.join().unwrap();
+    let payload = seen_rx.recv().unwrap();
+    assert_eq!(
+        payload.images[0].data_base64.as_deref(),
+        Some("data:image/png;base64,iVBORw0KGgo=")
+    );
+    assert_eq!(payload.tags, vec!["design", "x"]);
+    assert_eq!(payload.folders, vec!["fld_01"]);
+    assert_eq!(payload.note, "好图");
+}

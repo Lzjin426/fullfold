@@ -1,0 +1,881 @@
+//! 全出血轻雾面侧栏（Resurf 风格）。
+//!
+//! - 支持将单选/多选素材卡片直接拖到侧栏文件夹（归入）、标签（打标）、回收站（删除）。
+//! - 支持将 Finder/外部文件直接拖到指定侧栏文件夹导入归类。
+//! - 支持文件夹树折叠展开、右键菜单（新建子文件夹/重命名/删除）、双击重命名、拖拽调整父子层级。
+
+use crate::api::Folder;
+use crate::bg::Job;
+use crate::fake::fmt_num;
+use crate::palette::{alpha_mul, folder_color, mix, transparent};
+use crate::ui::widgets::*;
+use crate::{
+    AppSpace, AppView, ContextMenu, ContextMenuKind, DragFolder, DragGhost, DragItems, NavSel,
+    PopupKind,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 5] = [
+    ("收件箱", IconName::Inbox, NavSel::Inbox),
+    ("全部", IconName::BookOpen, NavSel::All),
+    ("未分类", IconName::Folder, NavSel::Uncategorized),
+    ("归档", IconName::Archive, NavSel::Archived),
+    ("回收站", IconName::Trash, NavSel::Trash),
+];
+
+const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 5] = [
+    ("收件箱", IconName::Inbox, NavSel::Inbox),
+    ("全部", IconName::Images, NavSel::All),
+    ("未分类", IconName::Folder, NavSel::Uncategorized),
+    ("归档", IconName::Archive, NavSel::Archived),
+    ("回收站", IconName::Trash, NavSel::Trash),
+];
+
+impl AppView {
+    fn row_shell(&self, key: &str, indent: f32, selected: bool, hover: f32) -> Stateful<Div> {
+        let p = self.palette;
+        let bg = if selected {
+            p.active
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        div()
+            .id(key.to_string())
+            .h(px(32.))
+            .flex_shrink_0()
+            .pl(px(10.0 + indent))
+            .pr(px(10.))
+            .rounded(px(8.))
+            .bg(bg)
+            .border_1()
+            .border_color(transparent())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+    }
+
+    fn capsule_icon_btn(&self, key: &str, icon: IconName, active: bool) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = self.hover_value(key);
+        let bg = if active {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let fg = if active { p.accent } else { p.text_secondary };
+        div()
+            .id(key.to_string())
+            .w(px(26.))
+            .h(px(24.))
+            .rounded(px(12.))
+            .bg(bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon_el(icon, 14., fg))
+    }
+
+    pub fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let width = self.sidebar_spring.value.clamp(0.0, 400.0);
+
+        let outer = v_flex()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .bg(crate::palette::glass_panel(&p))
+            .border_t_1()
+            .border_color(crate::palette::glass_highlight(&p))
+            .when(width > 1.0, |d| d.border_r_1().border_color(p.divider))
+            .overflow_hidden();
+
+        if width < 1.0 {
+            return outer;
+        }
+
+        let mut inner = v_flex().w(px(self.sidebar_w)).h_full().flex_shrink_0();
+
+        let _ = window;
+        let nav = self.nav.clone();
+        let folders = self.folders.clone();
+        let tags = self.tags.clone();
+        let row_text_default = mix(p.text, p.text_secondary, 0.28);
+        let accent = p.accent;
+        let accent_soft = p.accent_soft;
+
+        // —— 顶部标题栏区 ——
+        {
+            let lib_name = self
+                .lib
+                .as_ref()
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| "Fullfold".to_string());
+
+            let header_pill = h_flex()
+                .h(px(28.))
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded(px(14.))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .items_center()
+                .shadow(pill_shadow(p.is_dark))
+                .child(
+                    self.capsule_icon_btn(
+                        "side:import",
+                        IconName::Plus,
+                        self.popup == Some(PopupKind::ImportMenu) && self.popup_anchor_left,
+                    )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("side:import", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this.popup == Some(PopupKind::ImportMenu) && this.popup_anchor_left {
+                            this.close_popup();
+                        } else {
+                            this.open_popup(PopupKind::ImportMenu, true);
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("side:collapse", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.sidebar_collapsed = true;
+                            this.sidebar_spring.set(0.0);
+                            cx.notify();
+                        })),
+                );
+
+            let mut header = h_flex()
+                .h(px(52.))
+                .px(px(12.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_between();
+
+            if cfg!(target_os = "macos") {
+                header = header.child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .min_w(px(72.))
+                        .window_control_area(WindowControlArea::Drag),
+                );
+            } else {
+                header = header.child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .pl(px(4.))
+                        .min_w(px(0.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .text_ellipsis()
+                        .child(lib_name),
+                );
+            }
+
+            inner = inner.child(header.child(header_pill));
+        }
+
+        // —— 空间切换：网页剪藏（三栏 Cubox） vs 图库（瀑布流素材库） ——
+        {
+            let is_clips = self.space == AppSpace::Clips;
+            let seg = h_flex()
+                .mx(px(10.))
+                .mb(px(8.))
+                .p(px(2.5))
+                .h(px(30.))
+                .rounded(px(9.))
+                .bg(p.subtle)
+                .border_1()
+                .border_color(p.divider)
+                .gap(px(2.))
+                .flex_shrink_0()
+                .child(
+                    h_flex()
+                        .id("side:space:clips")
+                        .flex_1()
+                        .h_full()
+                        .gap(px(5.))
+                        .rounded(px(7.))
+                        .bg(if is_clips { p.raised } else { transparent() })
+                        .when(is_clips, |d| d.shadow(pill_shadow(p.is_dark)))
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(
+                            IconName::BookOpen,
+                            13.,
+                            if is_clips { p.accent } else { p.text_tertiary },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(if is_clips {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if is_clips {
+                                    p.text
+                                } else {
+                                    p.text_secondary
+                                })
+                                .child("剪藏"),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.set_space(AppSpace::Clips, window, cx);
+                        })),
+                )
+                .child(
+                    h_flex()
+                        .id("side:space:gallery")
+                        .flex_1()
+                        .h_full()
+                        .gap(px(5.))
+                        .rounded(px(7.))
+                        .bg(if !is_clips { p.raised } else { transparent() })
+                        .when(!is_clips, |d| d.shadow(pill_shadow(p.is_dark)))
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(
+                            IconName::Images,
+                            13.,
+                            if !is_clips {
+                                p.accent
+                            } else {
+                                p.text_tertiary
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(if !is_clips {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if !is_clips {
+                                    p.text
+                                } else {
+                                    p.text_secondary
+                                })
+                                .child("图库"),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.set_space(AppSpace::Gallery, window, cx);
+                        })),
+                );
+            inner = inner.child(seg);
+        }
+
+        // —— 统一可滚动导航列表 ——
+        let mut scroll = v_flex()
+            .id("side-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .px(px(10.))
+            .gap(px(1.))
+            .overflow_y_scrollbar();
+
+        // 1. 系统导航组（按 剪藏 / 图库 空间切换）
+        let sys_navs: &[(&str, IconName, NavSel)] = if self.space == AppSpace::Clips {
+            &CLIPS_SYSTEM_NAVS
+        } else {
+            &GALLERY_SYSTEM_NAVS
+        };
+        for (label, icon, target) in sys_navs.iter().cloned() {
+            let key = format!("nav:{label}");
+            let selected = nav == target;
+            let hover = self.hover_value(&key);
+            let fg = if selected { p.text } else { row_text_default };
+            let icon_fg = if selected {
+                p.text
+            } else if target == NavSel::Favorites {
+                rgb(0xF59E0B).into()
+            } else {
+                p.text_secondary
+            };
+            let count = match target {
+                NavSel::Unread => Some(self.counts.unread),
+                NavSel::Inbox => Some(self.counts.inbox),
+                NavSel::All => Some(self.counts.all),
+                NavSel::Favorites => Some(self.counts.favorite),
+                NavSel::Highlighted => Some(self.counts.highlighted),
+                NavSel::Uncategorized => Some(self.counts.uncategorized),
+                NavSel::Archived => Some(self.counts.archived),
+                NavSel::Trash => Some(self.counts.trashed),
+                _ => None,
+            };
+            let always_count = matches!(
+                target,
+                NavSel::Inbox | NavSel::Archived | NavSel::Unread | NavSel::All
+            );
+            let nav_target = target.clone();
+            let mut row = self
+                .row_shell(&key, 0., selected, hover)
+                .child(icon_el(icon, 15., icon_fg))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(13.))
+                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                        .text_color(fg)
+                        .child(label),
+                )
+                .children(count.filter(|c| *c > 0 || always_count).map(|c| {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_tertiary)
+                        .child(fmt_num(c))
+                }))
+                .on_hover(cx.listener({
+                    let key = key.clone();
+                    move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.set_nav(nav_target.clone(), window, cx);
+                }));
+
+            if target == NavSel::Trash {
+                let danger = p.danger;
+                let danger_soft = alpha_mul(danger, 0.14);
+                row = row
+                    .drag_over::<DragItems>(move |s, _, _, _| {
+                        s.bg(danger_soft).border_color(danger)
+                    })
+                    .on_drop(cx.listener(|this, drag: &DragItems, _, cx| {
+                        this.trash_items(drag.ids.clone(), cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = Some(ContextMenu {
+                                kind: ContextMenuKind::TrashNav,
+                                pos: ev.position,
+                            });
+                            cx.notify();
+                        }),
+                    );
+            }
+
+            scroll = scroll.child(row);
+        }
+
+        // 2. 文件夹分组（拖文件夹到此标题可提回根目录；右侧 + 新建根文件夹）
+        {
+            let add_key = "nav:new-folder";
+            let add_hover = self.hover_value(add_key);
+            scroll = scroll.child(
+                h_flex()
+                    .id("nav:folders-header")
+                    .mt(px(16.))
+                    .mb(px(4.))
+                    .pl(px(10.))
+                    .pr(px(4.))
+                    .h(px(24.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(transparent())
+                    .items_center()
+                    .justify_between()
+                    .drag_over::<DragFolder>(move |s, _, _, _| {
+                        s.bg(accent_soft).border_color(accent)
+                    })
+                    .on_drop(cx.listener(|this, drag: &DragFolder, _, cx| {
+                        this.bg.send(Job::MoveFolder {
+                            id: drag.id.clone(),
+                            new_parent: None,
+                        });
+                        this.show_notice(format!("已将「{}」移至根目录", drag.name));
+                        cx.notify();
+                    }))
+                    .child(section_label("文件夹", &p))
+                    .child(
+                        div()
+                            .id(add_key)
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded(px(6.))
+                            .bg(alpha_mul(p.hover, add_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon_el(
+                                IconName::Plus,
+                                13.,
+                                mix(p.text_tertiary, p.text, add_hover),
+                            ))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("nav:new-folder", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_new_folder_dialog(None, None, window, cx);
+                            })),
+                    ),
+            );
+        }
+
+        // 构建可折叠的文件夹树
+        let mut tree: Vec<(String, String, usize, usize, bool)> = Vec::new();
+        fn walk(
+            folders: &[Folder],
+            collapsed: &std::collections::HashSet<String>,
+            parent: Option<&str>,
+            depth: usize,
+            out: &mut Vec<(String, String, usize, usize, bool)>,
+        ) {
+            for f in folders.iter().filter(|f| f.parent.as_deref() == parent) {
+                let has_children = folders
+                    .iter()
+                    .any(|c| c.parent.as_deref() == Some(f.id.as_str()));
+                out.push((f.id.clone(), f.name.clone(), depth, f.item_count, has_children));
+                if has_children && !collapsed.contains(&f.id) {
+                    walk(folders, collapsed, Some(f.id.as_str()), depth + 1, out);
+                }
+            }
+        }
+        walk(&folders, &self.collapsed_folders, None, 0, &mut tree);
+
+        if tree.is_empty() {
+            scroll = scroll.child(
+                div()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child("点右侧 + 新建文件夹"),
+            );
+        } else {
+            for (id, name, depth, count, has_children) in &tree {
+                let key = format!("nav:folder:{id}");
+                let selected = nav == NavSel::Folder(id.clone());
+                let hover = self.hover_value(&key);
+                let target = NavSel::Folder(id.clone());
+                let indent = *depth as f32 * 14.0;
+                let tint = folder_color(id);
+                let fg = if selected { p.text } else { row_text_default };
+                let is_collapsed = self.collapsed_folders.contains(id);
+
+                let id_for_toggle = id.clone();
+                let id_for_drop_items = id.clone();
+                let id_for_drop_folder = id.clone();
+                let id_for_drop_ext = id.clone();
+                let id_for_rclick = id.clone();
+                let name_for_rclick = name.clone();
+                let id_for_dbl = id.clone();
+                let name_for_dbl = name.clone();
+                let drag_payload = DragFolder {
+                    id: id.clone(),
+                    name: name.clone(),
+                };
+
+                let chevron_slot = if *has_children {
+                    div()
+                        .id(format!("nav:fold-exp:{id}"))
+                        .w(px(16.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(
+                            if is_collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            },
+                            11.,
+                            p.text_tertiary,
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if !this.collapsed_folders.remove(&id_for_toggle) {
+                                    this.collapsed_folders.insert(id_for_toggle.clone());
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element()
+                } else {
+                    div().w(px(6.)).into_any_element()
+                };
+
+                scroll = scroll.child(
+                    self.row_shell(&key, indent, selected, hover)
+                        .pl(px(6.0 + indent))
+                        .gap(px(5.))
+                        .child(chevron_slot)
+                        .child(icon_el(IconName::Folder, 15., tint))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(13.))
+                                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                                .text_color(fg)
+                                .text_ellipsis()
+                                .child(name.clone()),
+                        )
+                        .when(*count > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(p.text_tertiary)
+                                    .child(fmt_num(*count)),
+                            )
+                        })
+                        // 1. 允许拖拽素材到此文件夹直接归类
+                        .drag_over::<DragItems>(move |s, _, _, _| {
+                            s.bg(accent_soft).border_color(accent)
+                        })
+                        .on_drop(cx.listener(move |this, drag: &DragItems, _, cx| {
+                            this.add_items_to_folder(
+                                drag.ids.clone(),
+                                id_for_drop_items.clone(),
+                                cx,
+                            );
+                        }))
+                        // 2. 允许拖拽外部文件直接导入并归入此文件夹
+                        .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                            s.bg(accent_soft).border_color(accent)
+                        })
+                        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                            let ps = paths.paths().to_vec();
+                            this.drag_count = 0;
+                            if !ps.is_empty() && this.lib.is_some() {
+                                this.start_import_into(
+                                    vec![crate::api::ImportSource::Paths(ps)],
+                                    Some(id_for_drop_ext.clone()),
+                                );
+                            }
+                            cx.notify();
+                        }))
+                        // 3. 允许拖动文件夹自身调整父子层级
+                        .on_drag(drag_payload, move |d, _, _, cx| {
+                            cx.new(|_| DragGhost {
+                                label: d.name.clone(),
+                                icon: IconName::Folder,
+                                accent,
+                            })
+                        })
+                        .drag_over::<DragFolder>(move |s, _, _, _| {
+                            s.bg(accent_soft).border_color(accent)
+                        })
+                        .on_drop(cx.listener(move |this, drag: &DragFolder, _, cx| {
+                            if drag.id != id_for_drop_folder {
+                                this.bg.send(Job::MoveFolder {
+                                    id: drag.id.clone(),
+                                    new_parent: Some(id_for_drop_folder.clone()),
+                                });
+                                this.collapsed_folders.remove(&id_for_drop_folder);
+                                cx.notify();
+                            }
+                        }))
+                        .on_hover(cx.listener({
+                            let key = key.clone();
+                            move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                if ev.click_count >= 2 {
+                                    this.open_rename_folder_dialog(
+                                        id_for_dbl.clone(),
+                                        name_for_dbl.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    this.set_nav(target.clone(), window, cx);
+                                }
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.context_menu = Some(ContextMenu {
+                                    kind: ContextMenuKind::Folder {
+                                        id: id_for_rclick.clone(),
+                                        name: name_for_rclick.clone(),
+                                    },
+                                    pos: ev.position,
+                                });
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+        }
+
+        // 3. 标签分组（支持右侧 + 新建标签、拖素材到标签行一键打标、右键删除、超 10 个展开/收起）
+        {
+            let add_tag_key = "nav:new-tag";
+            let add_tag_hover = self.hover_value(add_tag_key);
+            scroll = scroll.child(
+                h_flex()
+                    .id("nav:tags-header")
+                    .mt(px(16.))
+                    .mb(px(4.))
+                    .pl(px(10.))
+                    .pr(px(4.))
+                    .h(px(24.))
+                    .items_center()
+                    .justify_between()
+                    .child(section_label("标签", &p))
+                    .child(
+                        div()
+                            .id(add_tag_key)
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded(px(6.))
+                            .bg(alpha_mul(p.hover, add_tag_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon_el(
+                                IconName::Plus,
+                                13.,
+                                mix(p.text_tertiary, p.text, add_tag_hover),
+                            ))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("nav:new-tag", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_new_tag_dialog(window, cx);
+                            })),
+                    ),
+            );
+        }
+
+        if tags.is_empty() {
+            scroll = scroll.child(
+                div()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child("点右侧 + 新建标签"),
+            );
+        } else {
+            let shown = if self.tags_expanded {
+                tags.len()
+            } else {
+                tags.len().min(10)
+            };
+            for tc in tags.iter().take(shown) {
+                let key = format!("nav:tag:{}", tc.name);
+                let selected = nav == NavSel::Tag(tc.name.clone());
+                let hover = self.hover_value(&key);
+                let target = NavSel::Tag(tc.name.clone());
+                let name = tc.name.clone();
+                let name_for_drop = tc.name.clone();
+                let name_for_rclick = tc.name.clone();
+                let count = tc.count;
+                let fg = if selected { p.text } else { row_text_default };
+                scroll = scroll.child(
+                    self.row_shell(&key, 0., selected, hover)
+                        .child(icon_el(
+                            IconName::Hash,
+                            13.,
+                            if selected { p.accent } else { p.text_tertiary },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(13.))
+                                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                                .text_color(fg)
+                                .text_ellipsis()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_tertiary)
+                                .child(fmt_num(count)),
+                        )
+                        .drag_over::<DragItems>(move |s, _, _, _| {
+                            s.bg(accent_soft).border_color(accent)
+                        })
+                        .on_drop(cx.listener(move |this, drag: &DragItems, _, cx| {
+                            this.add_tag_to_items(drag.ids.clone(), name_for_drop.clone(), cx);
+                        }))
+                        .on_hover(cx.listener({
+                            let key = key.clone();
+                            move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.context_menu = Some(ContextMenu {
+                                    kind: ContextMenuKind::Tag(name_for_rclick.clone()),
+                                    pos: ev.position,
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.set_nav(target.clone(), window, cx);
+                        })),
+                );
+            }
+            if tags.len() > 10 {
+                let more_key = "nav:tags-more";
+                let more_hover = self.hover_value(more_key);
+                let expanded = self.tags_expanded;
+                let label = if expanded {
+                    "收起标签".to_string()
+                } else {
+                    format!("展开其余 {} 个标签…", tags.len() - shown)
+                };
+                scroll = scroll.child(
+                    div()
+                        .id(more_key)
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(7.))
+                        .bg(alpha_mul(p.hover, more_hover))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(p.text_tertiary)
+                        .cursor_pointer()
+                        .child(label)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("nav:tags-more", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.tags_expanded = !expanded;
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+
+        scroll = scroll.child(div().h(px(12.)).flex_shrink_0());
+        inner = inner.child(scroll);
+
+        // —— 底部极简栏：轻量库切换 + 主题切钮 ——
+        {
+            let key = "nav:library";
+            let hover = self.hover_value(key);
+            let name = self
+                .lib
+                .as_ref()
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| "打开图库".to_string());
+            let theme_key = "nav:theme";
+            let theme_hover = self.hover_value(theme_key);
+            let theme_icon = if p.is_dark {
+                IconName::Sun
+            } else {
+                IconName::Moon
+            };
+
+            inner = inner.child(
+                h_flex()
+                    .h(px(44.))
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id(key)
+                            .h(px(30.))
+                            .px(px(8.))
+                            .rounded(px(8.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Folders, 14., p.text_secondary))
+                            .child(
+                                div()
+                                    .max_w(px(122.))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_secondary)
+                                    .text_ellipsis()
+                                    .child(name),
+                            )
+                            .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("nav:library", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_welcome(true);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(theme_key)
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded(px(8.))
+                            .bg(alpha_mul(p.hover, theme_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon_el(theme_icon, 15., p.text_secondary))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("nav:theme", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.cycle_theme(cx);
+                            })),
+                    ),
+            );
+        }
+
+        outer.child(inner)
+    }
+}

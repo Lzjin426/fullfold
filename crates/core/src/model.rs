@@ -1,0 +1,400 @@
+//! 磁盘上的真相源格式：`item.json` 与 `.fullfold/library.json`。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::{
+    CoreError, Folder, FolderId, Highlight, Item, ItemId, ItemKind, ItemStatus, Result,
+    ScopeFilter,
+};
+use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3339_to_ms};
+
+pub(crate) const ITEM_SCHEMA_VERSION: u32 = 1;
+pub(crate) const LIBRARY_SCHEMA_VERSION: u32 = 1;
+
+/// `item.json` 的序列化形态；`added_at` / `deleted_at` 用 RFC3339。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ItemJson {
+    #[serde(default = "default_schema")]
+    pub schema_version: u32,
+    pub id: ItemId,
+    pub title: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub folders: Vec<FolderId>,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default, with = "kind_serde")]
+    pub kind: ItemKind,
+    #[serde(default, with = "status_serde")]
+    pub status: ItemStatus,
+    pub added_at: String,
+    pub original_filename: String,
+    pub ext: String,
+    pub bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub sha256: String,
+    #[serde(default)]
+    pub palette: Vec<String>,
+    #[serde(default)]
+    pub source_path: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub excerpt: Option<String>,
+    #[serde(default)]
+    pub reading_min: u32,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub read_progress: f32,
+    #[serde(default)]
+    pub highlights: Vec<Highlight>,
+    #[serde(default)]
+    pub failed_images: Vec<String>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
+}
+
+fn default_schema() -> u32 {
+    ITEM_SCHEMA_VERSION
+}
+
+/// `kind` 在 JSON 里是小写字符串；缺失或非法值统一读成 `image`。
+mod kind_serde {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::api::ItemKind;
+
+    pub fn serialize<S: Serializer>(
+        kind: &ItemKind,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(kind.as_json())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<ItemKind, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(ItemKind::from_json(value.as_str()))
+    }
+}
+
+/// `status` 在 JSON 里是小写字符串；缺失或非法值统一读成 `filed`。
+mod status_serde {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::api::ItemStatus;
+
+    pub fn serialize<S: Serializer>(
+        status: &ItemStatus,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(status.as_json())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<ItemStatus, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(ItemStatus::from_json(value.as_str()))
+    }
+}
+
+impl ItemJson {
+    /// 转成接口类型；时间字段损坏时归为 `Corrupt`。
+    pub(crate) fn to_item(&self) -> Result<Item> {
+        let added_at = rfc3339_to_ms(&self.added_at).ok_or_else(|| {
+            CoreError::Corrupt(format!("条目 {} 的 added_at 不是 RFC3339", self.id))
+        })?;
+        let deleted_at = match self.deleted_at.as_deref() {
+            Some(value) => Some(rfc3339_to_ms(value).ok_or_else(|| {
+                CoreError::Corrupt(format!("条目 {} 的 deleted_at 不是 RFC3339", self.id))
+            })?),
+            None => None,
+        };
+        Ok(Item {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            note: self.note.clone(),
+            tags: normalize_tags(&self.tags),
+            folders: dedupe(self.folders.clone()),
+            favorite: self.favorite,
+            kind: self.kind,
+            status: self.status,
+            added_at,
+            original_filename: self.original_filename.clone(),
+            ext: self.ext.to_lowercase(),
+            bytes: self.bytes,
+            width: self.width,
+            height: self.height,
+            sha256: self.sha256.to_lowercase(),
+            palette: self.palette.clone(),
+            source_path: self.source_path.clone(),
+            source_url: self.source_url.clone(),
+            author: self.author.clone(),
+            published_at: self.published_at.clone(),
+            excerpt: self.excerpt.clone(),
+            reading_min: self.reading_min,
+            cover: self.cover.clone(),
+            read: self.read,
+            read_progress: self.read_progress.clamp(0.0, 1.0),
+            highlights: self.highlights.clone(),
+            failed_images: self.failed_images.clone(),
+            deleted_at,
+        })
+    }
+
+    /// 用于全文索引的文本：标题、备注、标签、原文件名、来源链接、摘要、作者、划词高亮与批注。
+    pub(crate) fn search_text(&self) -> String {
+        let mut parts = vec![self.title.to_lowercase(), self.note.to_lowercase()];
+        parts.extend(self.tags.iter().map(|tag| tag.to_lowercase()));
+        parts.push(self.original_filename.to_lowercase());
+        if let Some(url) = &self.source_url {
+            parts.push(url.to_lowercase());
+        }
+        if let Some(author) = &self.author {
+            parts.push(author.to_lowercase());
+        }
+        if let Some(excerpt) = &self.excerpt {
+            parts.push(excerpt.to_lowercase());
+        }
+        for hl in &self.highlights {
+            if !hl.quote.trim().is_empty() {
+                parts.push(hl.quote.to_lowercase());
+            }
+            if !hl.note.trim().is_empty() {
+                parts.push(hl.note.to_lowercase());
+            }
+        }
+        parts.join(" ")
+    }
+}
+
+fn dedupe(mut values: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    values.retain(|value| seen.insert(value.clone()));
+    values
+}
+
+/// 从磁盘读取并解析 `item.json`。
+pub(crate) fn read_item_json(item_dir: &Path) -> Result<ItemJson> {
+    let path = item_dir.join("item.json");
+    let bytes = fs::read(&path)?;
+    let item: ItemJson = serde_json::from_slice(&bytes)
+        .map_err(|e| CoreError::Corrupt(format!("{} 解析失败：{e}", path.display())))?;
+    if item.schema_version > ITEM_SCHEMA_VERSION {
+        return Err(CoreError::Unsupported(format!(
+            "{} 的 schema_version={} 高于当前支持的 {}",
+            path.display(),
+            item.schema_version,
+            ITEM_SCHEMA_VERSION
+        )));
+    }
+    Ok(item)
+}
+
+/// 原子写 `item.json`。
+pub(crate) fn write_item_json(item_dir: &Path, item: &ItemJson) -> Result<()> {
+    atomic_write_json(&item_dir.join("item.json"), item)
+}
+
+/// `library.json`；文件夹树与各空间手动创建的标签也放这里，删掉索引仍能恢复。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LibraryJson {
+    #[serde(default = "default_library_schema")]
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub folders: Vec<FolderRecord>,
+    #[serde(default)]
+    pub clip_tags: Vec<String>,
+    #[serde(default)]
+    pub gallery_tags: Vec<String>,
+}
+
+fn default_library_schema() -> u32 {
+    LIBRARY_SCHEMA_VERSION
+}
+
+/// 文件夹元数据；`parent` 为空表示根级；`scope` 隔离剪藏与图库文件夹。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct FolderRecord {
+    pub id: FolderId,
+    pub name: String,
+    #[serde(default)]
+    pub parent: Option<FolderId>,
+    #[serde(default)]
+    pub scope: ScopeFilter,
+}
+
+impl LibraryJson {
+    pub(crate) fn new(root: &Path, name: Option<String>) -> Self {
+        let fallback = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Fullfold")
+            .to_string();
+        Self {
+            schema_version: LIBRARY_SCHEMA_VERSION,
+            id: new_id("lib"),
+            name: name
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(fallback),
+            folders: Vec::new(),
+            clip_tags: Vec::new(),
+            gallery_tags: Vec::new(),
+        }
+    }
+
+    pub(crate) fn tags_for_scope(&self, scope: Option<ScopeFilter>) -> Vec<String> {
+        match scope {
+            Some(ScopeFilter::Clips) => self.clip_tags.clone(),
+            Some(ScopeFilter::Gallery) => self.gallery_tags.clone(),
+            None => {
+                let mut merged = self.clip_tags.clone();
+                for t in &self.gallery_tags {
+                    if !merged.contains(t) {
+                        merged.push(t.clone());
+                    }
+                }
+                merged
+            }
+        }
+    }
+
+    pub(crate) fn tags_mut_for_scope(&mut self, scope: ScopeFilter) -> &mut Vec<String> {
+        match scope {
+            ScopeFilter::Clips => &mut self.clip_tags,
+            ScopeFilter::Gallery => &mut self.gallery_tags,
+        }
+    }
+
+    pub(crate) fn folder(&self, id: &str) -> Option<&FolderRecord> {
+        self.folders.iter().find(|folder| folder.id == id)
+    }
+
+    pub(crate) fn folder_mut(&mut self, id: &str) -> Option<&mut FolderRecord> {
+        self.folders.iter_mut().find(|folder| folder.id == id)
+    }
+
+    /// 某文件夹及其全部后代 ID。
+    pub(crate) fn subtree_ids(&self, id: &str) -> Vec<FolderId> {
+        let mut out = vec![id.to_string()];
+        let mut cursor = 0;
+        while cursor < out.len() {
+            let current = out[cursor].clone();
+            cursor += 1;
+            for folder in &self.folders {
+                if folder.parent.as_deref() == Some(current.as_str()) && !out.contains(&folder.id) {
+                    out.push(folder.id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// 某文件夹的父链上是否包含 `ancestor`。
+    pub(crate) fn is_descendant(&self, id: &str, ancestor: &str) -> bool {
+        let mut current = self.folder(id).and_then(|f| f.parent.clone());
+        let mut guard = 0;
+        while let Some(parent) = current {
+            if parent == ancestor {
+                return true;
+            }
+            guard += 1;
+            if guard > self.folders.len() + 1 {
+                break;
+            }
+            current = self.folder(&parent).and_then(|f| f.parent.clone());
+        }
+        false
+    }
+
+    pub(crate) fn to_folders_for(
+        &self,
+        counts: &[(FolderId, usize)],
+        scope: Option<ScopeFilter>,
+    ) -> Vec<Folder> {
+        let mut folders: Vec<Folder> = self
+            .folders
+            .iter()
+            .filter(|record| scope.map(|s| record.scope == s).unwrap_or(true))
+            .map(|record| Folder {
+                id: record.id.clone(),
+                name: record.name.clone(),
+                parent: record.parent.clone(),
+                item_count: counts
+                    .iter()
+                    .find(|(id, _)| id == &record.id)
+                    .map(|(_, count)| *count)
+                    .unwrap_or(0),
+            })
+            .collect();
+        folders.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        folders
+    }
+}
+
+/// 读取 `library.json`。
+pub(crate) fn read_library(path: &Path) -> Result<LibraryJson> {
+    let bytes = fs::read(path)?;
+    let mut library: LibraryJson = serde_json::from_slice(&bytes)
+        .map_err(|e| CoreError::Corrupt(format!("{} 解析失败：{e}", path.display())))?;
+    if library.schema_version > LIBRARY_SCHEMA_VERSION {
+        return Err(CoreError::Unsupported(format!(
+            "{} 的 schema_version={} 高于当前支持的 {}",
+            path.display(),
+            library.schema_version,
+            LIBRARY_SCHEMA_VERSION
+        )));
+    }
+    // 修复父链缺失/自指的脏数据，避免文件夹树死循环。
+    let ids: std::collections::BTreeSet<FolderId> =
+        library.folders.iter().map(|f| f.id.clone()).collect();
+    for folder in &mut library.folders {
+        if let Some(parent) = &folder.parent {
+            if parent == &folder.id || !ids.contains(parent) {
+                folder.parent = None;
+            }
+        }
+    }
+    Ok(library)
+}
+
+/// 原子写 `library.json`。
+pub(crate) fn write_library(path: &Path, library: &LibraryJson) -> Result<()> {
+    atomic_write_json(path, library)
+}
+
+/// 删除条目时更新 `deleted_at` 的辅助函数。
+pub(crate) fn set_deleted_at(item: &mut ItemJson, deleted_at: Option<i64>) {
+    item.deleted_at = deleted_at.map(ms_to_rfc3339);
+}
+
+/// 把条目目录放到规范位置所需的路径。
+pub(crate) fn canonical_dir(root: &Path, item: &ItemJson) -> Result<PathBuf> {
+    let added = rfc3339_to_ms(&item.added_at)
+        .ok_or_else(|| CoreError::Corrupt(format!("条目 {} 的 added_at 无效", item.id)))?;
+    Ok(crate::util::item_dir(root, added, &item.id))
+}

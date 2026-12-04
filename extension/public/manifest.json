@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Fullfold捕获",
+  "version": "0.2.0",
+  "description": "把网页图片与整页文章稳定存入本地 Fullfold：浏览器内直拉防盗链图片、X/微信/知乎专项提取、快捷键剪藏与离线队列。",
+  "permissions": [
+    "contextMenus",
+    "activeTab",
+    "scripting",
+    "storage",
+    "declarativeNetRequest",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Fullfold捕获"
+  },
+  "commands": {
+    "save-article": {
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "Alt+Shift+S"
+      },
+      "description": "一键保存当前网页文章到 Fullfold"
+    }
+  }
+}

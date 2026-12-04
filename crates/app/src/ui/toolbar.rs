@@ -1,0 +1,348 @@
+//! 悬浮轻胶囊工具栏（Resurf 风格）。
+//!
+//! - 悬浮于纯白画廊顶部，配合柔和渐隐底让滚动图片自然掠过下方，空白处可直接拖窗。
+//! - macOS 下随侧栏宽度连续避让红绿灯安全区（84px）。
+//! - 中间视图标题点击平滑滚回顶部（不再反直觉跳回全部）。
+
+use crate::fake::fmt_num;
+use crate::palette::{alpha_mul, folder_color, transparent};
+use crate::ui::widgets::*;
+use crate::{AppSpace, AppView, NavSel, PopupKind};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+impl AppView {
+    fn pill_inner_btn(
+        &self,
+        key: &str,
+        icon: IconName,
+        active: bool,
+        enabled: bool,
+        dot: bool,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = if enabled { self.hover_value(key) } else { 0.0 };
+        let bg = if active {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let fg = if !enabled {
+            alpha_mul(p.text_tertiary, 0.45)
+        } else if active {
+            p.accent
+        } else {
+            p.text_secondary
+        };
+
+        div()
+            .id(key.to_string())
+            .relative()
+            .w(px(28.))
+            .h(px(26.))
+            .rounded(px(13.))
+            .bg(bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(enabled, |d| d.cursor_pointer())
+            .child(icon_el(icon, 15., fg))
+            .when(dot, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(4.))
+                        .right(px(4.))
+                        .w(px(5.))
+                        .h(px(5.))
+                        .rounded(px(3.))
+                        .bg(p.accent),
+                )
+            })
+    }
+
+    pub fn render_toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let top_bg_solid = alpha_mul(p.canvas, 0.94);
+        let top_bg_clear = alpha_mul(p.canvas, 0.0);
+
+        let left_pad = if cfg!(target_os = "macos") {
+            (crate::MAC_TRAFFIC_LIGHT_SAFE_W - self.sidebar_spring.value.max(0.0)).max(
+                if self.space == AppSpace::Clips { 10.0 } else { 16.0 },
+            )
+        } else if self.space == AppSpace::Clips {
+            10.0
+        } else {
+            16.0
+        };
+        let right_pad = if self.space == AppSpace::Clips {
+            10.0
+        } else {
+            16.0
+        };
+
+        let mut bar = h_flex()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(52.))
+            .pl(px(left_pad))
+            .pr(px(right_pad))
+            .gap(px(6.))
+            .items_center()
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(top_bg_solid, 0.0),
+                linear_color_stop(top_bg_clear, 1.0),
+            ));
+
+        // 侧栏收起时展示展开侧栏轻胶囊
+        if self.sidebar_collapsed {
+            let expand_pill = pill_group(&p).flex_shrink_0().child(
+                self.pill_inner_btn("tb:sidebar-open", IconName::PanelLeftOpen, false, true, false)
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("tb:sidebar-open", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.sidebar_collapsed = false;
+                        this.sidebar_spring.set(this.sidebar_w);
+                        cx.notify();
+                    })),
+            );
+            bar = bar.child(expand_pill);
+        }
+
+        // 左：后退 / 前进合并轻胶囊（图库模式展示；剪藏三栏中栏紧凑留给标题）
+        if self.space == AppSpace::Gallery {
+            let back_on = self.can_go_back();
+            let fwd_on = self.can_go_forward();
+            let hist_pill = pill_group(&p)
+                .child(
+                    self.pill_inner_btn("tb:back", IconName::ChevronLeft, false, back_on, false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("tb:back", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.hist_back(window, cx);
+                        })),
+                )
+                .child(
+                    self.pill_inner_btn("tb:forward", IconName::ChevronRight, false, fwd_on, false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("tb:forward", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.hist_forward(window, cx);
+                        })),
+                );
+            bar = bar.child(hist_pill);
+        }
+
+        if self.space == AppSpace::Gallery {
+            bar = bar.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            );
+        }
+
+        // 视图标题（剪藏三栏靠左对齐；图库宽画廊居中对齐；点击平滑滚回顶部）
+        {
+            let key = "tb:viewpill";
+            let hover = self.hover_value(key);
+            let total = fmt_num(self.roll_total.value());
+            let (title_icon, title_icon_color) = match &self.nav {
+                NavSel::Unread => (IconName::CircleDot, p.accent),
+                NavSel::Inbox => (IconName::Inbox, p.text_secondary),
+                NavSel::All => (
+                    if self.space == AppSpace::Clips {
+                        IconName::BookOpen
+                    } else {
+                        IconName::Images
+                    },
+                    p.text_secondary,
+                ),
+                NavSel::Archived => (IconName::Archive, p.text_secondary),
+                NavSel::Favorites => (IconName::Star, rgb(0xF59E0B).into()),
+                NavSel::Highlighted => (IconName::Highlighter, p.accent),
+                NavSel::Uncategorized => (IconName::Folder, p.text_secondary),
+                NavSel::Untagged => (IconName::Tag, p.text_secondary),
+                NavSel::Tag(_) => (IconName::Hash, p.accent),
+                NavSel::Folder(id) => (IconName::Folder, folder_color(id)),
+                NavSel::Trash => (IconName::Trash, p.text_secondary),
+            };
+            let total_label = if matches!(self.nav, NavSel::Inbox | NavSel::Archived) {
+                format!("· {total}")
+            } else {
+                total
+            };
+            let title_px = if self.space == AppSpace::Clips { 6.0 } else { 10.0 };
+            bar = bar.child(
+                div()
+                    .id(key)
+                    .h(px(30.))
+                    .px(px(title_px))
+                    .min_w(px(0.))
+                    .max_w(px(if self.space == AppSpace::Clips { 180. } else { 320. }))
+                    .overflow_hidden()
+                    .rounded(px(8.))
+                    .bg(alpha_mul(p.hover, hover))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .child(div().flex_shrink_0().child(icon_el(title_icon, 15., title_icon_color)))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .text_ellipsis()
+                            .child(self.nav_name()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.))
+                            .text_color(p.text_tertiary)
+                            .child(total_label),
+                    )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("tb:viewpill", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.list_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        bar = bar.child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        );
+
+        // 右侧按钮组：
+        // - 剪藏模式合并为紧凑三合一胶囊（筛选 | 搜索 | ⓘ），窄栏绝不挤压裁切；
+        // - 图库模式保持两组轻胶囊（筛选+搜索 / 导入+信息）。
+        let filter_active = self.popup == Some(PopupKind::Filter);
+        let has_filters = !self.filter_colors.is_empty()
+            || !self.filter_exts.is_empty()
+            || !self.filter_tags.is_empty();
+        let filter_btn = self
+            .pill_inner_btn(
+                "tb:filter",
+                IconName::ListFilter,
+                filter_active,
+                true,
+                has_filters,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("tb:filter", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.popup == Some(PopupKind::Filter) {
+                    this.close_popup();
+                } else {
+                    this.open_popup(PopupKind::Filter, false);
+                }
+                cx.notify();
+            }));
+        let search_btn = self
+            .pill_inner_btn(
+                "tb:search",
+                IconName::Search,
+                self.search_open,
+                true,
+                !self.search_text.trim().is_empty(),
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("tb:search", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                if this.search_open {
+                    this.dismiss_search_bar(window, cx);
+                } else {
+                    this.search_open = true;
+                    let fh = this.search.read(cx).focus_handle(cx);
+                    fh.focus(window, cx);
+                }
+                cx.notify();
+            }));
+        let info_btn = self
+            .pill_inner_btn(
+                "tb:inspector",
+                IconName::Info,
+                self.popup == Some(PopupKind::InfoMenu),
+                true,
+                false,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("tb:inspector", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.popup == Some(PopupKind::InfoMenu) {
+                    this.close_popup();
+                } else {
+                    this.open_popup(PopupKind::InfoMenu, false);
+                }
+                cx.notify();
+            }));
+
+        if self.space == AppSpace::Gallery {
+            let group1 = pill_group(&p).flex_shrink_0().child(filter_btn).child(search_btn);
+            let group2 = pill_group(&p)
+                .flex_shrink_0()
+                .child(
+                    self.pill_inner_btn(
+                        "tb:import",
+                        IconName::Plus,
+                        self.popup == Some(PopupKind::ImportMenu) && !self.popup_anchor_left,
+                        self.lib.is_some() && self.import.is_none(),
+                        false,
+                    )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("tb:import", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this.lib.is_some() && this.import.is_none() {
+                            if this.popup == Some(PopupKind::ImportMenu) && !this.popup_anchor_left {
+                                this.close_popup();
+                            } else {
+                                this.open_popup(PopupKind::ImportMenu, false);
+                            }
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child(info_btn);
+            bar = bar.child(group1).child(group2);
+        } else {
+            let merged = pill_group(&p)
+                .flex_shrink_0()
+                .child(filter_btn)
+                .child(search_btn)
+                .child(info_btn);
+            bar = bar.child(merged);
+        }
+
+        bar
+    }
+}

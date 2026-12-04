@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fullfold 捕获</title>
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <div class="brand">Fullfold <span class="brand-sub">网页剪藏 & 抓图</span></div>
+        <div class="header-right">
+          <button id="unpair-btn" class="btn ghost hidden" title="解除当前扩展配对">解绑</button>
+          <span id="bridge-badge" class="badge muted">检测中…</span>
+        </div>
+      </header>
+
+      <p id="status-line" class="status-line">正在检测 Fullfold 桌面端…</p>
+
+      <div id="offline-bar" class="offline-bar hidden">
+        <span id="offline-text">离线待同步 0 条</span>
+        <button id="flush-offline-btn" class="btn ghost">立即同步</button>
+      </div>
+
+      <section id="pair-panel" class="panel hidden">
+        <h2>连接 Fullfold</h2>
+        <p class="hint">在 Fullfold 桌面端「设置 → 浏览器扩展配对…」生成 6 位配对码。</p>
+        <div class="pair-row">
+          <input
+            id="pair-code"
+            inputmode="numeric"
+            maxlength="6"
+            placeholder="6 位配对码"
+            autocomplete="one-time-code"
+          />
+          <button id="pair-btn" class="btn primary">配对</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>保存网页文章 <span id="saved-badge" class="badge ok hidden">已保存</span></h2>
+          <span class="hint">快捷键 Alt+Shift+S</span>
+        </div>
+        <div class="classify-grid">
+          <label class="field">
+            <span>收藏夹</span>
+            <select id="folder-select">
+              <option value="">默认（未分类）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>标签</span>
+            <input id="tags-input" type="text" placeholder="空格或逗号分隔，如 ui x" />
+          </label>
+        </div>
+        <div id="tag-chips" class="tag-chips hidden"></div>
+        <button id="save-article-btn" class="btn primary wide">保存整页文章（含本地化图片）</button>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>页面图片 <span id="image-count" class="count"></span></h2>
+          <div class="panel-actions">
+            <button id="rescan-btn" class="btn ghost" title="重新扫描当前页面的图片">重扫</button>
+            <button id="toggle-all" class="btn ghost">全不选</button>
+          </div>
+        </div>
+        <div id="image-grid" class="grid">
+          <p class="empty">正在扫描页面图片…</p>
+        </div>
+        <button id="save-images-btn" class="btn primary wide" disabled>保存所选图片</button>
+      </section>
+
+      <p id="message" class="message hidden"></p>
+    </main>
+    <script type="module" src="/src/popup/main.ts"></script>
+  </body>
+</html>

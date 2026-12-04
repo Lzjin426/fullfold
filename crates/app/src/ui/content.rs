@@ -1,0 +1,2187 @@
+//! 内容区：全出血纯白画廊、真瀑布流（按 BAND 唯一分桶）、等高行、列表、
+//! 拖拽归类源、右键菜单、无遮罩悬浮搜索、已选筛选条、回收站常驻操作栏与缩略图密度浮岛。
+
+use crate::api::{ItemKind, ItemSummary};
+use crate::bg::Job;
+use crate::fake::{fmt_date_cn, fmt_size};
+use crate::motion::overlay_frame;
+use crate::palette::{alpha_mul, hex_to_hsla, mix, transparent};
+use crate::site_name;
+use crate::ui::widgets::*;
+use crate::{
+    AppSpace, AppView, DragItems, DragThumbGhost, NavSel, PopupKind, Sort, ViewMode,
+    CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X, MASONRY_BAND,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::{ScrollableElement, Scrollbar};
+use gpui_kit::component::v_virtual_list;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::time::Instant;
+
+const POPUP_COLORS: [(&str, &str); 12] = [
+    ("#EF4444", "红"),
+    ("#F97316", "橙"),
+    ("#EAB308", "黄"),
+    ("#10B981", "绿"),
+    ("#06B6D4", "青"),
+    ("#3B82F6", "蓝"),
+    ("#8B5CF6", "紫"),
+    ("#EC4899", "粉"),
+    ("#92400E", "棕"),
+    ("#F5F5F5", "白"),
+    ("#737373", "灰"),
+    ("#171717", "黑"),
+];
+
+const POPUP_EXTS: [&str; 7] = ["jpg", "png", "webp", "gif", "bmp", "tiff", "ico"];
+
+impl AppView {
+    pub fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let toolbar = self.render_toolbar(window, cx);
+
+        let this = cx.entity();
+        let rows = self.rows.clone();
+        let is_clips = self.space == AppSpace::Clips;
+        let mode_tag = if is_clips {
+            "clips"
+        } else {
+            match self.view_mode {
+                ViewMode::Waterfall => "w",
+                ViewMode::Rows => "r",
+                ViewMode::List => "l",
+            }
+        };
+        let grid_id = format!("grid-{mode_tag}-{}", self.cols);
+        let list_handle = self.list_handle.clone();
+        let grid = v_virtual_list(this, grid_id, rows, move |app, range, window, cx| {
+            app.render_row_range(range, window, cx)
+        })
+        .track_scroll(&list_handle)
+        .size_full();
+
+        let fade = self.view_fade.value(Instant::now()).clamp(0.0, 1.0);
+        let empty = self.items.is_empty();
+
+        let mut area = if is_clips {
+            let w = if self.clip_focus_mode {
+                0.0
+            } else {
+                self.content_w
+            };
+            v_flex()
+                .relative()
+                .w(px(w))
+                .flex_shrink_0()
+                .min_h(px(0.))
+                .h_full()
+                .bg(p.sidebar)
+                .when(w > 1.0, |d| d.border_r_1().border_color(p.divider))
+                .overflow_hidden()
+        } else {
+            v_flex()
+                .relative()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .h_full()
+                .bg(p.canvas)
+                .overflow_hidden()
+        };
+        if is_clips && self.clip_focus_mode {
+            return area;
+        }
+
+        // 统一在容器层承接空白区点击：取消选中 + 失焦搜索条（保留结果）+ 关闭右键菜单
+        let grid_area = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.context_menu = None;
+                    if this.search_open {
+                        this.dismiss_search_bar(window, cx);
+                    }
+                    this.grid_focus.focus(window, cx);
+                    if !this.selection.is_empty() {
+                        this.selection.clear();
+                        this.load_selection();
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(grid)
+            .child(Scrollbar::vertical(&self.list_handle).viewport_from_layout());
+
+        let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
+        let mut body = v_flex()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .px(px(pad_x))
+            .opacity(fade)
+            .child(grid_area);
+
+        if empty {
+            body = body.child(self.render_empty_state(cx));
+        }
+
+        area = area.child(body).child(toolbar);
+
+        // 顶部上下文横幅（回收站常驻操作栏 或 已选筛选条件条）
+        if let Some(banner) = self.render_top_banner(cx) {
+            area = area.child(banner);
+        }
+
+        // 顶部导入进度细线
+        if let Some(im) = &self.import {
+            let frac = im.progress.clamp(0.0, 1.0);
+            let width = (self.content_w.max(60.0)) * frac;
+            area = area.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.5))
+                    .bg(p.subtle)
+                    .child(div().h_full().bg(p.accent).w(px(width))),
+            );
+        }
+
+        // 底部浮岛：仅图库模式展示视图+密度缩放（剪藏模式只放文章，底部干净无冲突切换）
+        if !is_clips {
+            const DOCK_W: f32 = 166.0;
+            let dock_left = ((self.content_w - DOCK_W) * 0.5).max(16.0);
+            let mut vp = h_flex()
+                .absolute()
+                .bottom(px(16.))
+                .left(px(dock_left))
+                .w(px(DOCK_W))
+                .h(px(34.))
+                .px(px(4.))
+                .gap(px(2.))
+                .rounded(px(17.))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .items_center()
+                .justify_center()
+                .shadow(pill_shadow(p.is_dark));
+
+            for (mode, icon, key) in [
+                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall"),
+                (ViewMode::Rows, IconName::Rows3, "fg:view:rows"),
+                (ViewMode::List, IconName::List, "fg:view:list"),
+            ] {
+                let active = self.view_mode == mode;
+                let hover = self.hover_value(key);
+                let bg = if active {
+                    p.active
+                } else if hover > 0.001 {
+                    alpha_mul(p.hover, hover)
+                } else {
+                    transparent()
+                };
+                let fg = if active { p.text } else { p.text_secondary };
+                vp = vp.child(
+                    div()
+                        .id(key)
+                        .w(px(28.))
+                        .h(px(26.))
+                        .rounded(px(13.))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(icon, 14.5, fg))
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target(key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if this.view_mode != mode {
+                                this.view_mode = mode;
+                                this.restart_view_fade();
+                                this.reset_scroll_pending = true;
+                                this.layout_sig = (255, 0, 0, 0, false);
+                                this.save_preferences();
+                                this.grid_focus.focus(window, cx);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+
+            // 细竖分隔线 + 缩略图密度缩放（- / +）
+            let zoom_out_h = self.hover_value("fg:zoom:out");
+            let zoom_in_h = self.hover_value("fg:zoom:in");
+            let can_zoom_out = self.tile_scale > 145.0 && self.view_mode != ViewMode::List;
+            let can_zoom_in = self.tile_scale < 355.0 && self.view_mode != ViewMode::List;
+            vp = vp
+                .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(p.divider))
+                .child(
+                    div()
+                        .id("fg:zoom:out")
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(12.))
+                        .bg(if can_zoom_out {
+                            alpha_mul(p.hover, zoom_out_h)
+                        } else {
+                            transparent()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(can_zoom_out, |d| d.cursor_pointer())
+                        .text_size(px(14.))
+                        .text_color(if can_zoom_out {
+                            p.text_secondary
+                        } else {
+                            alpha_mul(p.text_tertiary, 0.4)
+                        })
+                        .child("−")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("fg:zoom:out", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if can_zoom_out {
+                                this.adjust_tile_scale(-28.0);
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("fg:zoom:in")
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(12.))
+                        .bg(if can_zoom_in {
+                            alpha_mul(p.hover, zoom_in_h)
+                        } else {
+                            transparent()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(can_zoom_in, |d| d.cursor_pointer())
+                        .text_size(px(14.))
+                        .text_color(if can_zoom_in {
+                            p.text_secondary
+                        } else {
+                            alpha_mul(p.text_tertiary, 0.4)
+                        })
+                        .child("+")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("fg:zoom:in", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if can_zoom_in {
+                                this.adjust_tile_scale(28.0);
+                                cx.notify();
+                            }
+                        })),
+                );
+
+            area = area.child(vp);
+        }
+
+        // 搜索输入栏：
+        // - 剪藏窄栏模式：整齐停靠在顶栏下方，单层无套娃，绝不挡顶栏按钮；
+        // - 图库宽画廊模式：顶部居中悬浮轻胶囊，边看结果边直接点图。
+        if self.search_open {
+            let close_hover = self.hover_value("search:close");
+            let has_text = !self.search_text.trim().is_empty();
+            let search_inner = h_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .items_center()
+                .child(Input::new(&self.search).appearance(false));
+            let close_btn = div()
+                .id("search:close")
+                .w(px(22.))
+                .h(px(22.))
+                .rounded(px(11.))
+                .bg(alpha_mul(p.hover, close_hover))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .cursor_pointer()
+                .child(icon_el(IconName::X, 13., p.text_secondary))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("search:close", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if has_text {
+                        this.clear_search(window, cx);
+                    } else {
+                        this.dismiss_search_bar(window, cx);
+                    }
+                }));
+
+            if is_clips {
+                area = area.child(
+                    h_flex()
+                        .absolute()
+                        .top(px(52.))
+                        .left(px(CLIP_PAD_X))
+                        .right(px(CLIP_PAD_X))
+                        .h(px(34.))
+                        .px(px(10.))
+                        .gap(px(6.))
+                        .rounded(px(9.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.accent)
+                        .items_center()
+                        .shadow(pill_shadow(p.is_dark))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(icon_el(IconName::Search, 14., p.accent))
+                        .child(search_inner)
+                        .child(close_btn),
+                );
+            } else {
+                let search_w = 420.0f32.min((self.content_w - 32.0).max(240.0));
+                let search_left = ((self.content_w - search_w) * 0.5).max(16.0);
+                area = area.child(
+                    h_flex()
+                        .absolute()
+                        .top(px(10.))
+                        .left(px(search_left))
+                        .w(px(search_w))
+                        .h(px(36.))
+                        .px(px(12.))
+                        .gap(px(8.))
+                        .rounded(px(18.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.accent)
+                        .items_center()
+                        .shadow(popup_shadow(p.is_dark))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(icon_el(IconName::Search, 15., p.accent))
+                        .child(search_inner)
+                        .child(close_btn),
+                );
+            }
+        }
+
+        area
+    }
+
+    fn render_empty_state(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        if self.has_active_filters() {
+            let hover = self.hover_value("empty:clear");
+            return div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_secondary)
+                        .child("没有符合当前筛选条件的素材"),
+                )
+                .child(
+                    div()
+                        .id("empty:clear")
+                        .h(px(30.))
+                        .px(px(14.))
+                        .rounded(px(15.))
+                        .bg(mix(p.accent, white(), 0.08 * hover))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(white())
+                        .child("清除全部筛选")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("empty:clear", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.clear_all_filters(window, cx);
+                        })),
+                );
+        }
+
+        let (title, sub) = if self.nav == NavSel::Trash {
+            ("回收站是空的", "删除的素材会暂存在这里，支持随时恢复")
+        } else if self.nav == NavSel::Inbox {
+            ("收件箱清空了", "新截图和拖进来的图会先落在这里。")
+        } else if self.nav == NavSel::Archived {
+            ("归档是空的", "按 Shift+E 收起来的素材会放在这里。")
+        } else {
+            (
+                "这里还没有素材",
+                "拖入图片、点击 + 导入，或按 Cmd/Ctrl + V 粘贴",
+            )
+        };
+        let mut empty = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_secondary)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(sub),
+            );
+        if self.nav == NavSel::Inbox {
+            let hover = self.hover_value("empty:go-all");
+            empty = empty.child(
+                div()
+                    .id("empty:go-all")
+                    .mt(px(4.))
+                    .h(px(30.))
+                    .px(px(14.))
+                    .rounded(px(15.))
+                    .bg(mix(p.accent, white(), 0.08 * hover))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(white())
+                    .child("去全部看看")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("empty:go-all", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.set_nav(NavSel::All, window, cx);
+                    })),
+            );
+        }
+        empty
+    }
+
+    /// 顶部动态上下文横幅：回收站常驻操作栏 / 已选筛选条件条（优先于收件箱提示） / 收件箱处理条
+    fn render_top_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        let is_clips = self.space == AppSpace::Clips;
+        let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
+
+        // 剪藏模式下搜索框展开时由搜索栏占据该行
+        if is_clips && self.search_open {
+            return None;
+        }
+
+        // 1. 回收站常驻横幅
+        if self.nav == NavSel::Trash {
+            let sel_n = self.selection.len();
+            let total_trash = self.items.len();
+            let sel_ids = self.selection.clone();
+            let sel_ids_purge = self.selection.clone();
+            let all_ids: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
+
+            let mut right_actions = h_flex().gap(px(5.)).items_center().flex_shrink_0();
+            if sel_n > 0 {
+                right_actions = right_actions
+                    .child(
+                        div()
+                            .id("trash-bar:restore-sel")
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(12.))
+                            .bg(p.accent)
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(white())
+                            .child(format!("恢复({sel_n})"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.bg.send(Job::Restore(sel_ids.clone()));
+                                this.show_notice(format!("已恢复 {sel_n} 项"));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("trash-bar:purge-sel")
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(12.))
+                            .bg(alpha_mul(p.danger, 0.12))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(p.danger)
+                            .child("彻底删除")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_confirm_purge_dialog(sel_ids_purge.clone(), cx);
+                            })),
+                    );
+            } else if total_trash > 0 {
+                right_actions = right_actions.child(
+                    div()
+                        .id("trash-bar:restore-all")
+                        .h(px(24.))
+                        .px(px(8.))
+                        .rounded(px(12.))
+                        .bg(p.raised)
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(p.text_secondary)
+                        .child("全部恢复")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::Restore(all_ids.clone()));
+                            this.show_notice("已恢复回收站全部条目".into());
+                            cx.notify();
+                        })),
+                );
+            }
+
+            if total_trash > 0 {
+                right_actions = right_actions.child(
+                    div()
+                        .id("trash-bar:empty")
+                        .h(px(24.))
+                        .px(px(8.))
+                        .rounded(px(12.))
+                        .bg(alpha_mul(p.danger, 0.12))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.danger)
+                        .child("清空")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_confirm_empty_trash_dialog(cx);
+                        })),
+                );
+            }
+
+            return Some(
+                h_flex()
+                    .absolute()
+                    .top(px(52.))
+                    .left(px(pad_x))
+                    .right(px(pad_x))
+                    .h(px(34.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .rounded(px(9.))
+                    .bg(p.subtle)
+                    .border_1()
+                    .border_color(p.divider)
+                    .items_center()
+                    .justify_between()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(11.5))
+                            .text_color(p.text_secondary)
+                            .text_ellipsis()
+                            .child(if is_clips {
+                                format!("回收站 · {total_trash} 项")
+                            } else {
+                                format!("回收站共 {total_trash} 项 · 右键或点右侧按钮可恢复与彻底删除")
+                            }),
+                    )
+                    .child(right_actions),
+            );
+        }
+
+        // 2. 已选筛选条件条（含搜索词，优先级高于收件箱提示条，确保搜索态永远可见可清除）
+        if self.has_active_filters() {
+            let mut bar = h_flex()
+                .absolute()
+                .top(px(52.))
+                .left(px(pad_x))
+                .right(px(pad_x))
+                .h(px(34.))
+                .px(px(8.))
+                .gap(px(5.))
+                .rounded(px(9.))
+                .bg(p.subtle)
+                .border_1()
+                .border_color(p.divider)
+                .items_center()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            if !self.search_text.trim().is_empty() {
+                let text = self.search_text.trim().to_string();
+                bar = bar.child(
+                    h_flex()
+                        .id("chip:search")
+                        .h(px(22.))
+                        .px(px(8.))
+                        .gap(px(4.))
+                        .rounded(px(11.))
+                        .bg(p.accent_soft)
+                        .items_center()
+                        .cursor_pointer()
+                        .child(icon_el(IconName::Search, 11., p.accent))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.accent)
+                                .child(format!("“{text}”")),
+                        )
+                        .child(icon_el(IconName::X, 11., p.accent))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.clear_search(window, cx);
+                        })),
+                );
+            }
+
+            for tag in &self.filter_tags {
+                let t = tag.clone();
+                bar = bar.child(
+                    h_flex()
+                        .id(format!("chip:tag:{t}"))
+                        .h(px(22.))
+                        .px(px(8.))
+                        .gap(px(4.))
+                        .rounded(px(11.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.border)
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(p.text)
+                        .child(format!("#{t}"))
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.filter_tags.retain(|x| x != &t);
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
+            }
+
+            for hex in &self.filter_colors {
+                let h = hex.clone();
+                let sw = hex_to_hsla(&h);
+                bar = bar.child(
+                    h_flex()
+                        .id(format!("chip:color:{h}"))
+                        .h(px(22.))
+                        .px(px(7.))
+                        .gap(px(4.))
+                        .rounded(px(11.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.border)
+                        .items_center()
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .w(px(10.))
+                                .h(px(10.))
+                                .rounded(px(5.))
+                                .bg(sw)
+                                .border_1()
+                                .border_color(p.card_border),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(p.text_secondary)
+                                .child(h.clone()),
+                        )
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.filter_colors.retain(|x| x != &h);
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
+            }
+
+            for ext in &self.filter_exts {
+                let e = ext.clone();
+                bar = bar.child(
+                    h_flex()
+                        .id(format!("chip:ext:{e}"))
+                        .h(px(22.))
+                        .px(px(8.))
+                        .gap(px(4.))
+                        .rounded(px(11.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.border)
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(p.text)
+                        .child(e.to_uppercase())
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.filter_exts.retain(|x| x != &e);
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
+            }
+
+            bar = bar.child(div().flex_1()).child(
+                div()
+                    .id("chip:clear-all")
+                    .px(px(6.))
+                    .h(px(22.))
+                    .rounded(px(11.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .text_color(p.accent)
+                    .child("清除")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.clear_all_filters(window, cx);
+                    })),
+            );
+
+            return Some(bar);
+        }
+
+        None
+    }
+
+    pub fn render_row_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mode = self.view_mode;
+        let cols = self.cols.max(1);
+        let gap = GRID_GAP;
+        let avail = self.avail_w;
+        let total_rows = self.rows.len();
+        let row_tile_h = (self.tile_scale * 0.84).clamp(130.0, 260.0).round();
+        let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
+
+        if self.space == AppSpace::Clips {
+            for row_ix in range {
+                if row_ix == 0 || row_ix + 1 >= total_rows {
+                    out.push(div().size_full().into_any_element());
+                    continue;
+                }
+                let ix = row_ix - 1;
+                let Some(item) = self.items.get(ix).cloned() else {
+                    out.push(div().into_any_element());
+                    continue;
+                };
+                out.push(self.clip_feed_card(ix, item, window, cx).into_any_element());
+            }
+            return out;
+        }
+
+        for row_ix in range {
+            match mode {
+                ViewMode::List => {
+                    if row_ix == 0 || row_ix + 1 >= total_rows {
+                        out.push(div().size_full().into_any_element());
+                        continue;
+                    }
+                    let ix = row_ix - 1;
+                    let Some(item) = self.items.get(ix).cloned() else {
+                        out.push(div().into_any_element());
+                        continue;
+                    };
+                    out.push(self.list_row(ix, item, window, cx).into_any_element());
+                }
+                ViewMode::Rows => {
+                    if row_ix == 0 || row_ix + 1 >= total_rows {
+                        out.push(div().size_full().into_any_element());
+                        continue;
+                    }
+                    let data_row = row_ix - 1;
+                    let start = data_row * cols;
+                    if start >= self.items.len() {
+                        out.push(div().into_any_element());
+                        continue;
+                    }
+                    let end = (start + cols).min(self.items.len());
+                    let mut row = h_flex()
+                        .w(px(avail))
+                        .gap(px(gap))
+                        .items_start()
+                        .h(px(row_tile_h + gap));
+                    for ix in start..end {
+                        let item = self.items[ix].clone();
+                        row = row.child(self.tile(ix, &item, row_tile_h, window, cx));
+                    }
+                    out.push(row.into_any_element());
+                }
+                ViewMode::Waterfall => {
+                    let band_y = row_ix as f32 * MASONRY_BAND;
+                    let band_h = self
+                        .rows
+                        .get(row_ix)
+                        .map(|s| s.height.as_f32())
+                        .unwrap_or(MASONRY_BAND);
+                    let mut band = div().relative().w(px(avail)).h(px(band_h));
+                    let bucket = self.mason_bands.get(row_ix).cloned().unwrap_or_default();
+                    for c in bucket {
+                        let Some(item) = self.items.get(c.ix).cloned() else {
+                            continue;
+                        };
+                        band = band.child(
+                            div()
+                                .absolute()
+                                .left(px(c.x))
+                                .top(px(c.y - band_y))
+                                .child(self.tile(c.ix, &item, c.h, window, cx)),
+                        );
+                    }
+                    out.push(band.into_any_element());
+                }
+            }
+        }
+        out
+    }
+
+    /// 网页剪藏中栏：Cubox 风格紧凑大封面卡片（全出血大图 + 标题 + 来源时间，严格贴合槽位无多余留白）。
+    fn clip_feed_card(
+        &mut self,
+        ix: usize,
+        item: ItemSummary,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let id = item.id.clone();
+        let key = format!("clipcard:{id}");
+        let selected = self.selection.iter().any(|s| s == &id)
+            || self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.id == id)
+                .unwrap_or(false);
+        let hover = self.hover_value(&key);
+        let show_thumb = item.has_cover;
+        let cover_h = Self::clip_cover_h(self.avail_w);
+        let card_h = Self::clip_card_height(&item, self.avail_w);
+        let thumb = if show_thumb {
+            self.thumb_for(&id, 512)
+        } else {
+            None
+        };
+        let site = site_name(item.source_url.as_deref()).unwrap_or_else(|| "文章".into());
+        let date_short = fmt_relative_date(item.added_at);
+        let meta_line = format!("{site} · {date_short}");
+        let drag_payload = self.make_drag_payload(&id, &item.title);
+        let accent = p.accent;
+
+        let card_bg = if selected {
+            alpha_mul(p.accent, if p.is_dark { 0.16 } else { 0.09 })
+        } else if hover > 0.001 {
+            mix(p.raised, p.hover, hover * 0.45)
+        } else {
+            p.raised
+        };
+        let card_border = if selected {
+            p.accent
+        } else {
+            p.card_border
+        };
+
+        let mut card = v_flex()
+            .id(key.clone())
+            .w_full()
+            .h(px(card_h))
+            .rounded(px(10.))
+            .bg(card_bg)
+            .border_1()
+            .border_color(card_border)
+            .when(!selected, |d| d.shadow(pill_shadow(p.is_dark)))
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_mouse_down(ix, ev, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_right_click(ix, ev.position, window, cx);
+                }),
+            )
+            .on_drag(drag_payload, move |drag, _, _, cx| {
+                cx.new(|_| crate::DragGhost {
+                    label: drag.label.clone(),
+                    icon: IconName::BookOpen,
+                    accent,
+                })
+            });
+
+        if show_thumb {
+            let base = item
+                .palette
+                .first()
+                .map(|c| hex_to_hsla(c))
+                .unwrap_or(p.subtle);
+            card = card.child(
+                div()
+                    .w_full()
+                    .h(px(cover_h))
+                    .flex_shrink_0()
+                    .bg(base)
+                    .overflow_hidden()
+                    .children(thumb.map(|path| {
+                        img(path.as_path()).size_full().object_fit(ObjectFit::Cover)
+                    })),
+            );
+        }
+
+        let mut body = v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .px(px(10.))
+            .py(px(7.))
+            .justify_between()
+            .gap(px(3.));
+
+        let mut top_text = v_flex().gap(px(2.));
+
+        // 标题行
+        top_text = top_text.child(
+            div()
+                .w_full()
+                .text_size(px(12.5))
+                .line_height(relative(1.34))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text)
+                .line_clamp(2)
+                .child(item.title.clone()),
+        );
+
+        // 无封面文章展示 2 行紧凑摘要
+        if !show_thumb {
+            if let Some(ex) = item.excerpt.as_deref().filter(|s| !s.trim().is_empty()) {
+                top_text = top_text.child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(relative(1.38))
+                        .text_color(p.text_secondary)
+                        .line_clamp(2)
+                        .child(ex.to_string()),
+                );
+            }
+        }
+
+        body = body.child(top_text);
+
+        // 底行：站点 · 相对时间 + 高亮数徽标（保持干净，无星标杂项）
+        body = body.child(
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .items_center()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .child(icon_el(IconName::Globe, 10.5, p.text_tertiary))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(p.text_tertiary)
+                                .text_ellipsis()
+                                .child(meta_line),
+                        ),
+                )
+                .when(item.highlight_count > 0, |d| {
+                    d.child(
+                        h_flex()
+                            .px(px(5.))
+                            .h(px(16.))
+                            .gap(px(2.))
+                            .rounded(px(4.))
+                            .bg(alpha_mul(rgb(0xFACC15).into(), 0.22))
+                            .items_center()
+                            .flex_shrink_0()
+                            .child(icon_el(IconName::Highlighter, 9.5, rgb(0xB45309).into()))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(0xB45309))
+                                    .child(item.highlight_count.to_string()),
+                            ),
+                    )
+                }),
+        );
+
+        card = card.child(body);
+        div().w_full().pb(px(CLIP_CARD_GAP)).child(card)
+    }
+
+    fn card_fade(&mut self, id: &str) -> f32 {
+        if self.thumb_faded.contains(id) {
+            1.0
+        } else {
+            *self.thumb_fade.entry(id.to_string()).or_insert(0.0)
+        }
+    }
+
+    fn make_drag_payload(&self, id: &str, title: &str) -> DragItems {
+        if self.selection.len() > 1 && self.selection.iter().any(|s| s == id) {
+            DragItems {
+                ids: self.selection.clone(),
+                label: format!("移动 {} 项素材", self.selection.len()),
+            }
+        } else {
+            let short = if title.chars().count() > 12 {
+                format!("{}…", title.chars().take(12).collect::<String>())
+            } else {
+                title.to_string()
+            };
+            DragItems {
+                ids: vec![id.to_string()],
+                label: short,
+            }
+        }
+    }
+
+    fn tile(
+        &mut self,
+        ix: usize,
+        item: &ItemSummary,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let id = item.id.clone();
+        let key = format!("tile:{id}");
+        let selected = self.selection.iter().any(|s| s == &id);
+        let hover = self.hover_value(&key);
+        let fade = self.card_fade(&id);
+
+        // 安全读取色板（修复全透明 PNG 色板为空时直接 Panic 的致命 Bug）
+        let base = item
+            .palette
+            .first()
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(p.subtle);
+        let second = item
+            .palette
+            .get(1)
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(base);
+        let placeholder_bg = mix(base, second, 0.25);
+
+        let fav_alpha = if item.favorite { 0.96 } else { hover };
+        let fav_color: Hsla = if item.favorite {
+            rgb(0xF59E0B).into()
+        } else {
+            white()
+        };
+        let size_text = format!("{}×{}", item.width, item.height);
+        let thumb = self.thumb_for(&id, 512);
+        let drag_payload = self.make_drag_payload(&id, &item.title);
+        let drag_thumb = thumb.clone();
+        let drag_bg = placeholder_bg;
+        let drag_border = p.card_border;
+        let drag_badge = p.badge;
+        let drag_w = self.tile_w;
+        let drag_h = height;
+        let _ = window;
+
+        let inner_radius = if selected { 8.0 } else { 10.0 };
+        let is_article = item.kind == ItemKind::Article;
+        let article_meta = if is_article {
+            self.article_meta_for(&id)
+        } else {
+            None
+        };
+        let base_inner = if is_article {
+            // 文章卡：封面（有则用）+ 底部标题两行截断与来源行；尺寸与图片卡一致。
+            let cover = article_meta.as_ref().and_then(|m| m.cover.clone());
+            let has_cover = cover.is_some();
+            let mut meta_parts: Vec<String> = Vec::new();
+            if let Some(m) = &article_meta {
+                if let Some(site) = site_name(m.source_url.as_deref()) {
+                    meta_parts.push(site);
+                }
+                if let Some(author) = m.author.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    meta_parts.push(author.to_string());
+                }
+                if m.reading_min > 0 {
+                    meta_parts.push(format!("{} 分钟", m.reading_min));
+                }
+            }
+            let mut meta_text = meta_parts.join(" · ");
+            if meta_text.is_empty() {
+                meta_text = "文章".to_string();
+            }
+            div()
+                .relative()
+                .size_full()
+                .rounded(px(inner_radius))
+                .bg(placeholder_bg)
+                .when(!selected, |d| d.border_1().border_color(p.card_border))
+                .overflow_hidden()
+                .children(cover.map(|path| img(path).size_full().object_fit(ObjectFit::Cover)))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(0.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .p(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .when(has_cover, |d| d.bg(hsla(0., 0., 0., 0.52)))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_clamp(2)
+                                .text_color(if has_cover { white() } else { p.text })
+                                .child(item.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(if has_cover {
+                                    hsla(0., 0., 1., 0.72)
+                                } else {
+                                    p.text_tertiary
+                                })
+                                .text_ellipsis()
+                                .child(meta_text),
+                        ),
+                )
+        } else {
+            div()
+                .relative()
+                .size_full()
+                .rounded(px(inner_radius))
+                .bg(placeholder_bg)
+                .when(!selected, |d| d.border_1().border_color(p.card_border))
+                .overflow_hidden()
+                .children(
+                    thumb.map(|path| img(path.as_path()).size_full().object_fit(ObjectFit::Cover)),
+                )
+        };
+        let inner = base_inner
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(8.))
+                        .left(px(8.))
+                        .w(px(20.))
+                        .h(px(20.))
+                        .rounded(px(10.))
+                        .bg(p.accent)
+                        .border_1()
+                        .border_color(hsla(0., 0., 1., 0.9))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .shadow(vec![BoxShadow {
+                            color: hsla(0., 0., 0., 0.16),
+                            offset: point(px(0.), px(2.)),
+                            blur_radius: px(6.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                        .child(icon_el(IconName::Check, 11., white())),
+                )
+            })
+            .when(fav_alpha > 0.01, |d| {
+                let fav_id = id.clone();
+                d.child(
+                    div()
+                        .id(format!("fav-{id}"))
+                        .absolute()
+                        .top(px(8.))
+                        .right(px(8.))
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(12.))
+                        .bg(p.badge)
+                        .opacity(fav_alpha)
+                        .occlude()
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_el(IconName::Star, 12., fav_color))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.toggle_favorite_for(vec![fav_id.clone()], cx);
+                        })),
+                )
+            })
+            .when(hover > 0.02 && !is_article, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(7.))
+                        .right(px(7.))
+                        .h(px(18.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .bg(p.badge)
+                        .opacity(hover * 0.92)
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(hsla(0., 0., 1., 0.92))
+                                .child(size_text),
+                        ),
+                )
+            });
+
+        let hover_shadow_a = if p.is_dark { 0.32 } else { 0.11 };
+        div()
+            .id(format!("tile-{id}"))
+            .relative()
+            .w(px(self.tile_w))
+            .h(px(height))
+            .rounded(px(if selected { 12. } else { 10. }))
+            .when(selected, |d| {
+                d.bg(p.canvas)
+                    .p(px(2.5))
+                    .border_2()
+                    .border_color(p.accent)
+            })
+            .opacity(fade)
+            .when(hover > 0.01 && !selected, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., hover_shadow_a * hover),
+                    offset: point(px(0.), px(6.)),
+                    blur_radius: px(20.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+            })
+            .cursor_pointer()
+            .child(inner)
+            .on_drag(drag_payload, move |d, _offset, _, cx| {
+                cx.new(|_| DragThumbGhost {
+                    w: drag_w * 0.9,
+                    h: drag_h * 0.9,
+                    pad_x: drag_w * 0.05,
+                    pad_y: drag_h * 0.05,
+                    radius: 12.,
+                    thumb: drag_thumb.clone(),
+                    bg: drag_bg,
+                    border: drag_border,
+                    badge: drag_badge,
+                    count: d.ids.len(),
+                })
+            })
+            .on_hover(cx.listener({
+                let key = key.clone();
+                move |this, h: &bool, _, cx| {
+                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_mouse_down(ix, ev, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_right_click(ix, ev.position, window, cx);
+                }),
+            )
+    }
+
+    fn list_row(
+        &mut self,
+        ix: usize,
+        item: ItemSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let id = item.id.clone();
+        let key = format!("row:{id}");
+        let selected = self.selection.iter().any(|s| s == &id);
+        let hover = self.hover_value(&key);
+        let bg = if selected {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let thumb_color = item
+            .palette
+            .first()
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(p.subtle);
+        let thumb = self.thumb_for(&id, 512);
+        let drag_payload = self.make_drag_payload(&id, &item.title);
+        let drag_thumb = thumb.clone();
+        let drag_bg = thumb_color;
+        let drag_border = p.card_border;
+        let drag_badge = p.badge;
+        let dims_label = if item.kind == ItemKind::Article {
+            match self.article_meta_for(&id) {
+                Some(meta) if meta.reading_min > 0 => format!("文章 · {} 分钟", meta.reading_min),
+                _ => "文章".to_string(),
+            }
+        } else {
+            format!("{} × {}", item.width, item.height)
+        };
+        let _ = window;
+
+        h_flex()
+            .id(format!("listrow-{id}"))
+            .w_full()
+            .h(px(46.))
+            .px(px(10.))
+            .rounded(px(9.))
+            .gap(px(12.))
+            .items_center()
+            .bg(bg)
+            .cursor_pointer()
+            .child(
+                div()
+                    .w(px(34.))
+                    .h(px(34.))
+                    .rounded(px(6.))
+                    .bg(thumb_color)
+                    .border_1()
+                    .border_color(p.card_border)
+                    .overflow_hidden()
+                    .children(thumb.map(|path| {
+                        img(path.as_path()).size_full().object_fit(ObjectFit::Cover)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(13.))
+                    .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                    .text_color(p.text)
+                    .text_ellipsis()
+                    .child(item.title.clone()),
+            )
+            .when(item.favorite, |d| {
+                d.child(icon_el(IconName::Star, 13., rgb(0xF59E0B).into()))
+            })
+            .child(
+                div()
+                    .w(px(104.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(dims_label),
+            )
+            .child(
+                div()
+                    .w(px(76.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(fmt_size(item.bytes)),
+            )
+            .child(
+                div()
+                    .w(px(88.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(fmt_date_cn(item.added_at)),
+            )
+            .on_drag(drag_payload, move |d, _offset, _, cx| {
+                let s = 34.0;
+                let pad = 10.0 + s * 0.05;
+                cx.new(|_| DragThumbGhost {
+                    w: s * 0.9,
+                    h: s * 0.9,
+                    pad_x: pad,
+                    pad_y: 6.0 + s * 0.05,
+                    radius: 10.,
+                    thumb: drag_thumb.clone(),
+                    bg: drag_bg,
+                    border: drag_border,
+                    badge: drag_badge,
+                    count: d.ids.len(),
+                })
+            })
+            .on_hover(cx.listener({
+                let key = key.clone();
+                move |this, h: &bool, _, cx| {
+                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_mouse_down(ix, ev, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_right_click(ix, ev.position, window, cx);
+                }),
+            )
+    }
+
+    // ---------- 窗口根层轻提示与弹层（绝不被窄栏 overflow_hidden 裁切） ----------
+
+    pub fn render_root_toasts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = self.palette;
+        let mut out: Vec<AnyElement> = Vec::new();
+
+        if let Some((hint, _)) = &self.import_hint {
+            let hint = hint.clone();
+            let toast_w = 340.0f32.min((self.viewport_w - 32.0).max(200.0));
+            let left = ((self.viewport_w - toast_w) * 0.5).max(16.0);
+            out.push(
+                div()
+                    .absolute()
+                    .top(px(58.))
+                    .left(px(left))
+                    .w(px(toast_w))
+                    .h(px(30.))
+                    .px(px(14.))
+                    .rounded(px(15.))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow(popup_shadow(p.is_dark))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .text_ellipsis()
+                            .child(hint),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(undo) = &self.undo_trash {
+            let count = undo.ids.len();
+            let undo_w = 248.0f32;
+            let undo_left = ((self.viewport_w - undo_w) * 0.5).max(16.0);
+            let bottom_y = if self.space == AppSpace::Gallery {
+                58.0
+            } else {
+                20.0
+            };
+            let hover = self.hover_value("toast:undo");
+            out.push(
+                h_flex()
+                    .absolute()
+                    .bottom(px(bottom_y))
+                    .left(px(undo_left))
+                    .w(px(undo_w))
+                    .h(px(34.))
+                    .px(px(12.))
+                    .rounded(px(17.))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow(popup_shadow(p.is_dark))
+                    .occlude()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .child(format!("已移入回收站（{count} 项）")),
+                    )
+                    .child(
+                        div()
+                            .id("toast:undo")
+                            .h(px(22.))
+                            .px(px(8.))
+                            .rounded(px(11.))
+                            .bg(mix(p.accent_soft, p.hover, hover * 0.3))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.accent)
+                            .child("撤销")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("toast:undo", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.undo_last_trash(cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        out
+    }
+
+    pub fn render_root_popup(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let kind = self.popup?;
+        let p = self.palette;
+        let now = Instant::now();
+        let prog = self.popup_anim.value(now);
+        let frame = overlay_frame(prog);
+        let is_gallery = self.space == AppSpace::Gallery;
+        let panel_w = match kind {
+            PopupKind::ImportMenu => 216.0,
+            PopupKind::Filter => {
+                if is_gallery {
+                    268.0
+                } else {
+                    224.0
+                }
+            }
+            PopupKind::InfoMenu => 236.0,
+        };
+
+        let mut panel = v_flex()
+            .id("pop-panel")
+            .w_full()
+            .max_h(px(520.))
+            .p(px(10.))
+            .gap(px(5.))
+            .overflow_y_scrollbar();
+
+        match kind {
+            PopupKind::Filter => {
+                let sorts: &[(Sort, &str)] = if is_gallery {
+                    &[
+                        (Sort::AddedDesc, "最近添加"),
+                        (Sort::AddedAsc, "最早添加"),
+                        (Sort::TitleAsc, "标题 A → Z"),
+                        (Sort::TitleDesc, "标题 Z → A"),
+                        (Sort::SizeDesc, "文件从大到小"),
+                        (Sort::SizeAsc, "文件从小到大"),
+                    ]
+                } else {
+                    &[
+                        (Sort::AddedDesc, "最近添加"),
+                        (Sort::AddedAsc, "最早添加"),
+                        (Sort::TitleAsc, "标题 A → Z"),
+                        (Sort::TitleDesc, "标题 Z → A"),
+                    ]
+                };
+                panel = panel.child(
+                    div()
+                        .px(px(6.))
+                        .flex_shrink_0()
+                        .child(section_label("排序方式", &p)),
+                );
+                for &(s, label) in sorts {
+                    let active = self.sort == s;
+                    let key = format!("pop:sort:{s:?}");
+                    let hover = self.hover_value(&key);
+                    let fg = if active { p.text } else { p.text_secondary };
+                    panel = panel.child(
+                        div()
+                            .id(key.clone())
+                            .h(px(28.))
+                            .flex_shrink_0()
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+                            .text_color(fg)
+                            .child(label)
+                            .when(active, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.sort = s;
+                                this.request_query(true);
+                                this.hist_push();
+                                this.restart_view_fade();
+                                cx.notify();
+                            })),
+                    );
+                }
+
+                if !self.tags.is_empty() {
+                    panel = panel
+                        .child(div().py(px(2.)).flex_shrink_0().child(sep(&p)))
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .flex_shrink_0()
+                                .child(section_label("标签筛选", &p)),
+                        );
+                    let mut tag_wrap = h_flex().px(px(4.)).gap(px(5.)).flex_wrap().flex_shrink_0();
+                    for tc in self.tags.iter().take(24) {
+                        let name = tc.name.clone();
+                        let active = self.filter_tags.iter().any(|t| t == &name);
+                        let key = format!("pop:tag:{name}");
+                        let hover = self.hover_value(&key);
+                        let bg = if active {
+                            p.accent
+                        } else {
+                            mix(p.subtle, p.hover, hover)
+                        };
+                        let fg = if active { white() } else { p.text_secondary };
+                        tag_wrap = tag_wrap.child(
+                            div()
+                                .id(key.clone())
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(12.))
+                                .bg(bg)
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(fg)
+                                .child(format!("#{name}"))
+                                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if let Some(pos) =
+                                        this.filter_tags.iter().position(|t| t == &name)
+                                    {
+                                        this.filter_tags.remove(pos);
+                                    } else {
+                                        this.filter_tags.push(name.clone());
+                                    }
+                                    this.request_query(true);
+                                    this.hist_push();
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    panel = panel.child(tag_wrap);
+                }
+
+                if is_gallery {
+                    panel = panel
+                        .child(div().py(px(2.)).flex_shrink_0().child(sep(&p)))
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .flex_shrink_0()
+                                .child(section_label("主色（12 色）", &p)),
+                        )
+                        .child(
+                            h_flex()
+                                .px(px(4.))
+                                .gap(px(6.))
+                                .flex_wrap()
+                                .flex_shrink_0()
+                                .children(POPUP_COLORS.iter().map(|(hex, _)| {
+                                    let active = self.filter_colors.iter().any(|c| c == hex);
+                                    let key = format!("pop:color:{hex}");
+                                    let hover = self.hover_value(&key);
+                                    let swatch = hex_to_hsla(hex);
+                                    let hex = hex.to_string();
+                                    div()
+                                        .id(key.clone())
+                                        .w(px(24.))
+                                        .h(px(24.))
+                                        .rounded(px(12.))
+                                        .p(px(2.))
+                                        .border_2()
+                                        .border_color(if active {
+                                            p.accent
+                                        } else if hover > 0.01 {
+                                            alpha_mul(p.text_tertiary, 0.5 * hover)
+                                        } else {
+                                            transparent()
+                                        })
+                                        .cursor_pointer()
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .rounded(px(10.))
+                                                .bg(swatch)
+                                                .border_1()
+                                                .border_color(p.card_border),
+                                        )
+                                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                            this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            if let Some(pos) =
+                                                this.filter_colors.iter().position(|c| c == &hex)
+                                            {
+                                                this.filter_colors.remove(pos);
+                                            } else {
+                                                this.filter_colors.push(hex.clone());
+                                            }
+                                            this.request_query(true);
+                                            this.hist_push();
+                                            cx.notify();
+                                        }))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .pt(px(2.))
+                                .flex_shrink_0()
+                                .child(section_label("格式", &p)),
+                        )
+                        .child(
+                            h_flex()
+                                .px(px(4.))
+                                .gap(px(5.))
+                                .flex_wrap()
+                                .flex_shrink_0()
+                                .children(POPUP_EXTS.iter().map(|ext| {
+                                    let active = self.filter_exts.iter().any(|e| e == ext);
+                                    let key = format!("pop:ext:{ext}");
+                                    let hover = self.hover_value(&key);
+                                    let bg = if active {
+                                        p.accent
+                                    } else {
+                                        mix(p.subtle, p.hover, hover)
+                                    };
+                                    let fg = if active { white() } else { p.text_secondary };
+                                    let ext = ext.to_string();
+                                    div()
+                                        .id(key.clone())
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .rounded(px(7.))
+                                        .bg(bg)
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(11.5))
+                                        .text_color(fg)
+                                        .child(ext.to_uppercase())
+                                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                            this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            if let Some(pos) =
+                                                this.filter_exts.iter().position(|e| e == &ext)
+                                            {
+                                                this.filter_exts.remove(pos);
+                                            } else {
+                                                this.filter_exts.push(ext.clone());
+                                            }
+                                            this.request_query(true);
+                                            this.hist_push();
+                                            cx.notify();
+                                        }))
+                                })),
+                        );
+                }
+
+                let has_any = !self.filter_colors.is_empty()
+                    || !self.filter_exts.is_empty()
+                    || !self.filter_tags.is_empty();
+                if has_any {
+                    let clear_hover = self.hover_value("pop:clear");
+                    panel = panel
+                        .child(div().py(px(2.)).flex_shrink_0().child(sep(&p)))
+                        .child(
+                            div()
+                                .id("pop:clear")
+                                .h(px(28.))
+                                .flex_shrink_0()
+                                .rounded(px(7.))
+                                .bg(alpha_mul(p.hover, clear_hover))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(p.accent)
+                                .child("清除全部筛选")
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("pop:clear", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.filter_colors.clear();
+                                    this.filter_exts.clear();
+                                    this.filter_tags.clear();
+                                    this.request_query(true);
+                                    this.hist_push();
+                                    cx.notify();
+                                })),
+                        );
+                }
+            }
+            PopupKind::ImportMenu => {
+                if let Some(fid) = self.current_folder_id() {
+                    let fname = self
+                        .folders
+                        .iter()
+                        .find(|f| f.id == fid)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_default();
+                    if !fname.is_empty() {
+                        panel = panel.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .child(format!("将自动归入「{fname}」")),
+                        );
+                    }
+                }
+                {
+                    let key = String::from("pop:import:paste");
+                    let hover = self.hover_value(&key);
+                    panel = panel.child(
+                        div()
+                            .id(key.clone())
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(icon_el(IconName::ClipboardPaste, 15., p.text_secondary))
+                            .child("从剪贴板粘贴")
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                let folder = this.current_folder_id();
+                                this.import_from_clipboard(folder, cx);
+                                cx.notify();
+                            })),
+                    );
+                }
+                let items = [("导入图片文件…", true), ("导入文件夹…", false)];
+                for (label, files) in items {
+                    let key = format!("pop:import:{files}");
+                    let hover = self.hover_value(&key);
+                    panel = panel.child(
+                        div()
+                            .id(key.clone())
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(icon_el(
+                                if files {
+                                    IconName::FileImage
+                                } else {
+                                    IconName::FolderOpen
+                                },
+                                15.,
+                                p.text_secondary,
+                            ))
+                            .child(label)
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.close_popup();
+                                let target_folder = this.current_folder_id();
+                                cx.spawn(async move |this, cx| {
+                                    let picked: Vec<std::path::PathBuf> = if files {
+                                        rfd::AsyncFileDialog::new()
+                                            .set_title("选择要导入的图片")
+                                            .add_filter(
+                                                "图片",
+                                                &[
+                                                    "jpg", "jpeg", "png", "webp", "gif", "bmp",
+                                                    "tif", "tiff", "ico",
+                                                ],
+                                            )
+                                            .pick_files()
+                                            .await
+                                            .map(|handles| {
+                                                handles
+                                                    .into_iter()
+                                                    .map(|h| h.path().to_path_buf())
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default()
+                                    } else {
+                                        rfd::AsyncFileDialog::new()
+                                            .set_title("选择要导入的文件夹（递归）")
+                                            .pick_folder()
+                                            .await
+                                            .map(|h| vec![h.path().to_path_buf()])
+                                            .unwrap_or_default()
+                                    };
+                                    if !picked.is_empty() {
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.start_import_into(
+                                                vec![crate::api::ImportSource::Paths(picked)],
+                                                target_folder,
+                                            );
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .detach();
+                            })),
+                    );
+                }
+            }
+            PopupKind::InfoMenu => {
+                // 浏览器扩展配对入口（v5 §2）+ 检查器开关 + 桥/热键状态行
+                {
+                    let key = String::from("pop:info:pair");
+                    let hover = self.hover_value(&key);
+                    panel = panel.child(
+                        div()
+                            .id(key.clone())
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(icon_el(IconName::ExternalLink, 15., p.text_secondary))
+                            .child("浏览器扩展配对…")
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                this.open_pair_dialog(cx);
+                            })),
+                    );
+                }
+                {
+                    let key = String::from("pop:info:inspector");
+                    let hover = self.hover_value(&key);
+                    let on = !self.inspector_collapsed;
+                    panel = panel.child(
+                        div()
+                            .id(key.clone())
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(icon_el(IconName::PanelLeft, 15., p.text_secondary))
+                                    .child("检查器面板"),
+                            )
+                            .when(on, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.inspector_collapsed = !this.inspector_collapsed;
+                                let w = if this.inspector_collapsed {
+                                    0.0
+                                } else {
+                                    crate::INSPECTOR_W
+                                };
+                                this.inspector_spring.set(w);
+                                this.close_popup();
+                                cx.notify();
+                            })),
+                    );
+                }
+                let mut status_lines: Vec<(String, Hsla)> = Vec::new();
+                if !self.capture_hotkey_ok {
+                    status_lines.push(("全局捕获快捷键被占用".to_string(), p.text_tertiary));
+                }
+                if let Some(error) = &self.bridge_error {
+                    status_lines.push((error.clone(), p.danger));
+                }
+                if !status_lines.is_empty() {
+                    panel = panel.child(div().py(px(2.)).child(sep(&p)));
+                    for (text, color) in status_lines {
+                        panel = panel.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .text_size(px(11.))
+                                .text_color(color)
+                                .child(text),
+                        );
+                    }
+                }
+            }
+        }
+
+        // 窗口根层定位：按触发按钮的全局 X 坐标锚定并夹紧到窗口可见区内，永不被窄中栏裁切
+        let sb = if self.space == AppSpace::Clips && self.clip_focus_mode {
+            0.0
+        } else {
+            self.sidebar_spring.value.max(0.0)
+        };
+        let insp = if is_gallery {
+            self.inspector_spring.value.max(0.0)
+        } else {
+            0.0
+        };
+        let desired_x = if self.popup_anchor_left {
+            12.0
+        } else if is_gallery {
+            self.viewport_w - insp - panel_w - 16.0
+        } else {
+            sb + self.content_w - panel_w - 10.0
+        };
+        let x = desired_x.clamp(10.0, (self.viewport_w - panel_w - 10.0).max(10.0));
+
+        let card = div()
+            .w(px(panel_w))
+            .rounded(px(13.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .overflow_hidden()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(panel);
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_popup();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(48.))
+                        .mt(px(frame.translate_y))
+                        .opacity(frame.alpha)
+                        .child(card),
+                ),
+        )
+    }
+}
+
+fn fmt_relative_date(ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    let Some(dt) = Local.timestamp_millis_opt(ms).single() else {
+        return String::new();
+    };
+    let now = Local::now();
+    let days = (now.date_naive() - dt.date_naive()).num_days();
+    if days <= 0 {
+        dt.format("%H:%M").to_string()
+    } else if days == 1 {
+        "昨天".to_string()
+    } else if days <= 7 {
+        format!("{days} 天前")
+    } else {
+        dt.format("%m/%d").to_string()
+    }
+}
