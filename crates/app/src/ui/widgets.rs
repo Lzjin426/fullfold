@@ -83,16 +83,80 @@ pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
-/// 统一的悬浮胶囊容器（外层 32px 高、圆角 16px、内边距 2px；内部按钮绝对无外边框）。
+/// 统一的悬浮液态玻璃胶囊容器（外层 32px 高、圆角 16px、内边距 2px；内部按钮绝对无外边框）。
 pub(crate) fn pill_group(p: &Palette) -> Div {
     h_flex()
         .h(px(32.))
         .p(px(2.))
         .gap(px(2.))
         .rounded(px(16.))
-        .bg(p.raised)
+        .bg(crate::palette::glass_pill(p))
         .border_1()
         .border_color(p.border)
         .items_center()
         .shadow(pill_shadow(p.is_dark))
+}
+
+/// Finder 风格自然排序比较（`Chapter 2` 排在 `Chapter 10` 前面）。
+pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+    loop {
+        match (ai.peek(), bi.peek()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(&ac), Some(&bc)) if ac.is_ascii_digit() && bc.is_ascii_digit() => {
+                let mut an = String::new();
+                while let Some(&c) = ai.peek() {
+                    if c.is_ascii_digit() {
+                        an.push(c);
+                        ai.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut bn = String::new();
+                while let Some(&c) = bi.peek() {
+                    if c.is_ascii_digit() {
+                        bn.push(c);
+                        bi.next();
+                    } else {
+                        break;
+                    }
+                }
+                let at = an.trim_start_matches('0');
+                let bt = bn.trim_start_matches('0');
+                let cmp = at
+                    .len()
+                    .cmp(&bt.len())
+                    .then_with(|| at.cmp(bt))
+                    .then_with(|| an.len().cmp(&bn.len()));
+                if cmp != Ordering::Equal {
+                    return cmp;
+                }
+            }
+            (Some(_), Some(_)) => {
+                let ac = ai.next().unwrap();
+                let bc = bi.next().unwrap();
+                let cmp = ac.to_lowercase().cmp(bc.to_lowercase());
+                if cmp != Ordering::Equal {
+                    return cmp;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nat_cmp;
+
+    #[test]
+    fn natural_sort_orders_numbers_like_finder() {
+        let mut names = vec!["Chapter 10", "Chapter 2", "Chapter 1", "chapter 3"];
+        names.sort_by(|a, b| nat_cmp(a, b));
+        assert_eq!(names, vec!["Chapter 1", "Chapter 2", "chapter 3", "Chapter 10"]);
+    }
 }

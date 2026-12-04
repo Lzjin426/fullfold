@@ -36,25 +36,37 @@ const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 5] = [
 ];
 
 impl AppView {
-    fn row_shell(&self, key: &str, indent: f32, selected: bool, hover: f32) -> Stateful<Div> {
+    fn row_shell(
+        &self,
+        key: &str,
+        indent: f32,
+        selected: bool,
+        hover: f32,
+        fullscreen: bool,
+    ) -> Stateful<Div> {
         let p = self.palette;
         let bg = if selected {
-            p.active
+            crate::palette::sidebar_active(&p, fullscreen)
         } else if hover > 0.001 {
             alpha_mul(p.hover, hover)
         } else {
             transparent()
         };
+        let glass_chip = selected && crate::palette::glass_enabled() && !fullscreen && !p.is_dark;
         div()
             .id(key.to_string())
-            .h(px(32.))
+            .h(px(31.))
             .flex_shrink_0()
             .pl(px(10.0 + indent))
             .pr(px(10.))
-            .rounded(px(8.))
+            .rounded(px(9.))
             .bg(bg)
             .border_1()
-            .border_color(transparent())
+            .border_color(if glass_chip {
+                crate::palette::glass_highlight(&p)
+            } else {
+                transparent()
+            })
             .flex()
             .items_center()
             .gap(px(8.))
@@ -88,12 +100,13 @@ impl AppView {
     pub fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let width = self.sidebar_spring.value.clamp(0.0, 400.0);
+        let fullscreen = window.is_fullscreen();
 
         let outer = v_flex()
             .w(px(width))
             .h_full()
             .flex_shrink_0()
-            .bg(crate::palette::glass_panel(&p))
+            .bg(crate::palette::glass_panel(&p, fullscreen))
             .border_t_1()
             .border_color(crate::palette::glass_highlight(&p))
             .when(width > 1.0, |d| d.border_r_1().border_color(p.divider))
@@ -105,11 +118,11 @@ impl AppView {
 
         let mut inner = v_flex().w(px(self.sidebar_w)).h_full().flex_shrink_0();
 
-        let _ = window;
         let nav = self.nav.clone();
-        let folders = self.folders.clone();
+        let mut folders = self.folders.clone();
+        folders.sort_by(|a, b| nat_cmp(&a.name, &b.name));
         let tags = self.tags.clone();
-        let row_text_default = mix(p.text, p.text_secondary, 0.28);
+        let row_text_default = mix(p.text, p.text_secondary, 0.22);
         let accent = p.accent;
         let accent_soft = p.accent_soft;
 
@@ -126,7 +139,7 @@ impl AppView {
                 .p(px(2.))
                 .gap(px(2.))
                 .rounded(px(14.))
-                .bg(p.raised)
+                .bg(crate::palette::glass_pill(&p))
                 .border_1()
                 .border_color(p.border)
                 .items_center()
@@ -219,7 +232,11 @@ impl AppView {
                         .h_full()
                         .gap(px(5.))
                         .rounded(px(7.))
-                        .bg(if is_clips { p.raised } else { transparent() })
+                        .bg(if is_clips {
+                    crate::palette::glass_pill(&p)
+                } else {
+                    transparent()
+                })
                         .when(is_clips, |d| d.shadow(pill_shadow(p.is_dark)))
                         .items_center()
                         .justify_center()
@@ -255,7 +272,11 @@ impl AppView {
                         .h_full()
                         .gap(px(5.))
                         .rounded(px(7.))
-                        .bg(if !is_clips { p.raised } else { transparent() })
+                        .bg(if !is_clips {
+                    crate::palette::glass_pill(&p)
+                } else {
+                    transparent()
+                })
                         .when(!is_clips, |d| d.shadow(pill_shadow(p.is_dark)))
                         .items_center()
                         .justify_center()
@@ -335,7 +356,7 @@ impl AppView {
             );
             let nav_target = target.clone();
             let mut row = self
-                .row_shell(&key, 0., selected, hover)
+                .row_shell(&key, 0., selected, hover, fullscreen)
                 .child(icon_el(icon, 15., icon_fg))
                 .child(
                     div()
@@ -532,7 +553,7 @@ impl AppView {
                 };
 
                 scroll = scroll.child(
-                    self.row_shell(&key, indent, selected, hover)
+                    self.row_shell(&key, indent, selected, hover, fullscreen)
                         .pl(px(6.0 + indent))
                         .gap(px(5.))
                         .child(chevron_slot)
@@ -710,7 +731,7 @@ impl AppView {
                 let count = tc.count;
                 let fg = if selected { p.text } else { row_text_default };
                 scroll = scroll.child(
-                    self.row_shell(&key, 0., selected, hover)
+                    self.row_shell(&key, 0., selected, hover, fullscreen)
                         .child(icon_el(
                             IconName::Hash,
                             13.,

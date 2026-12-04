@@ -77,23 +77,58 @@ pub fn alpha_mul(mut color: Hsla, factor: f32) -> Hsla {
     color
 }
 
-// ---------- 液态玻璃叠加层（在现有 token 之上叠加，不改 token 值） ----------
+// ---------- 液态玻璃（Liquid Glass）视觉系统（对齐 Quiet.md 下沉式透明侧栏） ----------
 
-/// 窗口底色层：铺在系统模糊（Acrylic / macOS vibrancy）之上。
-pub fn glass_window(p: &Palette) -> Hsla {
-    if p.is_dark {
-        with_alpha(0x161615, 0.55)
+/// 当前平台是否启用原生系统毛玻璃（macOS 开启；Linux 与易卡顿的旧版 Windows 回退实色）。
+pub fn glass_enabled() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// 窗口根层背景：macOS 非全屏时完全透明，直接暴露系统 `WindowBackgroundAppearance::Blurred`；
+/// 全屏或非玻璃平台回退纯净实色，避免全屏无壁纸时发黑发脏。
+pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
+    if glass_enabled() && !fullscreen {
+        transparent()
+    } else if p.is_dark {
+        c(0x161618)
     } else {
-        with_alpha(0xF8F8F6, 0.55)
+        c(0xF3F3F5)
     }
 }
 
-/// 面板玻璃层：左右两块面板的半透明磨砂填充。
-pub fn glass_panel(p: &Palette) -> Hsla {
-    if p.is_dark {
-        with_alpha(0x282826, 0.42)
+/// 侧栏与图库检查器的液态玻璃着色层：单层极低不透明度，让桌面壁纸色彩柔和透出，
+/// 同时维持文字 4.5:1+ 的高清晰对比度；全屏时自动切为干净实色。
+pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
+    if glass_enabled() && !fullscreen {
+        if p.is_dark {
+            with_alpha(0x161618, 0.36)
+        } else {
+            with_alpha(0xFFFFFF, 0.26)
+        }
     } else {
-        with_alpha(0xFFFFFF, 0.42)
+        p.sidebar
+    }
+}
+
+/// 侧栏选中项药丸底：玻璃态下用明亮柔光晶片浮在透出壁纸的侧栏上（对齐 Quiet / macOS 26）。
+pub fn sidebar_active(p: &Palette, fullscreen: bool) -> Hsla {
+    if glass_enabled() && !fullscreen {
+        if p.is_dark {
+            with_alpha(0xFFFFFF, 0.14)
+        } else {
+            with_alpha(0xFFFFFF, 0.62)
+        }
+    } else {
+        p.active
+    }
+}
+
+/// 悬浮胶囊 / 工具栏的微透瓷感玻璃底。
+pub fn glass_pill(p: &Palette) -> Hsla {
+    if p.is_dark {
+        with_alpha(0x28282C, 0.78)
+    } else {
+        with_alpha(0xFFFFFF, 0.80)
     }
 }
 
@@ -102,32 +137,27 @@ pub fn glass_highlight(p: &Palette) -> Hsla {
     if p.is_dark {
         with_alpha(0xFFFFFF, 0.12)
     } else {
-        with_alpha(0xFFFFFF, 0.55)
+        with_alpha(0xFFFFFF, 0.58)
     }
 }
 
 impl Palette {
     pub fn light() -> Self {
-        let sidebar = if cfg!(target_os = "macos") {
-            with_alpha(0xF6F6F7, 0.84)
-        } else {
-            c(0xF6F6F7)
-        };
         Self {
             canvas: c(0xFFFFFF),
-            sidebar,
+            sidebar: c(0xF4F4F6),
             raised: c(0xFFFFFF),
-            subtle: with_alpha(0x000000, 0.038),
-            hover: with_alpha(0x000000, 0.052),
-            active: with_alpha(0x000000, 0.078),
+            subtle: with_alpha(0x000000, 0.042),
+            hover: with_alpha(0x000000, 0.056),
+            active: with_alpha(0x000000, 0.082),
             text: c(0x1D1D1F),
-            text_secondary: c(0x5A5A60),
-            text_tertiary: c(0x8E8E93),
+            text_secondary: c(0x4E4E55),
+            text_tertiary: c(0x82828A),
             accent: c(0x2F7CF6),
-            accent_soft: with_alpha(0x2F7CF6, 0.12),
+            accent_soft: with_alpha(0x2F7CF6, 0.13),
             danger: c(0xE5484D),
-            divider: with_alpha(0x000000, 0.068),
-            border: with_alpha(0x000000, 0.085),
+            divider: with_alpha(0x000000, 0.075),
+            border: with_alpha(0x000000, 0.095),
             card_border: with_alpha(0x000000, 0.055),
             badge: hsla(0., 0., 0.06, 0.64),
             is_dark: false,
@@ -135,26 +165,21 @@ impl Palette {
     }
 
     pub fn dark() -> Self {
-        let sidebar = if cfg!(target_os = "macos") {
-            with_alpha(0x1C1C1E, 0.86)
-        } else {
-            c(0x1C1C1E)
-        };
         Self {
             canvas: c(0x141416),
-            sidebar,
+            sidebar: c(0x1C1C1E),
             raised: c(0x252528),
-            subtle: with_alpha(0xFFFFFF, 0.055),
-            hover: with_alpha(0xFFFFFF, 0.08),
-            active: with_alpha(0xFFFFFF, 0.125),
+            subtle: with_alpha(0xFFFFFF, 0.06),
+            hover: with_alpha(0xFFFFFF, 0.085),
+            active: with_alpha(0xFFFFFF, 0.13),
             text: c(0xF5F5F7),
-            text_secondary: c(0xA1A1A6),
-            text_tertiary: c(0x6E6E73),
+            text_secondary: c(0xA6A6AD),
+            text_tertiary: c(0x74747C),
             accent: c(0x409CFF),
             accent_soft: with_alpha(0x409CFF, 0.18),
             danger: c(0xFF5A5F),
-            divider: with_alpha(0xFFFFFF, 0.08),
-            border: with_alpha(0xFFFFFF, 0.12),
+            divider: with_alpha(0xFFFFFF, 0.085),
+            border: with_alpha(0xFFFFFF, 0.13),
             card_border: with_alpha(0xFFFFFF, 0.075),
             badge: hsla(0., 0., 0.05, 0.72),
             is_dark: true,

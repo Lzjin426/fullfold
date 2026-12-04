@@ -3171,6 +3171,23 @@ impl AppView {
                 self.anchor_ix = if self.items.is_empty() { None } else { Some(0) };
                 self.load_selection();
             }
+            "=" | "+" if cmd && self.space == AppSpace::Clips => {
+                let next = (self.settings.reader_font_size + 1).min(22);
+                self.settings.reader_font_size = next;
+                self.save_preferences();
+                self.show_notice(format!("正文字号 {next} px"));
+            }
+            "-" if cmd && self.space == AppSpace::Clips => {
+                let next = self.settings.reader_font_size.saturating_sub(1).max(13);
+                self.settings.reader_font_size = next;
+                self.save_preferences();
+                self.show_notice(format!("正文字号 {next} px"));
+            }
+            "0" if cmd && self.space == AppSpace::Clips => {
+                self.settings.reader_font_size = 15;
+                self.save_preferences();
+                self.show_notice("正文字号已重置为 15 px".into());
+            }
             "c" if cmd => {
                 if self.space == AppSpace::Clips && self.clip_reader.is_some() {
                     self.clip_reader_copy(cx);
@@ -3372,9 +3389,10 @@ impl Render for AppView {
         };
 
         let focus = self.grid_focus.clone();
+        let is_fullscreen = window.is_fullscreen();
         let mut root = h_flex()
             .size_full()
-            .bg(crate::palette::glass_window(&self.palette))
+            .bg(crate::palette::glass_window(&self.palette, is_fullscreen))
             .text_color(self.palette.text)
             .text_size(px(13.))
             .track_focus(&focus)
@@ -3600,9 +3618,11 @@ fn main() {
                 appears_transparent: false,
                 traffic_light_position: None,
             }),
-            // 液态玻璃：优先交给系统模糊（Windows 走 Acrylic/DWM）；
-            // 系统不支持时保持透明，由半透明叠层 + 高光兜底。
-            WindowBackgroundAppearance::Blurred,
+            if crate::palette::glass_enabled() {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
             false,
         );
 
