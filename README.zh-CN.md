@@ -20,8 +20,7 @@
   <a href="#为什么是-fullfold"><b>为什么是 Fullfold</b></a> ·
   <a href="#功能">功能</a> ·
   <a href="#灵感来源与致谢">灵感与致谢</a> ·
-  <a href="#快速开始"><b>快速开始</b></a> ·
-  <a href="#路线图">路线图</a>
+  <a href="#快速开始"><b>快速开始</b></a>
 </p>
 
 <p align="center">
@@ -116,16 +115,5 @@ crates/
   bridge/     # fullfold-bridge：127.0.0.1 本地 HTTP 桥接与 6 位配对码认证
   app/        # fullfold-app：Rust + GPUI 跨平台原生桌面端（二进制名 fullfold）
 extension/    # Chrome / Edge / Arc MV3 捕获扩展（活 DOM defuddle/full + 反防盗链抓取）
-scripts/      # 宣发图合成脚本（frame_showcase.py，基于壁纸生成 Quiet 风格 .webp 展示图）
+scripts/      # 自动实机截屏与壁纸合图脚本（build_showcase.py）
 ```
-
-## 路线图
-
-- [x] 网页剪藏三栏阅读、零抖动 5 色悬浮划词高亮与批注
-- [x] 独立视觉图库（瀑布流 / 等高行 / 列表、12 色主色与 EXIF 筛选、灯箱预览）
-- [x] 活 DOM `defuddle/full` MV3 浏览器扩展与反防盗链图片本地化
-- [x] Quiet.md CLI 富文本文档一键导入（`.xml` + `.assets/`）
-- [x] 统一设置面板（`⌘,`）、内置扩展配对与 macOS 液态玻璃侧栏
-- [ ] macOS `.dmg` 与 Windows 安装包自动构建发布
-- [ ] 完整样式离线网页归档模式（可选自包含视觉快照）
-- [ ] 智能筛选视图与多级嵌套标签

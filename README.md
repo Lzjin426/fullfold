@@ -20,8 +20,7 @@
   <a href="#why-fullfold"><b>Why Fullfold</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#inspirations--credits">Inspirations</a> ·
-  <a href="#quick-start"><b>Quick Start</b></a> ·
-  <a href="#roadmap">Roadmap</a>
+  <a href="#quick-start"><b>Quick Start</b></a>
 </p>
 
 <p align="center">
@@ -116,16 +115,5 @@ crates/
   bridge/     # fullfold-bridge: 127.0.0.1 local HTTP bridge with 6-digit pairing & token auth
   app/        # fullfold-app: native Rust + GPUI desktop UI (binary: fullfold)
 extension/    # Chrome / Edge / Arc MV3 extension (live-DOM defuddle/full + anti-hotlink fetch)
-scripts/      # Promotional screenshot framing tool (frame_showcase.py)
+scripts/      # Automated showcase capture & framing (build_showcase.py)
 ```
-
-## Roadmap
-
-- [x] Three-pane Web Clips reader with floating 5-color highlights & annotations
-- [x] Isolated Visual Gallery (waterfall / rows / list, 12-color & EXIF filters, lightbox)
-- [x] Live-DOM `defuddle/full` MV3 extension with anti-hotlink image localization
-- [x] Native Quiet.md CLI rich-document export (`.xml` + `.assets/`)
-- [x] Unified Settings (`⌘,`) with built-in extension pairing & macOS Liquid Glass sidebar
-- [ ] Prebuilt signed macOS `.dmg` & Windows installer releases
-- [ ] Full-page visual archive mode (optional self-contained styled snapshot)
-- [ ] Smart saved filters & nested hierarchical tags
