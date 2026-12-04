@@ -480,6 +480,8 @@ pub(crate) struct AppView {
 
     pub bg: Bg,
     pub is_fake: bool,
+    /// 自动化宣发场景（由 `FULLFOLD_SHOWCASE_SCENE` 指定），触发一次后清空。
+    pub showcase_scene: Option<String>,
     pub lib: Option<LibraryInfo>,
     pub welcome: Option<Welcome>,
     pub thumbs: ThumbCache,
@@ -612,14 +614,40 @@ impl AppView {
         let bg = Bg::start();
         let settings = settings::load();
         let fake = std::env::var("FULLFOLD_FAKE").ok().as_deref() == Some("1");
-        let theme_pref = ThemePref::from_str(&settings.theme);
+        let demo_lib = std::env::var("FULLFOLD_DEMO_LIB")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let showcase_scene = std::env::var("FULLFOLD_SHOWCASE_SCENE")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let is_demo = fake || demo_lib.is_some();
+        let theme_pref = std::env::var("FULLFOLD_THEME")
+            .ok()
+            .map(|t| ThemePref::from_str(&t))
+            .unwrap_or_else(|| ThemePref::from_str(&settings.theme));
         apply_theme(theme_pref, cx);
         let palette = resolve_palette(theme_pref, cx);
-        let space = AppSpace::from_str(&settings.space);
+        let space = match showcase_scene.as_deref() {
+            Some("gallery") => AppSpace::Gallery,
+            Some("clips" | "settings") => AppSpace::Clips,
+            _ => AppSpace::from_str(&settings.space),
+        };
         let view_mode = ViewMode::from_str(&settings.view_mode);
-        let tile_scale = (settings.tile_scale as f32).clamp(140.0, 360.0);
-        let sidebar_w = (settings.sidebar_width as f32).clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
-        let clip_feed_w = (settings.clip_feed_width as f32).clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W);
+        let tile_scale = if showcase_scene.is_some() {
+            230.0
+        } else {
+            (settings.tile_scale as f32).clamp(140.0, 360.0)
+        };
+        let sidebar_w = if showcase_scene.is_some() {
+            SIDEBAR_W
+        } else {
+            (settings.sidebar_width as f32).clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W)
+        };
+        let clip_feed_w = if showcase_scene.is_some() {
+            326.0
+        } else {
+            (settings.clip_feed_width as f32).clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W)
+        };
 
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、备注、标签、文件名…"));
@@ -652,7 +680,8 @@ impl AppView {
             palette,
             theme_pref,
             bg,
-            is_fake: fake,
+            is_fake: is_demo,
+            showcase_scene: showcase_scene.clone(),
             lib: None,
             welcome: None,
             thumbs: ThumbCache::default(),
@@ -786,6 +815,10 @@ impl AppView {
 
         if fake {
             app.bg.send(Job::SetFake);
+        } else if let Some(path) = demo_lib {
+            app.bg.send(Job::Open {
+                path: PathBuf::from(path),
+            });
         } else if let Some(last) = app.settings.last.clone() {
             app.bg.send(Job::Open {
                 path: PathBuf::from(last),
@@ -1149,6 +1182,26 @@ impl AppView {
                                     }
                                 }
                             }
+                            if let Some(scene) = self.showcase_scene.take() {
+                                match scene.as_str() {
+                                    "gallery" => {
+                                        if !self.items.is_empty() {
+                                            self.select_index(0, false, cx);
+                                        }
+                                        self.inspector_collapsed = false;
+                                        self.inspector_spring.snap(INSPECTOR_W);
+                                        self.sync_layout();
+                                    }
+                                    "settings" => {
+                                        self.open_settings(
+                                            ui::settings_modal::SettingsTab::Extension,
+                                            cx,
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                                cx.notify();
+                            }
                             if !self.ready_logged {
                                 self.ready_logged = true;
                                 println!(
@@ -1170,7 +1223,7 @@ impl AppView {
                 }
                 if self.landing_pending {
                     self.landing_pending = false;
-                    if inbox > 0 {
+                    if inbox > 0 && self.showcase_scene.is_none() {
                         self.nav = NavSel::Inbox;
                         self.request_query(true);
                         self.hist_push();
@@ -3626,8 +3679,13 @@ fn main() {
             false,
         );
 
+        let win_size = if std::env::var("FULLFOLD_SHOWCASE_SCENE").is_ok() {
+            size(px(1220.), px(762.))
+        } else {
+            size(px(1360.), px(860.))
+        };
         let window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, win_size, cx)),
             window_min_size: Some(size(px(1040.), px(660.))),
             titlebar,
             window_background,
