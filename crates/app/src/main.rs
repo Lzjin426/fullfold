@@ -561,8 +561,10 @@ pub(crate) struct AppView {
     pub bridge: Option<fullfold_bridge::BridgeHandle>,
     /// 桥启动失败原因（端口全占用等），显示在 ⓘ 菜单里。
     pub bridge_error: Option<String>,
-    /// 浏览器扩展配对弹层是否打开。
+    /// 浏览器扩展配对弹层是否打开（兼容旧入口）。
     pub pair_open: bool,
+    /// 统一「设置」弹窗当前页签；`None` 表示关闭。
+    pub settings_tab: Option<ui::settings_modal::SettingsTab>,
     /// 配对弹层「已连接」缓存与上次检查时间。
     pub pair_connected: bool,
     pub pair_conn_at: Option<Instant>,
@@ -721,6 +723,7 @@ impl AppView {
             bridge: None,
             bridge_error: None,
             pair_open: false,
+            settings_tab: None,
             pair_connected: false,
             pair_conn_at: None,
             bridge_status: std::sync::Arc::new(std::sync::Mutex::new(
@@ -1035,17 +1038,9 @@ impl AppView {
         }
     }
 
-    /// 打开配对弹层：每次打开都生成新码（旧码随关闭失效）。
+    /// 打开配对弹层：直接进入统一「设置 → 浏览器扩展」页签并生成新码。
     pub fn open_pair_dialog(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = &self.bridge {
-            handle.refresh_pair_code();
-            self.pair_open = true;
-            self.pair_conn_at = None;
-        } else {
-            self.pair_open = true;
-            self.pair_conn_at = None;
-        }
-        cx.notify();
+        self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
     }
 
     /// 关闭配对弹层：立即作废当前展示的配对码。
@@ -2574,17 +2569,37 @@ impl AppView {
         self.hover.get(key).map(|(v, _)| *v).unwrap_or(0.0)
     }
 
-    pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
-        self.theme_pref = match self.theme_pref {
-            ThemePref::Light => ThemePref::Dark,
-            ThemePref::Dark => ThemePref::System,
-            ThemePref::System => ThemePref::Light,
-        };
+    pub fn set_theme_pref(&mut self, pref: ThemePref, cx: &mut Context<Self>) {
+        if self.theme_pref == pref {
+            return;
+        }
+        self.theme_pref = pref;
         apply_theme(self.theme_pref, cx);
         self.palette = resolve_palette(self.theme_pref, cx);
         self.sync_clip_highlights(cx);
         self.save_preferences();
         cx.notify();
+    }
+
+    pub fn reset_pane_widths(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_w = SIDEBAR_W;
+        self.clip_feed_w = CLIP_FEED_W;
+        if !self.sidebar_collapsed {
+            self.sidebar_spring.snap(self.sidebar_w);
+        }
+        self.sync_layout();
+        self.save_preferences();
+        self.show_notice("已恢复默认分栏宽度".into());
+        cx.notify();
+    }
+
+    pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        let next = match self.theme_pref {
+            ThemePref::Light => ThemePref::Dark,
+            ThemePref::Dark => ThemePref::System,
+            ThemePref::System => ThemePref::Light,
+        };
+        self.set_theme_pref(next, cx);
     }
 
     pub fn thumb_for(&mut self, id: &str, px: u32) -> Option<PathBuf> {
@@ -2939,7 +2954,20 @@ impl AppView {
         let mods = ev.keystroke.modifiers;
         let cmd = mods.control || mods.platform;
 
-        // 0. Quiet.md 导出弹窗
+        // 0. 设置弹窗（含 ⌘, 切换关闭）
+        if self.settings_tab.is_some() {
+            if key == "escape" || (key == "," && cmd) {
+                self.close_settings();
+                cx.notify();
+            }
+            return;
+        }
+        if key == "," && cmd {
+            self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+            return;
+        }
+
+        // 0.1 Quiet.md 导出弹窗
         if self.quiet_dialog.is_some() {
             if key == "escape" {
                 self.close_quiet_export_dialog();
@@ -3276,6 +3304,7 @@ impl Render for AppView {
         let overlay = self.render_overlay(window, cx);
         let reader = self.render_reader(window, cx);
         let pair = self.render_pair_dialog(window, cx);
+        let settings_dlg = self.render_settings_modal(window, cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let dialog = self.render_dialog(window, cx);
         let welcome = self.render_welcome(window, cx);
@@ -3428,6 +3457,7 @@ impl Render for AppView {
                 .children(overlay)
                 .children(reader)
                 .children(pair)
+                .children(settings_dlg)
                 .children(quiet_dlg)
                 .children(welcome);
         }
@@ -3446,6 +3476,7 @@ impl Render for AppView {
             .children(overlay)
             .children(reader)
             .children(pair)
+            .children(settings_dlg)
             .children(quiet_dlg)
             .children(welcome)
     }

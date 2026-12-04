@@ -1238,6 +1238,7 @@ impl AppView {
         if self.quiet_dialog.is_some()
             || self.dialog.is_some()
             || self.pair_open
+            || self.settings_tab.is_some()
             || self.welcome.is_some()
         {
             return None;

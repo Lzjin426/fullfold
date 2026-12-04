@@ -97,7 +97,7 @@ impl AppView {
             selected_lib: self.settings.quiet_library.clone().unwrap_or_default(),
             folders: Vec::new(),
             selected_folder: self.settings.quiet_folder.clone().unwrap_or_default(),
-            include_highlights: true,
+            include_highlights: self.settings.quiet_include_highlights,
             open_after: true,
             new_folder_input: None,
         });

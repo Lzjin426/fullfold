@@ -798,7 +798,7 @@ impl AppView {
         scroll = scroll.child(div().h(px(12.)).flex_shrink_0());
         inner = inner.child(scroll);
 
-        // —— 底部极简栏：轻量库切换 + 主题切钮 ——
+        // —— 底部极简栏：库切换 + 主题切钮 + 设置入口 ——
         {
             let key = "nav:library";
             let hover = self.hover_value(key);
@@ -814,6 +814,8 @@ impl AppView {
             } else {
                 IconName::Moon
             };
+            let settings_key = "nav:settings";
+            let settings_hover = self.hover_value(settings_key);
 
             inner = inner.child(
                 h_flex()
@@ -822,6 +824,7 @@ impl AppView {
                     .px(px(10.))
                     .items_center()
                     .justify_between()
+                    .gap(px(4.))
                     .child(
                         div()
                             .id(key)
@@ -836,7 +839,7 @@ impl AppView {
                             .child(icon_el(IconName::Folders, 14., p.text_secondary))
                             .child(
                                 div()
-                                    .max_w(px(122.))
+                                    .max_w(px(102.))
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text_secondary)
@@ -854,24 +857,55 @@ impl AppView {
                             })),
                     )
                     .child(
-                        div()
-                            .id(theme_key)
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded(px(8.))
-                            .bg(alpha_mul(p.hover, theme_hover))
-                            .flex()
+                        h_flex()
+                            .gap(px(2.))
                             .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .child(icon_el(theme_icon, 15., p.text_secondary))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("nav:theme", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.cycle_theme(cx);
-                            })),
+                            .child(
+                                div()
+                                    .id(theme_key)
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .rounded(px(8.))
+                                    .bg(alpha_mul(p.hover, theme_hover))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icon_el(theme_icon, 15., p.text_secondary))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("nav:theme", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.cycle_theme(cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(settings_key)
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .rounded(px(8.))
+                                    .bg(alpha_mul(p.hover, settings_hover))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icon_el(IconName::Settings, 15., p.text_secondary))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "nav:settings",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.open_settings(
+                                            crate::ui::settings_modal::SettingsTab::Extension,
+                                            cx,
+                                        );
+                                    })),
+                            ),
                     ),
             );
         }

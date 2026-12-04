@@ -24,6 +24,7 @@ pub struct Settings {
     pub clip_feed_width: u32,
     pub quiet_library: Option<String>,
     pub quiet_folder: Option<String>,
+    pub quiet_include_highlights: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +43,7 @@ impl Default for Settings {
             clip_feed_width: 336,
             quiet_library: None,
             quiet_folder: None,
+            quiet_include_highlights: true,
         }
     }
 }
@@ -166,6 +168,22 @@ fn extract_u32_field(text: &str, key: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+fn extract_bool_field(text: &str, key: &str) -> Option<bool> {
+    let needle = format!("\"{key}\"");
+    let idx = text.rfind(&needle)?;
+    let tail = text[idx + needle.len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    if tail.starts_with("true") {
+        Some(true)
+    } else if tail.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn parse_settings_json(text: &str) -> Settings {
     let mut s = Settings::default();
     if let Some(start) = text.find('[') {
@@ -211,6 +229,9 @@ fn parse_settings_json(text: &str) -> Settings {
     }
     s.quiet_library = extract_string_field(text, "quiet_library").filter(|v| !v.trim().is_empty());
     s.quiet_folder = extract_string_field(text, "quiet_folder").filter(|v| !v.trim().is_empty());
+    if let Some(inc) = extract_bool_field(text, "quiet_include_highlights") {
+        s.quiet_include_highlights = inc;
+    }
     s
 }
 
@@ -238,7 +259,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -248,6 +269,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
         esc(&settings.reader_width),
         settings.sidebar_width.clamp(180, 360),
         settings.clip_feed_width.clamp(240, 520),
+        settings.quiet_include_highlights,
     );
     let tmp = p.with_extension("json.tmp");
     let res = (|| -> std::io::Result<()> {
@@ -293,6 +315,7 @@ mod tests {
         s.tile_scale = 260;
         s.sidebar_width = 250;
         s.clip_feed_width = 380;
+        s.quiet_include_highlights = false;
         save_to(&file, &s).expect("写入 settings.json 失败");
 
         let loaded = load_from(&file);
