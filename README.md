@@ -24,12 +24,9 @@
   <a href="#roadmap">Roadmap</a>
 </p>
 
-<!-- Hero screenshot slot: run `python3 scripts/frame_showcase.py <clips-window.png> docs/images/readme-clips.webp` and uncomment -->
-<!--
 <p align="center">
-  <img src="docs/images/readme-clips.webp" width="100%" alt="Fullfold three-pane web clipper with Liquid Glass sidebar, cover-card feed, and Markdown reader with floating highlights.">
+  <img src="docs/images/readme-clips.webp" width="100%" alt="Fullfold three-pane web clipper with native macOS Liquid Glass sidebar, cover-card feed, and Markdown reader with highlights.">
 </p>
--->
 
 > [!NOTE]
 > Fullfold is under active early development. All data is stored locally as plain, readable folders (`item.json`, Markdown, offline HTML snapshots, and original images) — no account, no cloud lock-in, no subscription.
@@ -46,12 +43,6 @@
 
 ### Clip
 
-<!--
-<p align="center">
-  <img src="docs/images/readme-extension.webp" width="100%" alt="Fullfold Capture MV3 extension clipping an article with live-DOM Defuddle extraction and pairing via Settings.">
-</p>
--->
-
 - **Live-DOM extraction**: The companion Chrome / Edge / Arc MV3 extension runs [Defuddle](https://github.com/kepano/defuddle) directly against the live page DOM (matching Obsidian Web Clipper's architecture), preserving real computed visibility, mobile layout heuristics, math, code blocks, and X / Twitter threads while preventing broken flexbox line wraps.
 - **Anti-hotlink image localization**: Images are fetched inside your browser session with automatic Referer handling (WeChat, X / Twitter, Zhihu, Xiaohongshu) and AVIF / HEIC / SVG transcoding to PNG, stored locally so clipped articles never rot.
 - **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Browser Extension** (`⌘,`), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
@@ -64,11 +55,9 @@
 
 ### Collect
 
-<!--
 <p align="center">
-  <img src="docs/images/readme-gallery.webp" width="100%" alt="Fullfold Visual Gallery waterfall view with color filters, floating glass toolbar, and EXIF inspector.">
+  <img src="docs/images/readme-gallery.webp" width="100%" alt="Fullfold Visual Gallery waterfall view with native macOS Liquid Glass sidebar, floating glass toolbar, and color/EXIF inspector.">
 </p>
--->
 
 - **Isolated visual space**: Dedicated folders and tags separate from Web Clips, with waterfall, justified rows, and list views plus smooth thumbnail density scaling.
 - **Rich visual organization**: 12-color dominant palette filter, format filter, EXIF & color inspector, Spacebar lightbox preview with zoom/pan, and drag-and-drop filing from Finder or within the app.

@@ -24,12 +24,9 @@
   <a href="#路线图">路线图</a>
 </p>
 
-<!-- 主视觉宣发图槽位：截图后运行 `python3 scripts/frame_showcase.py <窗口截图.png> docs/images/readme-clips.webp` 并取消注释 -->
-<!--
 <p align="center">
-  <img src="docs/images/readme-clips.webp" width="100%" alt="Fullfold 三栏网页剪藏主界面：macOS 液态玻璃侧栏、大封面卡片流与带悬浮划词标注条的 Markdown 阅读器。">
+  <img src="docs/images/readme-clips.webp" width="100%" alt="Fullfold 三栏网页剪藏主界面：macOS 原生液态玻璃侧栏、大封面卡片流与带划词高亮的 Markdown 阅读器。">
 </p>
--->
 
 > [!NOTE]
 > Fullfold 目前处于早期活跃迭代阶段。所有剪藏与图片均以清晰可读的本地文件夹保存（`item.json` + Markdown + 离线快照 + 原图），无账号、无云端绑定、无订阅。
@@ -46,12 +43,6 @@
 
 ### 收
 
-<!--
-<p align="center">
-  <img src="docs/images/readme-extension.webp" width="100%" alt="Fullfold 捕获扩展基于活 DOM 运行 Defuddle 提取正文，并在设置中通过 6 位配对码完成连接。">
-</p>
--->
-
 - **活 DOM 原生正文提取**：配套 Chrome / Edge / Arc MV3 扩展直接在目标标签页隔离世界运行浏览器版 [Defuddle](https://github.com/kepano/defuddle)（对齐 Obsidian Web Clipper 架构），保留真实计算样式、`styleSheets`、数学公式、代码块与 X / Twitter 长推，并自动修复 Flex 布局 + 网页翻译导致的破碎断行。
 - **反防盗链原图本地化**：在浏览器登录态内直拉图片，自动补齐微信公众号、X / Twitter、知乎、小红书 Referer，并将 AVIF / HEIC / SVG 转为通用 PNG 持久化到本地，告别外链失效破图。
 - **顺手即存**：在 Fullfold 按 `⌘,` 打开「设置 → 浏览器扩展」复制 6 位配对码即可完成连接；支持弹窗、右键菜单与 `Alt+Shift+S` 一键剪藏，桌面端未启动时自动进离线队列补传。
@@ -64,11 +55,9 @@
 
 ### 藏
 
-<!--
 <p align="center">
-  <img src="docs/images/readme-gallery.webp" width="100%" alt="Fullfold 视觉图库瀑布流视图：悬浮玻璃工具栏、12 色主色筛选与右侧 EXIF 检查器。">
+  <img src="docs/images/readme-gallery.webp" width="100%" alt="Fullfold 视觉图库瀑布流视图：macOS 原生液态玻璃侧栏、悬浮玻璃工具栏与右侧主色板/EXIF 检查器。">
 </p>
--->
 
 - **彻底隔离的视觉图库空间**：与网页剪藏各自拥有独立的文件夹与标签体系，互不污染。
 - **高效看图与整理**：支持瀑布流 / 等高行 / 列表视图、缩略图密度平滑缩放、12 色主色筛选、格式筛选、EXIF 与色板检查器、空格高清灯箱缩放预览，以及从 Finder 或应用内直接拖拽归类。
