@@ -1,9 +1,11 @@
 //! Quiet.md CLI 集成：自动发现本机 `quiet` 可执行文件、列举库与多级文件夹树、
 //! 新建子文件夹，并通过 `quiet new --kind doc --md -` 直接导入为 Quiet 富文本文档（`.xml` + `.assets/`）。
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuietLibrary {
@@ -93,28 +95,251 @@ pub fn export_rich_doc(
     target_in: &str,
     open_after: bool,
 ) -> Result<String, String> {
+    export_rich_doc_impl(bin, None, title, markdown, target_in, open_after)
+}
+
+fn export_rich_doc_impl(
+    bin: &Path,
+    library_override: Option<&Path>,
+    title: &str,
+    markdown: &str,
+    target_in: &str,
+    open_after: bool,
+) -> Result<String, String> {
     let clean_title = sanitize_quiet_title(title);
-    let mut args = vec![
-        "new",
-        clean_title.as_str(),
-        "--kind",
-        "doc",
-        "--in",
-        target_in,
-        "--md",
-        "-",
-        "--json",
-    ];
-    if open_after {
-        args.push("--open");
+    let (staged_md, _stage_guard) = stage_images_for_quiet(markdown);
+    let mut args: Vec<String> = Vec::new();
+    if let Some(lib) = library_override {
+        args.push("--library".to_string());
+        args.push(lib.to_string_lossy().into_owned());
     }
-    let out = run_quiet(bin, &args, Some(markdown.as_bytes()))?;
+    args.extend([
+        "new".to_string(),
+        clean_title.clone(),
+        "--kind".to_string(),
+        "doc".to_string(),
+        "--in".to_string(),
+        target_in.to_string(),
+        "--md".to_string(),
+        "-".to_string(),
+        "--json".to_string(),
+    ]);
+    if open_after {
+        args.push("--open".to_string());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_quiet(bin, &arg_refs, Some(staged_md.as_bytes()))?;
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
         if let Some(path) = v.get("path").and_then(|x| x.as_str()) {
             return Ok(path.to_string());
         }
     }
     Ok(format!("{target_in}/{clean_title}.xml"))
+}
+
+struct StagedImageDir(PathBuf);
+
+impl Drop for StagedImageDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Quiet CLI 解析 `![alt](path)` 时遇到空格、括号等字符会截断路径导致图片无法复制到 `.assets/`。
+/// 此处在调用 `quiet` 前把含高风险字符的本地图片临时硬链接（失败时复制）到干净的无空格目录，
+/// 待 `quiet new` 同步复制完成后随 guard 自动清理。
+fn stage_images_for_quiet(markdown: &str) -> (String, Option<StagedImageDir>) {
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut stage_dir: Option<StagedImageDir> = None;
+    let mut staged_map: HashMap<String, String> = HashMap::new();
+    let mut seq = 0usize;
+
+    for raw_line in markdown.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fch, flen)) = fence {
+            out_lines.push(line.to_string());
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            out_lines.push(line.to_string());
+            continue;
+        }
+
+        if let Some((alt, dest)) = parse_standalone_image_line(line) {
+            if needs_quiet_staging(dest) {
+                let src_path = Path::new(dest);
+                if src_path.is_file() {
+                    if let Some(staged) = staged_map.get(dest) {
+                        out_lines.push(format!("![{alt}]({staged})"));
+                        continue;
+                    }
+                    if stage_dir.is_none() {
+                        if let Some(dir) = create_clean_stage_dir() {
+                            stage_dir = Some(StagedImageDir(dir));
+                        }
+                    }
+                    if let Some(guard) = &stage_dir {
+                        seq += 1;
+                        let target = guard.0.join(clean_staged_filename(seq, src_path));
+                        let ok = std::fs::hard_link(src_path, &target)
+                            .or_else(|_| std::fs::copy(src_path, &target).map(|_| ()))
+                            .is_ok();
+                        if ok {
+                            let staged_str = target.to_string_lossy().replace('\\', "/");
+                            staged_map.insert(dest.to_string(), staged_str.clone());
+                            out_lines.push(format!("![{alt}]({staged_str})"));
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+
+    let mut rewritten = out_lines.join("\n");
+    if markdown.ends_with('\n') {
+        rewritten.push('\n');
+    }
+    (rewritten, stage_dir)
+}
+
+fn parse_standalone_image_line(line: &str) -> Option<(&str, &str)> {
+    let trimmed = line.trim();
+    let rest = trimmed.strip_prefix("![")?;
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => i += 2,
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if depth != 0 || bytes.get(i + 1) != Some(&b'(') || !trimmed.ends_with(')') {
+        return None;
+    }
+    let alt = &rest[..i];
+    let inner = rest[i + 2..rest.len() - 1].trim();
+    let dest = inner
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(inner)
+        .trim();
+    if dest.is_empty() {
+        return None;
+    }
+    Some((alt, dest))
+}
+
+fn needs_quiet_staging(dest: &str) -> bool {
+    let lower = dest.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("data:") {
+        return false;
+    }
+    dest.chars().any(is_quiet_unsafe_path_char)
+}
+
+fn is_quiet_unsafe_path_char(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>' | '"' | '\'' | '#' | '?')
+}
+
+fn create_clean_stage_dir() -> Option<PathBuf> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut base = std::env::temp_dir();
+    if base.to_string_lossy().chars().any(is_quiet_unsafe_path_char) {
+        #[cfg(unix)]
+        {
+            base = PathBuf::from("/tmp");
+        }
+    }
+    let dir = base.join(format!("fullfold_qstage_{}_{}", std::process::id(), nanos));
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+fn clean_staged_filename(seq: usize, path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("img")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect::<String>();
+    let stem = stem.trim_matches('_');
+    let stem = if stem.is_empty() { "img" } else { stem };
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(10)
+        .collect::<String>();
+    if ext.is_empty() {
+        format!("{seq:03}_{stem}")
+    } else {
+        format!("{seq:03}_{stem}.{ext}")
+    }
+}
+
+fn opening_fence(line: &str) -> Option<(char, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    let ch = *bytes.get(i)? as char;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let mut count = 0;
+    while i + count < bytes.len() && bytes[i + count] as char == ch {
+        count += 1;
+    }
+    if count < 3 || (ch == '`' && line[i + count..].contains('`')) {
+        return None;
+    }
+    Some((ch, count))
+}
+
+fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    let mut count = 0;
+    while i + count < bytes.len() && bytes[i + count] as char == ch {
+        count += 1;
+    }
+    count >= min_len && line[i + count..].trim().is_empty()
 }
 
 fn sanitize_quiet_title(raw: &str) -> String {
@@ -273,42 +498,151 @@ mod tests {
     }
 
     #[test]
+    fn stages_spaced_and_parenthesized_local_images_and_cleans_up() {
+        let base = std::env::temp_dir().join(format!(
+            "fullfold_stage_unit_{}",
+            std::process::id()
+        ));
+        let img_dir = base.join("图库 with space");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let img1 = img_dir.join("pic (1).png");
+        std::fs::write(&img1, b"fake-png").unwrap();
+
+        let md = format!(
+            "![示例]({})\n\n```md\n![]({})\n```\n",
+            img1.display(),
+            img1.display()
+        );
+        let stage_path = {
+            let (rewritten, guard) = stage_images_for_quiet(&md);
+            let dir = guard.as_ref().expect("应创建临时暂存目录").0.clone();
+            let lines: Vec<&str> = rewritten.lines().collect();
+            assert!(lines[0].starts_with("![示例]("));
+            assert!(!lines[0].contains(' '));
+            assert!(!lines[0].contains("(1)"));
+            assert!(lines[0].ends_with(".png)"));
+            // 代码块内不应被改写
+            assert_eq!(lines[3], format!("![]({})", img1.display()));
+            assert!(dir.is_dir());
+            dir
+        };
+        assert!(!stage_path.exists(), "guard drop 后临时目录应自动清理");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn end_to_end_rich_doc_export_with_local_quiet_cli_if_installed() {
+        use fullfold_core::{
+            Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource,
+            Fullfold,
+        };
+
         let Some(bin) = find_quiet_bin() else {
             return;
         };
         let base = std::env::temp_dir().join(format!("fullfold_quiet_e2e_{}", std::process::id()));
         let lib_dir = base.join("lib");
         let sub_dir = lib_dir.join("inbox");
+        let clip_lib = base.join("图库 with space");
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(lib_dir.join(".quiet")).unwrap();
         std::fs::create_dir_all(&sub_dir).unwrap();
 
-        let md = "> 原文：[https://example.com](https://example.com)\n\n正文段落测试。\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";
-        let out = run_quiet(
-            &bin,
-            &[
-                "--library",
-                lib_dir.to_str().unwrap(),
-                "new",
-                "Fullfold导出验证",
-                "--kind",
-                "doc",
-                "--in",
-                "inbox",
-                "--md",
-                "-",
-                "--json",
+        // 1x1 合法 PNG data URI
+        let png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+        // 通过真实 Fullfold 建库（库路径含中文与空格），并捕获含同行多图 + 链接包图 + 表格的文章
+        let backend = Fullfold::open(&clip_lib).unwrap();
+        let payload = CapturePayload {
+            kind: CaptureKind::Article,
+            source: CaptureSource {
+                url: "https://example.com/multi-img".into(),
+                title: "Fullfold多图导出验证".into(),
+                ..Default::default()
+            },
+            images: vec![
+                CaptureImage {
+                    url: "https://cdn.example.com/a.png".into(),
+                    alt: "图A".into(),
+                    data_base64: Some(png_b64.into()),
+                    ..Default::default()
+                },
+                CaptureImage {
+                    url: "https://cdn.example.com/b.png".into(),
+                    alt: "图B".into(),
+                    data_base64: Some(png_b64.into()),
+                    ..Default::default()
+                },
+                CaptureImage {
+                    url: "https://cdn.example.com/c.png".into(),
+                    alt: "图C".into(),
+                    data_base64: Some(png_b64.into()),
+                    ..Default::default()
+                },
             ],
-            Some(md.as_bytes()),
+            article: Some(CaptureArticle {
+                markdown: concat!(
+                    "正文段落测试。\n\n",
+                    "![](https://cdn.example.com/a.png) ![](https://cdn.example.com/b.png)\n\n",
+                    "[![图C](https://cdn.example.com/c.png)](https://example.com/link)\n\n",
+                    "| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+                )
+                .into(),
+                html: "<p>正文段落测试。</p>".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+        let item_id = &report.items[0];
+        let exp = backend.export_quiet_markdown(item_id, true).unwrap();
+
+        let doc_path = export_rich_doc_impl(
+            &bin,
+            Some(&lib_dir),
+            &exp.title,
+            &exp.markdown,
+            "inbox",
+            false,
         )
         .expect("quiet CLI 导入富文本文档应成功");
-        assert!(out.contains("Fullfold导出验证.xml"), "unexpected output: {out}");
-        let xml_path = sub_dir.join("Fullfold导出验证.xml");
+        assert!(
+            doc_path.contains("Fullfold多图导出验证.xml"),
+            "unexpected path: {doc_path}"
+        );
+
+        let xml_path = sub_dir.join("Fullfold多图导出验证.xml");
         assert!(xml_path.is_file(), "应生成富文本 .xml 文件");
         let xml = std::fs::read_to_string(&xml_path).unwrap();
-        assert!(xml.contains("<title>Fullfold导出验证</title>"));
+        assert!(xml.contains("<title>Fullfold多图导出验证</title>"));
         assert!(xml.contains("<table>"));
+        assert!(
+            !xml.contains("![](") && !xml.contains("![图C]("),
+            "不应残留未解析的 Markdown 图片语法：{xml}"
+        );
+        let img_count = xml.matches("<img src=\".assets/").count();
+        assert_eq!(img_count, 3, "3 张图片应全部导入为 .assets/：{xml}");
+
+        // 验证 XML 中引用的每一张 `.assets/...` 图片都真实存在于磁盘（库根或目标目录的 `.assets/`）
+        let mut verified = 0usize;
+        for part in xml.split("<img src=\"").skip(1) {
+            if let Some(src) = part.split('"').next() {
+                if src.starts_with(".assets/") {
+                    let in_lib = lib_dir.join(src);
+                    let in_sub = sub_dir.join(src);
+                    assert!(
+                        in_lib.is_file() || in_sub.is_file(),
+                        "引用的资源文件未落盘：{src}（已查 {} 与 {}）",
+                        in_lib.display(),
+                        in_sub.display()
+                    );
+                    verified += 1;
+                }
+            }
+        }
+        assert_eq!(verified, 3, "应验证 3 个 .assets/ 实体图片文件");
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

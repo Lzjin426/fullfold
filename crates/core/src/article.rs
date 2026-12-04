@@ -404,13 +404,15 @@ pub(crate) fn quiet_markdown_article(
     if let Some(cover) = cover {
         if !referenced.contains(cover) {
             if let Some(local) = mapping.get(&cover.replace('\\', "/")) {
-                out.push_str(&format!("![{title}]({local})\n\n"));
+                let alt = sanitize_image_alt(title);
+                out.push_str(&format!("![{alt}]({local})\n\n"));
             }
         }
     }
 
     let rewritten = rewrite_markdown_urls(markdown, &mapping);
-    out.push_str(rewritten.trim());
+    let normalized = normalize_markdown_images_for_quiet(&rewritten);
+    out.push_str(normalized.trim());
     out.push('\n');
     (out, assets)
 }
@@ -429,7 +431,8 @@ pub(crate) fn quiet_markdown_image(
     }
     if original.is_file() {
         let abs = original.to_string_lossy().replace('\\', "/");
-        out.push_str(&format!("![{title}]({abs})\n\n"));
+        let alt = sanitize_image_alt(title);
+        out.push_str(&format!("![{alt}]({abs})\n\n"));
         assets.push(original.to_path_buf());
     }
     if !note.trim().is_empty() {
@@ -437,6 +440,382 @@ pub(crate) fn quiet_markdown_image(
         out.push('\n');
     }
     (out, assets)
+}
+
+/// 面向 Quiet CLI 规范化 Markdown 中的图片语法：
+/// - 同一行多张图片（如 `![](a.jpg) ![](b.jpg)`）拆分为独立段落，每张独占一行；
+/// - 嵌套在链接里的图片（如 `[![alt](a.jpg)](https://...)`）解包为独立块级图片；
+/// - 与文字同行或位于列表项里的图片提升为独立块级图片（避免 Quiet 把它当纯文本）；
+/// - 去掉图片目标外层的 `<...>` 和可选标题，保留代码块与行内代码不变。
+pub(crate) fn normalize_markdown_images_for_quiet(markdown: &str) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+
+    for raw_line in markdown.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fch, flen)) = fence {
+            blocks.push(line.to_string());
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            blocks.push(line.to_string());
+            continue;
+        }
+
+        if !line.contains("![") || is_pipe_table_row(line) {
+            blocks.push(line.to_string());
+            continue;
+        }
+
+        let segments = split_line_images_for_quiet(line);
+        if segments.len() == 1 {
+            if let LineSegment::Text(text) = &segments[0] {
+                blocks.push(text.clone());
+                continue;
+            }
+        }
+
+        for (seg_idx, seg) in segments.into_iter().enumerate() {
+            match seg {
+                LineSegment::Text(text) => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() || is_bare_block_prefix(trimmed) {
+                        continue;
+                    }
+                    let piece = if seg_idx == 0 {
+                        text.trim_end()
+                    } else {
+                        trimmed
+                    };
+                    push_separated_block(&mut blocks, piece);
+                }
+                LineSegment::Image { alt, dest } => {
+                    let clean_alt = sanitize_image_alt(&alt);
+                    push_separated_block(&mut blocks, &format!("![{clean_alt}]({dest})"));
+                }
+            }
+        }
+    }
+
+    collapse_excess_blank_lines(blocks)
+}
+
+enum LineSegment {
+    Text(String),
+    Image { alt: String, dest: String },
+}
+
+fn push_separated_block(lines: &mut Vec<String>, block: &str) {
+    if let Some(last) = lines.last() {
+        if !last.trim().is_empty() {
+            lines.push(String::new());
+        }
+    }
+    lines.push(block.to_string());
+    lines.push(String::new());
+}
+
+fn collapse_excess_blank_lines(lines: Vec<String>) -> String {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut prev_blank = false;
+    for line in lines {
+        let blank = line.trim().is_empty();
+        if blank {
+            if !prev_blank && !out.is_empty() {
+                out.push(String::new());
+            }
+            prev_blank = true;
+        } else {
+            out.push(line);
+            prev_blank = false;
+        }
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+fn sanitize_image_alt(alt: &str) -> String {
+    alt.replace(['\r', '\n'], " ").trim().to_string()
+}
+
+fn opening_fence(line: &str) -> Option<(char, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    let ch = *bytes.get(i)? as char;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let mut count = 0;
+    while i + count < bytes.len() && bytes[i + count] as char == ch {
+        count += 1;
+    }
+    if count < 3 {
+        return None;
+    }
+    if ch == '`' && line[i + count..].contains('`') {
+        return None;
+    }
+    Some((ch, count))
+}
+
+fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    let mut count = 0;
+    while i + count < bytes.len() && bytes[i + count] as char == ch {
+        count += 1;
+    }
+    count >= min_len && line[i + count..].trim().is_empty()
+}
+
+fn is_pipe_table_row(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.matches('|').count() >= 2
+}
+
+fn is_bare_block_prefix(trimmed: &str) -> bool {
+    if matches!(trimmed, "-" | "*" | "+" | ">") {
+        return true;
+    }
+    if let Some(num) = trimmed.strip_suffix('.').or_else(|| trimmed.strip_suffix(')')) {
+        if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_line_images_for_quiet(line: &str) -> Vec<LineSegment> {
+    let bytes = line.as_bytes();
+    let mut out: Vec<LineSegment> = Vec::new();
+    let mut text_start = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        // 跳过行内代码 span（`...`）
+        if bytes[i] == b'`' {
+            let mut ticks = 0;
+            while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
+                ticks += 1;
+            }
+            if let Some(end) = find_closing_backticks(line, i + ticks, ticks) {
+                i = end;
+                continue;
+            }
+            i += ticks;
+            continue;
+        }
+
+        // 跳过反斜杠转义
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+
+        // 1) 链接包图片：[![alt](img_dest)](link_dest)
+        if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'!') && bytes.get(i + 2) == Some(&b'[') {
+            if let Some((alt, dest, end)) = parse_linked_image(line, i) {
+                if i > text_start {
+                    out.push(LineSegment::Text(line[text_start..i].to_string()));
+                }
+                out.push(LineSegment::Image { alt, dest });
+                i = end;
+                text_start = i;
+                continue;
+            }
+        }
+
+        // 2) 普通图片：![alt](img_dest)
+        if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
+            if let Some((alt, dest, end)) = parse_markdown_image(line, i) {
+                if i > text_start {
+                    out.push(LineSegment::Text(line[text_start..i].to_string()));
+                }
+                out.push(LineSegment::Image { alt, dest });
+                i = end;
+                text_start = i;
+                continue;
+            }
+        }
+
+        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+    }
+
+    if text_start < bytes.len() {
+        out.push(LineSegment::Text(line[text_start..].to_string()));
+    }
+    if out.is_empty() {
+        out.push(LineSegment::Text(String::new()));
+    }
+    out
+}
+
+fn find_closing_backticks(s: &str, from: usize, count: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let mut run = 0;
+            while i + run < bytes.len() && bytes[i + run] == b'`' {
+                run += 1;
+            }
+            if run == count {
+                return Some(i + run);
+            }
+            i += run;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn parse_linked_image(s: &str, start: usize) -> Option<(String, String, usize)> {
+    let (alt, dest, img_end) = parse_markdown_image(s, start + 1)?;
+    let bytes = s.as_bytes();
+    // 允许图片和 `]` 之间有少量空白
+    let mut j = img_end;
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b']') || bytes.get(j + 1) != Some(&b'(') {
+        return None;
+    }
+    let close_link = find_matching_paren(s, j + 1)?;
+    Some((alt, dest, close_link + 1))
+}
+
+fn parse_markdown_image(s: &str, start: usize) -> Option<(String, String, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.get(start) != Some(&b'!') || bytes.get(start + 1) != Some(&b'[') {
+        return None;
+    }
+    // 查找匹配的 `]`（支持 alt 内部嵌套 `[...]` 与反斜杠转义）
+    let mut i = start + 2;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => i += 2,
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if depth != 0 || bytes.get(i + 1) != Some(&b'(') {
+        return None;
+    }
+    let alt = s[start + 2..i].to_string();
+    let open_paren = i + 1;
+    let close_paren = find_matching_paren(s, open_paren)?;
+    let inner = s[open_paren + 1..close_paren].trim();
+    let dest = extract_image_dest(inner)?;
+    Some((alt, dest, close_paren + 1))
+}
+
+fn find_matching_paren(s: &str, open_paren: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.get(open_paren) != Some(&b'(') {
+        return None;
+    }
+    let mut i = open_paren + 1;
+    let mut depth = 1usize;
+    let mut in_angle = false;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if in_angle {
+            if b == b'>' {
+                in_angle = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'<' if i == open_paren + 1 || s[open_paren + 1..i].trim().is_empty() => {
+                in_angle = true;
+            }
+            b'"' | b'\'' => {
+                // 仅当前面是空白时视为 Markdown 标题引号，避免路径中出现撇号误判
+                if i > open_paren + 1 && matches!(bytes[i - 1], b' ' | b'\t') {
+                    quote = Some(b);
+                }
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_image_dest(inner: &str) -> Option<String> {
+    if inner.is_empty() {
+        return None;
+    }
+    if let Some(rest) = inner.strip_prefix('<') {
+        let gt = rest.find('>')?;
+        let dest = rest[..gt].trim();
+        return (!dest.is_empty()).then(|| dest.to_string());
+    }
+    // 剥离末尾形如 ` "title"` 或 ` 'title'` 的可选 Markdown 图片标题
+    let bytes = inner.as_bytes();
+    let last = *bytes.last()?;
+    if last == b'"' || last == b'\'' {
+        let mut idx = bytes.len().saturating_sub(2);
+        while idx > 0 {
+            if bytes[idx] == last
+                && bytes.get(idx.wrapping_sub(1)) != Some(&b'\\')
+                && matches!(bytes[idx - 1], b' ' | b'\t')
+            {
+                let dest = inner[..idx].trim_end();
+                if !dest.is_empty() {
+                    return Some(dest.to_string());
+                }
+                break;
+            }
+            idx -= 1;
+        }
+    }
+    Some(inner.to_string())
 }
 
 fn image_destinations(markdown: &str) -> Vec<String> {
@@ -476,4 +855,53 @@ fn escape_xml(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_markdown_images_for_quiet;
+
+    #[test]
+    fn splits_multiple_images_on_same_line() {
+        let md = "前文\n\n![](/tmp/a.jpg) ![](/tmp/b.jpg) ![](/tmp/c.gif)\n\n后文";
+        let got = normalize_markdown_images_for_quiet(md);
+        assert_eq!(
+            got,
+            "前文\n\n![](/tmp/a.jpg)\n\n![](/tmp/b.jpg)\n\n![](/tmp/c.gif)\n\n后文"
+        );
+    }
+
+    #[test]
+    fn unwraps_linked_images_and_strips_titles_and_angles() {
+        let md = "[![Logo](</Users/my lib/a.png> \"标题\")](https://example.com/path_(1)) [![B](/tmp/b.jpg 't')](https://b.com)";
+        let got = normalize_markdown_images_for_quiet(md);
+        assert_eq!(got, "![Logo](/Users/my lib/a.png)\n\n![B](/tmp/b.jpg)");
+    }
+
+    #[test]
+    fn splits_inline_and_list_images_cleanly() {
+        let md = "如图 ![示意](/tmp/fig.png) 所示\n- ![](/tmp/item.png)\n- 说明 ![](/tmp/item2.png)";
+        let got = normalize_markdown_images_for_quiet(md);
+        assert_eq!(
+            got,
+            "如图\n\n![示意](/tmp/fig.png)\n\n所示\n\n![](/tmp/item.png)\n\n- 说明\n\n![](/tmp/item2.png)"
+        );
+    }
+
+    #[test]
+    fn preserves_code_blocks_inline_code_and_tables() {
+        let md = "```md\n![](code1.jpg) ![](code2.jpg)\n```\n\n行内代码 `![](inline.jpg)` 保持不变\n\n| 列1 | 列2 |\n| --- | --- |\n| ![](t.jpg) | 文本 |";
+        let got = normalize_markdown_images_for_quiet(md);
+        assert_eq!(got, md);
+    }
+
+    #[test]
+    fn handles_spaces_and_parens_in_local_paths() {
+        let md = "![图1](/Users/fullstop/My Library/pic (1).jpg) ![图2](/Users/fullstop/My Library/pic (2).png \"caption\")";
+        let got = normalize_markdown_images_for_quiet(md);
+        assert_eq!(
+            got,
+            "![图1](/Users/fullstop/My Library/pic (1).jpg)\n\n![图2](/Users/fullstop/My Library/pic (2).png)"
+        );
+    }
 }
