@@ -13,8 +13,9 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::palette::{alpha_mul, transparent};
+use crate::palette::{alpha_mul, transparent, Palette};
 use crate::ui::widgets::*;
+use crate::update::{self, State as UpdateState};
 use crate::{AppSpace, AppView, ThemePref};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +41,7 @@ impl SettingsTab {
             SettingsTab::Extension => "连接 Chrome / Edge / Arc 扩展，捕获网页文章与防盗链图片",
             SettingsTab::General => "调整主题外观、默认进入空间与窗口分栏",
             SettingsTab::Reader => "自定义剪藏文章的排版字号、行距与阅读版心宽度",
-            SettingsTab::Connections => "管理 Quiet.md 富文本导出连接与本地 Fullfold 数据库",
+            SettingsTab::Connections => "管理导出目标（Quiet.md / Notion / Obsidian）、本地库与命令行 AI 接入",
         }
     }
 
@@ -101,12 +102,129 @@ fn find_extension_dist_dir() -> Option<PathBuf> {
     None
 }
 
+/// 统一的开关滑块（iOS 风格，两态由布局切换完成）。
+fn toggle_switch(p: &Palette, on: bool) -> Div {
+    div()
+        .w(px(36.))
+        .h(px(20.))
+        .rounded(px(10.))
+        .p(px(2.))
+        .bg(if on { p.accent } else { p.border })
+        .flex()
+        .items_center()
+        .when(on, |d| d.justify_end())
+        .child(
+            div()
+                .w(px(16.))
+                .h(px(16.))
+                .rounded(px(8.))
+                .bg(hsla(0., 0., 1., 1.)),
+        )
+}
+
+/// 探测随应用分发的 `fullfold-cli`（安装包同级目录或 PATH）。
+fn find_fullfold_cli() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "fullfold-cli.exe"
+    } else {
+        "fullfold-cli"
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(path_var) = std::env::var("PATH") {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        for dir in path_var.split(sep) {
+            if !dir.is_empty() {
+                candidates.push(PathBuf::from(dir).join(exe_name));
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(exe_name));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// 预留扩展位卡片（Notion / Obsidian）：状态「即将支持」，不可配置。
+fn reserved_target_card(
+    p: &Palette,
+    letter: &'static str,
+    name: &'static str,
+    desc: &'static str,
+) -> Div {
+    v_flex()
+        .min_w(px(0.))
+        .rounded(px(11.))
+        .bg(p.subtle)
+        .border_1()
+        .border_color(p.divider)
+        .p(px(13.))
+        .gap(px(6.))
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .child(
+                            div()
+                                .w(px(22.))
+                                .h(px(22.))
+                                .rounded(px(6.))
+                                .bg(p.hover)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_secondary)
+                                .child(letter),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child(name),
+                        ),
+                )
+                .child(
+                    div()
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(99.))
+                        .bg(p.hover)
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_tertiary)
+                        .child("即将支持"),
+                ),
+        )
+        .child(
+            div()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(11.))
+                .text_color(p.text_tertiary)
+                .child(desc),
+        )
+}
+
 impl AppView {
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.context_menu = None;
         self.popup = None;
         self.pair_open = false;
         let entering_ext = tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);
+        if tab == SettingsTab::Connections && self.settings_tab != Some(SettingsTab::Connections) {
+            // 每次切入连接页只探测一次 CLI，不在渲染循环里扫 PATH。
+            self.quiet_bin_cache = None;
+            self.cli_bin_cache = None;
+        }
         if entering_ext {
             if let Some(handle) = &self.bridge {
                 handle.refresh_pair_code();
@@ -315,7 +433,7 @@ impl AppView {
                     .min_h(px(0.))
                     .overflow_y_scrollbar()
                     .px(px(24.))
-                    .py(px(18.))
+                    .py(px(14.))
                     .gap(px(14.))
                     .child(body),
             );
@@ -346,7 +464,7 @@ impl AppView {
                             h_flex()
                                 .relative()
                                 .w(px(668.))
-                                .h(px(472.))
+                                .h(px(600.))
                                 .rounded(px(16.))
                                 .overflow_hidden()
                                 .bg(p.raised)
@@ -738,6 +856,41 @@ impl AppView {
                     )
                     .child(theme_seg),
             )
+            // 透明玻璃效果：macOS 原生液态玻璃的用户开关
+            .child(sep(&p))
+            .child(
+                h_flex()
+                    .id("set:general:glass")
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("透明玻璃效果"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(if cfg!(target_os = "macos") {
+                                        "开启时侧栏透出桌面背景；关闭后整个窗口使用纯净不透明底色"
+                                    } else {
+                                        "当前系统不支持原生液态玻璃，窗口始终使用纯净不透明底色"
+                                    }),
+                            ),
+                    )
+                    .child(toggle_switch(&p, self.settings.translucent_glass))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let next = !this.settings.translucent_glass;
+                        this.set_translucent_glass(next, window, cx);
+                    })),
+            )
             .child(sep(&p))
             .child(
                 h_flex()
@@ -856,7 +1009,271 @@ impl AppView {
                     })),
             );
 
-        v_flex().gap(px(12.)).child(theme_card).child(layout_card)
+        v_flex()
+            .gap(px(10.))
+            .child(theme_card)
+            .child(layout_card)
+            .child(self.render_update_card(cx))
+    }
+
+    // ---------- 软件更新卡片（版本号 + 自动检查 + 下载校验） ----------
+
+    fn render_update_card(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let version = env!("CARGO_PKG_VERSION");
+        let auto = self.settings.auto_check_updates;
+        let state = self.update_state.clone();
+        let check_hover = self.hover_value("set:upd:check");
+        let dl_hover = self.hover_value("set:upd:download");
+        let reveal_hover = self.hover_value("set:upd:reveal");
+        let busy = matches!(state, UpdateState::Checking | UpdateState::Downloading(_));
+
+        let green = if p.is_dark {
+            hsla(142. / 360., 0.55, 0.56, 1.)
+        } else {
+            hsla(142. / 360., 0.65, 0.36, 1.)
+        };
+        let red = hsla(0., 0.72, 0.52, 1.);
+        let (status_text, status_color) = match &state {
+            UpdateState::Idle => ("尚未检查更新".to_string(), p.text_tertiary),
+            UpdateState::Checking => ("正在检查更新…".to_string(), p.text_secondary),
+            UpdateState::Current => (format!("已是最新版本 v{version}"), green),
+            UpdateState::Available(offer) => (
+                format!(
+                    "发现新版本 v{} · {} · 发布说明见 GitHub",
+                    offer.version,
+                    offer.asset_size_label()
+                ),
+                p.text_secondary,
+            ),
+            UpdateState::Downloading(offer) => (
+                format!(
+                    "正在下载 v{}（{}）…",
+                    offer.version,
+                    offer.asset_size_label()
+                ),
+                p.text_secondary,
+            ),
+            UpdateState::Ready { version, .. } => (
+                format!("v{version} 已下载并通过 SHA-256 校验"),
+                green,
+            ),
+            UpdateState::Failed(err) => (err.clone(), red),
+        };
+        let installer = match &state {
+            UpdateState::Ready { path, .. } => Some(path.display().to_string()),
+            _ => None,
+        };
+        let available = matches!(state, UpdateState::Available(_));
+        let ready = matches!(state, UpdateState::Ready { .. });
+
+        let small_button = |id: &'static str, label: &str, hover: f32, primary: bool| {
+            let bg = if primary {
+                if hover > 0.01 {
+                    alpha_mul(p.accent, 0.9)
+                } else {
+                    p.accent
+                }
+            } else if hover > 0.01 {
+                p.hover
+            } else {
+                p.raised
+            };
+            let fg = if primary {
+                hsla(0., 0., 1., 1.)
+            } else {
+                p.text
+            };
+            div()
+                .id(id)
+                .h(px(28.))
+                .px(px(11.))
+                .rounded(px(7.))
+                .bg(bg)
+                .border_1()
+                .border_color(if primary { transparent() } else { p.border })
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(fg)
+                .child(label.to_string())
+        };
+
+        v_flex()
+            .rounded(px(11.))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .p(px(14.))
+            .gap(px(12.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("软件更新"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(format!(
+                                        "当前版本 v{version} · 更新源 GitHub Releases · 下载后核对 SHA-256"
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(99.))
+                            .bg(p.raised)
+                            .border_1()
+                            .border_color(p.divider)
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_secondary)
+                            .child(format!("v{version}")),
+                    ),
+            )
+            .child(sep(&p))
+            .child(
+                h_flex()
+                    .id("set:upd:auto")
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("启动时自动检查更新"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child("每 12 小时最多检查一次；离线或网络异常时静默跳过，不打扰阅读"),
+                            ),
+                    )
+                    .child(toggle_switch(&p, auto))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let next = !this.settings.auto_check_updates;
+                        this.set_auto_check_updates(next, cx);
+                    })),
+            )
+            .child(sep(&p))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(status_color)
+                                    .child(status_text),
+                            )
+                            .when_some(installer, |d, path| {
+                                d.child(
+                                    div()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_size(px(10.5))
+                                        .text_color(p.text_tertiary)
+                                        .child(path),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap(px(8.))
+                            .when(!ready, |d| {
+                                d.child(
+                                    small_button(
+                                        "set:upd:check",
+                                        if busy { "检查中…" } else { "检查更新" },
+                                        check_hover,
+                                        false,
+                                    )
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "set:upd:check",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .when(!busy, |d| {
+                                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.check_updates(true, cx);
+                                        }))
+                                    }),
+                                )
+                            })
+                            .when(available, |d| {
+                                d.child(
+                                    small_button(
+                                        "set:upd:download",
+                                        "下载更新",
+                                        dl_hover,
+                                        true,
+                                    )
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "set:upd:download",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.download_update(cx);
+                                    })),
+                                )
+                            })
+                            .when(ready, |d| {
+                                d.child(
+                                    small_button(
+                                        "set:upd:reveal",
+                                        "打开安装包位置",
+                                        reveal_hover,
+                                        true,
+                                    )
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "set:upd:reveal",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if let UpdateState::Ready { path, .. } = &this.update_state {
+                                            update::reveal_installer(path);
+                                        }
+                                        cx.notify();
+                                    })),
+                                )
+                            }),
+                    ),
+            )
     }
 
     // ---------- Tab 3: 阅读器 ----------
@@ -1122,12 +1539,35 @@ impl AppView {
         v_flex().gap(px(12.)).child(controls).child(preview_card)
     }
 
-    // ---------- Tab 4: 连接 ----------
+    // ---------- Tab 4: 连接（通用「导出与连接目标」中心） ----------
+
+    /// Quiet CLI 探测（连接页内缓存一次，点「重新检测」才刷新）。
+    fn quiet_bin_probe(&mut self) -> Option<PathBuf> {
+        if self.quiet_bin_cache.is_none() {
+            self.quiet_bin_cache = Some(crate::quiet_cli::find_quiet_bin());
+        }
+        self.quiet_bin_cache.clone().flatten()
+    }
+
+    /// 自带 `fullfold-cli` 探测（同上，避免每帧扫 PATH）。
+    fn fullfold_cli_probe(&mut self) -> Option<PathBuf> {
+        if self.cli_bin_cache.is_none() {
+            self.cli_bin_cache = Some(find_fullfold_cli());
+        }
+        self.cli_bin_cache.clone().flatten()
+    }
 
     fn render_settings_connections(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let quiet_bin = crate::quiet_cli::find_quiet_bin();
+        let green = hsla(142. / 360., 0.65, 0.45, 1.);
+        let green_text = if p.is_dark {
+            hsla(142. / 360., 0.55, 0.56, 1.)
+        } else {
+            hsla(142. / 360., 0.65, 0.36, 1.)
+        };
+        let quiet_bin = self.quiet_bin_probe();
         let quiet_ok = quiet_bin.is_some();
+        let quiet_open = self.conn_quiet_open;
         let quiet_target = match (&self.settings.quiet_library, &self.settings.quiet_folder) {
             (Some(lib), Some(fld)) if !fld.is_empty() => Some(format!("{lib} / {fld}")),
             (Some(lib), _) => Some(lib.clone()),
@@ -1135,18 +1575,24 @@ impl AppView {
         };
         let include_hl = self.settings.quiet_include_highlights;
         let clear_hover = self.hover_value("set:conn:clear-quiet");
+        let head_hover = self.hover_value("set:conn:quiet-head");
 
+        // ---- 目标 1：Quiet.md（已内置可用，可展开配置） ----
         let quiet_card = v_flex()
             .rounded(px(11.))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
-            .p(px(14.))
-            .gap(px(12.))
+            .p(px(12.))
+            .gap(px(9.))
             .child(
                 h_flex()
+                    .id("set:conn:quiet-head")
                     .items_center()
                     .justify_between()
+                    .cursor_pointer()
+                    .rounded(px(7.))
+                    .bg(alpha_mul(p.hover, head_hover))
                     .child(
                         v_flex()
                             .gap(px(2.))
@@ -1156,7 +1602,7 @@ impl AppView {
                                     .gap(px(7.))
                                     .child(
                                         div().w(px(8.)).h(px(8.)).rounded(px(4.)).bg(if quiet_ok {
-                                            hsla(142. / 360., 0.65, 0.45, 1.)
+                                            green
                                         } else {
                                             p.border
                                         }),
@@ -1166,7 +1612,18 @@ impl AppView {
                                             .text_size(px(13.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.text)
-                                            .child("Quiet.md CLI"),
+                                            .child("Quiet.md"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(7.))
+                                            .py(px(1.))
+                                            .rounded(px(99.))
+                                            .bg(p.accent_soft)
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.accent)
+                                            .child("已内置"),
                                     ),
                             )
                             .child(
@@ -1174,145 +1631,157 @@ impl AppView {
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
                                     .child(match &quiet_bin {
-                                        Some(bin) => bin.display().to_string(),
-                                        None => {
-                                            "未检测到 quiet CLI（可在 Quiet 设置 → 连接 Agent 中安装）"
-                                                .to_string()
-                                        }
+                                        Some(bin) => format!(
+                                            "Quiet CLI 已就绪 · {}",
+                                            bin.display()
+                                        ),
+                                        None => "未检测到 quiet CLI（可在 Quiet 设置 → 连接 Agent 中安装）"
+                                            .to_string(),
                                     }),
                             ),
                     )
                     .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded(px(99.))
-                            .bg(if quiet_ok {
-                                hsla(142. / 360., 0.55, 0.45, 0.16)
-                            } else {
-                                p.hover
-                            })
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if quiet_ok {
-                                hsla(142. / 360., 0.65, 0.36, 1.)
-                            } else {
-                                p.text_secondary
-                            })
-                            .child(if quiet_ok { "已就绪" } else { "未安装" }),
-                    ),
-            )
-            .child(sep(&p))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .child(
-                        v_flex()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text)
-                                    .child("默认导出目标"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
-                                    .child(
-                                        quiet_target
-                                            .clone()
-                                            .unwrap_or_else(|| "将在下次导出到 Quiet 时自动记住".into()),
-                                    ),
-                            ),
-                    )
-                    .when(quiet_target.is_some(), |d| {
-                        d.child(
-                            div()
-                                .id("set:conn:clear-quiet")
-                                .h(px(26.))
-                                .px(px(10.))
-                                .rounded(px(7.))
-                                .bg(if clear_hover > 0.01 { p.hover } else { p.raised })
-                                .border_1()
-                                .border_color(p.border)
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(p.text_secondary)
-                                .child("清除记忆")
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target(
-                                        "set:conn:clear-quiet",
-                                        if *h { 1. } else { 0. },
-                                    );
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.settings.quiet_library = None;
-                                    this.settings.quiet_folder = None;
-                                    this.save_preferences();
-                                    this.show_notice("已清除默认 Quiet 导出目标".into());
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
-            .child(sep(&p))
-            .child(
-                h_flex()
-                    .id("set:conn:quiet-hl")
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .child(
-                        v_flex()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text)
-                                    .child("默认附带划词高亮与批注"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
-                                    .child("导出到 Quiet 富文本文档时，自动在文首汇总高亮和批注"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(36.))
-                            .h(px(20.))
-                            .rounded(px(10.))
-                            .p(px(2.))
-                            .bg(if include_hl { p.accent } else { p.border })
-                            .flex()
+                        h_flex()
+                            .flex_shrink_0()
                             .items_center()
-                            .when(include_hl, |d| d.justify_end())
+                            .gap(px(9.))
                             .child(
                                 div()
-                                    .w(px(16.))
-                                    .h(px(16.))
-                                    .rounded(px(8.))
-                                    .bg(hsla(0., 0., 1., 1.)),
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(99.))
+                                    .bg(if quiet_ok { p.accent_soft } else { p.hover })
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if quiet_ok { green_text } else { p.text_secondary })
+                                    .child(if quiet_ok { "可用" } else { "未安装" }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(if quiet_open { "收起 ▴" } else { "配置 ▾" }),
                             ),
                     )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:conn:quiet-head", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.settings.quiet_include_highlights =
-                            !this.settings.quiet_include_highlights;
-                        this.save_preferences();
+                        this.conn_quiet_open = !this.conn_quiet_open;
                         cx.notify();
                     })),
-            );
+            )
+            .when(quiet_open, |d| {
+                d.child(sep(&p))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                v_flex()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .child("默认导出目标"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(p.text_tertiary)
+                                            .child(quiet_target.clone().unwrap_or_else(|| {
+                                                "将在下次导出到 Quiet 时自动记住".into()
+                                            })),
+                                    ),
+                            )
+                            .when(quiet_target.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .id("set:conn:clear-quiet")
+                                        .h(px(26.))
+                                        .px(px(10.))
+                                        .rounded(px(7.))
+                                        .bg(if clear_hover > 0.01 { p.hover } else { p.raised })
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(11.5))
+                                        .text_color(p.text_secondary)
+                                        .child("清除记忆")
+                                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                            this.set_hover_target(
+                                                "set:conn:clear-quiet",
+                                                if *h { 1. } else { 0. },
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.settings.quiet_library = None;
+                                            this.settings.quiet_folder = None;
+                                            this.save_preferences();
+                                            this.show_notice(
+                                                "已清除默认 Quiet 导出目标".into(),
+                                            );
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(sep(&p))
+                    .child(
+                        h_flex()
+                            .id("set:conn:quiet-hl")
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .child(
+                                v_flex()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .child("默认附带划词高亮与批注"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(p.text_tertiary)
+                                            .child("导出到 Quiet 富文本文档时，自动在文首汇总高亮和批注"),
+                                    ),
+                            )
+                            .child(toggle_switch(&p, include_hl))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.settings.quiet_include_highlights =
+                                    !this.settings.quiet_include_highlights;
+                                this.save_preferences();
+                                cx.notify();
+                            })),
+                    )
+            });
 
-        // 本地 Fullfold 数据库连接
+        // ---- 目标 2/3：Notion、Obsidian（预留扩展位） ----
+        let notion_card = reserved_target_card(
+            &p,
+            "N",
+            "Notion",
+            "同步剪藏与批注到数据库",
+        );
+        let obsidian_card = reserved_target_card(
+            &p,
+            "O",
+            "Obsidian",
+            "写入本地 Markdown 笔记库",
+        );
+
+        // ---- 本地 Fullfold 图库 ----
         let lib_name = self
             .lib
             .as_ref()
@@ -1327,15 +1796,20 @@ impl AppView {
         let switch_lib_hover = self.hover_value("set:conn:switch-lib");
         let lib_root_click = lib_root.clone();
 
-        let lib_card = v_flex()
+        // 名称/路径与操作按钮同一行，保持连接中心清爽。
+        let lib_card = h_flex()
             .rounded(px(11.))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
-            .p(px(14.))
-            .gap(px(10.))
+            .p(px(12.))
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
                     .gap(px(3.))
                     .child(
                         div()
@@ -1346,6 +1820,9 @@ impl AppView {
                     )
                     .child(
                         div()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
                             .child(lib_root_display),
@@ -1353,6 +1830,7 @@ impl AppView {
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap(px(8.))
                     .when(lib_root.is_some(), |d| {
                         d.child(
@@ -1376,7 +1854,7 @@ impl AppView {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(p.text)
-                                        .child("在 Finder 中打开"),
+                                        .child("打开所在文件夹"),
                                 )
                                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                     this.set_hover_target(
@@ -1430,6 +1908,196 @@ impl AppView {
                     ),
             );
 
-        v_flex().gap(px(12.)).child(quiet_card).child(lib_card)
+        // ---- AI 与命令行（第一波 fullfold-cli 的 cli_enabled 总开关） ----
+        let cli_on = self.settings.cli_enabled;
+        let cli_bin = self.fullfold_cli_probe();
+        let copy_hover = self.hover_value("set:conn:copy-skill");
+        let recheck_hover = self.hover_value("set:conn:recheck");
+        let cli_card = v_flex()
+            .rounded(px(11.))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .p(px(12.))
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .id("set:conn:cli-toggle")
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("命令行工具（AI 接入）"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child("让 Claude Code / Codex 等 Agent 通过 fullfold-cli 直接读写本地库"),
+                            ),
+                    )
+                    .child(toggle_switch(&p, cli_on))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let next = !this.settings.cli_enabled;
+                        this.set_cli_enabled(next, cx);
+                    })),
+            )
+            .child(sep(&p))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .child(
+                                        div()
+                                            .w(px(7.))
+                                            .h(px(7.))
+                                            .rounded(px(4.))
+                                            .bg(if cli_on { green } else { p.border }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(if cli_on {
+                                                green_text
+                                            } else {
+                                                p.text_secondary
+                                            })
+                                            .child(if cli_on {
+                                                "当前状态：已开启，fullfold-cli 可用"
+                                            } else {
+                                                "当前状态：已关闭，fullfold-cli 返回退出码 5"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_tertiary)
+                                    .child(match &cli_bin {
+                                        Some(bin) => format!("自带命令：{}", bin.display()),
+                                        None => "自带命令：未检测到（随安装包分发）".to_string(),
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("set:conn:recheck")
+                            .flex_shrink_0()
+                            .h(px(22.))
+                            .px(px(7.))
+                            .rounded(px(6.))
+                            .bg(if recheck_hover > 0.01 { p.hover } else { transparent() })
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(p.text_tertiary)
+                            .child("重新检测")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "set:conn:recheck",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.quiet_bin_cache = None;
+                                this.cli_bin_cache = None;
+                                this.show_notice("已重新检测本地 CLI".into());
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.divider)
+                    .p(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(11.))
+                            .text_color(p.text_secondary)
+                            .child("npx skills add Lzjin426/fullfold -g -y"),
+                    )
+                    .child(
+                        h_flex()
+                            .id("set:conn:copy-skill")
+                            .h(px(24.))
+                            .px(px(9.))
+                            .rounded(px(6.))
+                            .bg(if copy_hover > 0.01 { p.hover } else { p.subtle })
+                            .items_center()
+                            .gap(px(4.))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Copy, 11.5, p.text_secondary))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_secondary)
+                                    .child("复制技能安装指令"),
+                            )
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "set:conn:copy-skill",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    "npx skills add Lzjin426/fullfold -g -y".to_string(),
+                                ));
+                                this.show_notice("已复制 AI 技能安装指令".into());
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(p.text_tertiary)
+                    .child("把指令粘贴给 Agent 即可安装技能；开关与 fullfold-cli 共用同一份 settings.json。"),
+            );
+
+        v_flex()
+            .gap(px(6.))
+            .child(section_label("导出与连接目标", &p))
+            .child(quiet_card)
+            .child(
+                h_flex()
+                    .gap(px(10.))
+                    .child(notion_card.flex_1())
+                    .child(obsidian_card.flex_1()),
+            )
+            .child(section_label("本地图库", &p))
+            .child(lib_card)
+            .child(section_label("AI 与命令行", &p))
+            .child(cli_card)
     }
 }

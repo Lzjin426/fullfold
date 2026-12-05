@@ -25,6 +25,14 @@ pub struct Settings {
     pub quiet_library: Option<String>,
     pub quiet_folder: Option<String>,
     pub quiet_include_highlights: bool,
+    /// 「透明玻璃效果」开关：默认开启；关闭后在 macOS 也退回纯净不透明底色。
+    pub translucent_glass: bool,
+    /// 命令行总开关，与 `fullfold-cli` 共用该字段（缺省 false）。
+    pub cli_enabled: bool,
+    /// 启动时自动检查更新（缺省 true）。
+    pub auto_check_updates: bool,
+    /// 上次检查更新的 Unix 时间戳（秒），用于 12 小时节流与跨启动记忆。
+    pub update_checked_at: Option<u64>,
 }
 
 impl Default for Settings {
@@ -44,6 +52,10 @@ impl Default for Settings {
             quiet_library: None,
             quiet_folder: None,
             quiet_include_highlights: true,
+            translucent_glass: true,
+            cli_enabled: false,
+            auto_check_updates: true,
+            update_checked_at: None,
         }
     }
 }
@@ -168,6 +180,17 @@ fn extract_u32_field(text: &str, key: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+fn extract_u64_field(text: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let idx = text.rfind(&needle)?;
+    let tail = text[idx + needle.len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
 fn extract_bool_field(text: &str, key: &str) -> Option<bool> {
     let needle = format!("\"{key}\"");
     let idx = text.rfind(&needle)?;
@@ -232,6 +255,17 @@ fn parse_settings_json(text: &str) -> Settings {
     if let Some(inc) = extract_bool_field(text, "quiet_include_highlights") {
         s.quiet_include_highlights = inc;
     }
+    // 新版字段：旧配置缺失时保持默认（玻璃开、自动检查更新开、命令行关）。
+    if let Some(v) = extract_bool_field(text, "translucent_glass") {
+        s.translucent_glass = v;
+    }
+    if let Some(v) = extract_bool_field(text, "cli_enabled") {
+        s.cli_enabled = v;
+    }
+    if let Some(v) = extract_bool_field(text, "auto_check_updates") {
+        s.auto_check_updates = v;
+    }
+    s.update_checked_at = extract_u64_field(text, "update_checked_at");
     s
 }
 
@@ -259,7 +293,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"update_checked_at\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -270,6 +304,13 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
         settings.sidebar_width.clamp(180, 360),
         settings.clip_feed_width.clamp(240, 520),
         settings.quiet_include_highlights,
+        settings.translucent_glass,
+        settings.cli_enabled,
+        settings.auto_check_updates,
+        settings
+            .update_checked_at
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".to_string()),
     );
     let tmp = p.with_extension("json.tmp");
     let res = (|| -> std::io::Result<()> {
@@ -319,6 +360,46 @@ mod tests {
         save_to(&file, &s).expect("写入 settings.json 失败");
 
         let loaded = load_from(&file);
+        assert_eq!(loaded, s);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_config_defaults_new_preferences() {
+        // 第一波之前的 settings.json：不含玻璃 / 命令行 / 自动更新字段。
+        let text = r#"{"recent":[],"last":"/tmp/lib","theme":"light","space":"clips","view_mode":"waterfall","tile_scale":215,"reader_font_size":15,"reader_line_height":175,"reader_width":"medium","sidebar_width":224,"clip_feed_width":336,"quiet_library":null,"quiet_folder":null,"quiet_include_highlights":true}"#;
+        let s = parse_settings_json(text);
+        assert!(s.translucent_glass, "旧配置应默认开启透明玻璃");
+        assert!(!s.cli_enabled, "旧配置应默认关闭命令行");
+        assert!(s.auto_check_updates, "旧配置应默认开启自动检查更新");
+        assert_eq!(s.update_checked_at, None);
+        assert_eq!(s.last.as_deref(), Some("/tmp/lib"));
+    }
+
+    #[test]
+    fn new_preferences_roundtrip_and_cli_enabled_is_kept() {
+        let dir =
+            std::env::temp_dir().join(format!("fullfold_settings_prefs_{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        s.translucent_glass = false;
+        s.auto_check_updates = false;
+        s.update_checked_at = Some(1_777_000_000);
+        // 关闭态：必须被 save_to 原样写入，不能被丢弃。
+        s.cli_enabled = false;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
+        assert!(raw.contains("\"cli_enabled\":false"));
+        assert!(raw.contains("\"translucent_glass\":false"));
+        assert_eq!(load_from(&file), s);
+
+        // 开启态同样完整往返。
+        s.cli_enabled = true;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
+        assert!(raw.contains("\"cli_enabled\":true"));
+        let loaded = load_from(&file);
+        assert!(loaded.cli_enabled);
         assert_eq!(loaded, s);
         let _ = fs::remove_dir_all(&dir);
     }
