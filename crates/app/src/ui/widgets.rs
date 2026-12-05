@@ -194,9 +194,27 @@ pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// 视频时长文本：不足一小时 `m:ss`，否则 `h:mm:ss`。
+pub(crate) fn format_duration(ms: u64) -> String {
+    let total = ms / 1000;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::nat_cmp;
+    use super::{format_duration, nat_cmp};
+
+    #[test]
+    fn duration_text_switches_to_hours() {
+        assert_eq!(format_duration(0), "0:00");
+        assert_eq!(format_duration(65_400), "1:05");
+        assert_eq!(format_duration(3_725_000), "1:02:05");
+    }
 
     #[test]
     fn natural_sort_orders_numbers_like_finder() {

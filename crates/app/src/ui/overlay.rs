@@ -5,12 +5,14 @@
 //! - 统一弹窗（新建根/子文件夹、重命名、删除确认、清空回收站、彻底删除）
 //! - 欢迎页与外部拖拽导入蒙层
 
-use crate::api::Folder;
+use crate::api::{Folder, ItemKind};
 use crate::bg::Job;
 use crate::motion::overlay_frame;
 use crate::palette::{alpha_mul, folder_color, hex_to_hsla, mix};
 use crate::ui::onboarding::is_first_run_onboarding;
 use crate::ui::widgets::*;
+#[cfg(target_os = "macos")]
+use std::rc::Rc;
 use crate::{AppView, ContextMenuKind, DialogKind, NavSel};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -26,6 +28,7 @@ impl AppView {
     // ---------- 高清空格大图预览 ----------
 
     pub fn render_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.sync_preview_video();
         let now = Instant::now();
         let (prog, index, zoom, pan) = {
             let ov = self.overlay.as_ref()?;
@@ -57,19 +60,69 @@ impl AppView {
         let block_w = (img_w * fit_scale * zoom).clamp(80.0, 6000.0);
         let block_h = (img_h * fit_scale * zoom).clamp(80.0, 6000.0);
 
-        // 静态图优先加载库内无损原图，未就绪时回退 1024px 缩略图；
+        let is_video = item.kind == ItemKind::Video;
+        // 视频：原文件不能当图片显示，首帧送达前显示库内封面（回退缩略图）。
         // 动图（GIF/WebP/APNG）只用静态首帧缩略图，避免 GPUI 全帧解码吃掉数百 MB。
-        let display_path = if crate::is_animated_ext(&item.ext) {
+        // 静态图优先加载库内无损原图，未就绪时回退 1024px 缩略图。
+        let display_path = if is_video {
+            self.preview_video()
+                .and_then(|v| v.poster.clone())
+                .or_else(|| self.thumb_for(&item.id, 1024))
+        } else if crate::is_animated_ext(&item.ext) {
             self.thumb_for(&item.id, 1024)
         } else {
             self.original_for_preview(&item.id)
                 .or_else(|| self.thumb_for(&item.id, 1024))
         };
+        let poster_el = display_path.map(|path| {
+            img(path.as_path())
+                .size_full()
+                .rounded(px(8.))
+                .object_fit(ObjectFit::Contain)
+                .image_cache(&self.image_cache)
+                .into_any_element()
+        });
+        #[cfg(target_os = "macos")]
+        let video_frame = self
+            .preview_video_mut()
+            .and_then(|v| v.player.as_mut())
+            .and_then(|player| player.current_frame());
+        #[cfg(target_os = "macos")]
+        let media_el = match video_frame {
+            Some(frame) => Some(
+                surface(frame)
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+            ),
+            None => poster_el,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let media_el = poster_el;
+        let video_bar = if is_video {
+            Some(self.render_video_controls(&item.id, item.duration_ms, cx))
+        } else {
+            None
+        };
+        let shortcut_hint = if is_video && cfg!(target_os = "macos") {
+            "← → 翻页 · 空格 播放/暂停 · F 收藏 · Cmd+C 复制 · Del 删除 · Esc 关闭"
+        } else {
+            "← → 翻页 · F 收藏 · Cmd+C 复制 · Del 删除 · 双击/0 缩放 · 空格/点背景关闭"
+        };
 
         let counter = format!("{} / {}", index + 1, total);
         let zoom_pct = format!("{}%", (zoom * 100.0).round() as u32);
         let filename = item.title.clone();
-        let dims = format!("{} × {}", item.width, item.height);
+        let dims = if is_video && item.duration_ms > 0 {
+            format!(
+                "{} × {} · {}",
+                item.width,
+                item.height,
+                format_duration(item.duration_ms)
+            )
+        } else {
+            format!("{} × {}", item.width, item.height)
+        };
         let fav = item.favorite;
         let item_id_fav = item.id.clone();
         let item_id_copy = item.id.clone();
@@ -107,6 +160,21 @@ impl AppView {
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    #[cfg(target_os = "macos")]
+                    if this.preview_video_scrubbing() {
+                        // 窗口外松开鼠标时收不到 mouse_up；左键已不再按下就自愈复位。
+                        let is_left_pressed = ev.pressed_button == Some(MouseButton::Left);
+                        if !is_left_pressed {
+                            if let Some(video) = this.preview_video_mut() {
+                                video.scrubbing = false;
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        this.scrub_preview_video(ev.position.x);
+                        cx.notify();
+                        return;
+                    }
                     if let Some(ov) = &mut this.overlay {
                         if let Some(last) = ov.drag {
                             let dx = ev.position.x - last.x;
@@ -125,6 +193,9 @@ impl AppView {
                     cx.listener(|this, _: &MouseUpEvent, _, cx| {
                         if let Some(ov) = &mut this.overlay {
                             ov.drag = None;
+                            if let Some(video) = &mut ov.video {
+                                video.scrubbing = false;
+                            }
                         }
                         cx.notify();
                     }),
@@ -318,13 +389,7 @@ impl AppView {
                                                 cx.notify();
                                             }
                                         }))
-                                        .children(display_path.map(|path| {
-                                            img(path.as_path())
-                                                .size_full()
-                                                .rounded(px(8.))
-                                                .object_fit(ObjectFit::Contain)
-                                                .image_cache(&self.image_cache)
-                                        })),
+                                        .children(media_el),
                                 )
                                 .child(
                                     div()
@@ -387,6 +452,8 @@ impl AppView {
                                         ),
                                 ),
                         )
+                        // 视频控制条（播放/暂停、进度、时间、静音；非 macOS 为外部打开按钮）
+                        .children(video_bar)
                         // 底栏
                         .child(
                             v_flex()
@@ -405,11 +472,210 @@ impl AppView {
                                     div()
                                         .text_size(px(11.))
                                         .text_color(hsla(0., 0., 0.55, 1.))
-                                        .child("← → 翻页 · F 收藏 · Cmd+C 复制 · Del 删除 · 双击/0 缩放 · 空格/点背景关闭"),
+                                        .child(shortcut_hint),
                                 ),
                         ),
                 ),
         )
+    }
+
+    /// 视频控制条：播放/暂停、可拖动进度条、当前/总时长、静音。
+    /// 播放器创建失败时退化为「用系统播放器打开」。
+    #[cfg(target_os = "macos")]
+    fn render_video_controls(
+        &mut self,
+        item_id: &str,
+        fallback_ms: u64,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let video = self.preview_video();
+        let player = video.and_then(|v| v.player.as_ref());
+        let player_failed = video.is_some_and(|v| v.started) && player.is_none();
+        if player_failed {
+            return self.render_open_external_bar(item_id, cx);
+        }
+        let playing = player.is_some_and(|p| p.is_playing());
+        let muted = player.is_some_and(|p| p.is_muted());
+        let position = player.map(|p| p.position()).unwrap_or(0.0);
+        let duration = player
+            .map(|p| p.duration())
+            .filter(|d| *d > 0.0)
+            .unwrap_or(fallback_ms as f64 / 1000.0);
+        let progress = if duration > 0.0 {
+            (position / duration).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let seek_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>> =
+            video.map(|v| v.seek_bounds.clone()).unwrap_or_default();
+        let current_text = format_duration((position * 1000.0) as u64);
+        let total_text = format_duration((duration * 1000.0) as u64);
+        let time_color = hsla(0., 0., 0.85, 1.);
+
+        video_bar_row().child(
+            h_flex()
+                .w(px(560.))
+                .max_w(px((self.viewport_w - 48.0).max(240.0)))
+                .h(px(40.))
+                .px(px(6.))
+                .gap(px(10.))
+                .items_center()
+                .rounded(px(20.))
+                .bg(hsla(0., 0., 1., 0.08))
+                .child(
+                    self.overlay_icon_button(
+                        "ov:play",
+                        if playing { IconName::Pause } else { IconName::Play },
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.toggle_preview_video();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(time_color)
+                        .child(current_text),
+                )
+                .child(
+                    div()
+                        .id("ov:seek")
+                        .relative()
+                        .flex_1()
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .h(px(4.))
+                                .rounded(px(2.))
+                                .bg(hsla(0., 0., 1., 0.18))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .h_full()
+                                        .w(relative(progress))
+                                        .rounded(px(2.))
+                                        .bg(hsla(0., 0., 0.96, 1.)),
+                                ),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, _, _| seek_bounds.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(video) = this.preview_video_mut() {
+                                    video.scrubbing = true;
+                                }
+                                this.scrub_preview_video(ev.position.x);
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(time_color)
+                        .child(total_text),
+                )
+                .child(
+                    self.overlay_icon_button(
+                        "ov:mute",
+                        if muted { IconName::VolumeX } else { IconName::Volume2 },
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let player = this
+                            .preview_video_mut()
+                            .and_then(|v| v.player.as_mut());
+                        if let Some(player) = player {
+                            let muted = player.is_muted();
+                            player.set_muted(!muted);
+                        }
+                        cx.notify();
+                    })),
+                ),
+        )
+    }
+
+    /// 非 macOS 不内嵌播放：只给「用系统播放器打开」。
+    #[cfg(not(target_os = "macos"))]
+    fn render_video_controls(
+        &mut self,
+        item_id: &str,
+        _fallback_ms: u64,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.render_open_external_bar(item_id, cx)
+    }
+
+    fn render_open_external_bar(&mut self, item_id: &str, cx: &mut Context<Self>) -> Div {
+        let id = item_id.to_string();
+        let hover = self.hover_value("ov:open-ext");
+        video_bar_row().child(
+            h_flex()
+                .id("ov:open-ext")
+                .h(px(34.))
+                .px(px(14.))
+                .gap(px(8.))
+                .items_center()
+                .rounded(px(17.))
+                .bg(hsla(0., 0., 1., 0.10 + 0.12 * hover))
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(hsla(0., 0., 0.94, 1.))
+                .child(icon_el(IconName::ExternalLink, 14., hsla(0., 0., 0.94, 1.)))
+                .child("用系统播放器打开")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("ov:open-ext", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                    this.bg.send(Job::OpenExternal(id.clone()));
+                })),
+        )
+    }
+
+    /// 是否正在拖动视频进度条。
+    #[cfg(target_os = "macos")]
+    fn preview_video_scrubbing(&self) -> bool {
+        self.preview_video().is_some_and(|v| v.scrubbing)
+    }
+
+    /// 按指针横坐标跳转视频进度。
+    #[cfg(target_os = "macos")]
+    fn scrub_preview_video(&mut self, x: Pixels) {
+        let Some(video) = self.preview_video_mut() else {
+            return;
+        };
+        let Some(bounds) = video.seek_bounds.get() else {
+            return;
+        };
+        let Some(player) = video.player.as_mut() else {
+            return;
+        };
+        let duration = player.duration();
+        let width = bounds.size.width.as_f32();
+        let can_seek = duration > 0.0 && width > 0.0;
+        if !can_seek {
+            return;
+        }
+        let fraction = ((x - bounds.origin.x).as_f32() / width).clamp(0.0, 1.0) as f64;
+        player.seek(fraction * duration);
     }
 
     fn overlay_icon_button(
@@ -1961,6 +2227,15 @@ impl AppView {
     }
 }
 
+/// 视频控制条外层：居中、吞掉按下事件（避免触发背景拖动/关闭）。
+fn video_bar_row() -> Div {
+    h_flex()
+        .w_full()
+        .h(px(48.))
+        .justify_center()
+        .items_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
 
 /// 右键菜单的实际渲染项高度估算：顶部 6 行动作、可选文件夹区、底部分隔与动作。
 /// 仅用于贴边定位，不用于限制真实高度。

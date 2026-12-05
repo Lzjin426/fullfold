@@ -507,6 +507,8 @@ impl Worker {
                             error: Some("找不到可复制的原图文件".into()),
                         });
                     } else {
+                        // 只有单张图片额外附带图像字节；视频（及文章）只复制文件路径，
+                        // 避免把整段视频读进内存塞进剪贴板。
                         let image_bytes = if paths.len() == 1 {
                             let is_img = b
                                 .item(&ids[0])

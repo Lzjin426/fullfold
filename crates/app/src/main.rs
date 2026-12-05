@@ -27,6 +27,8 @@ mod settings;
 mod snapshot_webview;
 mod update;
 mod ui;
+#[cfg(target_os = "macos")]
+mod video_player;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -408,6 +410,23 @@ pub(crate) struct PreviewState {
     pub dragged: bool,
     pub anim: Tween,
     pub closing: bool,
+    /// 当前预览条目是视频时的播放状态；翻页、关闭或条目变化即丢弃（声音随之停止）。
+    pub video: Option<PreviewVideo>,
+}
+
+/// 预览中的视频：所属条目、封面与播放器。
+pub(crate) struct PreviewVideo {
+    pub id: ItemId,
+    /// 库内 `poster.jpg`；首帧送达前显示。
+    pub poster: Option<PathBuf>,
+    /// 正在拖动进度条（拖动期间进度条跟随指针）。
+    pub scrubbing: bool,
+    /// 进度条在窗口中的位置（绘制时回填），用于把指针横坐标换算成播放位置。
+    pub seek_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// 已按原文件路径完成初始化（无论播放器是否创建成功），避免每帧重试。
+    pub started: bool,
+    #[cfg(target_os = "macos")]
+    pub player: Option<video_player::VideoPlayer>,
 }
 
 /// 阅读页叠层状态：文章元数据 + 正文加载。
@@ -2671,6 +2690,7 @@ impl AppView {
             dragged: false,
             anim: Tween::new(0.0),
             closing: false,
+            video: None,
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
@@ -2719,7 +2739,7 @@ impl AppView {
                 if self
                     .items
                     .get(candidate)
-                    .map(|i| i.kind == ItemKind::Image)
+                    .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                     .unwrap_or(false)
                 {
                     break;
@@ -2728,6 +2748,7 @@ impl AppView {
             ov.index = candidate;
             ov.zoom = 1.0;
             ov.pan = point(px(0.), px(0.));
+            ov.video = None;
             candidate
         } else {
             return;
@@ -2745,8 +2766,98 @@ impl AppView {
         }
     }
 
+    /// 当前预览中的视频状态（若有）。
+    pub fn preview_video(&self) -> Option<&PreviewVideo> {
+        self.overlay.as_ref().and_then(|ov| ov.video.as_ref())
+    }
+
+    /// 当前预览中的视频状态（若有），可变。
+    pub fn preview_video_mut(&mut self) -> Option<&mut PreviewVideo> {
+        self.overlay.as_mut().and_then(|ov| ov.video.as_mut())
+    }
+
+    /// 让预览视频跟随当前条目：视频条目且原文件路径就绪时创建播放器，其他情况丢弃。
+    pub fn sync_preview_video(&mut self) {
+        let Some((index, closing)) = self.overlay.as_ref().map(|ov| (ov.index, ov.closing)) else {
+            return;
+        };
+        let video_item = self
+            .items
+            .get(index)
+            .filter(|it| it.kind == ItemKind::Video && !closing);
+        let Some(item) = video_item else {
+            if let Some(ov) = &mut self.overlay {
+                ov.video = None;
+            }
+            return;
+        };
+
+        let Some(ov) = &mut self.overlay else {
+            return;
+        };
+        let same_item = ov.video.as_ref().is_some_and(|v| v.id == item.id);
+        let started = ov.video.as_ref().is_some_and(|v| v.started);
+        // 稳定播放时每帧都会走到这里，尽早返回。
+        if same_item && started {
+            return;
+        }
+        let id = item.id.clone();
+        if !same_item {
+            ov.video = Some(PreviewVideo {
+                id: id.clone(),
+                poster: None,
+                scrubbing: false,
+                seek_bounds: Rc::default(),
+                started: false,
+                #[cfg(target_os = "macos")]
+                player: None,
+            });
+        }
+
+        let Some(path) = self.original_for_preview(&id) else {
+            return;
+        };
+        let poster = path
+            .parent()
+            .map(|dir| dir.join("poster.jpg"))
+            .filter(|p| p.is_file());
+        #[cfg(target_os = "macos")]
+        let player = video_player::VideoPlayer::new(&path);
+        let Some(video) = self.preview_video_mut() else {
+            return;
+        };
+        video.poster = poster;
+        video.started = true;
+        #[cfg(target_os = "macos")]
+        {
+            video.player = player;
+        }
+    }
+
+    /// 切换预览视频播放/暂停；当前预览不是可播放的视频时返回 false。
+    /// 非 macOS 没有内嵌播放，始终返回 false（空格照旧关闭预览）。
+    pub fn toggle_preview_video(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(video) = self.preview_video_mut() else {
+                return false;
+            };
+            // 播放器尚未就绪时吞掉空格，避免误关预览
+            if let Some(player) = video.player.as_mut() {
+                player.toggle();
+            }
+            true
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     pub fn close_preview(&mut self) {
         if let Some(ov) = &mut self.overlay {
+            // 关闭动画期间不再播放声音
+            ov.video = None;
             ov.closing = true;
             let now = Instant::now();
             ov.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
@@ -3931,6 +4042,14 @@ impl AppView {
             self.overlay = None;
             self.release_preview_image(idx);
         }
+        // 视频预览：播放中（或等待首帧/跳转后的新帧）持续逐帧刷新
+        #[cfg(target_os = "macos")]
+        if let Some(video) = self.preview_video() {
+            let player_wants_frames = video.player.as_ref().is_some_and(|p| p.wants_frames());
+            if player_wants_frames || video.scrubbing {
+                active = true;
+            }
+        }
         if let Some(rd) = &mut self.reader {
             if !rd.anim.done(now) {
                 active = true;
@@ -4091,7 +4210,13 @@ impl AppView {
         // 1. 空格大图预览内快捷键
         if self.overlay.is_some() {
             match key {
-                "escape" | "space" => self.close_preview(),
+                "escape" => self.close_preview(),
+                "space" => {
+                    // 视频：空格切换播放/暂停；图片：保持空格关闭预览
+                    if !self.toggle_preview_video() {
+                        self.close_preview();
+                    }
+                }
                 "left" => self.preview_step(-1, cx),
                 "right" => self.preview_step(1, cx),
                 "0" => {

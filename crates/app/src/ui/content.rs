@@ -39,7 +39,34 @@ const POPUP_COLORS: [(&str, &str); 12] = [
     ("#171717", "黑"),
 ];
 
-const POPUP_EXTS: [&str; 7] = ["jpg", "png", "webp", "gif", "bmp", "tiff", "ico"];
+const POPUP_EXTS: [&str; 10] = [
+    "jpg", "png", "webp", "gif", "bmp", "tiff", "ico", "mp4", "mov", "m4v",
+];
+
+/// 导入对话框可选的扩展名；视频只在 macOS 可导入（其他平台核心层会拒收）。
+const IMPORT_PICKER_EXTS: &[&str] = &[
+    "jpg",
+    "jpeg",
+    "png",
+    "webp",
+    "gif",
+    "bmp",
+    "tif",
+    "tiff",
+    "ico",
+    #[cfg(target_os = "macos")]
+    "mp4",
+    #[cfg(target_os = "macos")]
+    "mov",
+    #[cfg(target_os = "macos")]
+    "m4v",
+];
+
+/// 导入对话框的标题与过滤器名称。
+#[cfg(target_os = "macos")]
+const IMPORT_PICKER_LABELS: (&str, &str) = ("选择要导入的图片或视频", "图片和视频");
+#[cfg(not(target_os = "macos"))]
+const IMPORT_PICKER_LABELS: (&str, &str) = ("选择要导入的图片", "图片");
 
 impl AppView {
     pub fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1153,6 +1180,7 @@ impl AppView {
         // 普通态内外同为 10，避免圆角抗锯齿白角渗边。
         let inner_radius = if selected { 8.0 } else { 10.0 };
         let is_article = item.kind == ItemKind::Article;
+        let is_video = item.kind == ItemKind::Video;
         let article_meta = if is_article {
             self.article_meta_for(&id)
         } else {
@@ -1244,6 +1272,48 @@ impl AppView {
                         .object_fit(ObjectFit::Cover)
                 }),
                 )
+                .when(is_video, |d| {
+                    // 视频卡：居中播放图标 + 左下角常驻时长角标
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w(px(36.))
+                                    .h(px(36.))
+                                    .rounded(px(18.))
+                                    .bg(hsla(0., 0., 0., 0.42))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon_el(IconName::Play, 16., white())),
+                            ),
+                    )
+                    .when(item.duration_ms > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(7.))
+                                .left(px(7.))
+                                .h(px(18.))
+                                .px(px(6.))
+                                .rounded(px(6.))
+                                .bg(p.badge)
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(hsla(0., 0., 1., 0.92))
+                                        .child(format_duration(item.duration_ms)),
+                                ),
+                        )
+                    })
+                })
         };
         let inner = base_inner
             .when(selected, |d| {
@@ -1426,6 +1496,8 @@ impl AppView {
                 Some(meta) if meta.reading_min > 0 => format!("文章 · {} 分钟", meta.reading_min),
                 _ => "文章".to_string(),
             }
+        } else if item.kind == ItemKind::Video {
+            format!("视频 · {}", format_duration(item.duration_ms))
         } else {
             format!("{} × {}", item.width, item.height)
         };
@@ -2025,14 +2097,8 @@ impl AppView {
                                 cx.spawn(async move |this, cx| {
                                     let picked: Vec<std::path::PathBuf> = if files {
                                         rfd::AsyncFileDialog::new()
-                                            .set_title("选择要导入的图片")
-                                            .add_filter(
-                                                "图片",
-                                                &[
-                                                    "jpg", "jpeg", "png", "webp", "gif", "bmp",
-                                                    "tif", "tiff", "ico",
-                                                ],
-                                            )
+                                            .set_title(IMPORT_PICKER_LABELS.0)
+                                            .add_filter(IMPORT_PICKER_LABELS.1, IMPORT_PICKER_EXTS)
                                             .pick_files()
                                             .await
                                             .map(|handles| {

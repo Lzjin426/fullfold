@@ -158,7 +158,7 @@ fn old_item_json_without_status_and_v1_index_upgrade() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, "4");
+    assert_eq!(version, "5");
     let mut has_status = false;
     let mut stmt = conn.prepare("PRAGMA table_info(items)").unwrap();
     let rows = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();

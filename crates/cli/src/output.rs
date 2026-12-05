@@ -14,6 +14,7 @@ pub fn kind_name(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Article => "article",
         ItemKind::Image => "image",
+        ItemKind::Video => "video",
     }
 }
 
@@ -21,6 +22,7 @@ pub fn kind_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Article => "文章",
         ItemKind::Image => "图片",
+        ItemKind::Video => "视频",
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, UNIX_EPOCH};
@@ -26,6 +27,7 @@ use crate::model::{
 };
 use crate::palette;
 use crate::thumb;
+use crate::video;
 use crate::util::{
     LEGACY_TMP_DIR, STAGING_DIR, atomic_write, hex_lower, item_dir, meta_dir, move_dir,
     ms_to_rfc3339, mtime_ms, new_id, normalize_tags, now_ms,
@@ -251,7 +253,14 @@ impl Backend for Fullfold {
 
     fn exif(&self, id: &ItemId) -> Result<Exif> {
         let located = self.locate(id)?;
-        let Some(original) = source_image(&located.dir) else {
+        let Ok(item) = read_item_json(&located.dir) else {
+            return Ok(empty_exif());
+        };
+        // 视频没有 EXIF，封面帧也不必去读。
+        if item.kind == ItemKind::Video {
+            return Ok(empty_exif());
+        }
+        let Some(original) = source_image_of(&located.dir, &item) else {
             return Ok(empty_exif());
         };
         Ok(meta::read_exif(&original))
@@ -459,7 +468,8 @@ impl Backend for Fullfold {
                 include_highlights,
             )
         } else {
-            let orig = original_file(&located.dir)
+            // 视频没有可嵌入的图片原件，导出封面帧。
+            let orig = source_image(&located.dir)
                 .ok_or_else(|| CoreError::Corrupt(format!("条目 {id} 缺少原图")))?;
             article::quiet_markdown_image(
                 &orig,
@@ -826,10 +836,15 @@ impl Backend for Fullfold {
 
     fn original_path(&self, id: &ItemId) -> Result<PathBuf> {
         let located = self.locate(id)?;
-        if let Some(path) = source_image(&located.dir) {
+        let item = read_item_json(&located.dir)?;
+        if item.kind == ItemKind::Video {
+            // 播放、在 Finder 显示与复制都要视频文件本身，而不是封面帧。
+            return original_file(&located.dir)
+                .ok_or_else(|| CoreError::Corrupt(format!("条目 {id} 缺少视频文件")));
+        }
+        if let Some(path) = source_image_of(&located.dir, &item) {
             return Ok(path);
         }
-        let item = read_item_json(&located.dir)?;
         if item.kind == ItemKind::Article {
             let markdown = located.dir.join("files").join("content.md");
             if markdown.is_file() {
@@ -897,6 +912,17 @@ enum ImportOutcome {
 
 impl Fullfold {
     fn import_one(&self, work: Work) -> Result<ImportOutcome> {
+        if let Work::File(path) = &work {
+            let ext = file_ext(path);
+            if video::is_video_ext(&ext) {
+                return self.import_video(path, ext);
+            }
+            if video::is_unsupported_video_ext(&ext) {
+                return Err(CoreError::Unsupported(format!(
+                    "暂不支持 {ext} 视频，仅支持 mp4 / mov / m4v"
+                )));
+            }
+        }
         let (bytes, filename, source_path, source_mtime) = match work {
             Work::File(path) => {
                 let bytes = fs::read(&path)?;
@@ -974,6 +1000,7 @@ impl Fullfold {
             published_at: None,
             excerpt: None,
             reading_min: 0,
+            duration_ms: 0,
             cover: None,
             read: true,
             read_progress: 0.0,
@@ -988,6 +1015,99 @@ impl Fullfold {
             let original = staging.join("files").join(format!("original.{ext}"));
             atomic_write(&original, &bytes)?;
             set_mtime(&original, source_mtime);
+            write_item_json(&staging, &item)?;
+            if let Some(parent) = final_dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if final_dir.exists() {
+                return Err(CoreError::Locked(format!(
+                    "条目目录已存在：{}",
+                    final_dir.display()
+                )));
+            }
+            move_dir(&staging, &final_dir)?;
+            moved = true;
+            self.db()?.upsert(&item, false, None)?;
+            Ok(())
+        })();
+
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+            if moved {
+                let _ = fs::remove_dir_all(&final_dir);
+            }
+        }
+        result?;
+        Ok(ImportOutcome::Imported(id))
+    }
+
+    /// 导入本地视频：流式计算哈希、复制原件、生成封面帧，不把整段视频读进内存。
+    fn import_video(&self, path: &Path, ext: String) -> Result<ImportOutcome> {
+        let (sha256, bytes) = sha256_file(path)?;
+        if bytes == 0 {
+            return Err(CoreError::Unsupported("文件为空".to_string()));
+        }
+        if self.db()?.find_by_sha(&sha256)?.is_some() {
+            return Ok(ImportOutcome::Duplicate);
+        }
+
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("未命名")
+            .to_string();
+        let source_mtime = mtime_ms(path);
+        let title = title_from(&filename, "未命名");
+        let added_at = now_ms();
+        let id = new_id("cap");
+        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
+        let final_dir = item_dir(&self.root, added_at, &id);
+
+        let mut moved = false;
+        let result = (|| -> Result<()> {
+            let files = staging.join("files");
+            fs::create_dir_all(&files)?;
+            let original = files.join(format!("original.{ext}"));
+            fs::copy(path, &original)?;
+            set_mtime(&original, source_mtime);
+
+            let probe = video::probe(&original)?;
+            let palette = palette::extract(&probe.poster);
+            let poster_jpeg = encode_poster(&probe.poster)?;
+            atomic_write(&files.join(VIDEO_POSTER), &poster_jpeg)?;
+
+            let item = ItemJson {
+                schema_version: crate::model::VIDEO_ITEM_SCHEMA_VERSION,
+                id: id.clone(),
+                title,
+                note: String::new(),
+                tags: Vec::new(),
+                folders: Vec::new(),
+                favorite: false,
+                kind: ItemKind::Video,
+                status: ItemStatus::Inbox,
+                added_at: ms_to_rfc3339(added_at),
+                original_filename: filename,
+                ext: ext.clone(),
+                bytes,
+                width: probe.width,
+                height: probe.height,
+                sha256,
+                palette,
+                source_path: Some(path.display().to_string()),
+                source_url: None,
+                author: None,
+                published_at: None,
+                excerpt: None,
+                reading_min: 0,
+                duration_ms: probe.duration_ms,
+                cover: None,
+                read: true,
+                read_progress: 0.0,
+                highlights: Vec::new(),
+                failed_images: Vec::new(),
+                deleted_at: None,
+            };
             write_item_json(&staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
@@ -1130,6 +1250,7 @@ impl Fullfold {
             published_at: clean_option(source.published_at.as_deref()),
             excerpt: clean_option(source.excerpt.as_deref()),
             reading_min: 0,
+            duration_ms: 0,
             cover: None,
             read: false,
             read_progress: 0.0,
@@ -1324,6 +1445,7 @@ impl Fullfold {
                 published_at: clean_option(payload.source.published_at.as_deref()),
                 excerpt,
                 reading_min,
+                duration_ms: 0,
                 cover: cover_rel,
                 read: false,
                 read_progress: 0.0,
@@ -1476,10 +1598,11 @@ fn format_ext(format: ImageFormat) -> Option<&'static str> {
 }
 
 fn is_supported_ext(ext: &str) -> bool {
-    matches!(
+    let is_image = matches!(
         ext.to_lowercase().as_str(),
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico"
-    )
+    );
+    is_image || video::is_video_ext(ext)
 }
 
 fn is_known_unsupported(ext: &str) -> bool {
@@ -1499,7 +1622,7 @@ fn is_known_unsupported(ext: &str) -> bool {
             | "raf"
             | "sr2"
             | "pef"
-    )
+    ) || video::is_unsupported_video_ext(ext)
 }
 
 fn collect_dir(dir: &Path, work: &mut Vec<Work>) {
@@ -1547,11 +1670,65 @@ fn set_mtime(path: &Path, mtime_ms: i64) {
     let _ = file.set_times(times);
 }
 
+/// 视频封面帧在条目目录 `files/` 下的文件名。
+const VIDEO_POSTER: &str = "poster.jpg";
+/// 视频封面帧的 JPEG 质量。
+const POSTER_JPEG_QUALITY: u8 = 85;
+
+/// 条目原件：优先 `files/original.*`，找不到再回退为 `files/` 下第一个文件。
+///
+/// 视频条目的 `files/` 里还有 `poster.jpg`，不能随便取第一个。
 fn original_file(item_dir: &Path) -> Option<PathBuf> {
-    let mut entries = fs::read_dir(item_dir.join("files")).ok()?.flatten();
-    entries
-        .find(|entry| entry.path().is_file())
-        .map(|entry| entry.path())
+    let mut first_file = None;
+    for entry in fs::read_dir(item_dir.join("files")).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_named_original = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem == "original");
+        if is_named_original {
+            return Some(path);
+        }
+        first_file.get_or_insert(path);
+    }
+    first_file
+}
+
+/// 小写、不带点的扩展名；没有扩展名时为空串。
+fn file_ext(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+/// 流式计算文件的 SHA-256，返回 `(小写十六进制, 字节数)`。
+fn sha256_file(path: &Path) -> Result<(String, u64)> {
+    let mut file = io::BufReader::new(fs::File::open(path)?);
+    let mut hasher = Sha256::new();
+    let bytes = io::copy(&mut file, &mut hasher)?;
+    Ok((hex_lower(&hasher.finalize()), bytes))
+}
+
+/// 把封面帧编码为 JPEG。
+fn encode_poster(poster: &image::DynamicImage) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    use image::codecs::jpeg::JpegEncoder;
+
+    let rgb = poster.to_rgb8();
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, POSTER_JPEG_QUALITY)
+        .write_image(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| CoreError::Unsupported(format!("封面 JPEG 编码失败：{e}")))?;
+    Ok(out)
 }
 
 fn empty_exif() -> Exif {
@@ -1615,6 +1792,15 @@ fn add_capture_mapping(
 
 fn source_image(item_dir: &Path) -> Option<PathBuf> {
     let item = read_item_json(item_dir).ok()?;
+    source_image_of(item_dir, &item)
+}
+
+/// 同 [`source_image`]，但复用调用方已读好的 `item.json`，避免重复读盘解析。
+fn source_image_of(item_dir: &Path, item: &ItemJson) -> Option<PathBuf> {
+    if item.kind == ItemKind::Video {
+        let poster = item_dir.join("files").join(VIDEO_POSTER);
+        return poster.is_file().then_some(poster);
+    }
     if item.kind == ItemKind::Article {
         if let Some(cover) = &item.cover {
             let path = item_dir.join(cover);

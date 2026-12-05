@@ -17,6 +17,7 @@ mod quiet_md;
 mod snapshot;
 mod thumb;
 mod util;
+mod video;
 
 pub use api::*;
 pub use backend::Fullfold;

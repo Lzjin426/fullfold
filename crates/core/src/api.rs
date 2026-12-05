@@ -49,6 +49,8 @@ pub enum ItemKind {
     Image,
     /// 文章。
     Article,
+    /// 本地视频；网格与缩略图使用封面帧 `files/poster.jpg`。
+    Video,
 }
 
 impl ItemKind {
@@ -57,6 +59,7 @@ impl ItemKind {
         match self {
             ItemKind::Image => "image",
             ItemKind::Article => "article",
+            ItemKind::Video => "video",
         }
     }
 
@@ -64,6 +67,7 @@ impl ItemKind {
     pub(crate) fn from_json(value: Option<&str>) -> Self {
         match value {
             Some("article") => ItemKind::Article,
+            Some("video") => ItemKind::Video,
             _ => ItemKind::Image,
         }
     }
@@ -73,7 +77,7 @@ impl ItemKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScopeFilter {
-    /// 图库：全部图片素材（`kind == Image`）。
+    /// 图库：全部图片与视频素材（`kind` 为 `Image` 或 `Video`）。
     #[default]
     Gallery,
     /// 网页剪藏：全部网页文章（`kind == Article`）。
@@ -196,6 +200,8 @@ pub struct ItemSummary {
     pub excerpt: Option<String>,
     /// 预计阅读分钟数；图片为 0。
     pub reading_min: u32,
+    /// 视频时长，毫秒；图片与文章为 0。
+    pub duration_ms: u64,
     /// 是否已读。
     pub read: bool,
     /// 划词高亮条数。
@@ -251,6 +257,8 @@ pub struct Item {
     pub excerpt: Option<String>,
     /// 预计阅读分钟数；图片为 0。
     pub reading_min: u32,
+    /// 视频时长，毫秒；图片与文章为 0。
+    pub duration_ms: u64,
     /// 文章封面相对路径，例如 `files/cover.jpg`。
     pub cover: Option<String>,
     /// 是否已读。
@@ -331,7 +339,7 @@ pub struct Filter {
     pub exts: Vec<String>,
     /// 空间范围过滤（图库 vs 网页剪藏）；`None` 表示全部。
     pub scope: Option<ScopeFilter>,
-    /// 按内容类型过滤（图片 / 文章）；`None` 表示全部。
+    /// 按内容类型过滤（图片 / 文章 / 视频）；`None` 表示全部。
     pub kind: Option<ItemKind>,
     /// 只看未读。
     pub unread: bool,
@@ -676,7 +684,7 @@ pub trait Backend {
 
     /// 返回缩略图缓存文件路径，必要时同步生成；同一张图并发调用串行化。
     fn thumbnail(&self, id: &ItemId, px: u32) -> Result<PathBuf>;
-    /// 返回库内原图绝对路径（用于复制原图、Finder 显示、导出与高清预览）。
+    /// 返回库内原图绝对路径（用于复制原图、Finder 显示、导出与高清预览）；视频返回视频文件本身。
     fn original_path(&self, id: &ItemId) -> Result<PathBuf>;
 
     /// 库目录被外部改动后重建索引；启动时索引缺失也会调用。

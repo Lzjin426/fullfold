@@ -759,6 +759,7 @@ impl AppView {
                     .child(info_card),
             );
         } else {
+            let is_video = item.kind == crate::api::ItemKind::Video;
             let mut info_card = v_flex()
                 .w_full()
                 .p(px(10.))
@@ -766,7 +767,12 @@ impl AppView {
                 .rounded(px(crate::palette::RADIUS_CARD))
                 .bg(p.subtle)
                 .child(self.detail_row("类型", item.ext.to_uppercase()))
-                .child(self.detail_row("尺寸", format!("{} × {}", item.width, item.height)))
+                .child(self.detail_row("尺寸", format!("{} × {}", item.width, item.height)));
+            if is_video {
+                info_card =
+                    info_card.child(self.detail_row("时长", format_duration(item.duration_ms)));
+            }
+            info_card = info_card
                 .child(self.detail_row("大小", fmt_size(item.bytes)))
                 .child(self.detail_row("文件名", item.original_filename.clone()))
                 .child(self.detail_row("添加于", fmt_datetime_cn(item.added_at)));
@@ -780,7 +786,10 @@ impl AppView {
                     .child(info_card),
             );
 
-            // EXIF 折叠（仅图片显示）
+            // EXIF 折叠（仅图片显示，视频没有 EXIF）
+            if is_video {
+                return outer.child(col);
+            }
             let key = "insp:exif";
             let hover = self.hover_value(key);
             let open = self.exif_open;
