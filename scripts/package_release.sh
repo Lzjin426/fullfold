@@ -6,7 +6,11 @@ set -euo pipefail
 #   ./scripts/package_release.sh v0.0.1
 #   ./scripts/package_release.sh v0.0.1 --skip-build
 #   ./scripts/package_release.sh v0.0.1 --target x86_64-apple-darwin --only-app
+#   ./scripts/package_release.sh v0.0.1 --profile release   # 临时用普通 release 档（体积大、编译快）
 #   ./scripts/package_release.sh v0.0.1 --only-ext
+#
+# 默认用 Cargo.toml 的 `dist` 瘦身档（LTO + 单编译单元 + strip 符号）编译桌面端，
+# 产物位于 target/dist（带 --target 时为 target/<triple>/dist）。
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TAG="${1:-v0.0.1}"
@@ -16,12 +20,18 @@ SKIP_BUILD=0
 ONLY_APP=0
 ONLY_EXT=0
 RUST_TARGET=""
+# dist: Cargo.toml 的面向分发瘦身档；可用 --profile release 退回普通 release。
+BUILD_PROFILE="${FULLFOLD_BUILD_PROFILE:-dist}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1 ;;
     --only-app) ONLY_APP=1 ;;
     --only-ext) ONLY_EXT=1 ;;
+    --profile)
+      shift
+      BUILD_PROFILE="${1:-}"
+      ;;
     --target)
       shift
       RUST_TARGET="${1:-}"
@@ -40,6 +50,11 @@ if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
 fi
 [[ "$TAG" == v* ]] || TAG="v${TAG}"
 SHORT_VER="${TAG#v}"
+
+if [[ -z "$BUILD_PROFILE" ]]; then
+  echo "Empty build profile" >&2
+  exit 1
+fi
 
 OS="$(uname -s)"
 if [[ "$RUST_TARGET" == "x86_64-apple-darwin" ]]; then
@@ -83,23 +98,24 @@ fi
 # 2. Package macOS .app + .dmg
 if [[ "$ONLY_EXT" -eq 0 && "$OS" == "Darwin" ]]; then
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
-    echo "==> Building Fullfold desktop release binary (${RUST_TARGET:-host})..."
+    echo "==> Building Fullfold desktop binary (profile=${BUILD_PROFILE}, ${RUST_TARGET:-host})..."
     if [[ -n "$RUST_TARGET" ]]; then
-      (cd "$ROOT_DIR" && cargo build --release --locked -p fullfold-app --target "$RUST_TARGET")
+      (cd "$ROOT_DIR" && cargo build --profile "$BUILD_PROFILE" --locked -p fullfold-app --target "$RUST_TARGET")
     else
-      (cd "$ROOT_DIR" && cargo build --release --locked -p fullfold-app)
+      (cd "$ROOT_DIR" && cargo build --profile "$BUILD_PROFILE" --locked -p fullfold-app)
     fi
   fi
 
+  # cargo 把 dist 档放在 target/dist（自定义 profile 目录名即 profile 名）。
   if [[ -n "$RUST_TARGET" ]]; then
-    BIN_PATH="${ROOT_DIR}/target/${RUST_TARGET}/release/fullfold"
+    BIN_PATH="${ROOT_DIR}/target/${RUST_TARGET}/${BUILD_PROFILE}/fullfold"
   else
-    BIN_PATH="${ROOT_DIR}/target/release/fullfold"
+    BIN_PATH="${ROOT_DIR}/target/${BUILD_PROFILE}/fullfold"
   fi
   ICNS_PATH="${ROOT_DIR}/assets/icons/fullfold.icns"
 
   if [[ ! -x "$BIN_PATH" ]]; then
-    echo "Missing release binary at ${BIN_PATH}" >&2
+    echo "Missing ${BUILD_PROFILE} binary at ${BIN_PATH}" >&2
     exit 1
   fi
   if [[ ! -f "$ICNS_PATH" ]]; then
@@ -139,15 +155,19 @@ EOF
   codesign --force --deep --sign - "$APP_DIR"
   ln -s /Applications "${DMG_ROOT}/Applications"
 
+  # 压缩算法：ULMO（LZMA，比 UDZO 小约 15–25%），需要 macOS 10.15+ 才能挂载，
+  # 而 LSMinimumSystemVersion 已是 13.0，下限不受影响。FULLFOLD_DMG_FORMAT 可回退 UDZO。
+  DMG_FORMAT="${FULLFOLD_DMG_FORMAT:-ULMO}"
   DMG_PATH="${OUT_DIR}/Fullfold-${TAG}-macos-${ARCH}.dmg"
   rm -f "$DMG_PATH"
   hdiutil create \
     -volname "Fullfold ${TAG}" \
     -srcfolder "$DMG_ROOT" \
     -ov \
-    -format UDZO \
+    -fs HFS+ \
+    -format "$DMG_FORMAT" \
     "$DMG_PATH" >/dev/null
-  echo "==> Created ${DMG_PATH}"
+  echo "==> Created ${DMG_PATH} (${DMG_FORMAT})"
 fi
 
 # 3. Generate SHA-256 checksums for all artifacts in OUT_DIR

@@ -93,12 +93,12 @@ jobs:
       - name: Build & package macOS Apple Silicon (arm64)
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
-          ./scripts/package_release.sh "${TAG}" --only-app
+          ./scripts/package_release.sh "${TAG}" --only-app --profile dist
 
       - name: Build & package macOS Intel (x86_64)
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
-          ./scripts/package_release.sh "${TAG}" --only-app --target x86_64-apple-darwin
+          ./scripts/package_release.sh "${TAG}" --only-app --profile dist --target x86_64-apple-darwin
 
       - uses: actions/upload-artifact@v4
         with:
@@ -135,14 +135,15 @@ jobs:
           & cargo test --workspace --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
 
-          & cargo build --release --locked -p fullfold-app
+          # 分发用瘦身档：LTO + 单编译单元 + strip 符号（见 Cargo.toml 的 [profile.dist]）。
+          & cargo build --profile dist --locked -p fullfold-app
           if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
           $outDir = "dist/$tag"
           $stage = Join-Path $env:RUNNER_TEMP "fullfold-win-$tag/Fullfold"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/release/fullfold.exe" "$stage/Fullfold.exe"
+          Copy-Item "target/dist/fullfold.exe" "$stage/Fullfold.exe"
           Copy-Item "LICENSE" "$stage/LICENSE"
 
           $zipPath = "$outDir/Fullfold-$tag-windows-x64.zip"
@@ -188,12 +189,12 @@ jobs:
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
           cargo test --workspace --locked
-          cargo build --release --locked -p fullfold-app
+          cargo build --profile dist --locked -p fullfold-app
 
           OUT_DIR="dist/${TAG}"
           STAGE="${RUNNER_TEMP}/fullfold-linux-${TAG}/fullfold-${TAG}-linux-x86_64"
           mkdir -p "${OUT_DIR}" "${STAGE}"
-          cp target/release/fullfold "${STAGE}/fullfold"
+          cp target/dist/fullfold "${STAGE}/fullfold"
           cp assets/icons/fullfold-512.png "${STAGE}/fullfold.png"
           cp LICENSE "${STAGE}/LICENSE"
           tar -czf "${OUT_DIR}/Fullfold-${TAG}-linux-x86_64.tar.gz" -C "${RUNNER_TEMP}/fullfold-linux-${TAG}" "fullfold-${TAG}-linux-x86_64"
