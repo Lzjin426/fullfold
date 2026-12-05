@@ -21,7 +21,7 @@ pub(crate) const MAX_IMAGES: usize = 50;
 /// 文章 Markdown 上限。
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 /// 文章 HTML 上限。
-pub(crate) const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 
 /// 下载或解码后的图片。
 #[derive(Clone)]

@@ -571,7 +571,8 @@ async function handleSaveArticle(): Promise<void> {
       source,
       {
         markdown: article.markdown,
-        html: article.html,
+        // 与右键菜单路径一致：优先整页高保真快照，失败时退回正文片段。
+        html: article.snapshotHtml || article.html,
         text: article.text,
         cover: article.cover,
         inlineImages: article.inlineImages,

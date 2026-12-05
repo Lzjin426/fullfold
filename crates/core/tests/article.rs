@@ -265,7 +265,8 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     assert!(!snapshot.contains("<form"), "{snapshot}");
     assert!(!snapshot.contains("onerror"), "{snapshot}");
     assert!(!snapshot.contains("onclick"), "{snapshot}");
-    assert!(snapshot.contains("files/inline/"), "{snapshot}");
+    assert!(snapshot.contains("inline/"), "{snapshot}");
+    assert!(!snapshot.contains("files/inline/"), "快照内图片应相对 files/ 目录：{snapshot}");
     assert!(snapshot.contains(&server.url("/missing.png")), "{snapshot}");
     assert!(snapshot.contains("class=\"intro\""));
     assert!(snapshot.contains("style=\"color:red\""));
@@ -368,6 +369,91 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     let page = backend.query(&search, Sort::AddedDesc, 0, 10).unwrap();
     assert_eq!(page.total, 1, "索引重建后正文仍可搜索");
     assert!(backend.article(&id).unwrap().text.contains("独特正文短语"));
+}
+
+#[test]
+fn full_document_snapshot_keeps_layout_and_localizes_images() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let cover = server.url("/cover.png");
+    let inline = server.url("/inline.png");
+    let html = format!(
+        r#"<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>整页快照</title>
+<meta http-equiv="refresh" content="0;url=https://tracker.example/">
+<style>body{{margin:0;background:#fdf6ee}} .intro > p{{color:#F25C3B;font-family:"Noto Serif SC",serif}}</style>
+<script>window.track=1</script></head>
+<body class="post"><div class="intro" style="padding:24px" onclick="x()">
+<p>完整版面段落</p>
+<img src="{cover}" srcset="{cover} 2x" width="24" height="18" onerror="alert(1)">
+<img src="{inline}" class="pic">
+<iframe src="https://ads.example/slot"></iframe>
+</div><script src="https://cdn.example/app.js"></script></body></html>"#
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: source(),
+        images: vec![
+            CaptureImage {
+                url: cover,
+                alt: "封面".to_string(),
+                caption: String::new(),
+                width: 24,
+                height: 18,
+                role: "cover".to_string(),
+                data_base64: None,
+            },
+            CaptureImage {
+                url: inline,
+                alt: "内联".to_string(),
+                caption: String::new(),
+                width: 12,
+                height: 12,
+                role: "inline".to_string(),
+                data_base64: None,
+            },
+        ],
+        article: Some(CaptureArticle {
+            markdown: "# 整页快照\n\n完整版面段落\n".to_string(),
+            html,
+            text: String::new(),
+            reading_min: 1,
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1, "{report:?}");
+    let dir = dir_of(&library, &report.items[0]);
+    let snapshot = fs::read_to_string(dir.join("files/snapshot.html")).unwrap();
+
+    // 文档骨架与样式必须保留，否则断网打开只剩裸文字。
+    assert!(snapshot.starts_with("<!doctype html>"), "{snapshot}");
+    assert!(snapshot.contains("<head>"), "{snapshot}");
+    assert!(snapshot.contains("<title>整页快照</title>"), "{snapshot}");
+    assert!(snapshot.contains("body{margin:0"), "{snapshot}");
+    assert!(snapshot.contains(".intro > p"), "{snapshot}");
+    assert!(snapshot.contains(r#"class="post""#), "{snapshot}");
+    assert!(snapshot.contains(r#"class="intro" style="padding:24px""#), "{snapshot}");
+
+    // 活动内容与追踪构造必须剔除。
+    assert!(!snapshot.contains("<script"), "{snapshot}");
+    assert!(!snapshot.contains("window.track"), "{snapshot}");
+    assert!(!snapshot.contains("onclick"), "{snapshot}");
+    assert!(!snapshot.contains("onerror"), "{snapshot}");
+    assert!(!snapshot.contains("http-equiv"), "{snapshot}");
+    assert!(!snapshot.contains("<iframe"), "{snapshot}");
+    assert!(!snapshot.contains("srcset"), "{snapshot}");
+
+    // 已下载图片改成本地相对路径。
+    assert!(snapshot.contains("src=\"cover.png\""), "{snapshot}");
+    assert!(snapshot.contains("inline/"), "{snapshot}");
+    assert!(!snapshot.contains("files/cover"), "{snapshot}");
+    assert!(!snapshot.contains(&server.url("/cover.png")), "{snapshot}");
+    assert!(!snapshot.contains(&server.url("/inline.png")), "{snapshot}");
+
+    let _ = fs::remove_dir_all(&library);
 }
 
 #[test]

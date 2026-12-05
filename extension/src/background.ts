@@ -271,7 +271,8 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
 
     const rawPayload = buildArticlePayload(source, {
       markdown: article.markdown,
-      html: article.html,
+      // 优先使用整页高保真快照；旧页面或快照失败时退回正文片段。
+      html: article.snapshotHtml || article.html,
       text: article.text,
       cover: article.cover,
       inlineImages: article.inlineImages,

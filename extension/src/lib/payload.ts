@@ -11,7 +11,7 @@ import type { CollectedPageImage } from './collect';
 export const MAX_IMAGES_PER_CAPTURE = 50;
 export const MAX_BODY_BYTES = 64 * 1024 * 1024;
 export const MAX_MARKDOWN_BYTES = 1024 * 1024;
-export const MAX_HTML_BYTES = 4 * 1024 * 1024;
+export const MAX_HTML_BYTES = 16 * 1024 * 1024;
 
 export interface CaptureOptions {
   tags?: string[];
@@ -128,7 +128,7 @@ export function checkPayloadLimits(payload: CapturePayload): string | null {
       return '文章 Markdown 超过 1MB，已停止发送。';
     }
     if (utf8Bytes(payload.article.html) > MAX_HTML_BYTES) {
-      return '文章 HTML 超过 4MB，已停止发送。';
+      return '文章 HTML 超过 16MB，已停止发送。';
     }
   }
   if (utf8Bytes(JSON.stringify(payload)) > MAX_BODY_BYTES) {

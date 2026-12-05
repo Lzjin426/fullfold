@@ -1,0 +1,340 @@
+//! 启动即落盘的本地日志与崩溃钩子（纯标准库，无第三方依赖）。
+//!
+//! 目标：Windows 以 GUI 子系统运行时没有控制台，闪退后无处可查。这里在
+//! `main` 的最早阶段创建日志文件，并注册 `panic::set_hook`，把 panic 信息、
+//! 位置与线程名写盘后再交回原钩子。
+//!
+//! 目录约定：
+//! - `FULLFOLD_LOG_DIR` 显式覆盖（测试隔离用），优先级最高；
+//! - Windows：`%LOCALAPPDATA%\fullfold\logs`；
+//! - macOS：`~/Library/Logs/fullfold`；
+//! - Linux/其它 Unix：`$XDG_STATE_HOME/fullfold/logs`，缺省 `~/.local/state/fullfold/logs`。
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::panic::{self, PanicHookInfo};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct Logger {
+    file: File,
+}
+
+static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
+
+/// 写一行日志；初始化失败时静默丢弃（日志不能反过来拖垮启动）。
+pub(crate) fn line(level: &str, message: &str) {
+    let Some(logger) = LOGGER.get() else {
+        return;
+    };
+    if let Ok(mut guard) = logger.lock() {
+        let _ = append_line(&mut guard.file, level, message);
+    }
+}
+
+/// 在进程最早阶段安装日志与 panic 钩子；重复调用无副作用。
+pub(crate) fn install() {
+    if LOGGER.get().is_some() {
+        return;
+    }
+    let dir = resolve_dir(std::env::var_os("FULLFOLD_LOG_DIR"));
+    let Ok(path) = init_at(&dir) else {
+        return;
+    };
+    // panic 钩子只依赖路径，和全局 logger 解耦，测试可单独验证。
+    install_panic_hook(path.clone());
+    line(
+        "INFO",
+        &format!(
+            "fullfold {} 启动 pid={} log={}",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id(),
+            path.display()
+        ),
+    );
+}
+
+/// 解析日志目录：显式覆盖 > 平台默认目录 > 临时目录。
+pub(crate) fn resolve_dir(explicit: Option<OsString>) -> PathBuf {
+    if let Some(dir) = explicit.filter(|value| !value.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let target = if cfg!(target_os = "windows") {
+        Target::Windows
+    } else if cfg!(target_os = "macos") {
+        Target::MacOs
+    } else {
+        Target::Linux
+    };
+    default_dir_for(
+        target,
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("HOME"),
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::temp_dir(),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+/// 与平台无关的目录推导，便于单测覆盖三种系统。
+fn default_dir_for(
+    target: Target,
+    local_appdata: Option<OsString>,
+    home: Option<OsString>,
+    xdg_state_home: Option<OsString>,
+    temp: PathBuf,
+) -> PathBuf {
+    let local_appdata = local_appdata.filter(|value| !value.is_empty());
+    let xdg_state_home = xdg_state_home.filter(|value| !value.is_empty());
+    let home_path = home.filter(|value| !value.is_empty()).map(PathBuf::from);
+    match target {
+        Target::Windows => {
+            let base = local_appdata
+                .map(PathBuf::from)
+                .or_else(|| home_path.map(|home| home.join("AppData").join("Local")))
+                .unwrap_or_else(|| temp.join("fullfold"));
+            base.join("fullfold").join("logs")
+        }
+        Target::MacOs => home_path
+            .map(|home| home.join("Library").join("Logs").join("fullfold"))
+            .unwrap_or_else(|| temp.join("fullfold-logs")),
+        Target::Linux => {
+            let base = xdg_state_home
+                .map(PathBuf::from)
+                .or_else(|| home_path.map(|home| home.join(".local").join("state")))
+                .unwrap_or_else(|| temp.join("fullfold-state"));
+            base.join("fullfold").join("logs")
+        }
+    }
+}
+
+/// 创建目录、追加打开 `fullfold.log`，并安装全局 logger。
+fn init_at(dir: &Path) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join("fullfold.log");
+    let file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let _ = LOGGER.set(Mutex::new(Logger { file }));
+    Ok(path)
+}
+
+fn install_panic_hook(path: PathBuf) {
+    let previous = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        append_panic(&path, info);
+        previous(info);
+    }));
+}
+
+/// 把 panic 的线程名、位置与载荷追加到指定日志文件。
+pub(crate) fn append_panic(path: &Path, info: &PanicHookInfo<'_>) {
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let _ = append_line(&mut file, "PANIC", &panic_entry(info));
+}
+
+fn panic_entry(info: &PanicHookInfo<'_>) -> String {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("<unnamed>");
+    let payload = panic_payload(info);
+    let location = info
+        .location()
+        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+        .unwrap_or_else(|| "<unknown>".to_string());
+    format!("thread={name} at {location}: {payload}")
+}
+
+fn panic_payload(info: &PanicHookInfo<'_>) -> String {
+    if let Some(text) = info.payload().downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = info.payload().downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "<non-string panic payload>".to_string()
+    }
+}
+
+fn append_line(file: &mut File, level: &str, message: &str) -> std::io::Result<()> {
+    writeln!(
+        file,
+        "{} {:<5} {}",
+        timestamp_utc(),
+        level,
+        message.replace('\n', "\\n")
+    )?;
+    file.flush()
+}
+
+/// UTC 时间戳（秒级），不引入 chrono 等依赖。
+fn timestamp_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// Howard Hinnant 的 days -> (y, m, d) 算法，避免时区/闰年特判。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    // 父模块若引入 gpui 的 `test` 宏会遮蔽内置 `#[test]`；此处只用限定路径。
+    use std::ffi::OsString;
+    use std::fs::{self, File, OpenOptions};
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "fullfold-logtest-{tag}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    fn open_append(dir: &Path) -> (PathBuf, File) {
+        fs::create_dir_all(dir).expect("创建测试目录");
+        let path = dir.join("fullfold.log");
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .expect("打开日志");
+        (path, file)
+    }
+
+    #[test]
+    fn resolves_platform_defaults() {
+        let temp = PathBuf::from("T:/tmp");
+        let win = super::default_dir_for(
+            super::Target::Windows,
+            Some(OsString::from("C:/Users/x/AppData/Local")),
+            Some(OsString::from("C:/Users/x")),
+            None,
+            temp.clone(),
+        );
+        assert_eq!(
+            win,
+            PathBuf::from("C:/Users/x/AppData/Local/fullfold/logs")
+        );
+
+        let mac = super::default_dir_for(
+            super::Target::MacOs,
+            None,
+            Some(OsString::from("/Users/x")),
+            None,
+            temp.clone(),
+        );
+        assert_eq!(mac, PathBuf::from("/Users/x/Library/Logs/fullfold"));
+
+        let linux = super::default_dir_for(
+            super::Target::Linux,
+            None,
+            Some(OsString::from("/home/x")),
+            Some(OsString::from("/home/x/.state")),
+            temp.clone(),
+        );
+        assert_eq!(linux, PathBuf::from("/home/x/.state/fullfold/logs"));
+
+        let fallback = super::default_dir_for(super::Target::Linux, None, None, None, temp.clone());
+        assert!(fallback.ends_with("fullfold/logs"));
+
+        // 空字符串环境变量按未设置处理，不能生成相对路径。
+        let win_empty = super::default_dir_for(
+            super::Target::Windows,
+            Some(OsString::new()),
+            Some(OsString::from("C:/Users/x")),
+            None,
+            temp.clone(),
+        );
+        assert_eq!(
+            win_empty,
+            PathBuf::from("C:/Users/x/AppData/Local/fullfold/logs")
+        );
+        let linux_empty = super::default_dir_for(
+            super::Target::Linux,
+            None,
+            Some(OsString::from("/home/x")),
+            Some(OsString::new()),
+            temp,
+        );
+        assert_eq!(linux_empty, PathBuf::from("/home/x/.local/state/fullfold/logs"));
+    }
+
+    #[test]
+    fn explicit_override_wins() {
+        let dir = super::resolve_dir(Some(OsString::from("C:/temp/custom-logs")));
+        assert_eq!(dir, PathBuf::from("C:/temp/custom-logs"));
+        // 空值视为未设置，退回平台默认。
+        let dir = super::resolve_dir(Some(std::ffi::OsString::new()));
+        assert!(!dir.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn writes_lines_and_escapes_newlines() {
+        let dir = unique_dir("append");
+        let (path, mut file) = open_append(&dir);
+        super::append_line(&mut file, "INFO", "第一条").expect("写日志");
+        super::append_line(&mut file, "WARN", "第二条\n带换行").expect("写日志");
+        let text = fs::read_to_string(&path).expect("读取日志");
+        assert!(text.contains("第一条"), "{text}");
+        assert!(text.contains("WARN"), "{text}");
+        assert!(text.contains("第二条\\n带换行"), "换行应转义为一行：{text}");
+        // 时间戳是 20 个字符的 ISO-8601 UTC。
+        assert!(text.starts_with("20"), "{text}");
+        assert!(text.contains("T") && text.contains("Z"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panic_hook_records_thread_and_location() {
+        let dir = unique_dir("panic");
+        let (path, file) = open_append(&dir);
+        drop(file);
+        let previous = std::panic::take_hook();
+        super::install_panic_hook(path.clone());
+        let handle = std::thread::Builder::new()
+            .name("worker-test".to_string())
+            .spawn(|| {
+                let _ = std::panic::catch_unwind(|| panic!("模拟崩溃 payload"));
+            })
+            .expect("启动测试线程");
+        let _ = handle.join();
+        std::panic::set_hook(previous);
+        let text = fs::read_to_string(&path).expect("读取日志");
+        assert!(text.contains("PANIC"), "{text}");
+        assert!(text.contains("thread=worker-test"), "{text}");
+        assert!(text.contains("模拟崩溃 payload"), "{text}");
+        assert!(text.contains("logging.rs"), "{text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

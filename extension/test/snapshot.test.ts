@@ -1,0 +1,143 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { buildSnapshotDocument } from '../src/lib/snapshot';
+import { extractArticleFromHtml } from '../src/lib/article';
+
+const PAGE = `<!doctype html>
+<html lang="zh"><head>
+<meta charset="utf-8">
+<title>快照测试</title>
+<meta http-equiv="refresh" content="0;url=https://tracker.example/">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { margin: 0; background: #fdf6ee; font-family: "Noto Serif SC", serif; }
+  .hero > p { color: #F25C3B; line-height: 1.8; }
+  .hero { padding: 24px; }
+</style>
+<script>window.__track = 1;</script>
+</head>
+<body class="post">
+  <div id="webclipper-inpage-btn" class="webclipper-inpage-btn" style="position: fixed !important; z-index: 2147483647 !important;">
+    <img src="https://track.example.com/overlay.png" alt="注入浮层图">保存
+  </div>
+  <div class="hero" style="border:1px solid #eee">
+    <p onclick="steal()">正文第一段 <a href="javascript:alert(1)">点我</a></p>
+    <img id="photo" src="https://cdn.example.com/a.jpg" srcset="https://cdn.example.com/a@2x.jpg 2x" width="800" height="600">
+    <img id="pixel" src="https://track.example.com/p.gif" width="1" height="1">
+  </div>
+  <iframe src="https://ads.example.com/slot"></iframe>
+  <script src="https://cdn.example.com/app.js"></script>
+</body></html>`;
+
+function loadPage(): Document {
+  document.open();
+  document.write(PAGE);
+  document.close();
+  return document;
+}
+
+describe('高保真离线快照', () => {
+  it('保留文档结构、样式表与类名', () => {
+    const doc = loadPage();
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html.startsWith('<!doctype html>')).toBe(true);
+    expect(snapshot.html).toContain('<head>');
+    expect(snapshot.html).toContain('<title>快照测试</title>');
+    expect(snapshot.html).toContain('data-fullfold-snapshot');
+    expect(snapshot.html).toMatch(/background:\s*(#fdf6ee|rgb\(253, 246, 238\))/);
+    expect(snapshot.html).toContain('.hero > p');
+    expect(snapshot.html).toContain('class="post"');
+    expect(snapshot.html).toContain('class="hero"');
+    expect(snapshot.html).toContain('style="border:1px solid #eee"');
+    expect(snapshot.html).toContain('<meta charset="utf-8">');
+  });
+
+  it('剔除脚本、事件属性、追踪像素与嵌入节点', () => {
+    const doc = loadPage();
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html).not.toContain('<script');
+    expect(snapshot.html).not.toContain('__track');
+    expect(snapshot.html).not.toContain('onclick');
+    expect(snapshot.html).not.toContain('javascript:');
+    expect(snapshot.html).not.toContain('<iframe');
+    expect(snapshot.html).not.toContain('http-equiv');
+    expect(snapshot.html).not.toContain('pixel');
+    expect(snapshot.html).not.toContain('webclipper');
+  });
+
+  it('先配对所有图片再删除注入浮层，正文图不会错位', () => {
+    const doc = loadPage();
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/a.jpg"');
+    expect(snapshot.html).not.toContain('overlay.png');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/a.jpg']);
+  });
+
+  it('拦截实体/控制符混淆的危险协议与行内表达式', () => {
+    const doc = loadPage();
+    const link = doc.createElement('a');
+    link.setAttribute('href', '&#106;avascript:alert(1)');
+    link.textContent = '链接';
+    const styled = doc.createElement('div');
+    styled.setAttribute('style', 'width:expression(alert(1))');
+    doc.body.append(link, styled);
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html.toLowerCase()).not.toContain('javascript:');
+    expect(snapshot.html.toLowerCase()).not.toContain('expression(');
+    expect(snapshot.html).toContain('链接');
+  });
+
+  it('浮层图与正文同 URL 时不会误删正文图', () => {
+    document.open();
+    document.write(`<html><body>
+      <div id="webclipper-inpage-btn" style="position: fixed !important; z-index: 2147483647 !important;">
+        <img src="https://cdn.example.com/a.jpg">
+      </div>
+      <article><img class="real" src="https://cdn.example.com/a.jpg"></article>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/a.jpg']);
+    expect(snapshot.html).toContain('class="real"');
+    expect(snapshot.html).not.toContain('webclipper');
+  });
+
+  it('超大数字实体不会抛 RangeError', () => {
+    const doc = loadPage();
+    const link = doc.createElement('a');
+    link.setAttribute('href', '&#99999999999999999999;avascript:alert(1)');
+    link.textContent = '超大实体';
+    doc.body.appendChild(link);
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html).toContain('超大实体');
+    expect(snapshot.html.toLowerCase()).not.toContain('javascript:');
+  });
+
+  it('把图片改成绝对地址并去掉 srcset', () => {
+    const doc = loadPage();
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/a.jpg"');
+    expect(snapshot.html).not.toContain('srcset');
+    expect(snapshot.html).not.toContain('a@2x.jpg');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/a.jpg']);
+  });
+});
+
+describe('正文剪藏附带快照', () => {
+  it('提取结果带上整页快照并把快照图片并入下载清单', async () => {
+    const body = Array.from({ length: 12 })
+      .map((_, i) => `<p>第 ${i + 1} 段：这是用于验证正文提取长度的示例文字，内容足够长以便提取器判定为文章主体。</p>`)
+      .join('');
+    const page = `<!doctype html><html><head><title>带快照的文章</title>
+      <style>body{background:#fafafa} article{max-width:720px;margin:0 auto}</style></head>
+      <body><article><h1>带快照的文章</h1>${body}
+      <img src="https://cdn.example.com/body.jpg" alt="配图"></article></body></html>`;
+    const result = await extractArticleFromHtml('https://example.com/p/snap', '带快照的文章', page);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.snapshotHtml).toBeTruthy();
+    expect(result.article.snapshotHtml).toContain('<html');
+    expect(result.article.snapshotHtml).toContain('带快照的文章');
+    expect(result.article.inlineImages).toContain('https://cdn.example.com/body.jpg');
+  });
+});

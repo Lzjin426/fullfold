@@ -381,7 +381,7 @@ impl AppView {
             }
         }
 
-        area
+        area.image_cache(self.image_cache.clone())
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> Div {
@@ -1132,6 +1132,7 @@ impl AppView {
         let thumb = self.thumb_for(&id, 512);
         let drag_payload = self.make_drag_payload(&id, &item.title);
         let drag_thumb = thumb.clone();
+        let ghost_cache = self.image_cache.clone();
         let drag_bg = placeholder_bg;
         let drag_border = p.card_border;
         let drag_badge = p.badge;
@@ -1148,8 +1149,12 @@ impl AppView {
         };
         let base_inner = if is_article {
             // 文章卡：封面（有则用）+ 底部标题两行截断与来源行；尺寸与图片卡一致。
-            let cover = article_meta.as_ref().and_then(|m| m.cover.clone());
-            let has_cover = cover.is_some();
+            // 一律使用 512 静态缩略图：绝不把 cover.gif 等动图原图喂进列表解码（数百帧会吃 GB 内存）。
+            let has_cover = article_meta
+                .as_ref()
+                .and_then(|m| m.cover.as_ref())
+                .is_some();
+            let cover = if has_cover { thumb.clone() } else { None };
             let mut meta_parts: Vec<String> = Vec::new();
             if let Some(m) = &article_meta {
                 if let Some(site) = site_name(m.source_url.as_deref()) {
@@ -1328,6 +1333,7 @@ impl AppView {
                     border: drag_border,
                     badge: drag_badge,
                     count: d.ids.len(),
+                    image_cache: ghost_cache.clone(),
                 })
             })
             .on_hover(cx.listener({
@@ -1380,6 +1386,7 @@ impl AppView {
         let thumb = self.thumb_for(&id, 512);
         let drag_payload = self.make_drag_payload(&id, &item.title);
         let drag_thumb = thumb.clone();
+        let ghost_cache = self.image_cache.clone();
         let drag_bg = thumb_color;
         let drag_border = p.card_border;
         let drag_badge = p.badge;
@@ -1464,6 +1471,7 @@ impl AppView {
                     border: drag_border,
                     badge: drag_badge,
                     count: d.ids.len(),
+                    image_cache: ghost_cache.clone(),
                 })
             })
             .on_hover(cx.listener({

@@ -56,10 +56,14 @@ impl AppView {
         let block_w = (img_w * fit_scale * zoom).clamp(80.0, 6000.0);
         let block_h = (img_h * fit_scale * zoom).clamp(80.0, 6000.0);
 
-        // 优先加载库内无损原图，未就绪时平滑回退 1024px 缩略图
-        let display_path = self
-            .original_for_preview(&item.id)
-            .or_else(|| self.thumb_for(&item.id, 1024));
+        // 静态图优先加载库内无损原图，未就绪时回退 1024px 缩略图；
+        // 动图（GIF/WebP/APNG）只用静态首帧缩略图，避免 GPUI 全帧解码吃掉数百 MB。
+        let display_path = if crate::is_animated_ext(&item.ext) {
+            self.thumb_for(&item.id, 1024)
+        } else {
+            self.original_for_preview(&item.id)
+                .or_else(|| self.thumb_for(&item.id, 1024))
+        };
 
         let counter = format!("{} / {}", index + 1, total);
         let zoom_pct = format!("{}%", (zoom * 100.0).round() as u32);
@@ -317,6 +321,7 @@ impl AppView {
                                             img(path.as_path())
                                                 .size_full()
                                                 .object_fit(ObjectFit::Contain)
+                                                .image_cache(&self.image_cache)
                                         })),
                                 )
                                 .child(

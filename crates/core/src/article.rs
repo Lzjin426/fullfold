@@ -126,6 +126,12 @@ pub(crate) fn rewrite_markdown_urls(markdown: &str, mapping: &HashMap<String, St
     out
 }
 
+/// 快照文件位于条目的 `files/` 目录内，`img src` 必须相对它解析，
+/// 因此去掉本地相对路径的 `files/` 前缀，避免浏览器解析成 `files/files/...`。
+pub(crate) fn snapshot_relative(local: &str) -> &str {
+    local.strip_prefix("files/").unwrap_or(local)
+}
+
 /// 用 ammonia 清洗整页 HTML，并把已下载图片的 src 重写成本地相对路径。
 pub(crate) fn sanitize_html(
     source_html: &str,
@@ -147,7 +153,7 @@ pub(crate) fn sanitize_html(
                         .or_else(|| map.get(&resolved))
                         .or_else(|| map.get(&normalized));
                     if let Some(local) = local {
-                        return Some(Cow::Owned(local.clone()));
+                        return Some(Cow::Owned(snapshot_relative(local).to_string()));
                     }
                 } else if attribute == "srcset" || attribute == "sizes" {
                     return None;

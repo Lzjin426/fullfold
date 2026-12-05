@@ -12,6 +12,7 @@
 
 import Defuddle from 'defuddle/full';
 import { upgradeImageUrl } from './imageFetch';
+import { buildSnapshotDocument } from './snapshot';
 
 export interface ExtractedArticle {
   title: string;
@@ -25,6 +26,8 @@ export interface ExtractedArticle {
   text: string;
   inlineImages: string[];
   wordCount: number;
+  /** 高保真离线快照（完整文档，保留 head/style/类名）。 */
+  snapshotHtml?: string;
 }
 
 export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
@@ -460,11 +463,13 @@ export function extractArticleFromLiveDocument(liveDoc: Document, win: Window): 
     // X / Twitter 优先走专用提取器，完整捕获推文流与高清配图
     const xPost = extractXPostFromDocument(pageUrl, pageTitle, liveDoc);
     if (xPost) {
-      return { ok: true, article: xPost };
+      return { ok: true, article: attachSnapshot(xPost, liveDoc, pageUrl) };
     }
 
     const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl);
-    return runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle);
+    const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle);
+    if (result.ok) attachSnapshot(result.article, liveDoc, pageUrl);
+    return result;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { ok: false, error: `正文提取失败：${detail}` };
@@ -488,11 +493,35 @@ export async function extractArticleFromHtml(
     }
 
     const doc = new DOMParser().parseFromString(normalizedHtml, 'text/html');
-    return runDefuddleOnDocument(doc, pageUrl, pageTitle);
+    const result = runDefuddleOnDocument(doc, pageUrl, pageTitle);
+    if (result.ok) attachSnapshot(result.article, doc, pageUrl);
+    return result;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { ok: false, error: `正文提取失败：${detail}` };
   }
+}
+
+/**
+ * 在正文提取结果上附加整页快照，并把快照里的图片并入下载清单，
+ * 保证快照中的 `<img src>` 与桥下载后写入的本地文件一一对应。
+ * 快照失败不影响正文剪藏。
+ */
+function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: string): ExtractedArticle {
+  try {
+    const snapshot = buildSnapshotDocument(liveDoc, pageUrl);
+    article.snapshotHtml = snapshot.html;
+    const merged: string[] = [];
+    // 正文配图优先占用 50 张下载名额，导航/头像图不能把正文图挤掉。
+    for (const url of [...article.inlineImages, ...snapshot.images]) {
+      if (url && !merged.includes(url)) merged.push(url);
+    }
+    article.inlineImages = merged;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(`[fullfold] 离线快照生成失败，回退正文 HTML：${detail}`);
+  }
+  return article;
 }
 
 function runDefuddleOnDocument(
