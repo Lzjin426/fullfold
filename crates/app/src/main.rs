@@ -260,6 +260,8 @@ pub(crate) struct DragThumbGhost {
     pub border: Hsla,
     pub badge: Hsla,
     pub count: usize,
+    /// 缩略图走有界缓存，拖拽时也不碰全局无界资产缓存。
+    pub image_cache: Entity<image_cache::BudgetedImageCache>,
 }
 
 impl Render for DragThumbGhost {
@@ -281,9 +283,12 @@ impl Render for DragThumbGhost {
                 inset: false,
             }])
             .children(
-                self.thumb
-                    .as_ref()
-                    .map(|p| img(p.as_path()).size_full().object_fit(ObjectFit::Cover)),
+                self.thumb.as_ref().map(|p| {
+                    img(p.as_path())
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .image_cache(&self.image_cache)
+                }),
             );
         if self.count > 1 {
             box_el = box_el.child(
@@ -961,6 +966,8 @@ impl AppView {
         self.bg.root = Some(info.root.clone());
         self.lib = Some(info.clone());
         self.thumbs.clear();
+        self.image_cache.update(cx, |cache, cx| cache.clear(window, cx));
+        self.pending_image_releases.clear();
         self.orig_cache.clear();
         self.orig_pending.clear();
         self.items = Rc::new(Vec::new());

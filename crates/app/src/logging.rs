@@ -92,7 +92,9 @@ fn default_dir_for(
     xdg_state_home: Option<OsString>,
     temp: PathBuf,
 ) -> PathBuf {
-    let home_path = home.map(PathBuf::from);
+    let local_appdata = local_appdata.filter(|value| !value.is_empty());
+    let xdg_state_home = xdg_state_home.filter(|value| !value.is_empty());
+    let home_path = home.filter(|value| !value.is_empty()).map(PathBuf::from);
     match target {
         Target::Windows => {
             let base = local_appdata
@@ -263,8 +265,29 @@ mod tests {
         );
         assert_eq!(linux, PathBuf::from("/home/x/.state/fullfold/logs"));
 
-        let fallback = super::default_dir_for(super::Target::Linux, None, None, None, temp);
+        let fallback = super::default_dir_for(super::Target::Linux, None, None, None, temp.clone());
         assert!(fallback.ends_with("fullfold/logs"));
+
+        // 空字符串环境变量按未设置处理，不能生成相对路径。
+        let win_empty = super::default_dir_for(
+            super::Target::Windows,
+            Some(OsString::new()),
+            Some(OsString::from("C:/Users/x")),
+            None,
+            temp.clone(),
+        );
+        assert_eq!(
+            win_empty,
+            PathBuf::from("C:/Users/x/AppData/Local/fullfold/logs")
+        );
+        let linux_empty = super::default_dir_for(
+            super::Target::Linux,
+            None,
+            Some(OsString::from("/home/x")),
+            Some(OsString::new()),
+            temp,
+        );
+        assert_eq!(linux_empty, PathBuf::from("/home/x/.local/state/fullfold/logs"));
     }
 
     #[test]

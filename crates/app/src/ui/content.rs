@@ -1132,6 +1132,7 @@ impl AppView {
         let thumb = self.thumb_for(&id, 512);
         let drag_payload = self.make_drag_payload(&id, &item.title);
         let drag_thumb = thumb.clone();
+        let ghost_cache = self.image_cache.clone();
         let drag_bg = placeholder_bg;
         let drag_border = p.card_border;
         let drag_badge = p.badge;
@@ -1332,6 +1333,7 @@ impl AppView {
                     border: drag_border,
                     badge: drag_badge,
                     count: d.ids.len(),
+                    image_cache: ghost_cache.clone(),
                 })
             })
             .on_hover(cx.listener({
@@ -1384,6 +1386,7 @@ impl AppView {
         let thumb = self.thumb_for(&id, 512);
         let drag_payload = self.make_drag_payload(&id, &item.title);
         let drag_thumb = thumb.clone();
+        let ghost_cache = self.image_cache.clone();
         let drag_bg = thumb_color;
         let drag_border = p.card_border;
         let drag_badge = p.badge;
@@ -1468,6 +1471,7 @@ impl AppView {
                     border: drag_border,
                     badge: drag_badge,
                     count: d.ids.len(),
+                    image_cache: ghost_cache.clone(),
                 })
             })
             .on_hover(cx.listener({

@@ -17,13 +17,15 @@ const PAGE = `<!doctype html>
 <script>window.__track = 1;</script>
 </head>
 <body class="post">
+  <div id="webclipper-inpage-btn" class="webclipper-inpage-btn" style="position: fixed !important; z-index: 2147483647 !important;">
+    <img src="https://track.example.com/overlay.png" alt="注入浮层图">保存
+  </div>
   <div class="hero" style="border:1px solid #eee">
     <p onclick="steal()">正文第一段 <a href="javascript:alert(1)">点我</a></p>
     <img id="photo" src="https://cdn.example.com/a.jpg" srcset="https://cdn.example.com/a@2x.jpg 2x" width="800" height="600">
     <img id="pixel" src="https://track.example.com/p.gif" width="1" height="1">
   </div>
   <iframe src="https://ads.example.com/slot"></iframe>
-  <div id="webclipper-inpage-btn" class="webclipper-inpage-btn" style="position: fixed !important; z-index: 2147483647 !important;">保存</div>
   <script src="https://cdn.example.com/app.js"></script>
 </body></html>`;
 
@@ -61,6 +63,28 @@ describe('高保真离线快照', () => {
     expect(snapshot.html).not.toContain('http-equiv');
     expect(snapshot.html).not.toContain('pixel');
     expect(snapshot.html).not.toContain('webclipper');
+  });
+
+  it('先配对所有图片再删除注入浮层，正文图不会错位', () => {
+    const doc = loadPage();
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/a.jpg"');
+    expect(snapshot.html).not.toContain('overlay.png');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/a.jpg']);
+  });
+
+  it('拦截实体/控制符混淆的危险协议与行内表达式', () => {
+    const doc = loadPage();
+    const link = doc.createElement('a');
+    link.setAttribute('href', '&#106;avascript:alert(1)');
+    link.textContent = '链接';
+    const styled = doc.createElement('div');
+    styled.setAttribute('style', 'width:expression(alert(1))');
+    doc.body.append(link, styled);
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html.toLowerCase()).not.toContain('javascript:');
+    expect(snapshot.html.toLowerCase()).not.toContain('expression(');
+    expect(snapshot.html).toContain('链接');
   });
 
   it('把图片改成绝对地址并去掉 srcset', () => {

@@ -8,20 +8,26 @@ use std::collections::HashMap;
 
 use crate::article::{normalize_url, resolve_url};
 
-/// 整段删除（含内容）的标签。
+/// 整段删除（含内容）的普通标签。
 const DROP_TAGS: &[&str] = &[
-    "script",
     "noscript",
     "base",
-    "iframe",
     "object",
     "embed",
     "applet",
     "frame",
     "frameset",
-    "noframes",
     "template",
+    "foreignobject",
+    "animate",
+    "set",
+    "handler",
+    "listener",
 ];
+
+/// 内容按原始文本处理、整段丢弃的标签：必须用 `find_raw_close` 定位结束标签，
+/// 不能按嵌套深度扫描（脚本字符串里的 `<script>` 会让深度永不归零，吞掉正文）。
+const RAW_DROP_TAGS: &[&str] = &["script", "iframe", "noframes", "xmp", "plaintext"];
 
 /// 去掉标签但保留内容的元素：离线快照里表单无法提交，留着只会误导。
 const UNWRAP_TAGS: &[&str] = &["form"];
@@ -58,6 +64,8 @@ pub(crate) fn sanitize(
     let mut i = 0usize;
     // 正在整段删除的标签与嵌套深度。
     let mut dropping: Option<(String, usize)> = None;
+    // 处于 `<svg>` / `<math>` 外域命名空间内时，不能把 `<title>` 等当 HTML raw text。
+    let mut foreign_depth = 0usize;
 
     while i < len {
         let Some(rel) = source_html[i..].find('<') else {
@@ -132,6 +140,17 @@ pub(crate) fn sanitize(
             continue;
         }
 
+        if RAW_DROP_TAGS.contains(&lower.as_str()) {
+            if tag.end || tag.self_closing || VOID_TAGS.contains(&lower.as_str()) {
+                continue;
+            }
+            i = match find_raw_close(source_html, i, &lower) {
+                Some((_, after)) => after,
+                None => len,
+            };
+            continue;
+        }
+
         if DROP_TAGS.contains(&lower.as_str()) {
             if tag.end || tag.self_closing || VOID_TAGS.contains(&lower.as_str()) {
                 continue;
@@ -145,6 +164,9 @@ pub(crate) fn sanitize(
         }
 
         if tag.end {
+            if matches!(lower.as_str(), "svg" | "math") {
+                foreign_depth = foreign_depth.saturating_sub(1);
+            }
             out.push_str("</");
             out.push_str(&tag.name);
             out.push('>');
@@ -162,13 +184,17 @@ pub(crate) fn sanitize(
         }
 
         // 原始文本元素：`<style>` 保留排版但清洗 CSS，其余原样保留内容。
-        if RAW_TEXT_TAGS.contains(&lower.as_str()) {
+        // 外域命名空间（SVG/MathML）里的 `<title>` 不能透出 `<script>`，按普通标签处理；
+        // 起始标签本身也必须走属性过滤，避免 `<style onload=...>` 这类事件注入。
+        let raw_text = RAW_TEXT_TAGS.contains(&lower.as_str())
+            && !(foreign_depth > 0 && matches!(lower.as_str(), "title" | "textarea"));
+        if raw_text {
             let close = find_raw_close(source_html, i, &lower);
             let (content, after) = match close {
                 Some((s, e)) => (&source_html[i..s], e),
                 None => (&source_html[i..], len),
             };
-            push_open_tag(&mut out, &tag);
+            push_open_tag_with(&mut out, &tag, &lower, &ctx);
             if lower == "style" {
                 out.push_str(&sanitize_css(content));
             } else {
@@ -181,6 +207,9 @@ pub(crate) fn sanitize(
             continue;
         }
 
+        if matches!(lower.as_str(), "svg" | "math") && !tag.self_closing {
+            foreign_depth += 1;
+        }
         push_open_tag_with(&mut out, &tag, &lower, &ctx);
     }
 
@@ -194,14 +223,94 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn local_image(&self, value: &str) -> Option<String> {
-        let resolved = resolve_url(self.base, value);
-        let normalized = normalize_url(Some(value));
-        self.mapping
-            .get(value)
-            .or_else(|| self.mapping.get(&resolved))
-            .or_else(|| self.mapping.get(&normalized))
-            .map(|local| crate::article::snapshot_relative(local).to_string())
+        // 序列化 HTML 里的 `&amp;` 必须按浏览器规则先解码，否则带多个查询参数的
+        // 图床地址（微信/X/CDN 签名）永远匹配不上 mapping 里的原始 URL。
+        let decoded = decode_entities(value);
+        for candidate in [decoded.as_str(), value] {
+            let resolved = resolve_url(self.base, candidate);
+            let normalized = normalize_url(Some(candidate));
+            let hit = self
+                .mapping
+                .get(candidate)
+                .or_else(|| self.mapping.get(&resolved))
+                .or_else(|| self.mapping.get(&normalized));
+            if let Some(local) = hit {
+                return Some(crate::article::snapshot_relative(local).to_string());
+            }
+        }
+        None
     }
+}
+
+/// HTML 实体解码：命名实体、十进制与十六进制数字实体。
+/// 浏览器对属性值只解码一层，这里保持一致。
+fn decode_entities(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    loop {
+        let Some(pos) = rest.find('&') else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos + 1..];
+        let Some(semi) = tail.find(';').filter(|index| *index <= 32) else {
+            out.push('&');
+            rest = tail;
+            continue;
+        };
+        let name = &tail[..semi];
+        if let Some(ch) = entity_char(name) {
+            out.push(ch);
+            rest = &tail[semi + 1..];
+        } else {
+            out.push('&');
+            rest = tail;
+        }
+    }
+    out
+}
+
+fn entity_char(name: &str) -> Option<char> {
+    let named = match name.to_ascii_lowercase().as_str() {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some('\u{00a0}'),
+        "colon" => Some(':'),
+        "tab" => Some('\t'),
+        "newline" => Some('\n'),
+        "sol" => Some('/'),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    let digits = name.strip_prefix('#')?;
+    let code = if let Some(hex) = digits.strip_prefix(['x', 'X']) {
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        digits.parse::<u32>().ok()?
+    };
+    if code == 0 {
+        return None;
+    }
+    char::from_u32(code)
+}
+
+/// URL/样式归一化：先解码实体，再去掉 ASCII 空白与 C0 控制符，最后转小写。
+/// `java\nscript:`、`&#106;avascript:`、`javascript&colon;` 都会归一成 `javascript:`。
+fn normalize_scheme(value: &str) -> String {
+    decode_entities(value)
+        .chars()
+        .filter(|c| {
+            let code = *c as u32;
+            !c.is_ascii_whitespace() && code > 0x1f && code != 0x7f
+        })
+        .flat_map(|c| c.to_lowercase())
+        .collect()
 }
 
 struct Tag<'a> {
@@ -211,21 +320,32 @@ struct Tag<'a> {
     end: bool,
 }
 
-/// 找到标签结尾的 `>`，跳过引号内的内容。
+/// 找到标签结尾的 `>`；只有 `=` 之后的引号才进入属性值引号态。
+///
+/// 旧实现见到任意引号都进入引号态，`<p "><script>alert(1);"` 这类畸形属性名
+/// 会让扫描越过 `>` 吞掉后续标签，造成清洗器与浏览器解析不一致。
 fn find_tag_end(html: &str, from: usize) -> Option<usize> {
     let bytes = html.as_bytes();
     let mut quote: Option<u8> = None;
-    let mut i = from;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut prev_non_space: Option<u8> = None;
+    for (offset, byte) in bytes.iter().enumerate().skip(from) {
+        let b = *byte;
         match quote {
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return Some(i),
+            Some(q) if b == q => {
+                quote = None;
+                continue;
+            }
+            Some(_) => continue,
+            None if b == b'>' => return Some(offset),
+            None if (b == b'"' || b == b'\'') && prev_non_space == Some(b'=') => {
+                quote = Some(b);
+                continue;
+            }
             None => {}
         }
-        i += 1;
+        if !b.is_ascii_whitespace() {
+            prev_non_space = Some(b);
+        }
     }
     None
 }
@@ -300,11 +420,10 @@ fn parse_tag(body: &str) -> Option<Tag<'_>> {
 }
 
 fn find_raw_close(html: &str, from: usize, name: &str) -> Option<(usize, usize)> {
-    let lower = html.to_ascii_lowercase();
     let needle = format!("</{name}");
     let mut cursor = from;
-    while let Some(rel) = lower[cursor..].find(&needle) {
-        let start = cursor + rel;
+    while let Some(rel) = find_ascii_case_insensitive(html.as_bytes(), needle.as_bytes(), cursor) {
+        let start = rel;
         let after = start + needle.len();
         // 必须紧跟空白或 `>`，避免匹配到 `</stylefoo`。
         match html.as_bytes().get(after) {
@@ -319,23 +438,30 @@ fn find_raw_close(html: &str, from: usize, name: &str) -> Option<(usize, usize)>
     None
 }
 
-fn push_open_tag(out: &mut String, tag: &Tag<'_>) {
-    out.push('<');
-    out.push_str(tag.name);
-    for (name, value) in &tag.attrs {
-        push_attr(out, name, *value);
+/// 大小写不敏感的子串查找，避免为大文档反复 `to_ascii_lowercase()`。
+fn find_ascii_case_insensitive(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || from >= haystack.len() {
+        return None;
     }
-    if tag.self_closing {
-        out.push_str("/>");
-    } else {
-        out.push('>');
-    }
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window.eq_ignore_ascii_case(needle))
+        .map(|offset| from + offset)
 }
 
 fn push_open_tag_with(out: &mut String, tag: &Tag<'_>, lower: &str, ctx: &Ctx<'_>) {
     out.push('<');
     out.push_str(tag.name);
     for (name, value) in &tag.attrs {
+        // 属性名里出现 HTML 元字符说明标签本身畸形，直接丢弃该属性，
+        // 避免重建出与浏览器不同的解析树。
+        if name.is_empty()
+            || name
+                .chars()
+                .any(|c| matches!(c, '<' | '>' | '"' | '\'' | '=' | '\0'))
+        {
+            continue;
+        }
         let lname = name.to_ascii_lowercase();
         if lname.starts_with("on") || lname == "srcdoc" || lname == "nonce" {
             continue;
@@ -347,17 +473,18 @@ fn push_open_tag_with(out: &mut String, tag: &Tag<'_>, lower: &str, ctx: &Ctx<'_
             push_attr(out, name, None);
             continue;
         };
-        let trimmed = value.trim();
-        let lower_value = trimmed.to_ascii_lowercase();
+        let normalized = normalize_scheme(value);
         if lname == "style" {
-            if lower_value.contains("expression(")
-                || lower_value.contains("javascript:")
-                || lower_value.contains("behavior:")
+            if normalized.contains("expression(")
+                || normalized.contains("javascript:")
+                || normalized.contains("vbscript:")
+                || normalized.contains("behavior:")
+                || normalized.contains("-moz-binding")
             {
                 continue;
             }
         }
-        if is_url_attr(&lname) && is_dangerous_url(&lower_value) {
+        if is_url_attr(&lname) && is_dangerous_url(&normalized) {
             continue;
         }
         if lower == "img" && lname == "src" {
@@ -391,11 +518,13 @@ fn is_url_attr(name: &str) -> bool {
     )
 }
 
-fn is_dangerous_url(value: &str) -> bool {
-    value.starts_with("javascript:")
-        || value.starts_with("vbscript:")
-        || value.starts_with("data:text/html")
-        || value.starts_with("data:application/xhtml")
+/// 入参必须已通过 `normalize_scheme` 归一化（解码实体、去掉空白/控制符、小写）。
+fn is_dangerous_url(normalized: &str) -> bool {
+    normalized.starts_with("javascript:")
+        || normalized.starts_with("vbscript:")
+        || normalized.starts_with("data:text/html")
+        || normalized.starts_with("data:application/xhtml")
+        || normalized.starts_with("data:image/svg+xml")
 }
 
 fn push_attr(out: &mut String, name: &str, value: Option<&str>) {
@@ -442,9 +571,12 @@ fn sanitize_css(css: &str) -> String {
             i += 2;
             continue;
         }
-        if lower[i..].starts_with("expression(") {
-            out.push_str("x-expression(");
-            i += "expression(".len();
+        let blocked = ["expression(", "javascript:", "vbscript:", "-moz-binding", "behavior:"]
+            .iter()
+            .find(|token| lower[i..].starts_with(*token));
+        if let Some(token) = blocked {
+            out.push_str("blocked");
+            i += token.len();
             continue;
         }
         let ch = css[i..].chars().next().unwrap();
@@ -543,6 +675,91 @@ body { margin: 0; font-family: "Noto Serif SC", serif; }
         assert!(out.contains("say \"hi\"") || out.contains("say &quot;hi&quot;"));
         assert!(out.contains("保留 &amp; 实体"));
         assert!(out.ends_with("</div>"));
+    }
+
+    #[test]
+    fn raw_text_start_tags_are_attribute_sanitized() {
+        let html = r#"<html><body><style onload="alert(1)">body{color:red}</style><textarea autofocus onfocus="alert(2)">x</textarea><title onmouseover="x()">t</title></body></html>"#;
+        let out = sanitize(html, "https://e.test/", &HashMap::new());
+        assert!(out.contains("body{color:red}"), "{out}");
+        assert!(!out.contains("onload"), "{out}");
+        assert!(!out.contains("onfocus"), "{out}");
+        assert!(!out.contains("onmouseover"), "{out}");
+    }
+
+    #[test]
+    fn svg_titles_cannot_smuggle_scripts() {
+        let html = r#"<html><body><svg><title><script>alert(1)</script></title><foreignObject><script>alert(2)</script><img src="x" onerror="alert(3)"></foreignObject></svg><p>after</p></body></html>"#;
+        let out = sanitize(html, "https://e.test/", &HashMap::new());
+        assert!(!out.contains("<script"), "{out}");
+        assert!(!out.contains("alert"), "{out}");
+        assert!(!out.to_ascii_lowercase().contains("foreignobject"), "{out}");
+        assert!(!out.contains("onerror"), "{out}");
+        assert!(out.contains("after"), "{out}");
+    }
+
+    #[test]
+    fn obfuscated_dangerous_urls_are_blocked() {
+        let cases = [
+            r#"<a href="&#106;avascript:alert(1)">a</a>"#,
+            r#"<a href="javascript&colon;alert(1)">a</a>"#,
+            r#"<a href="java&#10;script:alert(1)">a</a>"#,
+            r#"<a href="&#x6a;avascript:alert(1)">a</a>"#,
+            r#"<img src="data:image/svg+xml;base64,AAAA">"#,
+            r#"<img src="data:text/html;base64,AAAA">"#,
+        ];
+        for html in cases {
+            let out = sanitize(html, "https://e.test/", &HashMap::new());
+            let lower = out.to_ascii_lowercase();
+            assert!(!lower.contains("javascript"), "{html} -> {out}");
+            assert!(!lower.contains("vbscript"), "{html} -> {out}");
+            assert!(!lower.contains("data:text/html"), "{html} -> {out}");
+            assert!(!lower.contains("data:image/svg+xml"), "{html} -> {out}");
+        }
+        // 真实换行形式（浏览器会忽略 URL 里的 ASCII 空白）。
+        let out = sanitize("<a href=\"java\nscript:alert(1)\">a</a>", "https://e.test/", &HashMap::new());
+        assert!(!out.contains("script:"), "{out}");
+    }
+
+    #[test]
+    fn inline_style_javascript_is_blocked() {
+        let html = r#"<style>a{background:url(JaVaScRiPt:alert(1));behavior:url(x.htc)}</style><div style="width:expression(alert(1))">x</div>"#;
+        let out = sanitize(html, "https://e.test/", &HashMap::new());
+        let lower = out.to_ascii_lowercase();
+        assert!(!lower.contains("javascript:"), "{out}");
+        assert!(!lower.contains("behavior:"), "{out}");
+        assert!(!lower.contains("expression("), "{out}");
+    }
+
+    #[test]
+    fn malformed_attribute_name_does_not_swallow_tags() {
+        let html = r#"<html><body><p "><script>alert(1);</script><p>保留段落</p></body></html>"#;
+        let out = sanitize(html, "https://e.test/", &HashMap::new());
+        assert!(!out.contains("<script"), "{out}");
+        assert!(!out.contains("alert"), "{out}");
+        assert!(out.contains("保留段落"), "后续正文不能被吞掉：{out}");
+    }
+
+    #[test]
+    fn amp_entity_in_image_query_is_mapped() {
+        let html = r#"<html><body><img src="https://cdn.example/a?w=800&amp;fmt=jpg"></body></html>"#;
+        let out = sanitize(
+            html,
+            "https://e.test/",
+            &map(&[("https://cdn.example/a?w=800&fmt=jpg", "files/inline/a.jpg")]),
+        );
+        assert!(out.contains(r#"src="inline/a.jpg""#), "{out}");
+        assert!(!out.contains("&amp;fmt"), "{out}");
+    }
+
+    #[test]
+    fn script_text_with_fake_tags_does_not_eat_body() {
+        let html = r#"<html><body><script>var s = "<script>"; var t = '<script>';</script><p>正文保留</p><iframe><iframe></iframe></iframe><p>尾部保留</p></body></html>"#;
+        let out = sanitize(html, "https://e.test/", &HashMap::new());
+        assert!(!out.contains("<script"), "{out}");
+        assert!(!out.contains("<iframe"), "{out}");
+        assert!(out.contains("正文保留"), "{out}");
+        assert!(out.contains("尾部保留"), "{out}");
     }
 
     #[test]

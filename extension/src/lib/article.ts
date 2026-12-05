@@ -512,7 +512,8 @@ function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: s
     const snapshot = buildSnapshotDocument(liveDoc, pageUrl);
     article.snapshotHtml = snapshot.html;
     const merged: string[] = [];
-    for (const url of [...snapshot.images, ...article.inlineImages]) {
+    // 正文配图优先占用 50 张下载名额，导航/头像图不能把正文图挤掉。
+    for (const url of [...article.inlineImages, ...snapshot.images]) {
       if (url && !merged.includes(url)) merged.push(url);
     }
     article.inlineImages = merged;

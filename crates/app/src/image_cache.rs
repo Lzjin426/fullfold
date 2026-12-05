@@ -32,8 +32,6 @@ pub(crate) struct BudgetedImageCache {
     bytes: usize,
     budget: usize,
     entry_cap: usize,
-    /// 统计：累计淘汰数量，便于基准/诊断。
-    evicted: u64,
 }
 
 impl BudgetedImageCache {
@@ -48,28 +46,18 @@ impl BudgetedImageCache {
             bytes: 0,
             budget,
             entry_cap: entry_cap.max(1),
-            evicted: 0,
         }
     }
 
-    pub(crate) fn budget(&self) -> usize {
-        self.budget
-    }
-
-    pub(crate) fn bytes(&self) -> usize {
-        self.bytes
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub(crate) fn evicted(&self) -> u64 {
-        self.evicted
+    /// 释放全部图片（切换图库时调用），避免旧库纹理与位图滞留。
+    pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut App) {
+        for (_, entry) in self.entries.drain() {
+            if let Some(Ok(image)) = entry.item.get() {
+                cx.drop_image(image, Some(window));
+            }
+        }
+        self.order.clear();
+        self.bytes = 0;
     }
 
     fn touch(&mut self, resource: &Resource) {
@@ -100,7 +88,6 @@ impl BudgetedImageCache {
         };
         self.bytes = self.bytes.saturating_sub(entry.bytes);
         self.order.retain(|key| key != resource);
-        self.evicted = self.evicted.saturating_add(1);
         if let Some(Ok(image)) = entry.item.get() {
             cx.drop_image(image, Some(window));
         }
@@ -119,7 +106,6 @@ impl BudgetedImageCache {
                 continue;
             };
             self.bytes = self.bytes.saturating_sub(entry.bytes);
-            self.evicted = self.evicted.saturating_add(1);
             if let Some(Ok(image)) = entry.item.get() {
                 cx.drop_image(image, Some(window));
             }
@@ -185,6 +171,6 @@ mod tests {
         assert!(!super::should_evict(0, 2, usize::MAX, 2));
         let cache = super::BudgetedImageCache::with_limits(usize::MAX, 2);
         assert_eq!(cache.entry_cap, 2);
-        assert!(cache.is_empty());
+        assert!(cache.entries.is_empty());
     }
 }

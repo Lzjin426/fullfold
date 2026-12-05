@@ -142,6 +142,38 @@ function isInjectedOverlay(el: Element): boolean {
   return z !== null && Number(z[1]) >= 2_000_000_000;
 }
 
+/** 解码 HTML 实体、去掉空白/C0 控制符后的小写方案串，用于识别混淆协议。 */
+function normalizeScheme(value: string): string {
+  const named: Record<string, string> = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    colon: ':',
+    tab: '\t',
+    newline: '\n',
+    sol: '/',
+  };
+  return value
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);?/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&([a-z]+);/gi, (match, name: string) => named[name.toLowerCase()] ?? match)
+    .replace(/[\u0000-\u0020\u007f]/g, '')
+    .toLowerCase();
+}
+
+function isDangerousUrl(value: string): boolean {
+  const normalized = normalizeScheme(value);
+  return (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html') ||
+    normalized.startsWith('data:application/xhtml') ||
+    normalized.startsWith('data:image/svg+xml')
+  );
+}
+
 function baseStyleFallback(doc: Document): string {
   const view = doc.defaultView;
   if (!view) return '';
@@ -171,7 +203,6 @@ function baseStyleFallback(doc: Document): string {
 export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotDocument {
   const base = doc.baseURI || pageUrl;
   const clone = doc.cloneNode(true) as Document;
-  const images: string[] = [];
   const blockedStylesheets: string[] = [];
 
   // ---------- 样式：CSSOM 打包 ----------
@@ -240,23 +271,10 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     }
   }
 
-  // ---------- 其它扩展注入的悬浮 UI ----------
-  // 注入节点可能被浏览器挂到 </body> 之后，必须从整个文档根扫描。
-  for (const node of Array.from(clone.querySelectorAll('*'))) {
-    if (isInjectedOverlay(node)) node.remove();
-  }
-
-  // ---------- 危险节点与预算 ----------
-  for (const el of Array.from(
-    clone.querySelectorAll(
-      'script,base,iframe,object,embed,applet,frame,frameset,noframes,template,meta[http-equiv]',
-    ),
-  )) {
-    el.remove();
-  }
-  for (const source of Array.from(clone.querySelectorAll('picture source'))) {
-    source.remove();
-  }
+  // 图片配对必须先于任何节点删除：删掉的浮层/object 里也可能含 <img>，
+  // 先删再按下标对齐会让后续正文配图整体错位。危险节点在图片处理之后再清理。
+  const imageCandidates: Array<{ el: Element; url: string }> = [];
+  const seenImages = new Set<string>();
 
   // ---------- 图片：绝对地址 + 去 srcset ----------
   const liveImages = Array.from(doc.images);
@@ -293,7 +311,10 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     el.removeAttribute('sizes');
     el.removeAttribute('loading');
     if (!el.getAttribute('alt')) el.setAttribute('alt', '');
-    if (!images.includes(resolved)) images.push(resolved);
+    if (!seenImages.has(resolved)) {
+      seenImages.add(resolved);
+      imageCandidates.push({ el, url: resolved });
+    }
   }
   for (const video of Array.from(clone.querySelectorAll('video'))) {
     const poster = video.getAttribute('poster');
@@ -302,6 +323,26 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
       if (resolved) video.setAttribute('poster', resolved);
     }
   }
+
+  // ---------- 其它扩展注入的悬浮 UI ----------
+  // 注入节点可能被浏览器挂到 </body> 之后，必须从整个文档根扫描。
+  for (const node of Array.from(clone.querySelectorAll('*'))) {
+    if (isInjectedOverlay(node)) node.remove();
+  }
+
+  // ---------- 危险节点与预算 ----------
+  for (const el of Array.from(
+    clone.querySelectorAll(
+      'script,base,iframe,object,embed,applet,frame,frameset,noframes,template,meta[http-equiv]',
+    ),
+  )) {
+    el.remove();
+  }
+  for (const source of Array.from(clone.querySelectorAll('picture source'))) {
+    source.remove();
+  }
+  // 被删节点里的图片不能留在下载清单里。
+  const images = imageCandidates.filter((item) => item.el.isConnected).map((item) => item.url);
 
   // ---------- 属性清洗：事件 / 协议 / 行内表达式 ----------
   for (const el of Array.from(clone.querySelectorAll('*'))) {
@@ -316,13 +357,22 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
         continue;
       }
       if (URL_ATTRIBUTES.has(name)) {
-        if (/^\s*(javascript:|vbscript:|data:text\/html|data:application\/xhtml)/i.test(attr.value)) {
+        if (isDangerousUrl(attr.value)) {
           el.removeAttribute(attr.name);
         }
         continue;
       }
-      if (name === 'style' && /expression\(|javascript:|behavior:/i.test(attr.value)) {
-        el.removeAttribute(attr.name);
+      if (name === 'style') {
+        const style = normalizeScheme(attr.value);
+        if (
+          style.includes('expression(') ||
+          style.includes('javascript:') ||
+          style.includes('vbscript:') ||
+          style.includes('behavior:') ||
+          style.includes('-moz-binding')
+        ) {
+          el.removeAttribute(attr.name);
+        }
       }
     }
   }

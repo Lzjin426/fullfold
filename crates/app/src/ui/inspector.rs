@@ -919,7 +919,10 @@ impl AppView {
                     .shadow(pill_shadow(p.is_dark))
                     .overflow_hidden()
                     .children(thumb.map(|path| {
-                        img(path.as_path()).size_full().object_fit(ObjectFit::Cover)
+                        img(path.as_path())
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .image_cache(&self.image_cache)
                     })),
             );
         }
