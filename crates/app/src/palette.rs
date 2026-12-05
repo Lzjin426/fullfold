@@ -164,6 +164,42 @@ pub fn sidebar_pill(p: &Palette, fullscreen: bool) -> Hsla {
     }
 }
 
+/// 空间切换槽底槽（冻结方案 1）：清晰凹槽，避免透明玻璃下与暖浅壁纸融在一起。
+pub fn seg_trough(p: &Palette) -> Hsla {
+    if p.is_dark {
+        with_alpha(0x000000, 0.34)
+    } else {
+        with_alpha(0x000000, 0.095)
+    }
+}
+
+/// 空间切换槽选中滑块（冻结方案 1）：高不透明瓷白 / 深色清晰亮片。
+pub fn seg_thumb(p: &Palette) -> Hsla {
+    if p.is_dark {
+        with_alpha(0xFFFFFF, 0.22)
+    } else {
+        with_alpha(0xFFFFFF, 0.92)
+    }
+}
+
+/// 空间切换槽选中滑块描边。
+pub fn seg_thumb_border(p: &Palette) -> Hsla {
+    if p.is_dark {
+        with_alpha(0xFFFFFF, 0.18)
+    } else {
+        with_alpha(0x000000, 0.08)
+    }
+}
+
+/// 空间切换槽凹槽描边。
+pub fn seg_trough_border(p: &Palette) -> Hsla {
+    if p.is_dark {
+        with_alpha(0xFFFFFF, 0.09)
+    } else {
+        with_alpha(0x000000, 0.08)
+    }
+}
+
 /// 悬浮胶囊 / 工具栏的微透瓷感玻璃底。
 pub fn glass_pill(p: &Palette) -> Hsla {
     if p.is_dark {

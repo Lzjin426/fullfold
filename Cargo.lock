@@ -1972,6 +1972,7 @@ dependencies = [
  "fullfold-bridge",
  "fullfold-core",
  "gpui-kit",
+ "image",
  "katex-rs",
  "markdown",
  "objc",

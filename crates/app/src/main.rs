@@ -9,6 +9,8 @@ mod api;
 mod bg;
 mod boot_perf;
 mod clipboard;
+#[cfg(feature = "devtools")]
+mod devtools;
 mod fake;
 mod hotkey;
 mod image_cache;
@@ -18,6 +20,7 @@ mod motion;
 mod native_glass;
 mod palette;
 mod quiet_cli;
+mod reader_frames;
 mod settings;
 mod update;
 mod ui;
@@ -38,6 +41,8 @@ use api::*;
 use bg::{Bg, Job, Msg};
 use motion::*;
 use palette::Palette;
+use palette::alpha_mul;
+use ui::widgets::icon_el;
 use settings::Settings;
 
 pub(crate) const SIDEBAR_W: f32 = 224.0;
@@ -52,6 +57,8 @@ pub(crate) const CLIP_CARD_GAP: f32 = 8.0;
 /// macOS 红绿灯右侧水平安全区（x=16 起点 + 52px 宽度 + 16px 对称留白）
 pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 84.0;
 pub(crate) const INSPECTOR_W: f32 = 308.0;
+/// Windows/Linux 自绘窗口控制区预留宽度（3 × 36px + 分组线与留白）。
+pub(crate) const WINDOW_CONTROLS_W: f32 = 124.0;
 pub(crate) const MASONRY_BAND: f32 = 800.0;
 pub(crate) const GRID_GAP: f32 = 12.0;
 pub(crate) const GRID_PAD_X: f32 = 16.0;
@@ -169,7 +176,7 @@ pub(crate) enum ThemePref {
 }
 
 impl ThemePref {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             ThemePref::Light => "light",
             ThemePref::Dark => "dark",
@@ -190,6 +197,10 @@ pub(crate) enum PopupKind {
     Filter,
     ImportMenu,
     InfoMenu,
+    /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML、查看详情。
+    ReaderMore,
+    /// 阅读区通用「分享 / 导出」多目标菜单。
+    ReaderShare,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -288,6 +299,7 @@ impl Render for DragThumbGhost {
                 self.thumb.as_ref().map(|p| {
                     img(p.as_path())
                         .size_full()
+                        .rounded(px(15.))
                         .object_fit(ObjectFit::Cover)
                         .image_cache(&self.image_cache)
                 }),
@@ -660,17 +672,28 @@ impl AppView {
             .ok()
             .filter(|v| !v.trim().is_empty());
         let is_demo = fake || demo_lib.is_some();
-        let theme_pref = std::env::var("FULLFOLD_THEME")
-            .ok()
-            .map(|t| ThemePref::from_str(&t))
+        #[cfg(feature = "devtools")]
+        let dev_theme = devtools::startup_theme();
+        #[cfg(not(feature = "devtools"))]
+        let dev_theme: Option<ThemePref> = None;
+        let theme_pref = dev_theme
+            .or_else(|| {
+                std::env::var("FULLFOLD_THEME")
+                    .ok()
+                    .map(|t| ThemePref::from_str(&t))
+            })
             .unwrap_or_else(|| ThemePref::from_str(&settings.theme));
         apply_theme(theme_pref, cx);
         let palette = resolve_palette(theme_pref, cx);
-        let space = match showcase_scene.as_deref() {
+        #[cfg(feature = "devtools")]
+        let dev_space = devtools::startup_space();
+        #[cfg(not(feature = "devtools"))]
+        let dev_space: Option<AppSpace> = None;
+        let space = dev_space.unwrap_or_else(|| match showcase_scene.as_deref() {
             Some("gallery") => AppSpace::Gallery,
             Some("clips" | "settings") => AppSpace::Clips,
             _ => AppSpace::from_str(&settings.space),
-        };
+        });
         let view_mode = ViewMode::from_str(&settings.view_mode);
         let tile_scale = if showcase_scene.is_some() {
             230.0
@@ -899,9 +922,34 @@ impl AppView {
         settings::save(&self.settings);
     }
 
+    /// 把当前阅读页的正文首帧与大图登记为待释放，切文章/离开剪藏/关闭阅读时调用。
+    pub(crate) fn queue_reader_image_releases(&mut self) {
+        let old_item = self.clip_reader.as_ref().and_then(|c| c.item.clone());
+        let mut paths: Vec<PathBuf> = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.image_overrides.values().cloned().collect())
+            .unwrap_or_default();
+        if let Some(item) = old_item.filter(|i| i.kind == ItemKind::Image) {
+            if let Some(path) = self.orig_cache.get(&item.id) {
+                paths.push(path.clone());
+            }
+            if let Some(path) = self.thumbs.get(&item.id, 1024) {
+                paths.push(path);
+            }
+            if let Some(path) = self.thumbs.get(&item.id, 512) {
+                paths.push(path);
+            }
+        }
+        self.pending_image_releases.extend(paths);
+    }
+
     pub fn set_space(&mut self, next: AppSpace, window: &mut Window, cx: &mut Context<Self>) {
         if self.space == next {
             return;
+        }
+        if self.space == AppSpace::Clips && next == AppSpace::Gallery {
+            self.queue_reader_image_releases();
         }
         self.space = next;
         self.clip_focus_mode = false;
@@ -1241,6 +1289,7 @@ impl AppView {
                                         self.load_selection();
                                         self.open_clip_in_pane(first.id);
                                     } else {
+                                        self.queue_reader_image_releases();
                                         self.clip_reader = None;
                                     }
                                 }
@@ -1277,6 +1326,10 @@ impl AppView {
                                     _ => {}
                                 }
                                 cx.notify();
+                            }
+                            #[cfg(feature = "devtools")]
+                            if self.clip_reader.is_some() || self.space == AppSpace::Gallery {
+                                devtools::apply_after_list(self, window, cx);
                             }
                             if !self.ready_logged {
                                 self.ready_logged = true;
@@ -2552,6 +2605,11 @@ impl AppView {
         self.context_menu = None;
         self.popup = Some(kind);
         self.popup_anchor_left = anchor_left;
+        // 弹层展开时收起所有悬停说明与悬停底色，避免气泡压住菜单首项。
+        for value in self.hover.values_mut() {
+            value.0 = 0.0;
+            value.1 = 0.0;
+        }
         let now = Instant::now();
         self.popup_anim.jump(0.0);
         self.popup_anim
@@ -3548,6 +3606,60 @@ impl AppView {
             return;
         }
 
+        // 5.5 剪藏阅读区：划词标注撤销/重做 + 顶栏动作快捷键。
+        // 搜索框、批注输入框、检查器编辑态已在上方提前 return，绝不抢文本输入框的撤销。
+        if cmd && self.space == AppSpace::Clips && self.clip_reader.is_some() {
+            if key == "o" || key == "O" {
+                self.open_current_clip_source_url();
+                cx.notify();
+                return;
+            }
+            if key == "z" {
+                if mods.shift {
+                    self.redo_highlight_change(cx);
+                } else {
+                    self.undo_highlight_change(cx);
+                }
+                cx.notify();
+                return;
+            }
+            if key == "y" {
+                self.redo_highlight_change(cx);
+                cx.notify();
+                return;
+            }
+            if mods.shift {
+                match key {
+                    "f" => {
+                        self.toggle_clip_focus(cx);
+                        return;
+                    }
+                    "h" => {
+                        if let Some(c) = &mut self.clip_reader {
+                            c.annotations_open = !c.annotations_open;
+                        }
+                        self.close_popup();
+                        cx.notify();
+                        return;
+                    }
+                    "e" => {
+                        if self.popup == Some(PopupKind::ReaderShare) {
+                            self.close_popup();
+                        } else {
+                            self.open_popup(PopupKind::ReaderShare, false);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "a" => {
+                        self.toggle_clip_archive(cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         // 6. 画廊主视图快捷键
         match key {
             "escape" => {
@@ -3717,6 +3829,122 @@ impl AppView {
     }
 }
 
+impl AppView {
+    /// Windows 一体化自绘窗口控制：最小化 / 最大化（还原）/ 关闭。
+    ///
+    /// 命中区使用原生 `WindowControlArea`，保留 Windows 靠边分屏、双击最大化与关闭拦截；
+    /// macOS 走系统红绿灯，完全不进入此函数。
+    #[cfg(not(target_os = "macos"))]
+    fn render_window_controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.palette;
+        let maximized = window.is_maximized();
+        let close_hover = self.hover_value("win:close");
+        let min_hover = self.hover_value("win:min");
+        let max_hover = self.hover_value("win:max");
+
+        let mut bar = h_flex()
+            .absolute()
+            .top_0()
+            .right_0()
+            .h(px(52.))
+            .pr(px(8.))
+            .pl(px(4.))
+            .gap(px(2.))
+            .items_center();
+
+        // 与右侧工具内容之间留一条极细分组线，避免按钮像飘在工具栏里。
+        bar = bar.child(div().w(px(1.)).h(px(16.)).mr(px(4.)).bg(p.divider));
+
+        #[allow(unused_mut)]
+        let mut min_btn = div()
+            .id("win:min")
+            .w(px(36.))
+            .h(px(28.))
+            .rounded(px(7.))
+            .bg(alpha_mul(p.hover, min_hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .cursor_pointer()
+            .child(icon_el(IconName::Minus, 14., p.text_secondary))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("win:min", if *h { 1. } else { 0. });
+                cx.notify();
+            }));
+        #[allow(unused_mut)]
+        let mut max_btn = div()
+            .id("win:max")
+            .w(px(36.))
+            .h(px(28.))
+            .rounded(px(7.))
+            .bg(alpha_mul(p.hover, max_hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .cursor_pointer()
+            .child(icon_el(
+                if maximized {
+                    IconName::Minimize2
+                } else {
+                    IconName::Maximize2
+                },
+                13.,
+                p.text_secondary,
+            ))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("win:max", if *h { 1. } else { 0. });
+                cx.notify();
+            }));
+        #[allow(unused_mut)]
+        let mut close_btn = div()
+            .id("win:close")
+            .w(px(36.))
+            .h(px(28.))
+            .rounded(px(7.))
+            .bg(alpha_mul(p.danger, close_hover * 0.9))
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .cursor_pointer()
+            .child(icon_el(
+                IconName::X,
+                14.,
+                if close_hover > 0.5 {
+                    white()
+                } else {
+                    p.text_secondary
+                },
+            ))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("win:close", if *h { 1. } else { 0. });
+                cx.notify();
+            }));
+
+        #[cfg(target_os = "windows")]
+        {
+            min_btn = min_btn.window_control_area(WindowControlArea::Min);
+            max_btn = max_btn.window_control_area(WindowControlArea::Max);
+            close_btn = close_btn.window_control_area(WindowControlArea::Close);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            min_btn = min_btn.on_click(|_, window, _| window.minimize_window());
+            max_btn = max_btn.on_click(|_, window, _| window.zoom_window());
+            close_btn = close_btn.on_click(|_, window, _| window.remove_window());
+        }
+
+        Some(bar.child(min_btn).child(max_btn).child(close_btn))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn render_window_controls(&self, _window: &Window, _cx: &mut Context<Self>) -> Option<Div> {
+        None
+    }
+}
+
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         boot_perf::first_frame();
@@ -3755,6 +3983,7 @@ impl Render for AppView {
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let dialog = self.render_dialog(window, cx);
         let welcome = self.render_welcome(window, cx);
+        let window_controls = self.render_window_controls(window, cx);
         if !cx.has_active_drag() {
             self.drag_count = 0;
         }
@@ -3920,7 +4149,8 @@ impl Render for AppView {
                 .children(pair)
                 .children(settings_dlg)
                 .children(quiet_dlg)
-                .children(welcome);
+                .children(welcome)
+                .children(window_controls);
         }
 
         div()
@@ -3941,6 +4171,7 @@ impl Render for AppView {
             .children(settings_dlg)
             .children(quiet_dlg)
             .children(welcome)
+            .children(window_controls)
     }
 }
 
@@ -4081,7 +4312,8 @@ fn main() {
         let (titlebar, window_background, use_display_p3) = (
             Some(TitlebarOptions {
                 title: Some("Fullfold".into()),
-                appears_transparent: false,
+                // Windows 自绘一体化顶栏：隐藏系统白色标题栏，保留 DWM 阴影与靠边分屏命中。
+                appears_transparent: cfg!(target_os = "windows"),
                 traffic_light_position: None,
             }),
             if crate::palette::glass_enabled() {
