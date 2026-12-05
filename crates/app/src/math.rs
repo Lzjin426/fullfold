@@ -127,6 +127,27 @@ pub struct Math {
 }
 
 impl Math {
+    /// 实际绘制内容的上下边界（向上为正），比排版层的 h/d 更可靠：
+    /// textstyle 的分式、根号 SVG 可能伸出 vlist 的 strut，行内盒子要按墨迹来定，
+    /// 否则会被行盒或元素边界裁掉顶部。
+    pub fn ink_bounds(&self) -> (f32, f32) {
+        let mut ascent = self.ascent;
+        let mut depth = self.depth;
+        for item in &self.items {
+            match item {
+                Item::Text { y, line, .. } => {
+                    ascent = ascent.max(f32::from(line.ascent) - *y);
+                    depth = depth.max(*y + f32::from(line.descent));
+                }
+                Item::Rect { y, h, .. } | Item::Svg { y, h, .. } => {
+                    ascent = ascent.max(-y);
+                    depth = depth.max(y + h);
+                }
+            }
+        }
+        (ascent, depth)
+    }
+
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         for it in &self.items {
             match it {
@@ -204,7 +225,15 @@ fn render_html(src: &str, display: bool) -> Option<String> {
     settings.display_mode = display;
     settings.output = katex::types::OutputFormat::Html;
     settings.throw_on_error = true;
-    let expr = format!("\\displaystyle {}", src.trim());
+    // 恶意超宽公式（\rule{1e9em}…）不应把排版层撑爆；50em 足够正常公式。
+    settings.max_size = 50.0;
+    // 行内保持 KaTeX 的 textstyle（分式/求和与正文行高自然融合），块级才用
+    // displaystyle；display_mode 已交给 KaTeX，不再手工拼命令。
+    let expr = if display {
+        format!("\\displaystyle {}", src.trim())
+    } else {
+        src.trim().to_string()
+    };
     CTX.with(|ctx| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| katex::core::render_to_string(ctx, &expr, &settings)))
             .ok()?
@@ -287,7 +316,8 @@ impl MarkdownPlugin for InlineMathPlugin {
         let font_px = f32::from(context.font_size()).max(6.);
         let color = context.text_style().color;
         let math = layout(&source.tex, source.display, font_px, color, 0, window)?;
-        let (width, height, ascent) = (math.width, math.ascent + math.depth, math.ascent);
+        let (ascent, depth) = math.ink_bounds();
+        let (width, height) = (math.width, ascent + depth);
         let element = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
@@ -316,36 +346,126 @@ fn inline_tex(source: &str, after: Option<u8>) -> Option<String> {
     if after.is_some_and(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    // 必须像数学：有字母（含希腊字母），或除 `-` 之外的运算符 / 命令。
-    // 这样 `$5`、`$100$`、`$5-$` 之类的价格与数字保持原文。
-    let looks_like_math = body.chars().any(char::is_alphabetic)
-        || body.chars().any(|c| {
-            matches!(
-                c,
-                '\\' | '^' | '_' | '{' | '}' | '=' | '+' | '*' | '/' | '<' | '>' | '|' | '&' | '%'
-            )
-        });
-    if !looks_like_math {
+    if !looks_like_math(body) {
         return None;
     }
     let tex = body.to_string();
     valid(&tex).then_some(tex)
 }
 
-/// 独占一个段落的 LaTeX 环境，例如 `\begin{align} … \end{align}`。
-fn standalone_environment(source: &str) -> bool {
-    let text = source.trim();
-    let Some(rest) = text.strip_prefix("\\begin{") else {
-        return false;
-    };
-    let Some(close) = rest.find('}') else {
-        return false;
-    };
-    let env = &rest[..close];
-    if env.is_empty() || !env.chars().all(|c| c.is_ascii_alphanumeric() || c == '*') {
+/// 像公式的行内内容：ASCII 字母/希腊字母，或除 `-` 之外的运算符 / 命令。
+///
+/// 关键防误判：中文（及中文标点）本身是 Unicode 字母，不能拿 `is_alphabetic`
+/// 当判据；不含反斜杠命令却含 CJK 的候选（`$5买了$`）直接拒绝；数字开头紧跟
+/// 中文的候选（`$5，公式$`）也拒绝。
+fn looks_like_math(body: &str) -> bool {
+    let has_cjk = body.chars().any(is_cjk);
+    if has_cjk && !body.contains('\\') {
         return false;
     }
-    text.ends_with(&format!("\\end{{{env}}}"))
+    let mut chars = body.chars();
+    if let Some(first) = chars.next()
+        && first.is_ascii_digit()
+        && chars.next().is_some_and(is_cjk)
+    {
+        return false;
+    }
+    let has_letter = body.chars().any(|c| {
+        c.is_ascii_alphabetic()
+            || matches!(c as u32, 0x370..=0x3FF | 0x1F00..=0x1FFF | 0x2100..=0x214F)
+    });
+    let has_operator = body.chars().any(|c| {
+        matches!(
+            c,
+            '\\' | '^' | '_' | '{' | '}' | '=' | '+' | '*' | '/' | '<' | '>' | '|' | '&' | '%'
+        )
+    });
+    has_letter || has_operator
+}
+
+/// CJK 汉字、假名与中文/全角标点：这些字符出现在公式里只能是 `\text{…}`。
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x2E80..=0x2FFF   // radicals, Kangxi
+        | 0x3000..=0x303F // CJK punctuation
+        | 0x3040..=0x30FF // kana
+        | 0x3400..=0x4DBF // CJK ext A
+        | 0x4E00..=0x9FFF // CJK unified
+        | 0xF900..=0xFAFF // compatibility ideographs
+        | 0xFF00..=0xFFEF // fullwidth forms, 中文标点
+    )
+}
+
+/// 独占一个段落的 LaTeX 环境，例如 `\begin{align} … \end{align}`。
+/// 只认 KaTeX 支持的数学环境，避免把普通段落误当公式。
+fn standalone_environment(source: &str) -> Option<&str> {
+    let text = source.trim();
+    let rest = text.strip_prefix("\\begin{")?;
+    let close = rest.find('}')?;
+    let env = &rest[..close];
+    if !KATEX_ENVIRONMENTS.contains(&env) {
+        return None;
+    }
+    text.ends_with(&format!("\\end{{{env}}}")).then_some(env)
+}
+
+/// KaTeX 支持的块级数学环境（含带星号变体）。
+const KATEX_ENVIRONMENTS: &[&str] = &[
+    "equation", "equation*", "align", "align*", "aligned", "gather", "gather*", "gathered",
+    "split", "alignat", "alignat*", "multline", "multline*", "cases", "dcases", "rcases",
+    "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix", "array",
+    "subarray", "CD",
+];
+
+/// 独占一段的单行 `$$…$$`。markdown-rs 会把它解析成 `Paragraph([InlineMath])`，
+/// 而不是 `Node::Math`，所以块级解析要自己认。
+fn standalone_dollar_block(source: &str) -> Option<&str> {
+    let text = source.trim();
+    let inner = text.strip_prefix("$$")?.strip_suffix("$$")?;
+    if inner.trim().is_empty() || inner.contains("$$") {
+        return None;
+    }
+    Some(inner.trim())
+}
+
+/// 块级版本的纯判定：`$$…$$`（含单行段落形态）、`Node::Math`（拼接首行 meta）、
+/// 以及独占一段的 KaTeX 数学环境。返回值携带 TeX 与原文。
+fn claim_block(node: &markdown_ast::Node, source: &str) -> Option<MathSource> {
+    let raw = source.to_string();
+    let tex = match node {
+        markdown_ast::Node::Math(math) => {
+            // `$$ a=b\nc=d\n$$` 的 mdast 会把首行放进 meta、其余放进 value。
+            let mut tex = String::new();
+            if let Some(meta) = math.meta.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                tex.push_str(meta);
+                // 首行是公式的一部分：用换行命令接上，而不是让 KaTeX 把换行当空格。
+                tex.push_str("\\\\\n");
+            }
+            tex.push_str(&math.value);
+            tex
+        }
+        markdown_ast::Node::Paragraph(_) => {
+            match standalone_dollar_block(&raw) {
+                Some(inner) => inner.to_string(),
+                None => {
+                    // 不再限制子节点必须是 Text：公式里的 `\\` 行尾空格会变 Break，
+                    // `a*b*c` 会变 Emphasis，`<x,y>` 会变 Html，`[a,b](x)` 会变 Link。
+                    standalone_environment(&raw)?;
+                    raw.trim().to_string()
+                }
+            }
+        }
+        _ => return None,
+    };
+    if tex.trim().is_empty() {
+        return None;
+    }
+    Some(MathSource {
+        tex,
+        display: true,
+        raw,
+    })
 }
 
 /// 块级 `$$…$$` 与独占一段的公式环境都由这里接管：KaTeX 失败时渲染层回退原文。
@@ -354,35 +474,11 @@ fn parse_block(
     cx: &MarkdownParseContext<'_>,
 ) -> Option<MarkdownNode> {
     let raw = cx.node_source(node)?.to_string();
-    let tex = match node {
-        markdown_ast::Node::Math(math) => math.value.clone(),
-        markdown_ast::Node::Paragraph(paragraph) => {
-            if !standalone_environment(&raw) {
-                return None;
-            }
-            // 只接管纯文本段落，避免把含强调/链接的普通段落误当公式。
-            if !paragraph
-                .children
-                .iter()
-                .all(|child| matches!(child, markdown_ast::Node::Text(_)))
-            {
-                return None;
-            }
-            raw.trim().to_string()
-        }
-        _ => return None,
-    };
+    let source = claim_block(node, &raw)?;
     Some(
-        MarkdownNode::new(
-            BLOCK_NAME,
-            MathSource {
-                tex,
-                display: true,
-                raw: raw.clone(),
-            },
-        )
-        .text(raw.clone())
-        .markdown(raw),
+        MarkdownNode::new(BLOCK_NAME, source)
+            .text(raw.clone())
+            .markdown(raw),
     )
 }
 
@@ -406,14 +502,18 @@ fn render_block(node: &MarkdownNode, window: &mut Window, _cx: &mut App) -> AnyE
             )
             .into_any_element();
     };
-    let height = (math.ascent + math.depth).max(font_px);
+    let (ink_ascent, ink_depth) = math.ink_bounds();
+    let height = (ink_ascent + ink_depth).max(font_px);
     let tex = source.tex.clone();
     let element = canvas(
         move |bounds, window: &mut Window, _cx: &mut App| {
             let mut math = math;
             let width = f32::from(bounds.size.width);
-            if width > 1. && math.width > width {
-                let scale = (width / math.width).clamp(0.45, 1.);
+            // `\tag` 右对齐要占住右侧：缩放时给它和滚动条留出空间。
+            let reserve = math.tag.as_ref().map_or(0., |tag| tag.width + 18.);
+            let available = (width - reserve).max(1.);
+            if width > 1. && math.width > available {
+                let scale = (available / math.width).clamp(0.45, 1.);
                 if let Some(fit) = layout(&tex, true, font_px * scale, color, 0, window) {
                     math = fit;
                 }
@@ -425,9 +525,10 @@ fn render_block(node: &MarkdownNode, window: &mut Window, _cx: &mut App) -> AnyE
             let y = bounds.origin.y;
             math.paint(point(x, y + px(math.ascent)), window, cx);
             if let Some(tag) = math.tag.as_deref() {
-                // 让开阅读器右侧悬浮滚动条（约 12px），编号不被遮住。
+                // 让开阅读器右侧悬浮滚动条（约 12px），编号不被遮住；
+                // 基线与首行公式共用 math.ascent，编号才不会上下漂。
                 let tx = bounds.origin.x + px((width - tag.width - 18.).max(0.));
-                tag.paint(point(tx, y + px(tag.ascent)), window, cx);
+                tag.paint(point(tx, y + px(math.ascent)), window, cx);
             }
         },
     )
@@ -852,7 +953,12 @@ impl Engine<'_> {
         let font = Font {
             family: cx.family.into(),
             features: FontFeatures::default(),
-            fallbacks: Some(FontFallbacks::from_fonts(vec!["PingFang SC".into()])),
+            // 公式里的 `\text{中文}`：Windows 用雅黑，macOS 用苹方。
+            fallbacks: Some(FontFallbacks::from_fonts(vec![
+                "Microsoft YaHei UI".into(),
+                "Microsoft YaHei".into(),
+                "PingFang SC".into(),
+            ])),
             weight: if cx.bold { FontWeight::BOLD } else { FontWeight::NORMAL },
             style: if cx.italic { FontStyle::Italic } else { FontStyle::Normal },
         };
@@ -1183,11 +1289,14 @@ impl Engine<'_> {
                 let total = if horizontal { rw } else { rh };
                 let dash = (bw[i] * 3.).max(2.);
                 let mut t = 0.;
-                while t < total {
+                // 恶意超宽公式里一条虚线可能覆盖上百万像素：硬上限防止无限涨内存。
+                let mut segments = 0;
+                while t < total && segments < 4096 {
                     let l = dash.min(total - t);
                     let (dx, dy, dw, dh) = if horizontal { (t, 0., l, rh) } else { (0., t, rw, l) };
                     items.push(Item::Rect { x: x + dx, y: y + dy, w: dw, h: dh, color });
                     t += dash * 2.;
+                    segments += 1;
                 }
             } else {
                 items.push(Item::Rect { x, y, w: rw, h: rh, color });
@@ -1349,8 +1458,8 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FONTS, FONT_PX, inline_tex, is_block, on_pixels, parse, render_html, snap,
-        standalone_environment, valid,
+        FONTS, FONT_PX, claim_block, inline_tex, is_block, on_pixels, parse, render_html, snap,
+        standalone_dollar_block, standalone_environment, valid,
     };
 
     #[test]
@@ -1397,25 +1506,126 @@ mod tests {
         assert!(inline_tex("$5 and $", Some(b'1')).is_none());
     }
 
-    /// 独占一段的 `\begin{...}` 环境按块级公式处理，散落在正文里的不算。
+    /// 独占一段的 `\begin{...}` 环境按块级公式处理，散落在正文里的不算；
+    /// 环境名必须在 KaTeX 数学环境白名单里。
     #[test]
     fn block_environments_are_recognized() {
         assert!(standalone_environment(
             "\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}"
-        ));
-        assert!(standalone_environment(
-            "\\begin{equation}E = mc^2\\end{equation}"
-        ));
-        assert!(standalone_environment(
-            "\\begin{bmatrix}a & b\\\\ c & d\\end{bmatrix}"
-        ));
-        assert!(!standalone_environment(
-            "\\begin{align*}a\\end{align}"
-        ));
-        assert!(!standalone_environment(
-            "前文 \\begin{align}a\\end{align}"
-        ));
-        assert!(!standalone_environment("\\begin{align}未闭合"));
+        )
+        .is_some());
+        assert!(standalone_environment("\\begin{equation}E = mc^2\\end{equation}").is_some());
+        assert!(standalone_environment("\\begin{bmatrix}a & b\\\\ c & d\\end{bmatrix}").is_some());
+        assert!(standalone_environment("\\begin{align*}a\\end{align*}").is_some());
+        assert!(standalone_environment("\\begin{document}x\\end{document}").is_none());
+        assert!(standalone_environment("\\begin{align}a\\end{align*}").is_none());
+        assert!(standalone_environment("前文 \\begin{align}a\\end{align}").is_none());
+        assert!(standalone_environment("\\begin{align}未闭合").is_none());
+        // 单行 `$$…$$` 的段落形态
+        assert_eq!(standalone_dollar_block("$$E = mc^2$$"), Some("E = mc^2"));
+        assert_eq!(standalone_dollar_block("  $$ \\frac{a}{b} $$  "), Some("\\frac{a}{b}"));
+        assert_eq!(standalone_dollar_block("$$$$"), None);
+        assert_eq!(standalone_dollar_block("$$a$$ b $$"), None);
+    }
+
+    fn mdast(source: &str) -> markdown::mdast::Node {
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.math_text = true;
+        options.constructs.math_flow = true;
+        markdown::to_mdast(source, &options).expect("解析 Markdown")
+    }
+
+    fn inline_sources(ast: &markdown::mdast::Node, source: &str) -> Vec<(String, Option<u8>)> {
+        let mut out = Vec::new();
+        collect_math(ast, source, &mut out, &mut 0, &mut Vec::new(), &mut Vec::new(), &mut Vec::new());
+        out
+    }
+
+    /// 单行 `$$…$$`（mdast 给的是 Paragraph([InlineMath])）与带首行 meta 的
+    /// `Node::Math` 都要按块级公式接管。
+    #[test]
+    fn block_claims_single_line_dollar_and_meta() {
+        for (src, tex) in [
+            ("$$E = mc^2$$", "E = mc^2"),
+            ("$$ \\frac{a}{b} $$", "\\frac{a}{b}"),
+            ("$$\\int_0^1 x^2\\,dx$$", "\\int_0^1 x^2\\,dx"),
+        ] {
+            let ast = mdast(src);
+            let node = ast.children().and_then(|c| c.first()).expect(src);
+            let claimed = claim_block(node, src).unwrap_or_else(|| panic!("{src} 未接管"));
+            assert!(claimed.display, "{src}");
+            assert_eq!(claimed.tex, tex, "{src}");
+            assert!(render_html(&claimed.tex, true).is_some(), "{src}");
+        }
+        // `$$ a=b\nc=d\n$$`：首行在 meta，其余在 value，要拼回同一公式。
+        let src = "$$ a=b\nc=d\n$$";
+        let ast = mdast(src);
+        let node = ast.children().and_then(|c| c.first()).unwrap();
+        let claimed = claim_block(node, src).expect("meta 块级公式");
+        assert_eq!(claimed.tex, "a=b\\\\\nc=d");
+        assert!(render_html(&claimed.tex, true).is_some());
+    }
+
+    /// 公式里的行尾空格（Break）、`a*b*c`（Emphasis）、`<x,y>`（Html）、
+    /// `[a,b](x)`（Link）都不该让 `\begin{…}` 段落被误拒。
+    #[test]
+    fn block_claims_environments_with_inline_markup() {
+        for src in [
+            "\\begin{align}a &= b \\\\   \nc &= d\\end{align}",
+            "\\begin{align} a*b+c*d \\end{align}",
+            "\\begin{align} <x, y> \\end{align}",
+            "\\begin{align} [a,b](x) \\end{align}",
+            "\\begin{align*} a &= b \\end{align*}",
+            "\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}",
+        ] {
+            let ast = mdast(src);
+            let node = ast.children().and_then(|c| c.first()).expect(src);
+            let claimed = claim_block(node, src).unwrap_or_else(|| panic!("{src} 未接管"));
+            assert_eq!(claimed.tex, src.trim(), "{src}");
+            assert!(render_html(&claimed.tex, true).is_some(), "{src}");
+        }
+        for src in ["\\begin{align}a &= b", "前文 \\begin{align}a\\end{align}"] {
+            let ast = mdast(src);
+            let node = ast.children().and_then(|c| c.first()).expect(src);
+            assert!(claim_block(node, src).is_none(), "{src}");
+        }
+    }
+
+    /// 中文紧邻价格不能当公式：不含反斜杠却含 CJK、或数字开头紧跟中文，直接拒绝；
+    /// 同时真正的行内公式（含 `\text{中文}`）仍然接管。
+    #[test]
+    fn inline_rejects_cjk_prices_and_keeps_following_math() {
+        for src in ["花了$5买了$x$个", "门票$5，公式$E=mc^2$"] {
+            let ast = mdast(src);
+            let inline = inline_sources(&ast, src);
+            assert!(!inline.is_empty(), "{src} 应有候选");
+            for (source, after) in &inline {
+                assert!(inline_tex(source, *after).is_none(), "{src}: {source}");
+            }
+        }
+        // 行内公式在价格之前时不受影响；价格本身仍保持原文。
+        let src = "先看公式$x$，门票$5";
+        let ast = mdast(src);
+        let inline = inline_sources(&ast, src);
+        let claimed: Vec<&str> = inline
+            .iter()
+            .filter(|(source, after)| inline_tex(source, *after).is_some())
+            .map(|(source, _)| source.as_str())
+            .collect();
+        assert_eq!(claimed, vec!["$x$"], "{inline:?}");
+        // 注：`$5，公式$E=mc^2$` 只有 3 个 `$`，markdown-rs 会把第一对配成一个节点，
+        // 后续公式的 `$` 已被配掉，插件只能保证不再把价格渲染成公式、原文完整保留。
+        let src = "门票$5，公式$E=mc^2$";
+        let ast = mdast(src);
+        let inline = inline_sources(&ast, src);
+        assert_eq!(inline.len(), 1);
+        assert_eq!(inline[0].0, "$5，公式$");
+        assert_eq!(inline[0].1, Some(b'E'));
+        assert!(inline.iter().all(|(source, after)| inline_tex(source, *after).is_none()));
+        // 命令 + 中文（\text）是合法公式。
+        assert!(inline_tex("$\\text{中文} + x$", None).is_some());
+        assert!(inline_tex("$5买了$", None).is_none());
+        assert!(inline_tex("$5，公式$", None).is_none());
     }
 
     /// 验收口径里的公式类型都能被 KaTeX 接受：分数、积分、矩阵、对齐。
@@ -1490,7 +1700,7 @@ c &= d
         assert!(code_blocks.iter().any(|code| code.contains("echo \"$HOME costs $5\"")));
         assert_eq!(blocks, 1, "$$ 块级公式");
         assert_eq!(environments.len(), 1, "\\begin{{align}} 独占段落");
-        assert!(standalone_environment(&environments[0]));
+        assert!(standalone_environment(&environments[0]).is_some());
     }
 
     fn collect_math(
@@ -1520,7 +1730,7 @@ c &= d
             markdown::mdast::Node::Paragraph(paragraph) => {
                 if let Some(position) = node.position() {
                     let text = source[position.start.offset..position.end.offset].to_string();
-                    if standalone_environment(&text) {
+                    if standalone_environment(&text).is_some() {
                         environments.push(text);
                     }
                 }
