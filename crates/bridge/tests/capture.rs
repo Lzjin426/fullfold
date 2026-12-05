@@ -77,6 +77,42 @@ fn capture_images_and_article_are_forwarded() {
 }
 
 #[test]
+fn accepts_full_document_snapshot_above_four_megabytes() {
+    let (tx, rx) = mpsc::channel();
+    let handle = start_bridge(Some("lib1"), None, tx, None);
+    let addr = handle.addr();
+    let token = token(addr);
+    let worker = thread::spawn(move || {
+        let request = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let CaptureRequest { payload, reply } = request;
+        let html_len = payload.article.as_ref().map(|a| a.html.len()).unwrap_or(0);
+        reply
+            .send(Ok(CaptureReport {
+                accepted: 1,
+                ..Default::default()
+            }))
+            .unwrap();
+        html_len
+    });
+
+    // 高保真整页快照会内联样式表，5MB 属于正常范围（旧上限 4MB 会直接拒绝）。
+    let style = "a{color:#f25c3b}".repeat(350_000);
+    let html = format!("<!doctype html><html><head><style>{style}</style></head><body><p>x</p></body></html>");
+    assert!(html.len() > 4 * 1024 * 1024);
+    assert!(html.len() < fullfold_bridge::MAX_HTML_BYTES);
+    let body = serde_json::to_vec(&json!({
+        "kind": "article",
+        "source": {"url": "https://example.com/post", "title": "快照"},
+        "article": {"markdown": "# 快照", "html": html, "text": "", "reading_min": 1}
+    }))
+    .unwrap();
+    let (status, res) = request(addr, "POST", "/v1/capture", Some(&token), Some(&body));
+    assert_eq!(status, 200, "snapshot body={res}");
+    let forwarded = worker.join().unwrap();
+    assert!(forwarded > 4 * 1024 * 1024, "forwarded={forwarded}");
+}
+
+#[test]
 fn limits_bad_json_unknown_kind_and_bad_token() {
     let (tx, _rx) = mpsc::channel();
     let handle = start_bridge(Some("lib1"), None, tx, None);

@@ -13,6 +13,7 @@ mod index;
 mod meta;
 mod model;
 mod palette;
+mod snapshot;
 mod thumb;
 mod util;
 

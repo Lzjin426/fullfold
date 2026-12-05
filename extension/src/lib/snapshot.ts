@@ -1,0 +1,332 @@
+/**
+ * 高保真离线快照：把活页面序列化成一份可断网打开的独立 HTML。
+ *
+ * 与 `article.ts` 的正文提取不同，这里不做白名单重建，而是：
+ * 1. 克隆整页 DOM（保留 `<head>`、类名、行内样式与完整版面）；
+ * 2. 把可访问的样式表（含内联 `<style>`）按 CSSOM 规则打包进单个 `<style>`，
+ *    相对 `url()` 改写为绝对地址；跨域不可读的样式表保留 `<link>` 作为在线回退；
+ * 3. 剔除 `<script>`、`on*` 事件属性、`javascript:` 协议、iframe/广告嵌入与 1×1 追踪像素；
+ * 4. 把懒加载图片还原为绝对 URL，去掉 `srcset`/`sizes`，交给本地桥下载并改写成相对路径。
+ */
+
+import { upgradeImageUrl } from './imageFetch';
+
+export interface SnapshotDocument {
+  html: string;
+  /** 快照中出现的图片绝对地址（文档顺序、去重），用于本地桥下载映射。 */
+  images: string[];
+  /** 跨域不可读、只能保留 `<link>` 的样式表地址。 */
+  blockedStylesheets: string[];
+}
+
+const LAZY_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-lazy-src', 'data-url'];
+const URL_ATTRIBUTES = new Set([
+  'href',
+  'src',
+  'xlink:href',
+  'action',
+  'formaction',
+  'poster',
+  'data',
+  'background',
+  'cite',
+]);
+const DROP_LINK_RELS = new Set([
+  'preload',
+  'prefetch',
+  'preconnect',
+  'dns-prefetch',
+  'modulepreload',
+  'prerender',
+  'manifest',
+  'icon',
+  'apple-touch-icon',
+  'mask-icon',
+  'alternate',
+  'search',
+]);
+
+function absoluteUrl(value: string | null | undefined, base: string): string | null {
+  const raw = (value ?? '').trim();
+  if (!raw || raw.startsWith('data:') || raw.startsWith('blob:')) return raw || null;
+  try {
+    return new URL(raw, base).href;
+  } catch {
+    return raw;
+  }
+}
+
+function lazySource(img: Element): string {
+  const current = (img.getAttribute('src') ?? '').trim();
+  if (current && !/^(data:image\/(svg|gif)|about:blank)/i.test(current)) return current;
+  for (const attr of LAZY_ATTRS) {
+    const candidate = (img.getAttribute(attr) ?? '').trim();
+    if (candidate) return candidate;
+  }
+  return current;
+}
+
+/** 把 CSS 里的相对 url() 解析成绝对地址；data:/http(s)/片段保持原样。 */
+function rewriteCssUrls(css: string, base: string): string {
+  return css.replace(
+    /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)/gi,
+    (match, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
+      const raw = dq ?? sq ?? bare ?? '';
+      if (!raw || /^(data:|https?:|blob:|#|\/\/)/i.test(raw)) {
+        return /^\/\//.test(raw) ? `url("https:${raw}")` : match;
+      }
+      try {
+        return `url("${new URL(raw, base).href}")`;
+      } catch {
+        return match;
+      }
+    },
+  );
+}
+
+function rulesOf(sheet: CSSStyleSheet, base: string, depth: number): string | null {
+  let rules: CSSRuleList;
+  try {
+    rules = sheet.cssRules;
+  } catch {
+    return null;
+  }
+  if (!rules) return null;
+  const parts: string[] = [];
+  for (const rule of Array.from(rules)) {
+    if (rule.type === CSSRule.IMPORT_RULE && depth < 4) {
+      const imported = (rule as CSSImportRule).styleSheet;
+      if (imported) {
+        const inner = rulesOf(imported, imported.href || base, depth + 1);
+        if (inner !== null) {
+          parts.push(inner);
+          continue;
+        }
+      }
+      // 无法读取的 @import 直接丢弃：离线打开时也不该产生远程请求。
+      continue;
+    }
+    const text = rule.cssText;
+    // 其它扩展注入的样式（如 WebClipper）随对应节点一起丢掉。
+    if (/webclipper/i.test(text)) continue;
+    // 内联 base64 大字体基本来自扩展注入的图标集（真实网页多走独立 woff2 文件），
+    // 既撑大快照又对正文版面无贡献，直接丢弃。
+    if (/@font-face/i.test(text) && text.length > 2048 && /data:/i.test(text)) continue;
+    parts.push(rewriteCssUrls(text, base));
+  }
+  return parts.join('\n');
+}
+
+/**
+ * 其它浏览器扩展注入的悬浮 UI（如 WebClipper 的保存按钮/评论面板）不是网页内容：
+ * 特征是自定义元素 + `position: fixed` 且 z-index 接近 32 位上限。整段剔除。
+ */
+function isInjectedOverlay(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  const id = (el.id || '').toLowerCase();
+  const classes = (el.getAttribute('class') || '').toLowerCase();
+  if (
+    tag.startsWith('webclipper-') ||
+    id.startsWith('webclipper-') ||
+    classes.includes('webclipper')
+  ) {
+    return true;
+  }
+  for (const attr of Array.from(el.attributes)) {
+    const name = attr.name.toLowerCase();
+    if (name.startsWith('data-wxt-') || name.startsWith('data-web-clipper')) return true;
+  }
+  const style = (el.getAttribute('style') || '').toLowerCase();
+  if (!/position:\s*fixed/.test(style)) return false;
+  const z = /z-index:\s*(\d+)/.exec(style);
+  return z !== null && Number(z[1]) >= 2_000_000_000;
+}
+
+function baseStyleFallback(doc: Document): string {
+  const view = doc.defaultView;
+  if (!view) return '';
+  const grab = (el: Element | null): string => {
+    if (!el) return '';
+    const style = view.getComputedStyle(el);
+    const props = [
+      ['background-color', style.backgroundColor],
+      ['color', style.color],
+      ['font-family', style.fontFamily],
+      ['font-size', style.fontSize],
+      ['line-height', style.lineHeight],
+    ]
+      .filter(([, value]) => value && value !== 'normal' && value !== 'auto')
+      .map(([name, value]) => `${name}:${value}`);
+    return props.join(';');
+  };
+  const html = grab(doc.documentElement);
+  const body = grab(doc.body);
+  let css = '';
+  if (html) css += `html{${html}}\n`;
+  if (body) css += `body{${body}}\n`;
+  return css;
+}
+
+/** 生成高保真离线快照。 */
+export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotDocument {
+  const base = doc.baseURI || pageUrl;
+  const clone = doc.cloneNode(true) as Document;
+  const images: string[] = [];
+  const blockedStylesheets: string[] = [];
+
+  // ---------- 样式：CSSOM 打包 ----------
+  const cssParts: string[] = [];
+  const cssSeen = new Set<string>();
+  const bundledHrefs = new Set<string>();
+  let readableInlineSheets = 0;
+  const pushCss = (text: string): void => {
+    const trimmed = text.trim();
+    if (!trimmed || cssSeen.has(trimmed)) return;
+    cssSeen.add(trimmed);
+    cssParts.push(text);
+  };
+  for (const sheet of Array.from(doc.styleSheets)) {
+    const text = rulesOf(sheet, sheet.href || base, 0);
+    if (text === null) {
+      if (sheet.href) blockedStylesheets.push(sheet.href);
+      continue;
+    }
+    if (sheet.href) {
+      bundledHrefs.add(sheet.href);
+    } else {
+      readableInlineSheets += 1;
+    }
+    pushCss(text);
+  }
+  const fallback = baseStyleFallback(doc);
+  if (fallback.trim()) pushCss(fallback);
+
+  const cloneHead = clone.head ?? clone.querySelector('head');
+  // 已打包的内联样式从克隆里移除，避免重复；jsdom 等环境下无法按节点身份匹配，
+  // 因此按「可读内联样式表数量」顺序消费 `<style>` 节点。
+  let inlineBudget = readableInlineSheets;
+  for (const node of Array.from(clone.querySelectorAll('style'))) {
+    if (inlineBudget > 0) {
+      node.remove();
+      inlineBudget -= 1;
+    }
+  }
+  for (const link of Array.from(clone.querySelectorAll('link'))) {
+    const rel = (link.getAttribute('rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (rel.includes('stylesheet')) {
+      const href = absoluteUrl(link.getAttribute('href'), base);
+      if (href && bundledHrefs.has(href)) {
+        link.remove();
+        continue;
+      }
+      if (href) link.setAttribute('href', href);
+      continue;
+    }
+    if (rel.some((token) => DROP_LINK_RELS.has(token))) {
+      link.remove();
+    }
+  }
+
+  if (cloneHead) {
+    const style = clone.createElement('style');
+    style.setAttribute('data-fullfold-snapshot', '1');
+    style.textContent = cssParts.join('\n');
+    cloneHead.appendChild(style);
+    // charset 必须尽早出现，保证离线打开时中文不乱码。
+    if (!cloneHead.querySelector('meta[charset]')) {
+      const meta = clone.createElement('meta');
+      meta.setAttribute('charset', 'utf-8');
+      cloneHead.insertBefore(meta, cloneHead.firstChild);
+    }
+  }
+
+  // ---------- 其它扩展注入的悬浮 UI ----------
+  // 注入节点可能被浏览器挂到 </body> 之后，必须从整个文档根扫描。
+  for (const node of Array.from(clone.querySelectorAll('*'))) {
+    if (isInjectedOverlay(node)) node.remove();
+  }
+
+  // ---------- 危险节点与预算 ----------
+  for (const el of Array.from(
+    clone.querySelectorAll(
+      'script,base,iframe,object,embed,applet,frame,frameset,noframes,template,meta[http-equiv]',
+    ),
+  )) {
+    el.remove();
+  }
+  for (const source of Array.from(clone.querySelectorAll('picture source'))) {
+    source.remove();
+  }
+
+  // ---------- 图片：绝对地址 + 去 srcset ----------
+  const liveImages = Array.from(doc.images);
+  const cloneImages = Array.from(clone.querySelectorAll('img'));
+  for (let i = 0; i < cloneImages.length; i += 1) {
+    const el = cloneImages[i];
+    const live = liveImages[i];
+    const raw = absoluteUrl(live?.currentSrc || lazySource(live ?? el), base);
+    const resolved = raw ? upgradeImageUrl(raw) : null;
+    if (!resolved || resolved.startsWith('data:')) {
+      if (resolved?.startsWith('data:image/')) {
+        el.setAttribute('src', resolved);
+      }
+      el.removeAttribute('srcset');
+      el.removeAttribute('sizes');
+      continue;
+    }
+    // 1×1 追踪像素：直接丢弃，避免离线打开时也发请求。
+    const declaredW = Number.parseInt(el.getAttribute('width') ?? live?.getAttribute('width') ?? '', 10);
+    const declaredH = Number.parseInt(el.getAttribute('height') ?? live?.getAttribute('height') ?? '', 10);
+    const naturalTiny =
+      !!live &&
+      live.naturalWidth > 0 &&
+      live.naturalWidth <= 2 &&
+      live.naturalHeight > 0 &&
+      live.naturalHeight <= 2;
+    const declaredTiny = declaredW > 0 && declaredW <= 2 && declaredH > 0 && declaredH <= 2;
+    if ((naturalTiny || declaredTiny) && !el.closest('figure') && !el.closest('picture')) {
+      el.remove();
+      continue;
+    }
+    el.setAttribute('src', resolved);
+    el.removeAttribute('srcset');
+    el.removeAttribute('sizes');
+    el.removeAttribute('loading');
+    if (!el.getAttribute('alt')) el.setAttribute('alt', '');
+    if (!images.includes(resolved)) images.push(resolved);
+  }
+  for (const video of Array.from(clone.querySelectorAll('video'))) {
+    const poster = video.getAttribute('poster');
+    if (poster) {
+      const resolved = absoluteUrl(poster, base);
+      if (resolved) video.setAttribute('poster', resolved);
+    }
+  }
+
+  // ---------- 属性清洗：事件 / 协议 / 行内表达式 ----------
+  for (const el of Array.from(clone.querySelectorAll('*'))) {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === 'srcdoc' || name === 'nonce' || name === 'integrity') {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (URL_ATTRIBUTES.has(name)) {
+        if (/^\s*(javascript:|vbscript:|data:text\/html|data:application\/xhtml)/i.test(attr.value)) {
+          el.removeAttribute(attr.name);
+        }
+        continue;
+      }
+      if (name === 'style' && /expression\(|javascript:|behavior:/i.test(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+
+  const html = `<!doctype html>\n${clone.documentElement.outerHTML}`;
+  return { html, images, blockedStylesheets };
+}

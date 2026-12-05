@@ -36,8 +36,8 @@ pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_IMAGES: usize = 50;
 /// 文章 Markdown 上限：1MB。
 pub const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
-/// 文章 HTML 上限：4MB。
-pub const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
+/// 文章 HTML 上限：16MB（高保真整页快照会内联样式表，体积远大于正文片段）。
+pub const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 /// 配对码默认有效期。
 pub const DEFAULT_PAIR_CODE_TTL: Duration = Duration::from_secs(300);
 /// 连续配对失败后的默认锁定时间。

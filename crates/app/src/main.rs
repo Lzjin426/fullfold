@@ -1,3 +1,5 @@
+#![recursion_limit = "512"]
+
 //! Fullfold（tuxia）桌面界面。
 //!
 //! 架构：所有 backend 调用走 `bg` 后台线程，UI 只收发消息；
@@ -9,6 +11,8 @@ mod boot_perf;
 mod clipboard;
 mod fake;
 mod hotkey;
+mod image_cache;
+mod logging;
 mod motion;
 mod native_glass;
 mod palette;
@@ -430,6 +434,14 @@ pub(crate) struct ThumbCache {
 const THUMB_CAP_512: usize = 1000;
 const THUMB_CAP_1024: usize = 48;
 
+/// 动图格式：GPUI 会把全部帧一次性解码，列表与灯箱一律改用静态首帧缩略图。
+pub(crate) fn is_animated_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "gif" | "webp" | "apng" | "avif"
+    )
+}
+
 impl ThumbCache {
     fn clear(&mut self) {
         self.entries.clear();
@@ -487,6 +499,10 @@ pub(crate) struct AppView {
     pub lib: Option<LibraryInfo>,
     pub welcome: Option<Welcome>,
     pub thumbs: ThumbCache,
+    /// 图库/预览共用的有界图片缓存（按字节 LRU，淘汰时释放纹理）。
+    pub image_cache: Entity<image_cache::BudgetedImageCache>,
+    /// 灯箱关闭/切图后待释放的图片资源，统一在 `tick_animations` 里用 window 释放。
+    pub pending_image_releases: Vec<PathBuf>,
     pub orig_cache: HashMap<ItemId, PathBuf>,
     pub orig_pending: HashSet<ItemId>,
 
@@ -689,6 +705,10 @@ impl AppView {
             lib: None,
             welcome: None,
             thumbs: ThumbCache::default(),
+            image_cache: cx.new(|_| {
+                image_cache::BudgetedImageCache::new(image_cache::IMAGE_BUDGET_BYTES)
+            }),
+            pending_image_releases: Vec::new(),
             orig_cache: HashMap::new(),
             orig_pending: HashSet::new(),
             space,
@@ -2219,7 +2239,31 @@ impl AppView {
         self.overlay = Some(st);
         if let Some(it) = self.items.get(idx) {
             let id = it.id.clone();
-            let _ = self.original_for_preview(&id);
+            // 动图原图会把全部帧解码进内存（数百 MB 起），灯箱只用静态 1024 缩略图。
+            if !is_animated_ext(&it.ext) {
+                let _ = self.original_for_preview(&id);
+            }
+        }
+    }
+
+    /// 灯箱当前展示的图片资源路径；动图永远走静态缩略图。
+    fn preview_image_path(&mut self, idx: usize) -> Option<PathBuf> {
+        let (id, ext) = {
+            let item = self.items.get(idx)?;
+            (item.id.clone(), item.ext.clone())
+        };
+        if is_animated_ext(&ext) {
+            return self.thumbs.get(&id, 1024);
+        }
+        self.orig_cache
+            .get(&id)
+            .cloned()
+            .or_else(|| self.thumbs.get(&id, 1024))
+    }
+
+    fn release_preview_image(&mut self, idx: usize) {
+        if let Some(path) = self.preview_image_path(idx) {
+            self.pending_image_releases.push(path);
         }
     }
 
@@ -2229,6 +2273,7 @@ impl AppView {
             return;
         }
         let step = if delta >= 0 { 1isize } else { -1isize };
+        let old_idx = self.overlay.as_ref().map(|ov| ov.index);
         let new_idx = if let Some(ov) = &mut self.overlay {
             let mut candidate = ov.index;
             for _ in 0..n {
@@ -2249,11 +2294,16 @@ impl AppView {
         } else {
             return;
         };
+        if let Some(old) = old_idx.filter(|old| *old != new_idx) {
+            self.release_preview_image(old);
+        }
         // 同步更新主画廊选区，关闭预览后直接停留在最后看到的那张
         self.select_index(new_idx, false, cx);
         if let Some(it) = self.items.get(new_idx) {
             let id = it.id.clone();
-            let _ = self.original_for_preview(&id);
+            if !is_animated_ext(&it.ext) {
+                let _ = self.original_for_preview(&id);
+            }
         }
     }
 
@@ -2941,12 +2991,17 @@ impl AppView {
                 self.popup = None;
             }
         }
+        let mut overlay_closed_at = None;
         if let Some(ov) = &mut self.overlay {
             if !ov.anim.done(now) {
                 active = true;
             } else if ov.closing {
-                self.overlay = None;
+                overlay_closed_at = Some(ov.index);
             }
+        }
+        if let Some(idx) = overlay_closed_at {
+            self.overlay = None;
+            self.release_preview_image(idx);
         }
         if let Some(rd) = &mut self.reader {
             if !rd.anim.done(now) {
@@ -3016,6 +3071,16 @@ impl AppView {
                 self.frame_dts.clear();
                 self.frames_since_report = 0;
             }
+        }
+
+        if !self.pending_image_releases.is_empty() {
+            let paths = std::mem::take(&mut self.pending_image_releases);
+            let cache = self.image_cache.clone();
+            cache.update(cx, |cache, cx| {
+                for path in paths {
+                    cache.release(&Resource::Path(path.into()), window, cx);
+                }
+            });
         }
 
         if active {
@@ -3684,6 +3749,8 @@ fn apply_theme(pref: ThemePref, cx: &mut App) {
 }
 
 fn main() {
+    // 最早阶段落盘日志：Windows GUI 子系统没有控制台，闪退只能靠这里留痕。
+    logging::install();
     boot_perf::start();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
 

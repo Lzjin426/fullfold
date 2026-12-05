@@ -337,7 +337,7 @@ impl Backend for Fullfold {
                 return Err(CoreError::Unsupported("文章 Markdown 超过 1MB".to_string()));
             }
             if article.html.len() > capture::MAX_HTML_BYTES {
-                return Err(CoreError::Unsupported("文章 HTML 超过 4MB".to_string()));
+                return Err(CoreError::Unsupported("文章 HTML 超过 16MB".to_string()));
             }
             // 先查重，命中则零下载直接返回。
             let source_url_norm = article::normalize_url(Some(payload.source.url.trim()));
@@ -1259,7 +1259,11 @@ impl Fullfold {
             } else {
                 article_for_closure.html.clone()
             };
-            let snapshot = article::sanitize_html(&raw_html, source_url, &mapping);
+            let snapshot = if crate::snapshot::is_full_document(&raw_html) {
+                crate::snapshot::sanitize(&raw_html, source_url, &mapping)
+            } else {
+                article::sanitize_html(&raw_html, source_url, &mapping)
+            };
             let text = if article_for_closure.text.trim().is_empty() {
                 article::plain_text(&rewritten)
             } else {

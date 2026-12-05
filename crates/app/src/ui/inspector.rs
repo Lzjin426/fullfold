@@ -388,7 +388,10 @@ impl AppView {
                 .overflow_hidden()
                 .cursor_pointer()
                 .children(preview_thumb.map(|path| {
-                    img(path.as_path()).size_full().object_fit(ObjectFit::Contain)
+                    img(path.as_path())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .image_cache(&self.image_cache)
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(ix) = this.items.iter().position(|i| i.id == preview_id) {
