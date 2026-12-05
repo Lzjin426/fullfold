@@ -249,6 +249,8 @@ impl AppView {
         else {
             return;
         };
+        // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
+        crate::math::load_fonts(cx);
         let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
         let sub = cx.observe(&tv, |this, state, cx| {
             let (is_sel, src_range, text) = {
@@ -1213,6 +1215,7 @@ impl AppView {
                         .scrollable(true)
                         .selectable(true)
                         .style(tv_style)
+                        .markdown_extensions(crate::math::extensions())
                         .size_full()
                         .text_size(px(font_size))
                         .line_height(relative(line_height))
