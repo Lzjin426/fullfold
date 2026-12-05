@@ -1694,7 +1694,10 @@ impl AppView {
                 self.notices.remove_card("import-progress");
                 match result {
                     Ok(report) => {
-                        let msg = if std::mem::take(&mut self.capture_import_pending) {
+                        for (name, reason) in &report.failed {
+                            eprintln!("IMPORT failed {name}: {reason}");
+                        }
+                        let mut msg = if std::mem::take(&mut self.capture_import_pending) {
                             if report.failed.is_empty() {
                                 format!(
                                     "已收入收件箱 {} 项，重复 {} 项",
@@ -1718,6 +1721,9 @@ impl AppView {
                                 report.failed.len()
                             )
                         };
+                        if let Some((name, reason)) = report.failed.first() {
+                            msg.push_str(&format!("（{name}：{reason}）"));
+                        }
                         self.show_notice(msg);
                         if !report.failed.is_empty() {
                             let sample = report
