@@ -117,10 +117,11 @@ def read_cache(path: Path) -> dict | None:
     return data
 
 
-def write_cache(path: Path, remote_version: str, source: str) -> None:
+def write_cache(path: Path, remote_version: str | None, source: str) -> None:
     payload = {
         "checked_at": int(time.time()),
         "remote_version": remote_version,
+        "offline": remote_version is None,
         "source": source,
     }
     try:
@@ -175,14 +176,19 @@ def resolve_remote(args: argparse.Namespace) -> tuple[str | None, str]:
         cached = read_cache(path)
         if (
             cached
-            and isinstance(cached.get("remote_version"), str)
             and isinstance(cached.get("checked_at"), (int, float))
             and now - cached["checked_at"] < CACHE_TTL_SECONDS
         ):
-            return cached["remote_version"], "cache"
+            remote = cached.get("remote_version")
+            if isinstance(remote, str):
+                return remote, "cache"
+            # 24 小时内已经失败过，不再重复联网。
+            if cached.get("offline"):
+                return None, "cache-offline"
 
     version = fetch_remote(url, args.timeout)
     if version is None:
+        write_cache(path, None, url)
         return None, "offline"
     write_cache(path, version, url)
     return version, "github"
