@@ -83,6 +83,64 @@ pub fn meta_dir(root: &Path) -> PathBuf {
     modern
 }
 
+/// 新条目组装用的暂存目录名（位于元数据目录下）。
+///
+/// 不能叫 `tmp`：iCloud Drive 会按文件名把 `tmp` 目录排除出同步，此后把目录从这里
+/// rename 进同步区会得到 `EDEADLK`（Resource deadlock avoided），导入全部失败。
+pub(crate) const STAGING_DIR: &str = "staging";
+
+/// 旧版本使用的暂存目录名；打开库时清理掉。
+pub(crate) const LEGACY_TMP_DIR: &str = "tmp";
+
+/// 把整个目录从 `src` 移到 `dst`（`dst` 必须不存在）。
+///
+/// 优先 `rename`；在云同步目录（iCloud / Dropbox / OneDrive 等 File Provider）或跨卷时
+/// `rename` 可能失败（`EDEADLK`、`EXDEV` 等），此时退回“递归复制 + 删除源目录”。
+/// 复制中途失败会清掉半成品目标目录，源目录保留不动。
+pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
+    move_dir_with(src, dst, |from, to| fs::rename(from, to))
+}
+
+fn move_dir_with(
+    src: &Path,
+    dst: &Path,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let Err(rename_error) = rename(src, dst) else {
+        return Ok(());
+    };
+    if dst.exists() {
+        return Err(rename_error.into());
+    }
+    if let Err(copy_error) = copy_dir_all(src, dst) {
+        let _ = fs::remove_dir_all(dst);
+        return Err(copy_error.into());
+    }
+    let _ = fs::remove_dir_all(src);
+    Ok(())
+}
+
+/// 递归复制目录，尽力保留文件修改时间。
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&from, &to)?;
+            continue;
+        }
+        fs::copy(&from, &to)?;
+        if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
+            if let Ok(file) = File::options().write(true).open(&to) {
+                let _ = file.set_modified(modified);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 条目在库根下的规范目录：`<根>/YYYY/YYYY-MM/<id>`。
 pub(crate) fn item_dir(root: &Path, added_ms: i64, id: &str) -> PathBuf {
     let dt = DateTime::<Utc>::from_timestamp_millis(added_ms)
@@ -177,4 +235,76 @@ where
         }
     }
     set.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_item(dir: &Path) {
+        fs::create_dir_all(dir.join("files")).unwrap();
+        fs::write(dir.join("files").join("original.png"), b"png-bytes").unwrap();
+        fs::write(dir.join("item.json"), b"{}").unwrap();
+    }
+
+    fn deadlock(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(11))
+    }
+
+    #[test]
+    fn move_dir_renames_when_possible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("staging").join("cap_1");
+        let dst = tmp.path().join("2026").join("cap_1");
+        make_item(&src);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+
+        move_dir(&src, &dst).unwrap();
+
+        assert!(!src.exists());
+        assert_eq!(
+            fs::read(dst.join("files").join("original.png")).unwrap(),
+            b"png-bytes"
+        );
+    }
+
+    #[test]
+    fn move_dir_falls_back_to_copy_when_rename_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("staging").join("cap_1");
+        let dst = tmp.path().join("2026").join("cap_1");
+        make_item(&src);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        let mtime = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        File::options()
+            .write(true)
+            .open(src.join("files").join("original.png"))
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+
+        move_dir_with(&src, &dst, deadlock).unwrap();
+
+        assert!(!src.exists(), "复制成功后应删除源目录");
+        let original = dst.join("files").join("original.png");
+        assert_eq!(fs::read(&original).unwrap(), b"png-bytes");
+        assert_eq!(fs::read(dst.join("item.json")).unwrap(), b"{}");
+        assert_eq!(fs::metadata(&original).unwrap().modified().unwrap(), mtime);
+    }
+
+    #[test]
+    fn move_dir_does_not_touch_existing_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("staging").join("cap_1");
+        let dst = tmp.path().join("2026").join("cap_1");
+        make_item(&src);
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("keep.txt"), b"keep").unwrap();
+
+        assert!(move_dir_with(&src, &dst, deadlock).is_err());
+
+        assert!(src.join("item.json").is_file(), "失败时源目录保留");
+        assert_eq!(fs::read(dst.join("keep.txt")).unwrap(), b"keep");
+        assert!(!dst.join("item.json").exists());
+    }
 }
