@@ -62,6 +62,51 @@ pub(crate) fn pill_shadow(is_dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
+/// 空间切换槽选中滑块的细腻投影（冻结方案 1）。
+pub(crate) fn seg_thumb_shadow(is_dark: bool) -> Vec<BoxShadow> {
+    if is_dark {
+        vec![BoxShadow {
+            color: hsla(0., 0., 0., 0.38),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(4.),
+            spread_radius: px(0.),
+            inset: false,
+        }]
+    } else {
+        vec![
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.12),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(3.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.08),
+                offset: point(px(0.), px(0.5)),
+                blur_radius: px(1.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+        ]
+    }
+}
+
+/// 空间切换槽凹槽的内阴影（冻结方案 1）。
+pub(crate) fn seg_trough_shadow(is_dark: bool) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: if is_dark {
+            hsla(0., 0., 0., 0.35)
+        } else {
+            hsla(0., 0., 0., 0.06)
+        },
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(2.),
+        spread_radius: px(0.),
+        inset: true,
+    }]
+}
+
 /// 浮层 / 搜索框 / 对话框的大弥散阴影。
 pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
     let (a1, a2) = if is_dark { (0.35, 0.45) } else { (0.06, 0.14) };

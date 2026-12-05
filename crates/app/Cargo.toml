@@ -9,6 +9,11 @@ rust-version.workspace = true
 name = "fullfold"
 path = "src/main.rs"
 
+[features]
+default = []
+# 仅开发/测试：环境变量驱动空间/主题/打开文章/菜单，默认与发版构建完全不编入。
+devtools = []
+
 [dependencies]
 gpui-kit = { version = "0.12.0", features = ["syntect"] }
 fullfold-core = { path = "../core" }
@@ -21,6 +26,8 @@ serde_json = "1"
 # 正文公式排版：katex-rs 生成 KaTeX HTML，quick-xml 解析后交给本地排版层。
 katex-rs = { version = "0.3", default-features = false }
 quick-xml = "0.37"
+# 阅读区动图静态首帧：与 core 共用同一 image 版本与 GIF/WebP 解码器。
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"

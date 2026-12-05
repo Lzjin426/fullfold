@@ -320,6 +320,7 @@ impl AppView {
                                         .children(display_path.map(|path| {
                                             img(path.as_path())
                                                 .size_full()
+                                                .rounded(px(8.))
                                                 .object_fit(ObjectFit::Contain)
                                                 .image_cache(&self.image_cache)
                                         })),

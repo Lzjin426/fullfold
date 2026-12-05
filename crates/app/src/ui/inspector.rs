@@ -111,6 +111,9 @@ impl AppView {
                 h_flex()
                     .h(px(52.))
                     .px(px(16.))
+                    .when(!cfg!(target_os = "macos"), |d| {
+                        d.pr(px(16. + crate::WINDOW_CONTROLS_W))
+                    })
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
@@ -390,6 +393,7 @@ impl AppView {
                 .children(preview_thumb.map(|path| {
                     img(path.as_path())
                         .size_full()
+                        .rounded(px(10.))
                         .object_fit(ObjectFit::Contain)
                         .image_cache(&self.image_cache)
                 }))
@@ -921,6 +925,7 @@ impl AppView {
                     .children(thumb.map(|path| {
                         img(path.as_path())
                             .size_full()
+                            .rounded(px(9.))
                             .object_fit(ObjectFit::Cover)
                             .image_cache(&self.image_cache)
                     })),

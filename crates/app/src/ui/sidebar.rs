@@ -215,9 +215,10 @@ impl AppView {
                 .p(px(2.5))
                 .h(px(30.))
                 .rounded(px(9.))
-                .bg(p.subtle)
+                .bg(crate::palette::seg_trough(&p))
                 .border_1()
-                .border_color(p.divider)
+                .border_color(crate::palette::seg_trough_border(&p))
+                .shadow(seg_trough_shadow(p.is_dark))
                 .gap(px(2.))
                 .flex_shrink_0()
                 .child(
@@ -228,11 +229,15 @@ impl AppView {
                         .gap(px(5.))
                         .rounded(px(7.))
                         .bg(if is_clips {
-                            crate::palette::sidebar_pill(&p, fullscreen)
+                            crate::palette::seg_thumb(&p)
                         } else {
                             transparent()
                         })
-                        .when(is_clips, |d| d.shadow(pill_shadow(p.is_dark)))
+                        .when(is_clips, |d| {
+                            d.border_1()
+                                .border_color(crate::palette::seg_thumb_border(&p))
+                                .shadow(seg_thumb_shadow(p.is_dark))
+                        })
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
@@ -268,11 +273,15 @@ impl AppView {
                         .gap(px(5.))
                         .rounded(px(7.))
                         .bg(if !is_clips {
-                            crate::palette::sidebar_pill(&p, fullscreen)
+                            crate::palette::seg_thumb(&p)
                         } else {
                             transparent()
                         })
-                        .when(!is_clips, |d| d.shadow(pill_shadow(p.is_dark)))
+                        .when(!is_clips, |d| {
+                            d.border_1()
+                                .border_color(crate::palette::seg_thumb_border(&p))
+                                .shadow(seg_thumb_shadow(p.is_dark))
+                        })
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
@@ -544,7 +553,8 @@ impl AppView {
                         )
                         .into_any_element()
                 } else {
-                    div().w(px(6.)).into_any_element()
+                    // 无子文件夹也保留同宽箭头槽位，保证同级文件夹图标严格垂直对齐。
+                    div().w(px(16.)).h(px(20.)).into_any_element()
                 };
 
                 scroll = scroll.child(

@@ -978,7 +978,10 @@ impl AppView {
                     .bg(base)
                     .overflow_hidden()
                     .children(thumb.map(|path| {
-                        img(path.as_path()).size_full().object_fit(ObjectFit::Cover)
+                        img(path.as_path())
+                            .size_full()
+                            .rounded_t(px(10.))
+                            .object_fit(ObjectFit::Cover)
                     })),
             );
         }
@@ -1179,7 +1182,12 @@ impl AppView {
                 .bg(placeholder_bg)
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
-                .children(cover.map(|path| img(path).size_full().object_fit(ObjectFit::Cover)))
+                .children(cover.map(|path| {
+                    img(path)
+                        .size_full()
+                        .rounded(px(inner_radius))
+                        .object_fit(ObjectFit::Cover)
+                }))
                 .child(
                     div()
                         .absolute()
@@ -1220,7 +1228,12 @@ impl AppView {
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
                 .children(
-                    thumb.map(|path| img(path.as_path()).size_full().object_fit(ObjectFit::Cover)),
+                    thumb.map(|path| {
+                    img(path.as_path())
+                        .size_full()
+                        .rounded(px(inner_radius))
+                        .object_fit(ObjectFit::Cover)
+                }),
                 )
         };
         let inner = base_inner
@@ -1420,7 +1433,10 @@ impl AppView {
                     .border_color(p.card_border)
                     .overflow_hidden()
                     .children(thumb.map(|path| {
-                        img(path.as_path()).size_full().object_fit(ObjectFit::Cover)
+                        img(path.as_path())
+                            .size_full()
+                            .rounded(px(6.))
+                            .object_fit(ObjectFit::Cover)
                     })),
             )
             .child(
@@ -1616,6 +1632,8 @@ impl AppView {
                 }
             }
             PopupKind::InfoMenu => 236.0,
+            PopupKind::ReaderMore => 224.0,
+            PopupKind::ReaderShare => 248.0,
         };
 
         let mut panel = v_flex()
@@ -2115,6 +2133,231 @@ impl AppView {
                     }
                 }
             }
+            PopupKind::ReaderMore => {
+                let clip = self.clip_reader.as_ref();
+                let snapshot = clip.and_then(|c| c.snapshot.clone());
+                let clip_id = clip.map(|c| c.id.clone());
+                if let Some(path) = snapshot {
+                    let key = String::from("pop:reader:snapshot");
+                    let hover = self.hover_value(&key);
+                    panel = panel.child(
+                        div()
+                            .id(key.clone())
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(icon_el(IconName::Globe, 15., p.text_secondary))
+                            .child("打开离线网页快照")
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                this.bg.send(Job::OpenPath(path.clone()));
+                                this.show_notice("已在浏览器打开离线快照".into());
+                                cx.notify();
+                            })),
+                    );
+                }
+                for (key, icon, label, html) in [
+                    ("pop:reader:copy-md", IconName::Copy, "复制 Markdown", false),
+                    ("pop:reader:copy-html", IconName::ClipboardPaste, "复制 HTML", true),
+                ] {
+                    let hover = self.hover_value(key);
+                    panel = panel.child(
+                        div()
+                            .id(key)
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(icon_el(icon, 15., p.text_secondary))
+                            .child(label)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                if html {
+                                    this.clip_reader_copy_html(cx);
+                                } else {
+                                    this.clip_reader_copy_markdown(cx);
+                                }
+                            })),
+                    );
+                }
+                {
+                    let key = String::from("pop:reader:details");
+                    let hover = self.hover_value(&key);
+                    let on = !self.inspector_collapsed;
+                    panel = panel.child(
+                        div()
+                            .id(key.clone())
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(icon_el(IconName::Info, 15., p.text_secondary))
+                                    .child("查看详情"),
+                            )
+                            .when(on, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                this.inspector_collapsed = !this.inspector_collapsed;
+                                this.inspector_spring.set(if this.inspector_collapsed {
+                                    0.0
+                                } else {
+                                    crate::INSPECTOR_W
+                                });
+                                cx.notify();
+                            })),
+                    );
+                }
+                let _ = clip_id;
+            }
+            PopupKind::ReaderShare => {
+                panel = panel.child(
+                    div()
+                        .px(px(6.))
+                        .pb(px(2.))
+                        .flex_shrink_0()
+                        .child(section_label("导出与分享", &p)),
+                );
+                {
+                    let key = String::from("pop:share:quiet");
+                    let hover = self.hover_value(&key);
+                    let id = self.clip_reader.as_ref().map(|c| c.id.clone());
+                    panel = panel.child(
+                        div()
+                            .id(key.clone())
+                            .h(px(40.))
+                            .px(px(8.))
+                            .rounded(px(8.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(9.))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Send, 15., p.accent))
+                            .child(
+                                v_flex()
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(p.text)
+                                            .child("导出到 Quiet.md"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(p.text_tertiary)
+                                            .child("本地 Markdown 知识库"),
+                                    ),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.close_popup();
+                                if let Some(id) = id.clone() {
+                                    this.open_quiet_export_dialog(vec![id], window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                for (key, icon, label, html) in [
+                    ("pop:share:md", IconName::Copy, "复制 Markdown", false),
+                    ("pop:share:html", IconName::ClipboardPaste, "复制 HTML", true),
+                ] {
+                    let hover = self.hover_value(key);
+                    panel = panel.child(
+                        div()
+                            .id(key)
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .child(icon_el(icon, 15., p.text_secondary))
+                            .child(label)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                if html {
+                                    this.clip_reader_copy_html(cx);
+                                } else {
+                                    this.clip_reader_copy_markdown(cx);
+                                }
+                            })),
+                    );
+                }
+                panel = panel.child(div().py(px(2.)).child(sep(&p)));
+                panel = panel.child(
+                    div()
+                        .px(px(6.))
+                        .pb(px(2.))
+                        .flex_shrink_0()
+                        .child(section_label("更多目标（即将支持）", &p)),
+                );
+                for (label, icon) in [
+                    ("Notion（敬请期待）", IconName::FileImage),
+                    ("Readwise（敬请期待）", IconName::BookOpen),
+                ] {
+                    panel = panel.child(
+                        div()
+                            .h(px(30.))
+                            .px(px(8.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(12.5))
+                            .text_color(p.text_tertiary)
+                            .child(icon_el(icon, 14., alpha_mul(p.text_tertiary, 0.75)))
+                            .child(label),
+                    );
+                }
+            }
         }
 
         // 窗口根层定位：按触发按钮的全局 X 坐标锚定并夹紧到窗口可见区内，永不被窄中栏裁切
@@ -2128,8 +2371,12 @@ impl AppView {
         } else {
             0.0
         };
+        let is_reader_menu = matches!(kind, PopupKind::ReaderMore | PopupKind::ReaderShare);
         let desired_x = if self.popup_anchor_left {
             12.0
+        } else if is_reader_menu {
+            // 与阅读顶栏最右侧「···」/ 分享按钮右缘对齐，并让开自绘窗口控制区。
+            self.viewport_w - insp - panel_w - if cfg!(target_os = "macos") { 10.0 } else { 132.0 }
         } else if is_gallery {
             self.viewport_w - insp - panel_w - 16.0
         } else {
@@ -2167,7 +2414,7 @@ impl AppView {
                     div()
                         .absolute()
                         .left(px(x))
-                        .top(px(48.))
+                        .top(px(if is_reader_menu { 54. } else { 48. }))
                         .mt(px(frame.translate_y))
                         .opacity(frame.alpha)
                         .child(card),

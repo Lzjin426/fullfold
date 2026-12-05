@@ -83,6 +83,10 @@ impl AppView {
             10.0
         } else {
             16.0
+        } + if cfg!(target_os = "macos") {
+            0.0
+        } else {
+            crate::WINDOW_CONTROLS_W
         };
 
         let mut bar = h_flex()

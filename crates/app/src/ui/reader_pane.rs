@@ -1,5 +1,6 @@
 //! 网页剪藏模式第三栏：常驻沉浸阅读器 + 划词高亮与批注 + 底部快捷归类栏 + 网页单图预览。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -74,6 +75,59 @@ pub(crate) struct ClipReaderState {
     pub bottom_folder_open: bool,
     pub tag_input: Option<(Entity<InputState>, Subscription)>,
     pub editing_hl: Option<(String, Entity<InputState>, Subscription)>,
+    /// 当前文章的划词高亮 / 批注撤销栈（快照整组 highlights）。
+    pub hl_history: HighlightHistory,
+    /// 正文本地动图 URI -> 静态首帧缓存路径（避免 GPUI 全帧解码）。
+    pub image_overrides: HashMap<String, PathBuf>,
+}
+
+/// 划词高亮与批注的轻量撤销/重做栈。
+///
+/// 以整组 `Vec<Highlight>` 快照入栈：添加、改色、修改批注、删除都可整体回退，
+/// 且不依赖后端事务；每次真实改动前压栈，撤销/重做互换快照。
+#[derive(Clone, Default)]
+pub(crate) struct HighlightHistory {
+    undo: Vec<Vec<Highlight>>,
+    redo: Vec<Vec<Highlight>>,
+}
+
+const HL_HISTORY_CAP: usize = 60;
+
+impl HighlightHistory {
+    /// 改动前记录当前状态；新改动会清空重做链。
+    pub(crate) fn record(&mut self, current: &[Highlight]) {
+        if self.undo.last().is_some_and(|last| last == current) {
+            return;
+        }
+        self.undo.push(current.to_vec());
+        if self.undo.len() > HL_HISTORY_CAP {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// 撤销：返回上一份快照，并把当前状态压入重做链。
+    pub(crate) fn undo(&mut self, current: &[Highlight]) -> Option<Vec<Highlight>> {
+        let prev = self.undo.pop()?;
+        self.redo.push(current.to_vec());
+        Some(prev)
+    }
+
+    /// 重做：返回下一份快照，并把当前状态压回撤销链。
+    pub(crate) fn redo(&mut self, current: &[Highlight]) -> Option<Vec<Highlight>> {
+        let next = self.redo.pop()?;
+        self.undo.push(current.to_vec());
+        Some(next)
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
 }
 
 impl ClipReaderState {
@@ -99,6 +153,8 @@ impl ClipReaderState {
             bottom_folder_open: false,
             tag_input: None,
             editing_hl: None,
+            hl_history: HighlightHistory::default(),
+            image_overrides: HashMap::new(),
         }
     }
 }
@@ -108,6 +164,20 @@ fn now_unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// 阅读区大图页选图：动图永远走静态缩略图，静态图优先原图。
+pub(crate) fn preferred_reader_image(
+    ext: &str,
+    original: Option<PathBuf>,
+    thumb_1024: Option<PathBuf>,
+    thumb_512: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if crate::is_animated_ext(ext) {
+        thumb_1024.or(thumb_512)
+    } else {
+        original.or(thumb_1024).or(thumb_512)
+    }
 }
 
 fn resolve_link_url(href: &str, base: Option<&str>) -> Option<String> {
@@ -170,6 +240,8 @@ impl AppView {
             .as_ref()
             .map(|c| c.annotations_open)
             .unwrap_or(false);
+        // 切文章前把上一篇文章的正文首帧 / 大图纹理交还给有界缓存释放。
+        self.queue_reader_image_releases();
         let mut next = ClipReaderState::loading(id.clone());
         next.annotations_open = prev_anno;
         self.clip_reader = Some(next);
@@ -251,6 +323,16 @@ impl AppView {
         };
         // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
         crate::math::load_fonts(cx);
+        // 正文本地动图先解出静态首帧，TextView 渲染时改用首帧 JPEG。
+        let overrides = match (
+            self.clip_reader.as_ref().and_then(|c| c.dir.clone()),
+            self.lib.as_ref().map(|l| l.root.clone()),
+        ) {
+            (Some(dir), Some(root)) => {
+                crate::reader_frames::hydrate(&md, &dir, &crate::reader_frames::cache_dir(&root))
+            }
+            _ => HashMap::new(),
+        };
         let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
         let sub = cx.observe(&tv, |this, state, cx| {
             let (is_sel, src_range, text) = {
@@ -295,6 +377,7 @@ impl AppView {
             clip.tv_state = Some(tv);
             clip._tv_sub = Some(sub);
             clip.pending_sel = None;
+            clip.image_overrides = overrides;
         }
         self.sync_clip_highlights(cx);
     }
@@ -351,6 +434,7 @@ impl AppView {
                 return;
             };
             let hl_id = format!("hl_{:x}", now_unix_ms());
+            clip.hl_history.record(&item.highlights);
             let hl = Highlight {
                 id: hl_id,
                 start: sel.start,
@@ -429,6 +513,7 @@ impl AppView {
             let Some(item) = &mut clip.item else {
                 return;
             };
+            clip.hl_history.record(&item.highlights);
             if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
                 h.note = note;
             }
@@ -453,6 +538,7 @@ impl AppView {
             let Some(item) = &mut clip.item else {
                 return;
             };
+            clip.hl_history.record(&item.highlights);
             if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
                 h.color = color.to_string();
             }
@@ -480,6 +566,7 @@ impl AppView {
             let Some(item) = &mut clip.item else {
                 return;
             };
+            clip.hl_history.record(&item.highlights);
             item.highlights.retain(|h| h.id != hl_id);
             (clip.id.clone(), item.highlights.clone())
         };
@@ -493,6 +580,68 @@ impl AppView {
         });
         self.show_notice("已删除高亮".into());
         cx.notify();
+    }
+
+    /// 撤销最近一次划词高亮 / 批注改动（Ctrl+Z / Cmd+Z）。
+    pub fn undo_highlight_change(&mut self, cx: &mut Context<Self>) -> bool {
+        let (id, next, has_more) = {
+            let Some(clip) = &mut self.clip_reader else {
+                return false;
+            };
+            let Some(item) = &mut clip.item else {
+                return false;
+            };
+            let current = item.highlights.clone();
+            let Some(prev) = clip.hl_history.undo(&current) else {
+                return false;
+            };
+            item.highlights = prev;
+            (clip.id.clone(), item.highlights.clone(), clip.hl_history.can_undo())
+        };
+        self.sync_clip_highlights(cx);
+        self.bg.send(Job::Patch {
+            id,
+            patch: Patch {
+                highlights: Some(next),
+                ..Default::default()
+            },
+        });
+        self.show_notice(if has_more {
+            "已撤销标注改动".into()
+        } else {
+            "已撤销到初始标注".into()
+        });
+        cx.notify();
+        true
+    }
+
+    /// 重做被撤销的划词高亮 / 批注改动（Ctrl+Shift+Z / Ctrl+Y）。
+    pub fn redo_highlight_change(&mut self, cx: &mut Context<Self>) -> bool {
+        let (id, next) = {
+            let Some(clip) = &mut self.clip_reader else {
+                return false;
+            };
+            let Some(item) = &mut clip.item else {
+                return false;
+            };
+            let current = item.highlights.clone();
+            let Some(next) = clip.hl_history.redo(&current) else {
+                return false;
+            };
+            item.highlights = next;
+            (clip.id.clone(), item.highlights.clone())
+        };
+        self.sync_clip_highlights(cx);
+        self.bg.send(Job::Patch {
+            id,
+            patch: Patch {
+                highlights: Some(next),
+                ..Default::default()
+            },
+        });
+        self.show_notice("已重做标注改动".into());
+        cx.notify();
+        true
     }
 
     pub fn reveal_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
@@ -604,6 +753,69 @@ impl AppView {
         true
     }
 
+    /// 正文导出数据：绝对化本地图片路径的 Markdown 与对应 HTML。
+    fn clip_export_data(&self) -> Option<(String, String)> {
+        let clip = self.clip_reader.as_ref()?;
+        let item = clip.item.as_ref()?;
+        let markdown = clip.markdown.as_ref()?;
+        let dir = clip.dir.clone();
+        let title = item.title.clone();
+        let source = clip_source_line(item);
+        let plain = match &dir {
+            Some(dir) => crate::absolutize_markdown_images(markdown, dir),
+            None => markdown.clone(),
+        };
+        let img_src = {
+            let dir = dir.clone();
+            move |dest: &str| match &dir {
+                Some(dir) if !dest.contains("://") => crate::clipboard::file_url(&dir.join(dest)),
+                _ => dest.to_string(),
+            }
+        };
+        let html = crate::clipboard::render_html(&title, &source, markdown, img_src);
+        Some((plain, html))
+    }
+
+    pub fn clip_reader_copy_markdown(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((plain, _)) = self.clip_export_data() else {
+            self.show_notice("正文还在加载，稍后再试".into());
+            cx.notify();
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(plain));
+        self.show_notice("已复制 Markdown".into());
+        cx.notify();
+        true
+    }
+
+    pub fn clip_reader_copy_html(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((_, html)) = self.clip_export_data() else {
+            self.show_notice("正文还在加载，稍后再试".into());
+            cx.notify();
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(html));
+        self.show_notice("已复制 HTML".into());
+        cx.notify();
+        true
+    }
+
+    /// 顶栏归档按钮 / 快捷键共用：归档或取消归档当前剪藏。
+    pub fn toggle_clip_archive(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(item) = self.clip_reader.as_ref().and_then(|c| c.item.clone()) else {
+            return false;
+        };
+        let archived = item.status == ItemStatus::Archived;
+        let target = if archived {
+            ItemStatus::Filed
+        } else {
+            ItemStatus::Archived
+        };
+        let msg = if archived { "已取消归档" } else { "已归档" };
+        self.set_status_for(vec![item.id], target, msg.into(), cx);
+        true
+    }
+
     pub fn open_current_clip_source_url(&mut self) {
         let url = self
             .clip_reader
@@ -658,13 +870,20 @@ impl AppView {
         cx.notify();
     }
 
+    pub fn toggle_clip_focus(&mut self, cx: &mut Context<Self>) {
+        self.clip_focus_mode = !self.clip_focus_mode;
+        self.layout_sig = (255, 0, 0, 0, false);
+        cx.notify();
+    }
+
     fn reader_tool_btn(
         &self,
         key: &str,
         icon: IconName,
-        label: Option<&str>,
+        _tip_label: &str,
         active: bool,
         tint: Option<Hsla>,
+        badge: Option<String>,
     ) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover_value(key);
@@ -676,27 +895,69 @@ impl AppView {
             transparent()
         };
         let fg = tint.unwrap_or(if active { p.accent } else { p.text_secondary });
-        let mut btn = h_flex()
+        let mut btn = div()
             .id(key.to_string())
+            .relative()
+            .w(px(30.))
             .h(px(28.))
             .flex_shrink_0()
-            .px(px(if label.is_some() { 8. } else { 6. }))
-            .gap(px(4.))
             .rounded(px(7.))
             .bg(bg)
+            .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(icon_el(icon, 14., fg));
-        if let Some(text) = label {
+            .child(icon_el(icon, 15., fg));
+        if let Some(text) = badge {
             btn = btn.child(
                 div()
-                    .text_size(px(12.))
-                    .text_color(fg)
-                    .child(text.to_string()),
+                    .absolute()
+                    .top(px(2.))
+                    .right(px(2.))
+                    .min_w(px(12.))
+                    .h(px(12.))
+                    .px(px(3.))
+                    .rounded(px(6.))
+                    .bg(p.accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(8.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(white())
+                    .child(text),
             );
         }
         btn
+    }
+
+    /// 「··· 更多」纯圆点按钮（比汉堡图标更贴近阅读顶栏语义）。
+    fn reader_dots_btn(&self, key: &str, active: bool) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = self.hover_value(key);
+        let bg = if active {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let fg = if active { p.accent } else { p.text_secondary };
+        div()
+            .id(key.to_string())
+            .w(px(30.))
+            .h(px(28.))
+            .flex_shrink_0()
+            .rounded(px(7.))
+            .bg(bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(2.5))
+            .cursor_pointer()
+            .child(div().w(px(3.)).h(px(3.)).rounded(px(2.)).bg(fg))
+            .child(div().w(px(3.)).h(px(3.)).rounded(px(2.)).bg(fg))
+            .child(div().w(px(3.)).h(px(3.)).rounded(px(2.)).bg(fg))
     }
 
     pub fn render_reader_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -707,9 +968,12 @@ impl AppView {
             .min_w(px(360.))
             .h_full()
             .bg(p.canvas)
-            .overflow_hidden();
+            .overflow_hidden()
+            // 阅读区所有图片（含 TextView 正文内联图）统一走有界图片缓存；
+            // 切文章 / 关闭阅读时由 tick_animations 释放旧纹理。
+            .image_cache(self.image_cache.clone());
 
-        let Some(clip_id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
+        let Some(_clip_id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
             return outer
                 .items_center()
                 .justify_center()
@@ -739,12 +1003,6 @@ impl AppView {
             .as_ref()
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(true);
-        let has_snapshot = self
-            .clip_reader
-            .as_ref()
-            .and_then(|c| c.snapshot.as_ref())
-            .is_some();
-        let snapshot_path = self.clip_reader.as_ref().and_then(|c| c.snapshot.clone());
         let hl_count = item_opt.as_ref().map(|i| i.highlights.len()).unwrap_or(0);
         let is_archived = item_opt
             .as_ref()
@@ -762,23 +1020,42 @@ impl AppView {
             .as_ref()
             .map(|c| c.annotations_open)
             .unwrap_or(false);
+        let more_open = self.popup == Some(crate::PopupKind::ReaderMore);
+        let share_open = self.popup == Some(crate::PopupKind::ReaderShare);
+        let mac = cfg!(target_os = "macos");
+        let k = if mac { "⌘" } else { "Ctrl+" };
+        let focus_tip = format!("专注阅读（{k}⇧F）");
+        let origin_tip = format!("打开原文（{k}O）");
+        let typo_tip = format!("排版与字号（{k}= / {k}-）");
+        let anno_tip = format!("批注与高亮（{k}⇧H）");
+        let share_tip = format!("分享 / 导出（{k}⇧E）");
+        let archive_tip = if is_archived {
+            format!("取消归档（{k}⇧A）")
+        } else {
+            format!("归档（{k}⇧A）")
+        };
+        let more_tip = "更多操作".to_string();
 
-        // ---------- 顶部 52px 工具栏 ----------
+        // ---------- 顶部 52px 工具栏：统一纯图标，低频操作收进「··· 更多」 ----------
         let mut header = h_flex()
             .h(px(52.))
-            .px(px(14.))
+            .pl(px(10.))
             .gap(px(4.))
             .flex_shrink_0()
             .items_center()
             .border_b_1()
             .border_color(p.divider)
             .bg(p.canvas);
-
-        if focus_mode && cfg!(target_os = "macos") {
+        header = header.pr(px(if mac {
+            14.0
+        } else {
+            14.0 + crate::WINDOW_CONTROLS_W
+        }));
+        if focus_mode && mac {
             header = header.pl(px(crate::MAC_TRAFFIC_LIGHT_SAFE_W));
         }
 
-        // 左：全屏专注展开/收起 + 离线快照（保持顶栏极简，窄窗也不拥挤）
+        // 左：全屏专注阅读（最高频的沉浸开关，保留独立位置）
         header = header.child(
             self.reader_tool_btn(
                 "rp:focus",
@@ -787,39 +1064,19 @@ impl AppView {
                 } else {
                     IconName::Maximize2
                 },
-                None,
+                &focus_tip,
                 focus_mode,
                 None,
+                None,
             )
-            .flex_shrink_0()
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:focus", if *h { 1. } else { 0. });
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.clip_focus_mode = !this.clip_focus_mode;
-                this.layout_sig = (255, 0, 0, 0, false);
-                cx.notify();
+                this.toggle_clip_focus(cx);
             })),
         );
-
-        if has_snapshot {
-            if let Some(snap) = snapshot_path {
-                header = header.child(
-                    self.reader_tool_btn("rp:snap", IconName::Globe, Some("快照"), false, None)
-                        .flex_shrink_0()
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("rp:snap", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::OpenPath(snap.clone()));
-                            this.show_notice("已在浏览器打开离线快照".into());
-                            cx.notify();
-                        })),
-                );
-            }
-        }
 
         // 中间空白区可拖窗
         header = header.child(
@@ -829,50 +1086,62 @@ impl AppView {
                 .window_control_area(WindowControlArea::Drag),
         );
 
-        // 右：跳回原网页 / 排版 / 已读 / 星标 / 标注 / 复制 / Quiet / 归档 / 详情
+        // 右：高频 5 项 —— 原文 / 排版 / 批注 / 分享导出 / 归档，其余进「更多」。
         if let Some(url) = source_url.clone() {
             header = header.child(
-                self.reader_tool_btn("rp:origin", IconName::ExternalLink, Some("原文"), false, None)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("rp:origin", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.bg.send(Job::OpenUrl(url.clone()));
-                        cx.notify();
-                    })),
+                self.reader_tool_btn(
+                    "rp:origin",
+                    IconName::ExternalLink,
+                    &origin_tip,
+                    false,
+                    None,
+                    None,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:origin", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.bg.send(Job::OpenUrl(url.clone()));
+                    cx.notify();
+                })),
             );
         }
 
         if is_article {
             header = header.child(
-                self.reader_tool_btn("rp:typo", IconName::Type, Some("排版"), typo_open, None)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("rp:typo", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(c) = &mut this.clip_reader {
-                            c.typography_open = !c.typography_open;
-                        }
-                        cx.notify();
-                    })),
+                self.reader_tool_btn(
+                    "rp:typo",
+                    IconName::Type,
+                    &typo_tip,
+                    typo_open,
+                    None,
+                    None,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:typo", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(c) = &mut this.clip_reader {
+                        c.typography_open = !c.typography_open;
+                    }
+                    this.close_popup();
+                    cx.notify();
+                })),
             );
         }
 
         if is_article {
-            let lbl = if hl_count > 0 {
-                Some(format!("{hl_count}"))
-            } else {
-                None
-            };
+            let badge = (hl_count > 0).then(|| hl_count.to_string());
             header = header.child(
                 self.reader_tool_btn(
                     "rp:anno",
                     IconName::Highlighter,
-                    lbl.as_deref(),
+                    &anno_tip,
                     anno_open,
                     None,
+                    badge,
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:anno", if *h { 1. } else { 0. });
@@ -882,90 +1151,96 @@ impl AppView {
                     if let Some(c) = &mut this.clip_reader {
                         c.annotations_open = !c.annotations_open;
                     }
+                    this.close_popup();
                     cx.notify();
-                })),
-            );
-        }
-
-        header = header.child(
-            self.reader_tool_btn("rp:copy", IconName::Copy, None, false, None)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("rp:copy", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.clip_reader_copy(cx);
-                })),
-        );
-
-        {
-            let id_q = clip_id.clone();
-            header = header.child(
-                self.reader_tool_btn("rp:quiet", IconName::Send, Some("Quiet"), false, None)
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("rp:quiet", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_quiet_export_dialog(vec![id_q.clone()], window, cx);
-                    })),
-            );
-        }
-
-        {
-            let id_arch = clip_id.clone();
-            header = header.child(
-                self.reader_tool_btn(
-                    "rp:archive",
-                    if is_archived {
-                        IconName::ArchiveRestore
-                    } else {
-                        IconName::Archive
-                    },
-                    None,
-                    false,
-                    None,
-                )
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("rp:archive", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let target = if is_archived {
-                        ItemStatus::Filed
-                    } else {
-                        ItemStatus::Archived
-                    };
-                    let msg = if is_archived { "已取消归档" } else { "已归档" };
-                    this.set_status_for(vec![id_arch.clone()], target, msg.into(), cx);
                 })),
             );
         }
 
         header = header.child(
             self.reader_tool_btn(
-                "rp:insp",
-                IconName::Info,
+                "rp:share",
+                IconName::Download,
+                &share_tip,
+                share_open,
                 None,
-                !self.inspector_collapsed,
                 None,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("rp:insp", if *h { 1. } else { 0. });
+                this.set_hover_target("rp:share", if *h { 1. } else { 0. });
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.inspector_collapsed = !this.inspector_collapsed;
-                this.inspector_spring.set(if this.inspector_collapsed {
-                    0.0
+                if this.popup == Some(crate::PopupKind::ReaderShare) {
+                    this.close_popup();
                 } else {
-                    crate::INSPECTOR_W
-                });
+                    this.open_popup(crate::PopupKind::ReaderShare, false);
+                }
                 cx.notify();
             })),
         );
 
+        header = header.child(
+            self.reader_tool_btn(
+                "rp:archive",
+                if is_archived {
+                    IconName::ArchiveRestore
+                } else {
+                    IconName::Archive
+                },
+                &archive_tip,
+                false,
+                None,
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:archive", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_clip_archive(cx);
+            })),
+        );
+
+        header = header.child(
+            self.reader_dots_btn("rp:more", more_open)
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:more", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.popup == Some(crate::PopupKind::ReaderMore) {
+                        this.close_popup();
+                    } else {
+                        this.open_popup(crate::PopupKind::ReaderMore, false);
+                    }
+                    cx.notify();
+                })),
+        );
+
         outer = outer.child(header);
+
+        // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
+        let tip_base = if mac { 14.0 } else { 14.0 + crate::WINDOW_CONTROLS_W };
+        let mut hover_tip: Option<(String, f32, bool)> = None;
+        if !typo_open && self.popup.is_none() && !anno_open && self.hover_value("rp:focus") > 0.02 {
+            hover_tip = Some((focus_tip.clone(), 10.0, true));
+        } else if !typo_open && self.popup.is_none() && !anno_open {
+            let items: [(bool, &str, &String, i32); 6] = [
+                (source_url.is_some(), "rp:origin", &origin_tip, 5),
+                (is_article, "rp:typo", &typo_tip, 4),
+                (is_article, "rp:anno", &anno_tip, 3),
+                (true, "rp:share", &share_tip, 2),
+                (true, "rp:archive", &archive_tip, 1),
+                (true, "rp:more", &more_tip, 0),
+            ];
+            if let Some((_, _, text, slot)) = items
+                .into_iter()
+                .find(|(shown, key, _, _)| *shown && self.hover_value(key) > 0.02)
+            {
+                hover_tip = Some((text.clone(), tip_base + slot as f32 * 34.0, false));
+            }
+        }
 
         // ---------- 中间正文区（主阅读 + 可选右侧标注抽屉） ----------
         let mut main_row = h_flex().flex_1().min_h(px(0.)).w_full().overflow_hidden();
@@ -1018,6 +1293,29 @@ impl AppView {
         // ---------- 底部常驻快捷归类栏（标签 + 收藏夹） ----------
         if let Some(item) = item_opt {
             outer = outer.child(self.render_reader_bottom_bar(&item, window, cx));
+        }
+
+        if let Some((text, offset, left_side)) = hover_tip {
+            let mut bubble = div()
+                .absolute()
+                .top(px(50.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .shadow(pill_shadow(p.is_dark))
+                .text_size(px(11.5))
+                .line_height(relative(1.25))
+                .text_color(p.text)
+                .child(text);
+            bubble = if left_side {
+                bubble.left(px(offset))
+            } else {
+                bubble.right(px(offset))
+            };
+            outer = outer.child(bubble);
         }
 
         // ---------- 排版设置弹层 ----------
@@ -1163,6 +1461,11 @@ impl AppView {
         // 状态化虚拟滚动 Markdown 正文（高亮条已移至窗口根层 absolute 悬浮，彻底零抖动）
         if let Some(state) = tv_state {
             let image_dir = dir.clone();
+            let image_overrides = self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.image_overrides.clone())
+                .unwrap_or_default();
             let base_url = source_url_for_links.clone();
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
             let reader_view = div()
@@ -1223,6 +1526,9 @@ impl AppView {
                             let dest = uri.to_string();
                             if dest.contains("://") {
                                 return ImageSource::from(dest);
+                            }
+                            if let Some(static_frame) = image_overrides.get(dest.as_str()) {
+                                return ImageSource::from(static_frame.clone());
                             }
                             match &image_dir {
                                 Some(dir) => ImageSource::from(dir.join(dest)),
@@ -1478,10 +1784,18 @@ impl AppView {
 
     fn render_clipped_image_body(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let orig = self
-            .original_for_preview(&item.id)
-            .or_else(|| self.thumb_for(&item.id, 1024))
-            .or_else(|| self.thumb_for(&item.id, 512));
+        // 动图（GIF/WebP/APNG/AVIF）大图页只用静态 1024 首帧缩略图，避免 GPUI 全帧解码。
+        let original = if crate::is_animated_ext(&item.ext) {
+            None
+        } else {
+            self.original_for_preview(&item.id)
+        };
+        let orig = preferred_reader_image(
+            &item.ext,
+            original,
+            self.thumb_for(&item.id, 1024),
+            self.thumb_for(&item.id, 512),
+        );
         let source_url = item.source_url.clone();
         let id = item.id.clone();
 
@@ -1552,6 +1866,7 @@ impl AppView {
                 img(path)
                     .max_w_full()
                     .max_h(px(540.))
+                    .rounded(px(12.))
                     .object_fit(ObjectFit::Contain)
             }));
         col = col.child(img_box);
@@ -2214,6 +2529,83 @@ mod tests {
             resolve_highlight_source_range(md, &drifted),
             Some(exact_start..exact_start + quote.len())
         );
+    }
+
+    fn hl(id: &str) -> Highlight {
+        Highlight {
+            id: id.into(),
+            start: 0,
+            end: 1,
+            quote: "测".into(),
+            color: "yellow".into(),
+            note: String::new(),
+            created_at: 0,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn animated_reader_image_never_uses_original() {
+        let original = Some(std::path::PathBuf::from("loop.gif"));
+        let thumb = Some(std::path::PathBuf::from("loop-thumb.jpg"));
+        assert_eq!(
+            preferred_reader_image("gif", original.clone(), thumb.clone(), None),
+            thumb
+        );
+        assert_eq!(
+            preferred_reader_image("webp", original.clone(), None, None),
+            None
+        );
+        assert_eq!(
+            preferred_reader_image("jpg", original.clone(), thumb.clone(), None),
+            original
+        );
+        assert_eq!(
+            preferred_reader_image("jpg", None, thumb.clone(), None),
+            thumb
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn highlight_history_undoes_and_redoes_add_note_delete() {
+        let mut history = HighlightHistory::default();
+        let empty: Vec<Highlight> = Vec::new();
+
+        // 添加
+        history.record(&empty);
+        let mut one = vec![hl("a")];
+        assert_eq!(history.undo(&one), Some(empty.clone()));
+        one = history.redo(&empty).expect("redo add");
+        assert_eq!(one.len(), 1);
+
+        // 修改批注
+        history.record(&one);
+        let mut noted = one.clone();
+        noted[0].note = "批注".into();
+        assert_eq!(history.undo(&noted), Some(one.clone()));
+        let restored = history.redo(&one).expect("redo note");
+        assert_eq!(restored[0].note, "批注");
+
+        // 删除
+        history.record(&noted);
+        let deleted: Vec<Highlight> = Vec::new();
+        assert_eq!(history.undo(&deleted), Some(noted.clone()));
+        assert_eq!(history.redo(&noted), Some(deleted));
+    }
+
+    #[::core::prelude::v1::test]
+    fn highlight_history_new_edit_clears_redo_and_caps_depth() {
+        let mut history = HighlightHistory::default();
+        let empty: Vec<Highlight> = Vec::new();
+        history.record(&empty);
+        let _ = history.undo(&vec![hl("a")]);
+        assert!(history.can_redo());
+        history.record(&empty);
+        assert!(!history.can_redo());
+
+        for i in 0..(HL_HISTORY_CAP + 10) {
+            history.record(&vec![hl(&format!("h{i}"))]);
+        }
+        assert!(history.undo.len() <= HL_HISTORY_CAP);
     }
 
     #[::core::prelude::v1::test]
