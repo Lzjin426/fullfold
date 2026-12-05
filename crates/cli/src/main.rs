@@ -42,15 +42,21 @@ fn run(argv: Vec<String>) -> Result<()> {
     let command_args = rest[1..].to_vec();
 
     // 版本、帮助与指南不受设置开关限制，方便检测安装。
-    if command == "guide" {
-        print!("{}", guide::GUIDE);
-        return Ok(());
-    }
+    // 先处理 --help，保证 `guide --help` 显示帮助而不是整份指南。
     if command_args.iter().any(|arg| arg == "--help" || arg == "-h") {
         if let Some(text) = help::for_command(&command) {
             println!("{text}");
             return Ok(());
         }
+    }
+    if command == "guide" {
+        if !command_args.is_empty() {
+            return Err(CliError::Usage(
+                "guide 不接受参数：fullfold-cli guide".to_string(),
+            ));
+        }
+        print!("{}", guide::GUIDE);
+        return Ok(());
     }
 
     let settings = settings::load(globals.config.as_deref());

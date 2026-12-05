@@ -1044,7 +1044,7 @@ fn folder_list(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
 }
 
 fn folder_create(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
-    let mut name: Option<String> = None;
+    let mut positionals: Vec<String> = Vec::new();
     let mut parent_spec: Option<String> = None;
     let mut space = ScopeFilter::Gallery;
     while let Some(arg) = rest.next() {
@@ -1061,13 +1061,23 @@ fn folder_create(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
                     }
                 };
             }
+            "--" => {
+                positionals.extend(rest.rest());
+                break;
+            }
             flag if flag.starts_with('-') => {
                 return Err(CliError::Usage(format!("未知选项：{flag}")));
             }
-            word => name = Some(word.to_string()),
+            word => positionals.push(word.to_string()),
         }
     }
-    let Some(name) = name else {
+    if positionals.len() > 1 {
+        return Err(CliError::Usage(format!(
+            "folder create 只接受一个名称，多余参数：{}（名称含空格请用引号）",
+            positionals[1..].join(" ")
+        )));
+    }
+    let Some(name) = positionals.pop() else {
         return Err(CliError::Usage(
             "folder create 需要名称：fullfold-cli folder create <名称>".to_string(),
         ));
@@ -1115,14 +1125,24 @@ fn folder_rename(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
 }
 
 fn folder_delete(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
-    let mut spec: Option<String> = None;
+    let mut positionals: Vec<String> = Vec::new();
     while let Some(arg) = rest.next() {
+        if arg == "--" {
+            positionals.extend(rest.rest());
+            break;
+        }
         if arg.starts_with('-') {
             return Err(CliError::Usage(format!("未知选项：{arg}")));
         }
-        spec = Some(arg);
+        positionals.push(arg);
     }
-    let Some(spec) = spec else {
+    if positionals.len() > 1 {
+        return Err(CliError::Usage(format!(
+            "folder delete 只接受一个文件夹，多余参数：{}",
+            positionals[1..].join(" ")
+        )));
+    }
+    let Some(spec) = positionals.pop() else {
         return Err(CliError::Usage(
             "用法：fullfold-cli folder delete <id|名称>".to_string(),
         ));
@@ -1360,7 +1380,7 @@ fn note(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
 // ---------------------------------------------------------------- export-quiet
 
 fn export_quiet(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
-    let mut id: Option<String> = None;
+    let mut positionals: Vec<String> = Vec::new();
     let mut out: Option<PathBuf> = None;
     let mut format = "md".to_string();
     while let Some(arg) = rest.next() {
@@ -1374,13 +1394,23 @@ fn export_quiet(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
                     )));
                 }
             }
+            "--" => {
+                positionals.extend(rest.rest());
+                break;
+            }
             flag if flag.starts_with('-') => {
                 return Err(CliError::Usage(format!("未知选项：{flag}")));
             }
-            word => id = Some(word.to_string()),
+            word => positionals.push(word.to_string()),
         }
     }
-    let Some(id) = id else {
+    if positionals.len() > 1 {
+        return Err(CliError::Usage(format!(
+            "export-quiet 只接受一个条目 ID，多余参数：{}",
+            positionals[1..].join(" ")
+        )));
+    }
+    let Some(id) = positionals.pop() else {
         return Err(CliError::Usage(
             "export-quiet 需要条目 ID：fullfold-cli export-quiet <id> --out <目录>".to_string(),
         ));
@@ -1390,14 +1420,14 @@ fn export_quiet(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
             "缺少 --out：fullfold-cli export-quiet <id> --out <目录>".to_string(),
         ));
     };
-    fs::create_dir_all(&out)?;
-
     let mut files: Vec<PathBuf> = Vec::new();
     let mut copied_assets: Vec<PathBuf> = Vec::new();
 
     if format == "md" {
+        // 先成功读取要导出的内容，再创建目录，避免失败时留下空目录。
         let export = backend.export_quiet_markdown(&id, true)?;
         let slug = slug(&export.title, &id);
+        fs::create_dir_all(&out)?;
         let mut markdown = export.markdown;
         for asset in &export.assets {
             let Some(name) = asset.file_name().and_then(|name| name.to_str()) else {
@@ -1418,6 +1448,9 @@ fn export_quiet(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
         files.push(dest);
     } else {
         let export = backend.export_quiet(&id)?;
+        let item = backend.item(&id)?;
+        let slug = slug(&item.title, &id);
+        fs::create_dir_all(&out)?;
         let assets_dir = out.join(".assets");
         fs::create_dir_all(&assets_dir)?;
         for asset in &export.assets {
@@ -1427,8 +1460,6 @@ fn export_quiet(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
                 copied_assets.push(dest);
             }
         }
-        let item = backend.item(&id)?;
-        let slug = slug(&item.title, &id);
         let dest = unique_path(&out, &format!("{slug}.xml"));
         fs::write(&dest, export.xml.as_bytes())?;
         files.push(dest);
@@ -1557,10 +1588,11 @@ pub fn open_library(
             ))
         })?;
 
-    let meta = root.join(".fullfold").join("library.json");
+    // 旧版图库用 `.tuxia`，新版用 `.fullfold`；由核心库按同一规则解析。
+    let meta = fullfold_core::meta_dir(&root).join("library.json");
     if !meta.is_file() {
         return Err(CliError::Library(format!(
-            "不是 Fullfold 图库（缺少 .fullfold/library.json）：{}",
+            "不是 Fullfold 图库（缺少 .fullfold/library.json 或旧版 .tuxia/library.json）：{}",
             root.display()
         )));
     }

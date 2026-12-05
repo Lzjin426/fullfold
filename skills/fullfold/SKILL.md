@@ -20,8 +20,8 @@ fullfold-cli status        # which library, how many items
 If the command is missing, the app ships it:
 
 - **macOS:** `/Applications/Fullfold.app/Contents/MacOS/fullfold-cli`
-- **Windows:** `fullfold-cli.exe` in the Fullfold install folder
-  (`%LOCALAPPDATA%\Programs\Fullfold\` by default)
+- **Windows:** `fullfold-cli.exe` sits next to `Fullfold.exe` in the unpacked
+  release zip folder (portable; wherever the user unpacked it)
 - **Linux:** `fullfold-cli` beside the `fullfold` binary in the release folder
 
 Add it to `PATH` or call it by absolute path. `docs/AGENT_INSTALL.md` in the

@@ -104,8 +104,9 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ needs.meta.outputs.tag }}"
+          mount="${RUNNER_TEMP}/fullfold-mnt"
+          trap 'hdiutil detach "$mount" -quiet 2>/dev/null || true' EXIT
           for dmg in dist/"${TAG}"/Fullfold-*-macos-*.dmg; do
-            mount="${RUNNER_TEMP}/fullfold-mnt"
             rm -rf "$mount" && mkdir -p "$mount"
             hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount" >/dev/null
             test -x "${mount}/Fullfold.app/Contents/MacOS/fullfold-cli"

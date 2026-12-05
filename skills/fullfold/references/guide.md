@@ -87,7 +87,7 @@ JSON：
 
 ```json
 {"ok":true,"total":12,"offset":0,"limit":20,"count":12,"items":[
-  {"id":"cap_…","title":"…","kind":"article","status":null,
+  {"id":"cap_…","title":"…","kind":"article",
    "tags":["设计"],"source_url":"https://…","highlight_count":2,
    "added_at":"2026-01-02 03:04","added_at_ms":1760000000000}
 ]}

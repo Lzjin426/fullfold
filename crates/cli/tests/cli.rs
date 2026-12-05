@@ -143,6 +143,14 @@ fn version_and_guide_work_while_cli_is_disabled() {
     assert!(guide.status.success());
     assert!(stdout(&guide).contains("Fullfold 命令行完整指南"));
 
+    let guide_help = fixture.run(&["guide", "--help"]);
+    assert!(guide_help.status.success());
+    assert!(stdout(&guide_help).contains("用法：fullfold-cli guide"));
+    assert!(!stdout(&guide_help).contains("## 1. 开始前"));
+
+    let guide_extra = fixture.run(&["guide", "多余"]);
+    assert_eq!(guide_extra.status.code(), Some(2));
+
     let blocked = fixture.run(&["status"]);
     assert_eq!(blocked.status.code(), Some(5));
     assert!(stderr(&blocked).contains("命令行工具已在设置中关闭"));
@@ -433,4 +441,92 @@ fn settings_flag_alone_enables_cli() {
     let status = fixture.json(&["status", "--json"]);
     assert_eq!(status["library"]["path"], fixture.library.display().to_string());
     assert!(Path::new(&fixture.library).is_dir());
+}
+
+#[test]
+fn legacy_tuxia_library_opens() {
+    let dir = TempDir::new().expect("临时目录");
+    let library = dir.path().join("旧版图库");
+    {
+        let _ = Fullfold::open(&library).expect("创建图库");
+    }
+    fs::rename(library.join(".fullfold"), library.join(".tuxia")).expect("改名为旧版元数据目录");
+    assert!(library.join(".tuxia").join("library.json").is_file());
+    assert!(!library.join(".fullfold").exists());
+
+    let settings = dir.path().join("settings.json");
+    fs::write(
+        &settings,
+        serde_json::json!({
+            "last": library.display().to_string(),
+            "cli_enabled": true,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_fullfold-cli"))
+        .args(["status", "--json"])
+        .env("FULLFOLD_CONFIG", &settings)
+        .env_remove("FULLFOLD_LIBRARY")
+        .output()
+        .expect("运行 fullfold-cli");
+    assert!(
+        output.status.success(),
+        "旧版 .tuxia 图库应能打开：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["library"]["path"], library.display().to_string());
+}
+
+#[test]
+fn extra_positionals_are_rejected_without_side_effects() {
+    let fixture = Fixture::new(true);
+    let (_image_id, article_id) = fixture.seed();
+
+    let create = fixture.run(&["folder", "create", "保留", "误建"]);
+    assert_eq!(create.status.code(), Some(2), "多余名称必须报用法错误");
+    let folders = fixture.json(&["folder", "list", "--json"]);
+    assert!(folders["folders"].as_array().unwrap().is_empty(), "不能创建任何文件夹");
+
+    let created = fixture.json(&["folder", "create", "保留", "--json"]);
+    let folder_id = created["folder"]["id"].as_str().unwrap().to_string();
+    let delete = fixture.run(&["folder", "delete", "不存在", "保留"]);
+    assert_eq!(delete.status.code(), Some(2), "多余参数必须报用法错误");
+    let folders = fixture.json(&["folder", "list", "--json"]);
+    let names: Vec<&str> = folders["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|folder| folder["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"保留"), "误删风险：文件夹必须仍在");
+
+    let out = fixture._dir.path().join("导出误建");
+    let export = fixture.run(&[
+        "export-quiet",
+        article_id.as_str(),
+        "多余",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(export.status.code(), Some(2));
+    assert!(!out.exists(), "参数错误时不能创建输出目录");
+
+    let missing = fixture._dir.path().join("导出不存在");
+    let export = fixture.run(&[
+        "export-quiet",
+        "cap_missing",
+        "--out",
+        missing.to_str().unwrap(),
+    ]);
+    assert_eq!(export.status.code(), Some(4));
+    assert!(!missing.exists(), "导出失败时不能创建空目录");
+
+    let delete = fixture.run(&["folder", "delete", "--", "保留"]);
+    assert!(delete.status.success(), "-- 终止符应可用：{}", stderr(&delete));
+    let folders = fixture.json(&["folder", "list", "--json"]);
+    assert!(folders["folders"].as_array().unwrap().is_empty());
+    assert!(!folder_id.is_empty());
 }

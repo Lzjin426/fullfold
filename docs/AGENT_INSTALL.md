@@ -33,10 +33,9 @@ inside the Fullfold app:
   `export PATH="$HOME/.local/bin:$PATH"` to their shell profile, and call the
   command by absolute path until then.
 
-- **Windows:** `fullfold-cli.exe` is in the Fullfold install folder
-  (`%LOCALAPPDATA%\Programs\Fullfold\` by default). Open a new terminal, or call
-  it by absolute path; add the folder to the user `PATH` only with the user's
-  agreement.
+- **Windows:** the release is a portable zip; `fullfold-cli.exe` sits beside
+  `Fullfold.exe` in the folder the user unpacked. Call it by absolute path, or
+  add that folder to the user `PATH` only with their agreement.
 
 - **Linux:** `fullfold-cli` sits beside the `fullfold` binary in the unpacked
   release folder. Link it into a folder on `PATH`:

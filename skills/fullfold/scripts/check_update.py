@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -31,6 +32,7 @@ REMOTE_URL = f"https://raw.githubusercontent.com/{REPO}/main/{REMOTE_PATH}"
 CACHE_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_TIMEOUT = 5.0
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 
 
 def script_skill_dir() -> Path:
@@ -41,14 +43,19 @@ def script_skill_dir() -> Path:
 def link_kind(path: Path) -> str | None:
     if os.path.islink(path):
         return "symlink"
-    if hasattr(os.path, "isjunction") and os.path.isjunction(path):
-        return "junction"
+    if hasattr(os.path, "isjunction"):
+        # Python 3.12+ 能准确区分 junction；isjunction 为 False 时不要再按
+        # reparse 属性兜底，否则 OneDrive / Cloud Files 目录会被误判成软链接。
+        return "junction" if os.path.isjunction(path) else None
     if os.name == "nt":
+        # 旧版 Python 没有 isjunction：只认目录联接（mount point）标记。
         try:
-            attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+            status = os.lstat(path)
         except OSError:
             return None
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+        attributes = getattr(status, "st_file_attributes", 0)
+        tag = getattr(status, "st_reparse_tag", 0)
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT and tag == IO_REPARSE_TAG_MOUNT_POINT:
             return "junction"
     return None
 
@@ -59,14 +66,12 @@ def find_links(skill_dir: Path) -> list[dict]:
     current = skill_dir
     for _ in range(4):
         kind = link_kind(current)
-        real = os.path.realpath(current)
-        same = os.path.normcase(os.path.abspath(current)) == os.path.normcase(real)
-        if kind or not same:
+        if kind:
             found.append(
                 {
                     "path": str(current),
-                    "kind": kind or "symlink",
-                    "real": real,
+                    "kind": kind,
+                    "real": os.path.realpath(current),
                 }
             )
         parent = current.parent
@@ -146,7 +151,7 @@ def fetch_remote(url: str, timeout: float) -> str | None:
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read(256 * 1024)
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
         return None
     try:
         data = json.loads(body.decode("utf-8"))
