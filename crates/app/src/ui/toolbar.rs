@@ -13,6 +13,15 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+/// 图库工具栏需要为右上角窗口控制区让出的宽度；剪藏中栏/检查器已遮挡时为 0。
+fn window_controls_avoid(is_gallery: bool, inspector_w: f32, is_mac: bool) -> f32 {
+    if is_gallery && !is_mac {
+        (crate::WINDOW_CONTROLS_W - inspector_w.max(0.0)).max(0.0)
+    } else {
+        0.0
+    }
+}
+
 impl AppView {
     fn pill_inner_btn(
         &self,
@@ -79,15 +88,18 @@ impl AppView {
         } else {
             16.0
         };
+        // 仅图库工具栏贴近窗口右缘；剪藏中栏右侧是阅读栏，窗口控制在最右侧，
+        // 不能给中栏标题额外留 124px。检查器展开后已经挡住窗口控制区，也无需再避让。
+        let window_controls_avoid = window_controls_avoid(
+            self.space == AppSpace::Gallery,
+            self.inspector_spring.value,
+            cfg!(target_os = "macos"),
+        );
         let right_pad = if self.space == AppSpace::Clips {
             10.0
         } else {
             16.0
-        } + if cfg!(target_os = "macos") {
-            0.0
-        } else {
-            crate::WINDOW_CONTROLS_W
-        };
+        } + window_controls_avoid;
 
         let mut bar = h_flex()
             .absolute()
@@ -348,5 +360,21 @@ impl AppView {
         }
 
         bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[::core::prelude::v1::test]
+    fn clips_toolbar_never_reserves_window_controls() {
+        assert_eq!(super::window_controls_avoid(false, 0.0, false), 0.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn gallery_reserves_controls_only_until_inspector_covers_them() {
+        assert_eq!(super::window_controls_avoid(true, 0.0, false), 124.0);
+        assert_eq!(super::window_controls_avoid(true, 100.0, false), 24.0);
+        assert_eq!(super::window_controls_avoid(true, 308.0, false), 0.0);
+        assert_eq!(super::window_controls_avoid(true, 0.0, true), 0.0);
     }
 }

@@ -970,17 +970,20 @@ impl AppView {
                 .first()
                 .map(|c| hex_to_hsla(c))
                 .unwrap_or(p.subtle);
+            let has_thumb = thumb.is_some();
             card = card.child(
                 div()
                     .w_full()
                     .h(px(cover_h))
                     .flex_shrink_0()
-                    .bg(base)
+                    // 仅占位色块需要底；缩略图就绪时去掉实底，避免圆角抗锯齿处渗出色边。
+                    .when(!has_thumb, |d| d.bg(base))
+                    .rounded_t(px(9.))
                     .overflow_hidden()
                     .children(thumb.map(|path| {
                         img(path.as_path())
                             .size_full()
-                            .rounded_t(px(10.))
+                            .rounded_t(px(9.))
                             .object_fit(ObjectFit::Cover)
                     })),
             );
@@ -1198,6 +1201,7 @@ impl AppView {
                         .flex()
                         .flex_col()
                         .gap(px(3.))
+                        .rounded_b(px(inner_radius))
                         .when(has_cover, |d| d.bg(hsla(0., 0., 0., 0.52)))
                         .child(
                             div()
@@ -2375,8 +2379,18 @@ impl AppView {
         let desired_x = if self.popup_anchor_left {
             12.0
         } else if is_reader_menu {
-            // 与阅读顶栏最右侧「···」/ 分享按钮右缘对齐，并让开自绘窗口控制区。
-            self.viewport_w - insp - panel_w - if cfg!(target_os = "macos") { 10.0 } else { 132.0 }
+            // 与触发按钮右缘对齐：分享按钮比「···」向左多让 2 个 34px 槽位。
+            let controls = if cfg!(target_os = "macos") {
+                14.0
+            } else {
+                14.0 + crate::WINDOW_CONTROLS_W
+            };
+            let share_offset = if matches!(kind, PopupKind::ReaderShare) {
+                68.0
+            } else {
+                0.0
+            };
+            self.viewport_w - insp - panel_w - (controls + share_offset)
         } else if is_gallery {
             self.viewport_w - insp - panel_w - 16.0
         } else {

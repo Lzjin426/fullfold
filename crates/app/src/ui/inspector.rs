@@ -459,6 +459,7 @@ impl AppView {
 
         // 一体式圆角色带（左键复制 HEX · 右键按此色搜索相似素材）
         if !item.palette.is_empty() {
+            let last_swatch = item.palette.len().min(8).saturating_sub(1);
             let mut pal_block = v_flex().gap(px(5.)).child(
                 h_flex()
                     .w_full()
@@ -467,7 +468,7 @@ impl AppView {
                     .border_1()
                     .border_color(p.card_border)
                     .overflow_hidden()
-                    .children(item.palette.iter().take(8).map(|hex| {
+                    .children(item.palette.iter().take(8).enumerate().map(|(i, hex)| {
                         let key = format!("pal:{hex}");
                         let hover = self.hover_value(&key);
                         let color = hex_to_hsla(hex);
@@ -478,6 +479,8 @@ impl AppView {
                             .flex_1()
                             .h_full()
                             .bg(mix(color, white(), hover * 0.14))
+                            .when(i == 0, |d| d.rounded_l(px(6.)))
+                            .when(i == last_swatch, |d| d.rounded_r(px(6.)))
                             .cursor_pointer()
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                 this.set_hover_target(&key, if *h { 1. } else { 0. });

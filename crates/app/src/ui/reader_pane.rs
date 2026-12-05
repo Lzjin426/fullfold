@@ -166,6 +166,22 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// 阅读顶栏右侧实际渲染的按钮（从左到右）；tooltip 槽位据此动态倒序计算。
+fn visible_reader_tools(has_origin: bool, is_article: bool) -> Vec<&'static str> {
+    let mut tools = Vec::with_capacity(6);
+    if has_origin {
+        tools.push("rp:origin");
+    }
+    if is_article {
+        tools.push("rp:typo");
+        tools.push("rp:anno");
+    }
+    tools.push("rp:share");
+    tools.push("rp:archive");
+    tools.push("rp:more");
+    tools
+}
+
 /// 阅读区大图页选图：动图永远走静态缩略图，静态图优先原图。
 pub(crate) fn preferred_reader_image(
     ext: &str,
@@ -258,49 +274,77 @@ impl AppView {
         snapshot: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let Some(clip) = &mut self.clip_reader else {
-            return;
-        };
-        if clip.id != id {
-            return;
-        }
-        clip.loading = false;
-        clip.dir = dir;
-        clip.snapshot = snapshot;
-        match item_res {
-            Ok(item) => {
-                let is_article = item.kind == ItemKind::Article;
-                let unread = !item.read;
-                clip.item = Some(item);
-                if is_article {
-                    match markdown {
-                        Some(Ok(md)) => {
-                            clip.markdown = Some(md);
-                            clip.error = None;
-                            self.rebuild_clip_text_view(cx);
+        let mut frames_job: Option<(ItemId, String, PathBuf, PathBuf)> = None;
+        let mut rebuild_now = false;
+        {
+            let Some(clip) = &mut self.clip_reader else {
+                return;
+            };
+            if clip.id != id {
+                return;
+            }
+            clip.loading = false;
+            clip.dir = dir;
+            clip.snapshot = snapshot;
+            match item_res {
+                Ok(item) => {
+                    let is_article = item.kind == ItemKind::Article;
+                    let unread = !item.read;
+                    clip.item = Some(item);
+                    if is_article {
+                        match markdown {
+                            Some(Ok(md)) => {
+                                clip.markdown = Some(md.clone());
+                                clip.error = None;
+                                clip.image_overrides.clear();
+                                // 首帧解码涉及磁盘 + 图片解码，放到后台线程；完成前显示载入态。
+                                if let (Some(dir), Some(root)) = (
+                                    clip.dir.clone(),
+                                    self.lib.as_ref().map(|l| l.root.clone()),
+                                ) {
+                                    clip.loading = true;
+                                    frames_job = Some((
+                                        id.clone(),
+                                        md,
+                                        dir,
+                                        crate::reader_frames::cache_dir(&root),
+                                    ));
+                                } else {
+                                    rebuild_now = true;
+                                }
+                            }
+                            Some(Err(e)) => {
+                                clip.markdown = None;
+                                clip.error = Some(e);
+                                clip.tv_state = None;
+                                clip._tv_sub = None;
+                            }
+                            None => {}
                         }
-                        Some(Err(e)) => {
-                            clip.markdown = None;
-                            clip.error = Some(e);
-                            clip.tv_state = None;
-                            clip._tv_sub = None;
-                        }
-                        None => {}
+                    } else {
+                        clip.markdown = None;
+                        clip.error = None;
+                        clip.tv_state = None;
+                        clip._tv_sub = None;
                     }
-                } else {
-                    clip.markdown = None;
-                    clip.error = None;
-                    clip.tv_state = None;
-                    clip._tv_sub = None;
+                    // 打开即自动标记为已读（Cubox 标准体验）
+                    if unread {
+                        self.set_read_for(vec![id], true, false, cx);
+                    }
                 }
-                // 打开即自动标记为已读（Cubox 标准体验）
-                if unread {
-                    self.set_read_for(vec![id], true, false, cx);
+                Err(e) => {
+                    clip.error = Some(e);
                 }
             }
-            Err(e) => {
-                clip.error = Some(e);
+        }
+        if let Some((id, md, dir, cache)) = frames_job {
+            self.start_reader_frames(id, md, dir, cache, cx);
+            cx.notify();
+        } else if rebuild_now {
+            if let Some(clip) = &mut self.clip_reader {
+                clip.loading = false;
             }
+            self.rebuild_clip_text_view(cx);
         }
         if crate::boot_perf::enabled() {
             let bytes = self
@@ -313,6 +357,34 @@ impl AppView {
         }
     }
 
+    /// 后台生成正文动图首帧映射，完成后回到 UI 线程重建 TextView。
+    fn start_reader_frames(
+        &mut self,
+        id: ItemId,
+        markdown: String,
+        dir: PathBuf,
+        cache: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let bg = cx.background_executor().clone();
+        let task = cx.spawn(async move |this, cx| {
+            let frames = bg
+                .spawn(async move { crate::reader_frames::hydrate(&markdown, &dir, &cache) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
+                    return;
+                }
+                if let Some(clip) = &mut app.clip_reader {
+                    clip.image_overrides = frames;
+                    clip.loading = false;
+                }
+                app.rebuild_clip_text_view(cx);
+            });
+        });
+        task.detach();
+    }
+
     fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
         let Some(md) = self
             .clip_reader
@@ -323,16 +395,6 @@ impl AppView {
         };
         // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
         crate::math::load_fonts(cx);
-        // 正文本地动图先解出静态首帧，TextView 渲染时改用首帧 JPEG。
-        let overrides = match (
-            self.clip_reader.as_ref().and_then(|c| c.dir.clone()),
-            self.lib.as_ref().map(|l| l.root.clone()),
-        ) {
-            (Some(dir), Some(root)) => {
-                crate::reader_frames::hydrate(&md, &dir, &crate::reader_frames::cache_dir(&root))
-            }
-            _ => HashMap::new(),
-        };
         let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
         let sub = cx.observe(&tv, |this, state, cx| {
             let (is_sel, src_range, text) = {
@@ -377,7 +439,6 @@ impl AppView {
             clip.tv_state = Some(tv);
             clip._tv_sub = Some(sub);
             clip.pending_sel = None;
-            clip.image_overrides = overrides;
         }
         self.sync_clip_highlights(cx);
     }
@@ -513,6 +574,15 @@ impl AppView {
             let Some(item) = &mut clip.item else {
                 return;
             };
+            let changed = item
+                .highlights
+                .iter()
+                .find(|h| h.id == hl_id)
+                .is_some_and(|h| h.note != note);
+            if !changed {
+                cx.notify();
+                return;
+            }
             clip.hl_history.record(&item.highlights);
             if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
                 h.note = note;
@@ -538,6 +608,15 @@ impl AppView {
             let Some(item) = &mut clip.item else {
                 return;
             };
+            let changed = item
+                .highlights
+                .iter()
+                .find(|h| h.id == hl_id)
+                .is_some_and(|h| h.color != color);
+            if !changed {
+                cx.notify();
+                return;
+            }
             clip.hl_history.record(&item.highlights);
             if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
                 h.color = color.to_string();
@@ -1223,22 +1302,34 @@ impl AppView {
         // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
         let tip_base = if mac { 14.0 } else { 14.0 + crate::WINDOW_CONTROLS_W };
         let mut hover_tip: Option<(String, f32, bool)> = None;
-        if !typo_open && self.popup.is_none() && !anno_open && self.hover_value("rp:focus") > 0.02 {
-            hover_tip = Some((focus_tip.clone(), 10.0, true));
-        } else if !typo_open && self.popup.is_none() && !anno_open {
-            let items: [(bool, &str, &String, i32); 6] = [
-                (source_url.is_some(), "rp:origin", &origin_tip, 5),
-                (is_article, "rp:typo", &typo_tip, 4),
-                (is_article, "rp:anno", &anno_tip, 3),
-                (true, "rp:share", &share_tip, 2),
-                (true, "rp:archive", &archive_tip, 1),
-                (true, "rp:more", &more_tip, 0),
-            ];
-            if let Some((_, _, text, slot)) = items
+        if !typo_open && self.popup.is_none() {
+            if self.hover_value("rp:focus") > 0.02 {
+                hover_tip = Some((focus_tip.clone(), 10.0, true));
+            } else {
+                // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
+                let tools: Vec<(&str, &String)> = visible_reader_tools(
+                    source_url.is_some(),
+                    is_article,
+                )
                 .into_iter()
-                .find(|(shown, key, _, _)| *shown && self.hover_value(key) > 0.02)
-            {
-                hover_tip = Some((text.clone(), tip_base + slot as f32 * 34.0, false));
+                .map(|key| match key {
+                    "rp:origin" => (key, &origin_tip),
+                    "rp:typo" => (key, &typo_tip),
+                    "rp:anno" => (key, &anno_tip),
+                    "rp:share" => (key, &share_tip),
+                    "rp:archive" => (key, &archive_tip),
+                    _ => (key, &more_tip),
+                })
+                .collect();
+                let last = tools.len().saturating_sub(1);
+                if let Some((idx, (_, text))) = tools
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (key, _))| self.hover_value(key) > 0.02)
+                {
+                    let slot = last.saturating_sub(idx);
+                    hover_tip = Some(((*text).clone(), tip_base + slot as f32 * 34.0, false));
+                }
             }
         }
 
@@ -1531,7 +1622,11 @@ impl AppView {
                                 return ImageSource::from(static_frame.clone());
                             }
                             match &image_dir {
-                                Some(dir) => ImageSource::from(dir.join(dest)),
+                                // 本地图片先 percent-decode（%20 等），并校验 canonical 路径仍在文章目录内。
+                                Some(dir) => match crate::reader_frames::safe_local_join(dir, &dest) {
+                                    Some(path) => ImageSource::from(path),
+                                    None => ImageSource::from(dest),
+                                },
                                 None => ImageSource::from(dest),
                             }
                         })
@@ -2541,6 +2636,21 @@ mod tests {
             note: String::new(),
             created_at: 0,
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn reader_tool_slots_skip_absent_typography_buttons() {
+        assert_eq!(
+            visible_reader_tools(false, false),
+            vec!["rp:share", "rp:archive", "rp:more"]
+        );
+        assert_eq!(
+            visible_reader_tools(true, false),
+            vec!["rp:origin", "rp:share", "rp:archive", "rp:more"]
+        );
+        let full = visible_reader_tools(true, true);
+        assert_eq!(full.len(), 6);
+        assert_eq!(full[5], "rp:more");
     }
 
     #[::core::prelude::v1::test]

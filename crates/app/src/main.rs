@@ -3330,6 +3330,11 @@ impl AppView {
         // 5.5 剪藏阅读区：划词标注撤销/重做 + 顶栏动作快捷键。
         // 搜索框、批注输入框、检查器编辑态已在上方提前 return，绝不抢文本输入框的撤销。
         if cmd && self.space == AppSpace::Clips && self.clip_reader.is_some() {
+            if key == "o" || key == "O" {
+                self.open_current_clip_source_url();
+                cx.notify();
+                return;
+            }
             if key == "z" {
                 if mods.shift {
                     self.redo_highlight_change(cx);
@@ -3555,6 +3560,8 @@ impl AppView {
         let p = self.palette;
         let maximized = window.is_maximized();
         let close_hover = self.hover_value("win:close");
+        let min_hover = self.hover_value("win:min");
+        let max_hover = self.hover_value("win:max");
 
         let mut bar = h_flex()
             .absolute()
@@ -3575,18 +3582,24 @@ impl AppView {
             .w(px(36.))
             .h(px(28.))
             .rounded(px(7.))
+            .bg(alpha_mul(p.hover, min_hover))
             .flex()
             .items_center()
             .justify_center()
             .occlude()
             .cursor_pointer()
-            .child(icon_el(IconName::Minus, 14., p.text_secondary));
+            .child(icon_el(IconName::Minus, 14., p.text_secondary))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("win:min", if *h { 1. } else { 0. });
+                cx.notify();
+            }));
         #[allow(unused_mut)]
         let mut max_btn = div()
             .id("win:max")
             .w(px(36.))
             .h(px(28.))
             .rounded(px(7.))
+            .bg(alpha_mul(p.hover, max_hover))
             .flex()
             .items_center()
             .justify_center()
@@ -3600,7 +3613,11 @@ impl AppView {
                 },
                 13.,
                 p.text_secondary,
-            ));
+            ))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("win:max", if *h { 1. } else { 0. });
+                cx.notify();
+            }));
         #[allow(unused_mut)]
         let mut close_btn = div()
             .id("win:close")
@@ -3841,13 +3858,13 @@ impl Render for AppView {
                 .children(drag)
                 .children(ctx_menu)
                 .children(dialog)
-                .children(window_controls)
                 .children(overlay)
                 .children(reader)
                 .children(pair)
                 .children(settings_dlg)
                 .children(quiet_dlg)
-                .children(welcome);
+                .children(welcome)
+                .children(window_controls);
         }
 
         div()
@@ -3861,13 +3878,13 @@ impl Render for AppView {
             .children(drag)
             .children(ctx_menu)
             .children(dialog)
-            .children(window_controls)
             .children(overlay)
             .children(reader)
             .children(pair)
             .children(settings_dlg)
             .children(quiet_dlg)
             .children(welcome)
+            .children(window_controls)
     }
 }
 

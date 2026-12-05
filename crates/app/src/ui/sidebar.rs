@@ -199,6 +199,7 @@ impl AppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
                         .text_ellipsis()
+                        .window_control_area(WindowControlArea::Drag)
                         .child(lib_name),
                 );
             }
