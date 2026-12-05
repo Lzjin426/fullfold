@@ -7,6 +7,7 @@ set -euo pipefail
 #   ./scripts/package_release.sh v0.0.1 --skip-build
 #   ./scripts/package_release.sh v0.0.1 --target x86_64-apple-darwin --only-app
 #   ./scripts/package_release.sh v0.0.1 --profile release   # 临时用普通 release 档（体积大、编译快）
+#   （--profile 只接受 dist | release | dev，其他值直接报错）
 #   ./scripts/package_release.sh v0.0.1 --only-ext
 #
 # 默认用 Cargo.toml 的 `dist` 瘦身档（LTO + 单编译单元 + strip 符号）编译桌面端，
@@ -20,7 +21,7 @@ SKIP_BUILD=0
 ONLY_APP=0
 ONLY_EXT=0
 RUST_TARGET=""
-# dist: Cargo.toml 的面向分发瘦身档；可用 --profile release 退回普通 release。
+# dist: Cargo.toml 的面向分发瘦身档；--profile release 退回普通 release，dev 仅用于本地验证。
 BUILD_PROFILE="${FULLFOLD_BUILD_PROFILE:-dist}"
 
 while [[ $# -gt 0 ]]; do
@@ -55,6 +56,18 @@ if [[ -z "$BUILD_PROFILE" ]]; then
   echo "Empty build profile" >&2
   exit 1
 fi
+
+# cargo 的 profile 名与输出目录名不一定一致（dev 输出到 target/debug），且只接受下面几个；
+# 这里把 profile 映射成目录名，其他值直接报错，避免拼出不存在的 target/<profile> 路径。
+case "$BUILD_PROFILE" in
+  dist) BIN_DIR="dist" ;;
+  release) BIN_DIR="release" ;;
+  dev) BIN_DIR="debug" ;;
+  *)
+    echo "Unsupported profile: ${BUILD_PROFILE} (expected dist, release or dev)" >&2
+    exit 1
+    ;;
+esac
 
 OS="$(uname -s)"
 if [[ "$RUST_TARGET" == "x86_64-apple-darwin" ]]; then
@@ -106,11 +119,11 @@ if [[ "$ONLY_EXT" -eq 0 && "$OS" == "Darwin" ]]; then
     fi
   fi
 
-  # cargo 把 dist 档放在 target/dist（自定义 profile 目录名即 profile 名）。
+  # cargo 把自定义档放在 target/<profile>；dev 档例外（target/debug），上方的 BIN_DIR 已归一。
   if [[ -n "$RUST_TARGET" ]]; then
-    BIN_PATH="${ROOT_DIR}/target/${RUST_TARGET}/${BUILD_PROFILE}/fullfold"
+    BIN_PATH="${ROOT_DIR}/target/${RUST_TARGET}/${BIN_DIR}/fullfold"
   else
-    BIN_PATH="${ROOT_DIR}/target/${BUILD_PROFILE}/fullfold"
+    BIN_PATH="${ROOT_DIR}/target/${BIN_DIR}/fullfold"
   fi
   ICNS_PATH="${ROOT_DIR}/assets/icons/fullfold.icns"
 

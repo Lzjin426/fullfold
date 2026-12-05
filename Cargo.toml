@@ -17,14 +17,12 @@ opt-level = 3
 # 正式分发用的瘦身编译档：全程序 LTO + 单编译单元 + 剥离符号表，产物体积明显小于 release。
 # 日常 dev 与普通 release 保持原样（编译快），只有打包/发版走 dist（scripts/package_release.sh、
 # .github/workflows/release.yml 统一用 `cargo build --profile dist`，产物在 target/dist，
-# 带 --target 时为 target/<triple>/dist）。三端通用：Windows 用 MSVC 链接器 /LTCG，
-# macOS/Linux 用系统 ld；strip 由 rustc 自身完成，不依赖各平台的外部 strip 命令。
+# 带 --target 时为 target/<triple>/dist）。LTO 在 rustc/LLVM 层完成，与后端链接器无关；
+# strip 也由 rustc 自身完成，不依赖各平台的外部 strip 命令，三端通用。
+# 保持默认的 panic 策略（unwind）：后台线程 panic 不该带走整个进程。
 [profile.dist]
 inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
 debug = false
-# 桌面端没有 catch_unwind / panic hook 依赖（全仓 grep 为空），abort 不改可达行为，
-# 但省掉栈展开表与 panic 格式化字符串。
-panic = "abort"
