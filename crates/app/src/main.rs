@@ -5,6 +5,7 @@
 
 mod api;
 mod bg;
+mod boot_perf;
 mod clipboard;
 mod fake;
 mod hotkey;
@@ -1128,9 +1129,10 @@ impl AppView {
         match msg {
             Msg::Opened(Ok(info)) => {
                 println!(
-                    "OPENED {} in {}ms",
+                    "OPENED {} in {}ms proc={}ms",
                     info.root.display(),
-                    self.boot.elapsed().as_millis()
+                    self.boot.elapsed().as_millis(),
+                    boot_perf::ms()
                 );
                 self.attach_library(info, window, cx);
             }
@@ -1209,9 +1211,10 @@ impl AppView {
                             if !self.ready_logged {
                                 self.ready_logged = true;
                                 println!(
-                                    "READY total={} in {}ms",
+                                    "READY total={} in {}ms proc={}ms",
                                     self.total,
-                                    self.boot.elapsed().as_millis()
+                                    self.boot.elapsed().as_millis(),
+                                    boot_perf::ms()
                                 );
                             }
                         }
@@ -2975,6 +2978,8 @@ impl AppView {
         }
 
         if self.perf_on {
+            let frame_ms = dt * 1000.0;
+            println!("FRAME_DT {frame_ms:.3}");
             self.frame_dts.push_back(Duration::from_secs_f32(dt));
             if self.frame_dts.len() > 240 {
                 self.frame_dts.pop_front();
@@ -2988,13 +2993,16 @@ impl AppView {
                     .collect();
                 ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let avg = ms.iter().sum::<f32>() / ms.len() as f32;
+                let p50 = ms[ms.len() / 2];
                 let p95 = ms[(ms.len() * 95 / 100).min(ms.len() - 1)];
                 let max = ms[ms.len() - 1];
-                let over_20 = ms.iter().filter(|v| **v > 20.0).count();
+                let over_8 = ms.iter().filter(|v| **v > 8.3).count();
+                let over_16 = ms.iter().filter(|v| **v > 16.7).count();
                 println!(
-                    "FRAME avg={avg:.2}ms p95={p95:.2}ms max={max:.2}ms over20ms={over_20}/{}",
+                    "FRAME n={} p50={p50:.2}ms p95={p95:.2}ms avg={avg:.2}ms max={max:.2}ms over8.3={over_8} over16.7={over_16}",
                     ms.len()
                 );
+                self.frame_dts.clear();
                 self.frames_since_report = 0;
             }
         }
@@ -3348,6 +3356,7 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        boot_perf::first_frame();
         let vp = window.viewport_size();
         self.viewport_w = vp.width.as_f32();
         self.viewport_h = vp.height.as_f32();
@@ -3664,6 +3673,7 @@ fn apply_theme(pref: ThemePref, cx: &mut App) {
 }
 
 fn main() {
+    boot_perf::start();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
 
     app.run(move |cx| {
@@ -3716,6 +3726,7 @@ fn main() {
         };
 
         gpui_kit::open_window(window_options, cx, |window, cx| {
+            boot_perf::mark("window");
             cx.new(|cx| AppView::new(window, cx))
         })
         .expect("无法打开窗口");

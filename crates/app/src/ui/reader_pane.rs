@@ -230,6 +230,15 @@ impl AppView {
                 clip.error = Some(e);
             }
         }
+        if crate::boot_perf::enabled() {
+            let bytes = self
+                .clip_reader
+                .as_ref()
+                .and_then(|c| c.markdown.as_ref())
+                .map(|m| m.len())
+                .unwrap_or(0);
+            println!("CLIP_READY bytes={bytes} proc={}ms", crate::boot_perf::ms());
+        }
     }
 
     fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
