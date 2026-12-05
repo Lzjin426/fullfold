@@ -5,6 +5,7 @@
 
 mod api;
 mod bg;
+mod boot_perf;
 mod clipboard;
 mod fake;
 mod hotkey;
@@ -968,8 +969,9 @@ impl AppView {
             self.inspector_spring.set(0.0);
         }
         self.nav = NavSel::All;
-        // 首屏落点：计数回来后收件箱有货则切到收件箱，否则留在全部（宣发场景下保持固定场景不被覆盖）。
-        self.landing_pending = self.showcase_scene.is_none();
+        // 首屏落点：计数回来后收件箱有货则切到收件箱，否则留在全部。
+        // 宣发场景与性能基准（FULLFOLD_PERF）保持「全部」，避免实测对象被收件箱子集替换。
+        self.landing_pending = self.showcase_scene.is_none() && !boot_perf::enabled();
         self.search_open = false;
         self.search_focused = false;
         self.search_dirty_at = None;
@@ -1128,9 +1130,10 @@ impl AppView {
         match msg {
             Msg::Opened(Ok(info)) => {
                 println!(
-                    "OPENED {} in {}ms",
+                    "OPENED {} in {}ms proc={}ms",
                     info.root.display(),
-                    self.boot.elapsed().as_millis()
+                    self.boot.elapsed().as_millis(),
+                    boot_perf::ms()
                 );
                 self.attach_library(info, window, cx);
             }
@@ -1148,6 +1151,14 @@ impl AppView {
                     match page {
                         Ok(page) => {
                             self.total = page.total;
+                            if boot_perf::enabled() {
+                                println!(
+                                    "LIST total={} space={} proc={}ms",
+                                    self.total,
+                                    self.space.as_str(),
+                                    boot_perf::ms()
+                                );
+                            }
                             self.items = Rc::new(page.items);
                             self.roll_total.set(self.total);
                             if self.query_clear_on_apply {
@@ -1209,9 +1220,10 @@ impl AppView {
                             if !self.ready_logged {
                                 self.ready_logged = true;
                                 println!(
-                                    "READY total={} in {}ms",
+                                    "READY total={} in {}ms proc={}ms",
                                     self.total,
-                                    self.boot.elapsed().as_millis()
+                                    self.boot.elapsed().as_millis(),
+                                    boot_perf::ms()
                                 );
                             }
                         }
@@ -2858,7 +2870,9 @@ impl AppView {
         self.pump_bg(window, cx);
 
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0, 0.05);
+        // 弹簧动画用夹紧后的 dt，避免后台恢复时一次跳太远；性能打点记录未夹紧的真实帧间隔。
+        let raw_dt = (now - self.last_frame).as_secs_f32();
+        let dt = raw_dt.clamp(0.0, 0.05);
         self.last_frame = now;
         let mut active = false;
 
@@ -2975,7 +2989,9 @@ impl AppView {
         }
 
         if self.perf_on {
-            self.frame_dts.push_back(Duration::from_secs_f32(dt));
+            println!("FRAME_DT {:.3}", raw_dt * 1000.0);
+            self.frame_dts
+                .push_back(Duration::from_secs_f32(raw_dt.max(0.0)));
             if self.frame_dts.len() > 240 {
                 self.frame_dts.pop_front();
             }
@@ -2988,13 +3004,16 @@ impl AppView {
                     .collect();
                 ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let avg = ms.iter().sum::<f32>() / ms.len() as f32;
+                let p50 = ms[ms.len() / 2];
                 let p95 = ms[(ms.len() * 95 / 100).min(ms.len() - 1)];
                 let max = ms[ms.len() - 1];
-                let over_20 = ms.iter().filter(|v| **v > 20.0).count();
+                let over_8 = ms.iter().filter(|v| **v > 8.3).count();
+                let over_16 = ms.iter().filter(|v| **v > 16.7).count();
                 println!(
-                    "FRAME avg={avg:.2}ms p95={p95:.2}ms max={max:.2}ms over20ms={over_20}/{}",
+                    "FRAME n={} p50={p50:.2}ms p95={p95:.2}ms avg={avg:.2}ms max={max:.2}ms over8.3={over_8} over16.7={over_16}",
                     ms.len()
                 );
+                self.frame_dts.clear();
                 self.frames_since_report = 0;
             }
         }
@@ -3348,6 +3367,7 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        boot_perf::first_frame();
         let vp = window.viewport_size();
         self.viewport_w = vp.width.as_f32();
         self.viewport_h = vp.height.as_f32();
@@ -3664,6 +3684,7 @@ fn apply_theme(pref: ThemePref, cx: &mut App) {
 }
 
 fn main() {
+    boot_perf::start();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
 
     app.run(move |cx| {
@@ -3716,6 +3737,7 @@ fn main() {
         };
 
         gpui_kit::open_window(window_options, cx, |window, cx| {
+            boot_perf::mark("window");
             cx.new(|cx| AppView::new(window, cx))
         })
         .expect("无法打开窗口");
