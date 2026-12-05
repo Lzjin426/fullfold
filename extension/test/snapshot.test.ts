@@ -87,6 +87,32 @@ describe('高保真离线快照', () => {
     expect(snapshot.html).toContain('链接');
   });
 
+  it('浮层图与正文同 URL 时不会误删正文图', () => {
+    document.open();
+    document.write(`<html><body>
+      <div id="webclipper-inpage-btn" style="position: fixed !important; z-index: 2147483647 !important;">
+        <img src="https://cdn.example.com/a.jpg">
+      </div>
+      <article><img class="real" src="https://cdn.example.com/a.jpg"></article>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/a.jpg']);
+    expect(snapshot.html).toContain('class="real"');
+    expect(snapshot.html).not.toContain('webclipper');
+  });
+
+  it('超大数字实体不会抛 RangeError', () => {
+    const doc = loadPage();
+    const link = doc.createElement('a');
+    link.setAttribute('href', '&#99999999999999999999;avascript:alert(1)');
+    link.textContent = '超大实体';
+    doc.body.appendChild(link);
+    const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
+    expect(snapshot.html).toContain('超大实体');
+    expect(snapshot.html.toLowerCase()).not.toContain('javascript:');
+  });
+
   it('把图片改成绝对地址并去掉 srcset', () => {
     const doc = loadPage();
     const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');

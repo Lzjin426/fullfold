@@ -64,8 +64,8 @@ pub(crate) fn sanitize(
     let mut i = 0usize;
     // 正在整段删除的标签与嵌套深度。
     let mut dropping: Option<(String, usize)> = None;
-    // 处于 `<svg>` / `<math>` 外域命名空间内时，不能把 `<title>` 等当 HTML raw text。
-    let mut foreign_depth = 0usize;
+    // 外域命名空间栈：`<svg>` / `<math>`；未匹配的 `</math>` 不能把 `<svg>` 计数清零。
+    let mut foreign_stack: Vec<&'static str> = Vec::new();
 
     while i < len {
         let Some(rel) = source_html[i..].find('<') else {
@@ -114,9 +114,7 @@ pub(crate) fn sanitize(
         }
 
         let Some(end) = find_tag_end(source_html, lt + 1) else {
-            if dropping.is_none() {
-                out.push_str(&source_html[lt..]);
-            }
+            // 未闭合标签按浏览器行为会吞掉后续内容；绝不能把原文（可能含 `<script>`）直出。
             break;
         };
         let tag = parse_tag(&source_html[lt + 1..end]);
@@ -141,7 +139,9 @@ pub(crate) fn sanitize(
         }
 
         if RAW_DROP_TAGS.contains(&lower.as_str()) {
-            if tag.end || tag.self_closing || VOID_TAGS.contains(&lower.as_str()) {
+            // `<script/>`、`<script/src=x>` 在浏览器里仍是普通起始标签，
+            // 后续文本必须按 raw text 跳到真正的 `</script>`，不能按自闭合放过。
+            if tag.end || VOID_TAGS.contains(&lower.as_str()) {
                 continue;
             }
             i = match find_raw_close(source_html, i, &lower) {
@@ -164,8 +164,11 @@ pub(crate) fn sanitize(
         }
 
         if tag.end {
-            if matches!(lower.as_str(), "svg" | "math") {
-                foreign_depth = foreign_depth.saturating_sub(1);
+            if let Some(kind) = foreign_kind(&lower) {
+                // 只回退到同名外域标签，避免 `<svg></math>` 提前退出 SVG 上下文。
+                if let Some(pos) = foreign_stack.iter().rposition(|item| *item == kind) {
+                    foreign_stack.truncate(pos);
+                }
             }
             out.push_str("</");
             out.push_str(&tag.name);
@@ -186,8 +189,7 @@ pub(crate) fn sanitize(
         // 原始文本元素：`<style>` 保留排版但清洗 CSS，其余原样保留内容。
         // 外域命名空间（SVG/MathML）里的 `<title>` 不能透出 `<script>`，按普通标签处理；
         // 起始标签本身也必须走属性过滤，避免 `<style onload=...>` 这类事件注入。
-        let raw_text = RAW_TEXT_TAGS.contains(&lower.as_str())
-            && !(foreign_depth > 0 && matches!(lower.as_str(), "title" | "textarea"));
+        let raw_text = RAW_TEXT_TAGS.contains(&lower.as_str()) && foreign_stack.is_empty();
         if raw_text {
             let close = find_raw_close(source_html, i, &lower);
             let (content, after) = match close {
@@ -207,8 +209,10 @@ pub(crate) fn sanitize(
             continue;
         }
 
-        if matches!(lower.as_str(), "svg" | "math") && !tag.self_closing {
-            foreign_depth += 1;
+        if let Some(kind) = foreign_kind(&lower) {
+            if !tag.self_closing {
+                foreign_stack.push(kind);
+            }
         }
         push_open_tag_with(&mut out, &tag, &lower, &ctx);
     }
@@ -243,7 +247,7 @@ impl Ctx<'_> {
 }
 
 /// HTML 实体解码：命名实体、十进制与十六进制数字实体。
-/// 浏览器对属性值只解码一层，这里保持一致。
+/// 数字实体不要求分号、忽略任意长度前导零，并做 Unicode 上限保护（与 HTML5 一致）。
 fn decode_entities(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
@@ -254,25 +258,70 @@ fn decode_entities(value: &str) -> String {
         };
         out.push_str(&rest[..pos]);
         let tail = &rest[pos + 1..];
-        let Some(semi) = tail.find(';').filter(|index| *index <= 32) else {
-            out.push('&');
-            rest = tail;
-            continue;
-        };
-        let name = &tail[..semi];
-        if let Some(ch) = entity_char(name) {
+        if let Some((ch, consumed)) = numeric_entity(tail) {
             out.push(ch);
-            rest = &tail[semi + 1..];
-        } else {
-            out.push('&');
-            rest = tail;
+            rest = &tail[consumed..];
+            continue;
         }
+        if let Some(semi) = tail.find(';').filter(|index| *index <= 32) {
+            if let Some(ch) = named_entity(&tail[..semi]) {
+                out.push(ch);
+                rest = &tail[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = tail;
     }
     out
 }
 
-fn entity_char(name: &str) -> Option<char> {
-    let named = match name.to_ascii_lowercase().as_str() {
+/// 解析 `#123` / `#x1f`，分号可选；返回 (字符, 消费字节数)。
+fn numeric_entity(tail: &str) -> Option<(char, usize)> {
+    let bytes = tail.as_bytes();
+    if bytes.first() != Some(&b'#') {
+        return None;
+    }
+    let (hex, start) = match bytes.get(1) {
+        Some(b'x') | Some(b'X') => (true, 2),
+        _ => (false, 1),
+    };
+    let mut end = start;
+    while end < bytes.len() {
+        let digit = bytes[end];
+        let is_digit = if hex {
+            digit.is_ascii_hexdigit()
+        } else {
+            digit.is_ascii_digit()
+        };
+        if !is_digit {
+            break;
+        }
+        end += 1;
+    }
+    if end == start {
+        return None;
+    }
+    // 忽略任意长度前导零后再解析，避免 `&#000...106;` 被长度保护误伤。
+    let significant = tail[start..end].trim_start_matches('0');
+    let code = if significant.is_empty() {
+        0
+    } else if significant.len() > 8 {
+        0x11_0000
+    } else {
+        u32::from_str_radix(significant, if hex { 16 } else { 10 }).unwrap_or(0x11_0000)
+    };
+    let ch = if code == 0 || code > 0x10ffff {
+        '\u{fffd}'
+    } else {
+        char::from_u32(code).unwrap_or('\u{fffd}')
+    };
+    let consumed = end + usize::from(bytes.get(end) == Some(&b';'));
+    Some((ch, consumed))
+}
+
+fn named_entity(name: &str) -> Option<char> {
+    match name.to_ascii_lowercase().as_str() {
         "amp" => Some('&'),
         "lt" => Some('<'),
         "gt" => Some('>'),
@@ -284,20 +333,16 @@ fn entity_char(name: &str) -> Option<char> {
         "newline" => Some('\n'),
         "sol" => Some('/'),
         _ => None,
-    };
-    if named.is_some() {
-        return named;
     }
-    let digits = name.strip_prefix('#')?;
-    let code = if let Some(hex) = digits.strip_prefix(['x', 'X']) {
-        u32::from_str_radix(hex, 16).ok()?
-    } else {
-        digits.parse::<u32>().ok()?
-    };
-    if code == 0 {
-        return None;
+}
+
+/// 外域命名空间标签。
+fn foreign_kind(lower: &str) -> Option<&'static str> {
+    match lower {
+        "svg" => Some("svg"),
+        "math" => Some("math"),
+        _ => None,
     }
-    char::from_u32(code)
 }
 
 /// URL/样式归一化：先解码实体，再去掉 ASCII 空白与 C0 控制符，最后转小写。
@@ -320,34 +365,61 @@ struct Tag<'a> {
     end: bool,
 }
 
-/// 找到标签结尾的 `>`；只有 `=` 之后的引号才进入属性值引号态。
+/// 找到标签结尾的 `>`；只有合法属性名后的 `=` 才允许进入引号态。
 ///
-/// 旧实现见到任意引号都进入引号态，`<p "><script>alert(1);"` 这类畸形属性名
-/// 会让扫描越过 `>` 吞掉后续标签，造成清洗器与浏览器解析不一致。
+/// 这样 `<>`、`<p ">"`、`<p = ">` 这类畸形写法不会把扫描拖过 `>` 吞掉后续标签，
+/// 闭合引号后立即复位，避免孤立引号复用上一个 `=`。
 fn find_tag_end(html: &str, from: usize) -> Option<usize> {
     let bytes = html.as_bytes();
     let mut quote: Option<u8> = None;
-    let mut prev_non_space: Option<u8> = None;
-    for (offset, byte) in bytes.iter().enumerate().skip(from) {
-        let b = *byte;
-        match quote {
-            Some(q) if b == q => {
+    let mut token_start: Option<usize> = None;
+    let mut after_name_eq = false;
+    let mut i = from;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
                 quote = None;
-                continue;
+                token_start = None;
+                after_name_eq = false;
             }
-            Some(_) => continue,
-            None if b == b'>' => return Some(offset),
-            None if (b == b'"' || b == b'\'') && prev_non_space == Some(b'=') => {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'>' => return Some(i),
+            b'"' | b'\'' if after_name_eq => {
                 quote = Some(b);
-                continue;
+                token_start = None;
+                after_name_eq = false;
             }
-            None => {}
+            b'=' => {
+                after_name_eq = token_start
+                    .map(|start| valid_attr_name(&bytes[start..i]))
+                    .unwrap_or(false);
+                token_start = None;
+            }
+            b if b.is_ascii_whitespace() => {
+                token_start = None;
+            }
+            _ => {
+                if token_start.is_none() {
+                    token_start = Some(i);
+                }
+                after_name_eq = false;
+            }
         }
-        if !b.is_ascii_whitespace() {
-            prev_non_space = Some(b);
-        }
+        i += 1;
     }
     None
+}
+
+fn valid_attr_name(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes.iter().all(|b| {
+            !b.is_ascii_whitespace()
+                && !matches!(*b, b'<' | b'>' | b'"' | b'\'' | b'=' | b'/')
+        })
 }
 
 fn parse_tag(body: &str) -> Option<Tag<'_>> {
@@ -364,7 +436,8 @@ fn parse_tag(body: &str) -> Option<Tag<'_>> {
     }
     let name = &body[..name_end];
     let mut rest = &body[name_end..];
-    let mut self_closing = false;
+    // 只有闭合 `>` 前的 `/` 才算自闭合；`<script/src=x>` 里的 `/` 不是。
+    let self_closing = body.trim_end().ends_with('/');
     let mut attrs = Vec::new();
     loop {
         rest = rest.trim_start();
@@ -373,7 +446,6 @@ fn parse_tag(body: &str) -> Option<Tag<'_>> {
         }
         if let Some(stripped) = rest.strip_prefix('/') {
             rest = stripped;
-            self_closing = true;
             continue;
         }
         let key_end = rest
@@ -760,6 +832,71 @@ body { margin: 0; font-family: "Noto Serif SC", serif; }
         assert!(!out.contains("<iframe"), "{out}");
         assert!(out.contains("正文保留"), "{out}");
         assert!(out.contains("尾部保留"), "{out}");
+    }
+
+    #[test]
+    fn malformed_tag_end_quotes_do_not_swallow_scripts() {
+        let cases = [
+            r#"<p class="hero" "><script>alert(1)</script><p>正文</p>"#,
+            r#"<p = "><script>alert(1)</script><p>正文</p>"#,
+            r#"<p a="x" b='y'></p><script>alert(1)</script><p>正文</p>"#,
+        ];
+        for html in cases {
+            let out = sanitize(html, "https://e.test/", &HashMap::new());
+            assert!(!out.contains("<script"), "{html} -> {out}");
+            assert!(!out.contains("alert(1)"), "{html} -> {out}");
+            assert!(out.contains("正文"), "{html} -> {out}");
+        }
+        // 真正未闭合的标签直接丢弃，不能把 `<script` 原文透出。
+        let out = sanitize("<div>ok</div><p <script", "https://e.test/", &HashMap::new());
+        assert!(out.contains("<div>ok</div>"), "{out}");
+        assert!(!out.contains("<script"), "{out}");
+    }
+
+    #[test]
+    fn foreign_style_cannot_leak_handlers() {
+        let cases = [
+            r#"<svg><style><img src="x" onerror="alert(1)"></style></svg>"#,
+            r#"<svg><style><svg onload="alert(1)"></style></svg>"#,
+            r#"<math><style><img src="x" onerror="alert(1)"></style></math>"#,
+        ];
+        for html in cases {
+            let out = sanitize(html, "https://e.test/", &HashMap::new());
+            assert!(!out.contains("onerror"), "{html} -> {out}");
+            assert!(!out.contains("onload"), "{html} -> {out}");
+        }
+    }
+
+    #[test]
+    fn unmatched_foreign_end_tag_does_not_exit_svg() {
+        let html = r#"<svg></math><title><script>alert(1)</script></title></svg><p>正文</p>"#;
+        let out = sanitize(html, "https://e.test/", &HashMap::new());
+        assert!(!out.contains("<script"), "{out}");
+        assert!(!out.contains("alert"), "{out}");
+        assert!(out.contains("正文"), "{out}");
+    }
+
+    #[test]
+    fn semicolonless_and_zero_padded_numeric_entities_are_blocked() {
+        let cases = [
+            r#"<a href="&#106avascript:alert(1)">a</a>"#,
+            r#"<a href="&#000000000000000000000000000000000106;avascript:alert(1)">a</a>"#,
+            r#"<a href="&#x6Aavascript:alert(1)">a</a>"#,
+            r#"<a href="&#000000000000000000000000000000000106avascript:alert(1)">a</a>"#,
+        ];
+        for html in cases {
+            let out = sanitize(html, "https://e.test/", &HashMap::new());
+            assert!(!out.to_ascii_lowercase().contains("javascript"), "{html} -> {out}");
+        }
+    }
+
+    #[test]
+    fn script_with_slash_in_start_tag_still_drops_content() {
+        let html = r#"<div>前</div><script/src=x>alert(1)</script><p>正文</p>"#;
+        let out = sanitize(html, "https://e.test/", &HashMap::new());
+        assert!(!out.contains("alert(1)"), "{out}");
+        assert!(out.contains("正文"), "{out}");
+        assert!(out.contains("前"), "{out}");
     }
 
     #[test]

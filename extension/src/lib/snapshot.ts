@@ -155,9 +155,11 @@ function normalizeScheme(value: string): string {
     newline: '\n',
     sol: '/',
   };
+  const codePoint = (cp: number): string =>
+    Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\uFFFD';
   return value
-    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);?/g, (_, dec: string) => String.fromCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => codePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);?/g, (_, dec: string) => codePoint(Number.parseInt(dec, 10)))
     .replace(/&([a-z]+);/gi, (match, name: string) => named[name.toLowerCase()] ?? match)
     .replace(/[\u0000-\u0020\u007f]/g, '')
     .toLowerCase();
@@ -274,7 +276,6 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
   // 图片配对必须先于任何节点删除：删掉的浮层/object 里也可能含 <img>，
   // 先删再按下标对齐会让后续正文配图整体错位。危险节点在图片处理之后再清理。
   const imageCandidates: Array<{ el: Element; url: string }> = [];
-  const seenImages = new Set<string>();
 
   // ---------- 图片：绝对地址 + 去 srcset ----------
   const liveImages = Array.from(doc.images);
@@ -311,10 +312,7 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     el.removeAttribute('sizes');
     el.removeAttribute('loading');
     if (!el.getAttribute('alt')) el.setAttribute('alt', '');
-    if (!seenImages.has(resolved)) {
-      seenImages.add(resolved);
-      imageCandidates.push({ el, url: resolved });
-    }
+    imageCandidates.push({ el, url: resolved });
   }
   for (const video of Array.from(clone.querySelectorAll('video'))) {
     const poster = video.getAttribute('poster');
@@ -341,8 +339,14 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
   for (const source of Array.from(clone.querySelectorAll('picture source'))) {
     source.remove();
   }
-  // 被删节点里的图片不能留在下载清单里。
-  const images = imageCandidates.filter((item) => item.el.isConnected).map((item) => item.url);
+  // 先剔除被删节点里的图片，再按 URL 去重；否则浮层图与正文同 URL 时会把正文图误去重。
+  const seenImages = new Set<string>();
+  const images: string[] = [];
+  for (const item of imageCandidates) {
+    if (!item.el.isConnected || seenImages.has(item.url)) continue;
+    seenImages.add(item.url);
+    images.push(item.url);
+  }
 
   // ---------- 属性清洗：事件 / 协议 / 行内表达式 ----------
   for (const el of Array.from(clone.querySelectorAll('*'))) {
