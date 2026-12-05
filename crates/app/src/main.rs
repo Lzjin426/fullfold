@@ -969,8 +969,9 @@ impl AppView {
             self.inspector_spring.set(0.0);
         }
         self.nav = NavSel::All;
-        // 首屏落点：计数回来后收件箱有货则切到收件箱，否则留在全部（宣发场景下保持固定场景不被覆盖）。
-        self.landing_pending = self.showcase_scene.is_none();
+        // 首屏落点：计数回来后收件箱有货则切到收件箱，否则留在全部。
+        // 宣发场景与性能基准（FULLFOLD_PERF）保持「全部」，避免实测对象被收件箱子集替换。
+        self.landing_pending = self.showcase_scene.is_none() && !boot_perf::enabled();
         self.search_open = false;
         self.search_focused = false;
         self.search_dirty_at = None;
@@ -1150,6 +1151,14 @@ impl AppView {
                     match page {
                         Ok(page) => {
                             self.total = page.total;
+                            if boot_perf::enabled() {
+                                println!(
+                                    "LIST total={} space={} proc={}ms",
+                                    self.total,
+                                    self.space.as_str(),
+                                    boot_perf::ms()
+                                );
+                            }
                             self.items = Rc::new(page.items);
                             self.roll_total.set(self.total);
                             if self.query_clear_on_apply {
@@ -2861,7 +2870,9 @@ impl AppView {
         self.pump_bg(window, cx);
 
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0, 0.05);
+        // 弹簧动画用夹紧后的 dt，避免后台恢复时一次跳太远；性能打点记录未夹紧的真实帧间隔。
+        let raw_dt = (now - self.last_frame).as_secs_f32();
+        let dt = raw_dt.clamp(0.0, 0.05);
         self.last_frame = now;
         let mut active = false;
 
@@ -2978,9 +2989,9 @@ impl AppView {
         }
 
         if self.perf_on {
-            let frame_ms = dt * 1000.0;
-            println!("FRAME_DT {frame_ms:.3}");
-            self.frame_dts.push_back(Duration::from_secs_f32(dt));
+            println!("FRAME_DT {:.3}", raw_dt * 1000.0);
+            self.frame_dts
+                .push_back(Duration::from_secs_f32(raw_dt.max(0.0)));
             if self.frame_dts.len() > 240 {
                 self.frame_dts.pop_front();
             }

@@ -467,10 +467,26 @@ fn generate(root: &Path, items: usize, seed: u64) -> GenStats {
 
 // ---------- 指标 ----------
 
-fn query_specs(folders: &HashMap<String, String>) -> Vec<(&'static str, Filter, Sort, usize, usize)> {
+/// 深分页偏移：按当前实际可见条数取比例，并保证至少还能返回一整页。
+fn deep_offset(total: usize, pct: usize) -> usize {
+    if total <= 100 {
+        0
+    } else {
+        (total * pct / 100).min(total - 100)
+    }
+}
+
+fn query_specs(
+    folders: &HashMap<String, String>,
+    all_total: usize,
+    gallery_total: usize,
+) -> Vec<(&'static str, Filter, Sort, usize, usize)> {
     let f = Filter::default;
     let travel = folders.get("旅行").cloned().unwrap_or_default();
     let tech = folders.get("技术").cloned().unwrap_or_default();
+    let deep_all = deep_offset(all_total, 77);
+    let deep_all2 = deep_offset(all_total, 92);
+    let deep_gallery = deep_offset(gallery_total, 92);
     vec![
         ("空筛选", f(), Sort::AddedDesc, 0, 100),
         (
@@ -555,8 +571,15 @@ fn query_specs(folders: &HashMap<String, String>) -> Vec<(&'static str, Filter, 
             100,
         ),
         ("标题排序", f(), Sort::TitleAsc, 0, 100),
-        ("深分页 7500", f(), Sort::AddedDesc, 7_500, 100),
-        ("深分页 9500 + 图片", Filter { scope: Some(ScopeFilter::Gallery), ..f() }, Sort::AddedDesc, 9_500, 100),
+        ("深分页 全库 77%", f(), Sort::AddedDesc, deep_all, 100),
+        ("深分页 全库 92%", f(), Sort::AddedDesc, deep_all2, 100),
+        (
+            "深分页 图库 92%",
+            Filter { scope: Some(ScopeFilter::Gallery), ..f() },
+            Sort::AddedDesc,
+            deep_gallery,
+            100,
+        ),
     ]
 }
 
@@ -674,7 +697,7 @@ fn walk_bytes(root: &Path) -> u64 {
                     if meta.is_dir() {
                         stack.push(path);
                     } else {
-                        // 硬链接只计一次：用 inode 去重。
+                        // 硬链接按链接各计一次：此值只用于观察库目录体积量级。
                         total += meta.len();
                     }
                 }
@@ -700,8 +723,21 @@ fn cmd_core(args: &[String]) {
     let folder_map: HashMap<String, String> =
         folders.into_iter().map(|f| (f.name.clone(), f.id.clone())).collect();
     let total_items = counts.all;
+    let all_total = backend
+        .query(&Filter::default(), Sort::AddedDesc, 0, 1)
+        .expect("统计全库可见条数失败")
+        .total;
+    let gallery_total = backend
+        .query(
+            &Filter { scope: Some(ScopeFilter::Gallery), ..Filter::default() },
+            Sort::AddedDesc,
+            0,
+            1,
+        )
+        .expect("统计图库可见条数失败")
+        .total;
     println!(
-        "OPEN first={first_open_ms:.1}ms cold={cold_expected} items={total_items} inbox={}",
+        "OPEN first={first_open_ms:.1}ms cold={cold_expected} items={total_items} inbox={} all={all_total} gallery={gallery_total}",
         counts.inbox
     );
 
@@ -712,22 +748,28 @@ fn cmd_core(args: &[String]) {
     println!("OPEN warm={warm_open_ms:.1}ms");
 
     let mut results = Vec::new();
-    for (name, filter, sort, offset, limit) in query_specs(&folder_map) {
+    for (name, filter, sort, offset, limit) in query_specs(&folder_map, all_total, gallery_total) {
         // 预热两次，再测 reps 次。
         for _ in 0..2 {
             black_box(backend.query(&filter, sort, offset, limit).expect("预热查询失败"));
         }
         let mut samples = Vec::with_capacity(reps);
         let mut total = 0;
+        let mut returned = 0;
         for _ in 0..reps {
             let started = Instant::now();
             let page = backend.query(&filter, sort, offset, limit).expect("查询失败");
             total = page.total;
-            black_box(page.items.len());
+            returned = page.items.len();
+            black_box(returned);
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
         }
+        assert!(
+            returned > 0,
+            "查询「{name}」offset={offset} 返回 0 行，深分页越界"
+        );
         let (p50, p95, max, avg) = stats(&mut samples);
-        println!("QUERY {name:<22} p50={p50:7.2}ms p95={p95:7.2}ms max={max:7.2}ms avg={avg:7.2}ms total={total}");
+        println!("QUERY {name:<22} offset={offset:<5} p50={p50:7.2}ms p95={p95:7.2}ms max={max:7.2}ms avg={avg:7.2}ms total={total} returned={returned}");
         results.push(serde_json::json!({
             "name": name,
             "p50_ms": p50,
@@ -735,18 +777,40 @@ fn cmd_core(args: &[String]) {
             "max_ms": max,
             "avg_ms": avg,
             "runs": reps,
+            "offset": offset,
+            "limit": limit,
             "total": total,
+            "returned": returned,
         }));
     }
 
-    let ingest = ingest_bench(&backend, ingest_images);
+    // 入库基准用独立临时库，避免影响主库计数与后续 GUI 场景。
+    let ingest_dir = arg_value(args, "--ingest-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("fullfold-perf-ingest-{}", std::process::id()))
+        });
+    if ingest_dir.exists() {
+        fs::remove_dir_all(&ingest_dir).expect("清理旧入库基准库失败");
+    }
+    fs::create_dir_all(&ingest_dir).expect("创建入库基准库失败");
+    let ingest_backend = Fullfold::open(&ingest_dir).expect("打开入库基准库失败");
+    let ingest = ingest_bench(&ingest_backend, ingest_images);
+    drop(ingest_backend);
     println!("INGEST {}", serde_json::to_string(&ingest).unwrap());
+    fs::remove_dir_all(&ingest_dir).ok();
     let after = backend.counts().expect("读取计数失败");
-    println!("COUNT after_ingest={} (before {total_items})", after.all);
+    assert_eq!(after.all, total_items, "入库基准不应改动主库条目数");
+    println!(
+        "COUNT after_ingest_isolated={} (main before {total_items}, ingest dir removed)",
+        after.all
+    );
 
     let out = serde_json::json!({
         "items_before_ingest": total_items,
         "items_after_ingest": after.all,
+        "ingest_library": ingest_dir.display().to_string(),
+        "ingest_library_removed": !ingest_dir.exists(),
         "counts": {
             "all": counts.all,
             "inbox": counts.inbox,

@@ -285,6 +285,7 @@ class ProcSampler(threading.Thread):
         self.pid = pid
         self.handle = handle
         self.samples: list[dict] = []
+        self.lock = threading.Lock()
         self.stop = threading.Event()
 
     def run(self) -> None:
@@ -295,14 +296,19 @@ class ProcSampler(threading.Thread):
                 self.handle, ctypes.byref(pmc), ctypes.sizeof(pmc)
             )
             if ok:
-                self.samples.append(
-                    {
-                        "t": time.monotonic(),
-                        "ws_mb": pmc.WorkingSetSize / (1024 * 1024),
-                        "private_mb": pmc.PrivateUsage / (1024 * 1024),
-                    }
-                )
+                with self.lock:
+                    self.samples.append(
+                        {
+                            "t": time.monotonic(),
+                            "ws_mb": pmc.WorkingSetSize / (1024 * 1024),
+                            "private_mb": pmc.PrivateUsage / (1024 * 1024),
+                        }
+                    )
             time.sleep(0.05)
+
+    def snapshot(self) -> list[dict]:
+        with self.lock:
+            return list(self.samples)
 
 
 class LineCollector(threading.Thread):
@@ -465,6 +471,8 @@ def run_scene(
     scroll_steps: int,
     cold: bool,
     click_before_scroll: bool = False,
+    min_clip_bytes: int = 0,
+    min_list_total: int = 0,
 ) -> dict:
     appdata = base / "appdata" / name / "roaming"
     localappdata = base / "appdata" / name / "local"
@@ -498,12 +506,50 @@ def run_scene(
             result["exit_code"] = proc.poll()
             return result
         result["markers"] = parse_markers(collector.snapshot())
-        if click_before_scroll:
-            clip = collector.wait_for("CLIP_READY", timeout=120.0)
-            if clip is not None:
-                result["clip_ready_proc_ms"] = int(clip[1].split("proc=")[1].split("ms")[0])
-            # 长文首次布局会占住 UI 线程，等它结束再滚。
-            time.sleep(8.0)
+
+        def last_line(prefix: str) -> str | None:
+            lines = collector.snapshot()
+            for line in reversed(lines):
+                if line.startswith(prefix):
+                    return line
+            return None
+
+        if scroll_steps > 0:
+            # 先确认待滚动对象正确，再开始采集：长文必须是真的长文，图库必须是全量列表。
+            target_end = time.monotonic() + 30.0
+            list_line = None
+            while time.monotonic() < target_end:
+                list_line = last_line("LIST ")
+                if list_line and f"space={scroll_space}" in list_line:
+                    break
+                list_line = None
+                time.sleep(0.2)
+            if list_line is None:
+                result["error"] = f"未观察到 {scroll_space} 空间的列表总数"
+            else:
+                parts = dict(p.split("=", 1) for p in list_line.split()[1:] if "=" in p)
+                result["list_total"] = int(parts.get("total", "0"))
+                result["list_space"] = parts.get("space", "")
+                if result["list_total"] < min_list_total:
+                    result["error"] = (
+                        f"列表总数 {result['list_total']} < 期望 {min_list_total}"
+                        "（可能落到了收件箱或子集）"
+                    )
+            if click_before_scroll:
+                clip = collector.wait_for("CLIP_READY", timeout=120.0)
+                clip_line = last_line("CLIP_READY ")
+                result["clip_ready_proc_ms"] = (
+                    int(clip_line.split("proc=")[1].split("ms")[0]) if clip_line else None
+                )
+                bytes_ready = int(clip_line.split("bytes=")[1].split()[0]) if clip_line else -1
+                result["clip_ready_bytes"] = bytes_ready
+                if bytes_ready < min_clip_bytes:
+                    result["error"] = (
+                        f"阅读器正文 {bytes_ready} 字节 < 期望 {min_clip_bytes}"
+                        "（长文被切换或尚未加载）"
+                    )
+                # 长文首次布局会占住 UI 线程，等它结束再滚。
+                time.sleep(8.0)
         hwnd = window_for_pid(proc.pid, timeout=30.0)
         if not hwnd:
             result["error"] = "未找到属于本进程的 Fullfold 窗口"
@@ -549,17 +595,17 @@ def run_scene(
             result["frames"] = frame_stats(frames, budget)
             result["frames"]["refresh_budget_ms"] = round(budget, 3)
             phase_samples = [
-                s for s in (sampler.samples if sampler else []) if scroll_start - 1.0 <= s["t"] <= scroll_end + 0.6
+                s for s in (sampler.snapshot() if sampler else []) if scroll_start - 1.0 <= s["t"] <= scroll_end + 0.6
             ]
             user32.SetCursorPos(saved_cursor[0], saved_cursor[1])
-            idle_samples = [s for s in (sampler.samples if sampler else []) if s["t"] < scroll_start - 0.5][-100:]
+            idle_samples = [s for s in (sampler.snapshot() if sampler else []) if s["t"] < scroll_start - 0.5][-100:]
         else:
             time.sleep(10.0)
             phase_samples = []
             end = time.monotonic()
-            idle_samples = [s for s in (sampler.samples if sampler else []) if s["t"] >= end - 5.0]
+            idle_samples = [s for s in (sampler.snapshot() if sampler else []) if s["t"] >= end - 5.0]
 
-        samples = sampler.samples if sampler else []
+        samples = sampler.snapshot() if sampler else []
         if samples:
             idle_ref = idle_samples or samples[-100:]
             result["memory"] = {
@@ -648,6 +694,8 @@ def main() -> None:
             str(cfg["reps"]),
             "--ingest-images",
             str(cfg["ingest_images"]),
+            "--ingest-dir",
+            str(mode_dir / "ingest-library"),
             "--json",
             str(results / "core.json"),
         ],
@@ -659,6 +707,8 @@ def main() -> None:
         ["warm-thumbs", str(lib), "--json", str(results / "warm-thumbs.json")],
         logs / "warm-thumbs.log",
     )
+
+    min_list = int(cfg["items"] * 0.3)
 
     def scene_retry(**kwargs) -> dict:
         for attempt in range(2):
@@ -681,12 +731,12 @@ def main() -> None:
         scenes.append(scene_retry(name="warm-idle", bin_path=args.bin, lib=lib, base=mode_dir, scroll_space=None, scroll_steps=0, cold=False))
         scenes.append(
             scene_retry(
-                name="reader-scroll", bin_path=args.bin, lib=lib, base=mode_dir, scroll_space="clips", scroll_steps=cfg["scroll_steps"], cold=False, click_before_scroll=True
+                name="reader-scroll", bin_path=args.bin, lib=lib, base=mode_dir, scroll_space="clips", scroll_steps=cfg["scroll_steps"], cold=False, click_before_scroll=True, min_clip_bytes=200_000, min_list_total=min_list
             )
         )
         scenes.append(
             scene_retry(
-                name="gallery-scroll", bin_path=args.bin, lib=lib, base=mode_dir, scroll_space="gallery", scroll_steps=cfg["scroll_steps"], cold=False
+                name="gallery-scroll", bin_path=args.bin, lib=lib, base=mode_dir, scroll_space="gallery", scroll_steps=cfg["scroll_steps"], cold=False, min_list_total=min_list
             )
         )
     (results / "scenes.json").write_text(
@@ -698,6 +748,21 @@ def main() -> None:
         json.dumps(guard_after, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     guard_ok = guard_before == guard_after
+    failures: list[str] = []
+    if not guard_ok:
+        failures.append("用户 %APPDATA% 设置文件被改写")
+    for scene in scenes:
+        name = scene["scene"]
+        if "error" in scene:
+            failures.append(f"{name}: {scene['error']}")
+        if not scene.get("memory_handle", True):
+            failures.append(f"{name}: 无法打开进程内存句柄")
+        if name.endswith("-scroll") and scene.get("frames", {}).get("samples", 0) < 20:
+            failures.append(f"{name}: 帧样本不足 20")
+        if name == "reader-scroll" and scene.get("clip_ready_bytes", 0) < 200_000:
+            failures.append(f"{name}: 阅读正文不足 200 KB")
+        if name == "gallery-scroll" and scene.get("list_total", 0) < min_list:
+            failures.append(f"{name}: 图库列表不是全量")
 
     summary = {
         "mode": args.mode,
@@ -713,6 +778,7 @@ def main() -> None:
         "library": str(lib),
         "evidence": str(mode_dir),
         "user_settings_unchanged": guard_ok,
+        "failures": failures,
     }
     (results / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -728,9 +794,14 @@ def main() -> None:
     lines.append(f"- 核心库冷启动 {core['open']['first_ms']:.0f} ms，热启动 {core['open']['warm_ms']:.1f} ms")
     for scene in scenes:
         m = scene.get("markers", {})
+        target = ""
+        if scene["scene"] == "reader-scroll":
+            target = f"，正文 {scene.get('clip_ready_bytes', '—')} B"
+        elif scene["scene"] == "gallery-scroll":
+            target = f"，图库 {scene.get('list_total', '—')} 条"
         lines.append(
             f"- {scene['scene']}：窗口 {m.get('window', '—')} ms，首帧 {m.get('first_frame', '—')} ms，"
-            f"READY {m.get('ready_proc_ms', '—')} ms，内存 {scene.get('memory', {}).get('idle_private_mb', '—')} MB"
+            f"READY {m.get('ready_proc_ms', '—')} ms，内存 {scene.get('memory', {}).get('idle_private_mb', '—')} MB{target}"
         )
     lines.append("")
     lines.append("## 检索与筛选（ms）")
@@ -760,6 +831,11 @@ def main() -> None:
         f"{ing['images']} 张图片导入 {ing['image_import_ms']:.0f} ms，"
         f"缩略图 {ing['thumbnail_512_ms']:.0f} ms，合计 {ing['total_ms']:.0f} ms"
     )
+    if failures:
+        lines.append("")
+        lines.append("## 失败")
+        for failure in failures:
+            lines.append(f"- {failure}")
     (mode_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     log("")
@@ -767,6 +843,10 @@ def main() -> None:
     log(f"[done] JSON：{mode_dir / 'results'}")
     log(f"[done] 用户设置未改写：{guard_ok}")
     log(f"[done] 合成库保留在：{lib}（可手动删除，全部在仓库外）")
+    if failures:
+        for failure in failures:
+            log(f"[fail] {failure}")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
