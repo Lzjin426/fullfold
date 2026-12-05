@@ -1,0 +1,83 @@
+//! `fullfold-cli` 入口：解析全局选项、检查设置开关、打开图库并分发命令。
+
+mod args;
+mod commands;
+mod errors;
+mod guide;
+mod help;
+mod output;
+mod settings;
+
+use args::parse_globals;
+use errors::{CliError, Result};
+
+fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let json_hint = argv.iter().any(|arg| arg == "--json");
+    let code = match run(argv) {
+        Ok(()) => 0,
+        Err(error) => {
+            report(&error, json_hint);
+            error.code()
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(argv: Vec<String>) -> Result<()> {
+    let (globals, rest) = parse_globals(argv)?;
+
+    if globals.version {
+        println!("fullfold-cli {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if globals.help {
+        println!("{}", help::MAIN);
+        return Ok(());
+    }
+    let Some(command) = rest.first().cloned() else {
+        println!("{}", help::MAIN);
+        return Ok(());
+    };
+    let command_args = rest[1..].to_vec();
+
+    // 版本、帮助与指南不受设置开关限制，方便检测安装。
+    // 先处理 --help，保证 `guide --help` 显示帮助而不是整份指南。
+    if command_args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        if let Some(text) = help::for_command(&command) {
+            println!("{text}");
+            return Ok(());
+        }
+    }
+    if command == "guide" {
+        if !command_args.is_empty() {
+            return Err(CliError::Usage(
+                "guide 不接受参数：fullfold-cli guide".to_string(),
+            ));
+        }
+        print!("{}", guide::GUIDE);
+        return Ok(());
+    }
+
+    let settings = settings::load(globals.config.as_deref());
+    if !settings.cli_enabled {
+        return Err(CliError::Disabled);
+    }
+    let backend = commands::open_library(globals.library, &settings)?;
+    commands::run(&command, command_args, &backend, globals.json)
+}
+
+fn report(error: &CliError, json: bool) {
+    if json {
+        let payload = serde_json::json!({
+            "ok": false,
+            "error": {
+                "code": error.kind(),
+                "message": error.to_string(),
+            },
+        });
+        eprintln!("{payload}");
+    } else {
+        eprintln!("错误：{error}");
+    }
+}

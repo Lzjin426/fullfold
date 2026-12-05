@@ -1935,6 +1935,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fullfold-cli"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "fullfold-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "fullfold-core"
 version = "0.1.0"
 dependencies = [
