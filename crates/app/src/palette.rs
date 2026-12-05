@@ -7,6 +7,23 @@
 //!    在 Windows/Linux 上采用干净纯净的微灰实色，跨平台视觉一致。
 
 use gpui_kit::{hsla, rgb, Hsla};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 用户在「外观与通用」里的「透明玻璃效果」开关（`settings.translucent_glass`）。
+///
+/// 默认开启以保留 macOS 原生液态玻璃；关闭后 UI 所有玻璃渲染入口统一退回纯净实色，
+/// 即使在 macOS 上也不再暴露桌面背景。非 macOS 平台 `glass_enabled()` 恒为 false。
+static TRANSLUCENT_GLASS: AtomicBool = AtomicBool::new(true);
+
+/// 写入用户开关（启动时与设置页切换时调用）。
+pub fn set_translucent_glass(on: bool) {
+    TRANSLUCENT_GLASS.store(on, Ordering::Relaxed);
+}
+
+/// 读取用户开关，供设置页展示。
+pub fn translucent_glass() -> bool {
+    TRANSLUCENT_GLASS.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -80,8 +97,9 @@ pub fn alpha_mul(mut color: Hsla, factor: f32) -> Hsla {
 // ---------- 液态玻璃（Liquid Glass）视觉系统（对齐 Quiet.md 下沉式透明侧栏） ----------
 
 /// 当前平台是否启用原生系统毛玻璃（macOS 开启；Linux 与易卡顿的旧版 Windows 回退实色）。
+/// 用户关闭「透明玻璃效果」后，macOS 同样退回实色。
 pub fn glass_enabled() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(target_os = "macos") && translucent_glass()
 }
 
 /// 窗口根层背景：macOS 非全屏时完全透明，直接暴露系统 `WindowBackgroundAppearance::Blurred`；

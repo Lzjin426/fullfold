@@ -19,6 +19,7 @@ mod native_glass;
 mod palette;
 mod quiet_cli;
 mod settings;
+mod update;
 mod ui;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -625,6 +626,11 @@ pub(crate) struct AppView {
     pub frame_dts: VecDeque<Duration>,
     pub frames_since_report: usize,
 
+    /// 软件更新状态（检查 / 发现新版 / 下载校验 / 就绪）。
+    pub update_state: update::State,
+    /// 「连接」页 Quiet.md 目标卡片是否展开配置。
+    pub conn_quiet_open: bool,
+
     subscriptions: Vec<Subscription>,
     pub settings: Settings,
     pub viewport_w: f32,
@@ -639,6 +645,8 @@ impl AppView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let bg = Bg::start();
         let settings = settings::load();
+        // 「透明玻璃效果」用户开关：在主题/首帧之前生效，palette 的玻璃函数统一读取它。
+        crate::palette::set_translucent_glass(settings.translucent_glass);
         let fake = std::env::var("FULLFOLD_FAKE").ok().as_deref() == Some("1");
         let demo_lib = std::env::var("FULLFOLD_DEMO_LIB")
             .ok()
@@ -809,6 +817,8 @@ impl AppView {
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
             frame_dts: VecDeque::with_capacity(240),
             frames_since_report: 0,
+            update_state: update::State::Idle,
+            conn_quiet_open: false,
             subscriptions: Vec::new(),
             settings,
             viewport_w: 1280.0,
@@ -818,6 +828,8 @@ impl AppView {
             ready_logged: false,
         };
         app.subscriptions = subs;
+        // 启动时自动检查更新：12h 节流、离线静默、性能基准模式跳过。
+        app.schedule_auto_update_check(cx);
 
         // 全局捕获热键：独立线程注册 Ctrl+Alt+V，命中后在 UI 线程读剪贴板走导入管线。
         let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
@@ -1236,10 +1248,23 @@ impl AppView {
                                         self.sync_layout();
                                     }
                                     "settings" => {
-                                        self.open_settings(
-                                            ui::settings_modal::SettingsTab::Extension,
-                                            cx,
-                                        );
+                                        // 截图 / 自动化可用 FULLFOLD_SETTINGS_TAB 指定初始页签。
+                                        let tab = match std::env::var("FULLFOLD_SETTINGS_TAB")
+                                            .ok()
+                                            .as_deref()
+                                        {
+                                            Some("general") => {
+                                                ui::settings_modal::SettingsTab::General
+                                            }
+                                            Some("reader") => {
+                                                ui::settings_modal::SettingsTab::Reader
+                                            }
+                                            Some("connections") => {
+                                                ui::settings_modal::SettingsTab::Connections
+                                            }
+                                            _ => ui::settings_modal::SettingsTab::Extension,
+                                        };
+                                        self.open_settings(tab, cx);
                                     }
                                     _ => {}
                                 }
@@ -2708,6 +2733,211 @@ impl AppView {
         cx.notify();
     }
 
+    // ---------- 设置：透明玻璃 / 命令行 / 软件更新 ----------
+
+    /// 「透明玻璃效果」开关：同步全局玻璃标记、主题根底与窗口背景外观。
+    pub fn set_translucent_glass(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.translucent_glass == on {
+            return;
+        }
+        self.settings.translucent_glass = on;
+        crate::palette::set_translucent_glass(on);
+        self.native_glass
+            .sync(0.0, self.palette.is_dark, window.is_fullscreen(), window);
+        apply_theme(self.theme_pref, cx);
+        self.palette = resolve_palette(self.theme_pref, cx);
+        if !cfg!(target_os = "macos") {
+            // 非 macOS 始终是纯净底色，窗口外观无需切换。
+        } else if on {
+            window.set_background_appearance(if crate::native_glass::supported() {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Blurred
+            });
+        } else {
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        }
+        self.save_preferences();
+        self.show_notice(if on {
+            "已开启透明玻璃效果".into()
+        } else {
+            "已关闭透明玻璃效果，窗口使用纯净底色".into()
+        });
+        cx.notify();
+    }
+
+    /// 命令行工具总开关：写入 `cli_enabled`，`fullfold-cli` 读同一份设置。
+    pub fn set_cli_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.cli_enabled = on;
+        self.save_preferences();
+        self.show_notice(if on {
+            "命令行工具已开启，fullfold-cli 现在可用".into()
+        } else {
+            "命令行工具已关闭，fullfold-cli 将返回退出码 5".into()
+        });
+        cx.notify();
+    }
+
+    pub fn set_auto_check_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.auto_check_updates = on;
+        self.save_preferences();
+        cx.notify();
+    }
+
+    /// 启动时自动检查：性能基准模式 / 关闭开关 / 12h 未到期都直接跳过。
+    pub fn schedule_auto_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.perf_on || update::perf_mode() || !self.settings.auto_check_updates {
+            return;
+        }
+        if !update::auto_check_due(self.settings.update_checked_at) {
+            return;
+        }
+        self.check_updates(false, cx);
+    }
+
+    /// 后台检查更新。`manual` 为 true 时失败原因会显示在设置页，否则静默降级。
+    pub fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_state,
+            update::State::Checking | update::State::Downloading(_)
+        ) {
+            return;
+        }
+        let Some(target) = update::Target::current() else {
+            self.update_state = update::State::Failed("当前平台暂不支持自动更新".into());
+            cx.notify();
+            return;
+        };
+        self.update_state = update::State::Checking;
+        self.settings.update_checked_at = Some(update::now_secs());
+        self.save_preferences();
+        cx.notify();
+
+        let api = update::api_url();
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(update::check(&api, &current, target));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.update_state = match result {
+                    Ok(Some(offer)) => update::State::Available(offer),
+                    Ok(None) => update::State::Current,
+                    Err(e) => {
+                        if manual {
+                            update::State::Failed(e)
+                        } else {
+                            update::State::Idle
+                        }
+                    }
+                };
+                // 自动化 / 截图专用：发现新版后直接开始下载（真实用户仍需点按钮）。
+                if matches!(this.update_state, update::State::Available(_))
+                    && std::env::var_os("FULLFOLD_UPDATE_AUTODOWNLOAD").is_some()
+                {
+                    this.download_update(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 后台下载安装包并按 `SHA256SUMS.txt` 校验，校验失败自动删除损坏文件。
+    pub fn download_update(&mut self, cx: &mut Context<Self>) {
+        let update::State::Available(offer) = self.update_state.clone() else {
+            return;
+        };
+        self.update_state = update::State::Downloading(offer.clone());
+        cx.notify();
+        let dir = update::download_dir();
+        let job = offer.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(update::download(&job, &dir));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.update_state = match result {
+                    Ok(path) => update::State::Ready {
+                        version: offer.version.clone(),
+                        path,
+                    },
+                    Err(e) => update::State::Failed(e),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 主窗口右上角的温和更新提示（发现新版 / 下载中 / 已就绪）。
+    fn render_update_pill(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let p = self.palette;
+        let (text, dot) = match &self.update_state {
+            update::State::Available(offer) => (
+                format!("发现新版本 v{}", offer.version),
+                hsla(210. / 360., 0.9, 0.58, 1.),
+            ),
+            update::State::Downloading(offer) => (
+                format!("正在下载 v{}…", offer.version),
+                hsla(210. / 360., 0.9, 0.58, 1.),
+            ),
+            update::State::Ready { version, .. } => (
+                format!("v{version} 已下载"),
+                hsla(142. / 360., 0.65, 0.45, 1.),
+            ),
+            _ => return None,
+        };
+        let hover = self.hover_value("update:pill");
+        Some(
+            div()
+                .id("update:pill")
+                .absolute()
+                .top(px(12.))
+                .right(px(18.))
+                .h(px(28.))
+                .px(px(11.))
+                .rounded(px(14.))
+                .bg(crate::palette::mix(p.raised, p.canvas, hover * 0.5))
+                .border_1()
+                .border_color(p.border)
+                .shadow(ui::widgets::pill_shadow(p.is_dark))
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .cursor_pointer()
+                .child(div().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(dot))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_secondary)
+                        .child(text),
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("update:pill", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.open_settings(ui::settings_modal::SettingsTab::General, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub fn reset_pane_widths(&mut self, cx: &mut Context<Self>) {
         self.sidebar_w = SIDEBAR_W;
         self.clip_feed_w = CLIP_FEED_W;
@@ -3465,6 +3695,7 @@ impl Render for AppView {
         };
         let inspector = self.render_inspector(window, cx);
         let root_toasts = self.render_root_toasts(cx);
+        let update_pill = self.render_update_pill(cx);
         let sel_popover = self.render_selection_popover(cx);
         let root_popup = self.render_root_popup(window, cx);
         let ctx_menu = self.render_context_menu(window, cx);
@@ -3545,8 +3776,13 @@ impl Render for AppView {
         } else {
             self.sidebar_spring.value.clamp(0.0, 400.0)
         };
+        let glass_w = if crate::palette::glass_enabled() {
+            glass_sidebar_w
+        } else {
+            0.0
+        };
         self.native_glass
-            .sync(glass_sidebar_w, self.palette.is_dark, is_fullscreen, window);
+            .sync(glass_w, self.palette.is_dark, is_fullscreen, window);
         let mut root = h_flex()
             .size_full()
             .bg(crate::palette::glass_window(&self.palette, is_fullscreen))
@@ -3625,6 +3861,7 @@ impl Render for AppView {
                 .relative()
                 .child(root)
                 .children(root_toasts)
+                .children(update_pill)
                 .children(root_popup)
                 .children(drag)
                 .children(ctx_menu)
@@ -3643,6 +3880,7 @@ impl Render for AppView {
             .child(root)
             .child(inspector)
             .children(root_toasts)
+            .children(update_pill)
             .children(sel_popover)
             .children(root_popup)
             .children(drag)
@@ -3760,6 +3998,9 @@ fn main() {
     // 最早阶段落盘日志：Windows GUI 子系统没有控制台，闪退只能靠这里留痕。
     logging::install();
     boot_perf::start();
+    // 窗口创建前应用持久化的「透明玻璃效果」，决定初始 WindowBackgroundAppearance。
+    let boot_settings = settings::load();
+    palette::set_translucent_glass(boot_settings.translucent_glass);
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
 
     app.run(move |cx| {
@@ -3775,8 +4016,11 @@ fn main() {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.), px(20.))),
             }),
-            // 支持 macOS 26+ 原生 NSGlassEffectView 时使用 Transparent，避免旧 NSVisualEffectView 叠白冲淡液态玻璃
-            if crate::native_glass::supported() {
+            // 支持 macOS 26+ 原生 NSGlassEffectView 时使用 Transparent，避免旧 NSVisualEffectView 叠白冲淡液态玻璃；
+            // 用户关闭「透明玻璃效果」时整个窗口退回不透明底色。
+            if !boot_settings.translucent_glass {
+                WindowBackgroundAppearance::Opaque
+            } else if crate::native_glass::supported() {
                 WindowBackgroundAppearance::Transparent
             } else {
                 WindowBackgroundAppearance::Blurred
