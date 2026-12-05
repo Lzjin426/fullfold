@@ -100,6 +100,19 @@ jobs:
           TAG="${{ needs.meta.outputs.tag }}"
           ./scripts/package_release.sh "${TAG}" --only-app --profile dist --target x86_64-apple-darwin
 
+      - name: Verify macOS bundles ship fullfold-cli
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.meta.outputs.tag }}"
+          for dmg in dist/"${TAG}"/Fullfold-*-macos-*.dmg; do
+            mount="${RUNNER_TEMP}/fullfold-mnt"
+            rm -rf "$mount" && mkdir -p "$mount"
+            hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount" >/dev/null
+            test -x "${mount}/Fullfold.app/Contents/MacOS/fullfold-cli"
+            hdiutil detach "$mount" -quiet
+          done
+          echo "fullfold-cli present in every macOS dmg"
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
@@ -136,7 +149,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
 
           # 分发用瘦身档：LTO + 单编译单元 + strip 符号（见 Cargo.toml 的 [profile.dist]）。
-          & cargo build --profile dist --locked -p fullfold-app
+          # 桌面程序与随包命令行工具一起构建。
+          & cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
           if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
           $outDir = "dist/$tag"
@@ -144,7 +158,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/dist/fullfold.exe" "$stage/Fullfold.exe"
+          Copy-Item "target/dist/fullfold-cli.exe" "$stage/fullfold-cli.exe"
           Copy-Item "LICENSE" "$stage/LICENSE"
+          if (!(Test-Path "$stage/fullfold-cli.exe")) { throw 'fullfold-cli.exe missing from package' }
 
           $zipPath = "$outDir/Fullfold-$tag-windows-x64.zip"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
@@ -189,12 +205,15 @@ jobs:
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
           cargo test --workspace --locked
-          cargo build --profile dist --locked -p fullfold-app
+          cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
 
           OUT_DIR="dist/${TAG}"
           STAGE="${RUNNER_TEMP}/fullfold-linux-${TAG}/fullfold-${TAG}-linux-x86_64"
           mkdir -p "${OUT_DIR}" "${STAGE}"
           cp target/dist/fullfold "${STAGE}/fullfold"
+          cp target/dist/fullfold-cli "${STAGE}/fullfold-cli"
+          chmod +x "${STAGE}/fullfold" "${STAGE}/fullfold-cli"
+          test -x "${STAGE}/fullfold-cli"
           cp assets/icons/fullfold-512.png "${STAGE}/fullfold.png"
           cp LICENSE "${STAGE}/LICENSE"
           tar -czf "${OUT_DIR}/Fullfold-${TAG}-linux-x86_64.tar.gz" -C "${RUNNER_TEMP}/fullfold-linux-${TAG}" "fullfold-${TAG}-linux-x86_64"
@@ -240,6 +259,10 @@ jobs:
           - **Windows (x64)**: \`Fullfold-${TAG}-windows-x64.zip\`
           - **Linux (x86_64)**: \`Fullfold-${TAG}-linux-x86_64.tar.gz\`
           - **Browser Extension (Chrome / Arc / Edge / Brave / Dia / Vivaldi)**: \`fullfold-extension-chromium-${TAG}.zip\`
+
+          ### Command line
+          \`fullfold-cli\` ships inside every desktop download (enable it in Fullfold Settings first).
+          The AI skill and install notes live in \`skills/fullfold/\` and \`docs/AGENT_INSTALL.md\`.
 
           ### Installation Notes
           - **macOS**: Drag **Fullfold.app** into \`/Applications\`. Alpha builds are ad-hoc signed; if macOS Gatekeeper blocks the first launch, run once:

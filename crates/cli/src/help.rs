@@ -1,0 +1,133 @@
+//! 帮助文本。
+
+pub const MAIN: &str = "\
+Fullfold 命令行 —— 不启动桌面程序也能读写本地图库
+
+用法：
+  fullfold-cli [全局选项] <命令> [参数]
+
+命令：
+  status                     图库概况：路径、条目统计、文件夹与标签
+  list                       列出条目（可带关键词）
+  search <关键词…>           全文检索（多个词需同时命中）
+  read <id>                  读取元信息、正文 Markdown、高亮与批注
+  import <路径…>             导入本地图片或 Markdown 文章
+  tag <id…>                  增删或替换标签
+  folder <子命令>            列出 / 新建 / 重命名 / 删除文件夹，或归类条目
+  archive <id…>              归档
+  unarchive <id…>            取消归档（恢复为已整理）
+  file <id…>                 整理：设为已整理，可同时归入文件夹
+  note <id> [文字…]          写备注（--clear 清空）
+  export-quiet <id>          导出为 Quiet 文档（Markdown 或 DocxXML）
+  guide                      输出完整 AI 使用指南
+
+全局选项：
+  --library <路径>   指定图库根目录（默认取设置里的 last）
+  --config <路径>    指定设置文件（也可用环境变量 FULLFOLD_CONFIG）
+  --json             结构化 JSON 输出；错误 JSON 写到 stderr
+  --version          版本号（不受设置开关限制）
+  -h, --help         帮助
+
+示例：
+  fullfold-cli status
+  fullfold-cli search \"设计 系统\" --space clips --limit 10
+  fullfold-cli read cap_01j9x2k4m8q0r3s5t7v9w1y3z4 --max-chars 8000
+  fullfold-cli import ./notes.md --tag 阅读清单 --folder 待读
+
+注意：命令行默认关闭，需先在 Fullfold 设置中打开「命令行工具」。
+退出码：0 成功 / 1 运行错误 / 2 用法 / 3 图库不可用 / 4 找不到 / 5 命令行已关闭 / 6 不支持
+";
+
+pub fn for_command(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "status" => "\
+用法：fullfold-cli status
+
+输出图库路径、条目总数、收件箱 / 归档 / 回收站统计、网页剪藏与图片分项统计、
+收藏 / 未读 / 含高亮数量，以及文件夹和标签列表。
+",
+        "list" | "search" => "\
+用法：fullfold-cli list [关键词…] [选项]
+      fullfold-cli search <关键词…> [选项]
+
+选项：
+  --space <clips|gallery|all>     空间：网页剪藏 / 图库 / 全部（默认 all）
+  --status <inbox|filed|archived|trashed>  状态（默认不含归档与回收站）
+  --folder <id|名称>              文件夹（可重复；含子文件夹）
+  --tag <名称>                    标签（可重复，需同时满足）
+  --color <#RRGGBB>               主色（可重复）
+  --favorite                      只看收藏
+  --unread                        只看未读
+  --sort <added-desc|added-asc|title-asc|title-desc|size-desc|size-asc>
+  --limit <数量>                  默认 20，最大 500
+  --offset <数量>                 默认 0
+
+示例：
+  fullfold-cli list --space clips --status inbox
+  fullfold-cli search \"本地优先\" --tag 设计 --limit 5 --json
+",
+        "read" => "\
+用法：fullfold-cli read <id> [--max-chars <数量>]
+
+输出条目元信息、全部划词高亮与批注，以及正文 Markdown（文章）。
+--max-chars 默认 20000，按字符截断，0 表示不截断。
+图片条目会给出原图路径。
+",
+        "import" => "\
+用法：fullfold-cli import <路径…> [--tag <名称>]… [--folder <id|名称>]… [--note <文字>] [--title <标题>]
+
+导入本地图片（png/jpg/webp/gif/bmp/tiff/ico）或 Markdown 文章（.md / .markdown / .txt）。
+目录会递归导入其中的图片。整批失败项不会中断其余文件。
+重复图片按 SHA-256 去重。
+",
+        "tag" => "\
+用法：fullfold-cli tag <id…> [--add <名称>]… [--remove <名称>]… [--set <名称,名称>] [--clear]
+
+--set 整体替换；--clear 清空。--set / --clear 不能与 --add / --remove 同时使用。
+",
+        "folder" => "\
+用法：
+  fullfold-cli folder list [--space <clips|gallery|all>]
+  fullfold-cli folder create <名称> [--parent <id|名称>] [--space <clips|gallery>]
+  fullfold-cli folder rename <id|名称> <新名称>
+  fullfold-cli folder delete <id|名称>
+  fullfold-cli folder add <文件夹 id|名称> <id…>
+  fullfold-cli folder remove <文件夹 id|名称> <id…>
+
+删除文件夹不会删除条目。
+",
+        "archive" => "\
+用法：fullfold-cli archive <id…>
+
+条目移入归档，不再出现在默认列表；可用 unarchive 恢复。
+",
+        "unarchive" => "\
+用法：fullfold-cli unarchive <id…>
+
+取消归档，状态恢复为「已整理」。
+",
+        "file" => "\
+用法：fullfold-cli file <id…> [--folder <id|名称>]… [--remove-folder <id|名称>]… [--status <filed|inbox>]
+
+整理条目：默认设为「已整理」，可同时归入 / 移出文件夹。
+",
+        "note" => "\
+用法：fullfold-cli note <id> [文字…] [--clear]
+
+写入备注；`--clear` 清空备注。文字里有空格时用引号。
+",
+        "export-quiet" => "\
+用法：fullfold-cli export-quiet <id> --out <目录> [--format <md|xml>]
+
+默认格式 md：写出一份 Quiet 可导入的 Markdown（图片同目录），含来源、备注、
+划词高亮与批注。
+--format xml：写出 DocxXML 富文本文档，图片放 <目录>/.assets/。
+",
+        "guide" => "\
+用法：fullfold-cli guide
+
+输出内嵌的完整 AI 使用指南（同 skills/fullfold/references/guide.md）。
+",
+        _ => return None,
+    })
+}

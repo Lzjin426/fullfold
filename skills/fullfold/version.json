@@ -1,0 +1,9 @@
+{
+  "name": "fullfold",
+  "version": "0.1.0",
+  "updated": "2026-12-05",
+  "repository": "Lzjin426/fullfold",
+  "skill_path": "skills/fullfold",
+  "min_cli": "0.1.0",
+  "notes": "首次随 Fullfold 第二批命令行工具发布；版本号与 skills/fullfold 内容同步更新。"
+}

@@ -111,24 +111,30 @@ fi
 # 2. Package macOS .app + .dmg
 if [[ "$ONLY_EXT" -eq 0 && "$OS" == "Darwin" ]]; then
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
-    echo "==> Building Fullfold desktop binary (profile=${BUILD_PROFILE}, ${RUST_TARGET:-host})..."
+    echo "==> Building Fullfold desktop and fullfold-cli binaries (profile=${BUILD_PROFILE}, ${RUST_TARGET:-host})..."
     if [[ -n "$RUST_TARGET" ]]; then
-      (cd "$ROOT_DIR" && cargo build --profile "$BUILD_PROFILE" --locked -p fullfold-app --target "$RUST_TARGET")
+      (cd "$ROOT_DIR" && cargo build --profile "$BUILD_PROFILE" --locked -p fullfold-app -p fullfold-cli --target "$RUST_TARGET")
     else
-      (cd "$ROOT_DIR" && cargo build --profile "$BUILD_PROFILE" --locked -p fullfold-app)
+      (cd "$ROOT_DIR" && cargo build --profile "$BUILD_PROFILE" --locked -p fullfold-app -p fullfold-cli)
     fi
   fi
 
   # cargo 把自定义档放在 target/<profile>；dev 档例外（target/debug），上方的 BIN_DIR 已归一。
   if [[ -n "$RUST_TARGET" ]]; then
     BIN_PATH="${ROOT_DIR}/target/${RUST_TARGET}/${BIN_DIR}/fullfold"
+    CLI_BIN_PATH="${ROOT_DIR}/target/${RUST_TARGET}/${BIN_DIR}/fullfold-cli"
   else
     BIN_PATH="${ROOT_DIR}/target/${BIN_DIR}/fullfold"
+    CLI_BIN_PATH="${ROOT_DIR}/target/${BIN_DIR}/fullfold-cli"
   fi
   ICNS_PATH="${ROOT_DIR}/assets/icons/fullfold.icns"
 
   if [[ ! -x "$BIN_PATH" ]]; then
     echo "Missing ${BUILD_PROFILE} binary at ${BIN_PATH}" >&2
+    exit 1
+  fi
+  if [[ ! -x "$CLI_BIN_PATH" ]]; then
+    echo "Missing fullfold-cli binary at ${CLI_BIN_PATH}" >&2
     exit 1
   fi
   if [[ ! -f "$ICNS_PATH" ]]; then
@@ -142,6 +148,9 @@ if [[ "$ONLY_EXT" -eq 0 && "$OS" == "Darwin" ]]; then
 
   cp "$BIN_PATH" "${APP_DIR}/Contents/MacOS/fullfold"
   chmod +x "${APP_DIR}/Contents/MacOS/fullfold"
+  # 随包自带的命令行工具，与桌面程序同目录，方便 AI 与 shell 直接调用。
+  cp "$CLI_BIN_PATH" "${APP_DIR}/Contents/MacOS/fullfold-cli"
+  chmod +x "${APP_DIR}/Contents/MacOS/fullfold-cli"
   cp "$ICNS_PATH" "${APP_DIR}/Contents/Resources/fullfold.icns"
 
   cat > "${APP_DIR}/Contents/Info.plist" <<EOF
