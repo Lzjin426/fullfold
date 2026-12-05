@@ -658,6 +658,12 @@ body.unsupported-page .ext-body {
   flex: 0 0 76px;
 }
 
+/* 选区模式下主按钮下方的「切换至整页保存」 */
+.full-page-btn {
+  align-self: center;
+  margin-top: 8px;
+}
+
 .kbd {
   font-size: 10.5px;
   font-weight: 500;
