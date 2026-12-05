@@ -9,6 +9,7 @@ mod boot_perf;
 mod clipboard;
 mod fake;
 mod hotkey;
+mod math;
 mod motion;
 mod native_glass;
 mod palette;
@@ -3689,6 +3690,8 @@ fn main() {
 
     app.run(move |cx| {
         gpui_kit::init(cx);
+        // KaTeX 字体只注册一次；正文公式排版依赖它。
+        math::load_fonts(cx);
         apply_theme(ThemePref::Light, cx);
 
         #[cfg(target_os = "macos")]

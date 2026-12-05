@@ -18,11 +18,18 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-channel = "2"
 pulldown-cmark = "0.13"
 serde_json = "1"
+# 正文公式排版：katex-rs 生成 KaTeX HTML，quick-xml 解析后交给本地排版层。
+katex-rs = { version = "0.3", default-features = false }
+quick-xml = "0.37"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
 objc = "0.2.7"
 raw-window-handle = "0.6.2"
+
+[dev-dependencies]
+# 与 gpui-base 的 TextView 相同的 Markdown 解析器，用于公式切分/误判回归测试。
+markdown = "1"
 
 [build-dependencies]
 embed-resource = "=3.0.12"
