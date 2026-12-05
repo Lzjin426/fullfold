@@ -220,6 +220,11 @@ impl AppView {
         self.popup = None;
         self.pair_open = false;
         let entering_ext = tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);
+        if tab == SettingsTab::Connections && self.settings_tab != Some(SettingsTab::Connections) {
+            // 每次切入连接页只探测一次 CLI，不在渲染循环里扫 PATH。
+            self.quiet_bin_cache = None;
+            self.cli_bin_cache = None;
+        }
         if entering_ext {
             if let Some(handle) = &self.bridge {
                 handle.refresh_pair_code();
@@ -1023,7 +1028,11 @@ impl AppView {
         let reveal_hover = self.hover_value("set:upd:reveal");
         let busy = matches!(state, UpdateState::Checking | UpdateState::Downloading(_));
 
-        let green = hsla(142. / 360., 0.65, 0.36, 1.);
+        let green = if p.is_dark {
+            hsla(142. / 360., 0.55, 0.56, 1.)
+        } else {
+            hsla(142. / 360., 0.65, 0.36, 1.)
+        };
         let red = hsla(0., 0.72, 0.52, 1.);
         let (status_text, status_color) = match &state {
             UpdateState::Idle => ("尚未检查更新".to_string(), p.text_tertiary),
@@ -1185,6 +1194,9 @@ impl AppView {
                             .when_some(installer, |d, path| {
                                 d.child(
                                     div()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
                                         .text_size(px(10.5))
                                         .text_color(p.text_tertiary)
                                         .child(path),
@@ -1529,11 +1541,31 @@ impl AppView {
 
     // ---------- Tab 4: 连接（通用「导出与连接目标」中心） ----------
 
+    /// Quiet CLI 探测（连接页内缓存一次，点「重新检测」才刷新）。
+    fn quiet_bin_probe(&mut self) -> Option<PathBuf> {
+        if self.quiet_bin_cache.is_none() {
+            self.quiet_bin_cache = Some(crate::quiet_cli::find_quiet_bin());
+        }
+        self.quiet_bin_cache.clone().flatten()
+    }
+
+    /// 自带 `fullfold-cli` 探测（同上，避免每帧扫 PATH）。
+    fn fullfold_cli_probe(&mut self) -> Option<PathBuf> {
+        if self.cli_bin_cache.is_none() {
+            self.cli_bin_cache = Some(find_fullfold_cli());
+        }
+        self.cli_bin_cache.clone().flatten()
+    }
+
     fn render_settings_connections(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let green = hsla(142. / 360., 0.65, 0.45, 1.);
-        let green_text = hsla(142. / 360., 0.65, 0.36, 1.);
-        let quiet_bin = crate::quiet_cli::find_quiet_bin();
+        let green_text = if p.is_dark {
+            hsla(142. / 360., 0.55, 0.56, 1.)
+        } else {
+            hsla(142. / 360., 0.65, 0.36, 1.)
+        };
+        let quiet_bin = self.quiet_bin_probe();
         let quiet_ok = quiet_bin.is_some();
         let quiet_open = self.conn_quiet_open;
         let quiet_target = match (&self.settings.quiet_library, &self.settings.quiet_folder) {
@@ -1546,7 +1578,7 @@ impl AppView {
         let head_hover = self.hover_value("set:conn:quiet-head");
 
         // ---- 目标 1：Quiet.md（已内置可用，可展开配置） ----
-        let mut quiet_card = v_flex()
+        let quiet_card = v_flex()
             .rounded(px(11.))
             .bg(p.subtle)
             .border_1()
@@ -1878,8 +1910,9 @@ impl AppView {
 
         // ---- AI 与命令行（第一波 fullfold-cli 的 cli_enabled 总开关） ----
         let cli_on = self.settings.cli_enabled;
-        let cli_bin = find_fullfold_cli();
+        let cli_bin = self.fullfold_cli_probe();
         let copy_hover = self.hover_value("set:conn:copy-skill");
+        let recheck_hover = self.hover_value("set:conn:recheck");
         let cli_card = v_flex()
             .rounded(px(11.))
             .bg(p.subtle)
@@ -1918,41 +1951,81 @@ impl AppView {
             )
             .child(sep(&p))
             .child(
-                v_flex()
-                    .gap(px(2.))
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(7.))
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
                             .child(
-                                div()
-                                    .w(px(7.))
-                                    .h(px(7.))
-                                    .rounded(px(4.))
-                                    .bg(if cli_on { green } else { p.border }),
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .child(
+                                        div()
+                                            .w(px(7.))
+                                            .h(px(7.))
+                                            .rounded(px(4.))
+                                            .bg(if cli_on { green } else { p.border }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(if cli_on {
+                                                green_text
+                                            } else {
+                                                p.text_secondary
+                                            })
+                                            .child(if cli_on {
+                                                "当前状态：已开启，fullfold-cli 可用"
+                                            } else {
+                                                "当前状态：已关闭，fullfold-cli 返回退出码 5"
+                                            }),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
-                                    .text_color(if cli_on { green_text } else { p.text_secondary })
-                                    .child(if cli_on {
-                                        "当前状态：已开启，fullfold-cli 可用"
-                                    } else {
-                                        "当前状态：已关闭，fullfold-cli 返回退出码 5"
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_tertiary)
+                                    .child(match &cli_bin {
+                                        Some(bin) => format!("自带命令：{}", bin.display()),
+                                        None => "自带命令：未检测到（随安装包分发）".to_string(),
                                     }),
                             ),
                     )
                     .child(
                         div()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .id("set:conn:recheck")
+                            .flex_shrink_0()
+                            .h(px(22.))
+                            .px(px(7.))
+                            .rounded(px(6.))
+                            .bg(if recheck_hover > 0.01 { p.hover } else { transparent() })
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
                             .text_size(px(10.5))
                             .text_color(p.text_tertiary)
-                            .child(match &cli_bin {
-                                Some(bin) => format!("自带命令：{}", bin.display()),
-                                None => "自带命令：未检测到（随安装包分发）".to_string(),
-                            }),
+                            .child("重新检测")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "set:conn:recheck",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.quiet_bin_cache = None;
+                                this.cli_bin_cache = None;
+                                this.show_notice("已重新检测本地 CLI".into());
+                                cx.notify();
+                            })),
                     ),
             )
             .child(

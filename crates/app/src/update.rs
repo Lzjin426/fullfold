@@ -26,40 +26,87 @@ pub const CHECK_INTERVAL_SECS: u64 = 12 * 60 * 60;
 /// 校验和文件名。
 pub const SHA256SUMS: &str = "SHA256SUMS.txt";
 const USER_AGENT: &str = "fullfold-updater";
-const HTTP_TIMEOUT_SECS: u64 = 25;
+/// 元数据 API（release JSON / 校验和）的短总超时。
+const API_TIMEOUT_SECS: u64 = 25;
+/// 安装包流式下载：只限制连接与单次读取，避免大包被整次超时掐断。
+const DOWNLOAD_CONNECT_TIMEOUT_SECS: u64 = 15;
+const DOWNLOAD_READ_TIMEOUT_SECS: u64 = 30;
+/// 安装包硬上限（512 MiB）：超过即拒收并删除已写入的分片。
+pub const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// 手动跟随重定向的最大跳数。
+const MAX_REDIRECTS: usize = 5;
 
 // ---------- 版本号 ----------
 
-/// 语义化版本号（缺失段按 0 补齐；`-beta` 等预发布版本低于同号正式版）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 语义化版本号：多段数字 + SemVer 预发布标识。
+///
+/// 缺失的 major/minor/patch 按 0 补齐（`v0.2` 等价于 `v0.2.0`），但核心段必须是纯数字；
+/// 预发布按 SemVer 规则比较（数字标识按数值、字母标识按字典序，数字低于字母），
+/// `0.2.0-alpha.1 < 0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0`。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Version {
-    pub nums: [u64; 3],
-    pub prerelease: bool,
+    pub nums: Vec<u64>,
+    pub prerelease: Vec<String>,
 }
 
 impl Version {
-    /// 解析 `v0.2.0` / `0.2` / `1.10.3-beta.1+build` 等常见写法。
+    /// 严格解析 `v0.2.0` / `1.10.3-beta.1+build` 等写法；非法段一律拒绝。
     pub fn parse(raw: &str) -> Option<Self> {
         let s = raw.trim();
         let s = s.strip_prefix(['v', 'V']).unwrap_or(s);
-        // 丢弃 build metadata，只保留 core + pre-release。
-        let s = s.split('+').next().unwrap_or(s);
-        let (core, prerelease) = match s.split_once('-') {
-            Some((core, _)) => (core, true),
-            None => (s, false),
+        // 先拆 build metadata（校验后丢弃）与预发布段。
+        let (core_and_pre, build) = match s.split_once('+') {
+            Some((a, b)) => (a, Some(b)),
+            None => (s, None),
         };
-        let mut nums = [0u64; 3];
-        let mut seen = false;
-        for (i, part) in core.split('.').take(3).enumerate() {
-            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if digits.is_empty() {
+        if let Some(build) = build {
+            if build.is_empty()
+                || !build.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
+            {
                 return None;
             }
-            nums[i] = digits.parse().ok()?;
-            seen = true;
         }
-        if !seen {
+        let (core, pre) = match core_and_pre.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (core_and_pre, None),
+        };
+        if core.is_empty() {
             return None;
+        }
+        let mut nums = Vec::new();
+        for part in core.split('.') {
+            // 必须是纯数字段：`1abc`、`3foo`、空段都拒绝。
+            if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            nums.push(part.parse::<u64>().ok()?);
+        }
+        while nums.len() < 3 {
+            nums.push(0);
+        }
+        let mut prerelease = Vec::new();
+        if let Some(pre) = pre {
+            if pre.is_empty() {
+                return None;
+            }
+            for id in pre.split('.') {
+                if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    return None;
+                }
+                // 数字标识不允许前导零（SemVer）。
+                if id.len() > 1
+                    && id.starts_with('0')
+                    && id.chars().all(|c| c.is_ascii_digit())
+                {
+                    return None;
+                }
+                prerelease.push(id.to_string());
+            }
         }
         Some(Version { nums, prerelease })
     }
@@ -67,10 +114,30 @@ impl Version {
 
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.nums.cmp(&other.nums).then_with(|| {
-            // false（正式版）高于 true（预发布版）。
-            (!self.prerelease).cmp(&(!other.prerelease))
-        })
+        use std::cmp::Ordering;
+        let len = self.nums.len().max(other.nums.len());
+        for i in 0..len {
+            let a = self.nums.get(i).copied().unwrap_or(0);
+            let b = other.nums.get(i).copied().unwrap_or(0);
+            match a.cmp(&b) {
+                Ordering::Equal => {}
+                other => return other,
+            }
+        }
+        match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => {
+                for (a, b) in self.prerelease.iter().zip(other.prerelease.iter()) {
+                    let ord = compare_prerelease_id(a, b);
+                    if ord != Ordering::Equal {
+                        return ord;
+                    }
+                }
+                self.prerelease.len().cmp(&other.prerelease.len())
+            }
+        }
     }
 }
 
@@ -80,9 +147,34 @@ impl PartialOrd for Version {
     }
 }
 
+fn compare_prerelease_id(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let a_num = a.chars().all(|c| c.is_ascii_digit());
+    let b_num = b.chars().all(|c| c.is_ascii_digit());
+    match (a_num, b_num) {
+        (true, true) => a
+            .parse::<u64>()
+            .unwrap_or(u64::MAX)
+            .cmp(&b.parse::<u64>().unwrap_or(u64::MAX)),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => a.cmp(b),
+    }
+}
+
 impl std::fmt::Display for Version {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}.{}.{}", self.nums[0], self.nums[1], self.nums[2])
+        let core = self
+            .nums
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        write!(f, "{core}")?;
+        if !self.prerelease.is_empty() {
+            write!(f, "-{}", self.prerelease.join("."))?;
+        }
+        Ok(())
     }
 }
 
@@ -309,21 +401,147 @@ pub fn download_dir() -> PathBuf {
     std::env::temp_dir().join("fullfold-updates")
 }
 
+// ---------- URL 与文件名安全 ----------
+
+/// 更新源协议校验：默认只允许 HTTPS；仅本地回环（mock 测试）允许 HTTP。
+pub fn validate_url(url: &str) -> Result<(), String> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err(format!("更新地址缺少协议：{url}"));
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => Ok(()),
+        "http" => {
+            if is_loopback_host(url_host(rest)) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "更新地址必须使用 HTTPS（仅本地回环调试允许 HTTP）：{url}"
+                ))
+            }
+        }
+        other => Err(format!("不支持的更新地址协议：{other}")),
+    }
+}
+
+fn url_host(rest: &str) -> &str {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if let Some(stripped) = authority.strip_prefix('[') {
+        if let Some((host, _)) = stripped.split_once(']') {
+            return host;
+        }
+    }
+    authority.split(':').next().unwrap_or("")
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// 资产名必须是纯单段文件名：拒绝路径分隔符、盘符、`..`、控制字符与 Windows 非法字符。
+pub fn validate_asset_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 255 {
+        return Err(format!("安装包文件名非法：{name:?}"));
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Err(format!("安装包文件名包含控制字符：{name:?}"));
+    }
+    if name.contains(['/', '\\', ':']) || name.contains("..") {
+        return Err(format!("安装包文件名包含路径片段：{name:?}"));
+    }
+    if name
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err(format!("安装包文件名包含 Windows 非法字符：{name:?}"));
+    }
+    if name.ends_with(' ') || name.ends_with('.') {
+        return Err(format!("安装包文件名以空格或点结尾：{name:?}"));
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(()),
+        _ => Err(format!("安装包文件名不是单一文件名：{name:?}")),
+    }
+}
+
 // ---------- HTTP ----------
 
-fn agent() -> ureq::Agent {
+/// 元数据请求：短总超时（release JSON、SHA256SUMS）。
+fn api_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .redirects(0)
+        .timeout(Duration::from_secs(API_TIMEOUT_SECS))
         .build()
 }
 
+/// 安装包下载：只限制连接与单次读取，避免真实网络下大包被整次超时掐断。
+fn download_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(DOWNLOAD_CONNECT_TIMEOUT_SECS))
+        .timeout_read(Duration::from_secs(DOWNLOAD_READ_TIMEOUT_SECS))
+        .build()
+}
+
+/// 手动跟随重定向：每一跳都先做协议校验，杜绝 HTTPS → HTTP 降级（不以事后检查代替）。
+fn call_following(url: &str, agent: &ureq::Agent, accept_json: bool) -> Result<ureq::Response, String> {
+    let mut current = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        validate_url(&current)?;
+        let mut req = agent.get(&current).set("User-Agent", USER_AGENT);
+        if accept_json {
+            req = req.set("Accept", "application/vnd.github+json");
+        }
+        match req.call() {
+            Ok(resp) => {
+                // redirects(0) 时 3xx 是正常响应，需要手动校验并跟随。
+                let status = resp.status();
+                if (300..400).contains(&status) {
+                    let location = resp
+                        .header("Location")
+                        .ok_or_else(|| "更新服务器重定向缺少 Location".to_string())?;
+                    current = resolve_location(&current, location);
+                    continue;
+                }
+                // 纵深防御：最终 URL 也必须是允许的协议。
+                validate_url(resp.get_url())?;
+                return Ok(resp);
+            }
+            Err(ureq::Error::Status(code, resp)) if (300..400).contains(&code) => {
+                let location = resp
+                    .header("Location")
+                    .ok_or_else(|| "更新服务器重定向缺少 Location".to_string())?;
+                current = resolve_location(&current, location);
+                continue;
+            }
+            Err(e) => return Err(format!("无法连接更新服务器：{e}")),
+        }
+    }
+    Err(format!("更新地址重定向次数超过上限（{MAX_REDIRECTS}）"))
+}
+
+/// 解析 `Location`：支持绝对地址与以 `/` 开头的站内路径。
+fn resolve_location(base: &str, location: &str) -> String {
+    let loc = location.trim();
+    if loc.starts_with("https://") || loc.starts_with("http://") {
+        return loc.to_string();
+    }
+    if loc.starts_with('/') {
+        if let Some(idx) = base.find("://") {
+            let rest = &base[idx + 3..];
+            let end = rest
+                .find('/')
+                .map(|i| idx + 3 + i)
+                .unwrap_or(base.len());
+            return format!("{}{}", &base[..end], loc);
+        }
+    }
+    loc.to_string()
+}
+
 fn http_get_text(url: &str) -> Result<String, String> {
-    let resp = agent()
-        .get(url)
-        .set("User-Agent", USER_AGENT)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("无法连接更新服务器：{e}"))?;
+    let resp = call_following(url, &api_agent(), true)?;
     resp.into_string()
         .map_err(|e| format!("读取更新信息失败：{e}"))
 }
@@ -352,11 +570,15 @@ pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, 
                 target.label()
             )
         })?;
+    // 下载前就拒绝带路径的资产名，避免后续落盘阶段才暴露问题。
+    validate_asset_name(&asset.name)?;
+    validate_url(&asset.url)?;
     let sums = release
         .assets
         .iter()
         .find(|a| a.name == SHA256SUMS)
         .ok_or_else(|| format!("新版本 {} 缺少 {SHA256SUMS}", display_version(&release.tag)))?;
+    validate_url(&sums.url)?;
     Ok(Some(Offer {
         version: latest.to_string(),
         tag: release.tag.clone(),
@@ -370,6 +592,7 @@ pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, 
 // ---------- 下载与校验 ----------
 
 /// 从 `SHA256SUMS.txt` 中取出指定文件的校验和（支持 `hash  name` 与 `hash *name`）。
+/// 单列/格式不符的行直接跳过，不影响后面的有效行。
 pub fn find_sha256(sums: &str, name: &str) -> Option<String> {
     for line in sums.lines() {
         let line = line.trim();
@@ -377,8 +600,9 @@ pub fn find_sha256(sums: &str, name: &str) -> Option<String> {
             continue;
         }
         let mut it = line.split_whitespace();
-        let hash = it.next()?;
-        let file = it.next()?.trim_start_matches('*');
+        let Some(hash) = it.next() else { continue };
+        let Some(file) = it.next() else { continue };
+        let file = file.trim_start_matches('*');
         let leaf = file.rsplit(['/', '\\']).next().unwrap_or(file);
         if (leaf == name || file == name)
             && hash.len() == 64
@@ -405,20 +629,21 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn safe_file_name(name: &str) -> String {
-    name.rsplit(['/', '\\'])
-        .next()
-        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-        .unwrap_or("fullfold-update")
-        .to_string()
+/// 是否超过安装包硬上限（预检 Content-Length 与读取后复核共用）。
+fn exceeds_download_cap(bytes: u64) -> bool {
+    bytes > MAX_DOWNLOAD_BYTES
 }
 
 /// 下载安装包并按 `SHA256SUMS.txt` 校验；校验失败删除文件并返回原因。
 pub fn download(offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
+    validate_asset_name(&offer.asset.name)?;
+    validate_url(&offer.asset.url)?;
+    validate_url(&offer.sums_url)?;
+    let name = offer.asset.name.clone();
     let _ = fs::create_dir_all(dir);
-    let dest = dir.join(safe_file_name(&offer.asset.name));
-    let tmp = dir.join(format!("{}.part", safe_file_name(&offer.asset.name)));
-    let result = download_inner(offer, &tmp, &dest);
+    let dest = dir.join(&name);
+    let tmp = dir.join(format!("{name}.part"));
+    let result = download_inner(offer, &name, &tmp, &dest);
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
         let _ = fs::remove_file(&dest);
@@ -426,25 +651,36 @@ pub fn download(offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
     result.map(|_| dest)
 }
 
-fn download_inner(offer: &Offer, tmp: &Path, dest: &Path) -> Result<(), String> {
-    let resp = agent()
-        .get(&offer.asset.url)
-        .set("User-Agent", USER_AGENT)
-        .call()
+fn download_inner(offer: &Offer, name: &str, tmp: &Path, dest: &Path) -> Result<(), String> {
+    let resp = call_following(&offer.asset.url, &download_agent(), false)
         .map_err(|e| format!("下载安装包失败：{e}"))?;
+    // 预检声明的体积；未知长度时由 reader 的 take 上限兜底。
+    if let Some(declared) = resp
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        if exceeds_download_cap(declared) {
+            return Err(format!(
+                "安装包体积（{declared} 字节）超过下载上限（{MAX_DOWNLOAD_BYTES} 字节），已取消下载"
+            ));
+        }
+    }
     {
         let mut file = fs::File::create(tmp).map_err(|e| format!("创建下载文件失败：{e}"))?;
-        let mut reader = resp.into_reader();
+        let mut reader = resp.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
         std::io::copy(&mut reader, &mut file).map_err(|e| format!("写入下载文件失败：{e}"))?;
         file.flush().map_err(|e| format!("写入下载文件失败：{e}"))?;
         file.sync_all().map_err(|e| format!("写入下载文件失败：{e}"))?;
     }
+    let written = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    if exceeds_download_cap(written) {
+        return Err(format!(
+            "安装包下载超过上限（{written} > {MAX_DOWNLOAD_BYTES} 字节），已删除不完整文件"
+        ));
+    }
     let sums = http_get_text(&offer.sums_url)?;
-    let expected = find_sha256(&sums, &offer.asset.name).ok_or_else(|| {
-        format!(
-            "{SHA256SUMS} 中缺少 {} 的校验和，已拒绝安装",
-            offer.asset.name
-        )
+    let expected = find_sha256(&sums, name).ok_or_else(|| {
+        format!("{SHA256SUMS} 中缺少 {name} 的校验和，已拒绝安装")
     })?;
     let actual = sha256_file(tmp)?;
     if actual != expected {
@@ -460,8 +696,10 @@ fn download_inner(offer: &Offer, tmp: &Path, dest: &Path) -> Result<(), String> 
 pub fn reveal_installer(path: &Path) {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        // raw_arg 让 `/select,"含空格的完整路径"` 原样传给资源管理器，避免被再次加引号。
         let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
+            .raw_arg(format!("/select,\"{}\"", path.display()))
             .spawn();
     }
     #[cfg(target_os = "macos")]
@@ -489,11 +727,123 @@ mod tests {
         assert!(Version::parse("v0.2.0").unwrap() > Version::parse("0.1.0").unwrap());
         assert!(Version::parse("1.10.0").unwrap() > Version::parse("1.9.9").unwrap());
         assert_eq!(Version::parse("0.2").unwrap(), Version::parse("v0.2.0").unwrap());
-        assert!(Version::parse("0.2.0").unwrap() > Version::parse("0.2.0-beta.1").unwrap());
         assert_eq!(Version::parse("0.1.0+build7").unwrap(), Version::parse("0.1.0").unwrap());
         assert_eq!(Version::parse("v1.2.3").unwrap().to_string(), "1.2.3");
-        assert!(Version::parse("main").is_none());
-        assert!(Version::parse("v").is_none());
+        // 多段数字版本：按段比较，末尾 0 不改变大小关系。
+        assert!(Version::parse("1.2.3.4").unwrap() > Version::parse("1.2.3").unwrap());
+        assert_eq!(
+            Version::parse("1.2.3.0")
+                .unwrap()
+                .cmp(&Version::parse("1.2.3").unwrap()),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            Version::parse("1.2.3.4").unwrap().to_string(),
+            "1.2.3.4"
+        );
+    }
+
+    #[test]
+    fn version_prerelease_follows_semver_order() {
+        let order = [
+            "0.2.0-alpha.1",
+            "0.2.0-rc.1",
+            "0.2.0-rc.2",
+            "0.2.0",
+        ];
+        for pair in order.windows(2) {
+            let low = Version::parse(pair[0]).unwrap();
+            let high = Version::parse(pair[1]).unwrap();
+            assert!(low < high, "{} 应低于 {}", pair[0], pair[1]);
+        }
+        // 数字标识低于字母标识，数字间按数值比较。
+        assert!(Version::parse("1.0.0-2").unwrap() < Version::parse("1.0.0-alpha").unwrap());
+        assert!(Version::parse("1.0.0-9").unwrap() < Version::parse("1.0.0-10").unwrap());
+        assert!(Version::parse("1.0.0").unwrap() > Version::parse("1.0.0-beta").unwrap());
+    }
+
+    #[test]
+    fn version_parsing_rejects_malformed_tags() {
+        for bad in [
+            "main", "v", "1abc.2.3", "1.2.3foo", "1.2.3.bad", "1..2", "", "1.2.",
+            "1.2.3-", "1.2.3-alpha..1", "1.2.3-alpha_1", "1.2.3+", "1.2.3-beta+",
+            "1.2.3-01",
+        ] {
+            assert!(Version::parse(bad).is_none(), "应拒绝非法版本号：{bad:?}");
+        }
+        // 连字符标识与合法预发布仍被接受。
+        assert!(Version::parse("1.2.3-rc-1").is_some());
+        assert!(Version::parse("1.2.3-0.3.7").is_some());
+    }
+
+    #[test]
+    fn update_urls_require_https_except_loopback() {
+        assert!(validate_url("https://api.github.com/repos/Lzjin426/fullfold/releases/latest").is_ok());
+        assert!(validate_url("https://example.com/path?q=1").is_ok());
+        assert!(validate_url("http://127.0.0.1:47832/latest").is_ok());
+        assert!(validate_url("http://localhost:47832/latest").is_ok());
+        assert!(validate_url("http://[::1]:47832/latest").is_ok());
+        for bad in [
+            "http://example.com/latest",
+            "http://127.0.0.2/latest",
+            "ftp://example.com/latest",
+            "file:///C:/x.zip",
+            "api.github.com/latest",
+            "http://localhost.evil.com/latest",
+        ] {
+            assert!(validate_url(bad).is_err(), "应拒绝更新地址：{bad}");
+        }
+    }
+
+    #[test]
+    fn asset_names_must_be_single_safe_file_names() {
+        for good in [
+            "Fullfold-v0.2.0-windows-x64.zip",
+            "Fullfold-v0.2.0-macos-arm64.dmg",
+            "Fullfold-v0.2.0-linux-x86_64.tar.gz",
+        ] {
+            assert!(validate_asset_name(good).is_ok(), "应接受合法资产名：{good}");
+        }
+        for bad in [
+            "../evil.zip",
+            "..\\evil.zip",
+            "dir/evil.zip",
+            "dir\\evil.zip",
+            "C:Fullfold-v1.0.0-windows-x64.zip",
+            "C:\\Temp\\evil.zip",
+            "evil\u{0}.zip",
+            "evil?.zip",
+            "evil*.zip",
+            "evil|.zip",
+            "evil\".zip",
+            "evil<.zip",
+            "evil>.zip",
+            "evil.zip.",
+            "evil ",
+            "evil .",
+            "",
+        ] {
+            assert!(validate_asset_name(bad).is_err(), "应拒绝非法资产名：{bad:?}");
+        }
+        // 盘符前缀即便没有分隔符也会被拒（Windows 上 Path 会把它拆成 Prefix + Normal）。
+        assert!(validate_asset_name("C:Fullfold-v1.0.0-windows-x64.zip").is_err());
+    }
+
+    #[test]
+    fn redirects_to_plain_http_are_rejected_before_following() {
+        let server = MockServer::start(|port| {
+            vec![
+                (
+                    "/latest".to_string(),
+                    redirect("http://evil.invalid/fullfold/latest"),
+                ),
+                // 未使用的合法路由，占位便于端口探测
+                (format!("/unused-{port}"), ok_body(b"unused")),
+            ]
+        });
+        let api = format!("http://127.0.0.1:{}/latest", server.port);
+        let err = check(&api, "0.1.0", Target::WindowsX64).expect_err("HTTP 降级必须被拒绝");
+        assert!(err.contains("HTTPS"), "{err}");
     }
 
     #[test]
@@ -538,7 +888,8 @@ mod tests {
     #[test]
     fn sha256sums_lookup_supports_star_and_paths() {
         let h = "a".repeat(64);
-        let sums = format!("{h}  dist/Fullfold-v1.0.0-windows-x64.zip\n");
+        // 单列杂行在前，扫描不应提前终止。
+        let sums = format!("just-one-column\n\n{h}  dist/Fullfold-v1.0.0-windows-x64.zip\n");
         assert_eq!(
             find_sha256(&sums, "Fullfold-v1.0.0-windows-x64.zip").as_deref(),
             Some(h.as_str())
@@ -550,6 +901,7 @@ mod tests {
         );
         assert!(find_sha256(&sums, "missing.zip").is_none());
         assert!(find_sha256("not-a-hash  file.zip", "file.zip").is_none());
+        assert!(find_sha256("only-one-column\nalso-only", "file.zip").is_none());
     }
 
     #[test]
@@ -563,19 +915,30 @@ mod tests {
     }
 
     #[test]
+    fn download_cap_boundary_is_enforced() {
+        assert!(!exceeds_download_cap(0));
+        assert!(!exceeds_download_cap(MAX_DOWNLOAD_BYTES));
+        assert!(exceeds_download_cap(MAX_DOWNLOAD_BYTES + 1));
+        assert!(exceeds_download_cap(u64::MAX));
+    }
+
+    #[test]
     fn check_download_and_verify_end_to_end() {
         let payload = b"fullfold fake installer payload for sha256 e2e test".to_vec();
         let hash = hex_sha256(&payload);
         let server = MockServer::start(|port| {
             vec![
-                (format!("/latest"), release_json(port, "v9.9.9").into_bytes()),
+                (
+                    "/latest".to_string(),
+                    ok_body(release_json(port, "v9.9.9")),
+                ),
                 (
                     "/SHA256SUMS.txt".to_string(),
-                    format!("{hash}  Fullfold-v9.9.9-windows-x64.zip\n").into_bytes(),
+                    ok_body(format!("{hash}  Fullfold-v9.9.9-windows-x64.zip\n")),
                 ),
                 (
                     "/download/Fullfold-v9.9.9-windows-x64.zip".to_string(),
-                    payload.clone(),
+                    ok_body(payload.clone()),
                 ),
             ]
         });
@@ -595,19 +958,58 @@ mod tests {
     }
 
     #[test]
+    fn oversized_declared_package_is_rejected_and_cleaned() {
+        let server = MockServer::start(|port| {
+            vec![
+                (
+                    "/latest".to_string(),
+                    ok_body(release_json(port, "v9.9.9")),
+                ),
+                (
+                    "/SHA256SUMS.txt".to_string(),
+                    ok_body(format!("{}  Fullfold-v9.9.9-windows-x64.zip\n", "0".repeat(64))),
+                ),
+                (
+                    "/download/Fullfold-v9.9.9-windows-x64.zip".to_string(),
+                    Route {
+                        status: 200,
+                        location: None,
+                        // 声明体积超过上限，应在读取前即被拒绝。
+                        declared: Some(MAX_DOWNLOAD_BYTES + 1),
+                        body: b"tiny body that must not be trusted".to_vec(),
+                        ..Route::default()
+                    },
+                ),
+            ]
+        });
+        let api = format!("http://127.0.0.1:{}/latest", server.port);
+        let offer = check(&api, "0.1.0", Target::WindowsX64).unwrap().unwrap();
+        let dir = std::env::temp_dir().join(format!("fullfold_update_cap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let err = download(&offer, &dir).expect_err("超过上限的安装包必须被拒绝");
+        assert!(err.contains("上限"), "{err}");
+        assert!(!dir.join("Fullfold-v9.9.9-windows-x64.zip").exists());
+        assert!(!dir.join("Fullfold-v9.9.9-windows-x64.zip.part").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn tampered_package_is_rejected_and_deleted() {
         let payload = b"fullfold fake installer payload".to_vec();
         let wrong = "0".repeat(64);
         let server = MockServer::start(|port| {
             vec![
-                (format!("/latest"), release_json(port, "v9.9.9").into_bytes()),
+                (
+                    "/latest".to_string(),
+                    ok_body(release_json(port, "v9.9.9")),
+                ),
                 (
                     "/SHA256SUMS.txt".to_string(),
-                    format!("{wrong}  Fullfold-v9.9.9-windows-x64.zip\n").into_bytes(),
+                    ok_body(format!("{wrong}  Fullfold-v9.9.9-windows-x64.zip\n")),
                 ),
                 (
                     "/download/Fullfold-v9.9.9-windows-x64.zip".to_string(),
-                    payload.clone(),
+                    ok_body(payload.clone()),
                 ),
             ]
         });
@@ -630,14 +1032,14 @@ mod tests {
         let payload = b"whatever".to_vec();
         let server = MockServer::start(|port| {
             vec![
-                (format!("/latest"), release_json(port, "v9.9.9").into_bytes()),
                 (
-                    "/SHA256SUMS.txt".to_string(),
-                    b"# empty sums\n".to_vec(),
+                    "/latest".to_string(),
+                    ok_body(release_json(port, "v9.9.9")),
                 ),
+                ("/SHA256SUMS.txt".to_string(), ok_body(b"# empty sums\n".to_vec())),
                 (
                     "/download/Fullfold-v9.9.9-windows-x64.zip".to_string(),
-                    payload.clone(),
+                    ok_body(payload.clone()),
                 ),
             ]
         });
@@ -703,7 +1105,7 @@ mod tests {
     impl MockServer {
         fn start<F>(build: F) -> MockServer
         where
-            F: FnOnce(u16) -> Vec<(String, Vec<u8>)>,
+            F: FnOnce(u16) -> Vec<(String, Route)>,
         {
             let listener = TcpListener::bind("127.0.0.1:0").expect("mock 服务器绑定端口失败");
             let port = listener.local_addr().unwrap().port();
@@ -742,7 +1144,32 @@ mod tests {
         }
     }
 
-    fn serve(stream: &mut std::net::TcpStream, routes: &[(String, Vec<u8>)]) {
+    #[derive(Default)]
+    struct Route {
+        body: Vec<u8>,
+        status: u16,
+        location: Option<String>,
+        declared: Option<u64>,
+    }
+
+    fn ok_body(body: impl Into<Vec<u8>>) -> Route {
+        Route {
+            body: body.into(),
+            status: 200,
+            ..Route::default()
+        }
+    }
+
+    fn redirect(location: &str) -> Route {
+        Route {
+            body: Vec::new(),
+            status: 302,
+            location: Some(location.to_string()),
+            ..Route::default()
+        }
+    }
+
+    fn serve(stream: &mut std::net::TcpStream, routes: &[(String, Route)]) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut request = String::new();
         if reader.read_line(&mut request).is_err() {
@@ -763,20 +1190,29 @@ mod tests {
             .nth(1)
             .unwrap_or("/")
             .to_string();
-        let body = routes
-            .iter()
-            .find(|(p, _)| *p == path)
-            .map(|(_, b)| b.as_slice())
-            .unwrap_or(b"not found");
-        let status = if routes.iter().any(|(p, _)| *p == path) {
-            "200 OK"
-        } else {
-            "404 Not Found"
+        let route = routes.iter().find(|(p, _)| *p == path).map(|(_, r)| r);
+        let (status, body, location, declared) = match route {
+            Some(route) => (
+                route.status,
+                route.body.as_slice(),
+                route.location.as_deref(),
+                route.declared,
+            ),
+            None => (404, b"not found".as_slice(), None, None),
         };
-        let head = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
-            body.len()
+        let status_text = match status {
+            200 => "200 OK",
+            302 => "302 Found",
+            _ => "404 Not Found",
+        };
+        let mut head = format!(
+            "HTTP/1.1 {status_text}\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n",
+            declared.unwrap_or(body.len() as u64)
         );
+        if let Some(loc) = location {
+            head.push_str(&format!("Location: {loc}\r\n"));
+        }
+        head.push_str("\r\n");
         let _ = stream.write_all(head.as_bytes());
         let _ = stream.write_all(body);
         let _ = stream.flush();

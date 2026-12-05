@@ -628,8 +628,13 @@ pub(crate) struct AppView {
 
     /// 软件更新状态（检查 / 发现新版 / 下载校验 / 就绪）。
     pub update_state: update::State,
+    /// 本次会话是否手动收起了更新提示胶囊。
+    pub update_pill_dismissed: bool,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
     pub conn_quiet_open: bool,
+    /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
+    pub quiet_bin_cache: Option<Option<PathBuf>>,
+    pub cli_bin_cache: Option<Option<PathBuf>>,
 
     subscriptions: Vec<Subscription>,
     pub settings: Settings,
@@ -818,7 +823,10 @@ impl AppView {
             frame_dts: VecDeque::with_capacity(240),
             frames_since_report: 0,
             update_state: update::State::Idle,
+            update_pill_dismissed: false,
             conn_quiet_open: false,
+            quiet_bin_cache: None,
+            cli_bin_cache: None,
             subscriptions: Vec::new(),
             settings,
             viewport_w: 1280.0,
@@ -2763,11 +2771,15 @@ impl AppView {
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
         }
         self.save_preferences();
-        self.show_notice(if on {
-            "已开启透明玻璃效果".into()
+        if !cfg!(target_os = "macos") {
+            self.show_notice("已保存透明玻璃偏好（当前系统使用纯净底色）".into());
         } else {
-            "已关闭透明玻璃效果，窗口使用纯净底色".into()
-        });
+            self.show_notice(if on {
+                "已开启透明玻璃效果".into()
+            } else {
+                "已关闭透明玻璃效果，窗口使用纯净底色".into()
+            });
+        }
         cx.notify();
     }
 
@@ -2809,8 +2821,11 @@ impl AppView {
             return;
         }
         let Some(target) = update::Target::current() else {
-            self.update_state = update::State::Failed("当前平台暂不支持自动更新".into());
-            cx.notify();
+            // 自动检查遇到不支持的平台保持 Idle，不打扰；仅手动检查给出原因。
+            if manual {
+                self.update_state = update::State::Failed("当前平台暂不支持自动更新".into());
+                cx.notify();
+            }
             return;
         };
         self.update_state = update::State::Checking;
@@ -2830,7 +2845,10 @@ impl AppView {
             };
             let _ = this.update(cx, |this, cx| {
                 this.update_state = match result {
-                    Ok(Some(offer)) => update::State::Available(offer),
+                    Ok(Some(offer)) => {
+                        this.update_pill_dismissed = false;
+                        update::State::Available(offer)
+                    }
                     Ok(None) => update::State::Current,
                     Err(e) => {
                         if manual {
@@ -2871,10 +2889,13 @@ impl AppView {
             };
             let _ = this.update(cx, |this, cx| {
                 this.update_state = match result {
-                    Ok(path) => update::State::Ready {
-                        version: offer.version.clone(),
-                        path,
-                    },
+                    Ok(path) => {
+                        this.update_pill_dismissed = false;
+                        update::State::Ready {
+                            version: offer.version.clone(),
+                            path,
+                        }
+                    }
                     Err(e) => update::State::Failed(e),
                 };
                 cx.notify();
@@ -2885,6 +2906,9 @@ impl AppView {
 
     /// 主窗口右上角的温和更新提示（发现新版 / 下载中 / 已就绪）。
     fn render_update_pill(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if self.update_pill_dismissed {
+            return None;
+        }
         let p = self.palette;
         let (text, dot) = match &self.update_state {
             update::State::Available(offer) => (
@@ -2906,7 +2930,8 @@ impl AppView {
             div()
                 .id("update:pill")
                 .absolute()
-                .top(px(12.))
+                // 右下角安全区：避开顶栏按钮与阅读器底部工具条（BOTTOM_SAFE_H = 72）。
+                .bottom(px(84.))
                 .right(px(18.))
                 .h(px(28.))
                 .px(px(11.))
@@ -2917,22 +2942,46 @@ impl AppView {
                 .shadow(ui::widgets::pill_shadow(p.is_dark))
                 .flex()
                 .items_center()
-                .gap(px(7.))
-                .cursor_pointer()
-                .child(div().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(dot))
+                .gap(px(4.))
+                // 卡体与关闭按钮是并列的两个点击区，避免 `×` 触发整卡跳转。
+                .child(
+                    h_flex()
+                        .id("update:pill:open")
+                        .items_center()
+                        .gap(px(7.))
+                        .h_full()
+                        .cursor_pointer()
+                        .child(div().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(dot))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_secondary)
+                                .child(text),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_settings(ui::settings_modal::SettingsTab::General, cx);
+                        })),
+                )
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_secondary)
-                        .child(text),
+                        .id("update:pill:close")
+                        .w(px(16.))
+                        .h(px(16.))
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(ui::widgets::icon_el(IconName::X, 9., p.text_tertiary))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.update_pill_dismissed = true;
+                            cx.notify();
+                        })),
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("update:pill", if *h { 1. } else { 0. });
                     cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.open_settings(ui::settings_modal::SettingsTab::General, cx);
                 }))
                 .into_any_element(),
         )
