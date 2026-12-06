@@ -256,6 +256,7 @@ def terminate_quietly(proc: subprocess.Popen[str] | None) -> None:
 
 WINDOWS_BACKDROP_SCRIPT = r"""
 import ctypes
+from ctypes import wintypes
 import sys
 
 from PIL import Image, ImageTk
@@ -264,6 +265,14 @@ import tkinter as tk
 path = sys.argv[1]
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
+user32.SetProcessDPIAware.argtypes = []
+user32.SetProcessDPIAware.restype = wintypes.BOOL
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.GetDC.restype = wintypes.HDC
+gdi32.GetDeviceCaps.argtypes = [wintypes.HDC, ctypes.c_int]
+gdi32.GetDeviceCaps.restype = ctypes.c_int
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+user32.ReleaseDC.restype = ctypes.c_int
 user32.SetProcessDPIAware()
 hdc = user32.GetDC(0)
 w = gdi32.GetDeviceCaps(hdc, 8)   # HORZRES
@@ -276,7 +285,7 @@ root.geometry(f"{w}x{h}+0+0")
 root.attributes("-topmost", True)
 img = Image.open(path).convert("RGB")
 scale = max(w / img.width, h / img.height)
-img = img.resize((int(img.width * scale) + 1, int(img.height * scale) + 1), Image.LANCZOS)
+img = img.resize((int(img.width * scale) + 1, int(img.height * scale) + 1), Image.Resampling.LANCZOS)
 left = (img.width - w) // 2
 top = (img.height - h) // 2
 img = img.crop((left, top, left + w, top + h))
@@ -388,7 +397,6 @@ def windows_rect(user32, ctypes, wintypes, hwnd) -> tuple[int, int, int, int]:
 
 def windows_center_on_work_area(user32, ctypes, wintypes, hwnd, work) -> tuple[int, int, int, int]:
     wl, wt, wr, wb = work
-    _, _, _, _ = windows_rect(user32, ctypes, wintypes, hwnd)
     # 先置顶到壁纸窗之上，再按工作区中心定位（避免标题栏/任务栏干扰）。
     HWND_TOPMOST = wintypes.HWND(-1)
     SWP_NOSIZE = 0x0001
@@ -516,6 +524,8 @@ def run_windows(args) -> None:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         wait_for_line(backdrop_proc, "BACKDROP_READY", timeout=15.0)
         time.sleep(0.5)
@@ -552,6 +562,8 @@ def run_windows(args) -> None:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
             )
             try:
                 if scene == "onboarding":
@@ -602,7 +614,6 @@ def main() -> None:
     parser.add_argument("--theme", choices=["light", "dark"], default="light")
     parser.add_argument("--scenes", default="clips,gallery")
     parser.add_argument("--skip-build", action="store_true")
-    parser.add_argument("--release", action="store_true", help="Windows 构建/使用 release 二进制（默认）")
     parser.add_argument("--png-dir", type=Path, default=None, help="额外输出 1920x1200 PNG 预览图目录")
     parser.add_argument("--no-webp", action="store_true", help="只出预览图，不覆盖 docs/images/readme-*.webp")
     parser.add_argument("--settle", type=float, default=1.6, help="窗口就绪后等待缩略图与毛玻璃稳定秒数")
