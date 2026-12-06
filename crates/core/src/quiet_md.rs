@@ -987,7 +987,6 @@ fn fences_for_indented_code(doc: &str) -> String {
             // 围栏要比内容里最长的反引号串更长，避免被内容提前闭合。
             let fence_line = code_fence_for(&lines[i..end]);
             out.push(fence_line.clone());
-            let fence_line = fence_line;
             for body in &lines[i..end] {
                 out.push(dedent(body).to_string());
             }

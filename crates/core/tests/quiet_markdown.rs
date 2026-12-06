@@ -456,3 +456,52 @@ fn base64_decode(input: &str) -> Vec<u8> {
     }
     out
 }
+
+#[test]
+fn quiet_xml_keeps_inline_tags_nested_legally() {
+    // 粗体/斜体包裹链接文字
+    let xml = export_xml_for("[**粗体**](https://example.com/a)\n");
+    assert!(xml.contains("<a href=\"https://example.com/a\"><strong>粗体</strong></a>"), "{xml}");
+    assert!(!xml.contains("<strong><a"), "`<a>` 必须在 `<strong>` 外层：{xml}");
+
+    let xml = export_xml_for("[*斜体*](https://example.com/b)\n");
+    assert!(xml.contains("<a href=\"https://example.com/b\"><em>斜体</em></a>"), "{xml}");
+
+    let xml = export_xml_for("[~~删除~~](https://example.com/c)\n");
+    assert!(xml.contains("<a href=\"https://example.com/c\"><s>删除</s></a>"), "{xml}");
+}
+
+#[test]
+fn quiet_xml_breaks_link_around_block_image_legally() {
+    let xml = export_xml_for("[前缀 ![图](https://cdn.example.com/a.png) 后缀](https://example.com/d)\n");
+    assert!(xml.contains("<img src=\"https://cdn.example.com/a.png\"/>"), "{xml}");
+    assert!(!xml.contains("<p><img"), "{xml}");
+    assert!(
+        xml.contains("<a href=\"https://example.com/d\">前缀 </a>")
+            || xml.contains("<a href=\"https://example.com/d\">前缀"),
+        "图片前的文字要正常收尾：{xml}"
+    );
+    assert!(
+        xml.contains("<a href=\"https://example.com/d\"> 后缀</a>")
+            || xml.contains("<a href=\"https://example.com/d\">后缀</a>"),
+        "图片后的文字要重开链接：{xml}"
+    );
+    assert_eq!(xml.matches("<a ").count(), xml.matches("</a>").count(), "{xml}");
+}
+
+#[test]
+fn quiet_xml_breaks_style_around_block_image_legally() {
+    let xml = export_xml_for("**前 ![图](https://cdn.example.com/b.png) 后**\n");
+    assert!(xml.contains("<img src=\"https://cdn.example.com/b.png\"/>"), "{xml}");
+    assert!(xml.contains("<p><strong>前 </strong></p>"), "{xml}");
+    assert!(
+        xml.contains("<p><strong> 后</strong></p>") || xml.contains("<p><strong>后</strong></p>"),
+        "图片后要重开粗体：{xml}"
+    );
+    // 纯图片包裹不该留下空标签
+    let pure = export_xml_for("[**![图](https://cdn.example.com/c.png)**](https://example.com/e)\n");
+    assert!(pure.contains("<img src=\"https://cdn.example.com/c.png\"/>"), "{pure}");
+    assert!(!pure.contains("<strong></strong>"), "{pure}");
+    assert!(!pure.contains("<em></em>"), "{pure}");
+    assert!(!pure.contains("<p></p>"), "{pure}");
+}

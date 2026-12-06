@@ -298,9 +298,9 @@ pub(crate) fn quiet_export(
     let mut p_open = false;
     let mut task_stack: Vec<bool> = Vec::new();
     let mut task_open = 0usize;
-    // 链接延迟打开：`[![alt](img)](url)` 里的 `<a>` 不能包住块级 `<img/>`。
-    let mut links: Vec<(String, LinkState)> = Vec::new();
-    // 任何行内事件到来前先补齐 `<p>` 开头。
+    // 链接与行内样式都延迟打开，并严格后开先闭：块级图片不能被 `<a>`/`<strong>` 包住。
+    let mut inline: Vec<InlineEl> = Vec::new();
+    // 任何行内事件到来前先补齐 `<p>` 开头并打开待定的行内标签。
     let ensure_p = |out: &mut String, pending: &mut bool, open: &mut bool| {
         if *pending && !*open {
             out.push_str("<p>");
@@ -308,11 +308,28 @@ pub(crate) fn quiet_export(
             *pending = false;
         }
     };
-    let flush_links = |out: &mut String, links: &mut Vec<(String, LinkState)>| {
-        for (href, state) in links.iter_mut() {
-            if matches!(state, LinkState::Pending) {
-                out.push_str(&format!("<a href=\"{}\">", escape_xml(href)));
-                *state = LinkState::Open;
+    let open_inline = |out: &mut String, inline: &mut Vec<InlineEl>| {
+        for el in inline.iter_mut() {
+            if !matches!(el.state, InlineState::Open) {
+                out.push_str(&el.open_tag());
+                el.state = InlineState::Open;
+            }
+        }
+    };
+    // 图片前把已打开的行内标签逆序关掉，并记住它们以便图片后重开。
+    let close_all_inline = |out: &mut String, inline: &mut Vec<InlineEl>| {
+        for el in inline.iter_mut().rev() {
+            if matches!(el.state, InlineState::Open) {
+                out.push_str(el.close_tag());
+                el.state = InlineState::Suspended;
+            }
+        }
+    };
+    let suspend_inline = |out: &mut String, inline: &mut Vec<InlineEl>| {
+        for el in inline.iter_mut().rev() {
+            if matches!(el.state, InlineState::Open) {
+                out.push_str(el.close_tag());
+                el.state = InlineState::Suspended;
             }
         }
     };
@@ -322,19 +339,22 @@ pub(crate) fn quiet_export(
                 p_pending = true;
             }
             Event::End(TagEnd::Paragraph) => {
+                close_all_inline(&mut out, &mut inline);
                 if p_open {
                     out.push_str("</p>");
                 }
                 p_pending = false;
                 p_open = false;
-                links.clear();
+                inline.clear();
             }
             Event::Start(Tag::Heading { level, .. }) => {
                 out.push_str(&format!("<{level}>"));
                 p_pending = false;
             }
             Event::End(TagEnd::Heading(level)) => {
+                close_all_inline(&mut out, &mut inline);
                 out.push_str(&format!("</{level}>"));
+                inline.clear();
             }
             Event::Start(Tag::BlockQuote(_)) => out.push_str("<blockquote>"),
             Event::End(TagEnd::BlockQuote(_)) => out.push_str("</blockquote>"),
@@ -400,23 +420,18 @@ pub(crate) fn quiet_export(
                 out.push_str(if in_table_head { "<th>" } else { "<td>" });
             }
             Event::End(TagEnd::TableCell) => {
+                close_all_inline(&mut out, &mut inline);
+                inline.clear();
                 out.push_str(if in_table_head { "</th>" } else { "</td>" });
             }
-            Event::Start(Tag::Strong) => {
-                ensure_p(&mut out, &mut p_pending, &mut p_open);
-                out.push_str("<strong>");
-            }
-            Event::End(TagEnd::Strong) => out.push_str("</strong>"),
-            Event::Start(Tag::Emphasis) => {
-                ensure_p(&mut out, &mut p_pending, &mut p_open);
-                out.push_str("<em>");
-            }
-            Event::End(TagEnd::Emphasis) => out.push_str("</em>"),
+            Event::Start(Tag::Strong) => inline.push(InlineEl::style(InlineStyle::Strong)),
+            Event::End(TagEnd::Strong) => close_inline(&mut out, &mut inline),
+            Event::Start(Tag::Emphasis) => inline.push(InlineEl::style(InlineStyle::Emphasis)),
+            Event::End(TagEnd::Emphasis) => close_inline(&mut out, &mut inline),
             Event::Start(Tag::Strikethrough) => {
-                ensure_p(&mut out, &mut p_pending, &mut p_open);
-                out.push_str("<s>");
+                inline.push(InlineEl::style(InlineStyle::Strikethrough))
             }
-            Event::End(TagEnd::Strikethrough) => out.push_str("</s>"),
+            Event::End(TagEnd::Strikethrough) => close_inline(&mut out, &mut inline),
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match kind {
                     pulldown_cmark::CodeBlockKind::Fenced(info) => info
@@ -436,55 +451,40 @@ pub(crate) fn quiet_export(
             Event::End(TagEnd::CodeBlock) => out.push_str("</code></pre>"),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 // 等真正有行内文字时再吐 `<a>`，避免把块级图片包进链接。
-                links.push((dest_url.to_string(), LinkState::Pending));
+                inline.push(InlineEl::link(dest_url.to_string()));
             }
-            Event::End(TagEnd::Link) => match links.pop() {
-                Some((_, LinkState::Open)) => out.push_str("</a>"),
-                Some((href, LinkState::Pending)) => {
-                    // 空链接：保持一个合法的空 `<a>`，不留下半个标签。
-                    ensure_p(&mut out, &mut p_pending, &mut p_open);
-                    out.push_str(&format!(
-                        "<a href=\"{}\"></a>",
-                        escape_xml(&href)
-                    ));
-                }
-                _ => {}
-            },
+            Event::End(TagEnd::Link) => close_inline(&mut out, &mut inline),
             Event::Start(Tag::Image { dest_url, .. }) => {
                 in_image = true;
                 let src = image_src(&dest_url, &asset_map);
                 let img = format!("<img src=\"{}\"/>", escape_xml(&src));
-                // 包着图片的链接（`[![alt](a.png)](url)`）解包成独立块级图片。
-                for (_, state) in links.iter_mut() {
-                    if matches!(state, LinkState::Pending) {
-                        *state = LinkState::Dropped;
-                    }
-                }
-                // 图片一律作块级元素：Quiet 才能读成图片块，而不是段落里的行内节点。
+                // 图片一律作块级元素：先逆序关掉已打开的行内标签，再关段落，
+                // 绝不产生 `<p><a><strong>…</p><img/></a></strong>` 这种交叉标签。
+                suspend_inline(&mut out, &mut inline);
                 if p_open {
                     out.push_str("</p>");
                     p_open = false;
                 }
                 out.push_str(&img);
-                // 同一段落里图片后面的文字要重新开一个 `<p>`。
+                // 同一段落里图片后面还有文字时，下一个行内事件会重开 `<p>` 与这些标签。
                 p_pending = true;
             }
             Event::End(TagEnd::Image) => in_image = false,
             Event::Text(text) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
-                flush_links(&mut out, &mut links);
+                open_inline(&mut out, &mut inline);
                 out.push_str(&escape_xml(&text));
             }
             Event::Code(code) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
-                flush_links(&mut out, &mut links);
+                open_inline(&mut out, &mut inline);
                 out.push_str("<code>");
                 out.push_str(&escape_xml(&code));
                 out.push_str("</code>");
             }
             Event::InlineMath(math) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
-                flush_links(&mut out, &mut links);
+                open_inline(&mut out, &mut inline);
                 out.push_str(&format!(
                     "<latex>{}</latex>",
                     escape_xml(&math.replace("\r\n", "\n"))
@@ -504,6 +504,7 @@ pub(crate) fn quiet_export(
             Event::SoftBreak => out.push(' '),
             Event::HardBreak => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
+                open_inline(&mut out, &mut inline);
                 out.push_str("<br/>");
             }
             Event::Rule => {
@@ -573,13 +574,70 @@ pub(crate) fn quiet_export(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LinkState {
-    /// 还没吐 `<a>`：等有行内内容时再开。
+enum InlineState {
+    /// 还没吐开标签：等有行内内容时再开。
     Pending,
-    /// 已吐 `<a href>`，需要 `</a>`。
+    /// 已吐开标签，需要对应闭标签。
     Open,
-    /// 被块级图片解包掉，连 `</a>` 都不该有。
-    Dropped,
+    /// 被块级图片临时关掉，图片后若有文字要原序重开。
+    Suspended,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineStyle {
+    Strong,
+    Emphasis,
+    Strikethrough,
+}
+
+struct InlineEl {
+    style: Option<InlineStyle>,
+    href: Option<String>,
+    state: InlineState,
+}
+
+impl InlineEl {
+    fn style(style: InlineStyle) -> Self {
+        Self {
+            style: Some(style),
+            href: None,
+            state: InlineState::Pending,
+        }
+    }
+    fn link(href: String) -> Self {
+        Self {
+            style: None,
+            href: Some(href),
+            state: InlineState::Pending,
+        }
+    }
+    fn open_tag(&self) -> String {
+        match (&self.style, &self.href) {
+            (Some(InlineStyle::Strong), _) => "<strong>".to_string(),
+            (Some(InlineStyle::Emphasis), _) => "<em>".to_string(),
+            (Some(InlineStyle::Strikethrough), _) => "<s>".to_string(),
+            (None, Some(href)) => format!("<a href=\"{}\">", escape_xml(href)),
+            _ => String::new(),
+        }
+    }
+    fn close_tag(&self) -> &'static str {
+        match (&self.style, &self.href) {
+            (Some(InlineStyle::Strong), _) => "</strong>",
+            (Some(InlineStyle::Emphasis), _) => "</em>",
+            (Some(InlineStyle::Strikethrough), _) => "</s>",
+            (None, Some(_)) => "</a>",
+            _ => "",
+        }
+    }
+}
+
+/// 关掉栈顶的行内标签；从未打开过的（纯图片包裹）什么都不吐。
+fn close_inline(out: &mut String, inline: &mut Vec<InlineEl>) {
+    match inline.pop() {
+        Some(el) if matches!(el.state, InlineState::Open) => out.push_str(el.close_tag()),
+        // Suspended：图片后面没有文字，标签已经关过，不再重开也不再补闭标签。
+        _ => {}
+    }
 }
 
 fn highlights_selected(highlights: &[crate::api::Highlight]) -> bool {
