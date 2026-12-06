@@ -24,6 +24,7 @@ mod palette;
 mod quiet_cli;
 mod reader_frames;
 mod settings;
+mod snapshot_webview;
 mod update;
 mod ui;
 
@@ -537,6 +538,8 @@ pub(crate) struct AppView {
     pub clip_kind_filter: Option<ItemKind>,
     pub clip_focus_mode: bool,
     pub clip_reader: Option<ui::reader_pane::ClipReaderState>,
+    /// 阅读区「网页快照」的原生内嵌 WebView 宿主（懒创建，空闲 30s 释放）。
+    pub snapshot_webview: snapshot_webview::SnapshotHost,
     pub quiet_dialog: Option<ui::quiet_modal::QuietExportDialog>,
 
     pub nav: NavSel,
@@ -781,6 +784,7 @@ impl AppView {
             clip_kind_filter: None,
             clip_focus_mode: false,
             clip_reader: None,
+            snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_dialog: None,
             nav: NavSel::All,
             sort: Sort::AddedDesc,
@@ -991,6 +995,8 @@ impl AppView {
         }
         self.break_view_motion();
         self.space = next;
+        // 切空间立刻释放 WebView2 子进程，不等待空闲计时。
+        self.snapshot_webview.destroy();
         self.clip_focus_mode = false;
         self.context_menu = None;
         self.popup = None;
@@ -1043,6 +1049,8 @@ impl AppView {
     // ---------- 库与欢迎层 ----------
 
     pub fn open_welcome(&mut self, can_cancel: bool) {
+        // 欢迎页/换库都要立刻释放内嵌快照子进程。
+        self.snapshot_webview.destroy();
         if self.welcome.is_some() {
             if let Some(w) = &mut self.welcome {
                 w.can_cancel = can_cancel;
@@ -3584,6 +3592,131 @@ impl AppView {
 
     // ---------- 每帧动画与后台轮询 ----------
 
+    /// 统一遮挡判定：任何浮层/弹窗/提示出现时都必须立刻隐藏内嵌快照，
+    /// 关闭后自动恢复，避免 WebView 原生子窗口穿透到弹窗之上。
+    pub(crate) fn should_show_webview(&self) -> bool {
+        let clip = self.clip_reader.as_ref();
+        let mode_snapshot = clip
+            .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
+            .unwrap_or(false);
+        let item = clip.and_then(|c| c.item.as_ref());
+        let loading = clip.map(|c| c.loading).unwrap_or(true);
+        let has_error = clip.map(|c| c.error.is_some()).unwrap_or(false);
+        let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
+        let is_article = item
+            .map(|i| i.kind == ItemKind::Article)
+            .unwrap_or(false);
+        let update_pill = !self.update_pill_dismissed
+            && matches!(
+                self.update_state,
+                update::State::Available(_) | update::State::Downloading(_) | update::State::Ready { .. }
+            );
+        let input = crate::snapshot_webview::OcclusionInput {
+            space_clips: self.space == AppSpace::Clips,
+            mode_snapshot,
+            loading,
+            has_error,
+            has_snapshot,
+            is_article,
+            welcome: self.welcome.is_some(),
+            settings: self.settings_tab.is_some(),
+            pair: self.pair_open,
+            quiet_dialog: self.quiet_dialog.is_some(),
+            dialog: self.dialog.is_some(),
+            overlay: self.overlay.is_some(),
+            reader: self.reader.is_some(),
+            drag: self.drag_count > 0,
+            context_menu: self.context_menu.is_some(),
+            popup: self.popup.is_some(),
+            inspector: self.inspector_spring.value > 0.5,
+            typography: clip.map(|c| c.typography_open).unwrap_or(false),
+            bottom_folder: clip.map(|c| c.bottom_folder_open).unwrap_or(false),
+            notices: !self.notices.cards.is_empty(),
+            hover_tip: self.hover_intent.open_key().is_some(),
+            update_pill,
+        };
+        crate::snapshot_webview::should_show_webview(&input)
+    }
+
+    /// 把阅读区当前状态推给内嵌快照宿主：懒创建、跟随 bounds、遮挡隐藏、销毁。
+    fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let clip = self.clip_reader.as_ref();
+        let item = clip.and_then(|c| c.item.clone());
+        let item_article = item
+            .as_ref()
+            .map(|i| i.kind == ItemKind::Article)
+            .unwrap_or(false);
+        // 挂载根就是条目目录里的 `files/`（阅读器加载时已缓存到 clip.dir）。
+        let background = clip
+            .and_then(|c| c.dir.as_ref())
+            .map(|dir| dir.join("files"))
+            .filter(|files| files.is_dir())
+            .unwrap_or_default();
+        let (x, y, w, h, scale) = self.snapshot_webview.viewport_sink().get();
+        let mode_snapshot = clip
+            .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
+            .unwrap_or(false);
+        let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
+
+        // 没有快照 / 非文章 / 未打开阅读器 / 离开剪藏空间：立即销毁子进程。
+        let destroy = !(self.space == AppSpace::Clips
+            && item_article
+            && has_snapshot
+            && self.clip_reader.is_some());
+        let frame = crate::snapshot_webview::SnapshotFrame {
+            mode_snapshot,
+            occluded: !self.should_show_webview(),
+            destroy: destroy || background.as_os_str().is_empty(),
+            item_id: clip.map(|c| c.id.clone()).unwrap_or_default(),
+            files_root: background,
+            origin: (x as f64, y as f64),
+            size: (w as f64, h as f64),
+            scale: if scale > 0.0 { scale } else { 1.0 },
+        };
+        let job = self.snapshot_webview.sync(&frame);
+        if let Some(job) = job {
+            // 句柄只在真正支持内嵌的平台取；Linux 空桩编译时整段被裁掉。
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let raw = raw_window_handle::HasWindowHandle::window_handle(window)
+                .ok()
+                .map(|handle| handle.as_raw());
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let Some(raw) = raw else {
+                self.snapshot_webview
+                    .fail("无法获取窗口句柄，已退回浏览器打开".to_string());
+                return;
+            };
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            let raw = ();
+            let item_id = frame.item_id.clone();
+            // 关键：`build_as_child` 必须在本 update 之外执行（Windows 会泵送消息）。
+            cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
+                let built = crate::snapshot_webview::create(raw, &job);
+                let _ = this.update(cx, |this, cx| {
+                    match built {
+                        Ok(live) => this.snapshot_webview.install(live, &item_id),
+                        Err(err) => this.snapshot_webview.fail(err),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        // 切回「纯净阅读」后界面静止就不再出帧，这里补一次 30 秒后的回收唤醒，
+        // 保证隐藏的空闲 WebView 一定会被子进程回收，而不是等下一次交互。
+        if self.snapshot_webview.take_reap_wakeup() {
+            cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
+                let wait = crate::snapshot_webview::IDLE_REAP_AFTER + Duration::from_millis(500);
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.snapshot_webview.maybe_reap_idle(Instant::now());
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pump_bg(window, cx);
 
@@ -3597,6 +3730,13 @@ impl AppView {
         active |= self.sidebar_spring.step(dt);
         active |= self.inspector_spring.step(dt);
         active |= self.roll_total.step(dt);
+
+        // 阅读区原生内嵌快照：跟随 bounds/遮挡、空闲回收、打开外链。
+        self.sync_snapshot_webview(window, cx);
+        self.snapshot_webview.maybe_reap_idle(now);
+        for url in self.snapshot_webview.take_external_links() {
+            self.bg.send(Job::OpenUrl(url));
+        }
 
         // 025：悬停意图帧时钟。等待 500ms 期间保持帧推进，到点自动弹出；
         // 相邻切换/关闭由指针事件即时完成，不阻塞主线程。
