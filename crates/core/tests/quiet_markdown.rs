@@ -339,7 +339,8 @@ fn export_xml_for(markdown: &str) -> String {
     let payload = CapturePayload {
         kind: CaptureKind::Article,
         source: CaptureSource {
-            url: "https://example.com/xml-shape".into(),
+            // 不带来源链接，断言只看正文结构。
+            url: String::new(),
             title: "XML 结构".into(),
             ..Default::default()
         },
@@ -504,4 +505,49 @@ fn quiet_xml_breaks_style_around_block_image_legally() {
     assert!(!pure.contains("<strong></strong>"), "{pure}");
     assert!(!pure.contains("<em></em>"), "{pure}");
     assert!(!pure.contains("<p></p>"), "{pure}");
+}
+
+#[test]
+fn quiet_xml_never_opens_paragraph_outside_paragraphs() {
+    // 标题 / 列表项 / 表格单元格里没有 `<p>` 可补，图片前后都不能出现 `<p>`
+    for (label, md) in [
+        (
+            "标题",
+            "# 前 ![图](https://cdn.example.com/h.png) 后\n",
+        ),
+        (
+            "列表",
+            "- 前 ![图](https://cdn.example.com/l.png) 后\n",
+        ),
+        (
+            "表格",
+            "| 列 |\n| --- |\n| [前 ![图](https://cdn.example.com/t.png) 后](https://example.com/t) |\n",
+        ),
+    ] {
+        let xml = export_xml_for(md);
+        assert!(xml.contains("<img src=\"https://cdn.example.com/"), "{label}：{xml}");
+        assert!(!xml.contains("<p>"), "{label} 里不该出现 <p>：{xml}");
+        assert!(!xml.contains("<p "), "{label} 里不该出现 <p>：{xml}");
+    }
+    // 行内图片后面还有文字，也要留在原来的块里
+    let xml = export_xml_for("## 前 ![图](https://cdn.example.com/h2.png) 后\n");
+    assert!(xml.contains("<h2>前 <img src=\"https://cdn.example.com/h2.png\"/> 后</h2>"), "{xml}");
+}
+
+#[test]
+fn quiet_xml_breaks_inline_around_display_math_legally() {
+    let xml = export_xml_for("**前 $$x+1$$ 后**\n");
+    assert!(xml.contains("<latex>x+1</latex>"), "{xml}");
+    assert!(!xml.contains("<strong><p"), "{xml}");
+    assert!(!xml.contains("<p><strong>前 <p"), "{xml}");
+    // 段落被公式切成两段，粗体各自闭合
+    assert!(xml.contains("<p><strong>前 </strong></p>"), "{xml}");
+    assert!(
+        xml.contains("<p><strong> 后</strong></p>") || xml.contains("<p><strong>后</strong></p>"),
+        "{xml}"
+    );
+
+    let xml = export_xml_for("[前缀 $$y-1$$ 后缀](https://example.com/m)\n");
+    assert!(xml.contains("<latex>y-1</latex>"), "{xml}");
+    assert_eq!(xml.matches("<a ").count(), xml.matches("</a>").count(), "{xml}");
 }

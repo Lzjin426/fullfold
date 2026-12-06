@@ -55,7 +55,7 @@ pub(crate) fn plain_text(markdown: &str) -> String {
             Event::End(TagEnd::Image) => in_image = false,
             Event::Text(text) | Event::Code(text) if !in_image => out.push_str(&text),
             Event::InlineMath(text) | Event::DisplayMath(text) => out.push_str(&text),
-            Event::SoftBreak => out.push(' '),
+            Event::SoftBreak if !in_image => out.push(' '),
             Event::HardBreak => out.push('\n'),
             Event::End(TagEnd::Paragraph)
             | Event::End(TagEnd::Heading(_))
@@ -296,6 +296,8 @@ pub(crate) fn quiet_export(
     // 段落延迟打开：只含图片的段落要退化成块级图片。
     let mut p_pending = false;
     let mut p_open = false;
+    // 只有真正的段落才允许补 `<p>`：标题/列表项/表格单元格里不能出现 `<p>`。
+    let mut in_paragraph = false;
     let mut task_stack: Vec<bool> = Vec::new();
     let mut task_open = 0usize;
     // 链接与行内样式都延迟打开，并严格后开先闭：块级图片不能被 `<a>`/`<strong>` 包住。
@@ -317,14 +319,7 @@ pub(crate) fn quiet_export(
         }
     };
     // 图片前把已打开的行内标签逆序关掉，并记住它们以便图片后重开。
-    let close_all_inline = |out: &mut String, inline: &mut Vec<InlineEl>| {
-        for el in inline.iter_mut().rev() {
-            if matches!(el.state, InlineState::Open) {
-                out.push_str(el.close_tag());
-                el.state = InlineState::Suspended;
-            }
-        }
-    };
+    // 逆序关掉已打开的行内标签并记住它们：图片/块级公式后若有文字再按原序重开。
     let suspend_inline = |out: &mut String, inline: &mut Vec<InlineEl>| {
         for el in inline.iter_mut().rev() {
             if matches!(el.state, InlineState::Open) {
@@ -337,9 +332,11 @@ pub(crate) fn quiet_export(
         match event {
             Event::Start(Tag::Paragraph) => {
                 p_pending = true;
+                in_paragraph = true;
             }
             Event::End(TagEnd::Paragraph) => {
-                close_all_inline(&mut out, &mut inline);
+                suspend_inline(&mut out, &mut inline);
+                in_paragraph = false;
                 if p_open {
                     out.push_str("</p>");
                 }
@@ -352,7 +349,7 @@ pub(crate) fn quiet_export(
                 p_pending = false;
             }
             Event::End(TagEnd::Heading(level)) => {
-                close_all_inline(&mut out, &mut inline);
+                suspend_inline(&mut out, &mut inline);
                 out.push_str(&format!("</{level}>"));
                 inline.clear();
             }
@@ -377,6 +374,8 @@ pub(crate) fn quiet_export(
                 task_stack.push(false);
             }
             Event::End(TagEnd::Item) => {
+                suspend_inline(&mut out, &mut inline);
+                inline.clear();
                 if task_stack.pop().unwrap_or(false) {
                     out.push_str("</checkbox>");
                     task_open = task_open.saturating_sub(1);
@@ -420,7 +419,7 @@ pub(crate) fn quiet_export(
                 out.push_str(if in_table_head { "<th>" } else { "<td>" });
             }
             Event::End(TagEnd::TableCell) => {
-                close_all_inline(&mut out, &mut inline);
+                suspend_inline(&mut out, &mut inline);
                 inline.clear();
                 out.push_str(if in_table_head { "</th>" } else { "</td>" });
             }
@@ -467,7 +466,8 @@ pub(crate) fn quiet_export(
                 }
                 out.push_str(&img);
                 // 同一段落里图片后面还有文字时，下一个行内事件会重开 `<p>` 与这些标签。
-                p_pending = true;
+                // 标题/列表项/表格单元格里没有 `<p>` 可开，不能补。
+                p_pending = in_paragraph;
             }
             Event::End(TagEnd::Image) => in_image = false,
             Event::Text(text) if !in_image => {
@@ -491,18 +491,19 @@ pub(crate) fn quiet_export(
                 ));
             }
             Event::DisplayMath(math) if !in_image => {
+                suspend_inline(&mut out, &mut inline);
                 if p_open {
                     out.push_str("</p>");
                     p_open = false;
                 }
-                p_pending = false;
+                p_pending = in_paragraph;
                 out.push_str(&format!(
                     "<p align=\"center\"><latex>{}</latex></p>",
                     escape_xml(&math.replace("\r\n", "\n"))
                 ));
             }
-            Event::SoftBreak => out.push(' '),
-            Event::HardBreak => {
+            Event::SoftBreak if !in_image => out.push(' '),
+            Event::HardBreak if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
                 open_inline(&mut out, &mut inline);
                 out.push_str("<br/>");
