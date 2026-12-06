@@ -1597,12 +1597,11 @@ impl AppView {
                     scale,
                 );
                 if probe_sink.get() != next {
-                    let first = probe_sink.get().2 <= 1.0 || probe_sink.get().3 <= 1.0;
                     probe_sink.set(next);
-                    // 首次量出画布尺寸时补一帧，让宿主在下一帧创建 WebView。
-                    if first {
-                        window.request_animation_frame();
-                    }
+                    // 任一次布局变化都补一帧：快捷键收起批注栏、最大化/还原、拖拽松手
+                    // 都不会触发 GPUI 连续重绘，不补帧的话原生子窗口会停在旧尺寸盖住内容。
+                    // 下一帧值相同就不再请求，天然只多一帧。
+                    window.request_animation_frame();
                 }
             },
             |_, _, _, _| {},
@@ -1730,6 +1729,12 @@ impl AppView {
             return;
         }
         clip.view_mode = mode;
+        // 切换渲染层时旧浮层一律作废：划词气泡/排版弹层/底部分组都不是快照页的元素，
+        // 留着会被原生子窗口盖住或错位。
+        clip.pending_sel = None;
+        clip.sel_popover_pos = None;
+        clip.typography_open = false;
+        clip.bottom_folder_open = false;
         cx.notify();
     }
 
@@ -1973,6 +1978,9 @@ impl AppView {
             return None;
         }
         let clip = self.clip_reader.as_ref()?;
+        if clip.view_mode == ReaderViewMode::Snapshot {
+            return None;
+        }
         let sel_snap = clip.pending_sel.clone()?;
         let active_color = clip.active_hl_color.clone();
         let active_dot = highlight_dot_hsla(&active_color);

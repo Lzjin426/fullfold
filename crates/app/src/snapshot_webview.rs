@@ -129,6 +129,9 @@ pub(crate) fn split_request(uri: &str) -> Option<(String, String)> {
 }
 
 /// `%XX` 解码（只在合法十六进制处解码，其余原样保留）。
+///
+/// 全程按 `u8` 处理：`%` 后面可能是中文（`增长50%图.png`、`foo%a中.jpg`），
+/// 对 `&str` 做 `[i+1..i+3]` 裸切片会落在多字节字符中间直接 panic。
 pub(crate) fn percent_decode(text: &str) -> String {
     if !text.contains('%') {
         return text.to_string();
@@ -138,9 +141,8 @@ pub(crate) fn percent_decode(text: &str) -> String {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = &text[i + 1..i + 3];
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte);
+            if let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
@@ -149,6 +151,16 @@ pub(crate) fn percent_decode(text: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 单个 ASCII 十六进制字符的值。
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// 把一次协议请求解析成磁盘文件，含严格路径穿越防护。
@@ -230,17 +242,22 @@ pub(crate) fn navigation_allowed(url: &str) -> bool {
 }
 
 /// 需要交给系统浏览器打开的站外链接（http/https/mailto）；站内与其他协议返回 None。
+///
+/// 裸 `www.` 补成 `https://`，保证交给系统的永远是可打开的完整 URL。
 pub(crate) fn external_link(url: &str) -> Option<String> {
     let url = url.trim();
     if url.is_empty() || navigation_allowed(url) {
         return None;
     }
     let lower = url.to_ascii_lowercase();
-    let external = lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("mailto:")
-        || lower.starts_with("www.");
-    external.then(|| url.to_string())
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
+        return Some(url.to_string());
+    }
+    if lower.starts_with("www.") {
+        return Some(format!("https://{url}"));
+    }
+    None
 }
 
 /// 首页导航请求是否需要额外拦截（`target="_blank"` 与脚本跳转都走这里）。
@@ -289,6 +306,8 @@ pub(crate) struct OcclusionInput {
     pub notices: bool,
     pub hover_tip: bool,
     pub update_pill: bool,
+    /// 划词浮层（高亮/批注气泡）可见时必须隐藏，否则会被原生子窗口盖住。
+    pub selection_popover: bool,
 }
 
 /// 纯函数版本的「是否显示内嵌快照」：任一遮挡成立立即 false。
@@ -317,13 +336,13 @@ pub(crate) fn should_show_webview(input: &OcclusionInput) -> bool {
         || input.bottom_folder
         || input.notices
         || input.hover_tip
-        || input.update_pill)
+        || input.update_pill
+        || input.selection_popover)
 }
 
-/// 诊断日志：只在设置了 `FULLFOLD_WEBVIEW_LOG` 时写 `%TEMP%\fullfold_webview.log`，
-/// 方便真机排查自定义协议/导航问题，不影响正常发版行为。
 /// 可选诊断日志：只有设置环境变量 `FULLFOLD_WEBVIEW_LOG` 时才写
-/// `%TEMP%\fullfold_webview.log`，正常使用时完全静默、不产生文件。
+/// `%TEMP%\fullfold_webview.log`，正常使用时完全静默、不产生文件；
+/// 真机排查自定义协议/导航问题时打开即可。
 pub(crate) fn trace(message: impl AsRef<str>) {
     if std::env::var_os("FULLFOLD_WEBVIEW_LOG").is_none() {
         return;
@@ -411,15 +430,24 @@ mod platform {
         }
     }
 
-    /// WebView2 数据目录：必须在可写位置，绝不落在只读的 exe 同级目录。
+    /// WebView 数据目录：必须在可写位置，绝不落在只读的 exe 同级目录。
     pub(crate) fn user_data_dir() -> Option<PathBuf> {
         #[cfg(target_os = "windows")]
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
         #[cfg(target_os = "macos")]
         let base = std::env::var_os("HOME")
             .map(|home| PathBuf::from(home).join("Library").join("Application Support"))?;
-        let dir = base.join("fullfold").join("webview2");
+        // Windows 沿用 WebView2 的惯例目录名，macOS 用通用的 webview。
+        #[cfg(target_os = "windows")]
+        let name = "webview2";
+        #[cfg(target_os = "macos")]
+        let name = "webview";
+        let dir = base.join("fullfold").join(name);
         std::fs::create_dir_all(&dir).ok()?;
+        // 可写性自检：目录存在但只读（如受管机器）时也要走降级页。
+        let probe = dir.join(".writable-probe");
+        std::fs::write(&probe, b"ok").ok()?;
+        let _ = std::fs::remove_file(&probe);
         Some(dir)
     }
 
@@ -437,7 +465,11 @@ mod platform {
         use raw_window_handle::HasWindowHandle;
         use wry::NewWindowResponse;
 
-        let mut context = wry::WebContext::new(user_data_dir());
+        // 绝不把 `None` 传给 wry：那会回退到 exe 同级的只读目录，WebView2 起不来或写坏安装目录。
+        let Some(data_dir) = user_data_dir() else {
+            return Err("无法创建 WebView 数据目录（用户数据目录不可写），已退回浏览器打开".to_string());
+        };
+        let mut context = wry::WebContext::new(Some(data_dir));
         let mount_for_protocol = mount.clone();
         let links_nav = links.clone();
         let links_new = links;
@@ -565,15 +597,84 @@ pub(crate) fn supported() -> bool {
 
 // ---------------------------------------------------------------- 宿主
 
-/// 待创建任务的参数（由 `AppView` 在 `cx.spawn` 里使用）。
+/// 待创建任务的参数（由 `AppView` 在 `cx.spawn_in` 里使用）。
 pub(crate) struct CreateJob {
+    /// 发起创建时的代际；晚到的 `install`/`fail` 靠它识别自己已经过期。
+    pub generation: u64,
+    /// 目标条目，用于确认创建期间没有换文章。
+    pub item_id: String,
     pub mount: SnapshotMount,
     pub url: String,
     pub origin: (f64, f64),
     pub size: (f64, f64),
     pub scale: f32,
-    pub visible: bool,
     pub links: async_channel::Sender<String>,
+}
+
+/// `install` 的代际裁决结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallVerdict {
+    /// 代际一致、文章一致：可以挂回。
+    Accept,
+    /// 旧任务晚到（期间已挂起/换文章/销毁）：丢弃，不改当前状态。
+    Stale,
+    /// 当前代际但这篇文章已经不在：丢弃并把状态复位。
+    Abandoned,
+}
+
+/// 纯函数裁决：避免为过期任务破坏更新一轮的状态。
+pub(crate) fn install_verdict(
+    generation: u64,
+    current: u64,
+    mounted_item: Option<&str>,
+    item_id: &str,
+) -> InstallVerdict {
+    if generation != current {
+        InstallVerdict::Stale
+    } else if mounted_item != Some(item_id) {
+        InstallVerdict::Abandoned
+    } else {
+        InstallVerdict::Accept
+    }
+}
+
+/// 已经下发给原生 WebView 的状态：避免每帧重复 `set_bounds`/`set_visible`。
+///
+/// 挂起/销毁/新建时必须 `reset()`：否则「隐藏后 30 秒内切回」会因为
+/// `visible` 仍记为 `true` 而跳过 `set_visible(true)`，画面永久空白。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AppliedState {
+    rect: Option<(i32, i32, u32, u32)>,
+    visible: Option<bool>,
+}
+
+impl AppliedState {
+    /// 算出本帧真正需要下发的动作，并把记录推进到目标值。
+    pub(crate) fn plan(
+        &mut self,
+        physical: (i32, i32, u32, u32),
+        visible: bool,
+    ) -> (bool, bool) {
+        let set_rect = self.rect != Some(physical);
+        let set_visible = self.visible != Some(visible);
+        if set_rect {
+            self.rect = Some(physical);
+        }
+        if set_visible {
+            self.visible = Some(visible);
+        }
+        (set_rect, set_visible)
+    }
+
+    /// 状态未知：下一次必须把尺寸与可见性全部重新下发。
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visible(&self) -> Option<bool> {
+        self.visible
+    }
 }
 
 /// 阅读区快照宿主：管挂载点、可见性、位置与空闲回收。
@@ -586,7 +687,10 @@ pub(crate) struct SnapshotHost {
     live: Option<platform::Live>,
     state: SnapshotState,
     mounted_item: Option<String>,
-    applied: Option<(i32, i32, u32, u32, bool)>,
+    /// 原生侧已经生效的尺寸/可见性。
+    applied: AppliedState,
+    /// 创建代际：发起创建、挂起、换文章、销毁时推进。
+    create_gen: u64,
     idle_since: Option<Instant>,
     sheltered: bool,
     /// 刚挂起，需要一次 30 秒后的定时唤醒来做空闲回收。
@@ -610,7 +714,8 @@ impl SnapshotHost {
             live: None,
             state: SnapshotState::Idle,
             mounted_item: None,
-            applied: None,
+            applied: AppliedState::default(),
+            create_gen: 0,
             idle_since: None,
             sheltered: false,
             reap_wakeup_due: false,
@@ -626,13 +731,10 @@ impl SnapshotHost {
         self.state.clone()
     }
 
-    /// 外链点击通道（`tick_animations` 里消费后发 `Job::OpenUrl`）。
-    pub(crate) fn take_external_links(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        while let Ok(url) = self.links_rx.try_recv() {
-            out.push(url);
-        }
-        out
+    /// 外链通道的接收端：由 `AppView` 起一个常驻异步循环 `recv().await`，
+    /// 收到即刻派发 `Job::OpenUrl`——不依赖 `tick_animations`（画面静止时不出帧）。
+    pub(crate) fn external_links(&self) -> async_channel::Receiver<String> {
+        self.links_rx.clone()
     }
 
     /// 每帧同步：可见性、位置、目标文档与懒创建/回收。
@@ -645,21 +747,24 @@ impl SnapshotHost {
 
         // 2) 切回「纯净阅读」：立即隐藏并卸载，开始计时；满 30 秒再释放。
         if !frame.mode_snapshot {
-            if self.live.is_some() && !self.sheltered {
+            if !self.sheltered {
                 trace("suspend (mode=clean)");
-            }
-            if let Some(live) = &self.live {
-                if !self.sheltered {
+                if let Some(live) = &self.live {
                     let _ = live.set_visible(false);
                     let _ = live.load("about:blank");
+                    self.idle_since = Some(Instant::now());
+                    // 界面静止时 GPUI 不再出帧，这里标记「需要一次回收唤醒」，
+                    // 由宿主安排 30 秒后的一次定时任务，而不是等下一帧。
+                    self.reap_wakeup_due = true;
                 }
-            }
-            self.sheltered = true;
-            if self.live.is_some() && self.idle_since.is_none() {
-                self.idle_since = Some(Instant::now());
-                // 界面静止时 GPUI 不再出帧，这里标记「需要一次回收唤醒」，
-                // 由宿主安排 30 秒后的一次定时任务，而不是等下一帧。
-                self.reap_wakeup_due = true;
+                // 挂起即作废进行中的创建，并清掉「已下发状态」：
+                // 30 秒内切回时必须重新 set_visible(true)，否则永久白屏。
+                self.create_gen += 1;
+                if matches!(self.state, SnapshotState::Creating) {
+                    self.state = SnapshotState::Idle;
+                }
+                self.applied.reset();
+                self.sheltered = true;
             }
             return None;
         }
@@ -673,6 +778,13 @@ impl SnapshotHost {
         };
         let url = load_url(&frame.item_id);
         let item_changed = self.mounted_item.as_deref() != Some(frame.item_id.as_str());
+        if item_changed {
+            // 换文章：进行中的创建属于旧文章，直接作废，否则会卡在「正在加载」。
+            self.create_gen += 1;
+            if matches!(self.state, SnapshotState::Creating) {
+                self.state = SnapshotState::Idle;
+            }
+        }
         if let Ok(mut guard) = self.mount.write() {
             let needs_write = guard.as_ref() != Some(&mount);
             if needs_write {
@@ -694,15 +806,19 @@ impl SnapshotHost {
             if rect.2 < 2.0 || rect.3 < 2.0 {
                 return None;
             }
+            self.create_gen += 1;
             self.state = SnapshotState::Creating;
-            self.applied = None;
+            self.applied.reset();
+            // 已经决定重建：不再视为「挂起」，否则这轮创建会被主循环判为过期。
+            self.sheltered = false;
             return Some(CreateJob {
+                generation: self.create_gen,
+                item_id: frame.item_id.clone(),
                 mount: self.mount.clone(),
                 url,
                 origin: (rect.0, rect.1),
                 size: (rect.2, rect.3),
                 scale,
-                visible,
                 links: self.links_tx.clone(),
             });
         }
@@ -715,38 +831,64 @@ impl SnapshotHost {
             }
             self.sheltered = false;
             let physical = physical_rect(rect, scale);
-            let need = self.applied != Some((physical.0, physical.1, physical.2, physical.3, visible));
-            if need {
-                if self.applied.map(|a| (a.0, a.1, a.2, a.3)) != Some((physical.0, physical.1, physical.2, physical.3)) {
-                    let _ = live.set_rect((rect.0, rect.1), (rect.2, rect.3), scale);
-                }
-                if self.applied.map(|a| a.4) != Some(visible) {
-                    let _ = live.set_visible(visible);
-                }
-                self.applied = Some((physical.0, physical.1, physical.2, physical.3, visible));
+            let (set_rect, set_visible) = self.applied.plan(physical, visible);
+            if set_rect {
+                let _ = live.set_rect((rect.0, rect.1), (rect.2, rect.3), scale);
+            }
+            if set_visible {
+                let _ = live.set_visible(visible);
             }
         }
         None
     }
 
-    /// 创建完成：把实例挂回来；若期间已不需要（切走/关闭）直接丢弃。
-    pub(crate) fn install(&mut self, live: platform::Live, item_id: &str) {
-        trace(format!("install mounted={:?} id={item_id}", self.mounted_item));
-        if self.mounted_item.as_deref() != Some(item_id) {
-            // 用户已经切走：drop 即释放子进程。
-            drop(live);
-            self.state = SnapshotState::Idle;
-            return;
+    /// 创建任务是否仍然有效：代际一致、仍在该文章的快照模式、还没实例。
+    ///
+    /// 宿主在 `create` 之前用它做最后确认，避免为已切走/已关窗的状态创建原生子窗口。
+    pub(crate) fn create_is_current(&self, generation: u64, item_id: &str) -> bool {
+        generation == self.create_gen
+            && self.state == SnapshotState::Creating
+            && self.mounted_item.as_deref() == Some(item_id)
+            && !self.sheltered
+            && self.live.is_none()
+    }
+
+    /// 创建完成：代际仍有效才挂回；晚到的旧任务直接丢弃（drop 即释放子进程）。
+    pub(crate) fn install(&mut self, generation: u64, live: platform::Live, item_id: &str) {
+        trace(format!(
+            "install generation={generation} current={} id={item_id}",
+            self.create_gen
+        ));
+        match install_verdict(
+            generation,
+            self.create_gen,
+            self.mounted_item.as_deref(),
+            item_id,
+        ) {
+            InstallVerdict::Stale => {
+                // 旧任务晚到：不动当前状态（可能已有更新的创建在跑）。
+                drop(live);
+                return;
+            }
+            InstallVerdict::Abandoned => {
+                drop(live);
+                self.state = SnapshotState::Idle;
+                return;
+            }
+            InstallVerdict::Accept => {}
         }
         self.live = Some(live);
         self.state = SnapshotState::Ready;
-        self.applied = None;
-        // 新实例已按创建时的 URL 导航，别再走一次「从挂起恢复」的重载。
+        // 新实例以「隐藏」创建，尺寸/可见性交给下一次 sync 按最新遮挡状态下发。
+        self.applied.reset();
         self.sheltered = false;
     }
 
-    /// 创建失败：记录温和提示，阅读区展示兜底按钮。
-    pub(crate) fn fail(&mut self, message: String) {
+    /// 创建失败：过期错误直接忽略，只有当前代际才记录温和提示。
+    pub(crate) fn fail(&mut self, generation: u64, message: String) {
+        if generation != self.create_gen {
+            return;
+        }
         self.state = SnapshotState::Failed(message);
     }
 
@@ -772,9 +914,12 @@ impl SnapshotHost {
         if let Ok(mut guard) = self.mount.write() {
             *guard = None;
         }
+        self.create_gen += 1;
         self.state = SnapshotState::Idle;
         self.mounted_item = None;
-        self.applied = None;
+        self.applied.reset();
+        // 画布尺寸随阅读区失效，连同视口一起清零，避免下次创建用旧尺寸。
+        self.viewport.set((0.0, 0.0, 0.0, 0.0, 0.0));
         self.idle_since = None;
         self.sheltered = false;
     }
@@ -810,9 +955,31 @@ pub(crate) fn create(
         job.origin,
         job.size,
         job.scale,
-        job.visible,
+        // 先以隐藏创建：install 后由下一次 sync 按最新遮挡状态显式设可见，
+        // 杜绝「创建中切回纯净阅读/弹出弹窗」时的闪现穿透。
+        false,
         job.links.clone(),
     )
+}
+
+/// 取当前存活窗口的原生句柄：由异步创建任务在 `update_in` 里调用，
+/// 窗口已关闭时这里会拿不到（`update_in` 本身就返回 Err）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn current_raw(
+    window: &gpui_kit::Window,
+) -> Option<raw_window_handle::RawWindowHandle> {
+    // 注意：`Window` 自带同名 `window_handle()`（返回 GPUI 的 AnyWindowHandle），
+    // 这里必须走 trait 的全限定调用才能拿到原生句柄。
+    use raw_window_handle::HasWindowHandle;
+    HasWindowHandle::window_handle(window)
+        .ok()
+        .map(|handle| handle.as_raw())
+}
+
+/// 不支持内嵌快照的平台：没有原生句柄，创建必然走降级。
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub(crate) fn current_raw(_window: &gpui_kit::Window) -> Option<()> {
+    Some(())
 }
 
 /// Linux 等平台：没有可用的原生 WebView，直接给出可读的降级原因。
@@ -948,6 +1115,10 @@ mod tests {
             Some("https://example.com/a?b=1#c")
         );
         assert_eq!(external_link("mailto:a@b.com").as_deref(), Some("mailto:a@b.com"));
+        assert_eq!(
+            external_link("www.example.com/a?b=1").as_deref(),
+            Some("https://www.example.com/a?b=1")
+        );
         assert!(external_link("fullfold://localhost/cap/x.html").is_none());
         assert!(external_link("about:blank").is_none());
         assert_eq!(
@@ -972,7 +1143,7 @@ mod tests {
         };
         assert!(should_show_webview(&base));
         // 每个遮挡开关单独打开都必须隐藏
-        let toggles: [(&str, fn(&mut OcclusionInput)); 16] = [
+        let toggles: [(&str, fn(&mut OcclusionInput)); 17] = [
             ("welcome", |i| i.welcome = true),
             ("settings", |i| i.settings = true),
             ("pair", |i| i.pair = true),
@@ -989,6 +1160,7 @@ mod tests {
             ("notices", |i| i.notices = true),
             ("hover_tip", |i| i.hover_tip = true),
             ("update_pill", |i| i.update_pill = true),
+            ("selection_popover", |i| i.selection_popover = true),
         ];
         for (label, set) in toggles {
             let mut input = base.clone();
@@ -1025,6 +1197,112 @@ mod tests {
         assert_eq!(percent_decode("a%2Fb"), "a/b");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("a%zzb"), "a%zzb");
+        // 末尾只剩一个十六进制字符
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("%"), "%");
+    }
+
+    #[test]
+    fn percent_decoding_never_slices_multibyte_chars() {
+        // 用户真实文件名：`%` 紧跟中文，旧实现会 `[i+1..i+3]` 切在多字节字符中间 panic。
+        assert_eq!(percent_decode("增长50%图.png"), "增长50%图.png");
+        assert_eq!(percent_decode("foo%a中.jpg"), "foo%a中.jpg");
+        assert_eq!(percent_decode("%中"), "%中");
+        assert_eq!(percent_decode("100%图%20a.png"), "100%图 a.png");
+        // 合法转义与中文混排仍然正确解码
+        assert_eq!(percent_decode("%E5%9B%BE%20a"), "图 a");
+    }
+
+    fn frame_snapshot(item: &str) -> SnapshotFrame {
+        SnapshotFrame {
+            mode_snapshot: true,
+            occluded: false,
+            destroy: false,
+            item_id: item.to_string(),
+            files_root: PathBuf::from("C:/tmp/files"),
+            origin: (0.0, 0.0),
+            size: (640.0, 480.0),
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn applied_state_reapplies_visibility_after_suspend() {
+        // 回归：挂起后 30 秒内切回，若 `applied` 仍记着 visible=true，
+        // 就会跳过 set_visible(true) → 永久白屏。
+        let mut applied = AppliedState::default();
+        assert_eq!(applied.plan((0, 0, 1120, 840), true), (true, true));
+        assert_eq!(applied.plan((0, 0, 1120, 840), true), (false, false));
+        // 真正隐藏（挂起）时先下发 false，再清空记录
+        assert_eq!(applied.plan((0, 0, 1120, 840), false), (false, true));
+        applied.reset();
+        assert_eq!(applied.visible(), None);
+        // 恢复：必须重新下发尺寸与可见性
+        assert_eq!(applied.plan((0, 0, 1120, 840), true), (true, true));
+    }
+
+    #[test]
+    fn suspend_invalidates_pending_create_and_clears_applied() {
+        let mut host = SnapshotHost::new();
+        let frame = frame_snapshot("cap_1");
+        let job = host.sync(&frame).expect("应请求创建");
+        // 模拟「此前已经显示过」
+        host.applied.plan((0, 0, 1120, 840), true);
+        assert_eq!(host.applied.visible(), Some(true));
+
+        let clean = SnapshotFrame {
+            mode_snapshot: false,
+            ..frame.clone()
+        };
+        assert!(host.sync(&clean).is_none());
+        // 创建被作废、状态回到 Idle，30 秒内切回可以重新创建
+        assert_eq!(host.state(), SnapshotState::Idle);
+        assert!(!host.create_is_current(job.generation, "cap_1"));
+        assert_eq!(host.applied.visible(), None, "挂起必须清空已下发状态");
+
+        let job2 = host.sync(&frame).expect("切回快照应重新创建");
+        assert_ne!(job2.generation, job.generation, "每次创建都要推进代际");
+        assert!(host.create_is_current(job2.generation, "cap_1"));
+        assert!(!host.create_is_current(job.generation, "cap_1"));
+        // 恢复可见：plan 必须要求重新下发 set_visible
+        let (_, set_visible) = host.applied.plan((0, 0, 1120, 840), true);
+        assert!(set_visible);
+    }
+
+    #[test]
+    fn switching_item_invalidates_inflight_create() {
+        let mut host = SnapshotHost::new();
+        let first = frame_snapshot("cap_a");
+        let job = host.sync(&first).expect("应请求创建");
+        // 创建还没回来就换了文章：旧创建作废，并立刻为新文章发起新的创建
+        let second = frame_snapshot("cap_b");
+        let job_b = host.sync(&second).expect("换文章后应为新文章创建");
+        assert_eq!(job_b.item_id, "cap_b");
+        assert_ne!(job_b.generation, job.generation);
+        assert!(!host.create_is_current(job.generation, "cap_a"));
+        assert!(!host.create_is_current(job_b.generation, "cap_a"));
+        assert!(host.create_is_current(job_b.generation, "cap_b"));
+    }
+
+    #[test]
+    fn stale_generation_is_ignored() {
+        // 旧任务晚到：不动当前状态、不记录过期错误。
+        assert_eq!(install_verdict(1, 2, Some("cap_1"), "cap_1"), InstallVerdict::Stale);
+        assert_eq!(
+            install_verdict(2, 2, Some("cap_other"), "cap_1"),
+            InstallVerdict::Abandoned
+        );
+        assert_eq!(install_verdict(2, 2, Some("cap_1"), "cap_1"), InstallVerdict::Accept);
+
+        let mut host = SnapshotHost::new();
+        let frame = frame_snapshot("cap_1");
+        let job = host.sync(&frame).expect("应请求创建");
+        host.destroy();
+        assert_eq!(host.state(), SnapshotState::Idle);
+        // 销毁后旧任务到达：既不能装上实例，也不能把状态改成 Failed
+        host.fail(job.generation, "旧任务失败".to_string());
+        assert_eq!(host.state(), SnapshotState::Idle);
+        assert!(!host.create_is_current(job.generation, "cap_1"));
     }
 
     #[test]
@@ -1048,11 +1326,13 @@ mod tests {
         };
         let job = host.sync(&frame).expect("测量后应请求创建");
         assert!(job.url.ends_with("/cap_1/snapshot.html"));
+        assert_eq!(job.item_id, "cap_1");
         assert_eq!(host.state(), SnapshotState::Creating);
+        assert!(host.create_is_current(job.generation, "cap_1"));
         // 创建中不重复发起
         assert!(host.sync(&frame).is_none());
         // 切回纯净阅读（destroy=false/mode=false）不会立刻销毁，留待 30s 回收
-        host.fail("测试用失败".to_string());
+        host.fail(job.generation, "测试用失败".to_string());
         assert!(matches!(host.state(), SnapshotState::Failed(_)));
         host.destroy();
         assert_eq!(host.state(), SnapshotState::Idle);

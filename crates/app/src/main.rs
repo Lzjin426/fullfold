@@ -898,6 +898,20 @@ impl AppView {
         // 启动时自动检查更新：12h 节流、离线静默、性能基准模式跳过。
         app.schedule_auto_update_check(cx);
 
+        // 内嵌快照里的外链：常驻等待，收到即交给系统浏览器。
+        // 不能依赖 tick_animations 轮询——画面静止时 GPUI 不出帧，点击会没有反应。
+        let snapshot_links = app.snapshot_webview.external_links();
+        cx.spawn(async move |this, cx| {
+            while let Ok(url) = snapshot_links.recv().await {
+                crate::snapshot_webview::trace(format!("open external {url}"));
+                let sent = this.update(cx, |this, _cx| this.bg.send(Job::OpenUrl(url)));
+                if sent.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         // 全局捕获热键：独立线程注册 Ctrl+Alt+V，命中后在 UI 线程读剪贴板走导入管线。
         let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
         hotkey::spawn(hot_tx);
@@ -1080,6 +1094,8 @@ impl AppView {
     }
 
     fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
+        // 换库：旧库的离线快照立刻释放，避免继续持有旧库路径的 WebView。
+        self.snapshot_webview.destroy();
         self.bg.root = Some(info.root.clone());
         self.lib = Some(info.clone());
         self.thumbs.clear();
@@ -3634,6 +3650,12 @@ impl AppView {
             notices: !self.notices.cards.is_empty(),
             hover_tip: self.hover_intent.open_key().is_some(),
             update_pill,
+            selection_popover: clip
+                .map(|c| {
+                    c.view_mode == ui::reader_pane::ReaderViewMode::Clean
+                        && (c.pending_sel.is_some() || c.sel_popover_pos.is_some())
+                })
+                .unwrap_or(false),
         };
         crate::snapshot_webview::should_show_webview(&input)
     }
@@ -3675,31 +3697,37 @@ impl AppView {
         };
         let job = self.snapshot_webview.sync(&frame);
         if let Some(job) = job {
-            // 句柄只在真正支持内嵌的平台取；Linux 空桩编译时整段被裁掉。
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            let raw = raw_window_handle::HasWindowHandle::window_handle(window)
-                .ok()
-                .map(|handle| handle.as_raw());
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            let Some(raw) = raw else {
-                self.snapshot_webview
-                    .fail("无法获取窗口句柄，已退回浏览器打开".to_string());
-                return;
-            };
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            let raw = ();
-            let item_id = frame.item_id.clone();
-            // 关键：`build_as_child` 必须在本 update 之外执行（Windows 会泵送消息）。
-            cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
-                let built = crate::snapshot_webview::create(raw, &job);
-                let _ = this.update(cx, |this, cx| {
-                    match built {
-                        Ok(live) => this.snapshot_webview.install(live, &item_id),
-                        Err(err) => this.snapshot_webview.fail(err),
-                    }
-                    cx.notify();
-                });
-            })
+            let generation = job.generation;
+            // 关键：`build_as_child` 必须在 update 之外执行（Windows 会泵送消息）。
+            // `spawn_in` 拿到的窗口上下文可以在创建前再次确认窗口仍然存活。
+            cx.spawn_in(
+                window,
+                async move |this: gpui_kit::WeakEntity<AppView>,
+                            cx: &mut gpui_kit::AsyncWindowContext| {
+                    // 1) 创建前最后确认：宿主仍要这次创建，且窗口还在（句柄现取，避免悬垂）。
+                    let prepared = this.update_in(cx, |this, window, _cx| {
+                        this.snapshot_webview
+                            .create_is_current(generation, &job.item_id)
+                            .then(|| crate::snapshot_webview::current_raw(window))
+                            .flatten()
+                    });
+                    let Ok(Some(raw)) = prepared else {
+                        return;
+                    };
+                    // 2) 原生创建在 update 之外进行。
+                    let built = crate::snapshot_webview::create(raw, &job);
+                    // 3) 代际不一致的晚到结果会被宿主安全丢弃。
+                    let _ = this.update(cx, |this, cx| {
+                        match built {
+                            Ok(live) => this
+                                .snapshot_webview
+                                .install(generation, live, &job.item_id),
+                            Err(err) => this.snapshot_webview.fail(generation, err),
+                        }
+                        cx.notify();
+                    });
+                },
+            )
             .detach();
         }
         // 切回「纯净阅读」后界面静止就不再出帧，这里补一次 30 秒后的回收唤醒，
@@ -3731,12 +3759,9 @@ impl AppView {
         active |= self.inspector_spring.step(dt);
         active |= self.roll_total.step(dt);
 
-        // 阅读区原生内嵌快照：跟随 bounds/遮挡、空闲回收、打开外链。
+        // 阅读区原生内嵌快照：跟随 bounds/遮挡、空闲回收（外链由常驻循环派发）。
         self.sync_snapshot_webview(window, cx);
         self.snapshot_webview.maybe_reap_idle(now);
-        for url in self.snapshot_webview.take_external_links() {
-            self.bg.send(Job::OpenUrl(url));
-        }
 
         // 025：悬停意图帧时钟。等待 500ms 期间保持帧推进，到点自动弹出；
         // 相邻切换/关闭由指针事件即时完成，不阻塞主线程。
