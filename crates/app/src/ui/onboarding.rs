@@ -462,8 +462,9 @@ mod tests {
         for bytes in [HERO_LIGHT_WEBP, HERO_DARK_WEBP] {
             let img = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
                 .expect("内嵌引导页主视觉必须是可解码 WebP");
-            assert_eq!(img.width(), 920);
-            assert_eq!(img.height(), 1022);
+            // 定稿版「灵感词句成山」1520×1720：浅/深共用同一画幅，随窗口等比裁切。
+            assert_eq!(img.width(), 1520);
+            assert_eq!(img.height(), 1720);
         }
     }
 }

@@ -2300,13 +2300,13 @@ impl AppView {
                                         div()
                                             .text_size(px(13.))
                                             .text_color(p.text)
-                                            .child("导出到 Quiet.md"),
+                                            .child("导出到 Quiet"),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(p.text_tertiary)
-                                            .child("本地 Markdown 知识库"),
+                                            .child("富文本文档 · 本地知识库"),
                                     ),
                             )
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
