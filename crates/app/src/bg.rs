@@ -750,62 +750,30 @@ impl Worker {
                 include_highlights,
                 open_after,
             } => {
-                let result = match &self.backend {
+                match &self.backend {
                     Some(b) => {
-                        let mut last_path = String::new();
-                        let mut count = 0usize;
-                        let mut first_err: Option<String> = None;
-                        let multi = ids.len() > 1;
-                        for (idx, id) in ids.iter().enumerate() {
-                            match b.export_quiet_markdown(id, include_highlights) {
-                                Ok(exp) => {
-                                    let title = if !multi {
-                                        title_override
-                                            .as_deref()
-                                            .map(str::trim)
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or(&exp.title)
-                                            .to_string()
-                                    } else {
-                                        exp.title.clone()
-                                    };
-                                    let should_open = open_after && idx + 1 == ids.len();
-                                    match quiet_cli::export_rich_doc(
-                                        &bin,
-                                        &title,
-                                        &exp.markdown,
-                                        &target_in,
-                                        should_open,
-                                    ) {
-                                        Ok(p) => {
-                                            last_path = p;
-                                            count += 1;
-                                        }
-                                        Err(e) => {
-                                            if first_err.is_none() {
-                                                first_err = Some(e);
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    if first_err.is_none() {
-                                        first_err = Some(err(e));
-                                    }
-                                }
-                            }
-                        }
-                        if count == 0 {
-                            Err(first_err.unwrap_or_else(|| "导出失败".into()))
-                        } else if multi {
-                            Ok(format!("已导出 {count} 篇富文本文档到 Quiet：{target_in}"))
-                        } else {
-                            Ok(format!("已导出到 Quiet：{last_path}"))
-                        }
+                        let backend = b.clone();
+                        let tx = self.tx.clone();
+                        // 批量导出要与列表/搜索/切目录并行，不能占着后台查询队列。
+                        let _ = thread::Builder::new()
+                            .name("fullfold-quiet-import".into())
+                            .spawn(move || {
+                                let result = quiet_import(
+                                    &backend,
+                                    &bin,
+                                    &ids,
+                                    &target_in,
+                                    title_override.as_deref(),
+                                    include_highlights,
+                                    open_after,
+                                );
+                                let _ = tx.send(Msg::QuietCliDone(result));
+                            });
                     }
-                    None => Err("尚未打开图库".into()),
-                };
-                let _ = self.tx.send(Msg::QuietCliDone(result));
+                    None => {
+                        let _ = self.tx.send(Msg::QuietCliDone(Err("尚未打开图库".into())));
+                    }
+                }
             }
             Job::QuietExport { id, dest } => {
                 let result = match &self.backend {
@@ -887,6 +855,92 @@ impl Worker {
                 let _ = self.tx.send(Msg::Rescanned(result));
             }
         }
+    }
+}
+
+/// 批量导出到 Quiet：先备好每篇的 Markdown，再逐篇导入，最后统计成功/失败明细。
+fn quiet_import(
+    backend: &SharedBackend,
+    bin: &std::path::Path,
+    ids: &[ItemId],
+    target_in: &str,
+    title_override: Option<&str>,
+    include_highlights: bool,
+    open_after: bool,
+) -> std::result::Result<String, String> {
+    let multi = ids.len() > 1;
+    // 先本地备好内容，把「读库失败」与「quiet 失败」一起算进失败明细。
+    let mut prepared: Vec<(String, String)> = Vec::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
+    let mut ok = 0usize;
+    let mut last_ok: Option<String> = None;
+    for (idx, id) in ids.iter().enumerate() {
+        let title = |fallback: &str| -> String {
+            if !multi {
+                title_override
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| fallback.to_string())
+            } else {
+                fallback.to_string()
+            }
+        };
+        match backend.export_quiet_markdown(id, include_highlights) {
+            Ok(exp) => prepared.push((title(&exp.title), exp.markdown)),
+            Err(e) => failed.push((title(id), err(e))),
+        }
+        let _ = idx;
+    }
+    let total_prepared = prepared.len();
+    let mut opened = false;
+    for (idx, (doc_title, markdown)) in prepared.iter().enumerate() {
+        // 只在最后一篇传 `--open`，失败项不会误开。
+        let should_open = open_after && idx + 1 == total_prepared;
+        match quiet_cli::export_rich_doc(bin, doc_title, markdown, target_in, should_open) {
+            Ok(path) => {
+                ok += 1;
+                opened = should_open;
+                last_ok = Some(path);
+            }
+            Err(e) => failed.push((doc_title.clone(), e)),
+        }
+    }
+    // 最后一篇失败时 Quiet 不会打开任何东西：回退打开前一篇成功的。
+    if open_after && !opened {
+        if let Some(path) = last_ok.as_deref() {
+            let _ = quiet_cli::open_doc(bin, path, None);
+        }
+    }
+    summarize_quiet_import(ok, &failed, target_in, multi, last_ok.as_deref())
+}
+
+/// 批量导出结果：部分失败绝不静默当成功，必须给出成功数与首条失败明细。
+fn summarize_quiet_import(
+    ok: usize,
+    failed: &[(String, String)],
+    target_in: &str,
+    multi: bool,
+    last_ok: Option<&str>,
+) -> std::result::Result<String, String> {
+    let failed_count = failed.len();
+    if ok == 0 {
+        let detail = failed
+            .first()
+            .map(|(title, e)| format!("「{title}」：{e}"))
+            .unwrap_or_else(|| "导出失败".into());
+        return Err(detail);
+    }
+    if failed_count > 0 {
+        let (first_title, first_err) = &failed[0];
+        return Err(format!(
+            "已导出 {ok} 篇，{failed_count} 篇失败（首条「{first_title}」：{first_err}）"
+        ));
+    }
+    if multi {
+        Ok(format!("已导出 {ok} 篇富文本文档到 Quiet：{target_in}"))
+    } else {
+        Ok(format!("已导出到 Quiet：{}", last_ok.unwrap_or_default()))
     }
 }
 
@@ -978,5 +1032,71 @@ fn open_path_external(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Command::new("xdg-open").arg(path).status().map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fullfold_core::Fullfold;
+    use std::sync::Arc;
+
+    #[test]
+    fn summary_never_hides_partial_failures() {
+        // 全部成功
+        let ok = summarize_quiet_import(3, &[], "inbox", true, Some("inbox/a.xml")).unwrap();
+        assert_eq!(ok, "已导出 3 篇富文本文档到 Quiet：inbox");
+
+        // 部分失败：不能静默当成功
+        let err = summarize_quiet_import(
+            2,
+            &[("失败的篇".to_string(), "not_found: [[x]]".to_string())],
+            "inbox",
+            true,
+            Some("inbox/b.xml"),
+        )
+        .unwrap_err();
+        assert!(err.contains("已导出 2 篇，1 篇失败"), "{err}");
+        assert!(err.contains("首条「失败的篇」：not_found"), "{err}");
+
+        // 全失败：直接给出原因
+        let err = summarize_quiet_import(
+            0,
+            &[("甲".to_string(), "坏了".to_string())],
+            "inbox",
+            true,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err, "「甲」：坏了");
+
+        // 单篇成功回显真实路径
+        let ok = summarize_quiet_import(1, &[], "inbox", false, Some("inbox/标题.xml")).unwrap();
+        assert_eq!(ok, "已导出到 Quiet：inbox/标题.xml");
+    }
+
+    #[test]
+    fn quiet_import_reports_missing_items_without_touching_quiet() {
+        // 只喂读不到的条目：不会调用 quiet CLI，也不会碰任何真实 Quiet 库。
+        let base = std::env::temp_dir().join(format!(
+            "fullfold_bg_quiet_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base).unwrap());
+        let err = quiet_import(
+            &backend,
+            std::path::Path::new("quiet-not-a-real-binary"),
+            &["item-does-not-exist".to_string()],
+            "inbox",
+            None,
+            true,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("item-does-not-exist"), "{err}");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(!base.exists(), "临时图库应被清掉：{}", base.display());
     }
 }

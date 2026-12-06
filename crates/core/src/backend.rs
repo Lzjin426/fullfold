@@ -425,6 +425,8 @@ impl Backend for Fullfold {
             &markdown,
             item.source_url.as_deref(),
             item.cover.as_deref(),
+            &item.highlights,
+            item.excerpt.as_deref(),
         );
         Ok(QuietExport { xml, assets })
     }
@@ -446,6 +448,9 @@ impl Backend for Fullfold {
                 item.source_url.as_deref(),
                 item.author.as_deref(),
                 item.published_at.as_deref(),
+                &item.tags,
+                Some(item.added_at.as_str()),
+                item.excerpt.as_deref(),
                 item.cover.as_deref(),
                 &item.note,
                 &item.highlights,

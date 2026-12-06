@@ -130,11 +130,27 @@ pub fn slugify(title: &str) -> String {
     while out.ends_with('-') {
         out.pop();
     }
-    if out.is_empty() {
-        "article".to_string()
-    } else {
-        out
+    if out.is_empty() || out.chars().all(|c| c == '-' || c == '_') {
+        // 纯 Emoji / 纯标点标题也要有可读文件名。
+        return "article".to_string();
     }
+    if is_windows_reserved(&out) {
+        // Windows 保留设备名（CON/NUL/COM1…）不能作文件名。
+        out.push('_');
+    }
+    out
+}
+
+/// Windows 保留设备名（大小写不敏感，带扩展名也算）。
+fn is_windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$"
+    ) || (stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.as_bytes()[3].is_ascii_digit()
+        && stem.as_bytes()[3] != b'0')
 }
 
 fn escape(value: &str) -> String {
@@ -310,5 +326,33 @@ if (plainStr) pb.setStringForType(plainStr, 'public.utf8-plain-text');
                 .unwrap_or(false);
         let _ = fs::remove_dir_all(&dir);
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slugify;
+
+    #[test]
+    fn slugify_defends_windows_reserved_names() {
+        // Windows 保留设备名不能作文件名
+        assert_eq!(slugify("CON"), "CON_");
+        assert_eq!(slugify("con"), "con_");
+        assert_eq!(slugify("NUL"), "NUL_");
+        assert_eq!(slugify("com1"), "com1_");
+        assert_eq!(slugify("LPT9"), "LPT9_");
+        // 扩展名里的点本来就变分隔符，slug 已不是保留名
+        assert_eq!(slugify("AUX.txt"), "AUX-txt");
+        // 正常名字不动
+        assert_eq!(slugify("COM10"), "COM10");
+        assert_eq!(slugify("console"), "console");
+    }
+
+    #[test]
+    fn slugify_keeps_emoji_only_titles_usable() {
+        assert_eq!(slugify("🙂🙂"), "article");
+        assert_eq!(slugify("！！？"), "article");
+        assert_eq!(slugify("-_-"), "article");
+        assert_ne!(slugify("标题 🙂"), "article");
     }
 }
