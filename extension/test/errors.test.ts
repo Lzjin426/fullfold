@@ -4,7 +4,8 @@ import { describeFailure } from '../src/lib/errors';
 describe('describeFailure：给用户看的大白话失败原因', () => {
   it('体积超限时建议改存精选图片', () => {
     const copy = describeFailure('内容超过大小限制，请减少图片数量或换更短的页面。');
-    expect(copy.message).toContain('16 MB');
+    expect(copy.message).toContain('单次上限');
+    expect(copy.message).toContain('本次没有保存');
     expect(copy.suggestImages).toBe(true);
   });
 

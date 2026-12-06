@@ -39,7 +39,7 @@ export function describeFailure(raw: unknown): FailureCopy {
     )
   ) {
     return {
-      message: '这页内容超过单次 16 MB 上限，先把正文存下来，图片可以单独勾选保存。',
+      message: '这页内容超过单次上限，本次没有保存；可以切到「页面图片」挑选部分图片保存。',
       suggestImages: true,
     };
   }

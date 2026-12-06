@@ -99,15 +99,23 @@ export function showInPageToast(payload: ToastPayload): void {
   const kind = payload && payload.kind ? String(payload.kind) : 'info';
   const duration = payload && payload.sticky ? 0 : kind === 'ok' ? 3500 : 6000;
 
-  const existing = document.getElementById(hostId) as (HTMLElement & { __ffToastTimer?: number }) | null;
-  if (existing && existing.__ffToastTimer) {
-    window.clearTimeout(existing.__ffToastTimer);
-    existing.__ffToastTimer = undefined;
+  type ToastHost = HTMLElement & { __ffToastTimer?: number; __ffRemoveTimer?: number };
+  const existing = document.getElementById(hostId) as ToastHost | null;
+  if (existing) {
+    if (existing.__ffToastTimer) {
+      window.clearTimeout(existing.__ffToastTimer);
+      existing.__ffToastTimer = undefined;
+    }
+    // 复用同一宿主时取消上一条的淡出定时器，避免新提示被误删。
+    if (existing.__ffRemoveTimer) {
+      window.clearTimeout(existing.__ffRemoveTimer);
+      existing.__ffRemoveTimer = undefined;
+    }
   }
 
   let host = existing;
   if (!host) {
-    host = document.createElement('div') as HTMLElement & { __ffToastTimer?: number };
+    host = document.createElement('div') as ToastHost;
     host.id = hostId;
     host.setAttribute('data-fullfold', 'capture-toast');
     host.style.cssText =
@@ -116,13 +124,8 @@ export function showInPageToast(payload: ToastPayload): void {
   }
 
   const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
-  const dotColor: Record<string, string> = {
-    ok: '#10B981',
-    warn: '#D97706',
-    err: '#E5484D',
-    info: '#2F7CF6',
-  };
   const dotIcon: Record<string, string> = { ok: '✓', warn: '!', err: '×', info: '…' };
+  const dotKind = kind === 'ok' || kind === 'warn' || kind === 'err' ? kind : 'info';
 
   root.innerHTML =
     '<style>' +
@@ -130,6 +133,10 @@ export function showInPageToast(payload: ToastPayload): void {
     '.ff-toast{' +
     '--ff-canvas:#FFFFFF;--ff-raised:#FFFFFF;--ff-text:#1D1D1F;--ff-text-2:#4E4E55;--ff-text-3:#82828A;' +
     '--ff-border:rgba(0,0,0,0.095);--ff-shadow:0 14px 36px rgba(0,0,0,0.16),0 2px 8px rgba(0,0,0,0.06);' +
+    '--ff-ok:#10B981;--ff-ok-soft:rgba(16,185,129,0.12);' +
+    '--ff-warn:#D97706;--ff-warn-soft:rgba(245,158,11,0.14);' +
+    '--ff-danger:#E5484D;--ff-danger-soft:rgba(229,72,77,0.11);' +
+    '--ff-accent:#2F7CF6;--ff-accent-soft:rgba(47,124,246,0.13);' +
     'display:flex;align-items:flex-start;gap:10px;width:332px;box-sizing:border-box;' +
     'padding:11px 13px;border-radius:12px;background:var(--ff-raised);border:1px solid var(--ff-border);' +
     'box-shadow:var(--ff-shadow);color:var(--ff-text);opacity:1;transform:translateY(0);' +
@@ -141,10 +148,18 @@ export function showInPageToast(payload: ToastPayload): void {
     '@media (prefers-color-scheme: dark){' +
     '.ff-toast{--ff-raised:#252528;--ff-text:#F5F5F7;--ff-text-2:#A6A6AD;--ff-text-3:#74747C;' +
     '--ff-border:rgba(255,255,255,0.13);--ff-shadow:0 18px 44px rgba(0,0,0,0.56),0 2px 10px rgba(0,0,0,0.34);' +
+    '--ff-ok:#34D399;--ff-ok-soft:rgba(52,211,153,0.16);' +
+    '--ff-warn:#FBBF24;--ff-warn-soft:rgba(251,191,36,0.16);' +
+    '--ff-danger:#FF5A5F;--ff-danger-soft:rgba(255,90,95,0.16);' +
+    '--ff-accent:#409CFF;--ff-accent-soft:rgba(64,156,255,0.18);' +
     '}' +
     '}' +
     '.ff-dot{flex:0 0 20px;width:20px;height:20px;border-radius:50%;margin-top:1px;' +
     'display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;line-height:1}' +
+    '.ff-dot.ok{background:var(--ff-ok-soft);color:var(--ff-ok)}' +
+    '.ff-dot.warn{background:var(--ff-warn-soft);color:var(--ff-warn)}' +
+    '.ff-dot.err{background:var(--ff-danger-soft);color:var(--ff-danger)}' +
+    '.ff-dot.info{background:var(--ff-accent-soft);color:var(--ff-accent)}' +
     '.ff-body{flex:1;min-width:0}' +
     '.ff-title{font-weight:600;font-size:12.5px}' +
     '.ff-sub{margin-top:2px;font-size:11.5px;color:var(--ff-text-2);word-break:break-word}' +
@@ -153,10 +168,8 @@ export function showInPageToast(payload: ToastPayload): void {
     '.ff-close:hover{color:var(--ff-text)}' +
     '</style>' +
     '<div class="ff-toast" role="status" aria-live="polite">' +
-    '<span class="ff-dot" style="background:' +
-    (dotColor[kind] ?? dotColor.info) +
-    '1f;color:' +
-    (dotColor[kind] ?? dotColor.info) +
+    '<span class="ff-dot ' +
+    dotKind +
     '">' +
     (dotIcon[kind] ?? dotIcon.info) +
     '</span>' +
@@ -175,8 +188,9 @@ export function showInPageToast(payload: ToastPayload): void {
 
   const remove = (): void => {
     if (!host) return;
+    if (host.__ffRemoveTimer) window.clearTimeout(host.__ffRemoveTimer);
     toast?.classList.add('leaving');
-    window.setTimeout(() => host?.remove(), 240);
+    host.__ffRemoveTimer = window.setTimeout(() => host?.remove(), 240);
   };
 
   root.querySelector('.ff-close')?.addEventListener('click', remove);

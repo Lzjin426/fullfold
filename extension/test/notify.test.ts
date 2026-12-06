@@ -56,9 +56,17 @@ describe('页内悬浮轻提示', () => {
     expect(host!.style.position).toBe('fixed');
     expect(host!.shadowRoot!.querySelector('.ff-title')!.textContent).toBe('Fullfold 桌面端未打开');
     expect(host!.shadowRoot!.querySelector('.ff-sub')!.textContent).toBe('已暂存 2 条');
-    expect(host!.shadowRoot!.querySelector('.ff-dot')!.textContent).toBe('!');
-    // 深色跟随系统
-    expect(host!.shadowRoot!.querySelector('style')!.textContent).toContain('prefers-color-scheme: dark');
+    const dot = host!.shadowRoot!.querySelector('.ff-dot')!;
+    expect(dot.textContent).toBe('!');
+    expect(dot.className).toBe('ff-dot warn');
+    // 深色跟随系统，状态点使用桌面端深色 token
+    const style = host!.shadowRoot!.querySelector('style')!.textContent ?? '';
+    expect(style).toContain('prefers-color-scheme: dark');
+    expect(style).toContain('--ff-warn:#FBBF24');
+    expect(style).toContain('--ff-danger:#FF5A5F');
+    expect(style).toContain('--ff-ok:#34D399');
+    expect(style).toContain('--ff-accent:#409CFF');
+    expect(style).toContain('.ff-dot.warn');
   });
 
   it('同类更新原地替换，不会叠罗汉', () => {
@@ -69,6 +77,21 @@ describe('页内悬浮轻提示', () => {
     expect(hosts).toHaveLength(1);
     expect(hosts[0]!.shadowRoot!.querySelector('.ff-title')!.textContent).toBe('已存入 Fullfold');
     expect(hosts[0]!.shadowRoot!.querySelector('.ff-dot')!.textContent).toBe('✓');
+  });
+
+  it('淡出动画期间复用宿主展示新提示，不会被旧定时器误删', async () => {
+    showInPageToast({ kind: 'ok', title: '旧提示', sticky: true });
+    const host = document.getElementById(TOAST_HOST_ID)!;
+    const close = host.shadowRoot!.querySelector('.ff-close') as HTMLButtonElement;
+    close.click();
+
+    // 240ms 淡出删除定时器还没触发时，新的提示复用同一个宿主
+    showInPageToast({ kind: 'warn', title: '新提示', sticky: true });
+    await new Promise((resolve) => setTimeout(resolve, 320));
+
+    expect(document.getElementById(TOAST_HOST_ID)).toBe(host);
+    expect(host.shadowRoot!.querySelector('.ff-title')!.textContent).toBe('新提示');
+    expect(host.shadowRoot!.querySelector('.ff-dot')!.className).toBe('ff-dot warn');
   });
 });
 

@@ -16,16 +16,9 @@ import {
   saveOfflineQueue,
 } from './lib/session';
 import type { CapturePayload } from './lib/types';
-import {
-  captureFailureNotice,
-  captureSuccessNotice,
-  noticeBadge,
-  notifyCapture,
-  offlineQueuedNotice,
-  savingNotice,
-  unpairedNotice,
-} from './lib/notify';
+import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, savingNotice } from './lib/notify';
 import type { Notice } from './lib/notify';
+import { deliverCapture } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
 
 const MENU_SAVE_IMAGE = 'fullfold-save-image';
@@ -187,49 +180,16 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
 }
 
 async function sendOrQueue(payload: CapturePayload, label: string, tabId: number | null): Promise<void> {
-  const limitIssue = checkPayloadLimits(payload);
-  if (limitIssue) {
-    const reason = describeFailure(limitIssue).message;
-    await fail(captureFailureNotice(reason), reason, tabId);
-    return;
-  }
-  const token = await loadToken();
-  if (!token) {
-    await remainUnpaired(tabId);
-    return;
-  }
-  const probe = await probeBridge();
-  if (!probe.ok) {
-    const count = await enqueueOffline(payload, label);
-    await scheduleOfflineAlarmIfNeeded();
-    await queueNotice(count, tabId);
-    return;
-  }
-
-  const result = await sendCapture(probe.port, token, payload);
-  if (!result.ok) {
-    if (result.code === 'network_error' || result.code === 'not_running') {
-      const count = await enqueueOffline(payload, label);
-      await scheduleOfflineAlarmIfNeeded();
-      await queueNotice(count, tabId);
-      return;
-    }
-    if (result.code === 'unauthorized') {
-      await clearToken();
-      await remainUnpaired(tabId);
-      return;
-    }
-    const reason = describeFailure(result.message).message;
-    await fail(captureFailureNotice(reason), reason, tabId);
-    return;
-  }
-
-  const report = result.report;
-  const parts = [`新增 ${report.accepted}`];
-  if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
-  if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
-  const detail = `${label}：${parts.join('，')}。`;
-  await succeed(captureSuccessNotice(label, `${parts.join(' · ')}，可在桌面端收件箱查看。`), detail);
+  await deliverCapture(payload, label, tabId, {
+    loadToken,
+    probeBridge,
+    sendCapture,
+    enqueueOffline,
+    afterQueue: scheduleOfflineAlarmIfNeeded,
+    clearToken,
+    checkLimits: checkPayloadLimits,
+    announce,
+  });
 }
 
 async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<void> {
@@ -363,17 +323,6 @@ async function succeed(notice: Notice, message: string, tabId?: number | null): 
 
 async function fail(notice: Notice, message: string, tabId: number | null): Promise<void> {
   await announce(notice, message, false, tabId);
-}
-
-/** 桌面端未开 / 连接中断：琥珀色警告角标 + 警告提示，绝不能显示绿色 ✓ */
-async function queueNotice(count: number, tabId: number | null): Promise<void> {
-  const notice = offlineQueuedNotice(count);
-  await announce(notice, notice.title + '：' + (notice.sub ?? ''), false, tabId);
-}
-
-async function remainUnpaired(tabId: number | null): Promise<void> {
-  const notice = unpairedNotice();
-  await announce(notice, notice.title + '：' + (notice.sub ?? ''), false, tabId);
 }
 
 async function showSaving(sub: string, tabId: number | null): Promise<void> {

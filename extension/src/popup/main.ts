@@ -36,6 +36,9 @@ interface State {
   images: CollectedPageImage[];
   scanned: boolean;
   scanning: boolean;
+  scanError: boolean;
+  pendingScan: boolean;
+  checking: boolean;
   saved: boolean;
   selected: Set<string>;
   folders: BridgeFolder[];
@@ -60,6 +63,9 @@ const state: State = {
   images: [],
   scanned: false,
   scanning: false,
+  scanError: false,
+  pendingScan: false,
+  checking: false,
   saved: false,
   selected: new Set(),
   folders: [],
@@ -291,8 +297,14 @@ function opCard(op: OpState): HTMLElement {
         },
       });
     }
-    if (op.suggestImages && capturable()) {
-      actions.push({ label: '改存精选图片', onClick: () => void switchTab('images') });
+    if (op.suggestImages && capturable() && state.tabView !== 'images') {
+      actions.push({
+        label: '改存精选图片',
+        onClick: () => {
+          setOp(null);
+          void switchTab('images');
+        },
+      });
     }
     return alertCard('err', op.title, op.detail, actions, true);
   }
@@ -365,11 +377,21 @@ function renderPageCard(): void {
   els.pageDomain.textContent = host || '—';
   const initial = (host.replace(/^www\./i, '').charAt(0) || 'F').toUpperCase();
   els.pageInitial.textContent = initial;
+  els.pageThumb.replaceChildren(els.pageInitial);
+  const favicon = state.tab?.favIconUrl;
+  if (favicon && /^(https?:|data:image\/)/i.test(favicon)) {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = favicon;
+    img.addEventListener('error', () => img.remove());
+    els.pageThumb.append(img);
+  }
   els.savedBadge.classList.toggle('hidden', !state.saved);
 }
 
 function renderTabs(): void {
   const showTabs = state.conn !== 'unpaired' && state.conn !== 'unsupported';
+  document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   els.mainContent.classList.toggle('hidden', !showTabs);
   const isArticle = state.tabView === 'article';
   els.tabArticle.classList.toggle('active', isArticle);
@@ -383,6 +405,8 @@ function renderTabs(): void {
 function renderImageSummary(): void {
   if (state.scanning) {
     els.imageSummary.textContent = '正在读取页面图片…';
+  } else if (state.scanError) {
+    els.imageSummary.textContent = '没能读取页面图片';
   } else if (!state.scanned) {
     els.imageSummary.textContent = '还没有扫描这个页面';
   } else if (state.images.length === 0) {
@@ -402,7 +426,7 @@ function updateControls(): void {
 
   els.pairBtn.disabled = state.busy;
   els.pairCode.disabled = state.busy;
-  els.recheckBtn.disabled = state.busy;
+  els.recheckBtn.disabled = state.busy || state.checking;
   els.unpairBtn.classList.toggle('hidden', !state.token);
   els.unpairBtn.disabled = state.busy;
   els.scanMoreBtn.disabled = blocked;
@@ -434,6 +458,19 @@ function renderAll(): void {
 function setBusy(busy: boolean): void {
   state.busy = busy;
   updateControls();
+  if (
+    !busy &&
+    state.pendingScan &&
+    state.tabView === 'images' &&
+    !state.scanned &&
+    !state.scanning &&
+    capturable() &&
+    state.conn !== 'unpaired' &&
+    state.conn !== 'unsupported'
+  ) {
+    state.pendingScan = false;
+    void scanImages({ scroll: false });
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -524,9 +561,11 @@ function showEmptyGrid(text: string): void {
 function renderGrid(): void {
   if (state.images.length === 0) {
     showEmptyGrid(
-      state.scanned
-        ? '没有发现可保存的图片（data:/blob: 图片与跟踪像素已忽略）。'
-        : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
+      state.scanError
+        ? '没能读取这个页面的图片，点提示里的「立即重试」再试一次。'
+        : state.scanned
+          ? '没有发现可保存的图片（data:/blob: 图片与跟踪像素已忽略）。'
+          : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
     );
     updateControls();
     return;
@@ -598,9 +637,30 @@ async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
   return tabs[0] ?? null;
 }
 
+let bridgeSeq = 0;
+let autoFlushing = false;
+
+/** 只刷新图库名 / 收件箱 / 文件夹，不重新探测端口，避免与自动同步互相触发。 */
+async function refreshStatusCounts(): Promise<void> {
+  if (state.port === null || !state.token) return;
+  const result = await fetchStatus(state.port, state.token);
+  if (!result.ok) return;
+  state.library = result.status.library;
+  state.inbox = result.status.inbox;
+  state.folders = result.status.folders;
+  state.tags = result.status.tags;
+  renderFoldersAndTags();
+  renderAll();
+}
+
 async function refreshBridgeState(): Promise<void> {
+  // 递增序号：并发触发（重新检测 / 配对 / 同步）时只采用最后一次请求的结果。
+  const seq = ++bridgeSeq;
   await refreshOfflineCount();
+  if (seq !== bridgeSeq) return;
+
   const probe = await probeBridge();
+  if (seq !== bridgeSeq) return;
   if (!probe.ok) {
     state.port = null;
     state.conn = 'not_running';
@@ -620,6 +680,7 @@ async function refreshBridgeState(): Promise<void> {
   }
 
   const result = await fetchStatus(probe.port, state.token);
+  if (seq !== bridgeSeq) return;
   if (!result.ok) {
     if (result.code === 'unauthorized') {
       await clearToken();
@@ -647,36 +708,47 @@ async function refreshBridgeState(): Promise<void> {
 
   if (capturable()) {
     const check = await checkUrl(probe.port, state.token, state.pageUrl);
+    if (seq !== bridgeSeq) return;
     state.saved = Boolean(check.ok && check.saved);
     els.savedBadge.classList.toggle('hidden', !state.saved);
   }
 
-  if (status.library && state.offlineCount > 0 && state.op === null) {
-    void chrome.runtime.sendMessage({ type: 'flush-offline' }).then(() => {
-      void refreshOfflineCount().then(() => {
+  if (status.library && state.offlineCount > 0 && state.op === null && !autoFlushing) {
+    autoFlushing = true;
+    void chrome.runtime
+      .sendMessage({ type: 'flush-offline' })
+      .then(async (res) => {
+        const synced = (res as { synced?: number } | undefined)?.synced ?? 0;
+        await refreshOfflineCount();
+        if (seq !== bridgeSeq) return;
         renderBanners();
         updateControls();
+        if (synced > 0) await refreshStatusCounts();
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        autoFlushing = false;
       });
-    });
   }
 }
 
 async function recheck(): Promise<void> {
-  if (state.busy) return;
+  if (state.busy || state.checking) return;
   if (!capturable()) {
     state.conn = 'unsupported';
     state.connNote = '';
     renderAll();
     return;
   }
-  els.recheckBtn.disabled = true;
+  state.checking = true;
   setOp(null);
   state.conn = 'checking';
   renderAll();
   try {
     await refreshBridgeState();
   } finally {
-    els.recheckBtn.disabled = false;
+    state.checking = false;
+    updateControls();
   }
 }
 
@@ -740,7 +812,7 @@ async function handleFlushOffline(): Promise<void> {
         },
         6000,
       );
-      await refreshBridgeState();
+      await refreshStatusCounts();
     } else {
       setOp({
         type: 'warn',
@@ -748,6 +820,12 @@ async function handleFlushOffline(): Promise<void> {
         detail: '桌面端仍未运行或尚未配对，内容会继续留在离线队列里。',
       });
     }
+  } catch {
+    setOp({
+      type: 'warn',
+      title: '同步没有完成',
+      detail: '与后台的连接中断了，稍后再点一次「立即同步」即可。',
+    });
   } finally {
     setBusy(false);
   }
@@ -761,8 +839,10 @@ async function switchTab(tab: TabView): Promise<void> {
   if (state.tabView === tab) return;
   state.tabView = tab;
   renderTabs();
-  if (tab === 'images' && !state.scanned) {
-    await scanImages({ scroll: false });
+  renderBanners();
+  if (tab === 'images' && !state.scanned && !state.scanning) {
+    if (state.busy) state.pendingScan = true;
+    else await scanImages({ scroll: false });
   }
 }
 
@@ -786,6 +866,8 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
   state.images = [];
   state.selected.clear();
   state.scanning = true;
+  state.scanError = false;
+  state.pendingScan = false;
   renderGrid();
   setBusy(true);
   try {
@@ -799,12 +881,16 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
     if (result?.pageUrl) state.pageUrl = result.pageUrl;
     if (result?.pageTitle) state.pageTitle = result.pageTitle;
     state.scanned = true;
+    state.scanError = false;
     state.selected = new Set(state.images.slice(0, MAX_IMAGES_PER_CAPTURE).map((img) => img.url));
     if (state.op?.type === 'saving') setOp(null);
     renderPageCard();
     renderGrid();
   } catch (error) {
-    state.scanned = true;
+    // 扫描失败不标记为「已扫描」，切回图片页或点「立即重试」都会重新尝试。
+    state.scanned = false;
+    state.scanError = true;
+    state.retry = () => scanImages(options);
     setOp({
       type: 'failed',
       title: '无法读取这个页面的图片',
@@ -824,7 +910,9 @@ function failWith(raw: unknown, title = '保存失败'): void {
   setOp({ type: 'failed', title, detail: copy.message, suggestImages: copy.suggestImages });
 }
 
-async function doCapture(payload: CapturePayload, label: string): Promise<boolean> {
+type CaptureOutcome = 'saved' | 'queued' | 'failed';
+
+async function doCapture(payload: CapturePayload, label: string): Promise<CaptureOutcome> {
   const token = state.token ?? (await loadToken());
   if (!token) {
     state.token = null;
@@ -832,13 +920,13 @@ async function doCapture(payload: CapturePayload, label: string): Promise<boolea
     state.connNote = '还没有完成配对，输入桌面端设置里的 6 位配对码即可保存。';
     state.op = null;
     renderAll();
-    return false;
+    return 'failed';
   }
 
   const limitIssue = checkPayloadLimits(payload);
   if (limitIssue) {
     failWith(limitIssue);
-    return false;
+    return 'failed';
   }
 
   setOp({ type: 'saving', title: '正在发送到 Fullfold…', detail: '内容正在写入本地图库。', progress: 0.9 });
@@ -853,7 +941,7 @@ async function doCapture(payload: CapturePayload, label: string): Promise<boolea
       detail: `Fullfold 桌面端没有响应（共 ${count} 条待同步），打开软件后会自动入库。`,
     });
     renderAll();
-    return true;
+    return 'queued';
   }
   state.port = probe.port;
 
@@ -869,7 +957,7 @@ async function doCapture(payload: CapturePayload, label: string): Promise<boolea
         detail: `共 ${count} 条待同步，桌面端恢复后会自动补存。`,
       });
       renderAll();
-      return true;
+      return 'queued';
     }
     if (result.code === 'unauthorized') {
       await clearToken();
@@ -878,10 +966,10 @@ async function doCapture(payload: CapturePayload, label: string): Promise<boolea
       state.connNote = '配对已失效，请重新输入桌面端设置里的 6 位配对码。';
       setOp(null);
       renderAll();
-      return false;
+      return 'failed';
     }
     failWith(result.message);
-    return false;
+    return 'failed';
   }
 
   const report = result.report;
@@ -892,7 +980,7 @@ async function doCapture(payload: CapturePayload, label: string): Promise<boolea
   state.saved = true;
   els.savedBadge.classList.remove('hidden');
   await refreshBridgeState();
-  return true;
+  return 'saved';
 }
 
 async function handleSaveImages(): Promise<void> {
@@ -931,16 +1019,22 @@ async function handleSaveImages(): Promise<void> {
         progress: total > 0 ? done / total : null,
       });
     });
-    const ok = await doCapture(payload, `已保存 ${list.length} 张图片`);
-    if (ok && truncated) {
-      setOp(
-        {
-          type: 'success',
-          title: `已保存 ${list.length} 张图片`,
-          detail: `单次上限 ${MAX_IMAGES_PER_CAPTURE} 张，其余图片未发送。`,
-        },
-        6500,
-      );
+    const outcome = await doCapture(payload, `已保存 ${list.length} 张图片`);
+    if (truncated) {
+      const limitNote = `单次最多 ${MAX_IMAGES_PER_CAPTURE} 张，超出的图片未发送。`;
+      if (outcome === 'saved') {
+        setOp(
+          {
+            type: 'success',
+            title: `已保存 ${list.length} 张图片`,
+            detail: limitNote,
+          },
+          6500,
+        );
+      } else if (outcome === 'queued' && state.op?.type === 'warn') {
+        // 离线暂存仍是警告态，只补充截断说明，绝不改成绿色成功。
+        setOp({ ...state.op, detail: `${state.op.detail} ${limitNote}` });
+      }
     }
   } catch (error) {
     failWith(error);

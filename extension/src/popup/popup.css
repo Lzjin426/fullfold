@@ -355,6 +355,10 @@ body {
 
 /* ---------- 主体 ---------- */
 
+body.unsupported-page .ext-body {
+  display: none;
+}
+
 .ext-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -450,6 +454,7 @@ body {
 }
 
 .page-thumb {
+  position: relative;
   width: 46px;
   height: 46px;
   border-radius: 8px;
@@ -467,6 +472,8 @@ body {
 }
 
 .page-thumb img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
