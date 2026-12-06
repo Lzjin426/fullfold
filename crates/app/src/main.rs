@@ -38,6 +38,8 @@ use gpui_kit::component::{h_flex, Theme, ThemeMode, VirtualListScrollHandle};
 use gpui_kit::*;
 
 use api::*;
+use ui::card_exit::CardExitTracker;
+use ui::skeleton::DelayedLoading;
 use bg::{Bg, Job, Msg};
 use motion::*;
 use palette::Palette;
@@ -592,6 +594,14 @@ pub(crate) struct AppView {
     pub thumb_faded: HashSet<ItemId>,
     pub roll_total: RollingNumber,
     pub view_fade: Tween,
+    /// 017 防闪烁加载状态机（300ms 延时 / 500ms 最短展示）。
+    pub loading: DelayedLoading,
+    /// 014 卡片离场状态机（最多 3 张标准动画，超出快速淡出）。
+    pub card_exit: CardExitTracker,
+    /// 离场期间延后本地列表刷新，保证动画能看完；数据本身已立即提交。
+    pub deferred_query: Option<(Instant, bool)>,
+    /// 最近一次列表查询失败原因（驱动空状态里的“重新加载”）。
+    pub load_error: Option<String>,
 
     pub dialog: Option<DialogState>,
     pub overlay: Option<PreviewState>,
@@ -812,6 +822,10 @@ impl AppView {
             thumb_faded: HashSet::new(),
             roll_total: RollingNumber::new(0),
             view_fade: Tween::new(1.0),
+            loading: DelayedLoading::new(),
+            card_exit: CardExitTracker::new(),
+            deferred_query: None,
+            load_error: None,
             dialog: None,
             overlay: None,
             reader: None,
@@ -1057,6 +1071,10 @@ impl AppView {
         self.editing = None;
         self.context_menu = None;
         self.undo_trash = None;
+        self.loading.reset();
+        self.card_exit.clear();
+        self.deferred_query = None;
+        self.load_error = None;
         self.collapsed_folders.clear();
         self.clip_focus_mode = false;
         self.clip_kind_filter = None;
@@ -1246,6 +1264,8 @@ impl AppView {
                 if generation == self.query_gen {
                     match page {
                         Ok(page) => {
+                            self.loading.finish(Instant::now());
+                            self.load_error = None;
                             self.total = page.total;
                             if boot_perf::enabled() {
                                 println!(
@@ -1341,7 +1361,11 @@ impl AppView {
                                 );
                             }
                         }
-                        Err(e) => self.show_notice(e),
+                        Err(e) => {
+                            self.loading.finish(Instant::now());
+                            self.load_error = Some(e.clone());
+                            self.show_notice(e);
+                        }
                     }
                 }
             }
@@ -1514,7 +1538,7 @@ impl AppView {
                     }
                     self.refresh_stats();
                     if self.edit_may_change_view() {
-                        self.request_query(false);
+                        self.defer_query_after_exit(false);
                     }
                 }
                 Err(e) => self.show_notice(e),
@@ -1523,12 +1547,15 @@ impl AppView {
                 Ok(()) => {
                     self.refresh_stats();
                     match what {
-                        "trash" | "restore" | "purge" | "empty_trash" => {
+                        "trash" => {
+                            self.defer_query_after_exit(true);
+                        }
+                        "restore" | "purge" | "empty_trash" => {
                             self.request_query(true);
                         }
                         "patch_many" => {
                             self.load_selection();
-                            self.request_query(false);
+                            self.defer_query_after_exit(false);
                         }
                         "delete_folder" => {
                             if let Some(del_id) = self.pending_deleted_folder.take() {
@@ -1790,6 +1817,12 @@ impl AppView {
             return;
         }
         let count = ids.len();
+        let exiting: Vec<String> = ids
+            .iter()
+            .filter(|id| self.items.iter().any(|i| &i.id == *id))
+            .cloned()
+            .collect();
+        self.card_exit.begin(exiting, Instant::now());
         self.undo_trash = Some(UndoTrash {
             ids: ids.clone(),
             at: Instant::now(),
@@ -1803,6 +1836,8 @@ impl AppView {
 
     pub fn undo_last_trash(&mut self, cx: &mut Context<Self>) {
         if let Some(u) = self.undo_trash.take() {
+            self.card_exit.cancel(&u.ids);
+            self.deferred_query = None;
             self.bg.send(Job::Restore(u.ids));
             self.show_notice("已撤回删除并恢复到图库".into());
             cx.notify();
@@ -1821,6 +1856,21 @@ impl AppView {
         if ids.is_empty() {
             return;
         }
+        let leaves_view = match &self.nav {
+            NavSel::Archived => status != ItemStatus::Archived,
+            NavSel::Trash => false,
+            NavSel::Inbox => status != ItemStatus::Inbox,
+            // 「全部 / 收藏 / 未读 / 文件夹 / 标签」等视图都排除已归档条目。
+            _ => status == ItemStatus::Archived,
+        };
+        if leaves_view {
+            let exiting: Vec<String> = ids
+                .iter()
+                .filter(|id| self.items.iter().any(|i| &i.id == *id))
+                .cloned()
+                .collect();
+            self.card_exit.begin(exiting, Instant::now());
+        }
         let patch = Patch {
             status: Some(status),
             ..Default::default()
@@ -1835,7 +1885,7 @@ impl AppView {
         }
         self.selection.clear();
         self.load_selection();
-        self.request_query(true);
+        self.defer_query_after_exit(true);
         self.show_notice(toast);
         cx.notify();
     }
@@ -2072,11 +2122,28 @@ impl AppView {
     pub fn request_query(&mut self, clear_selection: bool) {
         self.query_gen += 1;
         self.query_clear_on_apply = clear_selection;
+        self.deferred_query = None;
+        self.load_error = None;
+        self.loading.start(Instant::now());
         self.bg.send(Job::Query {
             generation: self.query_gen,
             filter: self.build_filter(),
             sort: self.sort,
         });
+    }
+
+    /// 数据已立即提交，但把本地列表刷新推迟到离场动画之后；
+    /// 没有卡片离场时直接立即查询。
+    fn defer_query_after_exit(&mut self, clear_selection: bool) {
+        if self.card_exit.active_count() > 0 {
+            let hold = ui::card_exit::EXIT_SHRINK_MS as u64 + 24;
+            self.deferred_query = Some((
+                Instant::now() + Duration::from_millis(hold),
+                clear_selection,
+            ));
+        } else {
+            self.request_query(clear_selection);
+        }
     }
 
     pub fn load_selection(&mut self) {
@@ -3382,6 +3449,16 @@ impl AppView {
             } else {
                 active = true;
             }
+        }
+
+        active |= self.loading.tick(now);
+        active |= self.card_exit.step(now);
+        if let Some((due, clear)) = self.deferred_query {
+            if now >= due {
+                self.deferred_query = None;
+                self.request_query(clear);
+            }
+            active = true;
         }
 
         if self.bg.busy() {

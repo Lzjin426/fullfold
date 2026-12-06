@@ -7,6 +7,9 @@ use crate::fake::{fmt_date_cn, fmt_size};
 use crate::motion::overlay_frame;
 use crate::palette::{alpha_mul, hex_to_hsla, mix, transparent};
 use crate::site_name;
+use crate::ui::card_exit::ExitVisual;
+use crate::ui::empty_state::{classify_empty_state, EmptyContext, EmptyStateSpec};
+use crate::ui::skeleton;
 use crate::ui::widgets::*;
 use crate::{
     AppSpace, AppView, DragItems, DragThumbGhost, NavSel, PopupKind, Sort, ViewMode,
@@ -127,7 +130,13 @@ impl AppView {
             .opacity(fade)
             .child(grid_area);
 
-        if empty {
+        let now = Instant::now();
+        let show_skeleton =
+            empty && self.loading.is_visible(now) && self.load_error.is_none() && self.lib.is_some();
+        let awaiting = empty && self.loading.is_pending() && self.load_error.is_none();
+        if show_skeleton {
+            body = body.child(self.render_skeleton(now));
+        } else if empty && !awaiting {
             body = body.child(self.render_empty_state(cx));
         }
 
@@ -385,108 +394,65 @@ impl AppView {
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        if self.has_active_filters() {
-            let hover = self.hover_value("empty:clear");
-            return div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_secondary)
-                        .child("没有符合当前筛选条件的素材"),
-                )
-                .child(
-                    div()
-                        .id("empty:clear")
-                        .h(px(30.))
-                        .px(px(14.))
-                        .rounded(px(15.))
-                        .bg(mix(p.accent, white(), 0.08 * hover))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(white())
-                        .child("清除全部筛选")
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("empty:clear", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.clear_all_filters(window, cx);
-                        })),
-                );
-        }
-
-        let (title, sub) = if self.nav == NavSel::Trash {
-            ("回收站是空的", "删除的素材会暂存在这里，支持随时恢复")
-        } else if self.nav == NavSel::Inbox {
-            ("收件箱清空了", "新截图和拖进来的图会先落在这里。")
-        } else if self.nav == NavSel::Archived {
-            ("归档是空的", "按 Shift+E 收起来的素材会放在这里。")
-        } else {
-            (
-                "这里还没有素材",
-                "拖入图片、点击 + 导入，或按 Cmd/Ctrl + V 粘贴",
-            )
+        let filter_count =
+            self.filter_colors.len() + self.filter_exts.len() + self.filter_tags.len();
+        let ctx = EmptyContext {
+            space: self.space,
+            nav: &self.nav,
+            total_in_space: self.counts.all + self.counts.archived + self.counts.trashed,
+            search_text: &self.search_text,
+            filter_count,
+            load_error: self.load_error.as_deref(),
         };
-        let mut empty = div()
+        let scene = classify_empty_state(&ctx);
+        let spec = EmptyStateSpec::page(scene, &ctx);
+        let hover = (
+            self.hover_value("empty:primary"),
+            self.hover_value("empty:secondary"),
+        );
+        crate::ui::empty_state::render_empty_state(&self.palette, &spec, hover, cx)
+    }
+
+    /// 017：与真实卡片同形的骨架层。仅在“超过 300ms 且当前没有旧数据”时由调用方挂载。
+    fn render_skeleton(&self, now: Instant) -> Div {
+        let p = self.palette;
+        let phase = skeleton::shimmer_phase(now);
+        let is_clips = self.space == AppSpace::Clips;
+        let mut layer = v_flex()
             .absolute()
             .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_secondary)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .child(sub),
-            );
-        if self.nav == NavSel::Inbox {
-            let hover = self.hover_value("empty:go-all");
-            empty = empty.child(
-                div()
-                    .id("empty:go-all")
-                    .mt(px(4.))
-                    .h(px(30.))
-                    .px(px(14.))
-                    .rounded(px(15.))
-                    .bg(mix(p.accent, white(), 0.08 * hover))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(white())
-                    .child("去全部看看")
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("empty:go-all", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.set_nav(NavSel::All, window, cx);
-                    })),
-            );
+            .gap(px(if is_clips { CLIP_CARD_GAP } else { GRID_GAP }))
+            .occlude();
+        if is_clips {
+            let w = self.avail_w.max(120.0);
+            let cover_h = Self::clip_cover_h(w);
+            let card_h = cover_h + 96.0;
+            for _ in 0..3 {
+                layer = layer.child(skeleton::skeleton_feed_card(&p, w, cover_h, card_h, phase));
+            }
+        } else {
+            match self.view_mode {
+                ViewMode::List => {
+                    for _ in 0..8 {
+                        layer = layer
+                            .child(skeleton::skeleton_list_row(&p, self.avail_w, 46.0, phase));
+                    }
+                }
+                _ => {
+                    let cols = self.cols.max(1);
+                    let tile_w = self.tile_w;
+                    let tile_h = (self.tile_scale * 0.84).clamp(130.0, 260.0);
+                    for _ in 0..4 {
+                        let mut row = h_flex().w_full().gap(px(GRID_GAP));
+                        for _ in 0..cols {
+                            row = row.child(skeleton::skeleton_tile(&p, tile_w, tile_h, phase));
+                        }
+                        layer = layer.child(row);
+                    }
+                }
+            }
         }
-        empty
+        layer
     }
 
     /// 顶部动态上下文横幅：回收站常驻操作栏 / 已选筛选条件条（优先于收件箱提示） / 收件箱处理条
@@ -913,6 +879,12 @@ impl AppView {
         let meta_line = format!("{site} · {date_short}");
         let drag_payload = self.make_drag_payload(&id, &item.title);
         let accent = p.accent;
+        let exit = self
+            .card_exit
+            .visual(&id, Instant::now())
+            .unwrap_or(ExitVisual::NONE);
+        let card_w = (self.avail_w * exit.scale).max(1.0);
+        let exit_dx = (self.avail_w - card_w) * 0.5;
 
         let card_bg = if selected {
             alpha_mul(p.accent, if p.is_dark { 0.16 } else { 0.09 })
@@ -929,8 +901,12 @@ impl AppView {
 
         let mut card = v_flex()
             .id(key.clone())
-            .w_full()
-            .h(px(card_h))
+            .w(px(card_w))
+            .h(px((card_h * exit.scale).max(1.0)))
+            .relative()
+            .left(px(exit_dx))
+            .top(px(exit.shift_y))
+            .opacity(exit.opacity)
             .rounded(px(10.))
             .bg(card_bg)
             .border_1()
@@ -1146,7 +1122,8 @@ impl AppView {
         let drag_h = height;
         let _ = window;
 
-        let inner_radius = if selected { 8.0 } else { 10.0 };
+        // 选中态外框 12 + 2.5px 内缩 → 内层 9.5，保证同心；普通态内外同为 10，避免白角渗边。
+        let inner_radius = if selected { 9.5 } else { 10.0 };
         let is_article = item.kind == ItemKind::Article;
         let article_meta = if is_article {
             self.article_meta_for(&id)
@@ -1314,11 +1291,20 @@ impl AppView {
             });
 
         let hover_shadow_a = if p.is_dark { 0.32 } else { 0.11 };
+        let exit = self
+            .card_exit
+            .visual(&id, Instant::now())
+            .unwrap_or(ExitVisual::NONE);
+        let exit_w = (self.tile_w * exit.scale).max(1.0);
+        let exit_h = (height * exit.scale).max(1.0);
+        let exit_dx = (self.tile_w - exit_w) * 0.5;
         div()
             .id(format!("tile-{id}"))
             .relative()
-            .w(px(self.tile_w))
-            .h(px(height))
+            .w(px(exit_w))
+            .h(px(exit_h))
+            .left(px(exit_dx))
+            .top(px(exit.shift_y))
             .rounded(px(if selected { 12. } else { 10. }))
             .when(selected, |d| {
                 d.bg(p.canvas)
@@ -1326,7 +1312,7 @@ impl AppView {
                     .border_2()
                     .border_color(p.accent)
             })
-            .opacity(fade)
+            .opacity(fade * exit.opacity)
             .when(hover > 0.01 && !selected, |d| {
                 d.shadow(vec![BoxShadow {
                     color: hsla(0., 0., 0., hover_shadow_a * hover),
@@ -1417,8 +1403,15 @@ impl AppView {
         };
         let _ = window;
 
+        let exit = self
+            .card_exit
+            .visual(&id, Instant::now())
+            .unwrap_or(ExitVisual::NONE);
         h_flex()
             .id(format!("listrow-{id}"))
+            .relative()
+            .top(px(exit.shift_y))
+            .opacity(exit.opacity)
             .w_full()
             .h(px(46.))
             .px(px(10.))
