@@ -27,6 +27,11 @@ const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 5] = [
     ("回收站", IconName::Trash, NavSel::Trash),
 ];
 
+/// 侧栏行统一左内边距、图标槽与图标/文字间距；三组行共用同一套轴线。
+const SIDEBAR_ROW_PAD: f32 = 10.0;
+const SIDEBAR_ICON_SLOT: f32 = 15.0;
+const SIDEBAR_ROW_GAP: f32 = 8.0;
+
 const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 5] = [
     ("收件箱", IconName::Inbox, NavSel::Inbox),
     ("全部", IconName::Images, NavSel::All),
@@ -56,13 +61,13 @@ impl AppView {
             .id(key.to_string())
             .h(px(31.))
             .flex_shrink_0()
-            .pl(px(10.0 + indent))
-            .pr(px(10.))
+            .pl(px(SIDEBAR_ROW_PAD + indent))
+            .pr(px(SIDEBAR_ROW_PAD))
             .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(SIDEBAR_ROW_GAP))
             .cursor_pointer()
     }
 
@@ -524,46 +529,48 @@ impl AppView {
                     name: name.clone(),
                 };
 
-                let chevron_slot = if *has_children {
-                    div()
-                        .id(format!("nav:fold-exp:{id}"))
-                        .w(px(16.))
-                        .h(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon_el(
-                            if is_collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            },
-                            11.,
-                            p.text_tertiary,
-                        ))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if !this.collapsed_folders.remove(&id_for_toggle) {
-                                    this.collapsed_folders.insert(id_for_toggle.clone());
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .into_any_element()
+                // 折叠箭头只在有子文件夹时占位，并放在名称右侧、数量左侧，
+                // 让所有行的左侧图标轴线与右侧数字列都保持对齐。
+                let chevron = if *has_children {
+                    Some(
+                        div()
+                            .id(format!("nav:fold-exp:{id}"))
+                            .w(px(18.))
+                            .h(px(20.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .child(icon_el(
+                                if is_collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                },
+                                11.,
+                                p.text_tertiary,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if !this.collapsed_folders.remove(&id_for_toggle) {
+                                        this.collapsed_folders.insert(id_for_toggle.clone());
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .into_any_element(),
+                    )
                 } else {
-                    // 无子文件夹也保留同宽箭头槽位，保证同级文件夹图标严格垂直对齐。
-                    div().w(px(16.)).h(px(20.)).into_any_element()
+                    None
                 };
 
                 scroll = scroll.child(
                     self.row_shell(&key, indent, selected, hover, fullscreen)
-                        .pl(px(6.0 + indent))
-                        .gap(px(5.))
-                        .child(chevron_slot)
-                        .child(icon_el(IconName::Folder, 15., tint))
+                        .child(icon_el(IconName::Folder, SIDEBAR_ICON_SLOT, tint))
                         .child(
                             div()
                                 .flex_1()
@@ -574,6 +581,7 @@ impl AppView {
                                 .text_ellipsis()
                                 .child(name.clone()),
                         )
+                        .children(chevron)
                         .when(*count > 0, |d| {
                             d.child(
                                 div()
@@ -738,11 +746,19 @@ impl AppView {
                 let fg = if selected { p.text } else { row_text_default };
                 scroll = scroll.child(
                     self.row_shell(&key, 0., selected, hover, fullscreen)
-                        .child(icon_el(
-                            IconName::Hash,
-                            13.,
-                            if selected { p.accent } else { p.text_tertiary },
-                        ))
+                        .child(
+                            div()
+                                .w(px(SIDEBAR_ICON_SLOT))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(
+                                    IconName::Hash,
+                                    13.,
+                                    if selected { p.accent } else { p.text_tertiary },
+                                )),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -938,5 +954,29 @@ impl AppView {
         }
 
         outer.child(inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP, SIDEBAR_ROW_PAD};
+
+    fn text_left(indent: f32) -> f32 {
+        SIDEBAR_ROW_PAD + indent + SIDEBAR_ICON_SLOT + SIDEBAR_ROW_GAP
+    }
+
+    #[::core::prelude::v1::test]
+    fn top_level_rows_share_one_text_axis() {
+        // 系统导航 / 顶级文件夹 / 标签：图标槽 15 + 间距 8 + 左内边距 10 = 33。
+        assert_eq!(text_left(0.0), 33.0);
+        assert_eq!(SIDEBAR_ICON_SLOT, 15.0);
+        assert_eq!(SIDEBAR_ROW_GAP, 8.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn nested_folders_indent_by_fourteen() {
+        assert_eq!(text_left(14.0), 47.0);
+        assert_eq!(text_left(28.0), 61.0);
+        assert!(text_left(14.0) > text_left(0.0));
     }
 }
