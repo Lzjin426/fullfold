@@ -8,11 +8,13 @@
 
 use gpui_kit::{hsla, rgb, Hsla};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "windows")]
+use std::sync::OnceLock;
 
 /// 用户在「外观与通用」里的「透明玻璃效果」开关（`settings.translucent_glass`）。
 ///
-/// 默认开启以保留 macOS 原生液态玻璃；关闭后 UI 所有玻璃渲染入口统一退回纯净实色，
-/// 即使在 macOS 上也不再暴露桌面背景。非 macOS 平台 `glass_enabled()` 恒为 false。
+/// 默认开启以保留 macOS 原生液态玻璃 / Windows 11 22H2+ Acrylic；关闭后 UI 所有玻璃渲染
+/// 入口统一退回纯净实色，不再暴露桌面背景。旧版 Windows 与 Linux 上 `glass_enabled()` 恒为 false。
 static TRANSLUCENT_GLASS: AtomicBool = AtomicBool::new(true);
 
 /// 写入用户开关（启动时与设置页切换时调用）。
@@ -126,14 +128,71 @@ pub fn alpha_mul(mut color: Hsla, factor: f32) -> Hsla {
 
 // ---------- 液态玻璃（Liquid Glass）视觉系统（对齐 Quiet.md 下沉式透明侧栏） ----------
 
-/// 当前平台是否启用原生系统毛玻璃（macOS 开启；Linux 与易卡顿的旧版 Windows 回退实色）。
-/// 用户关闭「透明玻璃效果」后，macOS 同样退回实色。
-pub fn glass_enabled() -> bool {
-    cfg!(target_os = "macos") && translucent_glass()
+/// Windows 11 22H2（build 22621）起才启用原生 Acrylic 玻璃；
+/// 旧版 Win10 / Win11 21H2 回退实色，避开亚克力拖窗卡顿。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn build_supports_glass(build: u32) -> bool {
+    build >= 22621
 }
 
-/// 窗口根层背景：macOS 非全屏时完全透明，直接暴露系统 `WindowBackgroundAppearance::Blurred`；
-/// 全屏或非玻璃平台回退纯净实色，避免全屏无壁纸时发黑发脏。
+#[cfg(target_os = "windows")]
+fn windows_build_number() -> u32 {
+    #[repr(C)]
+    struct RtlOsVersionInfoW {
+        dw_os_version_info_size: u32,
+        dw_major_version: u32,
+        dw_minor_version: u32,
+        dw_build_number: u32,
+        dw_platform_id: u32,
+        sz_csd_version: [u16; 128],
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut RtlOsVersionInfoW) -> i32;
+    }
+
+    let mut info = RtlOsVersionInfoW {
+        dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+        dw_major_version: 0,
+        dw_minor_version: 0,
+        dw_build_number: 0,
+        dw_platform_id: 0,
+        sz_csd_version: [0; 128],
+    };
+    // RtlGetVersion 返回 NTSTATUS（0 = STATUS_SUCCESS），不受应用清单兼容层影响。
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == 0 { info.dw_build_number } else { 0 }
+}
+
+/// 当前平台是否支持原生系统毛玻璃。
+///
+/// - macOS：支持（原生液态玻璃 / Blurred）；
+/// - Windows：仅 Windows 11 22H2+（build >= 22621），用 `RtlGetVersion` 真实内核版本判断；
+/// - 其他平台：不支持，保持纯净实色。
+pub fn platform_glass_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(target_os = "windows")]
+    {
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| build_supports_glass(windows_build_number()))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+/// 当前是否启用原生系统毛玻璃：平台支持且用户开关打开。
+pub fn glass_enabled() -> bool {
+    platform_glass_supported() && translucent_glass()
+}
+
+/// 窗口根层背景：macOS / Windows 11 22H2+ 非全屏时完全透明，直接暴露系统
+/// `WindowBackgroundAppearance::Blurred`；全屏或非玻璃平台回退纯净实色，避免全屏无壁纸时发黑发脏。
 pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
     if glass_enabled() && !fullscreen {
         transparent()
@@ -147,9 +206,15 @@ pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
 /// 侧栏的液态玻璃着色层：
 /// - macOS 原生 `NSGlassEffectView` 就绪时，浅色模式完全透明（0 遮挡，真实液态玻璃折射直接透出），
 ///   深色模式铺克制深色压底保证白字在亮壁纸上清晰可读（与 Quiet.md 相同策略）；
-/// - 旧版 macOS `Blurred` 铺极轻着色；全屏或非玻璃平台自动切为纯净实色。
+/// - 旧版 macOS `Blurred` 铺极轻着色；
+/// - Windows 11 22H2+ 的 Acrylic：铺一层克制的薄雾底色，让系统模糊柔和透出且不伤文字可读性；
+/// - 全屏、关闭开关或平台不支持时自动切为纯净实色。
 pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
-    if glass_enabled() && !fullscreen {
+    if !glass_enabled() || fullscreen {
+        return p.sidebar;
+    }
+    #[cfg(target_os = "macos")]
+    {
         if crate::native_glass::supported() {
             if p.is_dark {
                 with_alpha(0x161618, 0.72)
@@ -161,7 +226,17 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
         } else {
             with_alpha(0xFFFFFF, 0.10)
         }
-    } else {
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if p.is_dark {
+            with_alpha(0x161618, 0.82)
+        } else {
+            with_alpha(0xF3F3F5, 0.80)
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
         p.sidebar
     }
 }
@@ -328,7 +403,83 @@ pub fn folder_color(id: &str) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::concentric_radius;
+    use super::{build_supports_glass, concentric_radius};
+
+    #[test]
+    fn windows_build_gate_matches_win11_22h2() {
+        assert!(!build_supports_glass(22000)); // Windows 11 21H2
+        assert!(!build_supports_glass(22620)); // 22H2 前一个 build
+        assert!(build_supports_glass(22621)); // Windows 11 22H2 起
+        assert!(build_supports_glass(26100)); // Windows 11 24H2
+    }
+
+    mod glass {
+        use super::super::{
+            glass_enabled, glass_panel, platform_glass_supported, set_translucent_glass,
+            translucent_glass, Palette,
+        };
+        use std::sync::{Mutex, MutexGuard};
+
+        // 玻璃开关是进程级 AtomicBool，测试必须串行切换并恢复现场。
+        static LOCK: Mutex<()> = Mutex::new(());
+
+        fn lock() -> MutexGuard<'static, ()> {
+            LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        #[test]
+        fn glass_enabled_tracks_platform_and_switch() {
+            let _guard = lock();
+            let previous = translucent_glass();
+            set_translucent_glass(true);
+            assert_eq!(glass_enabled(), platform_glass_supported());
+            set_translucent_glass(false);
+            assert!(!glass_enabled());
+            set_translucent_glass(previous);
+        }
+
+        #[test]
+        fn panel_falls_back_to_solid_when_off_or_fullscreen() {
+            let _guard = lock();
+            let previous = translucent_glass();
+            let light = Palette::light();
+            let dark = Palette::dark();
+            set_translucent_glass(true);
+            assert_eq!(glass_panel(&light, true), light.sidebar);
+            assert_eq!(glass_panel(&dark, true), dark.sidebar);
+            set_translucent_glass(false);
+            assert_eq!(glass_panel(&light, false), light.sidebar);
+            assert_eq!(glass_panel(&dark, false), dark.sidebar);
+            set_translucent_glass(previous);
+        }
+
+        #[test]
+        fn panel_falls_back_on_unsupported_platform() {
+            let _guard = lock();
+            if platform_glass_supported() {
+                return;
+            }
+            let previous = translucent_glass();
+            let light = Palette::light();
+            set_translucent_glass(true);
+            assert_eq!(glass_panel(&light, false), light.sidebar);
+            set_translucent_glass(previous);
+        }
+
+        #[cfg(target_os = "windows")]
+        #[test]
+        fn windows_panel_uses_quiet_mist_tint() {
+            let _guard = lock();
+            let previous = translucent_glass();
+            set_translucent_glass(true);
+            let light = glass_panel(&Palette::light(), false);
+            let dark = glass_panel(&Palette::dark(), false);
+            assert!((light.a - 0.80).abs() < 1e-3);
+            assert!((dark.a - 0.82).abs() < 1e-3);
+            assert_ne!(light, dark);
+            set_translucent_glass(previous);
+        }
+    }
 
     #[test]
     fn concentric_radius_follows_outer_minus_padding() {

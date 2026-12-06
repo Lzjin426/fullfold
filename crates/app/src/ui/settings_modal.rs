@@ -878,7 +878,7 @@ impl AppView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
-                                    .child(if cfg!(target_os = "macos") {
+                                    .child(if crate::palette::platform_glass_supported() {
                                         "开启时侧栏透出桌面背景；关闭后整个窗口使用纯净不透明底色"
                                     } else {
                                         "当前系统不支持原生液态玻璃，窗口始终使用纯净不透明底色"
