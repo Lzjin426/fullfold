@@ -7,18 +7,17 @@
 //!    供布局在卡片消失后平滑补齐空位。
 //!
 //! 并发上限 3 张：超出的卡片降级为 120ms 快速淡出，避免大批量删除时“满屏乱飞”。
-//! 每张卡片都有硬超时清理，撤销时立即取消对应离场态，正常结束后零残留。
+//! 关键约束：淡出到 0 的条目会一直保留（`opacity = 0`）到新列表真正移除它为止，
+//! 绝不因为动画寿命先结束而让卡片以满透明度闪回；列表刷新时由
+//! [`CardExitTracker::retain_present`] 释放已移除条目，硬超时 900ms 兜底。
 
-use crate::palette::{alpha_mul, mix, Palette};
-use gpui_kit::*;
+use std::collections::HashSet;
 use std::time::Instant;
 
 /// 缩隐段时长。
 pub const EXIT_SHRINK_MS: f32 = 220.0;
 /// 弹簧补位段时长（420–520ms，取 480ms）。
 pub const EXIT_SETTLE_MS: f32 = 480.0;
-/// 单张卡片离场态的总时长上限（含弹簧段）。
-pub const EXIT_TOTAL_MS: u64 = 520;
 /// 降级快速淡出时长。
 pub const EXIT_FAST_MS: f32 = 120.0;
 /// 同时运行的标准离场动画上限。
@@ -52,10 +51,6 @@ impl ExitVisual {
         scale: 1.0,
         shift_y: 0.0,
     };
-
-    pub fn is_moving(self) -> bool {
-        self.opacity < 0.999 || self.scale < 0.999 || self.shift_y.abs() > 0.01
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,13 +129,29 @@ impl CardExitTracker {
         self.entries.clear();
     }
 
-    /// 推进并清理已结束的离场态；返回是否还有动画需要继续驱动。
-    pub fn step(&mut self, now: Instant) -> bool {
+    /// 新列表到达后：只保留“仍在新列表中”的离场条目（继续以 opacity 0 隐藏，
+    /// 等待下一次查询真正移除）；已不在列表中的条目立即释放。超过硬超时的也释放。
+    pub fn retain_present<'a, I>(&mut self, present: I, now: Instant)
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let present: HashSet<&str> = present.into_iter().collect();
         self.entries.retain(|e| {
-            let elapsed = now.duration_since(e.started).as_millis() as u64;
-            elapsed < EXIT_HARD_TIMEOUT_MS && elapsed < exit_lifetime_ms(e.mode)
+            present.contains(e.id.as_str())
+                && now.duration_since(e.started).as_millis() as u64 <= EXIT_HARD_TIMEOUT_MS
         });
-        !self.entries.is_empty()
+    }
+
+    /// 推进并清理硬超时条目；返回是否还有正在进行的可视动画需要继续驱动。
+    /// 淡出结束后返回 `false`（不再空转请求动画帧），但条目会保留到列表刷新，
+    /// 保证卡片保持不可见、不会闪回。
+    pub fn step(&mut self, now: Instant) -> bool {
+        self.entries
+            .retain(|e| now.duration_since(e.started).as_millis() as u64 <= EXIT_HARD_TIMEOUT_MS);
+        self.entries.iter().any(|e| {
+            let elapsed = now.duration_since(e.started).as_secs_f32() * 1000.0;
+            elapsed < fade_lifetime_ms(e.mode)
+        })
     }
 
     /// 当前时刻某张卡片的离场参数；不在离场中返回 `None`。
@@ -176,53 +187,20 @@ impl CardExitTracker {
     }
 }
 
-fn exit_lifetime_ms(mode: ExitMode) -> u64 {
+fn fade_lifetime_ms(mode: ExitMode) -> f32 {
     match mode {
-        ExitMode::Standard => EXIT_TOTAL_MS,
-        ExitMode::Fast => EXIT_FAST_MS as u64,
+        ExitMode::Standard => EXIT_SHRINK_MS,
+        ExitMode::Fast => EXIT_FAST_MS,
     }
-}
-
-/// 把离场参数落到卡片外框上：尺寸收缩（近似缩放）、上移与淡出。
-/// 调用方需在父级留出原槽位，避免布局在动画中重排。
-pub fn apply_exit(
-    div: Div,
-    visual: ExitVisual,
-    base_w: f32,
-    base_h: f32,
-    radius: f32,
-) -> Div {
-    let w = (base_w * visual.scale).max(1.0);
-    let h = (base_h * visual.scale).max(1.0);
-    let dx = (base_w - w) * 0.5;
-    div
-        .w(px(w))
-        .h(px(h))
-        .rounded(px(radius))
-        .relative()
-        .left(px(dx))
-        .top(px(visual.shift_y))
-        .opacity(visual.opacity)
-}
-
-/// 离场期间的卡片描边/底色：保持与主题一致，仅略微提亮避免“脏边”。
-pub fn exit_card_tint(p: &Palette, visual: ExitVisual) -> Hsla {
-    mix(p.raised, p.hover, (1.0 - visual.opacity).clamp(0.0, 1.0) * 0.5)
-}
-
-/// 骨架/占位在离场槽位里的柔灰衬底（只有 scale 明显缩小时才需要）。
-pub fn exit_slot_tint(p: &Palette, visual: ExitVisual) -> Hsla {
-    alpha_mul(p.subtle, (1.0 - visual.scale) * 2.0)
 }
 
 #[cfg(test)]
 mod tests {
     // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
     use super::{
-        exit_card_tint, exit_slot_tint, spring_settle, CardExitTracker, ExitMode, ExitVisual,
-        EXIT_HARD_TIMEOUT_MS, EXIT_MAX_CONCURRENT, EXIT_SHRINK_MS, EXIT_TOTAL_MS,
+        spring_settle, CardExitTracker, ExitMode, ExitVisual, EXIT_HARD_TIMEOUT_MS, EXIT_MAX_CONCURRENT,
+        EXIT_SHRINK_MS,
     };
-    use crate::palette::Palette;
     use std::time::{Duration, Instant};
 
     fn at(base: Instant, ms: u64) -> Instant {
@@ -292,27 +270,81 @@ mod tests {
     }
 
     #[test]
-    fn step_cleans_standard_and_fast_after_lifetime() {
+    fn fast_faded_card_stays_hidden_until_list_refresh() {
+        let t0 = Instant::now();
+        let mut tr = CardExitTracker::new();
+        tr.begin(ids(4), t0);
+        // 120ms 后已完全淡出，但条目不能提前释放，否则 120–244ms 会满透明度复活。
+        let v = tr.visual("item-3", at(t0, 300)).unwrap();
+        assert!(v.opacity <= 0.001);
+        assert!(!tr.step(at(t0, 300))); // 不再驱动帧
+        assert!(tr.is_active("item-3")); // 但保持隐藏
+        // 新列表真正移除它之后才释放。
+        tr.retain_present(["item-0", "item-1", "item-2"], at(t0, 230));
+        assert!(!tr.is_active("item-3"));
+    }
+
+    #[test]
+    fn burst_deletes_never_revive_before_refresh() {
+        let t0 = Instant::now();
+        let mut tr = CardExitTracker::new();
+        tr.begin(ids(4), t0);
+        // 连续快删：第二波在 100ms 后入队。
+        tr.begin(vec!["late".into()], at(t0, 100));
+        // 500ms 时所有卡片都已淡出，但任何一张都不能以满透明度复活。
+        for id in ["item-0", "item-1", "item-2", "item-3", "late"] {
+            let v = tr.visual(id, at(t0, 500)).unwrap();
+            assert!(v.opacity <= 0.001, "{id} 不应复活");
+        }
+        assert!(!tr.step(at(t0, 500)));
+        assert_eq!(tr.active_count(), 5);
+        // 新列表一次性移除全部条目后才释放。
+        tr.retain_present(std::iter::empty(), at(t0, 520));
+        assert_eq!(tr.active_count(), 0);
+    }
+
+    #[test]
+    fn standard_faded_card_stays_hidden_until_list_refresh() {
+        let t0 = Instant::now();
+        let mut tr = CardExitTracker::new();
+        tr.begin(vec!["a".into()], t0);
+        assert!(!tr.step(at(t0, 300)));
+        assert!(tr.is_active("a"));
+        assert!(tr.visual("a", at(t0, 300)).unwrap().opacity <= 0.001);
+        tr.retain_present(["b"], at(t0, 260));
+        assert!(!tr.is_active("a"));
+    }
+
+    #[test]
+    fn step_cleans_hard_timeout_entries() {
         let t0 = Instant::now();
         let mut tr = CardExitTracker::new();
         tr.begin(ids(4), t0);
         assert!(tr.step(at(t0, 100)));
         assert_eq!(tr.active_count(), 4);
-        // fast 卡片 120ms 后释放，standard 仍在。
-        assert!(tr.step(at(t0, 130)));
-        assert_eq!(tr.active_count(), 3);
-        assert!(!tr.step(at(t0, EXIT_TOTAL_MS)));
+        assert!(!tr.step(at(t0, EXIT_HARD_TIMEOUT_MS + 1)));
         assert_eq!(tr.active_count(), 0);
     }
 
     #[test]
-    fn hard_timeout_releases_stuck_entries() {
+    fn hard_timeout_releases_even_if_still_present() {
         let t0 = Instant::now();
         let mut tr = CardExitTracker::new();
         tr.begin(vec!["a".into()], t0);
-        // 即使时间跳变，也必须在硬超时后清零。
-        assert!(!tr.step(at(t0, EXIT_HARD_TIMEOUT_MS)));
+        tr.retain_present(["a"], at(t0, EXIT_HARD_TIMEOUT_MS + 1));
         assert_eq!(tr.active_count(), 0);
+    }
+
+    #[test]
+    fn retain_present_keeps_entries_that_are_still_listed() {
+        let t0 = Instant::now();
+        let mut tr = CardExitTracker::new();
+        tr.begin(vec!["a".into(), "b".into()], t0);
+        tr.retain_present(["a"], at(t0, 100));
+        assert!(tr.is_active("a"));
+        assert!(!tr.is_active("b"));
+        // a 仍在列表里：保持隐藏，等后续查询/硬超时再释放。
+        assert!(tr.visual("a", at(t0, 150)).unwrap().opacity < 1.0);
     }
 
     #[test]
@@ -362,22 +394,12 @@ mod tests {
     }
 
     #[test]
-    fn cancel_then_rebegin_is_allowed() {
+    fn visual_is_none_after_hard_timeout() {
         let t0 = Instant::now();
         let mut tr = CardExitTracker::new();
         tr.begin(vec!["a".into()], t0);
-        tr.cancel(&["a".into()]);
-        assert_eq!(tr.begin(vec!["a".into()], at(t0, 50)), 1);
-        assert!(tr.is_active("a"));
-    }
-
-    #[test]
-    fn visual_is_none_after_finished() {
-        let t0 = Instant::now();
-        let mut tr = CardExitTracker::new();
-        tr.begin(vec!["a".into()], t0);
-        let _ = tr.step(at(t0, EXIT_TOTAL_MS));
-        assert!(tr.visual("a", at(t0, EXIT_TOTAL_MS + 1)).is_none());
+        let _ = tr.step(at(t0, EXIT_HARD_TIMEOUT_MS + 1));
+        assert!(tr.visual("a", at(t0, EXIT_HARD_TIMEOUT_MS + 2)).is_none());
     }
 
     #[test]
@@ -386,18 +408,5 @@ mod tests {
         let mut tr = CardExitTracker::new();
         assert_eq!(tr.begin(vec![String::new()], t0), 0);
         assert_eq!(tr.active_count(), 0);
-    }
-
-    #[test]
-    fn unused_tint_helpers_stay_in_palette_range() {
-        // 仅做编译期覆盖，确保离场色仍由主题派生（不引入硬编码）。
-        let p = Palette::light();
-        let v = ExitVisual {
-            opacity: 0.5,
-            scale: 0.9,
-            shift_y: -2.0,
-        };
-        assert!(exit_card_tint(&p, v).a > 0.0);
-        assert!(exit_slot_tint(&p, v).a >= 0.0);
     }
 }

@@ -13,7 +13,7 @@ use crate::ui::skeleton;
 use crate::ui::widgets::*;
 use crate::{
     AppSpace, AppView, DragItems, DragThumbGhost, NavSel, PopupKind, Sort, ViewMode,
-    CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X, MASONRY_BAND,
+    CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X, MASONRY_BAND, TOP_BANNER_EXTRA_H, TOP_SAFE_H,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -414,19 +414,39 @@ impl AppView {
     }
 
     /// 017：与真实卡片同形的骨架层。仅在“超过 300ms 且当前没有旧数据”时由调用方挂载。
+    /// 相位以骨架首次展示的稳定时间点为原点，首行位置与 `rebuild_rows` 的顶部安全区一致。
     fn render_skeleton(&self, now: Instant) -> Div {
         let p = self.palette;
-        let phase = skeleton::shimmer_phase(now);
+        let origin = self.loading.shown_at().unwrap_or(now);
+        let phase = skeleton::shimmer_phase(origin, now);
         let is_clips = self.space == AppSpace::Clips;
+        let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
+        let top_h = if is_clips {
+            if self.has_top_banner() {
+                94.0
+            } else {
+                54.0
+            }
+        } else {
+            TOP_SAFE_H
+                + if self.has_top_banner() {
+                    TOP_BANNER_EXTRA_H
+                } else {
+                    0.0
+                }
+        };
         let mut layer = v_flex()
             .absolute()
             .inset_0()
+            .px(px(pad_x))
+            .pt(px(top_h))
+            .overflow_hidden()
             .gap(px(if is_clips { CLIP_CARD_GAP } else { GRID_GAP }))
             .occlude();
         if is_clips {
             let w = self.avail_w.max(120.0);
             let cover_h = Self::clip_cover_h(w);
-            let card_h = cover_h + 96.0;
+            let card_h = cover_h + 64.0;
             for _ in 0..3 {
                 layer = layer.child(skeleton::skeleton_feed_card(&p, w, cover_h, card_h, phase));
             }
@@ -816,7 +836,14 @@ impl AppView {
                         .h(px(row_tile_h + gap));
                     for ix in start..end {
                         let item = self.items[ix].clone();
-                        row = row.child(self.tile(ix, &item, row_tile_h, window, cx));
+                        // 固定外槽位：离场缩放只在槽内收，不会挤压/重叠右侧卡片。
+                        row = row.child(
+                            div()
+                                .w(px(self.tile_w))
+                                .h(px(row_tile_h))
+                                .flex_shrink_0()
+                                .child(self.tile(ix, &item, row_tile_h, window, cx)),
+                        );
                     }
                     out.push(row.into_any_element());
                 }
@@ -1122,8 +1149,9 @@ impl AppView {
         let drag_h = height;
         let _ = window;
 
-        // 选中态外框 12 + 2.5px 内缩 → 内层 9.5，保证同心；普通态内外同为 10，避免白角渗边。
-        let inner_radius = if selected { 9.5 } else { 10.0 };
+        // 选中态：外框 12 − 2px 描边 − 2.5px 垫 = 7.5，取 8.0 与既有视觉一致；
+        // 普通态内外同为 10，避免圆角抗锯齿白角渗边。
+        let inner_radius = if selected { 8.0 } else { 10.0 };
         let is_article = item.kind == ItemKind::Article;
         let article_meta = if is_article {
             self.article_meta_for(&id)

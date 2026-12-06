@@ -121,8 +121,10 @@ pub struct EmptyStateSpec {
     pub description: String,
     pub primary: Option<&'static str>,
     pub secondary: Option<&'static str>,
-    /// 主按钮是否为“导入本地图片”；否则主按钮是“去全部看看”之类的轻导航。
+    /// 主按钮是否为“导入本地图片”（仅图库首屏）。
     pub primary_imports: bool,
+    /// 主按钮是否为“连接浏览器插件”（剪藏首屏：只收文章，不引导导入本地图片）。
+    pub primary_connect: bool,
 }
 
 fn short_query(text: &str) -> String {
@@ -143,25 +145,34 @@ impl EmptyStateSpec {
         } else {
             "图片"
         };
-        let (glyph, title, description, primary, secondary, primary_imports) = match scene {
-            EmptyScene::FirstRun => (
-                EmptyGlyph::MiniCards,
-                format!("还没有{kind_label}"),
-                if ctx.space == AppSpace::Clips {
-                    "从浏览器插件收进来，或导入本地图片，开始你的第一份收藏。".to_string()
-                } else {
-                    "把图片拖进来，或导入本地文件夹，随时找回每一张素材。".to_string()
-                },
-                Some("导入本地图片"),
-                Some("连接浏览器插件"),
-                true,
-            ),
+        let (glyph, title, description, primary, secondary, primary_imports, primary_connect) = match scene {
+            EmptyScene::FirstRun => {
+                let clips = ctx.space == AppSpace::Clips;
+                (
+                    EmptyGlyph::MiniCards,
+                    format!("还没有{kind_label}"),
+                    if clips {
+                        "从浏览器插件收进来，剪藏会按时间排列。".to_string()
+                    } else {
+                        "把图片拖进来，或导入本地文件夹，随时找回每一张素材。".to_string()
+                    },
+                    if clips {
+                        Some("连接浏览器插件")
+                    } else {
+                        Some("导入本地图片")
+                    },
+                    if clips { None } else { Some("连接浏览器插件") },
+                    !clips,
+                    clips,
+                )
+            }
             EmptyScene::InboxClear => (
                 EmptyGlyph::Check,
                 "收件箱已全部清空".to_string(),
                 "新截图和拖进来的内容会先落在这里，处理完就回到干净状态。".to_string(),
                 None,
                 None,
+                false,
                 false,
             ),
             EmptyScene::TrashEmpty => (
@@ -170,6 +181,7 @@ impl EmptyStateSpec {
                 "删除的素材会暂存在这里，需要时可以随时恢复。".to_string(),
                 None,
                 None,
+                false,
                 false,
             ),
             EmptyScene::NoResults => {
@@ -193,6 +205,7 @@ impl EmptyStateSpec {
                     None,
                     Some("清空筛选"),
                     false,
+                    false,
                 )
             }
             EmptyScene::EmptyFolder => (
@@ -202,6 +215,7 @@ impl EmptyStateSpec {
                 None,
                 None,
                 false,
+                false,
             ),
             EmptyScene::EmptyTag => (
                 EmptyGlyph::Tag,
@@ -209,6 +223,7 @@ impl EmptyStateSpec {
                 "在素材上添加这个标签后，就会出现在这里。".to_string(),
                 None,
                 None,
+                false,
                 false,
             ),
             EmptyScene::EmptyArchive => (
@@ -218,6 +233,7 @@ impl EmptyStateSpec {
                 None,
                 None,
                 false,
+                false,
             ),
             EmptyScene::LoadError => (
                 EmptyGlyph::Warning,
@@ -226,6 +242,7 @@ impl EmptyStateSpec {
                 None,
                 Some("重新加载"),
                 false,
+                false,
             ),
             EmptyScene::Generic => (
                 EmptyGlyph::Sparkle,
@@ -233,6 +250,7 @@ impl EmptyStateSpec {
                 "换一个位置看看，或导入新的素材。".to_string(),
                 None,
                 None,
+                false,
                 false,
             ),
         };
@@ -245,6 +263,7 @@ impl EmptyStateSpec {
             primary,
             secondary,
             primary_imports,
+            primary_connect,
         }
     }
 
@@ -398,6 +417,7 @@ fn primary_button(
 ) -> Stateful<Div> {
     let pressed = 1.0 - 0.08 * hover;
     let import = spec.primary_imports;
+    let connect = spec.primary_connect;
     div()
         .id("empty:primary")
         .h(px(if spec.size == EmptyStateSize::Card {
@@ -418,6 +438,8 @@ fn primary_button(
         .child(icon_el(
             if import {
                 IconName::Plus
+            } else if connect {
+                IconName::Globe
             } else {
                 IconName::Inbox
             },
@@ -430,7 +452,9 @@ fn primary_button(
             cx.notify();
         }))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            if import {
+            if connect {
+                this.open_settings(SettingsTab::Extension, cx);
+            } else if import {
                 let target = this.current_folder_id();
                 cx.spawn(async move |this, cx| {
                     let picked: Vec<std::path::PathBuf> = rfd::AsyncFileDialog::new()
@@ -535,6 +559,7 @@ pub fn render_empty_state(
     let mut text = v_flex()
         .items_center()
         .gap(px(5.))
+        .min_w(px(0.))
         .max_w(px(360.))
         .child(
             div()
@@ -556,7 +581,7 @@ pub fn render_empty_state(
                 .child(spec.description.clone()),
         );
 
-    let mut actions = h_flex().gap(px(6.));
+    let mut actions = h_flex().gap(px(6.)).flex_wrap().justify_center();
     if spec.primary.is_some() || spec.secondary.is_some() {
         if let Some(label) = spec.primary {
             actions = actions.child(primary_button(label, spec, p, hover.0, cx));
@@ -593,6 +618,7 @@ pub fn render_empty_state(
     div()
         .absolute()
         .inset_0()
+        .px(px(20.))
         .flex()
         .flex_col()
         .items_center()
@@ -691,6 +717,25 @@ mod tests {
         assert_eq!(spec.primary, Some("导入本地图片"));
         assert_eq!(spec.secondary, Some("连接浏览器插件"));
         assert!(spec.primary_imports);
+        assert!(!spec.primary_connect);
+    }
+
+    #[test]
+    fn clips_first_run_uses_connect_as_primary() {
+        let c = EmptyContext {
+            space: AppSpace::Clips,
+            nav: &NavSel::All,
+            total_in_space: 0,
+            search_text: "",
+            filter_count: 0,
+            load_error: None,
+        };
+        let spec = EmptyStateSpec::page(classify_empty_state(&c), &c);
+        assert_eq!(spec.primary, Some("连接浏览器插件"));
+        assert!(spec.primary_connect);
+        assert!(!spec.primary_imports);
+        assert!(spec.secondary.is_none());
+        assert!(!spec.description.contains("导入本地图片"));
     }
 
     #[test]

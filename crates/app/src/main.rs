@@ -599,7 +599,10 @@ pub(crate) struct AppView {
     /// 014 卡片离场状态机（最多 3 张标准动画，超出快速淡出）。
     pub card_exit: CardExitTracker,
     /// 离场期间延后本地列表刷新，保证动画能看完；数据本身已立即提交。
-    pub deferred_query: Option<(Instant, bool)>,
+    /// (到期时间, 是否清选区, 挂起时的视图代际)
+    pub deferred_query: Option<(Instant, bool, u64)>,
+    /// 视图上下文代际：切换空间/导航/筛选/搜索时递增，丢弃上一视图的迟到刷新。
+    pub view_gen: u64,
     /// 最近一次列表查询失败原因（驱动空状态里的“重新加载”）。
     pub load_error: Option<String>,
 
@@ -825,6 +828,7 @@ impl AppView {
             loading: DelayedLoading::new(),
             card_exit: CardExitTracker::new(),
             deferred_query: None,
+            view_gen: 0,
             load_error: None,
             dialog: None,
             overlay: None,
@@ -965,6 +969,7 @@ impl AppView {
         if self.space == AppSpace::Clips && next == AppSpace::Gallery {
             self.queue_reader_image_releases();
         }
+        self.break_view_motion();
         self.space = next;
         self.clip_focus_mode = false;
         self.context_menu = None;
@@ -1072,8 +1077,7 @@ impl AppView {
         self.context_menu = None;
         self.undo_trash = None;
         self.loading.reset();
-        self.card_exit.clear();
-        self.deferred_query = None;
+        self.break_view_motion();
         self.load_error = None;
         self.collapsed_folders.clear();
         self.clip_focus_mode = false;
@@ -1105,8 +1109,9 @@ impl AppView {
             self.settings.remember(&info.root.display().to_string());
             self.save_preferences();
         }
-        self.request_query(true);
+        // 先取计数再查列表：后台 FIFO 保证计数先到，避免全归档库闪一帧首次空库。
         self.refresh_stats();
+        self.request_query(true);
         self.start_bridge(&info.root, &info.id);
         if let Some(w) = &mut self.welcome {
             w.closing = true;
@@ -1276,6 +1281,11 @@ impl AppView {
                                 );
                             }
                             self.items = Rc::new(page.items);
+                            // 新列表已到达：仍在列表里的离场条目继续隐藏等待下次刷新，
+                            // 已被移除的条目立即释放，避免淡出结束后满透明度复活。
+                            let present: HashSet<&str> =
+                                self.items.iter().map(|i| i.id.as_str()).collect();
+                            self.card_exit.retain_present(present, Instant::now());
                             self.roll_total.set(self.total);
                             if self.query_clear_on_apply {
                                 self.selection.clear();
@@ -1364,6 +1374,7 @@ impl AppView {
                         Err(e) => {
                             self.loading.finish(Instant::now());
                             self.load_error = Some(e.clone());
+                            self.card_exit.clear();
                             self.show_notice(e);
                         }
                     }
@@ -1538,7 +1549,7 @@ impl AppView {
                     }
                     self.refresh_stats();
                     if self.edit_may_change_view() {
-                        self.defer_query_after_exit(false);
+                        self.defer_query_after_exit();
                     }
                 }
                 Err(e) => self.show_notice(e),
@@ -1548,14 +1559,14 @@ impl AppView {
                     self.refresh_stats();
                     match what {
                         "trash" => {
-                            self.defer_query_after_exit(true);
+                            self.defer_query_after_exit();
                         }
                         "restore" | "purge" | "empty_trash" => {
                             self.request_query(true);
                         }
                         "patch_many" => {
                             self.load_selection();
-                            self.defer_query_after_exit(false);
+                            self.defer_query_after_exit();
                         }
                         "delete_folder" => {
                             if let Some(del_id) = self.pending_deleted_folder.take() {
@@ -1885,7 +1896,7 @@ impl AppView {
         }
         self.selection.clear();
         self.load_selection();
-        self.defer_query_after_exit(true);
+        self.defer_query_after_exit();
         self.show_notice(toast);
         cx.notify();
     }
@@ -2133,17 +2144,27 @@ impl AppView {
     }
 
     /// 数据已立即提交，但把本地列表刷新推迟到离场动画之后；
-    /// 没有卡片离场时直接立即查询。
-    fn defer_query_after_exit(&mut self, clear_selection: bool) {
-        if self.card_exit.active_count() > 0 {
-            let hold = ui::card_exit::EXIT_SHRINK_MS as u64 + 24;
-            self.deferred_query = Some((
-                Instant::now() + Duration::from_millis(hold),
-                clear_selection,
-            ));
-        } else {
-            self.request_query(clear_selection);
+    /// - 统一 `clear_selection = false`：只按新列表 retain 仍有效的选中项，绝不误清用户新选区；
+    /// - 已有挂起刷新时保留更早的到期时间，连续快删不会无限推迟第一张卡的收拢；
+    /// - 挂上视图代际，切视图后到期的刷新直接丢弃。
+    fn defer_query_after_exit(&mut self) {
+        if self.card_exit.active_count() == 0 {
+            self.request_query(false);
+            return;
         }
+        let hold = ui::card_exit::EXIT_SHRINK_MS as u64 + 24;
+        let due = Instant::now() + Duration::from_millis(hold);
+        match self.deferred_query {
+            Some((existing, _, generation)) if generation == self.view_gen && existing <= due => {}
+            _ => self.deferred_query = Some((due, false, self.view_gen)),
+        }
+    }
+
+    /// 切空间 / 导航 / 筛选 / 搜索历史时统一断开上一视图的离场与延迟刷新。
+    fn break_view_motion(&mut self) {
+        self.view_gen = self.view_gen.wrapping_add(1);
+        self.card_exit.clear();
+        self.deferred_query = None;
     }
 
     pub fn load_selection(&mut self) {
@@ -2726,6 +2747,7 @@ impl AppView {
         self.search_open = false;
         self.search_focused = false;
         self.search_dirty_at = None;
+        self.break_view_motion();
         let had = !self.search_text.trim().is_empty();
         self.search_text.clear();
         let input = self.search.clone();
@@ -2739,6 +2761,7 @@ impl AppView {
     }
 
     pub fn clear_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.break_view_motion();
         self.filter_colors.clear();
         self.filter_exts.clear();
         self.filter_tags.clear();
@@ -2755,6 +2778,7 @@ impl AppView {
 
     pub fn set_nav(&mut self, nav: NavSel, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu = None;
+        self.break_view_motion();
         self.nav = nav;
         self.reset_scroll_pending = true;
         self.request_query(true);
@@ -2806,6 +2830,7 @@ impl AppView {
         let Some(snap) = self.hist.get(ix).cloned() else {
             return;
         };
+        self.break_view_motion();
         self.nav = snap.nav;
         self.search_text = snap.text.clone();
         self.sort = snap.sort;
@@ -3451,12 +3476,16 @@ impl AppView {
             }
         }
 
-        active |= self.loading.tick(now);
+        let can_show_skeleton =
+            self.items.is_empty() && self.load_error.is_none() && self.lib.is_some();
+        active |= self.loading.tick(now, can_show_skeleton);
         active |= self.card_exit.step(now);
-        if let Some((due, clear)) = self.deferred_query {
+        if let Some((due, clear, generation)) = self.deferred_query {
             if now >= due {
                 self.deferred_query = None;
-                self.request_query(clear);
+                if generation == self.view_gen {
+                    self.request_query(clear);
+                }
             }
             active = true;
         }
