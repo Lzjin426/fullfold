@@ -44,6 +44,9 @@ pub(crate) struct QuietExportDialog {
     pub title_input: Entity<InputState>,
     pub search_input: Entity<InputState>,
     pub search_text: String,
+    /// 标题框 / 搜索框是否持有焦点：裸 Enter 不误触导出的判定依据。
+    pub title_focused: bool,
+    pub search_focused: bool,
     pub _subs: Vec<Subscription>,
     pub cli_bin: Option<PathBuf>,
     pub loading_libs: bool,
@@ -88,6 +91,22 @@ pub(crate) fn can_close(exporting: bool) -> bool {
     !exporting
 }
 
+/// Enter 是否应当提交导出：
+/// - 导出中 / 内联新建目录未收口 → 一律不提交；
+/// - `Cmd/Ctrl+Enter` 总是提交；
+/// - 裸 Enter 只在没有输入框持有焦点时提交，避免搜索框/输入法选词被误触发。
+pub(crate) fn enter_submits(
+    cmd: bool,
+    input_focused: bool,
+    exporting: bool,
+    new_folder_open: bool,
+) -> bool {
+    if exporting || new_folder_open {
+        return false;
+    }
+    cmd || !input_focused
+}
+
 pub(crate) fn normalize_query(q: &str) -> String {
     q.trim().to_lowercase()
 }
@@ -107,17 +126,22 @@ pub(crate) fn pick_default_library(
         .map(|l| l.name.clone())
 }
 
-/// 切换库：清空陈旧报错与旧目录树，先把选中目标落到新库根。
+/// 切换库：同步 `selected_lib`，清空陈旧报错与旧目录树，把选中目标落到新库根。
+///
+/// `selected_lib` 必须一起切换，否则 `handle_quiet_folders` 会认为回包属于旧库而丢弃，
+/// 目录列表将永远停在加载态。
 pub(crate) fn begin_library_switch(
     error: &mut Option<String>,
     folders: &mut Vec<QuietFolder>,
     loading_folders: &mut bool,
+    selected_lib: &mut String,
     selected_folder: &mut String,
     library: &str,
 ) {
     *error = None;
     folders.clear();
     *loading_folders = true;
+    *selected_lib = library.to_string();
     *selected_folder = library.to_string();
 }
 
@@ -255,6 +279,7 @@ fn folder_row(
     active: bool,
     hover: f32,
     root: bool,
+    locked: bool,
 ) -> Stateful<Div> {
     h_flex()
         .id(key.to_string())
@@ -270,7 +295,7 @@ fn folder_row(
             alpha_mul(p.hover, hover)
         })
         .items_center()
-        .cursor_pointer()
+        .when(!locked, |d| d.cursor_pointer())
         .child(icon_el(
             if root { IconName::Folders } else { IconName::Folder },
             13.,
@@ -329,14 +354,33 @@ impl AppView {
         });
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("筛选 Quiet 文件夹（支持关键词）…"));
-        let search_sub = cx.subscribe_in(&search_input, window, |this, ent, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let v = ent.read(cx).value().to_string();
-                if let Some(q) = &mut this.quiet_dialog {
-                    q.search_text = v;
-                }
-                cx.notify();
+        let title_sub = cx.subscribe_in(&title_input, window, |this, _ent, ev: &InputEvent, _, cx| {
+            let focused = match ev {
+                InputEvent::Focus => true,
+                InputEvent::Blur => false,
+                _ => return,
+            };
+            if let Some(q) = &mut this.quiet_dialog {
+                q.title_focused = focused;
             }
+            cx.notify();
+        });
+        let search_sub = cx.subscribe_in(&search_input, window, |this, ent, ev: &InputEvent, _, cx| {
+            let Some(q) = &mut this.quiet_dialog else {
+                return;
+            };
+            match ev {
+                InputEvent::Change => {
+                    // 导出途中不接受筛选词变更，避免视觉上与已提交任务不一致。
+                    if !q.exporting {
+                        q.search_text = ent.read(cx).value().to_string();
+                    }
+                }
+                InputEvent::Focus => q.search_focused = true,
+                InputEvent::Blur => q.search_focused = false,
+                _ => return,
+            }
+            cx.notify();
         });
 
         self.quiet_dialog = Some(QuietExportDialog {
@@ -344,7 +388,9 @@ impl AppView {
             title_input,
             search_input,
             search_text: String::new(),
-            _subs: vec![search_sub],
+            title_focused: false,
+            search_focused: false,
+            _subs: vec![title_sub, search_sub],
             cli_bin: None,
             loading_libs: true,
             loading_folders: false,
@@ -376,18 +422,23 @@ impl AppView {
         self.quiet_dialog = None;
     }
 
-    /// 分层键盘处理：`escape` 关内联输入 / 关弹窗，`enter` 提交导出。
-    /// 返回 `true` 表示按键已被弹窗消费。
+    /// 分层键盘处理：`escape` 关内联输入 / 关弹窗；`enter` 按 `enter_submits` 规则提交。
+    /// 返回 `true` 表示按键已被弹窗消费（捕获阶段据此停掉冒泡）。
     pub fn handle_quiet_dialog_key(
         &mut self,
         key: &str,
+        cmd: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((exporting, new_folder_open)) = self
-            .quiet_dialog
-            .as_ref()
-            .map(|q| (q.exporting, q.new_folder_input.is_some()))
+        let Some((exporting, new_folder_open, input_focused)) =
+            self.quiet_dialog.as_ref().map(|q| {
+                (
+                    q.exporting,
+                    q.new_folder_input.is_some(),
+                    q.title_focused || q.search_focused,
+                )
+            })
         else {
             return false;
         };
@@ -402,10 +453,13 @@ impl AppView {
                 true
             }
             "enter" => {
-                if !exporting && !new_folder_open {
+                if enter_submits(cmd, input_focused, exporting, new_folder_open) {
                     self.submit_quiet_export(window, cx);
+                    true
+                } else {
+                    // 交给输入框自己处理（中文输入法选词、内联新建目录的 Enter）。
+                    false
                 }
-                true
             }
             _ => false,
         }
@@ -440,14 +494,14 @@ impl AppView {
                 q.cli_bin = Some(bin.clone());
                 q.libraries = libs.clone();
                 if libs.is_empty() {
-                    q.error = Some("Quiet.md 当前没有打开任何库，请先在 Quiet 里添加文件夹。".into());
+                    q.error = Some("Quiet 当前没有打开任何库，请先在 Quiet 里添加文件夹。".into());
                     return;
                 }
                 let Some(chosen) =
                     pick_default_library(&libs, Some(q.selected_lib.as_str()))
                 else {
                     q.error = Some(
-                        "Quiet.md 的库目录当前都不可用（可能已被移动或删除），请先在 Quiet 里确认库位置。"
+                        "Quiet 的库目录当前都不可用（可能已被移动或删除），请先在 Quiet 里确认库位置。"
                             .into(),
                     );
                     return;
@@ -658,7 +712,12 @@ impl AppView {
             .as_ref()
             .map(|qd| qd.title_input.read(cx).value().to_string());
         let job = self.quiet_dialog.as_mut().and_then(|qd| {
-            if qd.exporting || qd.creating_folder || qd.loading_libs || qd.loading_folders {
+            if qd.exporting
+                || qd.creating_folder
+                || qd.new_folder_input.is_some()
+                || qd.loading_libs
+                || qd.loading_folders
+            {
                 return None;
             }
             let bin = qd.cli_bin.clone()?;
@@ -698,11 +757,13 @@ impl AppView {
         let selected_folder = q.selected_folder.clone();
         let folders = q.folders.clone();
         let search_input = q.search_input.clone();
+        let search_text = q.search_text.clone();
         let search_kw = normalize_query(&q.search_text);
         let new_folder_inp = q.new_folder_input.as_ref().map(|(i, _)| i.clone());
 
         let card = || {
             v_flex()
+                .flex_shrink_0()
                 .rounded(px(RADIUS_CARD))
                 .bg(p.subtle)
                 .border_1()
@@ -904,7 +965,7 @@ impl AppView {
                         this.set_hover_target(&key2, if *hov { 1. } else { 0. });
                         cx.notify();
                     }));
-                if available {
+                if available && !exporting {
                     pill = pill
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -916,9 +977,13 @@ impl AppView {
                                     &mut qd.error,
                                     &mut qd.folders,
                                     &mut qd.loading_folders,
+                                    &mut qd.selected_lib,
                                     &mut qd.selected_folder,
                                     &lname,
                                 );
+                                // 切库会换掉父目录上下文：未提交的内联新建一并收口。
+                                qd.new_folder_input = None;
+                                qd.creating_folder = false;
                                 qd.cli_bin.clone().map(|bin| Job::QuietLoadFolders {
                                     bin,
                                     library: lname.clone(),
@@ -949,14 +1014,39 @@ impl AppView {
             .border_1()
             .border_color(p.border)
             .items_center()
-            .child(icon_el(IconName::Search, 13., p.text_tertiary))
-            .child(
+            .child(icon_el(IconName::Search, 13., p.text_tertiary));
+        if exporting {
+            let empty = search_text.trim().is_empty();
+            let shown = if empty {
+                "筛选 Quiet 文件夹（支持关键词）…".to_string()
+            } else {
+                search_text.clone()
+            };
+            search_row = search_row.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.5))
+                            .text_color(if empty { p.text_tertiary } else { p.text_secondary })
+                            .child(shown),
+                    ),
+            );
+        } else {
+            search_row = search_row.child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .child(Input::new(&search_input).appearance(false)),
             );
-        if !search_kw.is_empty() {
+        }
+        if !search_kw.is_empty() && !exporting {
             search_row = search_row.child(
                 div()
                     .id("qd:search-clear")
@@ -989,7 +1079,7 @@ impl AppView {
         let mut new_btn = div()
             .id("qd:new-folder")
             .flex_shrink_0()
-            .h(px(26.))
+            .h(px(32.))
             .px(px(9.))
             .gap(px(4.))
             .rounded(px(RADIUS_CHIP))
@@ -1053,8 +1143,7 @@ impl AppView {
                 confirm = confirm
                     .bg(p.hover)
                     .border_color(p.border)
-                    .text_color(p.text_tertiary)
-                    .cursor_pointer();
+                    .text_color(p.text_tertiary);
             }
             card = card.child(
                 v_flex()
@@ -1092,6 +1181,13 @@ impl AppView {
                                         cx.notify();
                                     }))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if this
+                                            .quiet_dialog
+                                            .as_ref()
+                                            .is_some_and(|q| q.exporting)
+                                        {
+                                            return;
+                                        }
                                         this.cancel_quiet_new_folder();
                                         cx.notify();
                                     })),
@@ -1183,6 +1279,7 @@ impl AppView {
                         active,
                         h,
                         true,
+                        exporting,
                     )
                     .on_hover(cx.listener(|this, hov: &bool, _, cx| {
                         this.set_hover_target("qd:fld:root", if *hov { 1. } else { 0. });
@@ -1220,7 +1317,7 @@ impl AppView {
                 let h = self.hover_value(&key);
                 let key2 = key.clone();
                 list = list.child(
-                    folder_row(&p, &key, &display, indent, active, h, false)
+                    folder_row(&p, &key, &display, indent, active, h, false, exporting)
                         .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
                             this.set_hover_target(&key2, if *hov { 1. } else { 0. });
                             cx.notify();
@@ -1270,6 +1367,7 @@ impl AppView {
         let open_after = q.open_after;
 
         let mut card = v_flex()
+            .flex_shrink_0()
             .rounded(px(RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
@@ -1409,6 +1507,7 @@ impl AppView {
         let error = q.error.clone();
         let selected_lib = q.selected_lib.clone();
         let selected_folder = q.selected_folder.clone();
+        let new_folder_open = q.new_folder_input.is_some();
         let locked = exporting;
 
         let kinds = self.quiet_selection_kinds();
@@ -1417,6 +1516,7 @@ impl AppView {
 
         // ---- 标题卡：单篇可改标题；批量给清晰统计 ----
         let mut content_card = v_flex()
+            .flex_shrink_0()
             .rounded(px(RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
@@ -1540,7 +1640,8 @@ impl AppView {
             && !selected_folder.is_empty()
             && !loading
             && !locked
-            && !creating;
+            && !creating
+            && !new_folder_open;
         let submit_hover = self.hover_value("qd:submit");
         let cancel_hover = self.hover_value("qd:cancel");
         let xml_hover = self.hover_value("qd:xml");
@@ -1566,6 +1667,7 @@ impl AppView {
                     } else {
                         p.text_secondary
                     })
+                    .when(!locked, |d| d.cursor_pointer())
                     .child("导出本地 .xml 文件…")
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("qd:xml", if *h { 1. } else { 0. });
@@ -1582,6 +1684,7 @@ impl AppView {
         }
 
         let footer = h_flex()
+            .flex_shrink_0()
             .px(px(20.))
             .py(px(12.))
             .border_t_1()
@@ -1609,6 +1712,7 @@ impl AppView {
                             } else {
                                 p.text_secondary
                             })
+                            .when(!locked, |d| d.cursor_pointer())
                             .child("取消")
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("qd:cancel", if *h { 1. } else { 0. });
@@ -1673,6 +1777,7 @@ impl AppView {
         let shell_h = (self.viewport_h - 48.0).clamp(DIALOG_MIN_H, DIALOG_H);
 
         let header = h_flex()
+            .flex_shrink_0()
             .px(px(20.))
             .pt(px(16.))
             .pb(px(13.))
@@ -1743,6 +1848,14 @@ impl AppView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            // 捕获阶段：输入框会吞掉 Esc/Enter，这里先于输入框拿到按键。
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let key = ev.keystroke.key.as_str();
+                let cmd = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+                if this.handle_quiet_dialog_key(key, cmd, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(header)
             .child(body)
             .child(footer);
@@ -1779,7 +1892,7 @@ impl AppView {
 mod tests {
     // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
     use super::{
-        batch_summary, begin_library_switch, can_close, count_kinds, esc_action,
+        batch_summary, begin_library_switch, can_close, count_kinds, enter_submits, esc_action,
         filtered_folder_indices, pick_default_library, relative_folder, root_matches,
         selection_all_images, show_highlight_option, show_xml_fallback, EscAction, QuietFolder,
         QuietLibrary,
@@ -1873,12 +1986,35 @@ mod tests {
             depth: 0,
         }];
         let mut loading = false;
-        let mut selected = "lib/other".to_string();
-        begin_library_switch(&mut error, &mut folders, &mut loading, &mut selected, "lib");
+        let mut selected_lib = "旧库".to_string();
+        let mut selected = "旧库/other".to_string();
+        begin_library_switch(
+            &mut error,
+            &mut folders,
+            &mut loading,
+            &mut selected_lib,
+            &mut selected,
+            "lib",
+        );
         assert_eq!(error, None);
         assert!(folders.is_empty());
         assert!(loading);
+        // selected_lib 必须同步，否则 handle_quiet_folders 会丢弃新库回包、列表永远转圈。
+        assert_eq!(selected_lib, "lib");
         assert_eq!(selected, "lib");
+    }
+
+    #[test]
+    fn enter_submits_only_with_cmd_when_an_input_is_focused() {
+        // 搜索框/标题框聚焦：裸 Enter 交给输入框（输入法选词、换行），Cmd/Ctrl+Enter 才提交。
+        assert!(!enter_submits(false, true, false, false));
+        assert!(enter_submits(true, true, false, false));
+        // 无输入框聚焦：裸 Enter 直接导出。
+        assert!(enter_submits(false, false, false, false));
+        assert!(enter_submits(true, false, false, false));
+        // 导出中 / 内联新建目录未收口：任何组合都不提交。
+        assert!(!enter_submits(true, false, true, false));
+        assert!(!enter_submits(true, false, false, true));
     }
 
     #[test]

@@ -3795,14 +3795,14 @@ impl AppView {
             }
             return;
         }
-        if key == "," && cmd {
-            self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+        // 0.1 Quiet 导出弹窗：必须先于全局 ⌘, —— 否则导出途中按 ⌘, 会误开设置页
+        if self.quiet_dialog.is_some() {
+            self.handle_quiet_dialog_key(key, cmd, window, cx);
             return;
         }
 
-        // 0.1 Quiet 导出弹窗：分层 Esc（内联新建 → 弹窗）+ Enter 提交，导出中全部忽略
-        if self.quiet_dialog.is_some() {
-            self.handle_quiet_dialog_key(key, window, cx);
+        if key == "," && cmd {
+            self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
             return;
         }
 
