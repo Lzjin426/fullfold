@@ -16,6 +16,17 @@ import {
   saveOfflineQueue,
 } from './lib/session';
 import type { CapturePayload } from './lib/types';
+import {
+  captureFailureNotice,
+  captureSuccessNotice,
+  noticeBadge,
+  notifyCapture,
+  offlineQueuedNotice,
+  savingNotice,
+  unpairedNotice,
+} from './lib/notify';
+import type { Notice } from './lib/notify';
+import { describeFailure } from './lib/errors';
 
 const MENU_SAVE_IMAGE = 'fullfold-save-image';
 const MENU_SAVE_ARTICLE = 'fullfold-save-article';
@@ -126,7 +137,8 @@ export async function flushOfflineQueue(): Promise<{ synced: number; remaining: 
     await chrome.alarms.clear(OFFLINE_ALARM);
   }
   if (synced > 0) {
-    await succeed(`离线队列已同步 ${synced} 条${remaining.length > 0 ? `（剩余 ${remaining.length} 条）` : ''}`);
+    const detail = `${synced} 条${remaining.length > 0 ? `（剩余 ${remaining.length} 条待同步）` : ''}`;
+    await succeed(captureSuccessNotice('离线队列已同步', `已补存入 Fullfold ${detail}。`), `离线队列已同步 ${synced} 条`);
   }
   return { synced, remaining: remaining.length };
 }
@@ -174,22 +186,23 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
   }
 }
 
-async function sendOrQueue(payload: CapturePayload, label: string): Promise<void> {
+async function sendOrQueue(payload: CapturePayload, label: string, tabId: number | null): Promise<void> {
   const limitIssue = checkPayloadLimits(payload);
   if (limitIssue) {
-    await fail(limitIssue);
+    const reason = describeFailure(limitIssue).message;
+    await fail(captureFailureNotice(reason), reason, tabId);
     return;
   }
   const token = await loadToken();
   if (!token) {
-    await fail('尚未配对：点击工具栏的 Fullfold 图标，输入 6 位配对码后再保存。');
+    await remainUnpaired(tabId);
     return;
   }
   const probe = await probeBridge();
   if (!probe.ok) {
     const count = await enqueueOffline(payload, label);
     await scheduleOfflineAlarmIfNeeded();
-    await succeed(`桌面端未运行，已暂存离线队列（共 ${count} 条），打开 Fullfold 后自动同步`);
+    await queueNotice(count, tabId);
     return;
   }
 
@@ -198,11 +211,16 @@ async function sendOrQueue(payload: CapturePayload, label: string): Promise<void
     if (result.code === 'network_error' || result.code === 'not_running') {
       const count = await enqueueOffline(payload, label);
       await scheduleOfflineAlarmIfNeeded();
-      await succeed(`连接中断，已暂存离线队列（共 ${count} 条）`);
+      await queueNotice(count, tabId);
       return;
     }
-    if (result.code === 'unauthorized') await clearToken();
-    await fail(result.message);
+    if (result.code === 'unauthorized') {
+      await clearToken();
+      await remainUnpaired(tabId);
+      return;
+    }
+    const reason = describeFailure(result.message).message;
+    await fail(captureFailureNotice(reason), reason, tabId);
     return;
   }
 
@@ -210,17 +228,20 @@ async function sendOrQueue(payload: CapturePayload, label: string): Promise<void
   const parts = [`新增 ${report.accepted}`];
   if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
   if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
-  await succeed(`${label}：${parts.join('，')}`);
+  const detail = `${label}：${parts.join('，')}。`;
+  await succeed(captureSuccessNotice(label, `${parts.join(' · ')}，可在桌面端收件箱查看。`), detail);
 }
 
 async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<void> {
+  const tabId = tab.id ?? null;
   try {
-    setBadge('…', '#0a84ff');
+    await showSaving('正在下载这张图片并写入 Fullfold…', tabId);
     const details = await lookupImage(tab.id as number, srcUrl);
     const pageUrl = tab.url || details?.pageUrl || '';
     const pageTitle = tab.title || details?.pageTitle || '';
     if (!pageUrl) {
-      await fail('存图失败：无法获取页面地址，请刷新页面后重试。');
+      const reason = '无法获取页面地址，请刷新网页后再试。';
+      await fail(captureFailureNotice(reason), `存图失败：${reason}`, tabId);
       return;
     }
 
@@ -240,23 +261,26 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
       'cover',
     );
     const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
-    await sendOrQueue(payload, '已存入 Fullfold');
+    await sendOrQueue(payload, '已存入 Fullfold', tabId);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    await fail(`存图失败：${detail}`);
+    const reason = describeFailure(error).message;
+    await fail(captureFailureNotice(reason), `存图失败：${reason}`, tabId);
   }
 }
 
 async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
+  const tabId = tab.id ?? null;
   try {
     if (!tab.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
-      await fail('当前页面不支持保存文章（仅支持 http/https 网页）。');
+      const reason = '当前页面不支持剪藏（仅支持 http/https 网页）。';
+      await fail(captureFailureNotice(reason), reason, null);
       return;
     }
-    setBadge('…', '#0a84ff');
+    await showSaving('正在提取正文与高保真快照…', tabId);
     const page = await extractArticleFromTab(tab.id);
     if (!page.extraction.ok) {
-      await fail(page.extraction.error);
+      const reason = describeFailure(page.extraction.error).message;
+      await fail(captureFailureNotice(reason), reason, tabId);
       return;
     }
     const article = page.extraction.article;
@@ -277,15 +301,17 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
       cover: article.cover,
       inlineImages: article.inlineImages,
     });
+    await showSaving(`正在本地化 ${rawPayload.images.length} 张配图与快照…`, tabId);
     const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
-    await sendOrQueue(payload, '已保存文章');
+    await sendOrQueue(payload, '已保存文章', tabId);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    await fail(`保存文章失败：${detail}`);
+    const reason = describeFailure(error).message;
+    await fail(captureFailureNotice(reason), `保存文章失败：${reason}`, tabId);
   }
 }
 
 async function handleSaveSelection(selectionText: string, tab: chrome.tabs.Tab): Promise<void> {
+  const tabId = tab.id ?? null;
   try {
     const text = selectionText.trim();
     if (!text) return;
@@ -301,10 +327,10 @@ async function handleSaveSelection(selectionText: string, tab: chrome.tabs.Tab):
       cover: null,
       inlineImages: [],
     });
-    await sendOrQueue(payload, '已保存片段');
+    await sendOrQueue(payload, '已保存片段', tabId);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    await fail(`保存片段失败：${detail}`);
+    const reason = describeFailure(error).message;
+    await fail(captureFailureNotice(reason), `保存片段失败：${reason}`, tabId);
   }
 }
 
@@ -323,14 +349,36 @@ function scheduleBadgeClear(): void {
   }, 5000);
 }
 
-async function succeed(message: string): Promise<void> {
-  setBadge('✓', '#2e7d32');
+async function announce(notice: Notice, message: string, ok: boolean, tabId?: number | null): Promise<void> {
+  const badge = noticeBadge(notice.kind);
+  setBadge(badge.text, badge.color);
   scheduleBadgeClear();
-  await saveLastResult({ at: Date.now(), ok: true, message });
+  await saveLastResult({ at: Date.now(), ok, message, kind: notice.kind });
+  await notifyCapture(notice, { tabId });
 }
 
-async function fail(message: string): Promise<void> {
-  setBadge('!', '#c62828');
-  scheduleBadgeClear();
-  await saveLastResult({ at: Date.now(), ok: false, message });
+async function succeed(notice: Notice, message: string, tabId?: number | null): Promise<void> {
+  await announce(notice, message, true, tabId);
+}
+
+async function fail(notice: Notice, message: string, tabId: number | null): Promise<void> {
+  await announce(notice, message, false, tabId);
+}
+
+/** 桌面端未开 / 连接中断：琥珀色警告角标 + 警告提示，绝不能显示绿色 ✓ */
+async function queueNotice(count: number, tabId: number | null): Promise<void> {
+  const notice = offlineQueuedNotice(count);
+  await announce(notice, notice.title + '：' + (notice.sub ?? ''), false, tabId);
+}
+
+async function remainUnpaired(tabId: number | null): Promise<void> {
+  const notice = unpairedNotice();
+  await announce(notice, notice.title + '：' + (notice.sub ?? ''), false, tabId);
+}
+
+async function showSaving(sub: string, tabId: number | null): Promise<void> {
+  const notice = savingNotice(sub);
+  const badge = noticeBadge(notice.kind);
+  setBadge(badge.text, badge.color);
+  await notifyCapture(notice, { tabId });
 }

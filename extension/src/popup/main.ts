@@ -14,28 +14,41 @@ import { collectPageImages } from '../lib/collect';
 import type { CollectedPageImage, CollectPageImagesResult } from '../lib/collect';
 import { extractArticleFromTab } from '../lib/tabExtract';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
-import {
-  clearToken,
-  enqueueOffline,
-  loadLastResult,
-  loadOfflineQueue,
-  loadToken,
-  saveToken,
-} from '../lib/session';
+import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
+import { describeFailure } from '../lib/errors';
 
-type BadgeKind = 'ok' | 'warn' | 'error' | 'muted';
-type MessageKind = 'info' | 'success' | 'error';
+type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
+type TabView = 'article' | 'images';
+type CardKind = 'ok' | 'warn' | 'err' | 'info';
+
+type OpState =
+  | { type: 'saving'; title: string; detail: string; progress: number | null }
+  | { type: 'warn'; title: string; detail: string }
+  | { type: 'failed'; title: string; detail: string; suggestImages: boolean }
+  | { type: 'success'; title: string; detail: string };
 
 interface State {
   tab: chrome.tabs.Tab | null;
   token: string | null;
   port: number | null;
   pageUrl: string;
+  pageTitle: string;
   images: CollectedPageImage[];
+  scanned: boolean;
+  scanning: boolean;
+  saved: boolean;
   selected: Set<string>;
   folders: BridgeFolder[];
   tags: string[];
   busy: boolean;
+  tabView: TabView;
+  conn: ConnState;
+  connNote: string;
+  library: string | null;
+  inbox: number;
+  offlineCount: number;
+  op: OpState | null;
+  retry: (() => Promise<void>) | null;
 }
 
 const state: State = {
@@ -43,11 +56,23 @@ const state: State = {
   token: null,
   port: null,
   pageUrl: '',
+  pageTitle: '',
   images: [],
+  scanned: false,
+  scanning: false,
+  saved: false,
   selected: new Set(),
   folders: [],
   tags: [],
   busy: false,
+  tabView: 'article',
+  conn: 'checking',
+  connNote: '',
+  library: null,
+  inbox: 0,
+  offlineCount: 0,
+  op: null,
+  retry: null,
 };
 
 const MAX_SHOWN = 80;
@@ -60,65 +85,360 @@ function el<T extends HTMLElement>(id: string): T {
 
 const els = {
   badge: el<HTMLSpanElement>('bridge-badge'),
-  unpairBtn: el<HTMLButtonElement>('unpair-btn'),
-  statusLine: el<HTMLParagraphElement>('status-line'),
-  offlineBar: el<HTMLDivElement>('offline-bar'),
-  offlineText: el<HTMLSpanElement>('offline-text'),
-  flushOfflineBtn: el<HTMLButtonElement>('flush-offline-btn'),
+  badgeText: el<HTMLSpanElement>('bridge-badge-text'),
+  recheckBtn: el<HTMLButtonElement>('recheck-btn'),
+  bannerSlot: el<HTMLDivElement>('banner-slot'),
   pairPanel: el<HTMLElement>('pair-panel'),
   pairCode: el<HTMLInputElement>('pair-code'),
   pairBtn: el<HTMLButtonElement>('pair-btn'),
+  mainContent: el<HTMLDivElement>('main-content'),
+  tabArticle: el<HTMLButtonElement>('tab-article'),
+  tabImages: el<HTMLButtonElement>('tab-images'),
+  articlePane: el<HTMLElement>('article-pane'),
+  imagesPane: el<HTMLElement>('images-pane'),
+  pageThumb: el<HTMLDivElement>('page-thumb'),
+  pageInitial: el<HTMLSpanElement>('page-initial'),
+  pageTitle: el<HTMLDivElement>('page-title'),
+  pageDomain: el<HTMLSpanElement>('page-domain'),
   savedBadge: el<HTMLSpanElement>('saved-badge'),
   folderSelect: el<HTMLSelectElement>('folder-select'),
   tagsInput: el<HTMLInputElement>('tags-input'),
   tagChips: el<HTMLDivElement>('tag-chips'),
   imageCount: el<HTMLSpanElement>('image-count'),
-  grid: el<HTMLDivElement>('image-grid'),
-  rescanBtn: el<HTMLButtonElement>('rescan-btn'),
+  imageSummary: el<HTMLSpanElement>('image-summary'),
+  scanMoreBtn: el<HTMLButtonElement>('scan-more-btn'),
   toggleAllBtn: el<HTMLButtonElement>('toggle-all'),
+  grid: el<HTMLDivElement>('image-grid'),
   saveImagesBtn: el<HTMLButtonElement>('save-images-btn'),
   saveArticleBtn: el<HTMLButtonElement>('save-article-btn'),
-  message: el<HTMLParagraphElement>('message'),
+  footerLib: el<HTMLSpanElement>('footer-lib'),
+  unpairBtn: el<HTMLButtonElement>('unpair-btn'),
 };
 
-let messageTimer: ReturnType<typeof setTimeout> | undefined;
-
-function showMessage(text: string, kind: MessageKind, autoHideMs = 9000): void {
-  els.message.textContent = text;
-  els.message.className = `message ${kind}`;
-  if (messageTimer !== undefined) clearTimeout(messageTimer);
-  if (autoHideMs > 0) {
-    messageTimer = setTimeout(() => {
-      els.message.classList.add('hidden');
-      messageTimer = undefined;
-    }, autoHideMs);
-  }
-}
-
-function setStatus(text: string): void {
-  els.statusLine.textContent = text;
-}
-
-function setBadge(text: string, kind: BadgeKind): void {
-  els.badge.textContent = text;
-  els.badge.className = `badge ${kind}`;
-}
-
-function showPairPanel(show: boolean): void {
-  els.pairPanel.classList.toggle('hidden', !show);
-}
+let opTimer: ReturnType<typeof setTimeout> | undefined;
 
 function isCapturablePage(url: string | undefined): boolean {
   return typeof url === 'string' && /^https?:\/\//i.test(url);
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function capturable(): boolean {
   return Boolean(state.tab?.id && isCapturablePage(state.tab?.url));
 }
+
+function pageHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 顶部固定提示区                                                       */
+/* ------------------------------------------------------------------ */
+
+interface CardAction {
+  label: string;
+  onClick: () => void;
+}
+
+function clearOpTimer(): void {
+  if (opTimer !== undefined) {
+    clearTimeout(opTimer);
+    opTimer = undefined;
+  }
+}
+
+function setOp(op: OpState | null, autoHideMs = 0): void {
+  clearOpTimer();
+  state.op = op;
+  renderBanners();
+  if (op && autoHideMs > 0) {
+    opTimer = setTimeout(() => {
+      state.op = null;
+      opTimer = undefined;
+      renderBanners();
+    }, autoHideMs);
+  }
+}
+
+function alertCard(
+  kind: CardKind,
+  title: string,
+  desc: string,
+  actions: CardAction[] = [],
+  closable = false,
+  progress: number | null = null,
+): HTMLElement {
+  const card = document.createElement('div');
+  card.className = `alert-card ${kind}`;
+
+  const icon = document.createElement('span');
+  icon.className = 'alert-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = kind === 'ok' ? '✓' : kind === 'err' ? '×' : kind === 'warn' ? '!' : 'ℹ';
+  card.append(icon);
+
+  const body = document.createElement('div');
+  body.className = 'alert-body';
+
+  const titleNode = document.createElement('div');
+  titleNode.className = 'alert-title';
+  titleNode.textContent = title;
+  body.append(titleNode);
+
+  if (desc) {
+    const descNode = document.createElement('div');
+    descNode.className = 'alert-desc';
+    descNode.textContent = desc;
+    body.append(descNode);
+  }
+
+  if (progress !== null) {
+    const track = document.createElement('div');
+    track.className = 'progress-bar';
+    const fill = document.createElement('div');
+    fill.className = 'progress-fill';
+    fill.style.width = `${Math.max(6, Math.round(progress * 100))}%`;
+    track.append(fill);
+    body.append(track);
+  }
+
+  if (actions.length > 0) {
+    const row = document.createElement('div');
+    row.className = 'alert-actions';
+    for (const action of actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mini-btn';
+      btn.textContent = action.label;
+      btn.addEventListener('click', action.onClick);
+      row.append(btn);
+    }
+    body.append(row);
+  }
+
+  card.append(body);
+
+  if (closable) {
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'alert-close';
+    close.setAttribute('aria-label', '关闭提示');
+    close.textContent = '×';
+    close.addEventListener('click', () => setOp(null));
+    card.append(close);
+  }
+
+  return card;
+}
+
+function connectionCard(): HTMLElement | null {
+  switch (state.conn) {
+    case 'not_running': {
+      const desc =
+        '你仍可以直接保存，内容会先暂存在离线队列' +
+        (state.offlineCount > 0 ? `（已有 ${state.offlineCount} 条待同步）` : '') +
+        '，打开软件后会自动入库。';
+      const actions: CardAction[] = [{ label: '重新检测', onClick: () => void recheck() }];
+      if (state.offlineCount > 0) {
+        actions.push({ label: `立即同步（${state.offlineCount}）`, onClick: () => void handleFlushOffline() });
+      }
+      return alertCard('warn', 'Fullfold 桌面端当前没有打开', desc, actions);
+    }
+    case 'unpaired': {
+      const title = state.connNote
+        ? '配对已失效，需要重新配对'
+        : '已找到 Fullfold 桌面端，完成配对即可开始剪藏';
+      const desc = state.connNote || '只需配对一次，后续右键和快捷键都会自动连接。';
+      return alertCard('info', title, desc);
+    }
+    case 'no_library':
+      return alertCard(
+        'warn',
+        '桌面端还没有选择储存库',
+        '请先在 Fullfold 窗口里新建或打开一个储存库，再点击重新检测。',
+        [{ label: '重新检测', onClick: () => void recheck() }],
+      );
+    case 'unsupported':
+      return alertCard(
+        'warn',
+        '当前页面不支持剪藏',
+        '浏览器内置页、扩展商店、PDF 或空白页受系统限制无法读取，请切换到普通网页再试。',
+      );
+    case 'error':
+      return alertCard('err', '连接 Fullfold 出错', state.connNote || '请重新检测，或确认桌面端正在运行。', [
+        { label: '重新检测', onClick: () => void recheck() },
+      ]);
+    default:
+      return null;
+  }
+}
+
+function opCard(op: OpState): HTMLElement {
+  if (op.type === 'saving') {
+    return alertCard('info', op.title, op.detail, [], false, op.progress === null ? 0.12 : op.progress);
+  }
+  if (op.type === 'failed') {
+    const actions: CardAction[] = [];
+    if (state.retry) {
+      actions.push({
+        label: '立即重试',
+        onClick: () => {
+          const retry = state.retry;
+          setOp(null);
+          if (retry) void retry();
+        },
+      });
+    }
+    if (op.suggestImages && capturable()) {
+      actions.push({ label: '改存精选图片', onClick: () => void switchTab('images') });
+    }
+    return alertCard('err', op.title, op.detail, actions, true);
+  }
+  if (op.type === 'warn') {
+    const actions: CardAction[] = [];
+    if (state.offlineCount > 0) {
+      actions.push({ label: `立即同步（${state.offlineCount}）`, onClick: () => void handleFlushOffline() });
+    }
+    return alertCard('warn', op.title, op.detail, actions);
+  }
+  return alertCard('ok', op.title, op.detail, [], true);
+}
+
+function renderBanners(): void {
+  const cards: HTMLElement[] = [];
+  if (state.op) {
+    cards.push(opCard(state.op));
+  } else {
+    const conn = connectionCard();
+    if (conn) cards.push(conn);
+  }
+  els.bannerSlot.replaceChildren(...cards);
+}
+
+/* ------------------------------------------------------------------ */
+/* 顶栏 / 主体 / 底栏                                                   */
+/* ------------------------------------------------------------------ */
+
+function setConnBadge(): void {
+  const map: Record<ConnState, { text: string; cls: string }> = {
+    checking: { text: '检测中', cls: 'checking' },
+    ready: { text: '已连接', cls: 'ok' },
+    not_running: { text: '软件未开', cls: 'err' },
+    unpaired: { text: '未配对', cls: 'warn' },
+    no_library: { text: '未选库', cls: 'warn' },
+    unsupported: { text: '不可剪藏', cls: '' },
+    error: { text: '连接异常', cls: 'err' },
+  };
+  const item = map[state.conn];
+  els.badgeText.textContent = item.text;
+  els.badge.className = `conn-pill ${item.cls}`.trim();
+  els.badge.title =
+    state.conn === 'ready' && state.library ? `已连接到图库「${state.library}」` : '连接状态';
+}
+
+function footerText(): string {
+  switch (state.conn) {
+    case 'ready':
+      return state.library ? `当前库：${state.library} · 收件箱 ${state.inbox}` : '桌面端尚未打开任何储存库';
+    case 'not_running':
+      return '等待 Fullfold 桌面端启动…';
+    case 'unpaired':
+      return '尚未绑定本地储存库';
+    case 'no_library':
+      return '桌面端尚未打开任何储存库';
+    case 'unsupported':
+      return '当前页面不支持捕获';
+    case 'error':
+      return '连接状态异常';
+    default:
+      return '正在检测 Fullfold 桌面端…';
+  }
+}
+
+function renderPageCard(): void {
+  const host = state.pageUrl ? pageHost(state.pageUrl) : '';
+  const title = state.pageTitle || host || '当前页面';
+  els.pageTitle.textContent = title;
+  els.pageTitle.title = title;
+  els.pageDomain.textContent = host || '—';
+  const initial = (host.replace(/^www\./i, '').charAt(0) || 'F').toUpperCase();
+  els.pageInitial.textContent = initial;
+  els.savedBadge.classList.toggle('hidden', !state.saved);
+}
+
+function renderTabs(): void {
+  const showTabs = state.conn !== 'unpaired' && state.conn !== 'unsupported';
+  els.mainContent.classList.toggle('hidden', !showTabs);
+  const isArticle = state.tabView === 'article';
+  els.tabArticle.classList.toggle('active', isArticle);
+  els.tabArticle.setAttribute('aria-selected', String(isArticle));
+  els.tabImages.classList.toggle('active', !isArticle);
+  els.tabImages.setAttribute('aria-selected', String(!isArticle));
+  els.articlePane.classList.toggle('hidden', !isArticle);
+  els.imagesPane.classList.toggle('hidden', isArticle);
+}
+
+function renderImageSummary(): void {
+  if (state.scanning) {
+    els.imageSummary.textContent = '正在读取页面图片…';
+  } else if (!state.scanned) {
+    els.imageSummary.textContent = '还没有扫描这个页面';
+  } else if (state.images.length === 0) {
+    els.imageSummary.textContent = '没有找到可保存的图片';
+  } else {
+    els.imageSummary.textContent = `已选 ${state.selected.size} / ${state.images.length} 张`;
+  }
+
+  const hasImages = state.images.length > 0;
+  els.imageCount.textContent = String(state.images.length);
+  els.imageCount.classList.toggle('hidden', !hasImages);
+}
+
+function updateControls(): void {
+  const canCapture = capturable();
+  const blocked = state.busy || !canCapture || state.conn === 'no_library';
+
+  els.pairBtn.disabled = state.busy;
+  els.pairCode.disabled = state.busy;
+  els.recheckBtn.disabled = state.busy;
+  els.unpairBtn.classList.toggle('hidden', !state.token);
+  els.unpairBtn.disabled = state.busy;
+  els.scanMoreBtn.disabled = blocked;
+  els.toggleAllBtn.disabled = blocked || state.images.length === 0;
+  els.saveArticleBtn.disabled = blocked;
+  els.saveImagesBtn.disabled = blocked || state.selected.size === 0;
+
+  const selectedCount = state.selected.size;
+  els.saveImagesBtn.textContent = selectedCount > 0 ? `保存所选图片（${selectedCount}）` : '保存所选图片';
+
+  const shown = state.images.slice(0, MAX_SHOWN);
+  const allSelected = shown.length > 0 && shown.every((img) => state.selected.has(img.url));
+  els.toggleAllBtn.textContent = allSelected ? '全不选' : '全选';
+
+  renderImageSummary();
+}
+
+function renderAll(): void {
+  setConnBadge();
+  els.footerLib.textContent = footerText();
+  els.pairPanel.classList.toggle('hidden', state.conn !== 'unpaired');
+  els.footerLib.title = els.footerLib.textContent ?? '';
+  renderTabs();
+  renderPageCard();
+  renderBanners();
+  updateControls();
+}
+
+function setBusy(busy: boolean): void {
+  state.busy = busy;
+  updateControls();
+}
+
+/* ------------------------------------------------------------------ */
+/* 文件夹 / 标签                                                        */
+/* ------------------------------------------------------------------ */
 
 function currentCaptureOptions(): CaptureOptions {
   const folderId = els.folderSelect.value.trim();
@@ -132,6 +452,13 @@ function currentCaptureOptions(): CaptureOptions {
   return options;
 }
 
+function parseTags(): string[] {
+  return els.tagsInput.value
+    .split(/[\s,，;；]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
 function renderFoldersAndTags(): void {
   const prev = els.folderSelect.value;
   els.folderSelect.replaceChildren();
@@ -140,7 +467,6 @@ function renderFoldersAndTags(): void {
   defOpt.textContent = '默认（未分类）';
   els.folderSelect.append(defOpt);
 
-  // 构建简单层级缩进
   const byId = new Map(state.folders.map((f) => [f.id, f]));
   const depthOf = (id: string): number => {
     let d = 0;
@@ -154,8 +480,7 @@ function renderFoldersAndTags(): void {
   for (const folder of state.folders) {
     const opt = document.createElement('option');
     opt.value = folder.id;
-    const prefix = '　'.repeat(depthOf(folder.id));
-    opt.textContent = `${prefix}${folder.name}`;
+    opt.textContent = `${'　'.repeat(depthOf(folder.id))}${folder.name}`;
     els.folderSelect.append(opt);
   }
   if (prev && byId.has(prev)) els.folderSelect.value = prev;
@@ -167,59 +492,27 @@ function renderFoldersAndTags(): void {
     return;
   }
   els.tagChips.classList.remove('hidden');
+  const active = new Set(parseTags());
   for (const tag of topTags) {
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.className = 'tag-chip';
+    chip.className = `chip${active.has(tag) ? ' active' : ''}`;
     chip.textContent = `#${tag}`;
     chip.addEventListener('click', () => {
-      const existing = els.tagsInput.value
-        .split(/[\s,，;；]+/)
-        .map((t) => t.trim())
-        .filter(Boolean);
-      if (!existing.includes(tag)) {
-        existing.push(tag);
-        els.tagsInput.value = existing.join(' ');
-      }
+      const tags = parseTags();
+      const at = tags.indexOf(tag);
+      if (at >= 0) tags.splice(at, 1);
+      else tags.push(tag);
+      els.tagsInput.value = tags.join(' ');
+      chip.classList.toggle('active', at < 0);
     });
     els.tagChips.append(chip);
   }
 }
 
-async function refreshOfflineBar(): Promise<void> {
-  const queue = await loadOfflineQueue();
-  if (queue.length > 0) {
-    els.offlineText.textContent = `离线待同步 ${queue.length} 条`;
-    els.offlineBar.classList.remove('hidden');
-  } else {
-    els.offlineBar.classList.add('hidden');
-  }
-}
-
-function updateControls(): void {
-  const canCapture = capturable();
-  els.pairBtn.disabled = state.busy;
-  els.pairCode.disabled = state.busy;
-  els.unpairBtn.classList.toggle('hidden', !state.token);
-  els.unpairBtn.disabled = state.busy;
-  els.flushOfflineBtn.disabled = state.busy;
-  els.rescanBtn.disabled = state.busy || !canCapture;
-  els.toggleAllBtn.disabled = state.busy || !canCapture || state.images.length === 0;
-  els.saveArticleBtn.disabled = state.busy || !canCapture;
-  els.saveImagesBtn.disabled = state.busy || !canCapture || state.selected.size === 0;
-
-  const selectedCount = state.selected.size;
-  els.saveImagesBtn.textContent = selectedCount > 0 ? `保存所选图片（${selectedCount}）` : '保存所选图片';
-  const shown = state.images.slice(0, MAX_SHOWN);
-  const allSelected = shown.length > 0 && shown.every((img) => state.selected.has(img.url));
-  els.toggleAllBtn.textContent = allSelected ? '全不选' : '全选';
-  els.imageCount.textContent = state.images.length > 0 ? `${state.images.length} 张` : '';
-}
-
-function setBusy(busy: boolean): void {
-  state.busy = busy;
-  updateControls();
-}
+/* ------------------------------------------------------------------ */
+/* 图片网格                                                             */
+/* ------------------------------------------------------------------ */
 
 function showEmptyGrid(text: string): void {
   const p = document.createElement('p');
@@ -230,7 +523,11 @@ function showEmptyGrid(text: string): void {
 
 function renderGrid(): void {
   if (state.images.length === 0) {
-    showEmptyGrid('没有发现可保存的图片（data:/blob: 图片与跟踪像素已忽略）。');
+    showEmptyGrid(
+      state.scanned
+        ? '没有发现可保存的图片（data:/blob: 图片与跟踪像素已忽略）。'
+        : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
+    );
     updateControls();
     return;
   }
@@ -238,13 +535,15 @@ function renderGrid(): void {
   const fragment = document.createDocumentFragment();
   const shown = state.images.slice(0, MAX_SHOWN);
   for (const img of shown) {
-    const item = document.createElement('label');
-    item.className = 'grid-item';
-
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
-    checkbox.checked = state.selected.has(img.url);
-    if (checkbox.checked) item.classList.add('selected');
+    const selected = state.selected.has(img.url);
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = `img-card${selected ? ' selected' : ''}`;
+    item.setAttribute('role', 'checkbox');
+    item.setAttribute('aria-checked', String(selected));
+    const label = img.alt || img.caption || '页面图片';
+    item.setAttribute('aria-label', label);
+    item.title = [img.caption || img.alt || '', img.url].filter(Boolean).join('\n');
 
     const thumb = document.createElement('img');
     thumb.loading = 'lazy';
@@ -252,20 +551,25 @@ function renderGrid(): void {
     thumb.src = img.url;
     thumb.addEventListener('error', () => thumb.classList.add('broken'));
 
-    const meta = document.createElement('span');
-    meta.className = 'grid-meta';
-    const size = img.width > 0 && img.height > 0 ? `${img.width}×${img.height}` : '尺寸未知';
-    meta.textContent = size;
-    meta.title = [img.caption || img.alt || '', img.url].filter(Boolean).join('\n');
+    const badge = document.createElement('span');
+    badge.className = 'check-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = selected ? '✓' : '';
 
-    checkbox.addEventListener('change', () => {
-      if (checkbox.checked) state.selected.add(img.url);
+    const meta = document.createElement('span');
+    meta.className = 'dim-badge';
+    meta.textContent = img.width > 0 && img.height > 0 ? `${img.width}×${img.height}` : '尺寸未知';
+
+    item.append(thumb, badge, meta);
+    item.addEventListener('click', () => {
+      const nowSelected = !state.selected.has(img.url);
+      if (nowSelected) state.selected.add(img.url);
       else state.selected.delete(img.url);
-      item.classList.toggle('selected', checkbox.checked);
+      item.classList.toggle('selected', nowSelected);
+      item.setAttribute('aria-checked', String(nowSelected));
+      badge.textContent = nowSelected ? '✓' : '';
       updateControls();
     });
-
-    item.append(checkbox, thumb, meta);
     fragment.append(item);
   }
 
@@ -280,29 +584,38 @@ function renderGrid(): void {
   updateControls();
 }
 
+/* ------------------------------------------------------------------ */
+/* 连接状态                                                             */
+/* ------------------------------------------------------------------ */
+
+async function refreshOfflineCount(): Promise<void> {
+  const queue = await loadOfflineQueue();
+  state.offlineCount = queue.length;
+}
+
 async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   return tabs[0] ?? null;
 }
 
 async function refreshBridgeState(): Promise<void> {
-  await refreshOfflineBar();
+  await refreshOfflineCount();
   const probe = await probeBridge();
   if (!probe.ok) {
     state.port = null;
-    setBadge('未运行', 'error');
-    setStatus('未检测到桌面端（保存的内容会暂存离线队列，打开 Fullfold 后自动同步）。');
-    showPairPanel(!state.token);
-    updateControls();
+    state.conn = 'not_running';
+    state.connNote = '';
+    renderAll();
     return;
   }
   state.port = probe.port;
 
   if (!state.token) {
-    setBadge('未配对', 'warn');
-    setStatus(`已连接 Fullfold（端口 ${probe.port}），输入配对码完成配对。`);
-    showPairPanel(true);
-    updateControls();
+    state.conn = 'unpaired';
+    state.connNote = '';
+    state.library = probe.health.library;
+    state.inbox = probe.health.inbox;
+    renderAll();
     return;
   }
 
@@ -311,47 +624,59 @@ async function refreshBridgeState(): Promise<void> {
     if (result.code === 'unauthorized') {
       await clearToken();
       state.token = null;
-      setBadge('未配对', 'warn');
-      setStatus('配对已失效，请重新输入配对码。');
-      showPairPanel(true);
+      state.conn = 'unpaired';
+      state.connNote = '配对已失效，请重新输入桌面端设置里的 6 位配对码。';
+      state.op = null;
     } else {
-      setBadge('异常', 'error');
-      setStatus(result.message);
+      state.conn = 'error';
+      state.connNote = describeFailure(result.message).message;
     }
-    updateControls();
+    renderAll();
     return;
   }
 
   const status = result.status;
   state.folders = status.folders;
   state.tags = status.tags;
+  state.library = status.library;
+  state.inbox = status.inbox;
+  state.conn = status.library ? 'ready' : 'no_library';
+  state.connNote = '';
   renderFoldersAndTags();
+  renderAll();
 
-  setBadge('已连接', 'ok');
-  if (status.library) {
-    setStatus(`图库：${status.library} · 收件箱 ${status.inbox}`);
-  } else {
-    setStatus('Fullfold 尚未打开图库。');
-  }
-  showPairPanel(false);
-  updateControls();
-
-  // 检查当前页是否已保存
-  if (state.pageUrl && isCapturablePage(state.pageUrl)) {
+  if (capturable()) {
     const check = await checkUrl(probe.port, state.token, state.pageUrl);
-    if (check.ok && check.saved) {
-      els.savedBadge.classList.remove('hidden');
-    } else {
-      els.savedBadge.classList.add('hidden');
-    }
+    state.saved = Boolean(check.ok && check.saved);
+    els.savedBadge.classList.toggle('hidden', !state.saved);
   }
 
-  // 有离线队列时顺手自动同步
-  const queued = await loadOfflineQueue();
-  if (queued.length > 0) {
+  if (status.library && state.offlineCount > 0 && state.op === null) {
     void chrome.runtime.sendMessage({ type: 'flush-offline' }).then(() => {
-      void refreshOfflineBar();
+      void refreshOfflineCount().then(() => {
+        renderBanners();
+        updateControls();
+      });
     });
+  }
+}
+
+async function recheck(): Promise<void> {
+  if (state.busy) return;
+  if (!capturable()) {
+    state.conn = 'unsupported';
+    state.connNote = '';
+    renderAll();
+    return;
+  }
+  els.recheckBtn.disabled = true;
+  setOp(null);
+  state.conn = 'checking';
+  renderAll();
+  try {
+    await refreshBridgeState();
+  } finally {
+    els.recheckBtn.disabled = false;
   }
 }
 
@@ -359,7 +684,7 @@ async function handlePair(): Promise<void> {
   if (state.busy) return;
   const code = els.pairCode.value.trim();
   if (!/^\d{6}$/.test(code)) {
-    showMessage('配对码是 6 位数字。', 'error');
+    setOp({ type: 'warn', title: '配对码格式不对', detail: '配对码是桌面端生成的 6 位数字，请重新输入。' });
     return;
   }
 
@@ -367,18 +692,19 @@ async function handlePair(): Promise<void> {
   try {
     const probe = await probeBridge();
     if (!probe.ok) {
-      showMessage(probe.message, 'error');
+      setOp({ type: 'warn', title: '还没检测到桌面端', detail: '先打开 Fullfold 桌面端，再点右上角的重新检测。' });
       return;
     }
     const result = await pairBridge(probe.port, code);
     if (!result.ok) {
-      showMessage(result.message, 'error');
+      setOp({ type: 'warn', title: '配对没有成功', detail: describeFailure(result.message).message });
       return;
     }
     await saveToken(result.token);
     state.token = result.token;
+    state.connNote = '';
     els.pairCode.value = '';
-    showMessage('配对成功。', 'success');
+    setOp({ type: 'success', title: '配对成功', detail: '已绑定这台电脑上的 Fullfold，可以开始剪藏了。' }, 6000);
     await refreshBridgeState();
   } finally {
     setBusy(false);
@@ -391,31 +717,56 @@ async function handleUnpair(): Promise<void> {
   state.token = null;
   state.folders = [];
   state.tags = [];
+  state.connNote = '';
   renderFoldersAndTags();
-  showMessage('已解除配对，可输入新配对码连接其他图库。', 'info');
   await refreshBridgeState();
 }
 
 async function handleFlushOffline(): Promise<void> {
   if (state.busy) return;
   setBusy(true);
+  setOp({ type: 'saving', title: '正在同步离线队列…', detail: '把之前暂存的内容补存进 Fullfold。', progress: 0.4 });
   try {
     const res = (await chrome.runtime.sendMessage({ type: 'flush-offline' })) as
       | { synced: number; remaining: number }
       | undefined;
-    await refreshOfflineBar();
+    await refreshOfflineCount();
     if (res && res.synced > 0) {
-      showMessage(`已同步 ${res.synced} 条离线记录。`, 'success');
-      void refreshBridgeState();
+      setOp(
+        {
+          type: 'success',
+          title: `已同步 ${res.synced} 条离线记录`,
+          detail: res.remaining > 0 ? `还有 ${res.remaining} 条待同步。` : '离线队列已清空。',
+        },
+        6000,
+      );
+      await refreshBridgeState();
     } else {
-      showMessage('桌面端仍未运行或未配对，暂无法同步。', 'error');
+      setOp({
+        type: 'warn',
+        title: '现在还不能同步',
+        detail: '桌面端仍未运行或尚未配对，内容会继续留在离线队列里。',
+      });
     }
   } finally {
     setBusy(false);
   }
 }
 
-async function scanImages(): Promise<void> {
+/* ------------------------------------------------------------------ */
+/* 扫描与保存                                                           */
+/* ------------------------------------------------------------------ */
+
+async function switchTab(tab: TabView): Promise<void> {
+  if (state.tabView === tab) return;
+  state.tabView = tab;
+  renderTabs();
+  if (tab === 'images' && !state.scanned) {
+    await scanImages({ scroll: false });
+  }
+}
+
+async function scanImages(options: { scroll: boolean }): Promise<void> {
   if (state.busy) return;
   const tab = state.tab;
   if (!tab?.id || !isCapturablePage(tab.url)) {
@@ -423,72 +774,113 @@ async function scanImages(): Promise<void> {
     return;
   }
 
+  if (options.scroll) {
+    setOp({
+      type: 'saving',
+      title: '正在滚动页面加载更多图片…',
+      detail: '只滚动这一次，扫完会回到你原来的阅读位置。',
+      progress: null,
+    });
+  }
+
   state.images = [];
   state.selected.clear();
-  els.grid.replaceChildren();
-  els.imageCount.textContent = '扫描中…';
+  state.scanning = true;
+  renderGrid();
   setBusy(true);
-  showEmptyGrid('正在自动滚动页面触发懒加载，然后收集图片…');
   try {
     const [injection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: collectPageImages,
-      args: [{ scroll: true }],
+      args: [{ scroll: options.scroll }],
     });
     const result = injection?.result as CollectPageImagesResult | undefined;
     state.images = result?.images ?? [];
     if (result?.pageUrl) state.pageUrl = result.pageUrl;
+    if (result?.pageTitle) state.pageTitle = result.pageTitle;
+    state.scanned = true;
     state.selected = new Set(state.images.slice(0, MAX_IMAGES_PER_CAPTURE).map((img) => img.url));
+    if (state.op?.type === 'saving') setOp(null);
+    renderPageCard();
     renderGrid();
   } catch (error) {
-    state.images = [];
-    state.selected.clear();
+    state.scanned = true;
+    setOp({
+      type: 'failed',
+      title: '无法读取这个页面的图片',
+      detail: describeFailure(error).message,
+      suggestImages: false,
+    });
     renderGrid();
-    showMessage(`无法读取当前页面图片：${errorText(error)}`, 'error');
   } finally {
+    state.scanning = false;
     setBusy(false);
+    renderGrid();
   }
+}
+
+function failWith(raw: unknown, title = '保存失败'): void {
+  const copy = describeFailure(raw);
+  setOp({ type: 'failed', title, detail: copy.message, suggestImages: copy.suggestImages });
 }
 
 async function doCapture(payload: CapturePayload, label: string): Promise<boolean> {
   const token = state.token ?? (await loadToken());
   if (!token) {
-    showMessage('扩展尚未配对：请输入 Fullfold 设置里的 6 位配对码。', 'error');
+    state.token = null;
+    state.conn = 'unpaired';
+    state.connNote = '还没有完成配对，输入桌面端设置里的 6 位配对码即可保存。';
+    state.op = null;
+    renderAll();
     return false;
   }
 
   const limitIssue = checkPayloadLimits(payload);
   if (limitIssue) {
-    showMessage(limitIssue, 'error');
+    failWith(limitIssue);
     return false;
   }
 
+  setOp({ type: 'saving', title: '正在发送到 Fullfold…', detail: '内容正在写入本地图库。', progress: 0.9 });
   const probe = await probeBridge();
   if (!probe.ok) {
     const count = await enqueueOffline(payload, label);
-    await refreshOfflineBar();
-    setBadge('未运行', 'error');
-    showMessage(`桌面端未运行，已存入离线队列（共 ${count} 条），打开 Fullfold 后自动同步。`, 'success');
+    state.offlineCount = count;
+    state.conn = 'not_running';
+    setOp({
+      type: 'warn',
+      title: '已先暂存到离线队列',
+      detail: `Fullfold 桌面端没有响应（共 ${count} 条待同步），打开软件后会自动入库。`,
+    });
+    renderAll();
     return true;
   }
   state.port = probe.port;
 
-  showMessage('正在发送到 Fullfold…', 'info', 0);
   const result = await sendCapture(probe.port, token, payload);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
       const count = await enqueueOffline(payload, label);
-      await refreshOfflineBar();
-      showMessage(`连接中断，已存入离线队列（共 ${count} 条）。`, 'success');
+      state.offlineCount = count;
+      state.conn = 'not_running';
+      setOp({
+        type: 'warn',
+        title: '连接中断，已先暂存到离线队列',
+        detail: `共 ${count} 条待同步，桌面端恢复后会自动补存。`,
+      });
+      renderAll();
       return true;
     }
     if (result.code === 'unauthorized') {
       await clearToken();
       state.token = null;
-      showPairPanel(true);
-      setBadge('未配对', 'warn');
+      state.conn = 'unpaired';
+      state.connNote = '配对已失效，请重新输入桌面端设置里的 6 位配对码。';
+      setOp(null);
+      renderAll();
+      return false;
     }
-    showMessage(result.message, 'error');
+    failWith(result.message);
     return false;
   }
 
@@ -496,9 +888,10 @@ async function doCapture(payload: CapturePayload, label: string): Promise<boolea
   const parts = [`新增 ${report.accepted}`];
   if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
   if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
-  showMessage(`${label}：${parts.join(' · ')}`, 'success');
+  setOp({ type: 'success', title: label, detail: `${parts.join(' · ')}，已写入 Fullfold。` }, 6500);
+  state.saved = true;
   els.savedBadge.classList.remove('hidden');
-  void refreshBridgeState();
+  await refreshBridgeState();
   return true;
 }
 
@@ -506,7 +899,7 @@ async function handleSaveImages(): Promise<void> {
   if (state.busy) return;
   const selected = state.images.filter((img) => state.selected.has(img.url));
   if (selected.length === 0) {
-    showMessage('先勾选要保存的图片。', 'error');
+    setOp({ type: 'warn', title: '还没有选中图片', detail: '点一下缩略图右上角的圆形勾选，再保存。' });
     return;
   }
 
@@ -520,21 +913,37 @@ async function handleSaveImages(): Promise<void> {
   const pageUrl = state.pageUrl || state.tab?.url || '';
   const source = sourceFromPage(pageUrl, state.tab?.title ?? '');
   const rawPayload = buildImagesPayload(source, list, 'cover', currentCaptureOptions());
+  state.retry = handleSaveImages;
 
   setBusy(true);
   try {
-    showMessage(`正在浏览器内抓取 ${list.length} 张原图（自动携带登录态与防盗链）…`, 'info', 0);
+    setOp({
+      type: 'saving',
+      title: `正在本地化图片 0 / ${list.length}…`,
+      detail: '会在浏览器内携带登录态抓取原图，以绕过防盗链。',
+      progress: 0,
+    });
     const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl, (done, total) => {
-      showMessage(`正在抓取图片 ${done}/${total}…`, 'info', 0);
+      setOp({
+        type: 'saving',
+        title: `正在本地化图片 ${done} / ${total}…`,
+        detail: '会在浏览器内携带登录态抓取原图，以绕过防盗链。',
+        progress: total > 0 ? done / total : null,
+      });
     });
     const ok = await doCapture(payload, `已保存 ${list.length} 张图片`);
     if (ok && truncated) {
-      showMessage(
-        `已保存 ${list.length} 张图片；单次上限 ${MAX_IMAGES_PER_CAPTURE} 张，其余未发送。`,
-        'success',
-        12000,
+      setOp(
+        {
+          type: 'success',
+          title: `已保存 ${list.length} 张图片`,
+          detail: `单次上限 ${MAX_IMAGES_PER_CAPTURE} 张，其余图片未发送。`,
+        },
+        6500,
       );
     }
+  } catch (error) {
+    failWith(error);
   } finally {
     setBusy(false);
   }
@@ -544,16 +953,22 @@ async function handleSaveArticle(): Promise<void> {
   if (state.busy) return;
   const tab = state.tab;
   if (!tab?.id || !isCapturablePage(tab.url)) {
-    showMessage('当前页面不支持保存文章。', 'error');
+    setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
     return;
   }
 
+  state.retry = handleSaveArticle;
   setBusy(true);
   try {
-    showMessage('正在页面内运行 Defuddle 提取正文与配图…', 'info', 0);
+    setOp({
+      type: 'saving',
+      title: '正在提取正文与高保真快照…',
+      detail: '整页内容会先在本机解析，不会上传到任何服务器。',
+      progress: null,
+    });
     const page = await extractArticleFromTab(tab.id);
     if (!page.extraction.ok) {
-      showMessage(page.extraction.error, 'error');
+      failWith(page.extraction.error, '没能提取这篇文章');
       return;
     }
 
@@ -571,7 +986,6 @@ async function handleSaveArticle(): Promise<void> {
       source,
       {
         markdown: article.markdown,
-        // 与右键菜单路径一致：优先整页高保真快照，失败时退回正文片段。
         html: article.snapshotHtml || article.html,
         text: article.text,
         cover: article.cover,
@@ -582,15 +996,25 @@ async function handleSaveArticle(): Promise<void> {
 
     let finalPayload = rawPayload;
     if (rawPayload.images.length > 0) {
-      showMessage(`正在浏览器内本地化 ${rawPayload.images.length} 张配图…`, 'info', 0);
+      setOp({
+        type: 'saving',
+        title: `正在本地化配图 0 / ${rawPayload.images.length}…`,
+        detail: '配图会和文章一起存进本地图库。',
+        progress: 0,
+      });
       const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl, (done, total) => {
-        showMessage(`正在本地化配图 ${done}/${total}…`, 'info', 0);
+        setOp({
+          type: 'saving',
+          title: `正在本地化配图 ${done} / ${total}…`,
+          detail: '配图会和文章一起存进本地图库。',
+          progress: total > 0 ? done / total : null,
+        });
       });
       finalPayload = enriched.payload;
     }
     await doCapture(finalPayload, '已保存文章');
   } catch (error) {
-    showMessage(`保存文章失败：${errorText(error)}`, 'error');
+    failWith(error);
   } finally {
     setBusy(false);
   }
@@ -600,7 +1024,7 @@ function handleToggleAll(): void {
   const shown = state.images.slice(0, MAX_SHOWN);
   const allSelected = shown.length > 0 && shown.every((img) => state.selected.has(img.url));
   if (allSelected) {
-    state.selected.clear();
+    for (const img of shown) state.selected.delete(img.url);
   } else {
     for (const img of shown) state.selected.add(img.url);
   }
@@ -613,8 +1037,10 @@ function bindEvents(): void {
     if (event.key === 'Enter') void handlePair();
   });
   els.unpairBtn.addEventListener('click', () => void handleUnpair());
-  els.flushOfflineBtn.addEventListener('click', () => void handleFlushOffline());
-  els.rescanBtn.addEventListener('click', () => void scanImages());
+  els.recheckBtn.addEventListener('click', () => void recheck());
+  els.tabArticle.addEventListener('click', () => void switchTab('article'));
+  els.tabImages.addEventListener('click', () => void switchTab('images'));
+  els.scanMoreBtn.addEventListener('click', () => void scanImages({ scroll: true }));
   els.toggleAllBtn.addEventListener('click', handleToggleAll);
   els.saveImagesBtn.addEventListener('click', () => void handleSaveImages());
   els.saveArticleBtn.addEventListener('click', () => void handleSaveArticle());
@@ -624,25 +1050,22 @@ async function init(): Promise<void> {
   bindEvents();
   state.tab = await getActiveTab();
   state.pageUrl = state.tab?.url ?? '';
+  state.pageTitle = state.tab?.title ?? '';
   state.token = await loadToken();
 
+  // 默认落在「剪藏文章」，绝不自动扫图、绝不滚动用户正在阅读的网页。
+  state.tabView = 'article';
+  renderPageCard();
+  renderTabs();
+
   if (!capturable()) {
-    setStatus('当前页面不支持捕获（仅支持 http/https 网页）。');
-    setBadge('不可用', 'muted');
-    showEmptyGrid('当前页面不支持捕获（仅支持 http/https 网页）。');
-    updateControls();
+    state.conn = 'unsupported';
+    renderAll();
+    return;
   }
 
+  renderAll();
   await refreshBridgeState();
-
-  const last = await loadLastResult();
-  if (last && Date.now() - last.at < 24 * 60 * 60 * 1000) {
-    showMessage(`${last.ok ? '✓' : '✗'} 上次捕获：${last.message}`, last.ok ? 'success' : 'error', 12000);
-  }
-
-  if (capturable()) {
-    void scanImages();
-  }
 }
 
 void init();
