@@ -1,6 +1,7 @@
 import { DIAG_EVENTS, type DiagLogger } from './diagLog';
 import { errorText, mergeVideoCandidates, type FrameScan, type MergeResult, type SniffedVideo } from './video';
 import { collectPageVideos, type CollectPageVideosResult } from './videoCollect';
+import { loadSniffedVideos } from './videoSniff';
 
 export interface DiscoverDeps {
   loadSniffed(tabId: number): Promise<SniffedVideo[]>;
@@ -59,6 +60,11 @@ export async function discoverVideos(tabId: number, pageUrl: string, deps: Disco
 }
 
 /** chrome 包装：在标签页所有 frame 内注入 collectPageVideos */
+/** 发现标签页上的视频：被动嗅探 + 主动扫描，用扩展运行时的默认依赖 */
+export function discoverTabVideos(tabId: number, pageUrl: string, logger: DiagLogger): Promise<DiscoverResult> {
+  return discoverVideos(tabId, pageUrl, { loadSniffed: loadSniffedVideos, scanFrames: chromeScanFrames, logger });
+}
+
 export async function chromeScanFrames(tabId: number): Promise<FrameScan[]> {
   const injections = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },

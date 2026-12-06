@@ -40,6 +40,7 @@ fn meta(title: &str) -> CaptureVideoMeta {
         tags: vec!["视频".to_string(), " 视频 ".to_string()],
         folders: vec!["not-a-folder".to_string()],
         note: "  备注  ".to_string(),
+        ..Default::default()
     }
 }
 

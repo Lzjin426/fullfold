@@ -147,6 +147,10 @@ fn reply_response(
                 json!({"error": "unsupported_platform", "detail": detail}),
             )
         }
+        Ok(Err(VideoCaptureError::ArticleNotFound(detail))) => {
+            eprintln!("BRIDGE video capture rejected: article not found ({detail})");
+            (404, json!({"error": "article_not_found", "detail": detail}))
+        }
         Ok(Err(VideoCaptureError::Internal(detail))) => {
             eprintln!("BRIDGE video capture failed: {detail}");
             (500, json!({"error": "internal", "detail": detail}))

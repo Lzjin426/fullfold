@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startMockBridge, type MockBridge } from './mock-bridge.mjs';
 import { fetchStatus, pairBridge, probeBridge, sendCapture, sendVideoCapture } from '../src/lib/bridge';
 import { createDiagLogger, DIAG_EVENTS, storeSink, type DiagEntry } from '../src/lib/diagLog';
-import { runVideoJob, type VideoJobState } from '../src/lib/videoJob';
+import { downloadVideoJob, runVideoJob, uploadHeldVideoJob, type VideoJobState } from '../src/lib/videoJob';
 import { buildArticlePayload, buildImagesPayload, sourceFromPage } from '../src/lib/payload';
 import type { ArticleCapturePayload, ImagesCapturePayload } from '../src/lib/types';
 
@@ -26,7 +26,7 @@ describe('本地桥客户端（对 mock 桥）', () => {
     expect(probe.ok).toBe(true);
     if (!probe.ok) return;
     expect(probe.health.app).toBe('fullfold');
-    expect(probe.health.protocol).toBe(2);
+    expect(probe.health.protocol).toBe(3);
     expect(probe.health.library).toBe('lib-test');
   });
 
@@ -262,6 +262,127 @@ describe('视频上传（对 mock 桥）', () => {
         DIAG_EVENTS.uploadDone,
       ]),
     );
+  });
+
+  it('runVideoJob：附加进文章的视频在 meta 里带 attach_to / slot / name', async () => {
+    const logger = createDiagLogger(
+      { write: async () => {} },
+      { info: () => {}, warn: () => {}, error: () => {} },
+    );
+    const payload = new Uint8Array(64).fill(3);
+    const fetchImpl = (async () =>
+      new Response(payload, {
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(payload.byteLength) },
+      })) as unknown as typeof fetch;
+    const final = await runVideoJob(
+      {
+        id: 'job_attach',
+        port: bridge.port,
+        token,
+        videoUrl: meta.video_url,
+        pageUrl: meta.page_url,
+        pageTitle: meta.page_title,
+        attachTo: 'cap_article',
+        slot: 1,
+        name: 'clip/one].mp4',
+      },
+      { fetchImpl, logger, onUpdate: () => {}, progressIntervalMs: 0 },
+    );
+    expect(final.phase).toBe('done');
+    expect(final.report?.items).toEqual(['cap_article']);
+    const sent = bridge.captures.at(-1)!.body;
+    expect(sent.attach_to).toBe('cap_article');
+    expect(sent.slot).toBe(1);
+    expect(sent.name).toBe('clipone.mp4');
+  });
+
+  it('先下载暂存、文章保存后再上传：下载阶段不碰桥，提交时带上 attach_to', async () => {
+    const logger = createDiagLogger(
+      { write: async () => {} },
+      { info: () => {}, warn: () => {}, error: () => {} },
+    );
+    const payload = new Uint8Array(128).fill(5);
+    const fetchImpl = (async () =>
+      new Response(payload, {
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(payload.byteLength) },
+      })) as unknown as typeof fetch;
+    const updates: VideoJobState[] = [];
+    const deps = { fetchImpl, logger, onUpdate: (state: VideoJobState) => updates.push(state), progressIntervalMs: 0 };
+    const job = {
+      id: 'job_hold',
+      port: bridge.port,
+      token,
+      videoUrl: meta.video_url,
+      pageUrl: meta.page_url,
+      pageTitle: meta.page_title,
+      slot: 0,
+      name: 'held.mp4',
+      hold: true,
+    };
+    const capturesBefore = bridge.captures.length;
+    const { state, downloaded } = await downloadVideoJob(job, deps);
+    expect(downloaded?.bytes).toBe(128);
+    expect(state.hold).toBe(true);
+    expect(updates.some((u) => u.phase === 'uploading')).toBe(false);
+    expect(bridge.captures.length).toBe(capturesBefore);
+
+    const final = await uploadHeldVideoJob({ ...job, attachTo: 'cap_later', hold: false }, downloaded!, state, deps);
+    expect(final.phase).toBe('done');
+    expect(final.hold).toBe(false);
+    expect(final.attachTo).toBe('cap_later');
+    const sent = bridge.captures.at(-1)!.body;
+    expect(sent.attach_to).toBe('cap_later');
+    expect(sent.slot).toBe(0);
+    expect(sent.name).toBe('held.mp4');
+  });
+
+  it('下载失败时不返回数据，状态为 error', async () => {
+    const logger = createDiagLogger(
+      { write: async () => {} },
+      { info: () => {}, warn: () => {}, error: () => {} },
+    );
+    const fetchImpl = (async () => new Response('forbidden', { status: 403 })) as unknown as typeof fetch;
+    const { state, downloaded } = await downloadVideoJob(
+      {
+        id: 'job_403',
+        port: bridge.port,
+        token,
+        videoUrl: meta.video_url,
+        pageUrl: meta.page_url,
+        pageTitle: meta.page_title,
+        hold: true,
+      },
+      { fetchImpl, logger, onUpdate: () => {}, progressIntervalMs: 0 },
+    );
+    expect(downloaded).toBeNull();
+    expect(state.phase).toBe('error');
+    expect(state.skipReason).toBeUndefined();
+  });
+
+  it('runVideoJob：没有 attachTo 时 meta 不带附加字段，slot 为 null 时省略', async () => {
+    const logger = createDiagLogger(
+      { write: async () => {} },
+      { info: () => {}, warn: () => {}, error: () => {} },
+    );
+    const fetchImpl = (async () =>
+      new Response(new Uint8Array(8), {
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4', 'Content-Length': '8' },
+      })) as unknown as typeof fetch;
+    const base = { port: bridge.port, token, videoUrl: meta.video_url, pageUrl: meta.page_url, pageTitle: '' };
+    const deps = { fetchImpl, logger, onUpdate: () => {}, progressIntervalMs: 0 };
+    await runVideoJob({ ...base, id: 'job_plain', slot: 2, name: 'x.mp4' }, deps);
+    const plain = bridge.captures.at(-1)!.body;
+    expect(plain).not.toHaveProperty('attach_to');
+    expect(plain).not.toHaveProperty('slot');
+    expect(plain).not.toHaveProperty('name');
+
+    await runVideoJob({ ...base, id: 'job_tail', attachTo: 'cap_a', slot: null }, deps);
+    const tail = bridge.captures.at(-1)!.body;
+    expect(tail.attach_to).toBe('cap_a');
+    expect(tail).not.toHaveProperty('slot');
   });
 
   it('runVideoJob：下载 403 时以错误结束并记录签名过期提示', async () => {

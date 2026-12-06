@@ -38,6 +38,9 @@ export const DIAG_EVENTS = {
   protocolTooLow: 'bridge.protocol_too_low',
   jobRejected: 'job.rejected',
   jobDispatched: 'job.dispatched',
+  articleVideoSkipped: 'article_video.skipped',
+  articleVideoFailed: 'article_video.failed',
+  articleVideoDispatched: 'article_video.dispatched',
 } as const;
 
 const HTTP_LIKE = /^https?:/i;

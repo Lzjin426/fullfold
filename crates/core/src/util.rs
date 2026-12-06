@@ -109,6 +109,14 @@ pub(crate) fn move_dir(src: &Path, dst: &Path) -> Result<()> {
     move_dir_with(src, dst, |from, to| fs::rename(from, to))
 }
 
+/// 把单个文件放到 `dst`：优先 `rename`，失败（跨卷等）时退回复制；退回复制时源文件留给调用方清理。
+pub(crate) fn rename_or_copy_file(src: &Path, dst: &Path) -> Result<()> {
+    if fs::rename(src, dst).is_err() {
+        fs::copy(src, dst)?;
+    }
+    Ok(())
+}
+
 fn move_dir_with(
     src: &Path,
     dst: &Path,

@@ -1,7 +1,30 @@
 import './popup.css';
 
-import { checkUrl, fetchStatus, pairBridge, probeBridge, sendCapture } from '../lib/bridge';
-import type { BridgeFolder, CapturePayload } from '../lib/types';
+import { checkUrl, fetchStatus, pairBridge, probeBridge, probeBridgeProtocol, sendCapture } from '../lib/bridge';
+import type { BridgeFolder, CapturePayload, CaptureReport } from '../lib/types';
+import {
+  articleFullySaved,
+  articleResultDetail,
+  captureArticleWithVideos,
+  type ArticleFlowDeps,
+  type ArticleFlowResult,
+} from '../lib/articleVideos';
+import { chromeLocalDiagStore, createDiagLogger, relaySink, storeSink } from '../lib/diagLog';
+import { discoverTabVideos } from '../lib/videoDiscover';
+import {
+  awaitCommittedVideos,
+  awaitPrefetchedVideos,
+  commitProgressText,
+  parseJobStates,
+  prefetchProgressText,
+  VIDEO_JOBS_KEY,
+  VIDEO_MSG,
+  type CommittedVideosResult,
+  type VideoJobState,
+  type VideoPrefetchResponse,
+  type VideoSaveRequest,
+  type VideoSaveResponse,
+} from '../lib/videoJob';
 import {
   buildExtractedArticlePayload,
   buildImagesPayload,
@@ -938,7 +961,29 @@ function failWith(raw: unknown, title = '保存失败'): void {
 
 type CaptureOutcome = 'saved' | 'queued' | 'failed';
 
-async function doCapture(payload: CapturePayload, label: string): Promise<CaptureOutcome> {
+interface CaptureUiOptions {
+  /** 送达后先不显示成功状态（提示、「已保存过」徽标），由调用方等后续步骤（如写入视频）结束后再显示 */
+  deferSuccess?: boolean;
+}
+
+interface CaptureResult {
+  outcome: CaptureOutcome;
+  /** 仅 saved 时存在：桌面端报告（保存文章附带视频要用文章 ID） */
+  report?: CaptureReport;
+}
+
+/** 送达桌面端后的成功状态：亮「已保存过」徽标并刷新图库信息 */
+async function showSavedState(): Promise<void> {
+  state.saved = true;
+  els.savedBadge.classList.remove('hidden');
+  await refreshBridgeState();
+}
+
+async function doCapture(
+  payload: CapturePayload,
+  label: string,
+  options: CaptureUiOptions = {},
+): Promise<CaptureResult> {
   const token = state.token ?? (await loadToken());
   if (!token) {
     state.token = null;
@@ -946,13 +991,13 @@ async function doCapture(payload: CapturePayload, label: string): Promise<Captur
     state.connNote = '还没有完成配对，输入桌面端设置里的 6 位配对码即可保存。';
     state.op = null;
     renderAll();
-    return 'failed';
+    return { outcome: 'failed' };
   }
 
   const limitIssue = checkPayloadLimits(payload);
   if (limitIssue) {
     failWith(limitIssue);
-    return 'failed';
+    return { outcome: 'failed' };
   }
 
   setOp({ type: 'saving', title: '正在发送到 Fullfold…', detail: '内容正在写入本地图库。', progress: 0.9 });
@@ -967,7 +1012,7 @@ async function doCapture(payload: CapturePayload, label: string): Promise<Captur
       detail: `Fullfold 桌面端没有响应（共 ${count} 条待同步），打开软件后会自动入库。`,
     });
     renderAll();
-    return 'queued';
+    return { outcome: 'queued' };
   }
   state.port = probe.port;
 
@@ -983,7 +1028,7 @@ async function doCapture(payload: CapturePayload, label: string): Promise<Captur
         detail: `共 ${count} 条待同步，桌面端恢复后会自动补存。`,
       });
       renderAll();
-      return 'queued';
+      return { outcome: 'queued' };
     }
     if (result.code === 'unauthorized') {
       await clearToken();
@@ -992,21 +1037,20 @@ async function doCapture(payload: CapturePayload, label: string): Promise<Captur
       state.connNote = '配对已失效，请重新输入桌面端设置里的 6 位配对码。';
       setOp(null);
       renderAll();
-      return 'failed';
+      return { outcome: 'failed' };
     }
     failWith(result.message);
-    return 'failed';
+    return { outcome: 'failed' };
   }
 
   const report = result.report;
+  if (options.deferSuccess) return { outcome: 'saved', report };
   const parts = [`新增 ${report.accepted}`];
   if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
   if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
   setOp({ type: 'success', title: label, detail: `${parts.join(' · ')}，已写入 Fullfold。` }, 6500);
-  state.saved = true;
-  els.savedBadge.classList.remove('hidden');
-  await refreshBridgeState();
-  return 'saved';
+  await showSavedState();
+  return { outcome: 'saved', report };
 }
 
 async function handleSaveImages(): Promise<void> {
@@ -1045,7 +1089,7 @@ async function handleSaveImages(): Promise<void> {
         progress: total > 0 ? done / total : null,
       });
     });
-    const outcome = await doCapture(payload, `已保存 ${list.length} 张图片`);
+    const { outcome } = await doCapture(payload, `已保存 ${list.length} 张图片`);
     if (truncated) {
       const limitNote = `单次最多 ${MAX_IMAGES_PER_CAPTURE} 张，超出的图片未发送。`;
       if (outcome === 'saved') {
@@ -1077,7 +1121,8 @@ async function sendExtractedArticle(
   page: { url: string; title: string },
   tab: chrome.tabs.Tab,
   label: string,
-): Promise<CaptureOutcome> {
+  options: CaptureUiOptions = {},
+): Promise<CaptureResult> {
   const rawPayload = buildExtractedArticlePayload(article, page, tab, currentCaptureOptions());
 
   let finalPayload = rawPayload;
@@ -1099,11 +1144,147 @@ async function sendExtractedArticle(
     });
     finalPayload = enriched.payload;
   }
-  return doCapture(finalPayload, label);
+  return doCapture(finalPayload, label, options);
 }
 
 function warnUnsupportedPage(): void {
   setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
+}
+
+const articleVideoLogger = createDiagLogger(relaySink(storeSink(chromeLocalDiagStore())));
+
+const NO_BACKGROUND_REPLY: VideoSaveResponse = { ok: false, message: '后台无响应，请重试。' };
+/** 没收到 storage 变更通知时也定期重查任务状态 */
+const JOB_RECHECK_MS = 2000;
+
+/** 等视频任务状态变化（或超时），用于盯暂存任务的进展 */
+function nextVideoJobChange(): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      chrome.storage.onChanged.removeListener(onChanged);
+      resolve();
+    };
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, areaName: string): void => {
+      if (areaName === 'session' && VIDEO_JOBS_KEY in changes) done();
+    };
+    const timer = setTimeout(done, JOB_RECHECK_MS);
+    chrome.storage.onChanged.addListener(onChanged);
+  });
+}
+
+async function discardVideosInBackground(jobIds: string[]): Promise<void> {
+  await chrome.runtime.sendMessage({ type: VIDEO_MSG.discard, jobIds }).catch(() => {});
+}
+
+async function loadVideoJobs(): Promise<VideoJobState[]> {
+  const data = await chrome.storage.session.get(VIDEO_JOBS_KEY);
+  return parseJobStates(data[VIDEO_JOBS_KEY]);
+}
+
+/**
+ * 让 background 派发「下载并暂存」任务，然后在弹窗里盯任务状态直到全部有结果。
+ * 不让 background 占着消息通道等：大视频下载可能超过 Service Worker 单次事件的时限。
+ */
+async function prefetchVideosInBackground(
+  requests: VideoSaveRequest[],
+  onProgress: (text: string) => void,
+): Promise<VideoPrefetchResponse> {
+  const dispatched =
+    ((await chrome.runtime.sendMessage({ type: VIDEO_MSG.prefetch, requests })) as VideoSaveResponse | undefined) ??
+    NO_BACKGROUND_REPLY;
+  if (!dispatched.ok) return dispatched;
+  const jobIds = dispatched.jobIds;
+  return awaitPrefetchedVideos(jobIds, {
+    loadJobs: loadVideoJobs,
+    waitForChange: nextVideoJobChange,
+    discard: discardVideosInBackground,
+    onProgress: (jobs) => onProgress(prefetchProgressText(jobIds, jobs)),
+  });
+}
+
+/** 盯已提交的视频直到全部上传结束，期间回报「正在写入视频 i/n」 */
+function awaitVideosWrittenInPopup(
+  jobIds: string[],
+  onProgress: (text: string) => void,
+): Promise<CommittedVideosResult> {
+  return awaitCommittedVideos(jobIds, {
+    loadJobs: loadVideoJobs,
+    waitForChange: nextVideoJobChange,
+    onProgress: (jobs) => onProgress(commitProgressText(jobIds, jobs)),
+  });
+}
+
+async function commitVideosInBackground(jobIds: string[], attachTo: string): Promise<VideoSaveResponse> {
+  const res = (await chrome.runtime.sendMessage({ type: VIDEO_MSG.commit, jobIds, attachTo })) as
+    | VideoSaveResponse
+    | undefined;
+  return res ?? NO_BACKGROUND_REPLY;
+}
+
+interface ArticleSaveSpec {
+  /** 结果提示的标题，如「已保存文章」 */
+  label: string;
+  /** 开始提取时的提示 */
+  startTitle: string;
+  startDetail: string;
+  extract: ArticleFlowDeps['extract'];
+  /** 正文里没有占位的页面视频是否追加到文末（整页 true，选区 false） */
+  appendUnplacedVideos: boolean;
+}
+
+/**
+ * 整页 / 选区共用的保存流程：提取 → 下载视频 → 存文章 → 写入视频，并把各阶段进度和最终状态显示出来。
+ * 返回流程结果供调用方处理各自特有的分支（如选区已失效）；提取失败的提示由调用方给出。
+ */
+async function saveArticleWithVideos(
+  tab: chrome.tabs.Tab,
+  tabId: number,
+  spec: ArticleSaveSpec,
+): Promise<ArticleFlowResult> {
+  const { label } = spec;
+  const showProgress = (title: string, detail = ''): void => {
+    setOp({ type: 'saving', title, detail, progress: null });
+  };
+  showProgress(spec.startTitle, spec.startDetail);
+  const result = await captureArticleWithVideos({
+    probeProtocol: probeBridgeProtocol,
+    extract: spec.extract,
+    appendUnplacedVideos: spec.appendUnplacedVideos,
+    // 成功状态等视频也写完再显示，免得视频还在传就显示已保存
+    sendArticle: async (article, page) => {
+      const sent = await sendExtractedArticle(article, page, tab, label, { deferSuccess: true });
+      return sent.report ?? null;
+    },
+    discover: (pageUrl) => {
+      showProgress('正在查找页面视频…');
+      return discoverTabVideos(tabId, pageUrl, articleVideoLogger);
+    },
+    onVideoDownloadStart: (count) => {
+      showProgress(`正在下载 ${count} 个视频…`, '下完后才会保存文章，请勿关闭弹窗。');
+    },
+    prefetchVideos: (requests) => prefetchVideosInBackground(requests, showProgress),
+    awaitVideosWritten: (jobIds) => awaitVideosWrittenInPopup(jobIds, showProgress),
+    commitVideos: commitVideosInBackground,
+    discardVideos: discardVideosInBackground,
+    logger: articleVideoLogger,
+  });
+  if (result.kind === 'video_failed') {
+    // 视频流程自带完整说明，原样显示，不走按关键词改写的通用失败文案
+    setOp({ type: 'failed', title: '视频没有下载完，文章未保存', detail: result.message, suggestImages: false });
+    return result;
+  }
+  if (result.kind !== 'saved') return result;
+
+  const detail = articleResultDetail(result.report, result.videos, ' · ', result.probeFailed);
+  await showSavedState();
+  if (!articleFullySaved(result.videos)) {
+    // 文章在库里，但有视频没写进去：保持警告态，不显示绿色成功
+    setOp({ type: 'warn', title: label, detail: `${detail}。` });
+    return result;
+  }
+  setOp({ type: 'success', title: label, detail: `${detail}，已写入 Fullfold。` }, 6500);
+  return result;
 }
 
 async function handleSaveArticle(): Promise<void> {
@@ -1117,18 +1298,15 @@ async function handleSaveArticle(): Promise<void> {
   state.retry = handleSaveArticle;
   setBusy(true);
   try {
-    setOp({
-      type: 'saving',
-      title: '正在提取正文与高保真快照…',
-      detail: '整页内容会先在本机解析，不会上传到任何服务器。',
-      progress: null,
+    const tabId = tab.id;
+    const result = await saveArticleWithVideos(tab, tabId, {
+      label: '已保存文章',
+      startTitle: '正在提取正文与高保真快照…',
+      startDetail: '整页内容会先在本机解析，不会上传到任何服务器。',
+      extract: (videoPlaceholders) => extractArticleFromTab(tabId, { videoPlaceholders }),
+      appendUnplacedVideos: true,
     });
-    const page = await extractArticleFromTab(tab.id);
-    if (!page.extraction.ok) {
-      failWith(page.extraction.error, '没能提取这篇文章');
-      return;
-    }
-    await sendExtractedArticle(page.extraction.article, page, tab, '已保存文章');
+    if (result.kind === 'extract_failed') failWith(result.error, '没能提取这篇文章');
   } catch (error) {
     failWith(error);
   } finally {
@@ -1148,20 +1326,18 @@ async function handleSaveSelection(): Promise<void> {
   setBusy(true);
   let selectionLost = false;
   try {
-    setOp({
-      type: 'saving',
-      title: '正在提取选中部分…',
-      detail: '只保存你在页面上选中的内容。',
-      progress: null,
+    const tabId = tab.id;
+    // 选区里的视频和整页一样：先下完再保存，位置留在选中的正文里
+    const result = await saveArticleWithVideos(tab, tabId, {
+      label: '已保存选中部分',
+      startTitle: '正在提取选中部分…',
+      startDetail: '只保存你在页面上选中的内容。',
+      extract: (videoPlaceholders) => extractSelectionFromTab(tabId, { videoPlaceholders }),
+      appendUnplacedVideos: false,
     });
-    const page = await extractSelectionFromTab(tab.id);
-    const extraction = page.extraction;
-    if (extraction.ok) {
-      await sendExtractedArticle(extraction.article, page, tab, '已保存选中部分');
-      return;
-    }
-    if (!extraction.noSelection) {
-      failWith(extraction.error, '没能提取选中部分');
+    if (result.kind !== 'extract_failed') return;
+    if (!result.noSelection) {
+      failWith(result.error, '没能提取选中部分');
       return;
     }
     selectionLost = true;

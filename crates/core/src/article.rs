@@ -1287,6 +1287,309 @@ fn escape_xml(value: &str) -> String {
     out
 }
 
+/// 视频占位链接的文字：扩展在正文里用 `[▶ 视频](页面 URL)` 标出视频原来的位置。
+pub(crate) const VIDEO_PLACEHOLDER_TEXT: &str = "▶ 视频";
+/// 附加进文章的视频在条目目录里的相对目录前缀。
+pub(crate) const VIDEO_DIR_PREFIX: &str = "files/video/";
+/// 视频显示名最多保留的字符数。
+const VIDEO_NAME_MAX_CHARS: usize = 200;
+
+/// 清洗视频显示名：去掉路径分隔符、Markdown/HTML 链接语法字符与控制字符，
+/// 折叠空白并截断；清洗后为空时用「视频」。
+pub(crate) fn sanitize_video_name(name: &str) -> String {
+    let mut cleaned = String::with_capacity(name.len());
+    for ch in name.chars() {
+        let is_forbidden = matches!(ch, '/' | '\\' | '[' | ']' | '(' | ')' | '<' | '>' | '`');
+        if is_forbidden {
+            continue;
+        }
+        if ch.is_whitespace() || ch.is_control() {
+            cleaned.push(' ');
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = collapsed.chars().take(VIDEO_NAME_MAX_CHARS).collect();
+    let truncated = truncated.trim().to_string();
+    if truncated.is_empty() {
+        "视频".to_string()
+    } else {
+        truncated
+    }
+}
+
+/// 一行视频链接：`[▶ name](rel)`；`name` 需已清洗。
+fn video_link_line(name: &str, rel: &str) -> String {
+    format!("[▶ {name}]({rel})")
+}
+
+/// 正文里一个计入 slot 编号的位置：占位链接或已替换的视频链接。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VideoSlot {
+    /// 还没附加视频的占位。
+    Placeholder,
+    /// 已附加视频，携带相对路径。
+    Video(String),
+}
+
+/// 判断链接是否计入 slot：文字恰为占位文字且指向原页面，或指向 `files/video/` 且文字以 `▶ ` 开头。
+fn classify_video_link(text: &str, dest: &str, page_url: &str) -> Option<VideoSlot> {
+    let text = text.trim();
+    let dest = dest.trim();
+    let is_video_link = text.starts_with("▶ ") && dest.starts_with(VIDEO_DIR_PREFIX);
+    if is_video_link {
+        return Some(VideoSlot::Video(dest.to_string()));
+    }
+    if text != VIDEO_PLACEHOLDER_TEXT {
+        return None;
+    }
+    let page_norm = normalize_url(Some(page_url));
+    let dest_norm = normalize_url(Some(dest));
+    let matches_page = if page_norm.is_empty() {
+        dest.starts_with("http://") || dest.starts_with("https://")
+    } else {
+        dest_norm == page_norm
+    };
+    matches_page.then_some(VideoSlot::Placeholder)
+}
+
+/// 解析独占一行的 Markdown 链接 `[text](dest)`，返回 `(text, dest)`；`dest` 去掉尖括号。
+fn parse_line_link(trimmed: &str) -> Option<(&str, &str)> {
+    let rest = trimmed.strip_prefix('[')?;
+    let split = rest.find("](")?;
+    let text = &rest[..split];
+    let dest = rest[split + 2..].strip_suffix(')')?;
+    let dest = dest
+        .strip_prefix('<')
+        .and_then(|inner| inner.strip_suffix('>'))
+        .unwrap_or(dest);
+    Some((text, dest))
+}
+
+/// 按顺序列出 Markdown 里计入 slot 的行：`(行号, 种类)`；跳过代码块。
+fn markdown_video_slots(lines: &[&str], page_url: &str) -> Vec<(usize, VideoSlot)> {
+    let mut slots = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for (index, line) in lines.iter().enumerate() {
+        if let Some((ch, len)) = fence {
+            if is_closing_fence(line, ch, len) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(open) = opening_fence(line) {
+            fence = Some(open);
+            continue;
+        }
+        let Some((text, dest)) = parse_line_link(line.trim()) else {
+            continue;
+        };
+        if let Some(slot) = classify_video_link(text, dest, page_url) {
+            slots.push((index, slot));
+        }
+    }
+    slots
+}
+
+/// Markdown 里第 `slot` 个位置是否还是未附加视频的占位。
+pub(crate) fn markdown_slot_is_placeholder(markdown: &str, page_url: &str, slot: u32) -> bool {
+    let lines: Vec<&str> = markdown.lines().collect();
+    markdown_video_slots(&lines, page_url)
+        .get(slot as usize)
+        .is_some_and(|(_, kind)| *kind == VideoSlot::Placeholder)
+}
+
+/// Markdown 里是否已有指向 `rel` 的视频链接行。
+pub(crate) fn markdown_has_video(markdown: &str, page_url: &str, rel: &str) -> bool {
+    let lines: Vec<&str> = markdown.lines().collect();
+    markdown_video_slots(&lines, page_url)
+        .iter()
+        .any(|(_, kind)| matches!(kind, VideoSlot::Video(found) if found == rel))
+}
+
+/// 把 Markdown 第 `slot` 个视频占位行换成视频链接；`slot` 为空、越界或该位置已有视频时追加到文末。
+pub(crate) fn attach_video_markdown(
+    markdown: &str,
+    page_url: &str,
+    slot: Option<u32>,
+    name: &str,
+    rel: &str,
+) -> String {
+    let link = video_link_line(name, rel);
+    let lines: Vec<&str> = markdown.lines().collect();
+    // 没给 slot 时一定追加到文末，不必扫描占位。
+    let target = slot.and_then(|slot| {
+        markdown_video_slots(&lines, page_url)
+            .get(slot as usize)
+            .filter(|(_, kind)| *kind == VideoSlot::Placeholder)
+            .map(|(index, _)| *index)
+    });
+    let Some(target) = target else {
+        let body = markdown.trim_end();
+        if body.is_empty() {
+            return format!("{link}\n");
+        }
+        return format!("{body}\n\n{link}\n");
+    };
+    let mut out: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+    let original = lines[target];
+    let indent = &original[..original.len() - original.trim_start().len()];
+    out[target] = format!("{indent}{link}");
+    let mut joined = out.join("\n");
+    if markdown.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
+/// HTML 里一个 `<a ...>inner</a>` 的字节范围与解出的 href、文字。
+struct HtmlAnchor {
+    start: usize,
+    end: usize,
+    href: String,
+    text: String,
+}
+
+/// 找到标签结束的 `>`（跳过引号里的 `>`），返回其后一位。
+fn tag_end(html: &str, from: usize) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (offset, ch) in html[from..].char_indices() {
+        match (quote, ch) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '>') => return Some(from + offset + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 从开始标签文本里取 `href` 属性值（未解码）。
+fn tag_href(tag: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut search = 0;
+    while let Some(found) = lower[search..].find("href") {
+        let at = search + found;
+        search = at + 4;
+        let preceded_by_space = lower[..at]
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_whitespace());
+        if !preceded_by_space {
+            continue;
+        }
+        let rest = tag[at + 4..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            let value: String = rest
+                .chars()
+                .take_while(|c| !c.is_ascii_whitespace() && *c != '>')
+                .collect();
+            return Some(value);
+        };
+        let inner = &rest[1..];
+        let close = inner.find(quote)?;
+        return Some(inner[..close].to_string());
+    }
+    None
+}
+
+/// 解码 HTML 里常见的字符实体。
+fn decode_html_entities(value: &str) -> String {
+    value
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+/// 在已转小写的 `lower` 里从 `from` 起找下一个 `<a` 开始标签（排除 `<abbr>` 等），返回其字节位置。
+fn find_anchor_open(lower: &str, from: usize) -> Option<usize> {
+    let mut cursor = from;
+    while let Some(found) = lower[cursor..].find("<a") {
+        let start = cursor + found;
+        cursor = start + 2;
+        let next = lower[cursor..].chars().next();
+        let is_anchor_tag = next.is_some_and(|c| c.is_ascii_whitespace() || c == '>');
+        if is_anchor_tag {
+            return Some(start);
+        }
+    }
+    None
+}
+
+/// 顺序列出 HTML 里所有 `<a>` 元素；`<a>` 嵌套时只计最内层（外层被跳过）。
+fn html_anchors(html: &str) -> Vec<HtmlAnchor> {
+    let mut anchors = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut cursor = 0;
+    while let Some(start) = find_anchor_open(&lower, cursor) {
+        cursor = start + 2;
+        let Some(open_end) = tag_end(html, cursor) else {
+            break;
+        };
+        let Some(close) = lower[open_end..].find("</a>") else {
+            break;
+        };
+        let inner_end = open_end + close;
+        // 本层 `</a>` 之前又出现 `<a`：以内层为准，从内层重新开始
+        if let Some(nested) = find_anchor_open(&lower[..inner_end], open_end) {
+            cursor = nested;
+            continue;
+        }
+        let end = inner_end + "</a>".len();
+        let href = tag_href(&html[start..open_end])
+            .map(|value| decode_html_entities(&value))
+            .unwrap_or_default();
+        let text = decode_html_entities(&html[open_end..inner_end]);
+        anchors.push(HtmlAnchor {
+            start,
+            end,
+            href,
+            text,
+        });
+        cursor = end;
+    }
+    anchors
+}
+
+/// 把快照 HTML 第 `slot` 个视频占位链接换成视频链接；编号规则与 Markdown 相同，
+/// `slot` 为空、越界或该位置已有视频时在末尾追加一段。
+pub(crate) fn attach_video_html(
+    html: &str,
+    page_url: &str,
+    slot: Option<u32>,
+    name: &str,
+    rel: &str,
+) -> String {
+    let anchor = format!("<a href=\"{}\">▶ {}</a>", escape_xml(rel), escape_xml(name));
+    // 没给 slot 时一定追加到末尾，不必扫描链接。
+    let target = slot.and_then(|slot| {
+        html_anchors(html)
+            .into_iter()
+            .filter_map(|found| {
+                let kind = classify_video_link(&found.text, &found.href, page_url)?;
+                Some((found, kind))
+            })
+            .nth(slot as usize)
+            .filter(|(_, kind)| *kind == VideoSlot::Placeholder)
+            .map(|(found, _)| (found.start, found.end))
+    });
+    let Some((start, end)) = target else {
+        let body = html.trim_end();
+        return format!("{body}\n<p>{anchor}</p>\n");
+    };
+    format!("{}{anchor}{}", &html[..start], &html[end..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1367,5 +1670,157 @@ mod tests {
             got,
             "![图1](/Users/fullstop/My Library/pic (1).jpg)\n\n![图2](/Users/fullstop/My Library/pic (2).png)"
         );
+    }
+}
+
+#[cfg(test)]
+mod video_slot_tests {
+    use super::{
+        attach_video_html, attach_video_markdown, markdown_has_video, markdown_slot_is_placeholder,
+        sanitize_video_name,
+    };
+
+    const PAGE: &str = "https://example.com/post";
+
+    fn sample_markdown() -> String {
+        format!(
+            "# 标题\n\n[▶ 视频]({PAGE})\n\n```\n[▶ 视频]({PAGE})\n```\n\n  [▶ 视频](<{PAGE}#x>)\n\n[▶ 视频](https://other.com/)\n"
+        )
+    }
+
+    #[test]
+    fn markdown_slot_replaces_nth_placeholder_and_keeps_indent() {
+        let got = attach_video_markdown(
+            &sample_markdown(),
+            PAGE,
+            Some(1),
+            "b.mp4",
+            "files/video/bbbbbbbb.mp4",
+        );
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(lines[2], format!("[▶ 视频]({PAGE})"));
+        assert_eq!(lines[5], format!("[▶ 视频]({PAGE})"), "代码块里的不算占位");
+        assert_eq!(lines[8], "  [▶ b.mp4](files/video/bbbbbbbb.mp4)");
+        assert_eq!(
+            lines[10], "[▶ 视频](https://other.com/)",
+            "别的页面链接不算占位"
+        );
+    }
+
+    #[test]
+    fn markdown_slot_one_then_zero_keeps_numbering() {
+        let first = attach_video_markdown(
+            &sample_markdown(),
+            PAGE,
+            Some(1),
+            "b.mp4",
+            "files/video/bbbbbbbb.mp4",
+        );
+        let second =
+            attach_video_markdown(&first, PAGE, Some(0), "a.mp4", "files/video/aaaaaaaa.mp4");
+        let lines: Vec<&str> = second.lines().collect();
+        assert_eq!(lines[2], "[▶ a.mp4](files/video/aaaaaaaa.mp4)");
+        assert_eq!(lines[8], "  [▶ b.mp4](files/video/bbbbbbbb.mp4)");
+        assert!(markdown_has_video(
+            &second,
+            PAGE,
+            "files/video/aaaaaaaa.mp4"
+        ));
+        assert!(markdown_has_video(
+            &second,
+            PAGE,
+            "files/video/bbbbbbbb.mp4"
+        ));
+        assert!(!markdown_slot_is_placeholder(&second, PAGE, 0));
+        assert!(markdown_slot_is_placeholder(&first, PAGE, 0));
+    }
+
+    #[test]
+    fn markdown_without_slot_or_out_of_range_appends() {
+        let md = "正文\n";
+        let got = attach_video_markdown(md, PAGE, None, "a.mp4", "files/video/aaaaaaaa.mp4");
+        assert_eq!(got, "正文\n\n[▶ a.mp4](files/video/aaaaaaaa.mp4)\n");
+        let got = attach_video_markdown(
+            &sample_markdown(),
+            PAGE,
+            Some(5),
+            "a.mp4",
+            "files/video/aaaaaaaa.mp4",
+        );
+        assert!(
+            got.ends_with("\n\n[▶ a.mp4](files/video/aaaaaaaa.mp4)\n"),
+            "{got}"
+        );
+        assert_eq!(got.matches("▶ 视频").count(), 4);
+    }
+
+    #[test]
+    fn html_slot_replaces_nth_placeholder_anchor() {
+        let html = format!(
+            "<p><a href=\"{PAGE}\" rel=\"noopener noreferrer\">▶ 视频</a></p><p><a href=\"https://other.com/\">▶ 视频</a></p><p><a href=\"{PAGE}#v\" title=\"a > b\">▶ 视频</a></p>"
+        );
+        let got = attach_video_html(&html, PAGE, Some(1), "x&y.mp4", "files/video/cccccccc.mp4");
+        assert_eq!(
+            got,
+            format!(
+                "<p><a href=\"{PAGE}\" rel=\"noopener noreferrer\">▶ 视频</a></p><p><a href=\"https://other.com/\">▶ 视频</a></p><p><a href=\"files/video/cccccccc.mp4\">▶ x&amp;y.mp4</a></p>"
+            )
+        );
+        let again = attach_video_html(&got, PAGE, Some(0), "a.mp4", "files/video/aaaaaaaa.mp4");
+        assert!(again.starts_with("<p><a href=\"files/video/aaaaaaaa.mp4\">▶ a.mp4</a></p>"));
+        let appended = attach_video_html(
+            "<p>正文</p>",
+            PAGE,
+            None,
+            "a.mp4",
+            "files/video/aaaaaaaa.mp4",
+        );
+        assert_eq!(
+            appended,
+            "<p>正文</p>\n<p><a href=\"files/video/aaaaaaaa.mp4\">▶ a.mp4</a></p>\n"
+        );
+    }
+
+    #[test]
+    fn html_slot_counts_placeholder_nested_in_outer_anchor() {
+        let html = format!(
+            "<p><a href=\"https://x.com/w\"><p><a href=\"{PAGE}\">▶ 视频</a></p></a></p><p>中间</p><p><a href=\"{PAGE}\">▶ 视频</a></p>"
+        );
+        let first = attach_video_html(&html, PAGE, Some(0), "a.mp4", "files/video/aaaaaaaa.mp4");
+        assert_eq!(
+            first,
+            format!(
+                "<p><a href=\"https://x.com/w\"><p><a href=\"files/video/aaaaaaaa.mp4\">▶ a.mp4</a></p></a></p><p>中间</p><p><a href=\"{PAGE}\">▶ 视频</a></p>"
+            )
+        );
+        let second = attach_video_html(&html, PAGE, Some(1), "b.mp4", "files/video/bbbbbbbb.mp4");
+        assert_eq!(
+            second,
+            format!(
+                "<p><a href=\"https://x.com/w\"><p><a href=\"{PAGE}\">▶ 视频</a></p></a></p><p>中间</p><p><a href=\"files/video/bbbbbbbb.mp4\">▶ b.mp4</a></p>"
+            )
+        );
+    }
+
+    #[test]
+    fn html_placeholder_href_entities_are_decoded() {
+        let page = "https://example.com/post?a=1&b=2";
+        let html = "<p><a href=\"https://example.com/post?a=1&amp;b=2\">▶ 视频</a></p>";
+        let got = attach_video_html(html, page, Some(0), "a.mp4", "files/video/aaaaaaaa.mp4");
+        assert_eq!(
+            got,
+            "<p><a href=\"files/video/aaaaaaaa.mp4\">▶ a.mp4</a></p>"
+        );
+    }
+
+    #[test]
+    fn video_name_is_cleaned_and_truncated() {
+        assert_eq!(
+            sanitize_video_name(" a/b\\\\c[1](2)<x>\n`y`.mp4 "),
+            "abc12x y.mp4"
+        );
+        assert_eq!(sanitize_video_name("  \n "), "视频");
+        let long = "长".repeat(500);
+        assert_eq!(sanitize_video_name(&long).chars().count(), 200);
     }
 }

@@ -496,6 +496,12 @@ pub struct CaptureVideoMeta {
     pub folders: Vec<FolderId>,
     /// 可选：剪藏时顺手写的备注。
     pub note: String,
+    /// 可选：要附加到的文章条目 ID；有值时视频存进该文章而不是新建视频条目。
+    pub attach_to: Option<ItemId>,
+    /// 可选：文章正文里第几个视频占位（从 0 起）；为空或找不到时追加到文末。
+    pub slot: Option<u32>,
+    /// 可选：附加进文章时显示的视频名（原文件名）。
+    pub name: String,
 }
 
 /// 文章文档路径与纯文本。
@@ -635,6 +641,25 @@ pub trait Backend {
         meta: &CaptureVideoMeta,
         temp_path: &Path,
     ) -> Result<CaptureReport>;
+    /// 把浏览器扩展上传的网页视频附加进已保存的文章条目。
+    ///
+    /// 视频存为文章目录下的 `files/video/<sha8>.<ext>`，并把正文第 `slot` 个视频占位行
+    /// 换成 `[▶ name](files/video/<sha8>.<ext>)`；`slot` 为空或找不到时追加到文末。
+    /// 目标不存在或不是文章时返回 `CoreError::NotFound`；不是可识别的视频时返回
+    /// `CoreError::Unsupported`。无论结果如何，返回后 `temp_path` 都不会残留。
+    fn attach_video_to_article(
+        &self,
+        article_id: &ItemId,
+        slot: Option<u32>,
+        name: &str,
+        temp_path: &Path,
+    ) -> Result<CaptureReport> {
+        let _ = (article_id, slot, name);
+        let _ = std::fs::remove_file(temp_path);
+        Err(CoreError::Unsupported(
+            "当前后端不支持把视频附加进文章".to_string(),
+        ))
+    }
     /// 读取文章正文路径与纯文本。
     fn article(&self, id: &ItemId) -> Result<ArticleDoc>;
     /// 导出 Quiet DocxXML 与资源清单。

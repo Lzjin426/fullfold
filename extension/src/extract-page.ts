@@ -8,6 +8,7 @@ import {
   extractArticleFromLiveDocument,
   extractSelectionFromLiveDocument,
   type ArticleExtraction,
+  type ArticleExtractOptions,
   type SelectionExtraction,
 } from './lib/article';
 
@@ -23,21 +24,21 @@ export interface LiveSelectionExtractOutput {
   extraction: SelectionExtraction;
 }
 
-export function extractCurrentPage(): LivePageExtractOutput {
+export function extractCurrentPage(options: ArticleExtractOptions = {}): LivePageExtractOutput {
   return {
     url: location.href,
     title: document.title,
-    extraction: extractArticleFromLiveDocument(document, window),
+    extraction: extractArticleFromLiveDocument(document, window, options),
   };
 }
 
 /**
  * 只提取当前页面选中的部分；无选区时返回 `noSelection: true`，由调用方决定是否退回整页。
  */
-export function extractSelection(): LiveSelectionExtractOutput {
+export function extractSelection(options: ArticleExtractOptions = {}): LiveSelectionExtractOutput {
   return {
     url: location.href,
     title: document.title,
-    extraction: extractSelectionFromLiveDocument(document, window),
+    extraction: extractSelectionFromLiveDocument(document, window, options),
   };
 }

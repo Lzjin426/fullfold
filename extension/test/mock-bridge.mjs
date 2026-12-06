@@ -6,7 +6,7 @@
  *   POST /v1/pair    {"code":"123456"} -> {"token":"<hex>"}
  *   GET  /v1/status  （Bearer）
  *   POST /v1/capture （Bearer，收到后打印 payload）
- *   POST /v1/capture/video （Bearer，协议 2：原始视频字节 + Content-Length + X-Fullfold-Meta）
+ *   POST /v1/capture/video （Bearer，协议 2：原始视频字节 + Content-Length + X-Fullfold-Meta；协议 3：meta 可带 attach_to/slot/name 附加进文章）
  *
  * 用法：
  *   node test/mock-bridge.mjs [--code 123456] [--library lib-demo] [--port 47800] [--no-library]
@@ -123,7 +123,7 @@ function tokenFrom(req) {
 export async function startMockBridge(options = {}) {
   const code = options.code ?? randomCode();
   const library = Object.prototype.hasOwnProperty.call(options, 'library') ? options.library : 'lib-demo';
-  const protocol = typeof options.protocol === 'number' ? options.protocol : 2;
+  const protocol = typeof options.protocol === 'number' ? options.protocol : 3;
   const maxVideoBytes = typeof options.maxVideoBytes === 'number' ? options.maxVideoBytes : MAX_VIDEO_BYTES;
   const captures = [];
   const pairRequests = [];
@@ -159,7 +159,9 @@ export async function startMockBridge(options = {}) {
     const record = { at: Date.now(), kind: 'video', body: meta, rawBody: '', bytes: body.length, contentType };
     captures.push(record);
     logCapture(record);
-    return sendJson(res, 200, { accepted: 1, duplicates: 0, failed: [], items: [`cap_${++itemSeq}`] });
+    // 协议 3：附加进文章时报告里的条目就是文章本身
+    const itemId = typeof meta.attach_to === 'string' ? meta.attach_to : `cap_${++itemSeq}`;
+    return sendJson(res, 200, { accepted: 1, duplicates: 0, failed: [], items: [itemId] });
   }
 
   async function handleRequest(req, res) {

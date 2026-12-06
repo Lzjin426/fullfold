@@ -276,6 +276,8 @@ export function uploadErrorMessage(status: number | undefined, bridgeError: stri
       return '桌面端检测到下载内容不是视频（可能签名已过期，下载到了错误页），请刷新页面后重试。';
     case 'unsupported_platform':
       return '当前桌面端平台暂不支持保存视频（目前仅支持 macOS）。';
+    case 'article_not_found':
+      return '要附加视频的文章已不存在（可能已被删除）。';
     default:
       break;
   }
@@ -302,12 +304,19 @@ export interface VideoMeta {
   tags?: string[];
   folders?: string[];
   note?: string;
+  /** 契约 v7：要附加进的文章条目 ID */
+  attach_to?: string;
+  /** 契约 v7：替换文章中第几个视频占位（从 0 起）；缺省表示追加到文末 */
+  slot?: number;
+  /** 契约 v7：正文里显示的视频文件名 */
+  name?: string;
 }
 
 /** X-Fullfold-Meta 各字段的长度上限（按码点计），保证整个 header 远小于桥的 64KB 上限 */
 export const META_URL_MAX = 4096;
 export const META_TITLE_MAX = 1000;
 export const META_NOTE_MAX = 4000;
+export const META_NAME_MAX = 200;
 
 function clampCodePoints(value: string, max: number): string {
   if (value.length <= max) return value;
@@ -325,7 +334,17 @@ export function clampVideoMeta(meta: VideoMeta): VideoMeta {
     video_url: clampCodePoints(meta.video_url, META_URL_MAX),
   };
   if (meta.note !== undefined) clamped.note = clampCodePoints(meta.note, META_NOTE_MAX);
+  if (meta.name !== undefined) clamped.name = clampCodePoints(cleanVideoName(meta.name), META_NAME_MAX);
   return clamped;
+}
+
+/** 视频名会写进 Markdown 链接文字：去掉路径分隔符、换行、`]` 与 `)`，折叠空白 */
+export function cleanVideoName(name: string): string {
+  return name
+    .replace(/[\\/\])]/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
 }
 
 /** 先截断超长字段，再 UTF-8 JSON → 标准 base64（不能直接对 JS 字符串 btoa，中文会抛错） */

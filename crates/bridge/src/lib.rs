@@ -35,8 +35,9 @@ pub const PORT_RANGE_END: u16 = 47809;
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// 网页视频上传（`POST /v1/capture/video`）的请求体上限：1GB；流式写临时文件，不进内存。
 pub const MAX_VIDEO_BODY_BYTES: u64 = 1024 * 1024 * 1024;
-/// `/v1/health` 返回的协议版本；2 起支持 `POST /v1/capture/video`。
-pub const PROTOCOL_VERSION: u32 = 2;
+/// `/v1/health` 返回的协议版本；2 起支持 `POST /v1/capture/video`，
+/// 3 起视频上传支持 `attach_to`/`slot`/`name` 附加进文章（契约 v7）。
+pub const PROTOCOL_VERSION: u32 = 3;
 /// 单次捕获图片数量上限。
 pub const MAX_IMAGES: usize = 50;
 /// 文章 Markdown 上限：1MB。
@@ -123,6 +124,8 @@ pub enum VideoCaptureError {
     UnsupportedPlatform(String),
     /// 其他失败 → 500 `internal`。
     Internal(String),
+    /// `attach_to` 指向的文章不存在或不是文章 → 404 `article_not_found`。
+    ArticleNotFound(String),
 }
 
 /// 启动桥的配置。

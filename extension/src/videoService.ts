@@ -9,6 +9,7 @@ import {
   DIAG_MESSAGE_TYPE,
   isDiagEntry,
   storeSink,
+  type DiagLogger,
 } from './lib/diagLog';
 import { refererForImage } from './lib/imageFetch';
 import { loadToken } from './lib/session';
@@ -21,6 +22,7 @@ import {
   VIDEO_EXTENSIONS,
 } from './lib/video';
 import {
+  awaitPrefetchedVideos,
   initialJobState,
   isTerminalPhase,
   parseJobStates,
@@ -29,6 +31,7 @@ import {
   VIDEO_MSG,
   type VideoJob,
   type VideoJobState,
+  type VideoPrefetchResponse,
   type VideoSaveRequest,
   type VideoSaveResponse,
 } from './lib/videoJob';
@@ -42,6 +45,8 @@ const XHR_VIDEO_PATTERNS = VIDEO_EXTENSIONS.map((ext) => `*://*/*.${ext}*`);
 
 const diagSink = storeSink(chromeLocalDiagStore());
 const diag = createDiagLogger(diagSink);
+/** background 内其他模块共用的诊断日志（直接写 storage） */
+export const backgroundDiag: DiagLogger = diag;
 const sniffWriter = createSniffWriter();
 
 export interface VideoStatusHooks {
@@ -117,15 +122,18 @@ async function closeOffscreenDocument(): Promise<void> {
   await chrome.offscreen.closeDocument().catch(() => {});
 }
 
-async function sendToOffscreen(job: VideoJob): Promise<void> {
+interface OffscreenReply {
+  accepted?: boolean;
+  jobIds?: string[];
+}
+
+async function sendToOffscreen(message: Record<string, unknown>): Promise<OffscreenReply> {
   // 新建的文档可能还没注册监听，短暂重试
   let lastError: unknown;
   for (let attempt = 0; attempt < 10; attempt += 1) {
     try {
-      const reply = (await chrome.runtime.sendMessage({ target: 'offscreen', type: VIDEO_MSG.run, job })) as
-        | { accepted?: boolean }
-        | undefined;
-      if (reply?.accepted) return;
+      const reply = (await chrome.runtime.sendMessage({ ...message, target: 'offscreen' })) as OffscreenReply | undefined;
+      if (reply?.accepted) return reply;
       lastError = new Error('offscreen 未确认接收任务');
     } catch (error) {
       lastError = error;
@@ -187,7 +195,8 @@ function reject(message: string, details: Record<string, unknown> = {}): VideoSa
   return { ok: false, message };
 }
 
-export function startVideoSave(requests: VideoSaveRequest[], hooks: VideoStatusHooks): Promise<VideoSaveResponse> {
+/** 校验配对与桥状态后把任务逐个交给 offscreen；hold = true 时只下载并暂存 */
+function dispatchVideoJobs(requests: VideoSaveRequest[], hold: boolean): Promise<VideoSaveResponse> {
   return serialize(async () => {
     const saveable = requests.filter((req) => classifyVideoUrl(req.videoUrl) === 'ok');
     if (saveable.length === 0) return reject('没有可保存的视频地址（blob:/HLS 流暂不支持）。', { count: requests.length });
@@ -213,12 +222,12 @@ export function startVideoSave(requests: VideoSaveRequest[], hooks: VideoStatusH
 
     const jobIds: string[] = [];
     for (const req of saveable) {
-      const job: VideoJob = { ...req, id: newJobId(), port: probe.port, token };
+      const job: VideoJob = { ...req, id: newJobId(), port: probe.port, token, ...(hold ? { hold: true } : {}) };
       const ruleId = await installVideoRefererRule(job.videoUrl, job.pageUrl).catch(() => undefined);
       jobs = upsertJobState(jobs, initialJobState(job, ruleId));
       await saveJobs(jobs);
       try {
-        await sendToOffscreen(job);
+        await sendToOffscreen({ type: VIDEO_MSG.run, job });
       } catch (error) {
         const message = `无法启动后台下载：${errorText(error)}`;
         await removeRule(ruleId);
@@ -226,12 +235,74 @@ export function startVideoSave(requests: VideoSaveRequest[], hooks: VideoStatusH
         await saveJobs(jobs);
         return reject(message, { url: job.videoUrl });
       }
-      diag.info(DIAG_EVENTS.jobDispatched, { jobId: job.id, url: job.videoUrl, ruleId: ruleId ?? null });
+      diag.info(DIAG_EVENTS.jobDispatched, { jobId: job.id, url: job.videoUrl, ruleId: ruleId ?? null, hold });
       jobIds.push(job.id);
     }
-    hooks.busy();
     return { ok: true, jobIds };
   });
+}
+
+export async function startVideoSave(requests: VideoSaveRequest[], hooks: VideoStatusHooks): Promise<VideoSaveResponse> {
+  const response = await dispatchVideoJobs(requests, false);
+  if (response.ok) hooks.busy();
+  return response;
+}
+
+// ───────────────────────── 先下载、后提交（保存整页） ─────────────────────────
+
+const jobUpdateListeners = new Set<() => void>();
+/** 没收到更新通知时也定期重查一次，防止漏掉通知后一直等 */
+const JOB_RECHECK_MS = 2000;
+
+function nextJobUpdate(): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      jobUpdateListeners.delete(done);
+      resolve();
+    };
+    const timer = setTimeout(done, JOB_RECHECK_MS);
+    jobUpdateListeners.add(done);
+  });
+}
+
+/** 只派发「下载并暂存」任务，立即返回任务 ID（弹窗自己盯任务状态，不占着消息通道等） */
+export function startVideoPrefetch(requests: VideoSaveRequest[]): Promise<VideoSaveResponse> {
+  return dispatchVideoJobs(requests, true);
+}
+
+/** 下载并暂存一批视频，全部有结果后返回（background 自己发起的保存整页用） */
+export async function prefetchVideos(requests: VideoSaveRequest[]): Promise<VideoPrefetchResponse> {
+  const dispatched = await startVideoPrefetch(requests);
+  if (!dispatched.ok) return dispatched;
+  return awaitPrefetchedVideos(dispatched.jobIds, {
+    loadJobs,
+    waitForChange: nextJobUpdate,
+    discard: discardVideos,
+  });
+}
+
+/** 文章已保存：把暂存的视频上传并附加进文章 */
+export async function commitVideos(
+  jobIds: string[],
+  attachTo: string,
+  hooks: VideoStatusHooks,
+): Promise<VideoSaveResponse> {
+  if (jobIds.length === 0) return { ok: true, jobIds: [] };
+  try {
+    const reply = await sendToOffscreen({ type: VIDEO_MSG.commit, jobIds, attachTo });
+    const accepted = reply.jobIds ?? [];
+    if (accepted.length > 0) hooks.busy();
+    return { ok: true, jobIds: accepted };
+  } catch (error) {
+    return reject(`无法提交已下载的视频：${errorText(error)}`, { count: jobIds.length });
+  }
+}
+
+/** 文章没存成：丢弃暂存的视频（还在排队或下载中的也一并取消） */
+export async function discardVideos(jobIds: string[]): Promise<void> {
+  if (jobIds.length === 0) return;
+  await sendToOffscreen({ type: VIDEO_MSG.discard, jobIds }).catch(() => {});
 }
 
 /** 旧 offscreen 文档已不存在时，残留的进行中任务不会再有进展，标记为中断 */
@@ -248,21 +319,37 @@ async function abandonStaleJobs(jobs: VideoJobState[]): Promise<VideoJobState[]>
   return next;
 }
 
+function notifyJobUpdate(): void {
+  for (const listener of Array.from(jobUpdateListeners)) listener();
+}
+
+async function announceFinishedJob(state: VideoJobState, hooks: VideoStatusHooks): Promise<void> {
+  // 暂存阶段的结果、以及被取消的任务，由发起保存的流程统一提示
+  const isSilent = state.hold === true || state.phase === 'cancelled';
+  if (isSilent) return;
+  if (state.phase === 'done') {
+    const label = state.pageTitle ? `「${state.pageTitle.slice(0, 40)}」` : '';
+    // done 状态的 message 就是 describeReport 的文案（见 runVideoJob）
+    await hooks.succeed(`${state.message}${label}`);
+    return;
+  }
+  // 文章已保存后才上传：这一步失败不影响文章本身，只提示这一个视频没保存
+  const message = state.attachTo ? `1 个视频未保存：${state.message}` : state.message;
+  await hooks.fail(message);
+}
+
 function handleJobUpdate(state: VideoJobState, hooks: VideoStatusHooks): Promise<void> {
   return serialize(async () => {
     const jobs = upsertJobState(await loadJobs(), state);
     await saveJobs(jobs);
+    notifyJobUpdate();
+    // 暂存完成：下载用的 Referer 规则已不需要
+    if (state.phase === 'held') await removeRule(jobs.find((job) => job.id === state.id)?.ruleId);
     if (!isTerminalPhase(state.phase)) return;
 
     const stored = jobs.find((job) => job.id === state.id);
     await removeRule(stored?.ruleId);
-    const label = state.pageTitle ? `「${state.pageTitle.slice(0, 40)}」` : '';
-    if (state.phase === 'done') {
-      // done 状态的 message 就是 describeReport 的文案（见 runVideoJob）
-      await hooks.succeed(`${state.message}${label}`);
-    } else {
-      await hooks.fail(state.message);
-    }
+    await announceFinishedJob(state, hooks);
     const stillRunning = jobs.some((job) => !isTerminalPhase(job.phase));
     if (!stillRunning) await closeOffscreenDocument();
   });
@@ -316,6 +403,16 @@ function messageType(msg: unknown): string {
   return typeof type === 'string' ? type : '';
 }
 
+function requestList(msg: unknown): VideoSaveRequest[] {
+  const requests = (msg as { requests?: unknown }).requests;
+  return Array.isArray(requests) ? (requests as VideoSaveRequest[]) : [];
+}
+
+function jobIdList(msg: unknown): string[] {
+  const jobIds = (msg as { jobIds?: unknown }).jobIds;
+  return Array.isArray(jobIds) ? jobIds.filter((id): id is string => typeof id === 'string') : [];
+}
+
 /**
  * 处理视频相关的 runtime 消息；返回 true 表示已接管（会异步 sendResponse）。
  */
@@ -335,9 +432,21 @@ export function handleVideoMessage(
     return true;
   }
   if (type === VIDEO_MSG.save) {
-    const requests = (msg as { requests?: unknown }).requests;
-    const list = Array.isArray(requests) ? (requests as VideoSaveRequest[]) : [];
-    void startVideoSave(list, hooks).then(sendResponse);
+    void startVideoSave(requestList(msg), hooks).then(sendResponse);
+    return true;
+  }
+  if (type === VIDEO_MSG.prefetch) {
+    void startVideoPrefetch(requestList(msg)).then(sendResponse);
+    return true;
+  }
+  if (type === VIDEO_MSG.commit) {
+    const attachTo = (msg as { attachTo?: unknown }).attachTo;
+    if (typeof attachTo !== 'string') return false;
+    void commitVideos(jobIdList(msg), attachTo, hooks).then(sendResponse);
+    return true;
+  }
+  if (type === VIDEO_MSG.discard) {
+    void discardVideos(jobIdList(msg)).then(() => sendResponse({ ok: true }));
     return true;
   }
   if (type === VIDEO_MSG.update) {

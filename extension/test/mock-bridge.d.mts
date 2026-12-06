@@ -3,7 +3,7 @@ export interface MockBridgeOptions {
   library?: string | null;
   port?: number;
   inbox?: number;
-  /** /v1/health 返回的协议版本，默认 2 */
+  /** /v1/health 返回的协议版本，默认 3 */
   protocol?: number;
   /** /v1/capture/video 的字节上限，默认 1GB */
   maxVideoBytes?: number;

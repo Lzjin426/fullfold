@@ -230,6 +230,14 @@ fn video_capture_error(e: CoreError) -> fullfold_bridge::VideoCaptureError {
     }
 }
 
+/// 把视频附加进文章时的错误分类：目标文章不存在 → 404，其余同 [`video_capture_error`]。
+fn attach_video_error(e: CoreError) -> fullfold_bridge::VideoCaptureError {
+    match e {
+        CoreError::NotFound(detail) => fullfold_bridge::VideoCaptureError::ArticleNotFound(detail),
+        other => video_capture_error(other),
+    }
+}
+
 fn unique_dest(dir: &std::path::Path, filename: &str) -> PathBuf {
     let base = std::path::Path::new(filename);
     let stem = base
@@ -885,6 +893,22 @@ impl Worker {
                 let _ = thread::Builder::new()
                     .name("fullfold-video-capture".into())
                     .spawn(move || {
+                        // 带 attach_to 的视频附加进已保存的文章，不新建条目，也不再提示「已收入收件箱」。
+                        if let Some(article_id) = meta.attach_to.clone() {
+                            let result = backend
+                                .attach_video_to_article(
+                                    &article_id,
+                                    meta.slot,
+                                    &meta.name,
+                                    &temp_path,
+                                )
+                                .map_err(attach_video_error);
+                            if let Err(error) = &result {
+                                eprintln!("VIDEO ATTACH failed: {error:?}");
+                            }
+                            let _ = reply.send(result);
+                            return;
+                        }
                         let result = backend
                             .save_captured_video(&meta, &temp_path)
                             .map_err(video_capture_error);

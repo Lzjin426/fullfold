@@ -413,3 +413,67 @@ describe('collectPageImages selectionOnly', () => {
     expect(result.images).toHaveLength(2);
   });
 });
+
+describe('选区里的视频（保存选中部分时附带视频）', () => {
+  const VIDEO_PAGE = `
+    <article>
+      <p id="v-before">视频之前的一段文字。</p>
+      <div id="v-player"><video src="https://cdn.example.com/media/clip.mp4" controls></video></div>
+      <p id="v-middle">两个视频之间的文字。</p>
+      <div id="v-player2"><video controls></video></div>
+      <p id="v-after">视频之后的一段文字。</p>
+      <div id="v-outside"><video src="https://cdn.example.com/media/outside.mp4"></video></div>
+    </article>
+  `;
+  const OPTIONS = { videoPlaceholders: true, videoMarkerNonce: 'testnonce' };
+
+  it('开启占位时：选区内的视频换成占位行，位置在文字之间，videoSlots 记下地址', () => {
+    setupPage(VIDEO_PAGE);
+    // currentSrc 只在活 DOM 上有（MSE 播放时是 blob:），克隆后读不到
+    const liveSecond = document.querySelector('#v-player2 video')!;
+    Object.defineProperty(liveSecond, 'currentSrc', { value: 'blob:https://example.com/1234' });
+    selectNodes(document.getElementById('v-before')!, document.getElementById('v-after')!);
+
+    const res = extractSelectionFromLiveDocument(document, window, OPTIONS);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const article = res.article;
+    expect(article.videoSlots).toEqual([
+      { src: 'https://cdn.example.com/media/clip.mp4' },
+      { src: 'blob:https://example.com/1234' },
+    ]);
+    const lines = article.markdown.split('\n').filter((line) => line.trim() !== '');
+    expect(lines).toHaveLength(5);
+    expect(lines[0]).toContain('视频之前');
+    expect(lines[1]).toMatch(/^\[▶ 视频\]\(.+\)$/);
+    expect(lines[2]).toContain('两个视频之间');
+    expect(lines[3]).toMatch(/^\[▶ 视频\]\(.+\)$/);
+    expect(lines[4]).toContain('视频之后');
+    expect(article.markdown).not.toContain('FULLFOLDVIDEO');
+    expect(article.html).not.toContain('FULLFOLDVIDEO');
+    expect(article.text).not.toContain('FULLFOLDVIDEO');
+    expect(article.excerpt ?? '').not.toContain('FULLFOLDVIDEO');
+    // 真实页面不被改动
+    expect(document.querySelectorAll('video')).toHaveLength(3);
+  });
+
+  it('选区外的视频不带', () => {
+    setupPage(VIDEO_PAGE);
+    selectNodes(document.getElementById('v-before')!);
+    const res = extractSelectionFromLiveDocument(document, window, OPTIONS);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.article.videoSlots).toEqual([]);
+    expect(res.article.markdown).not.toContain('▶ 视频');
+  });
+
+  it('未开启占位时行为不变：没有占位，也没有 videoSlots 字段', () => {
+    setupPage(VIDEO_PAGE);
+    selectNodes(document.getElementById('v-before')!, document.getElementById('v-after')!);
+    const res = extractSelectionFromLiveDocument(document, window);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.article.videoSlots).toBeUndefined();
+    expect(res.article.markdown).not.toContain('▶ 视频');
+  });
+});

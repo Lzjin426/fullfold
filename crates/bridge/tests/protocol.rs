@@ -21,7 +21,7 @@ fn health_pair_status_and_persistence() {
     let (status, body) = request(addr, "GET", "/v1/health", None, None);
     assert_eq!(status, 200);
     assert_eq!(body["app"], "fullfold");
-    assert_eq!(body["protocol"], 2);
+    assert_eq!(body["protocol"], 3);
     assert_eq!(body["library"], "lib1");
     assert_eq!(body["inbox"], 12);
 

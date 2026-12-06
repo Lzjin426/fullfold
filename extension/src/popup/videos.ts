@@ -192,8 +192,8 @@ export function initVideoPanel(deps: VideoPanelDeps): { scan(): Promise<void> } 
       blobCount = result.blobs.length;
       selected.clear();
       const saveable = candidates.filter((c) => c.status === 'ok');
-      // 只有一个可保存视频时默认勾选；多个时让用户挑（单个最大 1GB）
-      if (saveable.length === 1) selected.add(saveable[0].url);
+      // 可保存的视频默认全部勾选，不想要的由用户取消
+      for (const video of saveable) selected.add(video.url);
       renderList();
     } finally {
       scanning = false;

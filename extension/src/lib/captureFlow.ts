@@ -33,24 +33,47 @@ export interface DeliverDeps {
   announce: (notice: Notice, message: string, ok: boolean, tabId: number | null) => Promise<void>;
 }
 
+export interface DeliverOptions {
+  /** 送达后先不发成功提示，由调用方补上后续步骤（如写入视频）的结果再发 */
+  deferSuccess?: boolean;
+}
+
+export interface DeliverResult {
+  outcome: DeliverOutcome;
+  /** 仅 `saved` 时存在：桌面端返回的入库报告 */
+  report?: CaptureReport;
+}
+
 export async function deliverCapture(
   payload: CapturePayload,
   label: string,
   tabId: number | null,
   deps: DeliverDeps,
 ): Promise<DeliverOutcome> {
+  const delivered = await deliverCaptureWithReport(payload, label, tabId, deps);
+  return delivered.outcome;
+}
+
+/** 与 `deliverCapture` 相同，但带回桌面端报告（附带视频要用文章 ID），并可推迟成功提示。 */
+export async function deliverCaptureWithReport(
+  payload: CapturePayload,
+  label: string,
+  tabId: number | null,
+  deps: DeliverDeps,
+  options: DeliverOptions = {},
+): Promise<DeliverResult> {
   const limitIssue = deps.checkLimits(payload);
   if (limitIssue) {
     const reason = describeFailure(limitIssue).message;
     await deps.announce(captureFailureNotice(reason), reason, false, tabId);
-    return 'failed';
+    return { outcome: 'failed' };
   }
 
   const token = await deps.loadToken();
   if (!token) {
     const notice = unpairedNotice();
     await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-    return 'failed';
+    return { outcome: 'failed' };
   }
 
   const probe = await deps.probeBridge();
@@ -59,7 +82,7 @@ export async function deliverCapture(
     await deps.afterQueue();
     const notice = offlineQueuedNotice(count);
     await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-    return 'queued';
+    return { outcome: 'queued' };
   }
 
   const result = await deps.sendCapture(probe.port, token, payload);
@@ -69,20 +92,21 @@ export async function deliverCapture(
       await deps.afterQueue();
       const notice = offlineQueuedNotice(count);
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-      return 'queued';
+      return { outcome: 'queued' };
     }
     if (result.code === 'unauthorized') {
       await deps.clearToken();
       const notice = unpairedNotice();
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-      return 'failed';
+      return { outcome: 'failed' };
     }
     const reason = describeFailure(result.message).message;
     await deps.announce(captureFailureNotice(reason), reason, false, tabId);
-    return 'failed';
+    return { outcome: 'failed' };
   }
 
   const report = result.report;
+  if (options.deferSuccess) return { outcome: 'saved', report };
   const parts = [`新增 ${report.accepted}`];
   if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
   if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
@@ -94,5 +118,5 @@ export async function deliverCapture(
     true,
     tabId,
   );
-  return 'saved';
+  return { outcome: 'saved', report };
 }

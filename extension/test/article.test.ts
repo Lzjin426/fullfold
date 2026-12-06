@@ -905,3 +905,50 @@ describe('文末相关推荐块保留与防污染', () => {
     }
   });
 });
+
+describe('内容容器是嵌套 span 时保持图文顺序', () => {
+  // Rich-text editors that wrap the whole body in `span > span[class*=text]`
+  // used to have every image hoisted to the front and all paragraphs merged
+  // into a single caption.
+  const paragraph = (label: string) =>
+    `<p>${label}：这是一段足够长的正文内容，用于让提取器把它识别为文章主体，而不是导航或者页脚之类的噪音。</p>`;
+  const NESTED_SPAN_HTML = `<!doctype html>
+<html>
+<head><title>嵌套 span 正文</title></head>
+<body>
+  <main>
+    <div class="answer">
+      <span id="content"><span class="richtext">
+        ${paragraph('段落甲')}
+        ${paragraph('段落乙')}
+        <figure><img src="https://img.example.com/one.jpg" width="1080" height="800"></figure>
+        ${paragraph('段落丙')}
+        <figure><img src="https://img.example.com/two.jpg" width="1080" height="800"></figure>
+        ${paragraph('段落丁')}
+      </span></span>
+    </div>
+  </main>
+</body>
+</html>`;
+
+  it('图片留在段落之间，段落不被合并', async () => {
+    const result = await extractArticleFromHtml(
+      'https://example.com/answer/1',
+      '嵌套 span 正文',
+      NESTED_SPAN_HTML,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { markdown, html } = result.article;
+
+    const order = ['段落甲', '段落乙', 'one.jpg', '段落丙', 'two.jpg', '段落丁'].map((needle) =>
+      markdown.indexOf(needle),
+    );
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+
+    const paragraphLines = markdown.split('\n').filter((line) => line.includes('段落'));
+    expect(paragraphLines).toHaveLength(4);
+    expect(html).not.toContain('<figcaption');
+  });
+});

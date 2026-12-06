@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
@@ -229,6 +230,24 @@ fn resolve_link_url(href: &str, base: Option<&str>) -> Option<String> {
     }
     let base_dir = base.rsplit_once('/').map(|(d, _)| d).unwrap_or(base);
     Some(format!("{base_dir}/{raw}"))
+}
+
+/// 正文里附加进文章的本地视频链接（`files/video/…`）→ 条目目录下的绝对路径。
+///
+/// 不是本地视频链接时返回 `None`；是本地视频链接但没有条目目录或路径可疑时返回
+/// `Some(None)`，调用方既不打开文件也不当成网页链接。
+fn local_video_path(href: &str, item_dir: Option<&std::path::Path>) -> Option<Option<PathBuf>> {
+    let raw = href.trim();
+    let rel = raw.strip_prefix("./").unwrap_or(raw);
+    if !rel.starts_with("files/video/") {
+        return None;
+    }
+    let has_traversal =
+        rel.contains('\\') || rel.split('/').any(|seg| seg == ".." || seg.is_empty());
+    if has_traversal {
+        return Some(None);
+    }
+    Some(item_dir.map(|dir| dir.join(rel)))
 }
 
 fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std::ops::Range<usize>> {
@@ -1914,6 +1933,8 @@ impl AppView {
                 .as_ref()
                 .map(|c| c.image_overrides.clone())
                 .unwrap_or_default();
+            let video_dir = dir.clone();
+            let (video_job_tx, video_pending) = self.bg.forwarder();
             let base_url = source_url_for_links.clone();
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
             let reader_view = div()
@@ -1988,6 +2009,16 @@ impl AppView {
                             }
                         })
                         .on_link_click(move |url: &SharedString, _, _, cx| {
+                            // 文章内的本地视频交给系统默认播放器，不走浏览器。
+                            if let Some(local) =
+                                local_video_path(url.as_ref(), video_dir.as_deref())
+                            {
+                                if let Some(path) = local {
+                                    video_pending.fetch_add(1, Ordering::Relaxed);
+                                    let _ = video_job_tx.send(Job::OpenPath(path));
+                                }
+                                return;
+                            }
                             if let Some(target) = resolve_link_url(url.as_ref(), base_url.as_deref())
                             {
                                 cx.open_url(&target);
@@ -3011,6 +3042,33 @@ mod tests {
             Some("https://example.com/blog/sub.html")
         );
         assert_eq!(resolve_link_url("#section", Some("https://example.com")), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn local_video_links_map_into_item_dir() {
+        let dir = std::path::Path::new("/lib/2026/12/cap_1");
+        assert_eq!(
+            local_video_path("files/video/abcd1234.mp4", Some(dir)),
+            Some(Some(dir.join("files/video/abcd1234.mp4")))
+        );
+        assert_eq!(
+            local_video_path(" ./files/video/abcd1234.mov ", Some(dir)),
+            Some(Some(dir.join("files/video/abcd1234.mov")))
+        );
+        assert_eq!(
+            local_video_path("files/video/abcd1234.mp4", None),
+            Some(None),
+            "没有条目目录时也不应当成网页链接打开"
+        );
+        assert_eq!(
+            local_video_path("files/video/../../etc/passwd", Some(dir)),
+            Some(None)
+        );
+        assert_eq!(local_video_path("files/inline/a.png", Some(dir)), None);
+        assert_eq!(
+            local_video_path("https://example.com/files/video/a.mp4", Some(dir)),
+            None
+        );
     }
 
     #[::core::prelude::v1::test]

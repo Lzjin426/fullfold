@@ -30,7 +30,7 @@ use crate::thumb;
 use crate::video;
 use crate::util::{
     LEGACY_TMP_DIR, STAGING_DIR, atomic_write, hex_lower, item_dir, meta_dir, move_dir,
-    ms_to_rfc3339, mtime_ms, new_id, normalize_tags, now_ms,
+    ms_to_rfc3339, mtime_ms, new_id, normalize_tags, now_ms, rename_or_copy_file,
 };
 
 /// Fullfold 核心库实例。
@@ -411,6 +411,22 @@ impl Backend for Fullfold {
         let result = self.save_captured_video_inner(meta, temp_path);
         // 成功时临时文件已被移入条目目录；重复或失败时在这里删掉，保证不残留。
         let _ = fs::remove_file(temp_path);
+        result
+    }
+
+    fn attach_video_to_article(
+        &self,
+        article_id: &ItemId,
+        slot: Option<u32>,
+        name: &str,
+        temp_path: &Path,
+    ) -> Result<CaptureReport> {
+        let staging = self.meta_dir.join(STAGING_DIR).join(new_id("attach"));
+        let result =
+            self.attach_video_to_article_inner(article_id, slot, name, temp_path, &staging);
+        // 成功时视频已移入文章目录；重复或失败时在这里清掉临时文件与暂存目录。
+        let _ = fs::remove_file(temp_path);
+        let _ = fs::remove_dir_all(&staging);
         result
     }
 
@@ -1148,10 +1164,7 @@ impl Fullfold {
             };
             let id = self.finish_video_item(draft, |original| {
                 // 临时文件与 staging 同卷，正常只是一次 rename；跨卷时退回复制。
-                if fs::rename(temp_path, original).is_err() {
-                    fs::copy(temp_path, original)?;
-                }
-                Ok(())
+                rename_or_copy_file(temp_path, original)
             })?;
             Ok(CaptureReport {
                 accepted: 1,
@@ -1161,6 +1174,94 @@ impl Fullfold {
         })();
         let _ = self.finish_mutation(was_dirty);
         result
+    }
+
+    /// 把网页视频附加进文章的主体；调用方负责删除临时文件与 `staging` 暂存目录。
+    fn attach_video_to_article_inner(
+        &self,
+        article_id: &ItemId,
+        slot: Option<u32>,
+        name: &str,
+        temp_path: &Path,
+        staging: &Path,
+    ) -> Result<CaptureReport> {
+        // 先确认目标是文章，再做耗时的哈希与探测。
+        self.locate_article(article_id)?;
+        let (sha256, bytes) = sha256_file(temp_path)?;
+        if bytes == 0 {
+            return Err(CoreError::Unsupported("文件为空".to_string()));
+        }
+        let name = article::sanitize_video_name(name);
+        let name_ext = file_ext(Path::new(&name));
+        let ext = if video::is_video_ext(&name_ext) {
+            name_ext
+        } else {
+            "mp4".to_string()
+        };
+        // 探测在拿写锁之前做完；AVFoundation 依赖扩展名识别容器，先放成 `video.<ext>`。
+        fs::create_dir_all(staging)?;
+        let staged = staging.join(format!("video.{ext}"));
+        rename_or_copy_file(temp_path, &staged)?;
+        video::probe(&staged)?;
+
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        let result = (|| -> Result<CaptureReport> {
+            let (located, item) = self.locate_article(article_id)?;
+            let page_url = item.source_url.clone().unwrap_or_default();
+            let rel = format!("{}{}.{ext}", article::VIDEO_DIR_PREFIX, &sha256[..8]);
+            let files = located.dir.join("files");
+            let markdown_path = files.join("content.md");
+            let html_path = files.join("snapshot.html");
+            let markdown = fs::read_to_string(&markdown_path)?;
+            let html = fs::read_to_string(&html_path).unwrap_or_default();
+
+            let video_path = located.dir.join(&rel);
+            let file_exists = video_path.is_file();
+            let already_linked = article::markdown_has_video(&markdown, &page_url, &rel);
+            let fills_placeholder = slot.is_some_and(|slot| {
+                article::markdown_slot_is_placeholder(&markdown, &page_url, slot)
+            });
+            let is_duplicate = file_exists && already_linked && !fills_placeholder;
+            if is_duplicate {
+                return Ok(CaptureReport {
+                    duplicates: 1,
+                    ..Default::default()
+                });
+            }
+
+            if !file_exists {
+                if let Some(parent) = video_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                rename_or_copy_file(&staged, &video_path)?;
+            }
+            let new_markdown =
+                article::attach_video_markdown(&markdown, &page_url, slot, &name, &rel);
+            let new_html = article::attach_video_html(&html, &page_url, slot, &name, &rel);
+            atomic_write(&markdown_path, new_markdown.as_bytes())?;
+            atomic_write(&html_path, new_html.as_bytes())?;
+            let index_text = article::index_text(&new_markdown);
+            self.db()?
+                .upsert(&item, located.trashed, Some(&index_text))?;
+            Ok(CaptureReport {
+                accepted: 1,
+                items: vec![article_id.clone()],
+                ..Default::default()
+            })
+        })();
+        let _ = self.finish_mutation(was_dirty);
+        result
+    }
+
+    /// 定位文章条目；不存在或不是文章都返回 `CoreError::NotFound`。
+    fn locate_article(&self, id: &str) -> Result<(Located, ItemJson)> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::NotFound(format!("文章 {id}")));
+        }
+        Ok((located, item))
     }
 
     /// 完成一个视频条目：放置原件 → 探测尺寸/时长/封面 → 写 `poster.jpg`、`item.json`

@@ -305,6 +305,116 @@ fn missing_or_invalid_meta_is_bad_request() {
 }
 
 #[test]
+fn attach_meta_fields_are_parsed() {
+    let bridge = start_video_bridge(Some("lib1"), true);
+    let addr = bridge.handle.addr();
+    let token = token(addr);
+    let video_rx = bridge.video_rx;
+    let app = thread::spawn(move || {
+        let request = video_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(request.meta.attach_to.as_deref(), Some("cap_01H-abc_9"));
+        assert_eq!(request.meta.slot, Some(2));
+        assert_eq!(request.meta.name, "片段.mp4");
+        assert_eq!(request.meta.page_url, "https://example.com/post");
+        request
+            .reply
+            .send(Ok(CaptureReport {
+                accepted: 1,
+                items: vec!["cap_01H-abc_9".to_string()],
+                ..Default::default()
+            }))
+            .unwrap();
+    });
+    let meta = encode_meta(&json!({
+        "page_url": "https://example.com/post",
+        "video_url": "https://cdn.example.com/a.mp4",
+        "attach_to": "cap_01H-abc_9",
+        "slot": 2,
+        "name": "片段.mp4",
+    }));
+    let (status, body) = upload(
+        addr,
+        Upload {
+            token: Some(&token),
+            content_length: Some(4),
+            meta: Some(&meta),
+            body: b"abcd",
+            truncate: false,
+        },
+    );
+    app.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["items"], json!(["cap_01H-abc_9"]));
+}
+
+#[test]
+fn attach_meta_without_slot_or_name_is_accepted() {
+    let bridge = start_video_bridge(Some("lib1"), true);
+    let addr = bridge.handle.addr();
+    let token = token(addr);
+    let video_rx = bridge.video_rx;
+    let app = thread::spawn(move || {
+        let request = video_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(request.meta.attach_to.as_deref(), Some("cap_1"));
+        assert_eq!(request.meta.slot, None);
+        assert_eq!(request.meta.name, "");
+        request.reply.send(Ok(CaptureReport::default())).unwrap();
+    });
+    let meta = encode_meta(&json!({"attach_to": "cap_1", "slot": null}));
+    let (status, body) = upload(
+        addr,
+        Upload {
+            token: Some(&token),
+            content_length: Some(4),
+            meta: Some(&meta),
+            body: b"abcd",
+            truncate: false,
+        },
+    );
+    app.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+}
+
+#[test]
+fn invalid_attach_meta_is_bad_request() {
+    let bridge = start_video_bridge(Some("lib1"), true);
+    let addr = bridge.handle.addr();
+    let token = token(addr);
+    let too_long = "a".repeat(129);
+    let cases = [
+        json!({"attach_to": ""}),
+        json!({"attach_to": "   "}),
+        json!({"attach_to": "../etc"}),
+        json!({"attach_to": "cap 1"}),
+        json!({"attach_to": too_long}),
+        json!({"attach_to": 123}),
+        json!({"attach_to": "cap_1", "slot": -1}),
+        json!({"attach_to": "cap_1", "slot": 1.5}),
+        json!({"attach_to": "cap_1", "slot": "1"}),
+        json!({"attach_to": "cap_1", "slot": 4294967296u64}),
+        json!({"attach_to": "cap_1", "name": 5}),
+        json!({"slot": 0}),
+    ];
+    for case in cases {
+        let meta = encode_meta(&case);
+        let (status, body) = upload(
+            addr,
+            Upload {
+                token: Some(&token),
+                content_length: Some(4),
+                meta: Some(&meta),
+                body: b"abcd",
+                truncate: false,
+            },
+        );
+        assert_eq!(status, 400, "{case}");
+        assert_eq!(body["error"], "bad_meta", "{case}");
+    }
+    assert!(dir_is_empty(&bridge.temp_dir));
+    assert!(bridge.video_rx.try_recv().is_err());
+}
+
+#[test]
 fn interrupted_upload_cleans_temp_file() {
     let bridge = start_video_bridge(Some("lib1"), true);
     let addr = bridge.handle.addr();
@@ -372,6 +482,11 @@ fn app_errors_map_to_http_status() {
             VideoCaptureError::Internal("磁盘满".to_string()),
             500,
             "internal",
+        ),
+        (
+            VideoCaptureError::ArticleNotFound("文章 cap_x".to_string()),
+            404,
+            "article_not_found",
         ),
     ];
     for (error, expected_status, expected_code) in cases {

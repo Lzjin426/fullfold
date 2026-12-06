@@ -1,6 +1,6 @@
 import { extractArticleFromTab, extractSelectionFromTab, isCapturablePage } from './lib/tabExtract';
 import type { ExtractedArticle } from './lib/article';
-import { probeBridge, sendCapture } from './lib/bridge';
+import { probeBridge, probeBridgeProtocol, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from './lib/imageFetch';
 import {
   buildArticlePayload,
@@ -17,12 +17,30 @@ import {
   saveLastResult,
   saveOfflineQueue,
 } from './lib/session';
-import type { CapturePayload } from './lib/types';
+import type { CapturePayload, CaptureReport } from './lib/types';
 import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, savingNotice } from './lib/notify';
 import type { Notice } from './lib/notify';
-import { deliverCapture } from './lib/captureFlow';
+import { deliverCaptureWithReport } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
-import { handleSaveVideoMenu, handleVideoMessage, registerVideoSniffing, type VideoStatusHooks } from './videoService';
+import {
+  articleFullySaved,
+  articleResultDetail,
+  articleResultMessage,
+  captureArticleWithVideos,
+  type ArticleFlowDeps,
+  type ArticleFlowResult,
+} from './lib/articleVideos';
+import { discoverTabVideos } from './lib/videoDiscover';
+import {
+  backgroundDiag,
+  commitVideos,
+  discardVideos,
+  handleSaveVideoMenu,
+  handleVideoMessage,
+  prefetchVideos,
+  registerVideoSniffing,
+  type VideoStatusHooks,
+} from './videoService';
 
 const MENU_SAVE_IMAGE = 'fullfold-save-image';
 const MENU_SAVE_ARTICLE = 'fullfold-save-article';
@@ -195,17 +213,33 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
   }
 }
 
-async function sendOrQueue(payload: CapturePayload, label: string, tabId: number | null): Promise<void> {
-  await deliverCapture(payload, label, tabId, {
-    loadToken,
-    probeBridge,
-    sendCapture,
-    enqueueOffline,
-    afterQueue: scheduleOfflineAlarmIfNeeded,
-    clearToken,
-    checkLimits: checkPayloadLimits,
-    announce,
-  });
+/**
+ * 发送载荷；桌面端未运行或连接中断时进离线队列。
+ * 送达时返回报告；`deferSuccess` 为真时不发成功提示，由调用方补上后续步骤（如附带视频）的结果再发。
+ */
+async function sendOrQueue(
+  payload: CapturePayload,
+  label: string,
+  tabId: number | null,
+  options: { deferSuccess?: boolean } = {},
+): Promise<CaptureReport | null> {
+  const delivered = await deliverCaptureWithReport(
+    payload,
+    label,
+    tabId,
+    {
+      loadToken,
+      probeBridge,
+      sendCapture,
+      enqueueOffline,
+      afterQueue: scheduleOfflineAlarmIfNeeded,
+      clearToken,
+      checkLimits: checkPayloadLimits,
+      announce,
+    },
+    options,
+  );
+  return delivered.report ?? null;
 }
 
 async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<void> {
@@ -258,14 +292,57 @@ async function sendExtractedArticle(
   page: { url: string; title: string },
   tab: chrome.tabs.Tab,
   label: string,
-): Promise<void> {
+  options: { deferSuccess?: boolean } = {},
+): Promise<CaptureReport | null> {
   const tabId = tab.id ?? null;
   const rawPayload = buildExtractedArticlePayload(article, page, tab);
   await showSaving(`正在本地化 ${rawPayload.images.length} 张配图与快照…`, tabId);
   const { payload } = await enrichPayloadWithImageBytes(rawPayload, rawPayload.source.url);
-  await sendOrQueue(payload, label, tabId);
+  return sendOrQueue(payload, label, tabId, options);
 }
 
+/**
+ * 整页 / 选区共用的保存流程：桌面端支持时连同视频一起存进文章，并写成功或「视频没下完」的提示。
+ * 提取失败的结果原样返回，由调用方决定报错还是换一种方式保存。
+ */
+async function saveArticleWithVideos(
+  tab: chrome.tabs.Tab,
+  tabId: number,
+  label: string,
+  extract: ArticleFlowDeps['extract'],
+  /** 整页把正文外的页面视频追加到文末；选区只带选区内的 */
+  scope: 'page' | 'selection' = 'page',
+): Promise<ArticleFlowResult> {
+  const result = await captureArticleWithVideos({
+    probeProtocol: probeBridgeProtocol,
+    extract,
+    appendUnplacedVideos: scope === 'page',
+    sendArticle: (article, page) => sendExtractedArticle(article, page, tab, label, { deferSuccess: true }),
+    discover: (pageUrl) => discoverTabVideos(tabId, pageUrl, backgroundDiag),
+    prefetchVideos,
+    commitVideos: (jobIds, articleId) => commitVideos(jobIds, articleId, videoHooks),
+    discardVideos,
+    logger: backgroundDiag,
+  });
+  if (result.kind === 'video_failed') {
+    // 视频流程自带完整说明，原样显示，不走按关键词改写的通用失败文案
+    await fail({ kind: 'err', title: '视频没有下载完，文章未保存', sub: result.message }, result.message, tabId);
+    return result;
+  }
+  if (result.kind !== 'saved') return result;
+
+  const message = articleResultMessage(label, result.report, result.videos, '，', result.probeFailed);
+  const detail = articleResultDetail(result.report, result.videos, ' · ', result.probeFailed);
+  // 后台不等视频写完：还有视频在写入时只给进行中提示，写完后由 videoHooks 报最终结果，绝不提前显示绿色成功
+  const fullySaved = articleFullySaved(result.videos);
+  const notice: Notice = fullySaved
+    ? captureSuccessNotice(label, `${detail}，可在桌面端收件箱查看。`)
+    : { kind: 'info', title: label, sub: `${detail}。` };
+  await announce(notice, message, fullySaved, tabId);
+  return result;
+}
+
+/** 保存整页（右键菜单 / 快捷键）：桌面端支持时连同页面视频一起存进文章 */
 async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
   const tabId = tab.id ?? null;
   try {
@@ -273,13 +350,12 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
       await failWith(UNSUPPORTED_PAGE_ERROR, null);
       return;
     }
+    const id = tab.id;
     await showSaving('正在提取正文与高保真快照…', tabId);
-    const page = await extractArticleFromTab(tab.id);
-    if (!page.extraction.ok) {
-      await failWith(page.extraction.error, tabId);
-      return;
-    }
-    await sendExtractedArticle(page.extraction.article, page, tab, '已保存文章');
+    const result = await saveArticleWithVideos(tab, id, '已保存文章', (videoPlaceholders) =>
+      extractArticleFromTab(id, { videoPlaceholders }),
+    );
+    if (result.kind === 'extract_failed') await failWith(result.error, tabId);
   } catch (error) {
     await failWith(error, tabId, '保存文章失败：');
   }
@@ -295,15 +371,18 @@ async function handleSaveShortcut(tab: chrome.tabs.Tab): Promise<void> {
       await failWith(UNSUPPORTED_PAGE_ERROR, null);
       return;
     }
+    const id = tab.id;
     await showSaving('正在检查选中内容…', tabId);
-    const page = await extractSelectionFromTab(tab.id);
-    const extraction = page.extraction;
-    if (extraction.ok) {
-      await sendExtractedArticle(extraction.article, page, tab, '已保存选中部分');
-      return;
-    }
-    if (!extraction.noSelection) {
-      await failWith(extraction.error, tabId);
+    const result = await saveArticleWithVideos(
+      tab,
+      id,
+      '已保存选中部分',
+      (videoPlaceholders) => extractSelectionFromTab(id, { videoPlaceholders }),
+      'selection',
+    );
+    if (result.kind !== 'extract_failed') return;
+    if (!result.noSelection) {
+      await failWith(result.error, tabId);
       return;
     }
     await handleSaveArticle(tab);
@@ -313,7 +392,7 @@ async function handleSaveShortcut(tab: chrome.tabs.Tab): Promise<void> {
 }
 
 /**
- * 右键"保存选中片段"：优先走富文本选区提取（保留格式、链接、图片），
+ * 右键"保存选中片段"：优先走富文本选区提取（保留格式、链接、图片、选区内的视频），
  * 选区位于子 frame、无选区或提取失败时回退为纯文本引用块。
  */
 async function handleSaveSelection(
@@ -333,14 +412,17 @@ async function handleSaveSelection(
   }
 }
 
-/** 返回 true 表示已用富文本选区完成保存流程；false 表示需要回退纯文本 */
+/** 返回 true 表示富文本选区流程已有结果（含视频没下完而未保存）；false 表示提取不出来，需要回退纯文本 */
 async function trySaveRichSelection(tab: chrome.tabs.Tab): Promise<boolean> {
-  if (!tab.id || !isCapturablePage(tab.url)) return false;
-  await showSaving('正在提取选中部分…', tab.id);
-  const page = await extractSelectionFromTab(tab.id).catch(() => null);
-  if (!page || !page.extraction.ok) return false;
-  await sendExtractedArticle(page.extraction.article, page, tab, '已保存片段');
-  return true;
+  const tabId = tab.id;
+  if (!tabId || !isCapturablePage(tab.url)) return false;
+  await showSaving('正在提取选中部分…', tabId);
+  const extractSelection: ArticleFlowDeps['extract'] = async (videoPlaceholders) => {
+    const page = await extractSelectionFromTab(tabId, { videoPlaceholders }).catch(() => null);
+    return page ?? { url: '', title: '', extraction: { ok: false as const, error: '选区提取失败' } };
+  };
+  const result = await saveArticleWithVideos(tab, tabId, '已保存片段', extractSelection, 'selection');
+  return result.kind !== 'extract_failed';
 }
 
 async function savePlainSelection(selectionText: string, tab: chrome.tabs.Tab): Promise<void> {
@@ -370,7 +452,8 @@ const videoHooks: VideoStatusHooks = {
     setBadge(badge.text, badge.color);
   },
   succeed: (message) => succeed(captureSuccessNotice(message, '已写入 Fullfold。'), message, null),
-  fail: (message) => failWith(message, null),
+  // 视频任务的失败原因已是完整说明，原样显示
+  fail: (message) => fail(captureFailureNotice(message), message, null),
 };
 
 function setBadge(text: string, color: string): void {

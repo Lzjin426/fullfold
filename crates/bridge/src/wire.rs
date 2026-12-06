@@ -142,7 +142,7 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
     })
 }
 
-/// `X-Fullfold-Meta` 解码后的 JSON 结构（契约 v6）。
+/// `X-Fullfold-Meta` 解码后的 JSON 结构（契约 v7）。
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct WireVideoMeta {
@@ -152,11 +152,30 @@ struct WireVideoMeta {
     tags: Vec<String>,
     folders: Vec<String>,
     note: String,
+    /// v7：要附加到的文章条目 ID。
+    attach_to: Option<String>,
+    /// v7：文章正文里第几个视频占位，从 0 起。
+    slot: Option<u32>,
+    /// v7：附加进文章时显示的视频名。
+    name: String,
+}
+
+/// 条目 ID 的最大长度；只用于拒绝明显异常的输入。
+const ATTACH_ID_MAX_LEN: usize = 128;
+
+/// `attach_to` 是否像条目 ID：非空、不超长、只含字母数字与 `_`/`-`。
+fn is_valid_attach_id(id: &str) -> bool {
+    let has_valid_len = !id.is_empty() && id.len() <= ATTACH_ID_MAX_LEN;
+    let has_valid_chars = id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    has_valid_len && has_valid_chars
 }
 
 /// 解析 `X-Fullfold-Meta`：Base64（标准字母表）编码的 UTF-8 JSON 对象。
 ///
-/// 不是合法 Base64、不是 JSON 或不是对象时返回 `None`；`content_type` 留空由调用方填。
+/// 不是合法 Base64、不是 JSON、不是对象、字段类型不对、`attach_to` 不像条目 ID
+/// 或只给了 `slot` 没给 `attach_to` 时返回 `None`；`content_type` 留空由调用方填。
 pub(crate) fn parse_video_meta(encoded: &str) -> Option<CaptureVideoMeta> {
     use base64::Engine;
 
@@ -168,6 +187,14 @@ pub(crate) fn parse_video_meta(encoded: &str) -> Option<CaptureVideoMeta> {
         return None;
     }
     let wire: WireVideoMeta = serde_json::from_value(value).ok()?;
+    let has_invalid_attach = wire
+        .attach_to
+        .as_deref()
+        .is_some_and(|id| !is_valid_attach_id(id));
+    let has_orphan_slot = wire.slot.is_some() && wire.attach_to.is_none();
+    if has_invalid_attach || has_orphan_slot {
+        return None;
+    }
     Some(CaptureVideoMeta {
         page_url: wire.page_url,
         page_title: wire.page_title,
@@ -176,5 +203,8 @@ pub(crate) fn parse_video_meta(encoded: &str) -> Option<CaptureVideoMeta> {
         tags: wire.tags,
         folders: wire.folders,
         note: wire.note,
+        attach_to: wire.attach_to,
+        slot: wire.slot,
+        name: wire.name,
     })
 }

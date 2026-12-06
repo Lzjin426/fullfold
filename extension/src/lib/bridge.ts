@@ -101,6 +101,12 @@ export interface BridgeProbe {
   health: BridgeHealth;
 }
 
+/** 探测桌面端协议版本；未运行返回 null */
+export async function probeBridgeProtocol(): Promise<number | null> {
+  const probe = await probeBridge();
+  return probe.ok ? probe.health.protocol : null;
+}
+
 export async function probeBridge(ports: readonly number[] = BRIDGE_PORTS): Promise<BridgeResult<BridgeProbe>> {
   for (const port of ports) {
     try {

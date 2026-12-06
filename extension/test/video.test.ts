@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   addSniffed,
   applyNavigation,
@@ -17,7 +17,20 @@ import {
   uploadErrorMessage,
   type SniffRecord,
 } from '../src/lib/video';
-import { MAX_TRACKED_JOBS, upsertJobState, type VideoJobPhase, type VideoJobState } from '../src/lib/videoJob';
+import {
+  awaitCommittedVideos,
+  awaitPrefetchedVideos,
+  commitProgressText,
+  prefetchProgressText,
+  createHeldVideoStore,
+  isTerminalPhase,
+  MAX_TRACKED_JOBS,
+  summarizePrefetch,
+  upsertJobState,
+  type VideoJobPhase,
+  type VideoJobState,
+  type VideoSkipReason,
+} from '../src/lib/videoJob';
 
 const ZHIHU_MP4 =
   'https://vdn3.vzuu.com/HD/6f1c2a3b-1111-2222-3333-444455556666.mp4?auth_key=1700000000-0-0-abcdef&expiration=1700003600';
@@ -157,6 +170,7 @@ describe('错误映射', () => {
     expect(uploadErrorMessage(500, 'internal')).toContain('500');
     expect(uploadErrorMessage(undefined, undefined)).toContain('连接');
     expect(uploadErrorMessage(418, undefined)).toContain('418');
+    expect(uploadErrorMessage(404, 'article_not_found')).toContain('文章已不存在');
   });
 });
 
@@ -253,5 +267,220 @@ describe('upsertJobState', () => {
     expect(list.map((s) => s.id)).toContain('run1');
     expect(list.map((s) => s.id)).toContain('err2');
     expect(list.at(-1)!.id).toBe('new');
+  });
+});
+
+function jobState(id: string, phase: VideoJobPhase, extra: Partial<VideoJobState> = {}): VideoJobState {
+  return {
+    id,
+    videoUrl: `https://a.com/${id}.mp4`,
+    pageTitle: id,
+    phase,
+    received: 0,
+    total: 0,
+    message: '',
+    updatedAt: 0,
+    ...extra,
+  };
+}
+
+describe('暂存视频（保存整页时先下载、后提交）', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('held 不是终态，cancelled 是终态', () => {
+    expect(isTerminalPhase('held')).toBe(false);
+    expect(isTerminalPhase('cancelled')).toBe(true);
+  });
+
+  it('暂存后可取出一次；取出后再取为空', () => {
+    const store = createHeldVideoStore<string>({ onExpire: () => {} });
+    const held = store.hold('a', jobState('a', 'downloading'), 2048, 'blob-a');
+    expect(held.phase).toBe('held');
+    expect(held.message).toContain('等待文章保存');
+    expect(store.take('a')).toMatchObject({ bytes: 2048, payload: 'blob-a' });
+    expect(store.take('a')).toBeUndefined();
+  });
+
+  it('总量超过上限的视频不暂存，标记 over_budget；释放后又能放进来', () => {
+    const store = createHeldVideoStore<string>({ maxBytes: 100, onExpire: () => {} });
+    expect(store.hold('a', jobState('a', 'downloading'), 60, 'a').phase).toBe('held');
+    const rejected = store.hold('b', jobState('b', 'downloading'), 60, 'b');
+    expect(rejected).toMatchObject({ phase: 'cancelled', skipReason: 'over_budget' });
+    expect(store.take('b')).toBeUndefined();
+    store.discard('a');
+    expect(store.hold('c', jobState('c', 'downloading'), 60, 'c').phase).toBe('held');
+  });
+
+  it('丢弃已暂存的返回 cancelled；丢弃还没下完的会在它下完时放弃', () => {
+    const store = createHeldVideoStore<string>({ onExpire: () => {} });
+    store.hold('a', jobState('a', 'downloading'), 10, 'a');
+    expect(store.discard('a')).toMatchObject({ phase: 'cancelled' });
+    expect(store.take('a')).toBeUndefined();
+
+    expect(store.discard('late')).toBeUndefined();
+    expect(store.hold('late', jobState('late', 'downloading'), 10, 'late').phase).toBe('cancelled');
+    expect(store.take('late')).toBeUndefined();
+
+    expect(store.discard('queued')).toBeUndefined();
+    expect(store.takeCancellation('queued')).toBe(true);
+    expect(store.takeCancellation('queued')).toBe(false);
+  });
+
+  it('暂存超时自动释放并回报 cancelled', () => {
+    vi.useFakeTimers();
+    const expired: VideoJobState[] = [];
+    const store = createHeldVideoStore<string>({ ttlMs: 1000, onExpire: (state) => expired.push(state) });
+    store.hold('a', jobState('a', 'downloading'), 10, 'a');
+    store.hold('b', jobState('b', 'downloading'), 10, 'b');
+    store.take('b');
+    vi.advanceTimersByTime(1000);
+    expect(expired.map((state) => [state.id, state.phase])).toEqual([['a', 'cancelled']]);
+    expect(store.take('a')).toBeUndefined();
+  });
+
+  it('summarizePrefetch：区分已暂存 / 进行中 / 超限跳过 / 失败 / 状态丢失', () => {
+    const skip = (reason: VideoSkipReason): Partial<VideoJobState> => ({ skipReason: reason });
+    const jobs = [
+      jobState('h', 'held'),
+      jobState('q', 'queued'),
+      jobState('d', 'downloading'),
+      jobState('big', 'error', skip('too_large')),
+      jobState('over', 'cancelled', skip('over_budget')),
+    ];
+    expect(summarizePrefetch(['h', 'q', 'd', 'big', 'over'], jobs)).toEqual({
+      held: ['h'],
+      skipped: 2,
+      pending: 2,
+      failure: null,
+    });
+    const failed = [jobState('h', 'held'), jobState('e', 'error', { message: '视频下载失败：HTTP 403' })];
+    expect(summarizePrefetch(['h', 'e'], failed).failure).toBe('视频下载失败：HTTP 403');
+    expect(summarizePrefetch(['gone'], []).failure).toContain('状态丢失');
+  });
+
+  it('awaitPrefetchedVideos：等到全部暂存后返回可提交的任务', async () => {
+    const snapshots = [
+      [jobState('a', 'downloading', { received: 1 }), jobState('b', 'queued')],
+      [jobState('a', 'held'), jobState('b', 'downloading', { received: 5 })],
+      [jobState('a', 'held'), jobState('b', 'error', { skipReason: 'too_large' })],
+    ];
+    const discard = vi.fn(async () => {});
+    const result = await awaitPrefetchedVideos(['a', 'b'], {
+      loadJobs: async () => snapshots.shift() ?? [],
+      waitForChange: async () => {},
+      discard,
+    });
+    expect(result).toEqual({ ok: true, jobIds: ['a'], skipped: 1 });
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  it('awaitPrefetchedVideos：任何一个失败就丢弃全部并返回失败', async () => {
+    const discard = vi.fn(async () => {});
+    const result = await awaitPrefetchedVideos(['a', 'b'], {
+      loadJobs: async () => [jobState('a', 'held'), jobState('b', 'error', { message: '视频下载失败：HTTP 403' })],
+      waitForChange: async () => {},
+      discard,
+    });
+    expect(result).toEqual({ ok: false, message: '视频下载失败：HTTP 403', downloadFailed: true });
+    expect(discard).toHaveBeenCalledWith(['a', 'b']);
+  });
+
+  it('prefetchProgressText：显示第几个和当前下载百分比', () => {
+    const mb = 1024 * 1024;
+    const jobs = [
+      jobState('a', 'held'),
+      jobState('b', 'downloading', { received: 15 * mb, total: 30 * mb }),
+      jobState('other', 'downloading', { received: 1, total: 2 }),
+    ];
+    const text = prefetchProgressText(['a', 'b'], jobs);
+    expect(text.startsWith('正在下载视频 2/2：50%')).toBe(true);
+    expect(prefetchProgressText(['a', 'b'], [jobState('a', 'queued'), jobState('b', 'queued')])).toBe(
+      '正在下载视频 1/2…',
+    );
+    const unknownSize = prefetchProgressText(['a'], [jobState('a', 'downloading', { received: 2 * mb })]);
+    expect(unknownSize.startsWith('正在下载视频 1/1：')).toBe(true);
+    expect(unknownSize).not.toContain('%');
+  });
+
+  it('commitProgressText：显示正在写入第几个，不超过总数', () => {
+    expect(commitProgressText(['a', 'b'], [jobState('a', 'uploading'), jobState('b', 'held')])).toBe(
+      '文章已保存，正在写入视频 1/2…',
+    );
+    expect(commitProgressText(['a', 'b'], [jobState('a', 'done'), jobState('b', 'uploading')])).toBe(
+      '文章已保存，正在写入视频 2/2…',
+    );
+    expect(commitProgressText(['a', 'b'], [jobState('a', 'done'), jobState('b', 'done')])).toBe(
+      '文章已保存，正在写入视频 2/2…',
+    );
+  });
+
+  it('awaitPrefetchedVideos：每次读到状态都回报这批任务的进度', async () => {
+    const snapshots = [
+      [jobState('a', 'downloading', { received: 1 }), jobState('other', 'done')],
+      [jobState('a', 'held'), jobState('other', 'done')],
+    ];
+    const seen: string[][] = [];
+    await awaitPrefetchedVideos(['a'], {
+      loadJobs: async () => snapshots.shift() ?? [],
+      waitForChange: async () => {},
+      discard: async () => {},
+      onProgress: (jobs) => seen.push(jobs.map((job) => `${job.id}:${job.phase}`)),
+    });
+    expect(seen).toEqual([['a:downloading'], ['a:held']]);
+  });
+
+  it('awaitCommittedVideos：等全部上传结束，汇总写入和失败个数', async () => {
+    const snapshots = [
+      [jobState('a', 'uploading'), jobState('b', 'held')],
+      [jobState('a', 'done'), jobState('b', 'uploading')],
+      [jobState('a', 'done'), jobState('b', 'error', { message: '上传失败' })],
+    ];
+    const progress: number[] = [];
+    const result = await awaitCommittedVideos(['a', 'b'], {
+      loadJobs: async () => snapshots.shift() ?? [],
+      waitForChange: async () => {},
+      onProgress: (jobs) => progress.push(jobs.length),
+    });
+    expect(result).toEqual({ written: 1, failed: 1, unfinished: 0 });
+    expect(progress).toEqual([2, 2, 2]);
+  });
+
+  it('awaitCommittedVideos：状态丢失算失败；长时间没进展时返回仍未结束的个数', async () => {
+    const lost = await awaitCommittedVideos(['a', 'gone'], {
+      loadJobs: async () => [jobState('a', 'done')],
+      waitForChange: async () => {},
+    });
+    expect(lost).toEqual({ written: 1, failed: 1, unfinished: 0 });
+
+    let clock = 0;
+    const stalled = await awaitCommittedVideos(['a', 'b'], {
+      loadJobs: async () => [jobState('a', 'done'), jobState('b', 'uploading')],
+      waitForChange: async () => {
+        clock += 400;
+      },
+      stallMs: 1000,
+      now: () => clock,
+    });
+    expect(stalled).toEqual({ written: 1, failed: 0, unfinished: 1 });
+  });
+
+  it('awaitPrefetchedVideos：长时间没有进展判定卡死，丢弃并返回失败', async () => {
+    let clock = 0;
+    const discard = vi.fn(async () => {});
+    const result = await awaitPrefetchedVideos(['a'], {
+      loadJobs: async () => [jobState('a', 'downloading', { received: 10 })],
+      waitForChange: async () => {
+        clock += 400;
+      },
+      discard,
+      stallMs: 1000,
+      now: () => clock,
+    });
+    expect(result).toMatchObject({ ok: false, downloadFailed: true });
+    if (result.ok) return;
+    expect(result.message).toContain('没有进展');
+    expect(discard).toHaveBeenCalledWith(['a']);
   });
 });
