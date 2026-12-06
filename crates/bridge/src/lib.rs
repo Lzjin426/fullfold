@@ -9,6 +9,7 @@
 mod http;
 mod pairing;
 mod token;
+mod video_upload;
 mod wire;
 
 use std::io;
@@ -20,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub use fullfold_core::{CapturePayload, CaptureReport, CaptureVideoMeta};
 pub use pairing::PairCodeState;
-pub use fullfold_core::{CapturePayload, CaptureReport};
 
 use pairing::PairState;
 use token::TokenStore;
@@ -32,6 +33,10 @@ pub const PORT_RANGE_START: u16 = 47800;
 pub const PORT_RANGE_END: u16 = 47809;
 /// HTTP 请求体上限：64MB（兼容扩展内联上传多张高清图片字节）。
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// 网页视频上传（`POST /v1/capture/video`）的请求体上限：1GB；流式写临时文件，不进内存。
+pub const MAX_VIDEO_BODY_BYTES: u64 = 1024 * 1024 * 1024;
+/// `/v1/health` 返回的协议版本；2 起支持 `POST /v1/capture/video`。
+pub const PROTOCOL_VERSION: u32 = 2;
 /// 单次捕获图片数量上限。
 pub const MAX_IMAGES: usize = 50;
 /// 文章 Markdown 上限：1MB。
@@ -96,6 +101,30 @@ pub struct CaptureRequest {
     pub reply: SyncSender<Result<CaptureReport, String>>,
 }
 
+/// 转交给 app 线程的一条网页视频捕获请求。
+#[derive(Debug)]
+pub struct VideoCaptureRequest {
+    /// 解析自 `X-Fullfold-Meta` 的元数据；`content_type` 取自请求头。
+    pub meta: CaptureVideoMeta,
+    /// 桥已完整写好的临时文件，位于 [`BridgeConfig::with_video_capture`] 指定的目录。
+    ///
+    /// app 交给核心库后由核心库负责移走或删除；桥在收到回复后也会兜底删除残留。
+    pub temp_path: PathBuf,
+    /// app 处理后回传核心库结果或分类后的错误。
+    pub reply: SyncSender<Result<CaptureReport, VideoCaptureError>>,
+}
+
+/// app 处理网页视频失败的分类，决定桥返回的 HTTP 状态码。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoCaptureError {
+    /// 内容不是可识别的视频（如下载到错误页）→ 422 `not_video`。
+    NotVideo(String),
+    /// 当前平台不支持视频 → 422 `unsupported_platform`。
+    UnsupportedPlatform(String),
+    /// 其他失败 → 500 `internal`。
+    Internal(String),
+}
+
 /// 启动桥的配置。
 pub struct BridgeConfig {
     /// app 生成的 6 位配对码。
@@ -112,6 +141,10 @@ pub struct BridgeConfig {
     pub token_path: Option<PathBuf>,
     /// 测试可覆盖绑定地址；`None` 时探测 47800–47809。
     pub bind_addr: Option<SocketAddr>,
+    /// 网页视频捕获请求发送端；`None` 时视频上传返回 409 `no_library`。
+    pub video_tx: Option<Sender<VideoCaptureRequest>>,
+    /// 视频上传临时目录（库的 staging 目录，与条目目录同卷以便 rename）。
+    pub video_temp_dir: Option<PathBuf>,
 }
 
 impl BridgeConfig {
@@ -129,7 +162,22 @@ impl BridgeConfig {
             status,
             token_path: None,
             bind_addr: None,
+            video_tx: None,
+            video_temp_dir: None,
         }
+    }
+
+    /// 启用网页视频上传：请求经 `video_tx` 交给 app，上传体先流式写入 `temp_dir`。
+    ///
+    /// `temp_dir` 应是当前库的 staging 目录（见 `fullfold_core::staging_dir`）。
+    pub fn with_video_capture(
+        mut self,
+        video_tx: Sender<VideoCaptureRequest>,
+        temp_dir: impl Into<PathBuf>,
+    ) -> Self {
+        self.video_tx = Some(video_tx);
+        self.video_temp_dir = Some(temp_dir.into());
+        self
     }
 
     /// 设置 token 持久化路径。
@@ -240,6 +288,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         tokens: token_store,
         status: config.status.clone(),
         capture_tx: config.capture_tx,
+        video: config.video_tx.zip(config.video_temp_dir),
     };
     let stop_thread = stop.clone();
     let join = thread::Builder::new()

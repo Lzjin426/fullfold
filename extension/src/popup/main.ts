@@ -22,9 +22,10 @@ import type { ExtractedArticle } from '../lib/article';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
+import { initVideoPanel, type VideoMessageKind } from './videos';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
-type TabView = 'article' | 'images';
+type TabView = 'article' | 'images' | 'videos';
 type CardKind = 'ok' | 'warn' | 'err' | 'info';
 /** selection：打开弹窗时页面有选区，只保存选中部分；page：整页（可从 selection 单向切到 page） */
 type CaptureMode = 'selection' | 'page';
@@ -110,8 +111,10 @@ const els = {
   mainContent: el<HTMLDivElement>('main-content'),
   tabArticle: el<HTMLButtonElement>('tab-article'),
   tabImages: el<HTMLButtonElement>('tab-images'),
+  tabVideos: el<HTMLButtonElement>('tab-videos'),
   articlePane: el<HTMLElement>('article-pane'),
   imagesPane: el<HTMLElement>('images-pane'),
+  videosPane: el<HTMLElement>('videos-pane'),
   pageThumb: el<HTMLDivElement>('page-thumb'),
   pageInitial: el<HTMLSpanElement>('page-initial'),
   pageTitle: el<HTMLDivElement>('page-title'),
@@ -402,13 +405,17 @@ function renderTabs(): void {
   const showTabs = state.conn !== 'unpaired' && state.conn !== 'unsupported';
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   els.mainContent.classList.toggle('hidden', !showTabs);
-  const isArticle = state.tabView === 'article';
-  els.tabArticle.classList.toggle('active', isArticle);
-  els.tabArticle.setAttribute('aria-selected', String(isArticle));
-  els.tabImages.classList.toggle('active', !isArticle);
-  els.tabImages.setAttribute('aria-selected', String(!isArticle));
-  els.articlePane.classList.toggle('hidden', !isArticle);
-  els.imagesPane.classList.toggle('hidden', isArticle);
+  const views: Array<[TabView, HTMLButtonElement, HTMLElement]> = [
+    ['article', els.tabArticle, els.articlePane],
+    ['images', els.tabImages, els.imagesPane],
+    ['videos', els.tabVideos, els.videosPane],
+  ];
+  for (const [view, tabBtn, pane] of views) {
+    const isActive = state.tabView === view;
+    tabBtn.classList.toggle('active', isActive);
+    tabBtn.setAttribute('aria-selected', String(isActive));
+    pane.classList.toggle('hidden', !isActive);
+  }
 }
 
 function renderImageSummary(): void {
@@ -1207,6 +1214,25 @@ function handleToggleAll(): void {
   renderGrid();
 }
 
+/** 视频面板的提示统一走顶部提示区，与文章/图片保存的反馈一致。 */
+function showVideoMessage(text: string, kind: VideoMessageKind, autoHideMs: number): void {
+  // 视频任务在后台执行，没有可在弹窗内重放的操作，清掉上一次文章/图片保存留下的重试入口
+  state.retry = null;
+  if (kind === 'busy') {
+    setOp({ type: 'saving', title: text, detail: '', progress: null });
+    return;
+  }
+  if (kind === 'error') {
+    setOp({ type: 'failed', title: '视频没有保存成功', detail: text, suggestImages: false }, autoHideMs);
+    return;
+  }
+  if (kind === 'success') {
+    setOp({ type: 'success', title: text, detail: '' }, autoHideMs);
+    return;
+  }
+  setOp({ type: 'warn', title: text, detail: '' }, autoHideMs);
+}
+
 function bindEvents(): void {
   els.pairBtn.addEventListener('click', () => void handlePair());
   els.pairCode.addEventListener('keydown', (event) => {
@@ -1216,6 +1242,7 @@ function bindEvents(): void {
   els.recheckBtn.addEventListener('click', () => void recheck());
   els.tabArticle.addEventListener('click', () => void switchTab('article'));
   els.tabImages.addEventListener('click', () => void switchTab('images'));
+  els.tabVideos.addEventListener('click', () => void switchTab('videos'));
   els.scanMoreBtn.addEventListener('click', () => void scanImages({ scroll: true }));
   els.toggleAllBtn.addEventListener('click', handleToggleAll);
   els.saveImagesBtn.addEventListener('click', () => void handleSaveImages());
@@ -1229,6 +1256,11 @@ function bindEvents(): void {
 
 async function init(): Promise<void> {
   bindEvents();
+  const videoPanel = initVideoPanel({
+    getTab: () => state.tab,
+    getOptions: currentCaptureOptions,
+    showMessage: showVideoMessage,
+  });
   state.tab = await getActiveTab();
   state.pageUrl = state.tab?.url ?? '';
   state.pageTitle = state.tab?.title ?? '';
@@ -1246,6 +1278,9 @@ async function init(): Promise<void> {
   }
 
   renderAll();
+  // 视频查找很快且不滚动页面，与其他初始化并行
+  void videoPanel.scan();
+
   // 选区检测与桌面端探测互不依赖，并行执行
   await Promise.all([detectCaptureMode(), refreshBridgeState()]);
 }

@@ -6,6 +6,7 @@ import type {
   CaptureReport,
   CheckUrlResult,
 } from './types';
+import { encodeVideoMeta, MAX_VIDEO_BYTES, uploadErrorMessage, type VideoMeta } from './video';
 
 const HOST = '127.0.0.1';
 
@@ -28,6 +29,8 @@ export interface BridgeFailure {
   code: BridgeErrorCode;
   message: string;
   httpStatus?: number;
+  /** 桥返回的 JSON `error` 字段（如 not_video / too_large），仅部分接口填写 */
+  bridgeError?: string;
 }
 
 export type BridgeResult<T> = ({ ok: true } & T) | BridgeFailure;
@@ -51,6 +54,8 @@ export function bridgeFailure(code: BridgeErrorCode, httpStatus?: number): Bridg
 const PROBE_TIMEOUT_MS = 500;
 const REQUEST_TIMEOUT_MS = 45_000;
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
+/** 本机上传 1GB 视频也足够；超时只防桌面端卡死 */
+const VIDEO_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
 function urlFor(port: number, path: string): string {
   return `http://${HOST}:${port}${path}`;
@@ -69,7 +74,9 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
 function isHealth(value: unknown): value is BridgeHealth {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
-  return v.app === 'fullfold' && v.protocol === 1;
+  // 协议向后兼容：旧桌面端（1）仍可存图/文章，视频需要 >= 2（由调用方判断）
+  const isKnownProtocol = typeof v.protocol === 'number' && Number.isInteger(v.protocol) && v.protocol >= 1;
+  return v.app === 'fullfold' && isKnownProtocol;
 }
 
 function mapHttpError(status: number, context: 'pair' | 'status' | 'capture'): BridgeFailure {
@@ -222,21 +229,67 @@ export async function sendCapture(
     );
     if (!res.ok) return mapHttpError(res.status, 'capture');
     const data: unknown = await res.json().catch(() => null);
-    if (typeof data !== 'object' || data === null) {
-      return bridgeFailure('server_error', res.status);
-    }
-    const v = data as Record<string, unknown>;
-    if (typeof v.accepted !== 'number') {
-      return bridgeFailure('server_error', res.status);
-    }
-    const report: CaptureReport = {
-      accepted: v.accepted,
-      duplicates: typeof v.duplicates === 'number' ? v.duplicates : 0,
-      failed: Array.isArray(v.failed) ? (v.failed as CaptureReport['failed']) : [],
-      items: Array.isArray(v.items) ? (v.items as string[]) : [],
-    };
+    const report = parseReport(data);
+    if (!report) return bridgeFailure('server_error', res.status);
     return { ok: true, report };
   } catch {
     return bridgeFailure('network_error');
   }
+}
+
+function parseReport(data: unknown): CaptureReport | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const v = data as Record<string, unknown>;
+  if (typeof v.accepted !== 'number') return null;
+  return {
+    accepted: v.accepted,
+    duplicates: typeof v.duplicates === 'number' ? v.duplicates : 0,
+    failed: Array.isArray(v.failed) ? (v.failed as CaptureReport['failed']) : [],
+    items: Array.isArray(v.items) ? (v.items as string[]) : [],
+  };
+}
+
+/**
+ * 协议 2：POST /v1/capture/video，正文为整段原始视频字节（Blob 由 fetch 自动带 Content-Length），
+ * 元数据放在 `X-Fullfold-Meta`（UTF-8 JSON 的 base64）。
+ */
+export async function sendVideoCapture(
+  port: number,
+  token: string,
+  blob: Blob,
+  meta: VideoMeta,
+  mime: string = blob.type || 'video/mp4',
+): Promise<BridgeResult<{ report: CaptureReport }>> {
+  if (blob.size > MAX_VIDEO_BYTES) {
+    return { ...bridgeFailure('payload_too_large', 413), bridgeError: 'too_large', message: uploadErrorMessage(413, 'too_large') };
+  }
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(
+      urlFor(port, '/v1/capture/video'),
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': mime,
+          'X-Fullfold-Meta': encodeVideoMeta(meta),
+        },
+        body: blob,
+      },
+      VIDEO_UPLOAD_TIMEOUT_MS,
+    );
+  } catch {
+    return { ...bridgeFailure('network_error'), message: uploadErrorMessage(undefined, undefined) };
+  }
+
+  const data: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    const rawError = (data as { error?: unknown } | null)?.error;
+    const bridgeError = typeof rawError === 'string' ? rawError : undefined;
+    const failure = mapHttpError(res.status, 'capture');
+    return { ...failure, bridgeError, message: uploadErrorMessage(res.status, bridgeError) };
+  }
+  const report = parseReport(data);
+  if (!report) return bridgeFailure('server_error', res.status);
+  return { ok: true, report };
 }

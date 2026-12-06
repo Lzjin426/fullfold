@@ -809,6 +809,16 @@ impl Backend for FakeBackend {
         ))
     }
 
+    fn save_captured_video(
+        &self,
+        _meta: &CaptureVideoMeta,
+        temp_path: &std::path::Path,
+    ) -> Result<CaptureReport> {
+        // 遵守接口约定：返回后临时文件不残留。
+        let _ = std::fs::remove_file(temp_path);
+        Err(CoreError::Unsupported("FakeBackend 不支持浏览器捕获".into()))
+    }
+
     fn article(&self, _id: &ItemId) -> Result<ArticleDoc> {
         Err(CoreError::Unsupported(
             "FakeBackend 不支持文章".into(),

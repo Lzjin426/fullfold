@@ -22,10 +22,12 @@ import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture,
 import type { Notice } from './lib/notify';
 import { deliverCapture } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
+import { handleSaveVideoMenu, handleVideoMessage, registerVideoSniffing, type VideoStatusHooks } from './videoService';
 
 const MENU_SAVE_IMAGE = 'fullfold-save-image';
 const MENU_SAVE_ARTICLE = 'fullfold-save-article';
 const MENU_SAVE_SELECTION = 'fullfold-save-selection';
+const MENU_SAVE_VIDEO = 'fullfold-save-video';
 const OFFLINE_ALARM = 'fullfold-flush-offline';
 const UNSUPPORTED_PAGE_ERROR = '当前页面不支持保存文章（仅支持 http/https 网页）。';
 
@@ -46,8 +48,15 @@ function ensureMenus(): void {
       title: '存入 Fullfold（保存选中片段）',
       contexts: ['selection'],
     });
+    chrome.contextMenus.create({
+      id: MENU_SAVE_VIDEO,
+      title: '存入 Fullfold（保存视频）',
+      contexts: ['video'],
+    });
   });
 }
+
+registerVideoSniffing();
 
 chrome.runtime.onInstalled.addListener(() => {
   ensureMenus();
@@ -66,6 +75,10 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     void handleSaveArticle(tab);
   } else if (info.menuItemId === MENU_SAVE_SELECTION && info.selectionText) {
     void handleSaveSelection(info.selectionText, tab, info.frameId);
+  } else if (info.menuItemId === MENU_SAVE_VIDEO) {
+    void handleSaveVideoMenu(info, tab, videoHooks).catch((error: unknown) =>
+      failWith(error, tab.id ?? null, '保存视频失败：'),
+    );
   }
 });
 
@@ -88,7 +101,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
     void flushOfflineQueue().then((res) => sendResponse(res));
     return true;
   }
-  return false;
+  return handleVideoMessage(msg, sendResponse, videoHooks);
 });
 
 async function scheduleOfflineAlarmIfNeeded(): Promise<void> {
@@ -349,6 +362,16 @@ async function savePlainSelection(selectionText: string, tab: chrome.tabs.Tab): 
 }
 
 let badgeTimer: ReturnType<typeof setTimeout> | undefined;
+
+// 视频任务跨标签页、跨弹窗存活，没有固定的来源标签页，提示交给系统通知兜底。
+const videoHooks: VideoStatusHooks = {
+  busy: () => {
+    const badge = noticeBadge('info');
+    setBadge(badge.text, badge.color);
+  },
+  succeed: (message) => succeed(captureSuccessNotice(message, '已写入 Fullfold。'), message, null),
+  fail: (message) => failWith(message, null),
+};
 
 function setBadge(text: string, color: string): void {
   void chrome.action.setBadgeBackgroundColor({ color });

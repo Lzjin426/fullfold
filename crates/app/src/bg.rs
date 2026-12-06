@@ -124,6 +124,14 @@ pub enum Job {
         payload: CapturePayload,
         reply: std::sync::mpsc::SyncSender<std::result::Result<CaptureReport, String>>,
     },
+    /// 本地桥网页视频捕获：把桥写好的临时文件交给核心库落库，结果回填桥的 reply 通道。
+    SaveVideoCapture {
+        meta: CaptureVideoMeta,
+        temp_path: PathBuf,
+        reply: std::sync::mpsc::SyncSender<
+            std::result::Result<CaptureReport, fullfold_bridge::VideoCaptureError>,
+        >,
+    },
     Rescan,
 }
 
@@ -205,6 +213,21 @@ pub enum Msg {
 
 fn err(e: CoreError) -> String {
     e.to_string()
+}
+
+/// 核心库视频落库错误 → 桥的错误分类（决定 422 / 500）。
+///
+/// 核心库用 `Unsupported` 同时表示「不是视频」与「平台不支持」；只有 macOS 能探测视频，
+/// 所以在 macOS 上它只可能是内容问题。
+fn video_capture_error(e: CoreError) -> fullfold_bridge::VideoCaptureError {
+    use fullfold_bridge::VideoCaptureError;
+    match e {
+        CoreError::Unsupported(detail) if cfg!(target_os = "macos") => {
+            VideoCaptureError::NotVideo(detail)
+        }
+        CoreError::Unsupported(detail) => VideoCaptureError::UnsupportedPlatform(detail),
+        other => VideoCaptureError::Internal(other.to_string()),
+    }
 }
 
 fn unique_dest(dir: &std::path::Path, filename: &str) -> PathBuf {
@@ -845,6 +868,37 @@ impl Worker {
                         let _ = reply.send(Err("尚未打开图库".into()));
                     }
                 }
+            }
+            Job::SaveVideoCapture {
+                meta,
+                temp_path,
+                reply,
+            } => {
+                // 与 SaveCapture 一样放到独立线程：大文件哈希与探测不阻塞主后台队列。
+                let Some(backend) = self.backend.clone() else {
+                    let _ = reply.send(Err(fullfold_bridge::VideoCaptureError::Internal(
+                        "尚未打开图库".into(),
+                    )));
+                    return;
+                };
+                let tx = self.tx.clone();
+                let _ = thread::Builder::new()
+                    .name("fullfold-video-capture".into())
+                    .spawn(move || {
+                        let result = backend
+                            .save_captured_video(&meta, &temp_path)
+                            .map_err(video_capture_error);
+                        match &result {
+                            Ok(report) => {
+                                let _ = tx.send(Msg::CaptureSaved {
+                                    accepted: report.accepted,
+                                    duplicates: report.duplicates,
+                                });
+                            }
+                            Err(error) => eprintln!("VIDEO CAPTURE failed: {error:?}"),
+                        }
+                        let _ = reply.send(result);
+                    });
             }
             Job::Rescan => {
                 let result = match &self.backend {

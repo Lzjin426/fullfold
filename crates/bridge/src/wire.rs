@@ -1,7 +1,9 @@
 //! 浏览器载荷 JSON → 核心库 `CapturePayload`。
 
+use fullfold_core::{
+    CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, CaptureVideoMeta,
+};
 use serde::Deserialize;
-use fullfold_core::{CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource};
 
 use crate::{MAX_HTML_BYTES, MAX_IMAGES, MAX_MARKDOWN_BYTES};
 
@@ -137,5 +139,42 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
         tags: body.tags,
         folders: body.folders,
         note: body.note,
+    })
+}
+
+/// `X-Fullfold-Meta` 解码后的 JSON 结构（契约 v6）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct WireVideoMeta {
+    page_url: String,
+    page_title: String,
+    video_url: String,
+    tags: Vec<String>,
+    folders: Vec<String>,
+    note: String,
+}
+
+/// 解析 `X-Fullfold-Meta`：Base64（标准字母表）编码的 UTF-8 JSON 对象。
+///
+/// 不是合法 Base64、不是 JSON 或不是对象时返回 `None`；`content_type` 留空由调用方填。
+pub(crate) fn parse_video_meta(encoded: &str) -> Option<CaptureVideoMeta> {
+    use base64::Engine;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+    let wire: WireVideoMeta = serde_json::from_value(value).ok()?;
+    Some(CaptureVideoMeta {
+        page_url: wire.page_url,
+        page_title: wire.page_title,
+        video_url: wire.video_url,
+        content_type: String::new(),
+        tags: wire.tags,
+        folders: wire.folders,
+        note: wire.note,
     })
 }

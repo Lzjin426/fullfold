@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use fullfold_bridge::{
     BridgeConfig, BridgeHandle, BridgeStatus, CaptureRequest, StatusProvider, start,
 };
+use serde_json::{Value, json};
 
+#[allow(dead_code)]
 pub fn start_bridge(
     library: Option<&str>,
     token_path: Option<PathBuf>,
@@ -19,6 +20,7 @@ pub fn start_bridge(
     start_bridge_with_lockout(library, token_path, capture_tx, ttl, None)
 }
 
+#[allow(dead_code)]
 pub fn start_bridge_with_lockout(
     library: Option<&str>,
     token_path: Option<PathBuf>,

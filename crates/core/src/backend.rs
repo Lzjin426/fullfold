@@ -12,10 +12,10 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::api::{
-    ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
-    Counts, Exif, Filter, Folder, FolderId, ImportProgress, ImportReport, ImportSource, Item,
-    ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietExport, QuietMarkdownExport,
-    Result, ScopeFilter, Sort, TagCount,
+    ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport,
+    CaptureVideoMeta, CoreError, Counts, Exif, Filter, Folder, FolderId, ImportProgress,
+    ImportReport, ImportSource, Item, ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch,
+    QuietExport, QuietMarkdownExport, Result, ScopeFilter, Sort, TagCount,
 };
 use crate::article;
 use crate::capture;
@@ -400,6 +400,17 @@ impl Backend for Fullfold {
             CaptureKind::Article => self.capture_article(payload, &resolved, progress),
         };
         let _ = self.finish_mutation(was_dirty);
+        result
+    }
+
+    fn save_captured_video(
+        &self,
+        meta: &CaptureVideoMeta,
+        temp_path: &Path,
+    ) -> Result<CaptureReport> {
+        let result = self.save_captured_video_inner(meta, temp_path);
+        // 成功时临时文件已被移入条目目录；重复或失败时在这里删掉，保证不残留。
+        let _ = fs::remove_file(temp_path);
         result
     }
 
@@ -910,6 +921,22 @@ enum ImportOutcome {
     Duplicate,
 }
 
+/// 视频条目除探测结果以外的字段；本地导入与网页抓取各自填好后交给 `finish_video_item`。
+struct VideoDraft {
+    title: String,
+    original_filename: String,
+    /// 原件扩展名，小写、不带点，限 `mp4` / `mov` / `m4v`。
+    ext: String,
+    sha256: String,
+    bytes: u64,
+    source_path: Option<String>,
+    source_url: Option<String>,
+    tags: Vec<String>,
+    folders: Vec<FolderId>,
+    note: String,
+    read: bool,
+}
+
 impl Fullfold {
     fn import_one(&self, work: Work) -> Result<ImportOutcome> {
         if let Work::File(path) = &work {
@@ -1057,7 +1084,94 @@ impl Fullfold {
             .unwrap_or("未命名")
             .to_string();
         let source_mtime = mtime_ms(path);
-        let title = title_from(&filename, "未命名");
+        let draft = VideoDraft {
+            title: title_from(&filename, "未命名"),
+            original_filename: filename,
+            ext,
+            sha256,
+            bytes,
+            source_path: Some(path.display().to_string()),
+            source_url: None,
+            tags: Vec::new(),
+            folders: Vec::new(),
+            note: String::new(),
+            read: true,
+        };
+        let id = self.finish_video_item(draft, |original| {
+            fs::copy(path, original)?;
+            set_mtime(original, source_mtime);
+            Ok(())
+        })?;
+        Ok(ImportOutcome::Imported(id))
+    }
+
+    /// 网页视频落库的主体；调用方负责删除残留的临时文件。
+    fn save_captured_video_inner(
+        &self,
+        meta: &CaptureVideoMeta,
+        temp_path: &Path,
+    ) -> Result<CaptureReport> {
+        if !cfg!(target_os = "macos") {
+            return Err(CoreError::Unsupported("此平台暂不支持视频导入".to_string()));
+        }
+        // 哈希在拿写锁之前算完：1GB 级文件也不阻塞其他写操作。
+        let (sha256, bytes) = sha256_file(temp_path)?;
+        if bytes == 0 {
+            return Err(CoreError::Unsupported("文件为空".to_string()));
+        }
+
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        let result = (|| -> Result<CaptureReport> {
+            if self.db()?.find_by_sha(&sha256)?.is_some() {
+                return Ok(CaptureReport {
+                    duplicates: 1,
+                    ..Default::default()
+                });
+            }
+            let ext = captured_video_ext(&meta.content_type, &meta.video_url);
+            let filename = url_filename(&meta.video_url).unwrap_or_else(|| format!("video.{ext}"));
+            let title = clean_option(Some(meta.page_title.as_str()))
+                .unwrap_or_else(|| title_from(&filename, "未命名"));
+            let draft = VideoDraft {
+                title,
+                original_filename: filename,
+                ext,
+                sha256: sha256.clone(),
+                bytes,
+                source_path: None,
+                source_url: clean_option(Some(meta.page_url.as_str())),
+                tags: normalize_tags(&meta.tags),
+                folders: self.valid_capture_folders(&meta.folders)?,
+                note: meta.note.trim().to_string(),
+                read: false,
+            };
+            let id = self.finish_video_item(draft, |original| {
+                // 临时文件与 staging 同卷，正常只是一次 rename；跨卷时退回复制。
+                if fs::rename(temp_path, original).is_err() {
+                    fs::copy(temp_path, original)?;
+                }
+                Ok(())
+            })?;
+            Ok(CaptureReport {
+                accepted: 1,
+                items: vec![id],
+                ..Default::default()
+            })
+        })();
+        let _ = self.finish_mutation(was_dirty);
+        result
+    }
+
+    /// 完成一个视频条目：放置原件 → 探测尺寸/时长/封面 → 写 `poster.jpg`、`item.json`
+    /// → 移入最终目录 → 写索引。任一步失败都清理 staging 与半成品目录。
+    ///
+    /// `place_original` 负责把原件写到给定路径（`staging/<id>/files/original.<ext>`）。
+    fn finish_video_item(
+        &self,
+        draft: VideoDraft,
+        place_original: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<ItemId> {
         let added_at = now_ms();
         let id = new_id("cap");
         let staging = self.meta_dir.join(STAGING_DIR).join(&id);
@@ -1067,9 +1181,8 @@ impl Fullfold {
         let result = (|| -> Result<()> {
             let files = staging.join("files");
             fs::create_dir_all(&files)?;
-            let original = files.join(format!("original.{ext}"));
-            fs::copy(path, &original)?;
-            set_mtime(&original, source_mtime);
+            let original = files.join(format!("original.{}", draft.ext));
+            place_original(&original)?;
 
             let probe = video::probe(&original)?;
             let palette = palette::extract(&probe.poster);
@@ -1079,30 +1192,30 @@ impl Fullfold {
             let item = ItemJson {
                 schema_version: crate::model::VIDEO_ITEM_SCHEMA_VERSION,
                 id: id.clone(),
-                title,
-                note: String::new(),
-                tags: Vec::new(),
-                folders: Vec::new(),
+                title: draft.title,
+                note: draft.note,
+                tags: draft.tags,
+                folders: draft.folders,
                 favorite: false,
                 kind: ItemKind::Video,
                 status: ItemStatus::Inbox,
                 added_at: ms_to_rfc3339(added_at),
-                original_filename: filename,
-                ext: ext.clone(),
-                bytes,
+                original_filename: draft.original_filename,
+                ext: draft.ext,
+                bytes: draft.bytes,
                 width: probe.width,
                 height: probe.height,
-                sha256,
+                sha256: draft.sha256,
                 palette,
-                source_path: Some(path.display().to_string()),
-                source_url: None,
+                source_path: draft.source_path,
+                source_url: draft.source_url,
                 author: None,
                 published_at: None,
                 excerpt: None,
                 reading_min: 0,
                 duration_ms: probe.duration_ms,
                 cover: None,
-                read: true,
+                read: draft.read,
                 read_progress: 0.0,
                 highlights: Vec::new(),
                 failed_images: Vec::new(),
@@ -1131,7 +1244,7 @@ impl Fullfold {
             }
         }
         result?;
-        Ok(ImportOutcome::Imported(id))
+        Ok(id)
     }
 
     fn capture_images(
@@ -1703,6 +1816,29 @@ fn file_ext(path: &Path) -> String {
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_lowercase()
+}
+
+/// 网页视频原件扩展名：优先按 `Content-Type`，其次按视频 URL 的后缀，都不认识时用 `mp4`。
+fn captured_video_ext(content_type: &str, video_url: &str) -> String {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let from_mime = match mime.as_str() {
+        "video/mp4" => Some("mp4"),
+        "video/quicktime" => Some("mov"),
+        "video/x-m4v" => Some("m4v"),
+        _ => None,
+    };
+    if let Some(ext) = from_mime {
+        return ext.to_string();
+    }
+    url_filename(video_url)
+        .map(|name| file_ext(Path::new(&name)))
+        .filter(|ext| video::is_video_ext(ext))
+        .unwrap_or_else(|| "mp4".to_string())
 }
 
 /// 流式计算文件的 SHA-256，返回 `(小写十六进制, 字节数)`。

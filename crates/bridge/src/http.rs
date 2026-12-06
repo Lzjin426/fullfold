@@ -13,11 +13,15 @@ use serde_json::{Value, json};
 
 use crate::pairing::{PairCheck, PairState};
 use crate::token::{TokenStore, generate_token};
+use crate::video_upload::{self, VIDEO_CAPTURE_PATH};
 use crate::wire::{self, WireError};
-use crate::{CaptureRequest, MAX_BODY_BYTES, StatusProvider};
+use crate::{
+    CaptureReport, CaptureRequest, MAX_BODY_BYTES, PROTOCOL_VERSION, StatusProvider,
+    VideoCaptureRequest,
+};
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-const CAPTURE_REPLY_TIMEOUT: Duration = Duration::from_secs(90);
+pub(crate) const CAPTURE_REPLY_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Clone)]
 pub(crate) struct ServerState {
@@ -25,6 +29,8 @@ pub(crate) struct ServerState {
     pub tokens: Arc<TokenStore>,
     pub status: Arc<dyn StatusProvider>,
     pub capture_tx: Sender<CaptureRequest>,
+    /// 视频上传的投递通道与临时目录；两者总是成对出现，未启用时为 `None`。
+    pub video: Option<(Sender<VideoCaptureRequest>, std::path::PathBuf)>,
 }
 
 pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicBool>) {
@@ -51,6 +57,13 @@ pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicB
     }
 }
 
+/// 请求行与 header；body 由路由决定怎么读。
+struct RequestHead {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+}
+
 struct Request {
     method: String,
     path: String,
@@ -58,9 +71,14 @@ struct Request {
     body: Vec<u8>,
 }
 
+enum HeadOutcome {
+    Head(RequestHead),
+    Empty,
+    BadRequest,
+}
+
 enum ReadOutcome {
     Request(Request),
-    Empty,
     BadRequest,
     TooLarge,
 }
@@ -72,9 +90,20 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let reader_stream = stream.try_clone()?;
     let mut reader = BufReader::new(reader_stream);
-    let request = match read_request(&mut reader) {
+    let head = match read_head(&mut reader) {
+        HeadOutcome::Head(head) => head,
+        HeadOutcome::Empty => return Ok(()),
+        HeadOutcome::BadRequest => {
+            return write_json(&mut stream, 400, &json!({"error": "bad_request"}));
+        }
+    };
+    // 视频上传在读 body 之前就路由：先鉴权、再流式落临时文件，不整体读进内存。
+    let is_video_upload = head.method == "POST" && route_path(&head.path) == VIDEO_CAPTURE_PATH;
+    if is_video_upload {
+        return video_upload::handle(&mut stream, &mut reader, &state, &head.headers);
+    }
+    let request = match read_body(&mut reader, head) {
         ReadOutcome::Request(request) => request,
-        ReadOutcome::Empty => return Ok(()),
         ReadOutcome::BadRequest => {
             return write_json(&mut stream, 400, &json!({"error": "bad_request"}));
         }
@@ -116,7 +145,8 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
         | (_, "/v1/pair")
         | (_, "/v1/status")
         | (_, "/v1/check")
-        | (_, "/v1/capture") => {
+        | (_, "/v1/capture")
+        | (_, VIDEO_CAPTURE_PATH) => {
             write_json(&mut stream, 405, &json!({"error": "method_not_allowed"}))
         }
         _ => write_json(&mut stream, 404, &json!({"error": "not_found"})),
@@ -130,7 +160,7 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
         200,
         &json!({
             "app": "fullfold",
-            "protocol": 1,
+            "protocol": PROTOCOL_VERSION,
             "library": status.library,
             "inbox": status.inbox,
         }),
@@ -266,29 +296,39 @@ fn handle_capture(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> s
         return write_json(stream, 500, &json!({"error": "internal"}));
     }
     match response.recv_timeout(CAPTURE_REPLY_TIMEOUT) {
-        Ok(Ok(report)) => write_json(
-            stream,
-            200,
-            &json!({
-                "accepted": report.accepted,
-                "duplicates": report.duplicates,
-                "failed": report.failed.iter().map(|(url, reason)| {
-                    json!({"url": url, "reason": reason})
-                }).collect::<Vec<_>>(),
-                "items": report.items,
-            }),
-        ),
+        Ok(Ok(report)) => write_json(stream, 200, &report_json(&report)),
         Ok(Err(detail)) => write_json(stream, 500, &json!({"error": "internal", "detail": detail})),
         Err(_) => write_json(stream, 500, &json!({"error": "internal"})),
     }
 }
 
-fn authorized(headers: &[(String, String)], tokens: &TokenStore) -> bool {
-    let Some(value) = headers
+/// `CaptureReport` 的 JSON 形态；`/v1/capture` 与 `/v1/capture/video` 共用。
+pub(crate) fn report_json(report: &CaptureReport) -> Value {
+    json!({
+        "accepted": report.accepted,
+        "duplicates": report.duplicates,
+        "failed": report.failed.iter().map(|(url, reason)| {
+            json!({"url": url, "reason": reason})
+        }).collect::<Vec<_>>(),
+        "items": report.items,
+    })
+}
+
+/// 去掉查询串后的路径。
+fn route_path(path: &str) -> &str {
+    path.split_once('?').map(|(path, _)| path).unwrap_or(path)
+}
+
+/// 取第一个同名 header（名字已小写）。
+pub(crate) fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
         .iter()
-        .find(|(name, _)| name == "authorization")
-        .map(|(_, value)| value)
-    else {
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+pub(crate) fn authorized(headers: &[(String, String)], tokens: &TokenStore) -> bool {
+    let Some(value) = header(headers, "authorization") else {
         return false;
     };
     let Some((scheme, token)) = value.split_once(' ') else {
@@ -297,28 +337,40 @@ fn authorized(headers: &[(String, String)], tokens: &TokenStore) -> bool {
     scheme.eq_ignore_ascii_case("bearer") && tokens.contains(token.trim())
 }
 
-fn read_request(reader: &mut BufReader<TcpStream>) -> ReadOutcome {
+/// 读请求行与 header；任何路由都拒绝 `Transfer-Encoding`（只支持 `Content-Length`）。
+fn read_head(reader: &mut BufReader<TcpStream>) -> HeadOutcome {
     let Ok(Some(request_line)) = read_line(reader, 8192) else {
-        return ReadOutcome::BadRequest;
+        return HeadOutcome::BadRequest;
     };
     if request_line.is_empty() {
-        return ReadOutcome::Empty;
+        return HeadOutcome::Empty;
     }
     let mut parts = request_line.split_whitespace();
     let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
-        return ReadOutcome::BadRequest;
+        return HeadOutcome::BadRequest;
     };
-    let headers = match read_headers(reader) {
-        Ok(headers) => headers,
-        Err(outcome) => return outcome,
+    let Ok(headers) = read_headers(reader) else {
+        return HeadOutcome::BadRequest;
     };
     if headers.iter().any(|(name, _)| name == "transfer-encoding") {
-        return ReadOutcome::BadRequest;
+        return HeadOutcome::BadRequest;
     }
-    let content_length = headers
-        .iter()
-        .find(|(name, _)| name == "content-length")
-        .and_then(|(_, value)| value.parse::<usize>().ok())
+    HeadOutcome::Head(RequestHead {
+        method: method.to_ascii_uppercase(),
+        path: path.to_string(),
+        headers,
+    })
+}
+
+/// 普通路由：按 `Content-Length` 把整个 body 读进内存（上限 64MB）。
+fn read_body(reader: &mut BufReader<TcpStream>, head: RequestHead) -> ReadOutcome {
+    let RequestHead {
+        method,
+        path,
+        headers,
+    } = head;
+    let content_length = header(&headers, "content-length")
+        .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
     if content_length > MAX_BODY_BYTES {
         return ReadOutcome::TooLarge;
@@ -328,31 +380,29 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> ReadOutcome {
         return ReadOutcome::BadRequest;
     }
     ReadOutcome::Request(Request {
-        method: method.to_ascii_uppercase(),
-        path: path.to_string(),
+        method,
+        path,
         headers,
         body,
     })
 }
 
-fn read_headers(reader: &mut BufReader<TcpStream>) -> Result<Vec<(String, String)>, ReadOutcome> {
+fn read_headers(reader: &mut BufReader<TcpStream>) -> Result<Vec<(String, String)>, ()> {
     let mut headers = Vec::new();
     let mut total = 0usize;
     loop {
-        let line = match read_line(reader, MAX_HEADER_BYTES) {
-            Ok(Some(line)) => line,
-            Ok(None) => return Err(ReadOutcome::BadRequest),
-            Err(_) => return Err(ReadOutcome::BadRequest),
+        let Ok(Some(line)) = read_line(reader, MAX_HEADER_BYTES) else {
+            return Err(());
         };
         if line.is_empty() {
             break;
         }
         total += line.len() + 2;
         if total > MAX_HEADER_BYTES {
-            return Err(ReadOutcome::BadRequest);
+            return Err(());
         }
         let Some((name, value)) = line.split_once(':') else {
-            return Err(ReadOutcome::BadRequest);
+            return Err(());
         };
         headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
     }
@@ -389,7 +439,7 @@ fn read_line(reader: &mut BufReader<TcpStream>, max: usize) -> std::io::Result<O
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not utf-8"))
 }
 
-fn write_json(stream: &mut TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
+pub(crate) fn write_json(stream: &mut TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{\"error\":\"internal\"}".to_vec());
     let header = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: application/json; charset=utf-8\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
@@ -413,7 +463,7 @@ fn write_no_content(stream: &mut TcpStream) -> std::io::Result<()> {
 
 fn cors_headers() -> &'static str {
     "Access-Control-Allow-Origin: *\r\n\
-     Access-Control-Allow-Headers: Authorization, Content-Type\r\n\
+     Access-Control-Allow-Headers: Authorization, Content-Type, X-Fullfold-Meta\r\n\
      Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
      Access-Control-Allow-Private-Network: true\r\n\
      Cache-Control: no-store\r\n"

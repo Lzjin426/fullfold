@@ -71,6 +71,17 @@
             >
               页面图片<span id="image-count" class="count-pill hidden">0</span>
             </button>
+            <button
+              id="tab-videos"
+              class="tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="videos-pane"
+              data-tab="videos"
+            >
+              页面视频<span id="video-pill" class="count-pill hidden">0</span>
+            </button>
           </div>
 
           <section id="article-pane" class="pane" role="tabpanel" aria-labelledby="tab-article">
@@ -138,6 +149,27 @@
                 <p class="empty">切换到「页面图片」时才会扫描，不会自动滚动网页。</p>
               </div>
               <button id="save-images-btn" class="btn-primary" type="button" disabled>保存所选图片</button>
+            </div>
+          </section>
+
+          <section id="videos-pane" class="pane hidden" role="tabpanel" aria-labelledby="tab-videos">
+            <div class="card-box">
+              <div class="img-toolbar">
+                <span id="video-count">正在查找页面视频…</span>
+                <div class="img-actions">
+                  <button id="video-rescan-btn" class="tiny-ghost" type="button" title="重新查找当前页面的视频">
+                    重扫
+                  </button>
+                  <button id="copy-diag-btn" class="tiny-ghost" type="button" title="复制视频抓取诊断日志到剪贴板">
+                    复制诊断日志
+                  </button>
+                </div>
+              </div>
+              <div id="video-list" class="video-list" role="group" aria-label="页面视频">
+                <p class="empty">正在查找页面视频…</p>
+              </div>
+              <button id="save-videos-btn" class="btn-primary" type="button" disabled>保存所选视频</button>
+              <div id="video-jobs" class="video-jobs hidden"></div>
             </div>
           </section>
         </div>

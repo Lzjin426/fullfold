@@ -5,8 +5,8 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use fullfold_bridge::{BridgeConfig, BridgeStatus, StatusProvider, start, token_path_for};
+use serde_json::{Value, json};
 
 use common::{pair, request, start_bridge, token};
 
@@ -21,7 +21,7 @@ fn health_pair_status_and_persistence() {
     let (status, body) = request(addr, "GET", "/v1/health", None, None);
     assert_eq!(status, 200);
     assert_eq!(body["app"], "fullfold");
-    assert_eq!(body["protocol"], 1);
+    assert_eq!(body["protocol"], 2);
     assert_eq!(body["library"], "lib1");
     assert_eq!(body["inbox"], 12);
 

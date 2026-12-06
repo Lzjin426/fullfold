@@ -89,6 +89,13 @@ function installChrome(control: Control): void {
           delete store[key];
         },
       },
+      // 视频面板读取嗅探记录与后台任务进度
+      session: {
+        get: async () => ({}),
+        set: async () => {},
+        remove: async () => {},
+      },
+      onChanged: { addListener: () => {} },
     },
     runtime: {
       getURL: (path: string) => path,

@@ -1208,6 +1208,21 @@ impl AppView {
                     });
                 }
             });
+        let (video_tx, video_rx) =
+            std::sync::mpsc::channel::<fullfold_bridge::VideoCaptureRequest>();
+        let (video_job_tx, video_pending) = self.bg.forwarder();
+        let _ = std::thread::Builder::new()
+            .name("fullfold-bridge-video-relay".into())
+            .spawn(move || {
+                while let Ok(req) = video_rx.recv() {
+                    video_pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let _ = video_job_tx.send(Job::SaveVideoCapture {
+                        meta: req.meta,
+                        temp_path: req.temp_path,
+                        reply: req.reply,
+                    });
+                }
+            });
         let status = self.bridge_status.clone();
         let shared_backend = self.bg.shared_backend.clone();
         struct AppBridgeProvider {
@@ -1249,7 +1264,8 @@ impl AppView {
                 backend: shared_backend,
             });
         let config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
-            .with_token_path(fullfold_bridge::token_path_for(root));
+            .with_token_path(fullfold_bridge::token_path_for(root))
+            .with_video_capture(video_tx, fullfold_core::staging_dir(root));
         match fullfold_bridge::start(config) {
             Ok(handle) => {
                 println!("BRIDGE listening on {}", handle.addr());

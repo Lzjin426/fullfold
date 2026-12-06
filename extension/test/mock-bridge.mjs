@@ -6,6 +6,7 @@
  *   POST /v1/pair    {"code":"123456"} -> {"token":"<hex>"}
  *   GET  /v1/status  （Bearer）
  *   POST /v1/capture （Bearer，收到后打印 payload）
+ *   POST /v1/capture/video （Bearer，协议 2：原始视频字节 + Content-Length + X-Fullfold-Meta）
  *
  * 用法：
  *   node test/mock-bridge.mjs [--code 123456] [--library lib-demo] [--port 47800] [--no-library]
@@ -17,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_PORTS = [47800, 47801, 47802, 47803, 47804, 47805, 47806, 47807, 47808, 47809];
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 const HANDLED = Symbol('handled');
 
 function randomCode() {
@@ -80,6 +82,38 @@ async function readJson(req, res) {
   }
 }
 
+/** X-Fullfold-Meta：UTF-8 JSON 的标准 base64；解析失败返回 null */
+function decodeMeta(header) {
+  if (typeof header !== 'string' || header.length === 0) return null;
+  try {
+    const meta = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
+    const valid =
+      typeof meta === 'object' &&
+      meta !== null &&
+      typeof meta.page_url === 'string' &&
+      typeof meta.page_title === 'string' &&
+      typeof meta.video_url === 'string';
+    return valid ? meta : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 读取原始字节，超过 limit 时返回 HANDLED（已回 413） */
+async function readRaw(req, res, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) {
+      sendJson(res, 413, { error: 'too_large' });
+      return HANDLED;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function tokenFrom(req) {
   const header = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(header);
@@ -89,6 +123,8 @@ function tokenFrom(req) {
 export async function startMockBridge(options = {}) {
   const code = options.code ?? randomCode();
   const library = Object.prototype.hasOwnProperty.call(options, 'library') ? options.library : 'lib-demo';
+  const protocol = typeof options.protocol === 'number' ? options.protocol : 2;
+  const maxVideoBytes = typeof options.maxVideoBytes === 'number' ? options.maxVideoBytes : MAX_VIDEO_BYTES;
   const captures = [];
   const pairRequests = [];
   const tokens = new Set();
@@ -98,6 +134,32 @@ export async function startMockBridge(options = {}) {
   function logCapture(record) {
     console.log(`\n[mock] ── 收到捕获 #${captures.length}（kind=${record.kind}） ──`);
     console.log(JSON.stringify(record.body, null, 2));
+    if (record.kind === 'video') console.log(`[mock] 视频 ${record.bytes} 字节（${record.contentType}）`);
+  }
+
+  async function handleVideo(req, res) {
+    if (protocol < 2) return sendJson(res, 404, { error: 'not_found' });
+    const token = tokenFrom(req);
+    if (!token || !tokens.has(token)) return sendJson(res, 401, { error: 'bad_token' });
+    const lengthHeader = req.headers['content-length'];
+    if (lengthHeader === undefined) return sendJson(res, 400, { error: 'missing_content_length' });
+    const declared = Number(lengthHeader);
+    if (!Number.isFinite(declared) || declared < 0) return sendJson(res, 400, { error: 'bad_request' });
+    if (declared > maxVideoBytes) return sendJson(res, 413, { error: 'too_large' });
+    const meta = decodeMeta(req.headers['x-fullfold-meta']);
+    if (!meta) return sendJson(res, 400, { error: 'bad_meta' });
+    const contentType = String(req.headers['content-type'] || '');
+    if (library === null) return sendJson(res, 409, { error: 'no_library' });
+    const body = await readRaw(req, res, maxVideoBytes);
+    if (body === HANDLED) return;
+    if (!contentType.startsWith('video/') || body.length === 0) {
+      return sendJson(res, 422, { error: 'not_video' });
+    }
+    inbox += 1;
+    const record = { at: Date.now(), kind: 'video', body: meta, rawBody: '', bytes: body.length, contentType };
+    captures.push(record);
+    logCapture(record);
+    return sendJson(res, 200, { accepted: 1, duplicates: 0, failed: [], items: [`cap_${++itemSeq}`] });
   }
 
   async function handleRequest(req, res) {
@@ -105,7 +167,11 @@ export async function startMockBridge(options = {}) {
     const pathname = url.pathname;
 
     if (req.method === 'GET' && pathname === '/v1/health') {
-      return sendJson(res, 200, { app: 'fullfold', protocol: 1, library, inbox });
+      return sendJson(res, 200, { app: 'fullfold', protocol, library, inbox });
+    }
+
+    if (req.method === 'POST' && pathname === '/v1/capture/video') {
+      return handleVideo(req, res);
     }
 
     if (req.method === 'POST' && pathname === '/v1/pair') {

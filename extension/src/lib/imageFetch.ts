@@ -7,7 +7,7 @@ const CONCURRENCY = 4;
 const DNR_RULE_BASE_ID = 47800;
 
 /**
- * 为已知防盗链图床选择正确的 Referer，其余默认使用当前页面 URL。
+ * 为已知防盗链图床/视频 CDN 选择正确的 Referer，其余默认使用当前页面 URL。
  */
 export function refererForImage(imageUrl: string, pageUrl: string): string {
   try {
@@ -18,7 +18,7 @@ export function refererForImage(imageUrl: string, pageUrl: string): string {
     if (host.endsWith('twimg.com')) {
       return 'https://x.com/';
     }
-    if (host.endsWith('zhimg.com')) {
+    if (host.endsWith('zhimg.com') || host.endsWith('vzuu.com')) {
       return 'https://www.zhihu.com/';
     }
     if (host.endsWith('xhscdn.com')) {

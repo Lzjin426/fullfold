@@ -384,10 +384,10 @@ body.unsupported-page .ext-body {
   gap: 10px;
 }
 
-/* 凹槽双空间切换器（与桌面端方案 1 同款） */
+/* 凹槽空间切换器（与桌面端方案 1 同款） */
 .space-switch {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   padding: 3px;
   border-radius: 10px;
   background: var(--trough);
@@ -857,4 +857,100 @@ body.unsupported-page .ext-body {
 .link-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.video-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.video-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--raised);
+  cursor: pointer;
+}
+
+.video-item.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.video-item.unsupported {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.video-item input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+
+.video-thumb {
+  flex: none;
+  width: 72px;
+  height: 42px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: var(--border);
+}
+
+.video-thumb.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.video-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 11px;
+}
+
+.video-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.video-meta {
+  color: var(--text-3);
+}
+
+.video-meta .warn {
+  color: var(--warn-text);
+}
+
+.video-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.video-job {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  word-break: break-word;
+}
+
+.video-job.done {
+  color: var(--ok-text);
+  border-color: var(--ok-text);
+}
+
+.video-job.error {
+  color: var(--danger);
+  border-color: var(--danger);
 }

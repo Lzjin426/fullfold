@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startMockBridge, type MockBridge } from './mock-bridge.mjs';
-import { fetchStatus, pairBridge, probeBridge, sendCapture } from '../src/lib/bridge';
+import { fetchStatus, pairBridge, probeBridge, sendCapture, sendVideoCapture } from '../src/lib/bridge';
+import { createDiagLogger, DIAG_EVENTS, storeSink, type DiagEntry } from '../src/lib/diagLog';
+import { runVideoJob, type VideoJobState } from '../src/lib/videoJob';
 import { buildArticlePayload, buildImagesPayload, sourceFromPage } from '../src/lib/payload';
 import type { ArticleCapturePayload, ImagesCapturePayload } from '../src/lib/types';
 
@@ -24,7 +26,7 @@ describe('本地桥客户端（对 mock 桥）', () => {
     expect(probe.ok).toBe(true);
     if (!probe.ok) return;
     expect(probe.health.app).toBe('fullfold');
-    expect(probe.health.protocol).toBe(1);
+    expect(probe.health.protocol).toBe(2);
     expect(probe.health.library).toBe('lib-test');
   });
 
@@ -151,5 +153,143 @@ describe('本地桥客户端（对 mock 桥）', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.status.inbox).toBe(1 + 3 + 1);
+  });
+});
+
+describe('视频上传（对 mock 桥）', () => {
+  const meta = {
+    page_url: 'https://www.zhihu.com/question/1/answer/2',
+    page_title: '知乎视频：中文标题',
+    video_url: 'https://vdn3.vzuu.com/HD/abc.mp4?auth_key=1',
+    tags: ['视频'],
+  };
+
+  it('旧桌面端 protocol 1 仍被识别（图片/文章可用）', async () => {
+    const old = await startMockBridge({ protocol: 1 });
+    try {
+      const probe = await probeBridge([old.port]);
+      expect(probe.ok).toBe(true);
+      if (!probe.ok) return;
+      expect(probe.health.protocol).toBe(1);
+    } finally {
+      await old.close();
+    }
+  });
+
+  it('POST /v1/capture/video：原始字节 + Content-Length + UTF-8 元数据', async () => {
+    const bytes = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]);
+    const blob = new Blob([bytes], { type: 'video/mp4' });
+    const result = await sendVideoCapture(bridge.port, token, blob, meta);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.report.accepted).toBe(1);
+    expect(result.report.items).toHaveLength(1);
+
+    const record = bridge.captures.at(-1)!;
+    expect(record.kind).toBe('video');
+    expect(record.body).toEqual(meta);
+    expect(record.bytes).toBe(bytes.byteLength);
+    expect(record.contentType).toBe('video/mp4');
+  });
+
+  it('无效令牌返回 bad_token → 需重新配对', async () => {
+    const result = await sendVideoCapture(bridge.port, 'deadbeef', new Blob([new Uint8Array(4)], { type: 'video/mp4' }), meta);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('unauthorized');
+    expect(result.httpStatus).toBe(401);
+    expect(result.bridgeError).toBe('bad_token');
+    expect(result.message).toContain('配对');
+  });
+
+  it('超过桥上限返回 413 too_large', async () => {
+    const small = await startMockBridge({ code: '654321', maxVideoBytes: 4 });
+    try {
+      const pair = await pairBridge(small.port, '654321');
+      if (!pair.ok) throw new Error(pair.message);
+      const result = await sendVideoCapture(small.port, pair.token, new Blob([new Uint8Array(16)], { type: 'video/mp4' }), meta);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.httpStatus).toBe(413);
+      expect(result.bridgeError).toBe('too_large');
+      expect(result.message).toContain('1GB');
+    } finally {
+      await small.close();
+    }
+  });
+
+  it('runVideoJob：浏览器内下载后整段上传，并写诊断日志', async () => {
+    const entries: DiagEntry[] = [];
+    const logger = createDiagLogger(
+      storeSink({
+        load: async () => [...entries],
+        save: async (next) => {
+          entries.splice(0, entries.length, ...next);
+        },
+      }),
+      { info: () => {}, warn: () => {}, error: () => {} },
+    );
+    const payload = new Uint8Array(1024).fill(7);
+    const fetchImpl = (async () =>
+      new Response(payload, {
+        status: 200,
+        headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(payload.byteLength) },
+      })) as unknown as typeof fetch;
+    const updates: VideoJobState[] = [];
+    const final = await runVideoJob(
+      {
+        id: 'job_1',
+        port: bridge.port,
+        token,
+        videoUrl: meta.video_url,
+        pageUrl: meta.page_url,
+        pageTitle: meta.page_title,
+        tags: ['视频'],
+      },
+      { fetchImpl, logger, onUpdate: (state) => updates.push(state), progressIntervalMs: 0 },
+    );
+    await logger.flushed();
+    expect(final.phase).toBe('done');
+    expect(final.report?.accepted).toBe(1);
+    expect(updates.map((u) => u.phase)).toEqual(expect.arrayContaining(['downloading', 'uploading', 'done']));
+    expect(bridge.captures.at(-1)!.bytes).toBe(1024);
+    const events = entries.map((e) => e.event);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        DIAG_EVENTS.downloadStart,
+        DIAG_EVENTS.downloadDone,
+        DIAG_EVENTS.uploadStart,
+        DIAG_EVENTS.uploadDone,
+      ]),
+    );
+  });
+
+  it('runVideoJob：下载 403 时以错误结束并记录签名过期提示', async () => {
+    const entries: DiagEntry[] = [];
+    const logger = createDiagLogger(
+      storeSink({
+        load: async () => [...entries],
+        save: async (next) => {
+          entries.splice(0, entries.length, ...next);
+        },
+      }),
+      { info: () => {}, warn: () => {}, error: () => {} },
+    );
+    const before = bridge.captures.length;
+    const final = await runVideoJob(
+      { id: 'job_2', port: bridge.port, token, videoUrl: meta.video_url, pageUrl: meta.page_url, pageTitle: '' },
+      {
+        fetchImpl: (async () => new Response('x', { status: 403 })) as unknown as typeof fetch,
+        logger,
+        onUpdate: () => {},
+      },
+    );
+    await logger.flushed();
+    expect(final.phase).toBe('error');
+    expect(final.message).toContain('签名过期');
+    expect(bridge.captures.length).toBe(before);
+    const fail = entries.find((e) => e.event === DIAG_EVENTS.downloadFail)!;
+    expect(fail.details).toMatchObject({ status: 403 });
+    expect(String(fail.details.hint)).toContain('签名过期');
   });
 });

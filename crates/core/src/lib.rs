@@ -21,4 +21,4 @@ mod video;
 
 pub use api::*;
 pub use backend::Fullfold;
-pub use util::meta_dir;
+pub use util::{meta_dir, staging_dir};

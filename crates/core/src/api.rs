@@ -2,7 +2,7 @@
 //!
 //! 本文件只声明契约，不含实现；签名与文档保持一致，改动需主控同意。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 单条素材的稳定 ID，形如 `cap_01j9x2k4m8q0r3s5t7v9w1y3z4`。
 pub type ItemId = String;
@@ -479,6 +479,25 @@ pub struct CaptureReport {
     pub items: Vec<ItemId>,
 }
 
+/// 浏览器扩展上传的网页视频的元数据（视频字节本身已由本地桥写入临时文件）。
+#[derive(Debug, Clone, Default)]
+pub struct CaptureVideoMeta {
+    /// 视频所在页面 URL，落库为 `source_url`。
+    pub page_url: String,
+    /// 页面标题，落库为条目标题；为空时用视频文件名。
+    pub page_title: String,
+    /// 视频文件本身的 URL，用于推断扩展名与兜底标题。
+    pub video_url: String,
+    /// 上传请求的 `Content-Type`，用于推断扩展名。
+    pub content_type: String,
+    /// 可选：剪藏时顺手打上的标签。
+    pub tags: Vec<String>,
+    /// 可选：剪藏时顺手归入的文件夹 ID。
+    pub folders: Vec<FolderId>,
+    /// 可选：剪藏时顺手写的备注。
+    pub note: String,
+}
+
 /// 文章文档路径与纯文本。
 #[derive(Debug, Clone)]
 pub struct ArticleDoc {
@@ -605,6 +624,16 @@ pub trait Backend {
         &self,
         payload: &CapturePayload,
         progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<CaptureReport>;
+    /// 保存浏览器扩展上传的网页视频。
+    ///
+    /// `temp_path` 是本地桥写好的临时文件（应位于库的 staging 目录，保证可 rename）；
+    /// 无论成功、重复还是失败，返回后该临时文件都不会残留。
+    /// 不是可识别的视频（如下载到错误页）或当前平台不支持时返回 `CoreError::Unsupported`。
+    fn save_captured_video(
+        &self,
+        meta: &CaptureVideoMeta,
+        temp_path: &Path,
     ) -> Result<CaptureReport>;
     /// 读取文章正文路径与纯文本。
     fn article(&self, id: &ItemId) -> Result<ArticleDoc>;
