@@ -120,8 +120,6 @@ pub(crate) fn rewrite_markdown_urls(markdown: &str, mapping: &HashMap<String, St
     if mapping.is_empty() {
         return markdown.to_string();
     }
-    let mut keys: Vec<&String> = mapping.keys().filter(|key| !key.is_empty()).collect();
-    keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
     let mut lines: Vec<String> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     for raw_line in markdown.lines() {
@@ -148,10 +146,18 @@ pub(crate) fn rewrite_markdown_urls(markdown: &str, mapping: &HashMap<String, St
 }
 
 fn rewrite_image_dests(line: &str, mapping: &HashMap<String, String>) -> String {
+    let code = quiet_md::code_ranges(line);
     let mut out = String::with_capacity(line.len());
     let mut i = 0usize;
     while i < line.len() {
-        if line[i..].starts_with("![") {
+        if let Some(range) = code.iter().find(|range| range.contains(&i)) {
+            out.push_str(&line[i..range.end]);
+            i = range.end;
+            continue;
+        }
+        // `\![…]` 是转义后的字面量，不是图片。
+        let escaped = i > 0 && line.as_bytes()[i - 1] == b'\\';
+        if !escaped && line[i..].starts_with("![") {
             if let Some((alt, dest, end)) = parse_markdown_image(line, i) {
                 if let Some(local) = lookup_local(&dest, mapping) {
                     out.push_str(&format!("![{alt}]({local})"));
@@ -292,12 +298,22 @@ pub(crate) fn quiet_export(
     let mut p_open = false;
     let mut task_stack: Vec<bool> = Vec::new();
     let mut task_open = 0usize;
+    // 链接延迟打开：`[![alt](img)](url)` 里的 `<a>` 不能包住块级 `<img/>`。
+    let mut links: Vec<(String, LinkState)> = Vec::new();
     // 任何行内事件到来前先补齐 `<p>` 开头。
     let ensure_p = |out: &mut String, pending: &mut bool, open: &mut bool| {
         if *pending && !*open {
             out.push_str("<p>");
             *open = true;
             *pending = false;
+        }
+    };
+    let flush_links = |out: &mut String, links: &mut Vec<(String, LinkState)>| {
+        for (href, state) in links.iter_mut() {
+            if matches!(state, LinkState::Pending) {
+                out.push_str(&format!("<a href=\"{}\">", escape_xml(href)));
+                *state = LinkState::Open;
+            }
         }
     };
     for event in Parser::new_ext(markdown, Options::all()) {
@@ -311,6 +327,7 @@ pub(crate) fn quiet_export(
                 }
                 p_pending = false;
                 p_open = false;
+                links.clear();
             }
             Event::Start(Tag::Heading { level, .. }) => {
                 out.push_str(&format!("<{level}>"));
@@ -418,35 +435,56 @@ pub(crate) fn quiet_export(
             }
             Event::End(TagEnd::CodeBlock) => out.push_str("</code></pre>"),
             Event::Start(Tag::Link { dest_url, .. }) => {
-                ensure_p(&mut out, &mut p_pending, &mut p_open);
-                out.push_str(&format!("<a href=\"{}\">", escape_xml(&dest_url)));
+                // 等真正有行内文字时再吐 `<a>`，避免把块级图片包进链接。
+                links.push((dest_url.to_string(), LinkState::Pending));
             }
-            Event::End(TagEnd::Link) => out.push_str("</a>"),
+            Event::End(TagEnd::Link) => match links.pop() {
+                Some((_, LinkState::Open)) => out.push_str("</a>"),
+                Some((href, LinkState::Pending)) => {
+                    // 空链接：保持一个合法的空 `<a>`，不留下半个标签。
+                    ensure_p(&mut out, &mut p_pending, &mut p_open);
+                    out.push_str(&format!(
+                        "<a href=\"{}\"></a>",
+                        escape_xml(&href)
+                    ));
+                }
+                _ => {}
+            },
             Event::Start(Tag::Image { dest_url, .. }) => {
                 in_image = true;
                 let src = image_src(&dest_url, &asset_map);
                 let img = format!("<img src=\"{}\"/>", escape_xml(&src));
+                // 包着图片的链接（`[![alt](a.png)](url)`）解包成独立块级图片。
+                for (_, state) in links.iter_mut() {
+                    if matches!(state, LinkState::Pending) {
+                        *state = LinkState::Dropped;
+                    }
+                }
                 // 图片一律作块级元素：Quiet 才能读成图片块，而不是段落里的行内节点。
                 if p_open {
                     out.push_str("</p>");
                     p_open = false;
                 }
                 out.push_str(&img);
-                p_pending = false;
+                // 同一段落里图片后面的文字要重新开一个 `<p>`。
+                p_pending = true;
             }
             Event::End(TagEnd::Image) => in_image = false,
             Event::Text(text) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
+                flush_links(&mut out, &mut links);
                 out.push_str(&escape_xml(&text));
             }
             Event::Code(code) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
+                flush_links(&mut out, &mut links);
                 out.push_str("<code>");
                 out.push_str(&escape_xml(&code));
                 out.push_str("</code>");
             }
             Event::InlineMath(math) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
+                flush_links(&mut out, &mut links);
                 out.push_str(&format!(
                     "<latex>{}</latex>",
                     escape_xml(&math.replace("\r\n", "\n"))
@@ -532,6 +570,16 @@ pub(crate) fn quiet_export(
     }
 
     (out, assets)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkState {
+    /// 还没吐 `<a>`：等有行内内容时再开。
+    Pending,
+    /// 已吐 `<a href>`，需要 `</a>`。
+    Open,
+    /// 被块级图片解包掉，连 `</a>` 都不该有。
+    Dropped,
 }
 
 fn highlights_selected(highlights: &[crate::api::Highlight]) -> bool {
@@ -685,7 +733,8 @@ pub(crate) fn quiet_markdown_article(
         // 纯图/提取失败的网页：不写空白文档，给摘要、来源与封面兜底。
         out.push_str("（网页正文未提取到文字内容，已保留封面与来源）\n\n");
         if let Some(ex) = excerpt.map(str::trim).filter(|s| !s.is_empty()) {
-            out.push_str(&format!("> 摘要：{}\n\n", one_line(ex)));
+            let ex = quiet_md::sanitize_quiet_annotation(&one_line(ex));
+            out.push_str(&format!("> 摘要：{ex}\n\n"));
         }
         if let Some(url) = source_url.map(str::trim).filter(|s| !s.is_empty()) {
             let dest = quiet_md::escape_link_dest(url);
@@ -747,7 +796,8 @@ pub(crate) fn quiet_markdown_image(
     let mut out = String::new();
     let mut assets = Vec::new();
     if let Some(url) = source_url.map(str::trim).filter(|s| !s.is_empty()) {
-        out.push_str(&format!("> 来源：[{url}]({url})\n\n"));
+        let dest = quiet_md::escape_link_dest(url);
+        out.push_str(&format!("> 来源：[{url}]({dest})\n\n"));
     }
     if original.is_file() {
         let abs = original.to_string_lossy().replace('\\', "/");
@@ -756,7 +806,7 @@ pub(crate) fn quiet_markdown_image(
         assets.push(original.to_path_buf());
     }
     if !note.trim().is_empty() {
-        out.push_str(note.trim());
+        out.push_str(&quiet_md::sanitize_quiet_block_text(note));
         out.push('\n');
     }
     (out, assets)
@@ -1180,7 +1230,35 @@ fn escape_xml(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_markdown_images_for_quiet;
+    use super::*;
+
+    #[test]
+    fn rewrites_only_real_image_destinations() {
+        let mut mapping = HashMap::new();
+        mapping.insert(
+            "files/inline/a.png".to_string(),
+            "/lib/files/inline/a.png".to_string(),
+        );
+        mapping.insert(
+            "https://cdn.example.com/b.png".to_string(),
+            "/lib/files/inline/b.png".to_string(),
+        );
+        let md = concat!(
+            "![](files/inline/a.png)\n\n",
+            "`![](files/inline/a.png)`\n\n",
+            "\\![](files/inline/a.png)\n\n",
+            "[x](files/inline/a.png)\n\n",
+            "![b](https://cdn.example.com/b.png)\n",
+            "```md\n![](files/inline/a.png)\n```\n"
+        );
+        let got = rewrite_markdown_urls(md, &mapping);
+        assert!(got.starts_with("![](/lib/files/inline/a.png)"), "{got}");
+        assert!(got.contains("`![](files/inline/a.png)`"), "{got}");
+        assert!(got.contains("\\![](files/inline/a.png)"), "{got}");
+        assert!(got.contains("[x](files/inline/a.png)"), "普通超链接不改：{got}");
+        assert!(got.contains("![b](/lib/files/inline/b.png)"), "{got}");
+        assert!(got.contains("```md\n![](files/inline/a.png)\n```"), "{got}");
+    }
 
     #[test]
     fn splits_multiple_images_on_same_line() {

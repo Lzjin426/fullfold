@@ -5,7 +5,11 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 暂存目录序号：同一时钟刻度内多次导出也不会撞目录。
+static STAGE_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuietLibrary {
@@ -213,8 +217,15 @@ fn stage_images_for_quiet(markdown: &str) -> (String, Option<StagedImageDir>) {
                 };
                 if src_path.is_file() {
                     // Quiet 只复制 jpeg/jpg/png/gif/webp/bmp；其余格式转存成 PNG。
-                    let convert = needs_png_conversion(dest);
-                    if needs_quiet_staging(dest) || convert {
+                    // 一律按解码后的真实文件判断扩展名（`pic(1).png` 不会因为编码看错）。
+                    let convert = needs_png_conversion(src_path);
+                    let src_text = src_path.to_string_lossy().to_string();
+                    let encoded = src_path != Path::new(dest);
+                    if needs_quiet_staging(dest)
+                        || encoded
+                        || needs_quiet_staging(&src_text)
+                        || convert
+                    {
                         if let Some(staged) = staged_map.get(dest) {
                             out_lines.push(format!("![{alt}]({staged})"));
                             continue;
@@ -343,8 +354,8 @@ fn needs_quiet_staging(dest: &str) -> bool {
 /// Quiet 只复制这些扩展名（`crates/cli/src/library.rs` 的 `picture_copy`）。
 const QUIET_IMAGE_EXTS: &[&str] = &["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 
-fn needs_png_conversion(dest: &str) -> bool {
-    let ext = Path::new(dest)
+fn needs_png_conversion(path: &Path) -> bool {
+    let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
@@ -418,16 +429,23 @@ fn stage_dir_bases() -> Vec<PathBuf> {
 }
 
 fn create_stage_dir_in(bases: Vec<PathBuf>, nanos: u128) -> Option<PathBuf> {
+    // 同一时钟刻度内多次调用也要拿到不同目录。
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     for base in bases {
-        if has_unsafe_chars(&base) {
+        if has_unsafe_chars(&base) || std::fs::create_dir_all(&base).is_err() {
             continue;
         }
-        if std::fs::create_dir_all(&base).is_err() {
-            continue;
-        }
-        let dir = base.join(format!("fullfold_qstage_{}_{}", std::process::id(), nanos));
-        if std::fs::create_dir_all(&dir).is_ok() {
-            return Some(dir);
+        for attempt in 0..8u32 {
+            let dir = base.join(format!(
+                "fullfold_qstage_{}_{}_{}_{}",
+                std::process::id(),
+                nanos,
+                seq,
+                attempt
+            ));
+            if std::fs::create_dir_all(&dir).is_ok() {
+                return Some(dir);
+            }
         }
     }
     None
@@ -520,22 +538,38 @@ fn sanitize_quiet_title(raw: &str) -> String {
     }
 }
 
-/// 按字符截断，且不切碎 ZWJ Emoji / 组合字符。
+/// 按字符截断；没超长就原样返回，超长时只在实际切口处做安全回退，
+/// 不切碎 ZWJ Emoji、肤色/变体修饰、组合音标与国旗（Regional Indicator 必须成对）。
 fn truncate_graphemes(text: &str, max_chars: usize) -> String {
-    let mut out: String = text.chars().take(max_chars).collect();
-    while let Some(last) = out.chars().next_back() {
-        let code = last as u32;
-        let unsafe_tail = last == '\u{200d}'
-            || matches!(code, 0xfe00..=0xfe0f)
-            || matches!(code, 0x1f3fb..=0x1f3ff)
-            || matches!(code, 0xe0020..=0xe007f)
-            || matches!(code, 0x0300..=0x036f);
-        if !unsafe_tail {
-            break;
-        }
-        out.pop();
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text.to_string();
     }
-    out
+    let mut keep = max_chars;
+    while keep > 0 && is_grapheme_modifier(chars[keep - 1]) {
+        keep -= 1;
+    }
+    let mut flags = 0usize;
+    let mut idx = keep;
+    while idx > 0 && is_regional_indicator(chars[idx - 1]) {
+        flags += 1;
+        idx -= 1;
+    }
+    if flags % 2 == 1 {
+        keep -= 1;
+    }
+    chars[..keep].iter().collect()
+}
+
+/// 不能作为截断末字符的修饰符：ZWJ、变体选择符、肤色、标签字符、组合音标。
+fn is_grapheme_modifier(ch: char) -> bool {
+    let code = ch as u32;
+    ch == '\u{200d}'
+        || matches!(code, 0xfe00..=0xfe0f | 0x1f3fb..=0x1f3ff | 0xe0020..=0xe007f | 0x0300..=0x036f)
+}
+
+fn is_regional_indicator(ch: char) -> bool {
+    matches!(ch as u32, 0x1f1e6..=0x1f1ff)
 }
 
 fn run_quiet(bin: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Result<String, String> {
@@ -551,11 +585,16 @@ fn run_quiet(bin: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Result<Str
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("无法启动 quiet CLI（{}）：{e}", bin.display()))?;
+    // 子进程可能提前退出（如参数非法），这时写 stdin 会 BrokenPipe：
+    // 不能把 stderr 里的 JSON 报错吞掉，先记下写入错误，等拿到输出再决定。
+    let mut write_err: Option<String> = None;
     if let Some(data) = stdin_data {
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(data)
-                .map_err(|e| format!("向 quiet CLI 写入内容失败：{e}"))?;
+            if let Err(e) = stdin.write_all(data) {
+                if e.kind() != std::io::ErrorKind::BrokenPipe {
+                    write_err = Some(format!("向 quiet CLI 写入内容失败：{e}"));
+                }
+            }
         }
     }
     let output = child
@@ -570,6 +609,9 @@ fn run_quiet(bin: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Result<Str
         }
         let detail = if !stderr.is_empty() { stderr } else { stdout };
         return Err(format!("Quiet CLI 执行失败：{detail}"));
+    }
+    if let Some(err) = write_err {
+        return Err(err);
     }
     Ok(stdout)
 }
@@ -601,11 +643,22 @@ fn quiet_error_message(text: &str) -> Option<String> {
 /// `quiet new --json --open` 会输出多行 JSON；重名时新文档真实路径在
 /// `changes[*].path`，`path` 仍是旧名。逐行解析，优先取 created 的 path。
 fn extract_created_path(stdout: &str) -> Option<String> {
+    // `--json --open` 是 NDJSON，个别命令是美化过的多行 JSON：用流式解析统一处理。
+    let mut values: Vec<serde_json::Value> = Vec::new();
+    let stream = serde_json::Deserializer::from_str(stdout).into_iter::<serde_json::Value>();
+    for value in stream.flatten() {
+        values.push(value);
+    }
+    if values.is_empty() {
+        // 输出被截断/夹杂日志时退回逐行解析。
+        for line in stdout.lines() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                values.push(v);
+            }
+        }
+    }
     let mut fallback: Option<String> = None;
-    for line in stdout.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
-            continue;
-        };
+    for v in values {
         if let Some(changes) = v.get("changes").and_then(|c| c.as_array()) {
             for change in changes {
                 let action = change.get("action").and_then(|a| a.as_str()).unwrap_or("");
@@ -753,7 +806,32 @@ mod tests {
             extract_created_path(renamed).as_deref(),
             Some("inbox/标题 1.xml")
         );
+        // 美化过的多行 JSON 也要能解析（流式反序列化）
+        let pretty = "{\n  \"path\": \"inbox/旧名.xml\",\n  \"changes\": [\n    {\"path\": \"inbox/新名.xml\", \"action\": \"created\"}\n  ]\n}";
+        assert_eq!(
+            extract_created_path(pretty).as_deref(),
+            Some("inbox/新名.xml")
+        );
         assert!(extract_created_path("not json").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stdin_broken_pipe_keeps_cli_error_message() {
+        // 子进程不读 stdin 就退出：写入会 BrokenPipe，但 stderr 的 JSON 报错不能被吞。
+        let payload = vec![b'x'; 512 * 1024];
+        let script = r#"echo {"error":{"code":"bad_args","message":"title required"}} 1>&2 & exit 3"#;
+        let err = run_quiet(
+            &PathBuf::from("cmd.exe"),
+            &["/c", script],
+            Some(&payload),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("title required"),
+            "应优先返回 CLI 的报错而不是写入错误：{err}"
+        );
+        assert!(!err.contains("写入内容失败"), "{err}");
     }
 
     #[test]
@@ -823,13 +901,71 @@ mod tests {
 
     #[test]
     fn detects_which_images_need_conversion() {
-        assert!(needs_png_conversion("/tmp/a.tiff"));
-        assert!(needs_png_conversion("/tmp/a.ico"));
-        assert!(needs_png_conversion("/tmp/a.svg"));
-        assert!(!needs_png_conversion("/tmp/a.PNG"));
-        assert!(!needs_png_conversion("/tmp/a.jpeg"));
-        assert!(!needs_png_conversion("/tmp/a.webp"));
-        assert!(!needs_png_conversion("/tmp/a.bmp"));
+        assert!(needs_png_conversion(Path::new("/tmp/a.tiff")));
+        assert!(needs_png_conversion(Path::new("/tmp/a.ico")));
+        assert!(needs_png_conversion(Path::new("/tmp/a.svg")));
+        assert!(!needs_png_conversion(Path::new("/tmp/a.PNG")));
+        assert!(!needs_png_conversion(Path::new("/tmp/a.jpeg")));
+        assert!(!needs_png_conversion(Path::new("/tmp/a.webp")));
+        assert!(!needs_png_conversion(Path::new("/tmp/a.bmp")));
+    }
+
+    #[test]
+    fn stages_encoded_paren_image_in_space_free_dir() {
+        let base = temp_dir("paren");
+        // 目录本身没有空格，只有文件名含括号
+        let img_dir = base.join("图库无空格");
+        std::fs::create_dir_all(&img_dir).unwrap();
+        let img = img_dir.join("pic(1).png");
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .save_with_format(&img, image::ImageFormat::Png)
+        .unwrap();
+
+        let raw = img.to_string_lossy().replace('\\', "/");
+        let encoded = raw.replace('(', "%28").replace(')', "%29");
+        for dest in [raw.clone(), encoded.clone()] {
+            let md = format!("![p]({dest})\n");
+            let (rewritten, guard) = stage_images_for_quiet(&md);
+            let guard = guard.expect("含括号的图片必须暂存，否则 Quiet 会截断路径破图");
+            let line = rewritten.lines().next().unwrap().to_string();
+            assert!(line.starts_with("![p]("), "{line}");
+            let staged = line
+                .trim_start_matches("![p](")
+                .trim_end_matches(')')
+                .to_string();
+            assert!(
+                !staged.chars().any(is_quiet_unsafe_path_char),
+                "暂存路径不应含括号/空格：{staged}"
+            );
+            assert!(staged.ends_with(".png"), "{staged}");
+            assert!(Path::new(&staged).is_file(), "暂存文件应存在：{staged}");
+            assert_eq!(image::open(&staged).unwrap().width(), 2);
+            drop(guard);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn truncates_titles_without_breaking_emoji_or_accents() {
+        // 没超长：原样返回，不剥修饰符
+        assert_eq!(truncate_graphemes("总结 ❤️", 80), "总结 ❤️");
+        assert_eq!(truncate_graphemes("点赞 👍🏽", 80), "点赞 👍🏽");
+        assert_eq!(truncate_graphemes("cafe\u{301}", 80), "cafe\u{301}");
+        assert_eq!(truncate_graphemes("🇨🇳 国旗", 80), "🇨🇳 国旗");
+
+        // 超长且切在修饰符/ZWJ 上：安全回退
+        // 只丢变体选择符，基字符保留（仍是可读的心形）
+        assert_eq!(truncate_graphemes("ab❤️", 3), "ab❤");
+        assert_eq!(truncate_graphemes("ab👍🏽", 3), "ab👍");
+        assert_eq!(truncate_graphemes("ab\u{200d}cd", 3), "ab");
+        // 国旗不能只剩半边
+        assert_eq!(truncate_graphemes("🇨🇳x", 1), "");
+        assert_eq!(truncate_graphemes("a🇨🇳x", 2), "a");
+        assert_eq!(truncate_graphemes("a🇨🇳", 3), "a🇨🇳");
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -1106,9 +1242,12 @@ mod tests {
         assert_ne!(again, doc_path, "重名导出应生成独立新文档");
         let again_path = lib_dir.join(again.replace('/', std::path::MAIN_SEPARATOR_STR));
         assert!(again_path.is_file(), "重名导出的文件应存在：{again}");
-        xml_files_count(&sub_dir);
+        assert_eq!(xml_files_count(&sub_dir), 2, "两次导出应有两篇独立文档");
 
+        // Windows 上先释放图库句柄，否则临时目录删不掉。
+        drop(backend);
         let _ = std::fs::remove_dir_all(&base);
+        assert!(!base.exists(), "临时图库应被清掉：{}", base.display());
     }
 
     fn xml_files_count(dir: &Path) -> usize {

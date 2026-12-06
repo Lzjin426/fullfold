@@ -1095,6 +1095,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("item-does-not-exist"), "{err}");
+        drop(backend);
         let _ = std::fs::remove_dir_all(&base);
+        assert!(!base.exists(), "临时图库应被清掉：{}", base.display());
     }
 }

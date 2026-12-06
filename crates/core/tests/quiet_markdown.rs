@@ -2,7 +2,7 @@
 
 use fullfold_core::{
     Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Filter, Fullfold,
-    Highlight, ItemKind, Patch, QuietMarkdownExport, Sort,
+    Highlight, ImportSource, ItemKind, Patch, QuietMarkdownExport, Sort,
 };
 
 const RICH_MARKDOWN: &str = r#"# 富文本标题
@@ -225,7 +225,7 @@ fn quiet_markdown_falls_back_on_empty_body() {
         article: Some(CaptureArticle {
             markdown: String::new(),
             html: String::new(),
-            text: "这是一段摘要".into(),
+            text: "摘要 [[不存在的页面]] 结尾".into(),
             ..Default::default()
         }),
         ..Default::default()
@@ -237,6 +237,10 @@ fn quiet_markdown_falls_back_on_empty_body() {
     assert!(!md.trim().is_empty(), "空正文不应写出空白文档");
     assert!(md.contains("未提取到文字内容"), "{md}");
     assert!(md.contains("https://example.com/empty"), "{md}");
+    assert!(
+        md.contains("\\[[不存在的页面]]"),
+        "空正文摘要也要中和 wiki 链接：{md}"
+    );
 }
 
 #[test]
@@ -326,4 +330,129 @@ fn quiet_markdown_export_is_searchable_after_rescan() {
     filter.text = "紧邻汉字".into();
     let page = backend.query(&filter, Sort::AddedDesc, 0, 10).unwrap();
     assert_eq!(page.total, 1);
+}
+
+fn export_xml_for(markdown: &str) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/xml-shape".into(),
+            title: "XML 结构".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: markdown.to_string(),
+            html: String::new(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let quiet = backend.export_quiet(&id).unwrap();
+    let xml = quiet.xml.clone();
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(error) => panic!("Quiet XML 结构非法：{error}\n{xml}"),
+        }
+    }
+    xml
+}
+
+#[test]
+fn quiet_xml_unwraps_image_links_to_block_images() {
+    // 链接包图：`<a>` 不能包住块级 `<img/>`
+    let xml = export_xml_for("[![封面](https://cdn.example.com/a.png)](https://example.com/post)\n");
+    assert!(xml.contains("<img src=\"https://cdn.example.com/a.png\"/>"), "{xml}");
+    // 包住图片的链接被解包，不产生任何 `<a>` 包裹或交叉标签
+    assert!(!xml.contains("https://example.com/post"), "包图链接应被解包：{xml}");
+    assert!(!xml.contains("<p><img"), "图片不能嵌在段落里：{xml}");
+    assert!(!xml.contains("</p><img/></a>"), "{xml}");
+    assert_eq!(
+        xml.matches("<a ").count(),
+        xml.matches("</a>").count(),
+        "标签必须成对：{xml}"
+    );
+}
+
+#[test]
+fn quiet_xml_reopens_paragraph_after_inline_image() {
+    let xml = export_xml_for("段落文字 ![图](https://cdn.example.com/b.png) 收尾\n");
+    assert!(xml.contains("<p>段落文字"), "{xml}");
+    assert!(xml.contains("</p><img"), "图片前必须先把段落收尾：{xml}");
+    assert!(xml.contains("<img src=\"https://cdn.example.com/b.png\"/>"), "{xml}");
+    assert!(
+        xml.contains("<p> 收尾</p>") || xml.contains("<p>收尾</p>"),
+        "图片后的文字必须重新包进段落：{xml}"
+    );
+    assert!(!xml.contains("<p><img"), "{xml}");
+}
+
+#[test]
+fn quiet_markdown_image_neutralizes_wiki_and_encodes_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let src = tmp.path().join("src").join("old.png");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    // 1x1 PNG
+    let bytes = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    use std::io::Write as _;
+    let mut f = std::fs::File::create(&src).unwrap();
+    f.write_all(&base64_decode(bytes)).unwrap();
+    drop(f);
+    backend
+        .import(vec![ImportSource::Paths(vec![src])], &mut |_| {})
+        .unwrap();
+    let id = backend
+        .query(&Filter::default(), Sort::AddedDesc, 0, 1)
+        .unwrap()
+        .items[0]
+        .id
+        .clone();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                note: Some("备注 [[不存在的页面]] 结尾".into()),
+                source_url: Some("https://example.com/a_(b)".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let export = backend.export_quiet_markdown(&id, true).unwrap();
+    let md = &export.markdown;
+    assert!(md.contains("\\[[不存在的页面]]"), "单图备注也要中和 wiki 链接：{md}");
+    assert!(
+        md.contains("https://example.com/a_%28b%29"),
+        "来源链接的括号要编码：{md}"
+    );
+}
+
+fn base64_decode(input: &str) -> Vec<u8> {
+    let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for ch in input.bytes() {
+        if ch == b'=' {
+            break;
+        }
+        let Some(value) = table.iter().position(|c| *c == ch) else {
+            continue;
+        };
+        buf = (buf << 6) | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    out
 }

@@ -54,7 +54,7 @@ pub(crate) fn normalize_newlines(text: &str) -> String {
 
 /// 行内代码 span 的字节区间（含反引号）。与 Quiet 的 `find_run` 规则一致：
 /// 只有长度相同的反引号串才闭合。
-fn code_ranges(line: &str) -> Vec<Range<usize>> {
+pub(crate) fn code_ranges(line: &str) -> Vec<Range<usize>> {
     let bytes = line.as_bytes();
     let mut out: Vec<Range<usize>> = Vec::new();
     let mut i = 0usize;
@@ -198,14 +198,15 @@ fn fence_close(line: &str, ch: char, len: usize) -> bool {
 // ---------------------------------------------------------------- 引用式链接
 
 /// 收集 `[ref]: url "title"` 定义行，并把 `[text][ref]` 展开成行内链接。
+///
+/// 只有**真正被引用**的定义行才会被删掉；缩进 4 空格（代码）与中文注释式
+/// `[注]: 说明文字` 都不算定义，原样保留。
 fn expand_reference_links(doc: &str) -> String {
     let lines: Vec<&str> = doc.split('\n').collect();
-    let mut defs: Vec<(String, String)> = Vec::new();
-    let mut keep: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut candidates: Vec<(usize, String, String)> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
-    for line in &lines {
+    for (idx, line) in lines.iter().enumerate() {
         if let Some((ch, len)) = fence {
-            keep.push(line);
             if fence_close(line, ch, len) {
                 fence = None;
             }
@@ -213,25 +214,40 @@ fn expand_reference_links(doc: &str) -> String {
         }
         if let Some(f) = fence_open(line) {
             fence = Some(f);
-            keep.push(line);
             continue;
         }
         if let Some((label, url)) = reference_definition(line) {
-            if !defs.iter().any(|(l, _)| l == &label) {
-                defs.push((label, url));
+            if !candidates.iter().any(|(_, l, _)| l == &label) {
+                candidates.push((idx, label, url));
             }
-            continue;
         }
-        keep.push(line);
+    }
+    if candidates.is_empty() {
+        return doc.to_string();
+    }
+    let mut defs: Vec<(String, String)> = Vec::new();
+    let mut drop_lines = vec![false; lines.len()];
+    for (idx, label, url) in &candidates {
+        let referenced = lines
+            .iter()
+            .enumerate()
+            .any(|(i, line)| i != *idx && mentions_reference(line, label));
+        if referenced {
+            defs.push((label.clone(), url.clone()));
+            drop_lines[*idx] = true;
+        }
     }
     if defs.is_empty() {
         return doc.to_string();
     }
-    let mut out: Vec<String> = Vec::with_capacity(keep.len());
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
     fence = None;
-    for line in keep {
+    for (idx, line) in lines.iter().enumerate() {
+        if drop_lines[idx] {
+            continue;
+        }
         if let Some((ch, len)) = fence {
-            out.push(line.to_string());
+            out.push((*line).to_string());
             if fence_close(line, ch, len) {
                 fence = None;
             }
@@ -239,7 +255,7 @@ fn expand_reference_links(doc: &str) -> String {
         }
         if let Some(f) = fence_open(line) {
             fence = Some(f);
-            out.push(line.to_string());
+            out.push((*line).to_string());
             continue;
         }
         out.push(resolve_reference_links(line, &defs));
@@ -247,16 +263,46 @@ fn expand_reference_links(doc: &str) -> String {
     out.join("\n")
 }
 
+/// 该行是否引用了 `[text][label]` / `[label][]`（忽略行内代码）。
+fn mentions_reference(line: &str, label: &str) -> bool {
+    let wanted = label.to_lowercase();
+    let mut found = false;
+    map_outside_code(line, &mut |text| {
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() && !found {
+            if bytes[i] == b'[' {
+                if let Some((label_text, _, after)) = split_label(&text[i..]) {
+                    if let Some((ref_label, _, _)) = split_label(after) {
+                        let key = if ref_label.trim().is_empty() {
+                            label_text.trim().to_lowercase()
+                        } else {
+                            ref_label.trim().to_lowercase()
+                        };
+                        if key == wanted {
+                            found = true;
+                        }
+                    }
+                }
+            }
+            let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
+            i += ch_len;
+        }
+        String::new()
+    });
+    found
+}
+
 fn reference_definition(line: &str) -> Option<(String, String)> {
-    let t = line.trim_start();
-    if t.starts_with([' ', '\t']) && line.len() - t.len() >= 4 {
-        // 缩进 4 空格是代码，不是定义。
+    // 缩进 4 空格是代码块，不是定义行。
+    if indent_width(line) >= 4 {
         return None;
     }
+    let t = line.trim();
     let rest = t.strip_prefix('[')?;
     let close = rest.find(']')?;
     let label = &rest[..close];
-    if label.is_empty() || label.contains(['[', ']']) {
+    if label.is_empty() || label.contains(['[', ']', '\n']) {
         return None;
     }
     let after = rest[close + 1..].strip_prefix(':')?;
@@ -264,15 +310,50 @@ fn reference_definition(line: &str) -> Option<(String, String)> {
     if body.is_empty() {
         return None;
     }
-    let url = if let Some(inner) = body.strip_prefix('<') {
-        inner.split_once('>').map(|(u, _)| u.to_string())?
+    let (url, tail) = if let Some(inner) = body.strip_prefix('<') {
+        let (url, rest) = inner.split_once('>')?;
+        (url.to_string(), rest.trim())
     } else {
-        body.split_whitespace().next()?.to_string()
+        let mut parts = body.splitn(2, char::is_whitespace);
+        let url = parts.next()?.to_string();
+        let tail = parts.next().unwrap_or("").trim();
+        (url, tail)
     };
-    if url.is_empty() {
+    if !looks_like_reference_target(&url) {
+        return None;
+    }
+    // 目标后面只允许引号/括号标题，散文尾随说明不是定义。
+    let len = tail.chars().count();
+    let tail_ok = tail.is_empty()
+        || (len >= 2
+            && ((tail.starts_with('"') && tail.ends_with('"'))
+                || (tail.starts_with('\'') && tail.ends_with('\''))
+                || (tail.starts_with('(') && tail.ends_with(')'))));
+    if !tail_ok {
         return None;
     }
     Some((label.to_lowercase(), url))
+}
+
+/// 定义行的目标必须真的像 URL/路径（`[注]: 说明文字` 不算）。
+fn looks_like_reference_target(url: &str) -> bool {
+    let u = url.trim();
+    if u.is_empty() {
+        return false;
+    }
+    let lower = u.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("file:")
+        || lower.starts_with("www.")
+        || lower.starts_with('/')
+        || lower.starts_with('#')
+    {
+        return true;
+    }
+    (u.contains('.') || u.contains('/')) && !u.chars().any(char::is_whitespace)
 }
 
 fn resolve_reference_links(line: &str, defs: &[(String, String)]) -> String {
@@ -356,27 +437,63 @@ fn convert_details(doc: &str) -> String {
             i += 1;
             continue;
         }
-        if !line.to_ascii_lowercase().contains("<details") {
+        if !has_details_tag(line) {
             out.push(line.to_string());
             i += 1;
             continue;
         }
         let mut chunk = vec![line.to_string()];
         let mut j = i;
-        while !chunk
-            .last()
-            .is_some_and(|l| l.to_ascii_lowercase().contains("</details>"))
-        {
+        let mut closed = closes_details(line);
+        while !closed {
             j += 1;
             match lines.get(j) {
-                Some(next) => chunk.push((*next).to_string()),
+                Some(next) => {
+                    chunk.push((*next).to_string());
+                    closed = closes_details(next);
+                }
                 None => break,
             }
+        }
+        if !closed {
+            // 没有闭合标签：只处理这一行，绝不吞掉后面的全文。
+            out.extend(details_to_markdown(line));
+            i += 1;
+            continue;
         }
         out.extend(details_to_markdown(&chunk.join("\n")));
         i = j + 1;
     }
     out.join("\n")
+}
+
+/// 行内代码里的 `<details>` 只是示例，不是 HTML 块。
+fn has_details_tag(line: &str) -> bool {
+    let ranges = code_ranges(line);
+    let lower = line.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find("<details") {
+        let at = from + pos;
+        if !in_ranges(&ranges, at) {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+fn closes_details(line: &str) -> bool {
+    let ranges = code_ranges(line);
+    let lower = line.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find("</details>") {
+        let at = from + pos;
+        if !in_ranges(&ranges, at) {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
 }
 
 fn details_to_markdown(chunk: &str) -> Vec<String> {
@@ -481,31 +598,106 @@ fn strip_html_tags(doc: &str) -> String {
     out.join("\n")
 }
 
+/// 严格识别一个 HTML 标签：`<` + 可选 `/` + ASCII 标签名 +（合法属性表）+ `>`，
+/// 标签内部不含 `<` 与换行。返回 (小写标签名, 标签总字节数)。
+fn html_tag_span(s: &str) -> Option<(String, usize)> {
+    let body = s.strip_prefix('<')?;
+    let body = body.strip_prefix('/').unwrap_or(body);
+    let name_len = body
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    if name_len == 0 || !body.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let name = body[..name_len].to_ascii_lowercase();
+    let after = &body[name_len..];
+    let gt = after.find('>')?;
+    let tail = &after[..gt];
+    if tail.contains(['<', '\n']) || !valid_tag_tail(tail) {
+        return None;
+    }
+    Some((name, s.len() - after.len() + gt + 1))
+}
+
+/// 标签名后面只允许 HTML 属性（`name` / `name=value` / `name="value"`）与结尾 `/`。
+/// 这样 `a<b && c>d`、`Result<P, E>`、`Map<A, B>` 不会被当成标签删掉。
+fn valid_tag_tail(tail: &str) -> bool {
+    let mut rest = tail.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    if rest.is_empty() || rest == "/" {
+        return true;
+    }
+    loop {
+        let bytes = rest.as_bytes();
+        let name_len = bytes
+            .iter()
+            .take_while(|b| {
+                b.is_ascii_alphanumeric() || matches!(**b, b'-' | b'_' | b'.' | b':' | b'@')
+            })
+            .count();
+        if name_len == 0 || !bytes[0].is_ascii_alphabetic() {
+            return false;
+        }
+        rest = rest[name_len..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if rest.is_empty() || rest == "/" {
+            return true;
+        }
+        let Some(after_eq) = rest.strip_prefix('=') else {
+            // 布尔属性（`hidden`、`disabled`）
+            continue;
+        };
+        let after_eq = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let quote = after_eq.chars().next();
+        match quote {
+            Some(q @ ('"' | '\'')) => {
+                let value = &after_eq[1..];
+                let Some(end) = value.find(q) else {
+                    return false;
+                };
+                if value[..end].contains('<') {
+                    return false;
+                }
+                rest = &value[end + 1..];
+            }
+            Some(_) => {
+                let end = after_eq
+                    .bytes()
+                    .take_while(|b| !b.is_ascii_whitespace() && *b != b'>')
+                    .count();
+                if end == 0 || after_eq[..end].contains(['<', '"']) {
+                    return false;
+                }
+                rest = &after_eq[end..];
+            }
+            None => return false,
+        }
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if rest.is_empty() || rest == "/" {
+            return true;
+        }
+    }
+}
+
 fn strip_tags_in_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(pos) = rest.find('<') {
         out.push_str(&rest[..pos]);
         rest = &rest[pos..];
-        let Some(gt) = rest.find('>') else {
-            out.push_str(rest);
-            return out;
+        // 不是 HTML 标签（`a<b && c>d`、`$0<i<n$`、`Result<P, E>`）就只吐出这个 `<`。
+        let Some((name, len)) = html_tag_span(rest) else {
+            out.push('<');
+            rest = &rest[1..];
+            continue;
         };
-        let inner = &rest[1..gt];
-        let name: String = inner
-            .trim_start_matches('/')
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .collect::<String>()
-            .to_ascii_lowercase();
         let known = HTML_TAGS.iter().any(|t| *t == name);
         let kept = KEPT_TAGS.iter().any(|t| *t == name);
         if known && !kept {
-            rest = &rest[gt + 1..];
+            rest = &rest[len..];
             continue;
         }
-        out.push_str(&rest[..gt + 1]);
-        rest = &rest[gt + 1..];
+        out.push_str(&rest[..len]);
+        rest = &rest[len..];
     }
     out.push_str(rest);
     out
@@ -540,24 +732,29 @@ fn autolink_in_text(text: &str) -> String {
     while let Some(pos) = rest.find('<') {
         out.push_str(&rest[..pos]);
         rest = &rest[pos..];
-        let Some(gt) = rest.find('>') else {
-            out.push_str(rest);
-            return out;
-        };
-        let inner = &rest[1..gt];
-        let is_url = inner.contains("://") || inner.starts_with("mailto:");
-        let clean = !inner.contains(|c: char| c.is_whitespace() || c == '<' || c == '>');
-        if is_url && clean {
-            let shown = inner.strip_prefix("mailto:").unwrap_or(inner);
-            out.push('[');
-            out.push_str(shown);
-            out.push_str("](");
-            out.push_str(inner);
-            out.push(')');
-        } else {
-            out.push_str(&rest[..gt + 1]);
+        let autolink = rest.find('>').and_then(|gt| {
+            let inner = &rest[1..gt];
+            let is_url = inner.contains("://") || inner.starts_with("mailto:");
+            let clean = !inner.is_empty()
+                && !inner.contains(|c: char| c.is_whitespace() || c == '<' || c == '>');
+            (is_url && clean).then(|| (inner.to_string(), gt))
+        });
+        match autolink {
+            Some((inner, gt)) => {
+                let shown = inner.strip_prefix("mailto:").unwrap_or(&inner).to_string();
+                out.push('[');
+                out.push_str(&shown);
+                out.push_str("](");
+                out.push_str(&inner);
+                out.push(')');
+                rest = &rest[gt + 1..];
+            }
+            // `a < b 且 <https://…>` 里的第一个 `<` 不是自动链接，只推进 1 字节。
+            None => {
+                out.push('<');
+                rest = &rest[1..];
+            }
         }
-        rest = &rest[gt + 1..];
     }
     out.push_str(rest);
     out
@@ -691,7 +888,8 @@ fn numeric_entity(s: &str) -> Option<(char, usize)> {
     }
     let value = u32::from_str_radix(&digits[..n], if hex { 16 } else { 10 }).ok()?;
     let ch = char::from_u32(value).filter(|c| *c != '\0')?;
-    Some((ch, 2 + n + 1))
+    // `&#…;` = 2 个字节 + 可选的 `x`/`X` + 数字 + 分号，少算一个就会留下 `;`。
+    Some((ch, 2 + usize::from(hex) + n + 1))
 }
 
 // ---------------------------------------------------------------- 分隔线
@@ -786,13 +984,14 @@ fn fences_for_indented_code(doc: &str) -> String {
             while end > i && lines[end - 1].trim().is_empty() {
                 end -= 1;
             }
-            // 无语义的字符围栏，避免与内容里的 ``` 冲突。
-            let fence_line = "```".to_string();
-            out.push(fence_line);
+            // 围栏要比内容里最长的反引号串更长，避免被内容提前闭合。
+            let fence_line = code_fence_for(&lines[i..end]);
+            out.push(fence_line.clone());
+            let fence_line = fence_line;
             for body in &lines[i..end] {
                 out.push(dedent(body).to_string());
             }
-            out.push("```".to_string());
+            out.push(fence_line);
             i = end;
             prev_nonblank_list = false;
             continue;
@@ -830,7 +1029,12 @@ fn encode_link_dests(doc: &str) -> String {
 }
 
 fn encode_dests_in_line(line: &str) -> String {
-    let ranges = destination_ranges(line);
+    let code = code_ranges(line);
+    // 行内代码里的 `handlers[0](req, res)` 不是链接目标，绝不能被改写。
+    let ranges: Vec<Range<usize>> = destination_ranges(line)
+        .into_iter()
+        .filter(|range| !code.iter().any(|c| c.start < range.end && range.start < c.end))
+        .collect();
     if ranges.is_empty() {
         return line.to_string();
     }
@@ -891,6 +1095,23 @@ fn is_triple_inline_code(trimmed: &str) -> bool {
     }
     let inner = &trimmed[3..trimmed.len() - 3];
     !inner.trim().is_empty() && !inner.contains('`')
+}
+
+/// 比内容里任何反引号串都长的围栏（至少 3 个）。
+fn code_fence_for(body: &[&str]) -> String {
+    let mut longest = 0usize;
+    for line in body {
+        let mut run = 0usize;
+        for ch in line.trim().chars() {
+            if ch == '`' {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                run = 0;
+            }
+        }
+    }
+    "`".repeat((longest + 1).max(3))
 }
 
 fn indent_width(line: &str) -> usize {
@@ -1396,10 +1617,16 @@ fn match_inline_math<'a>(
         if inner.contains('\n') || inner.ends_with(char::is_whitespace) {
             continue;
         }
-        // 以数字开头又夹汉字的多半是价格/单位，不是公式。
-        if inner.starts_with(|c: char| c.is_ascii_digit())
-            && inner.chars().any(|c| !c.is_ascii())
-        {
+        // 公式里不会出现汉字（除非是有 `\text{}` 的复杂式子，宁可不动）。
+        if inner.chars().any(is_cjk) {
+            continue;
+        }
+        // `$PATH:$HOME`、`$HOME` 是环境变量，不是公式。
+        if looks_like_env_var(inner) {
+            continue;
+        }
+        // `$5/mo`、`$5/mo-$10/mo`、`Plan A ($5/mo)`：数字开头的价格/单位不动。
+        if inner.starts_with(|c: char| c.is_ascii_digit()) && !looks_like_numeric_math(inner) {
             continue;
         }
         // 价格：`$5`、`$5.00`；带运算符的才当公式。
@@ -1417,6 +1644,31 @@ fn match_inline_math<'a>(
         return Some((consumed, inner, delim.len(), !prev_ok, !after_ok));
     }
     None
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x3000..=0x303f | 0xff00..=0xffef)
+}
+
+/// `PATH:`、`HOME`：全大写标识符（或带冒号）是环境变量。
+fn looks_like_env_var(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    let id = trimmed.trim_end_matches(':');
+    if id.chars().count() < 2 {
+        return false;
+    }
+    id.chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !id.chars().all(|c| c.is_ascii_digit())
+}
+
+/// 数字开头的 `$…$` 只有在全是数字/运算符时才算公式；带字母或单位的一律当价格。
+fn looks_like_numeric_math(inner: &str) -> bool {
+    inner.chars().all(|c| {
+        c.is_ascii_digit()
+            || c.is_whitespace()
+            || "^_+-*/=<>.,()[]{}|\\'×÷±".contains(c)
+    })
 }
 
 fn is_numeric_math(src: &str) -> bool {
@@ -1531,9 +1783,10 @@ pub(crate) fn escape_block_start(line: &str) -> String {
     let first = trimmed.chars().next().unwrap_or(' ');
     let starts_block = matches!(first, '#' | '>' | '-' | '*' | '+' | '|')
         || (first.is_ascii_digit()
-            && trimmed
-                .find(['.', ')'])
-                .is_some_and(|dot| trimmed[dot + 1..].starts_with(' ')))
+            && trimmed.find(['.', ')']).is_some_and(|dot| {
+                trimmed[..dot].bytes().all(|b| b.is_ascii_digit())
+                    && trimmed[dot + 1..].starts_with(' ')
+            }))
         || trimmed.starts_with("[!")
         || trimmed.starts_with("```")
         || trimmed.starts_with("$$");
@@ -1798,6 +2051,106 @@ mod tests {
     fn escapes_block_start_of_annotation_continuation() {
         let got = sanitize_quiet_annotation("第一行\n# 不是标题\n- 不是列表");
         assert_eq!(got, "第一行\n\\# 不是标题\n\\- 不是列表");
+        // `3.14`、`2024。` 这类不是列表项，不该补转义
+        assert_eq!(sanitize_quiet_annotation("第一行\n3.14 是圆周率"), "第一行\n3.14 是圆周率");
+        assert_eq!(sanitize_quiet_annotation("第一行\n2024。今天"), "第一行\n2024。今天");
+    }
+
+    #[test]
+    fn decodes_hex_entities_without_leaving_semicolon() {
+        assert_eq!(prep("&#x4E2D;"), "中");
+        assert_eq!(prep("&#X41;"), "A");
+        assert_eq!(prep("&#20013;"), "中");
+        assert_eq!(prep("a &#x27; b"), "a ' b");
+        assert_eq!(prep("&#x1F600;!"), "😀!");
+    }
+
+    #[test]
+    fn keeps_inline_code_out_of_link_encoding() {
+        for md in [
+            "`handlers[0](req, res)`",
+            "`f[i](a (b))`",
+            "`[x](https://a.com/a (1))`",
+        ] {
+            assert_eq!(prep(md), md, "行内代码被改写：{md}");
+        }
+        // 真正的链接目标仍要编码括号
+        let got = prep("[x](https://a.com/a (1))");
+        assert!(got.contains("%28"), "{got}");
+        assert!(got.contains("%29"), "{got}");
+    }
+
+    #[test]
+    fn does_not_mistake_generics_and_comparisons_for_html() {
+        // 泛型/比较式不是 HTML 标签
+        assert_eq!(prep("Result<P, E>"), "Result<P, E>");
+        assert_eq!(prep("Map<A, B>"), "Map<A, B>");
+        assert_eq!(prep("a<b && c>d"), "a<b && c>d");
+        assert_eq!(prep("$0<i<n$"), "$0<i<n$");
+        // 一个未闭合的 `<` 不能吞掉后面的正常标签
+        assert_eq!(prep("x < y，E=mc<sup>2</sup>"), "x < y，E=mc2");
+        assert_eq!(
+            prep("a < b 且 <https://example.com>"),
+            "a < b 且 [https://example.com](https://example.com)"
+        );
+        // 真实标签照旧剥壳，代码里不动
+        assert_eq!(prep("<mark>重点</mark>"), "重点");
+        assert_eq!(prep("<div class=\"x\"><span>文</span></div>"), "文");
+        assert_eq!(prep("`<mark>`"), "`<mark>`");
+    }
+
+    #[test]
+    fn inline_details_example_does_not_swallow_the_document() {
+        let md = "`` `<details>` ``\n\n后面的正文\n";
+        assert_eq!(prep(md), md);
+        let inline = "说明 `<details>` 用法\n\n之后\n";
+        assert_eq!(prep(inline), inline);
+        // 没有闭合标签时只处理这一行，不吞全文
+        let got = prep("单个 <details>\n\n后文还在\n");
+        assert!(got.contains("后文还在"), "{got}");
+        assert!(!got.contains("<details>"), "{got}");
+    }
+
+    #[test]
+    fn keeps_non_reference_bracket_lines() {
+        // 中文注释、纯数字说明不是引用定义
+        assert_eq!(prep("[注]: 说明文字\n"), "[注]: 说明文字\n");
+        assert_eq!(prep("[1]: 解释\n"), "[1]: 解释\n");
+        // 定义行没被引用就不删
+        let got = prep("[ref]: https://e.com/t\n\n正文没有引用\n");
+        assert!(got.contains("[ref]: https://e.com/t"), "{got}");
+        // 被引用才删并展开
+        let got = prep("[文字][ref]\n\n[ref]: https://e.com/t\n");
+        assert_eq!(got, "[文字](https://e.com/t)\n");
+        // 4 空格缩进是代码，不是定义
+        let got = prep("段落\n\n    注：[a]: https://e.com\n\n后文\n");
+        assert!(got.contains("[a]: https://e.com"), "{got}");
+    }
+
+    #[test]
+    fn never_touches_prices_or_env_vars() {
+        for md in [
+            "$5/mo-$10/mo",
+            "Plan A ($5/mo) vs Plan B ($10/mo)",
+            "$PATH:$HOME",
+            "环境变量$PATH和$HOME目录",
+            "共 $12 元",
+        ] {
+            assert_eq!(prep(md), md, "价格/环境变量被改写：{md}");
+        }
+        // 真公式仍要补空格
+        assert_eq!(prep("中文$E=mc^2$如图"), "中文 $E=mc^2$ 如图");
+        assert_eq!(prep("变量$x$与$a_1=b$"), "变量 $x$ 与 $a_1=b$");
+    }
+
+    #[test]
+    fn picks_a_fence_longer_than_the_code() {
+        let got = prep("段落\n\n    echo hi\n    ```js\n    console.log(1)\n\n后文\n");
+        assert!(got.starts_with("段落\n\n````"), "{got}");
+        assert!(
+            got.contains("````\necho hi\n```js\nconsole.log(1)\n````"),
+            "{got}"
+        );
     }
 
     #[test]
