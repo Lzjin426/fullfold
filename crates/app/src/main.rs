@@ -3136,10 +3136,14 @@ impl AppView {
             .sync(0.0, self.palette.is_dark, window.is_fullscreen(), window);
         apply_theme(self.theme_pref, cx);
         self.palette = resolve_palette(self.theme_pref, cx);
-        if !cfg!(target_os = "macos") {
-            // 非 macOS 始终是纯净底色，窗口外观无需切换。
+        let platform_glass = crate::palette::platform_glass_supported();
+        if !platform_glass {
+            // 平台不支持原生玻璃：始终纯净底色，窗口外观无需切换。
         } else if on {
-            window.set_background_appearance(if crate::native_glass::supported() {
+            // macOS 原生液态玻璃用 Transparent；旧版 macOS 与 Windows 11 22H2+ 用 Blurred。
+            window.set_background_appearance(if cfg!(target_os = "macos")
+                && crate::native_glass::supported()
+            {
                 WindowBackgroundAppearance::Transparent
             } else {
                 WindowBackgroundAppearance::Blurred
@@ -3148,7 +3152,7 @@ impl AppView {
             window.set_background_appearance(WindowBackgroundAppearance::Opaque);
         }
         self.save_preferences();
-        if !cfg!(target_os = "macos") {
+        if !platform_glass {
             self.show_notice("已保存透明玻璃偏好（当前系统使用纯净底色）".into());
         } else {
             self.show_notice(if on {
