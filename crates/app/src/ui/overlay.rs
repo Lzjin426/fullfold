@@ -680,8 +680,8 @@ impl AppView {
                                                 .gap(px(6.))
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(
-                                                    |this, _: &ClickEvent, _, cx| {
-                                                        this.reader_export_quiet(cx);
+                                                    |this, _: &ClickEvent, window, cx| {
+                                                        this.reader_export_quiet(window, cx);
                                                     },
                                                 ))
                                                 .on_hover(cx.listener(
@@ -702,7 +702,7 @@ impl AppView {
                                                     div()
                                                         .text_size(px(12.))
                                                         .text_color(p.text_secondary)
-                                                        .child("导出 Quiet"),
+                                                        .child("导出到 Quiet"),
                                                 ),
                                         ),
                                 )
@@ -1177,9 +1177,9 @@ impl AppView {
                             "ctx:quiet",
                             IconName::Send,
                             if n > 1 {
-                                format!("导出 {n} 项到 Quiet.md…")
+                                format!("导出 {n} 项到 Quiet…")
                             } else {
-                                "导出到 Quiet.md…".into()
+                                "导出到 Quiet…".into()
                             },
                             None,
                             false,

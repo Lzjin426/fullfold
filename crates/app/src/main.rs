@@ -1528,7 +1528,7 @@ impl AppView {
             Msg::QuietLibraries(res) => self.handle_quiet_libraries(res),
             Msg::QuietFolders { library, result } => self.handle_quiet_folders(library, result),
             Msg::QuietFolderCreated { library, result } => {
-                self.handle_quiet_folder_created(library, result);
+                self.handle_quiet_folder_created(library, result, window, cx);
             }
             Msg::QuietCliDone(res) => self.handle_quiet_cli_done(res),
             Msg::CaptureSaved {
@@ -2906,13 +2906,13 @@ impl AppView {
         .detach();
     }
 
-    /// 阅读页「导出 Quiet」：保存对话框 → 后台写 .xml（资源复制到 `.assets/`）。
-    pub fn reader_export_quiet(&mut self, cx: &mut Context<Self>) {
+    /// 阅读页「导出到 Quiet」：直接打开新版导出弹窗，不再绕过它走丢批注的 `.xml` 旧流程。
+    pub fn reader_export_quiet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rd) = &self.reader else {
             return;
         };
         let id = rd.id.clone();
-        self.export_quiet_xml_file(id, cx);
+        self.open_quiet_export_dialog(vec![id], window, cx);
     }
 
     pub fn open_popup(&mut self, kind: PopupKind, anchor_left: bool) {
@@ -3800,12 +3800,9 @@ impl AppView {
             return;
         }
 
-        // 0.1 Quiet.md 导出弹窗
+        // 0.1 Quiet 导出弹窗：分层 Esc（内联新建 → 弹窗）+ Enter 提交，导出中全部忽略
         if self.quiet_dialog.is_some() {
-            if key == "escape" {
-                self.close_quiet_export_dialog();
-                cx.notify();
-            }
+            self.handle_quiet_dialog_key(key, window, cx);
             return;
         }
 

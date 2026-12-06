@@ -1,6 +1,10 @@
-//! 「导出到 Quiet.md（富文本文档）」弹窗：
+//! 「导出到 Quiet」弹窗：
 //! 自动调用本机 `quiet` CLI 列举 Quiet 库与多级文件夹树，支持搜索文件夹、新建子文件夹、
-//! 选择是否附带划词高亮与批注、导入后在 Quiet 中打开；若本机未装 CLI 则优雅回退到手动导出 `.xml`。
+//! 选择是否附带划词高亮与批注、导入后在 Quiet 中打开；若本机未装 CLI 则给出按平台的引导，
+//! 单篇文章仍保留手动导出 `.xml` 的兜底入口。
+//!
+//! 视觉与 `settings_modal.rs` 同源：同一套 `RADIUS_*` / `Palette` token、同心圆角、
+//! 设置风格卡片与 iOS 开关，不另造第二套风格。
 
 use std::path::PathBuf;
 
@@ -11,12 +15,29 @@ use gpui_kit::component::{h_flex, v_flex, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::api::ItemId;
+use crate::api::{ItemId, ItemKind};
 use crate::bg::Job;
-use crate::palette::{alpha_mul, transparent};
+use crate::palette::{
+    alpha_mul, mix, Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG,
+    RADIUS_PILL,
+};
 use crate::quiet_cli::{QuietFolder, QuietLibrary};
 use crate::ui::widgets::*;
 use crate::AppView;
+
+const DIALOG_W: f32 = 528.0;
+/// 固定顶栏 + 滚动正文 + 固定底栏：小窗口下底栏也绝不裁切。
+const DIALOG_H: f32 = 720.0;
+const DIALOG_MIN_H: f32 = 360.0;
+const FOLDER_LIST_H: f32 = 160.0;
+
+const CLI_MISSING_HELP: &str = if cfg!(target_os = "windows") {
+    "未检测到 quiet 命令。请确认已安装 Quiet 桌面版，且命令行已加入系统 PATH，然后重新检测。"
+} else if cfg!(target_os = "macos") {
+    "未检测到 quiet 命令。请在 Quiet「设置 → Agent」中安装命令行工具，然后重新检测。"
+} else {
+    "未检测到 quiet 命令。请安装 Quiet CLI 并确保它在 PATH 中，然后重新检测。"
+};
 
 pub(crate) struct QuietExportDialog {
     pub ids: Vec<ItemId>,
@@ -28,6 +49,8 @@ pub(crate) struct QuietExportDialog {
     pub loading_libs: bool,
     pub loading_folders: bool,
     pub exporting: bool,
+    /// 内联新建子文件夹进行中（防连按 Enter 重复 mkdir）。
+    pub creating_folder: bool,
     pub error: Option<String>,
     pub libraries: Vec<QuietLibrary>,
     pub selected_lib: String,
@@ -36,6 +59,240 @@ pub(crate) struct QuietExportDialog {
     pub include_highlights: bool,
     pub open_after: bool,
     pub new_folder_input: Option<(Entity<InputState>, Subscription)>,
+}
+
+// ---------- 纯状态机（可单测，不依赖 GPUI 上下文） ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EscAction {
+    /// 只收起内联新建子文件夹输入框。
+    CancelNewFolder,
+    /// 导出中：忽略 Esc，绝不关闭弹窗。
+    Ignore,
+    Close,
+}
+
+/// 分层 Esc：先关内联输入，再关弹窗；导出中一律忽略。
+pub(crate) fn esc_action(exporting: bool, new_folder_open: bool) -> EscAction {
+    if exporting {
+        EscAction::Ignore
+    } else if new_folder_open {
+        EscAction::CancelNewFolder
+    } else {
+        EscAction::Close
+    }
+}
+
+/// 导出流程进行中禁止关闭弹窗（X / 遮罩 / Esc 同一判定）。
+pub(crate) fn can_close(exporting: bool) -> bool {
+    !exporting
+}
+
+pub(crate) fn normalize_query(q: &str) -> String {
+    q.trim().to_lowercase()
+}
+
+/// 只保留可用的库；不可用库仍渲染成禁用态，但不参与默认选择。
+pub(crate) fn pick_default_library(
+    libs: &[QuietLibrary],
+    preferred: Option<&str>,
+) -> Option<String> {
+    if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+        if libs.iter().any(|l| l.name == pref && l.available) {
+            return Some(pref.to_string());
+        }
+    }
+    libs.iter()
+        .find(|l| l.available)
+        .map(|l| l.name.clone())
+}
+
+/// 切换库：清空陈旧报错与旧目录树，先把选中目标落到新库根。
+pub(crate) fn begin_library_switch(
+    error: &mut Option<String>,
+    folders: &mut Vec<QuietFolder>,
+    loading_folders: &mut bool,
+    selected_folder: &mut String,
+    library: &str,
+) {
+    *error = None;
+    folders.clear();
+    *loading_folders = true;
+    *selected_folder = library.to_string();
+}
+
+/// 纯图条目：隐藏不适用的高亮开关与 `.xml` 兜底，避免必报错的入口。
+pub(crate) fn selection_all_images(kinds: &[ItemKind]) -> bool {
+    !kinds.is_empty() && kinds.iter().all(|k| *k == ItemKind::Image)
+}
+
+pub(crate) fn show_highlight_option(kinds: &[ItemKind]) -> bool {
+    !selection_all_images(kinds)
+}
+
+/// 旧版 `.xml` 兜底只对「单篇文章」保留。
+pub(crate) fn show_xml_fallback(ids_len: usize, kinds: &[ItemKind]) -> bool {
+    ids_len == 1 && !selection_all_images(kinds)
+}
+
+pub(crate) fn count_kinds(kinds: &[ItemKind]) -> (usize, usize) {
+    let articles = kinds.iter().filter(|k| **k == ItemKind::Article).count();
+    (articles, kinds.len() - articles)
+}
+
+/// 批量导出的条目统计徽章文案。
+pub(crate) fn batch_summary(kinds: &[ItemKind]) -> String {
+    let (articles, images) = count_kinds(kinds);
+    let mut parts: Vec<String> = Vec::new();
+    if articles > 0 {
+        parts.push(format!("{articles} 篇剪藏"));
+    }
+    if images > 0 {
+        parts.push(format!("{images} 张图片"));
+    }
+    if parts.is_empty() {
+        return "已选 0 项".to_string();
+    }
+    format!("已选 {}", parts.join(" · "))
+}
+
+pub(crate) fn relative_folder<'a>(lib: &str, path: &'a str) -> &'a str {
+    path.strip_prefix(&format!("{lib}/")).unwrap_or(path)
+}
+
+/// 库根目录行是否命中搜索词。
+pub(crate) fn root_matches(lib: &str, query: &str) -> bool {
+    let q = normalize_query(query);
+    q.is_empty() || lib.to_lowercase().contains(&q)
+}
+
+/// 保持原顺序返回命中的文件夹下标（搜索为空时全量）。
+pub(crate) fn filtered_folder_indices(
+    folders: &[QuietFolder],
+    lib: &str,
+    query: &str,
+) -> Vec<usize> {
+    let q = normalize_query(query);
+    let prefix = format!("{lib}/");
+    folders
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            if q.is_empty() {
+                return true;
+            }
+            let rel = f.path.strip_prefix(&prefix).unwrap_or(&f.path);
+            f.path.to_lowercase().contains(&q)
+                || f.title.to_lowercase().contains(&q)
+                || rel.to_lowercase().contains(&q)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+// ---------- 同源小部件 ----------
+
+/// 与 `settings_modal.rs` 完全一致的 iOS 开关（同一 token、同一尺寸）。
+fn toggle_switch(p: &Palette, on: bool) -> Div {
+    div()
+        .w(px(36.))
+        .h(px(20.))
+        .rounded(px(RADIUS_PILL))
+        .p(px(2.))
+        .bg(if on { p.accent } else { p.border })
+        .flex()
+        .items_center()
+        .when(on, |d| d.justify_end())
+        .child(
+            div()
+                .w(px(16.))
+                .h(px(16.))
+                .rounded(px(RADIUS_CONTROL))
+                .bg(hsla(0., 0., 1., 1.)),
+        )
+}
+
+fn quiet_button(
+    p: &Palette,
+    key: &str,
+    label: &str,
+    primary: bool,
+    hover: f32,
+) -> Stateful<Div> {
+    let bg = if primary {
+        mix(p.accent, white(), 0.06 * hover)
+    } else {
+        alpha_mul(p.hover, hover)
+    };
+    h_flex()
+        .id(key.to_string())
+        .h(px(30.))
+        .px(px(13.))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(bg)
+        .border_1()
+        .border_color(if primary { p.accent } else { p.border })
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .font_weight(if primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(if primary { white() } else { p.text_secondary })
+        .child(label.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn folder_row(
+    p: &Palette,
+    key: &str,
+    label: &str,
+    indent: f32,
+    active: bool,
+    hover: f32,
+    root: bool,
+) -> Stateful<Div> {
+    h_flex()
+        .id(key.to_string())
+        .h(px(28.))
+        .flex_shrink_0()
+        .pl(px(indent))
+        .pr(px(8.))
+        .gap(px(6.))
+        .rounded(px(crate::palette::concentric_radius(RADIUS_CARD, 4.)))
+        .bg(if active {
+            p.accent_soft
+        } else {
+            alpha_mul(p.hover, hover)
+        })
+        .items_center()
+        .cursor_pointer()
+        .child(icon_el(
+            if root { IconName::Folders } else { IconName::Folder },
+            13.,
+            if active { p.accent } else { p.text_secondary },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active { p.accent } else { p.text })
+                .child(label.to_string()),
+        )
+        .when(active, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
 }
 
 impl AppView {
@@ -92,6 +349,7 @@ impl AppView {
             loading_libs: true,
             loading_folders: false,
             exporting: false,
+            creating_folder: false,
             error: None,
             libraries: Vec::new(),
             selected_lib: self.settings.quiet_library.clone().unwrap_or_default(),
@@ -105,8 +363,68 @@ impl AppView {
         cx.notify();
     }
 
+    /// 关闭弹窗：导出进行中被拦截（X / 遮罩 / Esc 共用）。
     pub fn close_quiet_export_dialog(&mut self) {
+        let exporting = self
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.exporting)
+            .unwrap_or(false);
+        if !can_close(exporting) {
+            return;
+        }
         self.quiet_dialog = None;
+    }
+
+    /// 分层键盘处理：`escape` 关内联输入 / 关弹窗，`enter` 提交导出。
+    /// 返回 `true` 表示按键已被弹窗消费。
+    pub fn handle_quiet_dialog_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((exporting, new_folder_open)) = self
+            .quiet_dialog
+            .as_ref()
+            .map(|q| (q.exporting, q.new_folder_input.is_some()))
+        else {
+            return false;
+        };
+        match key {
+            "escape" => {
+                match esc_action(exporting, new_folder_open) {
+                    EscAction::Ignore => {}
+                    EscAction::CancelNewFolder => self.cancel_quiet_new_folder(),
+                    EscAction::Close => self.close_quiet_export_dialog(),
+                }
+                cx.notify();
+                true
+            }
+            "enter" => {
+                if !exporting && !new_folder_open {
+                    self.submit_quiet_export(window, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn quiet_selection_kinds(&self) -> Vec<ItemKind> {
+        let Some(q) = &self.quiet_dialog else {
+            return Vec::new();
+        };
+        q.ids
+            .iter()
+            .map(|id| {
+                self.items
+                    .iter()
+                    .find(|i| &i.id == id)
+                    .map(|i| i.kind)
+                    .unwrap_or(ItemKind::Article)
+            })
+            .collect()
     }
 
     pub fn handle_quiet_libraries(
@@ -125,19 +443,22 @@ impl AppView {
                     q.error = Some("Quiet.md 当前没有打开任何库，请先在 Quiet 里添加文件夹。".into());
                     return;
                 }
-                let chosen = libs
-                    .iter()
-                    .find(|l| l.name == q.selected_lib)
-                    .or_else(|| libs.iter().find(|l| l.is_default))
-                    .unwrap_or(&libs[0])
-                    .name
-                    .clone();
+                let Some(chosen) =
+                    pick_default_library(&libs, Some(q.selected_lib.as_str()))
+                else {
+                    q.error = Some(
+                        "Quiet.md 的库目录当前都不可用（可能已被移动或删除），请先在 Quiet 里确认库位置。"
+                            .into(),
+                    );
+                    return;
+                };
                 q.selected_lib = chosen.clone();
                 if !q.selected_folder.starts_with(&format!("{chosen}/"))
                     && q.selected_folder != chosen
                 {
                     q.selected_folder = chosen.clone();
                 }
+                q.error = None;
                 q.loading_folders = true;
                 self.bg.send(Job::QuietLoadFolders {
                     bin,
@@ -145,6 +466,8 @@ impl AppView {
                 });
             }
             Err(e) => {
+                // CLI 探测失败：再探一次 PATH，决定是「未安装」引导还是库读取错误。
+                q.cli_bin = crate::quiet_cli::find_quiet_bin();
                 q.error = Some(e);
             }
         }
@@ -181,23 +504,45 @@ impl AppView {
         &mut self,
         library: String,
         result: std::result::Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        let Some(q) = &mut self.quiet_dialog else {
-            return;
-        };
-        q.new_folder_input = None;
-        match result {
-            Ok(created_path) => {
-                q.selected_folder = created_path;
-                if let Some(bin) = q.cli_bin.clone() {
-                    q.loading_folders = true;
-                    self.bg.send(Job::QuietLoadFolders { bin, library });
+        let mut reload: Option<(PathBuf, String)> = None;
+        let mut clear_search = false;
+        {
+            let Some(q) = &mut self.quiet_dialog else {
+                return;
+            };
+            q.creating_folder = false;
+            match result {
+                Ok(created_path) => {
+                    q.new_folder_input = None;
+                    q.error = None;
+                    q.selected_folder = created_path;
+                    // 新建目录必须立刻可见：清空搜索词后重新拉取目录树。
+                    q.search_text.clear();
+                    clear_search = true;
+                    if let Some(bin) = q.cli_bin.clone() {
+                        q.loading_folders = true;
+                        reload = Some((bin, library));
+                    }
+                }
+                Err(e) => {
+                    // 保留输入框，用户可直接改名重试。
+                    q.error = Some(e);
                 }
             }
-            Err(e) => {
-                q.error = Some(e);
+        }
+        if let Some((bin, library)) = reload {
+            self.bg.send(Job::QuietLoadFolders { bin, library });
+        }
+        if clear_search {
+            if let Some(q) = &self.quiet_dialog {
+                let input = q.search_input.clone();
+                input.update(cx, |st, cx| st.set_value("", window, cx));
             }
         }
+        cx.notify();
     }
 
     pub fn handle_quiet_cli_done(&mut self, result: std::result::Result<String, String>) {
@@ -215,6 +560,15 @@ impl AppView {
                 if let Some(q) = &mut self.quiet_dialog {
                     q.exporting = false;
                     q.error = Some(e);
+                } else {
+                    // 弹窗已关闭也绝不静默吞错：持久通知卡 + 直达「连接」设置。
+                    self.notify_important(
+                        "quiet-cli-export",
+                        "导出到 Quiet 失败",
+                        e,
+                        true,
+                        Some(crate::ui::notifications::NoticeAction::OpenConnections),
+                    );
                 }
             }
         }
@@ -225,32 +579,815 @@ impl AppView {
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                let name = ent.read(cx).value().trim().to_string();
-                let job = this.quiet_dialog.as_ref().and_then(|q| {
-                    let bin = q.cli_bin.clone()?;
-                    if name.is_empty() {
-                        return None;
-                    }
-                    Some(Job::QuietCreateFolder {
-                        bin,
-                        library: q.selected_lib.clone(),
-                        parent_in: q.selected_folder.clone(),
-                        name,
-                    })
-                });
-                if let Some(j) = job {
-                    this.bg.send(j);
-                } else if let Some(q) = &mut this.quiet_dialog {
-                    q.new_folder_input = None;
+            if !matches!(ev, InputEvent::PressEnter { .. }) {
+                return;
+            }
+            let name = ent.read(cx).value().trim().to_string();
+            if name.is_empty() {
+                return;
+            }
+            let job = this.quiet_dialog.as_mut().and_then(|q| {
+                if q.exporting || q.creating_folder {
+                    return None;
                 }
+                let bin = q.cli_bin.clone()?;
+                q.creating_folder = true;
+                q.error = None;
+                Some(Job::QuietCreateFolder {
+                    bin,
+                    library: q.selected_lib.clone(),
+                    parent_in: q.selected_folder.clone(),
+                    name,
+                })
+            });
+            if let Some(j) = job {
+                this.bg.send(j);
                 cx.notify();
             }
         });
         if let Some(q) = &mut self.quiet_dialog {
             q.new_folder_input = Some((input, sub));
+            q.creating_folder = false;
+            q.error = None;
         }
         cx.notify();
+    }
+
+    pub fn cancel_quiet_new_folder(&mut self) {
+        if let Some(q) = &mut self.quiet_dialog {
+            q.new_folder_input = None;
+            q.creating_folder = false;
+        }
+    }
+
+    /// 内联「确认」：与 Enter 同一条创建路径，共用 `creating_folder` 并发锁。
+    pub fn submit_quiet_new_folder(&mut self, cx: &mut Context<Self>) {
+        let name = self.quiet_dialog.as_ref().and_then(|q| {
+            let (input, _) = q.new_folder_input.as_ref()?;
+            Some(input.read(cx).value().trim().to_string())
+        });
+        let Some(name) = name.filter(|n| !n.is_empty()) else {
+            return;
+        };
+        let job = self.quiet_dialog.as_mut().and_then(|q| {
+            if q.exporting || q.creating_folder {
+                return None;
+            }
+            let bin = q.cli_bin.clone()?;
+            q.creating_folder = true;
+            q.error = None;
+            Some(Job::QuietCreateFolder {
+                bin,
+                library: q.selected_lib.clone(),
+                parent_in: q.selected_folder.clone(),
+                name,
+            })
+        });
+        if let Some(j) = job {
+            self.bg.send(j);
+            cx.notify();
+        }
+    }
+
+    /// 统一的导出提交入口（主按钮 / Enter / Cmd+Enter）。
+    pub fn submit_quiet_export(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let kinds = self.quiet_selection_kinds();
+        let all_images = selection_all_images(&kinds);
+        let title_val = self
+            .quiet_dialog
+            .as_ref()
+            .map(|qd| qd.title_input.read(cx).value().to_string());
+        let job = self.quiet_dialog.as_mut().and_then(|qd| {
+            if qd.exporting || qd.creating_folder || qd.loading_libs || qd.loading_folders {
+                return None;
+            }
+            let bin = qd.cli_bin.clone()?;
+            if qd.selected_folder.is_empty() {
+                return None;
+            }
+            qd.exporting = true;
+            qd.error = None;
+            Some(Job::QuietCliImport {
+                bin,
+                ids: qd.ids.clone(),
+                target_in: qd.selected_folder.clone(),
+                title_override: if qd.ids.len() == 1 { title_val } else { None },
+                include_highlights: qd.include_highlights && !all_images,
+                open_after: qd.open_after,
+            })
+        });
+        if let Some(j) = job {
+            self.bg.send(j);
+            cx.notify();
+        }
+    }
+
+    // ---------- 目标库与文件夹卡 ----------
+
+    fn render_quiet_target_card(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let q = self.quiet_dialog.as_ref()?;
+        let p = self.palette;
+        let amber = hsla(38. / 360., 0.85, 0.50, 1.);
+        let loading_libs = q.loading_libs;
+        let loading_folders = q.loading_folders;
+        let has_cli = q.cli_bin.is_some();
+        let exporting = q.exporting;
+        let creating = q.creating_folder;
+        let libraries = q.libraries.clone();
+        let selected_lib = q.selected_lib.clone();
+        let selected_folder = q.selected_folder.clone();
+        let folders = q.folders.clone();
+        let search_input = q.search_input.clone();
+        let search_kw = normalize_query(&q.search_text);
+        let new_folder_inp = q.new_folder_input.as_ref().map(|(i, _)| i.clone());
+
+        let card = || {
+            v_flex()
+                .rounded(px(RADIUS_CARD))
+                .bg(p.subtle)
+                .border_1()
+                .border_color(p.divider)
+                .p(px(11.))
+                .gap(px(8.))
+        };
+
+        // ---- CLI 缺失：按平台给准确引导 + 一键重测 / 去设置 ----
+        if !has_cli && !loading_libs {
+            let retry_h = self.hover_value("qd:retry");
+            let open_h = self.hover_value("qd:open-settings");
+            return Some(
+                card()
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .items_start()
+                            .child(icon_el(IconName::CircleAlert, 15., amber))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .child("未检测到 Quiet 命令行"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .line_height(relative(1.5))
+                                            .text_color(p.text_tertiary)
+                                            .child(CLI_MISSING_HELP),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                quiet_button(&p, "qd:retry", "重新检测", false, retry_h)
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("qd:retry", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if let Some(q) = &mut this.quiet_dialog {
+                                            q.loading_libs = true;
+                                            q.error = None;
+                                            q.libraries.clear();
+                                            q.folders.clear();
+                                        }
+                                        this.bg.send(Job::QuietLoadLibraries);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                quiet_button(&p, "qd:open-settings", "前往设置 → 连接", true, open_h)
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "qd:open-settings",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.close_quiet_export_dialog();
+                                        this.open_settings(
+                                            crate::ui::settings_modal::SettingsTab::Connections,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        let mut card = card();
+
+        // 头部：标题 + 目标徽章
+        let target_label = if selected_folder.is_empty() {
+            "尚未选择目标".to_string()
+        } else if selected_folder == selected_lib {
+            "库根目录".to_string()
+        } else {
+            relative_folder(&selected_lib, &selected_folder).to_string()
+        };
+        card = card.child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(section_label("目标位置", &p)),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .max_w(px(300.))
+                        .px(px(8.))
+                        .h(px(22.))
+                        .rounded(px(RADIUS_CHIP))
+                        .bg(p.accent_soft)
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.accent)
+                                .child(target_label),
+                        ),
+                ),
+        );
+
+        // 首次加载：稳定高度占位，避免先塌陷再撑高。
+        if loading_libs {
+            return Some(card.child(
+                v_flex()
+                    .w_full()
+                    .min_h(px(140.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(icon_el(IconName::LoaderCircle, 15., p.text_tertiary))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_tertiary)
+                            .child("正在连接 Quiet 命令行…"),
+                    ),
+            ));
+        }
+
+        // 库胶囊（不可用库禁用并标注）
+        if !libraries.is_empty() {
+            let mut lib_row = h_flex().gap(px(6.)).flex_wrap();
+            for lib in &libraries {
+                let lname = lib.name.clone();
+                let available = lib.available;
+                let active = lname == selected_lib;
+                let key = format!("qd:lib:{lname}");
+                let h = self.hover_value(&key);
+                let bg = if active {
+                    p.accent_soft
+                } else {
+                    alpha_mul(p.hover, h)
+                };
+                let fg = if !available {
+                    p.text_tertiary
+                } else if active {
+                    p.accent
+                } else {
+                    p.text_secondary
+                };
+                let key2 = key.clone();
+                let mut pill = h_flex()
+                    .id(key)
+                    .h(px(28.))
+                    .px(px(10.))
+                    .gap(px(5.))
+                    .rounded(px(RADIUS_CHIP))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .items_center()
+                    .text_size(px(12.5))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(fg)
+                    .child(lname.clone())
+                    .when(!available, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(p.text_tertiary)
+                                .child("目录不可用"),
+                        )
+                    })
+                    .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
+                        this.set_hover_target(&key2, if *hov { 1. } else { 0. });
+                        cx.notify();
+                    }));
+                if available {
+                    pill = pill
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let job = this.quiet_dialog.as_mut().and_then(|qd| {
+                                if qd.exporting || qd.selected_lib == lname {
+                                    return None;
+                                }
+                                begin_library_switch(
+                                    &mut qd.error,
+                                    &mut qd.folders,
+                                    &mut qd.loading_folders,
+                                    &mut qd.selected_folder,
+                                    &lname,
+                                );
+                                qd.cli_bin.clone().map(|bin| Job::QuietLoadFolders {
+                                    bin,
+                                    library: lname.clone(),
+                                })
+                            });
+                            if let Some(j) = job {
+                                this.bg.send(j);
+                            }
+                            cx.notify();
+                        }));
+                }
+                lib_row = lib_row.child(pill);
+            }
+            card = card
+                .child(section_label("选择 Quiet 库", &p))
+                .child(lib_row);
+        }
+
+        // 搜索 + 新建子文件夹
+        let new_hover = self.hover_value("qd:new-folder");
+        let clear_hover = self.hover_value("qd:search-clear");
+        let mut search_row = h_flex()
+            .h(px(32.))
+            .px(px(9.))
+            .gap(px(6.))
+            .rounded(px(RADIUS_CONTROL))
+            .bg(p.canvas)
+            .border_1()
+            .border_color(p.border)
+            .items_center()
+            .child(icon_el(IconName::Search, 13., p.text_tertiary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(Input::new(&search_input).appearance(false)),
+            );
+        if !search_kw.is_empty() {
+            search_row = search_row.child(
+                div()
+                    .id("qd:search-clear")
+                    .w(px(20.))
+                    .h(px(20.))
+                    .rounded(px(RADIUS_CHIP))
+                    .bg(alpha_mul(p.hover, clear_hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(IconName::X, 11., p.text_tertiary))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qd:search-clear", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if let Some(q) = &mut this.quiet_dialog {
+                            if q.exporting {
+                                return;
+                            }
+                            q.search_text.clear();
+                            let input = q.search_input.clone();
+                            input.update(cx, |st, cx| st.set_value("", window, cx));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut new_btn = div()
+            .id("qd:new-folder")
+            .flex_shrink_0()
+            .h(px(26.))
+            .px(px(9.))
+            .gap(px(4.))
+            .rounded(px(RADIUS_CHIP))
+            .bg(alpha_mul(p.hover, new_hover))
+            .border_1()
+            .border_color(p.border)
+            .flex()
+            .items_center()
+            .text_size(px(11.5))
+            .text_color(if exporting {
+                p.text_tertiary
+            } else {
+                p.text_secondary
+            })
+            .child(icon_el(IconName::FolderPlus, 12., p.text_secondary))
+            .child("新建子文件夹")
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("qd:new-folder", if *h { 1. } else { 0. });
+                cx.notify();
+            }));
+        if !exporting && new_folder_inp.is_none() {
+            new_btn = new_btn.cursor_pointer().on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
+                    this.start_quiet_new_folder_input(window, cx);
+                },
+            ));
+        }
+        card = card.child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w(px(0.)).child(search_row))
+                .child(new_btn),
+        );
+
+        // 内联新建子文件夹：明确父目录上下文 + 确认 / 取消
+        if let Some(nf_inp) = new_folder_inp {
+            let parent_ctx = if selected_folder.is_empty() || selected_folder == selected_lib {
+                "在库根目录新建子文件夹".to_string()
+            } else {
+                format!(
+                    "在「{}」下新建子文件夹",
+                    relative_folder(&selected_lib, &selected_folder)
+                )
+            };
+            let confirm_h = self.hover_value("qd:nf-confirm");
+            let cancel_h = self.hover_value("qd:nf-cancel");
+            let confirm_label = if creating { "创建中…" } else { "确认" };
+            let mut confirm = quiet_button(&p, "qd:nf-confirm", confirm_label, true, confirm_h);
+            if !creating && !exporting {
+                confirm = confirm
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qd:nf-confirm", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.submit_quiet_new_folder(cx);
+                    }));
+            } else {
+                confirm = confirm
+                    .bg(p.hover)
+                    .border_color(p.border)
+                    .text_color(p.text_tertiary)
+                    .cursor_pointer();
+            }
+            card = card.child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .p(px(10.))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(p.canvas)
+                    .border_1()
+                    .border_color(p.border)
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_tertiary)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(parent_ctx),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(div().flex_1().min_w(px(0.)).child(Input::new(&nf_inp).small()))
+                            .child(confirm.h(px(28.)).px(px(11.)))
+                            .child(
+                                quiet_button(&p, "qd:nf-cancel", "取消", false, cancel_h)
+                                    .h(px(28.))
+                                    .px(px(11.))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "qd:nf-cancel",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.cancel_quiet_new_folder();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        // 目录列表（外框 CADR 12 + 4px 内衬 → 行 8px 同心圆角）
+        let indices = filtered_folder_indices(&folders, &selected_lib, &search_kw);
+        let root_visible = root_matches(&selected_lib, &search_kw);
+        let row_count = indices.len() + usize::from(root_visible);
+
+        if loading_folders {
+            card = card.child(
+                v_flex()
+                    .w_full()
+                    .min_h(px(140.))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(icon_el(IconName::LoaderCircle, 15., p.text_tertiary))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_tertiary)
+                            .child("正在读取 Quiet 文件夹…"),
+                    ),
+            );
+        } else if row_count == 0 {
+            let empty_clear_h = self.hover_value("qd:empty-clear");
+            card = card.child(
+                v_flex()
+                    .w_full()
+                    .h(px(FOLDER_LIST_H))
+                    .rounded(px(RADIUS_CARD))
+                    .bg(p.canvas)
+                    .border_1()
+                    .border_color(p.divider)
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(icon_el(IconName::Search, 16., p.text_tertiary))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_tertiary)
+                            .child("未找到匹配的文件夹"),
+                    )
+                    .child(
+                        quiet_button(&p, "qd:empty-clear", "清空筛选", false, empty_clear_h)
+                            .h(px(26.))
+                            .px(px(10.))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("qd:empty-clear", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                if let Some(q) = &mut this.quiet_dialog {
+                                    if q.exporting {
+                                        return;
+                                    }
+                                    q.search_text.clear();
+                                    let input = q.search_input.clone();
+                                    input.update(cx, |st, cx| st.set_value("", window, cx));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        } else {
+            let mut list = v_flex()
+                .id("qd:folder-list")
+                .size_full()
+                .p(px(4.))
+                .gap(px(2.))
+                .overflow_y_scrollbar();
+
+            if root_visible {
+                let active = selected_folder == selected_lib;
+                let h = self.hover_value("qd:fld:root");
+                let lib = selected_lib.clone();
+                list = list.child(
+                    folder_row(
+                        &p,
+                        "qd:fld:root",
+                        &format!("{lib}（库根目录）"),
+                        8.0,
+                        active,
+                        h,
+                        true,
+                    )
+                    .on_hover(cx.listener(|this, hov: &bool, _, cx| {
+                        this.set_hover_target("qd:fld:root", if *hov { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .when(!exporting, |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if let Some(qd) = &mut this.quiet_dialog {
+                                if qd.exporting {
+                                    return;
+                                }
+                                qd.selected_folder = lib.clone();
+                            }
+                            cx.notify();
+                        }))
+                    }),
+                );
+            }
+
+            for ix in indices {
+                let f = &folders[ix];
+                let fpath = f.path.clone();
+                let active = selected_folder == fpath;
+                let indent = if search_kw.is_empty() {
+                    8.0 + (f.depth.min(6) as f32) * 14.0
+                } else {
+                    8.0
+                };
+                let display = if search_kw.is_empty() {
+                    f.title.clone()
+                } else {
+                    relative_folder(&selected_lib, &f.path).to_string()
+                };
+                let key = format!("qd:fld:{fpath}");
+                let h = self.hover_value(&key);
+                let key2 = key.clone();
+                list = list.child(
+                    folder_row(&p, &key, &display, indent, active, h, false)
+                        .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
+                            this.set_hover_target(&key2, if *hov { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .when(!exporting, |d| {
+                            d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if let Some(qd) = &mut this.quiet_dialog {
+                                    if qd.exporting {
+                                        return;
+                                    }
+                                    qd.selected_folder = fpath.clone();
+                                }
+                                cx.notify();
+                            }))
+                        }),
+                );
+            }
+
+            card = card.child(
+                div()
+                    .h(px(FOLDER_LIST_H))
+                    .w_full()
+                    .rounded(px(RADIUS_CARD))
+                    .bg(p.canvas)
+                    .border_1()
+                    .border_color(p.divider)
+                    .overflow_hidden()
+                    .child(list),
+            );
+        }
+
+        Some(card)
+    }
+
+    // ---------- 导出选项卡 ----------
+
+    fn render_quiet_options_card(
+        &mut self,
+        all_images: bool,
+        batch: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let q = self.quiet_dialog.as_ref()?;
+        let p = self.palette;
+        let exporting = q.exporting;
+        let include_hl = q.include_highlights;
+        let open_after = q.open_after;
+
+        let mut card = v_flex()
+            .rounded(px(RADIUS_CARD))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .p(px(8.))
+            .gap(px(2.))
+            .child(
+                h_flex()
+                    .px(px(8.))
+                    .pt(px(2.))
+                    .pb(px(6.))
+                    .child(section_label("导出选项", &p)),
+            );
+
+        if !all_images {
+            let hl_h = self.hover_value("qd:opt-hl");
+            card = card
+                .child(
+                    h_flex()
+                        .id("qd:opt-hl")
+                        .justify_between()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(8.))
+                        .py(px(7.))
+                        .rounded(px(RADIUS_CONTROL))
+                        .bg(alpha_mul(p.hover, hl_h))
+                        .when(!exporting, |d| d.cursor_pointer())
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text)
+                                        .child("附带划词高亮与批注"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(p.text_tertiary)
+                                        .child("在文首汇总本篇的划线与批注，正文保持原样"),
+                                ),
+                        )
+                        .child(toggle_switch(&p, include_hl))
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("qd:opt-hl", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(qd) = &mut this.quiet_dialog {
+                                if qd.exporting {
+                                    return;
+                                }
+                                qd.include_highlights = !qd.include_highlights;
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(sep(&p));
+        }
+
+        let open_h = self.hover_value("qd:opt-open");
+        let open_sub = if batch {
+            "批量导出时将自动打开最后成功的一篇"
+        } else {
+            "导入完成后自动在 Quiet 中打开这篇文档"
+        };
+        card = card.child(
+            h_flex()
+                .id("qd:opt-open")
+                .justify_between()
+                .items_center()
+                .gap(px(12.))
+                .px(px(8.))
+                .py(px(7.))
+                .rounded(px(RADIUS_CONTROL))
+                .bg(alpha_mul(p.hover, open_h))
+                .when(!exporting, |d| d.cursor_pointer())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child("导出后在 Quiet 中打开"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .child(open_sub),
+                        ),
+                )
+                .child(toggle_switch(&p, open_after))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("qd:opt-open", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(qd) = &mut this.quiet_dialog {
+                        if qd.exporting {
+                            return;
+                        }
+                        qd.open_after = !qd.open_after;
+                    }
+                    cx.notify();
+                })),
+        );
+
+        Some(card)
     }
 
     pub fn render_quiet_export_dialog(
@@ -263,556 +1400,358 @@ impl AppView {
 
         let ids = q.ids.clone();
         let single = ids.len() == 1;
+        let batch = !single;
         let title_input = q.title_input.clone();
-        let search_input = q.search_input.clone();
-        let search_kw = q.search_text.trim().to_lowercase();
-        let libraries = q.libraries.clone();
-        let selected_lib = q.selected_lib.clone();
-        let selected_folder = q.selected_folder.clone();
-        let folders = q.folders.clone();
-        let include_hl = q.include_highlights;
-        let open_after = q.open_after;
         let loading = q.loading_libs || q.loading_folders;
         let exporting = q.exporting;
+        let creating = q.creating_folder;
         let has_cli = q.cli_bin.is_some();
         let error = q.error.clone();
-        let new_folder_inp = q.new_folder_input.as_ref().map(|(i, _)| i.clone());
+        let selected_lib = q.selected_lib.clone();
+        let selected_folder = q.selected_folder.clone();
+        let locked = exporting;
 
-        let mut panel = v_flex()
-            .w(px(516.0f32.min((self.viewport_w - 32.0).max(320.0))))
-            .max_h(px(620.0f32.min((self.viewport_h - 32.0).max(320.0))))
-            .p(px(20.))
-            .gap(px(14.))
-            .rounded(px(crate::palette::RADIUS_DIALOG))
-            .bg(p.raised)
+        let kinds = self.quiet_selection_kinds();
+        let all_images = selection_all_images(&kinds);
+        let (articles, images) = count_kinds(&kinds);
+
+        // ---- 标题卡：单篇可改标题；批量给清晰统计 ----
+        let mut content_card = v_flex()
+            .rounded(px(RADIUS_CARD))
+            .bg(p.subtle)
             .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation());
-
-        // 标题行
-        panel = panel.child(
-            h_flex()
-                .pb(px(10.))
-                .border_b_1()
-                .border_color(p.divider)
-                .justify_between()
-                .items_center()
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .items_center()
-                        .child(icon_el(IconName::Send, 15., p.accent))
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text)
-                                .child("导出到 Quiet.md（富文本文档）"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("qd:close")
-                        .w(px(26.))
-                        .h(px(26.))
-                        .rounded(px(crate::palette::RADIUS_CHIP))
-                        .hover(|s| s.bg(p.hover))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon_el(IconName::X, 14., p.text_secondary))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.close_quiet_export_dialog();
-                            cx.notify();
-                        })),
-                ),
-        );
-
-        if let Some(err_msg) = error {
-            panel = panel.child(
-                div()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(alpha_mul(p.danger, 0.10))
-                    .text_size(px(12.))
-                    .text_color(p.danger)
-                    .child(err_msg),
-            );
-        }
-
-        // 文档标题（单条可编辑）
-        if single {
-            panel = panel.child(
-                v_flex()
-                    .gap(px(4.))
-                    .child(section_label("文档标题", &p))
-                    .child(Input::new(&title_input).small()),
-            );
-        }
-
-        // 选择 Quiet 库
-        if !libraries.is_empty() {
-            let mut lib_row = h_flex().gap(px(6.)).flex_wrap();
-            for lib in &libraries {
-                let lname = lib.name.clone();
-                let active = lname == selected_lib;
-                lib_row = lib_row.child(
-                    div()
-                        .id(format!("qd:lib:{lname}"))
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded(px(8.))
-                        .bg(if active { p.accent_soft } else { p.subtle })
-                        .border_1()
-                        .border_color(if active { p.accent } else { transparent() })
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if active { p.accent } else { p.text_secondary })
-                        .child(lname.clone())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            let job = this.quiet_dialog.as_mut().and_then(|qd| {
-                                qd.selected_lib = lname.clone();
-                                qd.selected_folder = lname.clone();
-                                qd.folders.clear();
-                                qd.loading_folders = true;
-                                qd.cli_bin.clone().map(|bin| Job::QuietLoadFolders {
-                                    bin,
-                                    library: lname.clone(),
-                                })
-                            });
-                            if let Some(j) = job {
-                                this.bg.send(j);
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
-            panel = panel.child(
-                v_flex()
-                    .gap(px(5.))
-                    .child(section_label("选择 Quiet 库", &p))
-                    .child(lib_row),
-            );
-        }
-
-        // 选择具体文件夹 + 搜索 + 新建子文件夹
-        if has_cli && !selected_lib.is_empty() {
-            let mut fld_sec = v_flex().gap(px(8.)).child(
+            .border_color(p.divider)
+            .p(px(11.))
+            .gap(px(8.))
+            .child(
                 h_flex()
                     .justify_between()
                     .items_center()
                     .gap(px(8.))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(6.))
-                            .items_center()
-                            .child(section_label("目标位置", &p))
-                            .child(
-                                div()
-                                    .px(px(8.))
-                                    .h(px(22.))
-                                    .rounded(px(crate::palette::RADIUS_CHIP))
-                                    .bg(p.accent_soft)
-                                    .flex()
-                                    .items_center()
-                                    .min_w(px(0.))
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.accent)
-                                    .text_ellipsis()
-                                    .child(selected_folder.clone()),
-                            ),
-                    )
+                    .child(section_label("导出内容", &p))
                     .child(
                         div()
-                            .id("qd:new-folder")
-                            .px(px(9.))
-                            .h(px(24.))
-                            .rounded(px(crate::palette::RADIUS_CHIP))
-                            .bg(p.subtle)
-                            .border_1()
-                            .border_color(p.border)
-                            .hover(|s| s.bg(p.hover))
+                            .px(px(8.))
+                            .h(px(20.))
+                            .rounded(px(RADIUS_CHIP))
+                            .bg(p.hover)
                             .flex()
                             .items_center()
-                            .gap(px(4.))
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_secondary)
-                            .child(icon_el(IconName::FolderPlus, 12., p.text_secondary))
-                            .child("新建子文件夹")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.start_quiet_new_folder_input(window, cx);
-                            })),
+                            .child(if single {
+                                if all_images { "图片" } else { "文章" }.to_string()
+                            } else {
+                                batch_summary(&kinds)
+                            }),
                     ),
             );
+        if single {
+            // 导出进行中锁定标题框：只读展示已提交的标题，避免中途改动造成误解。
+            if exporting {
+                let title_now = title_input.read(cx).value().to_string();
+                content_card = content_card.child(
+                    div()
+                        .h(px(30.))
+                        .px(px(9.))
+                        .rounded(px(RADIUS_CONTROL))
+                        .bg(p.canvas)
+                        .border_1()
+                        .border_color(p.border)
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.5))
+                                .text_color(p.text_secondary)
+                                .child(title_now),
+                        ),
+                );
+            } else {
+                content_card = content_card.child(Input::new(&title_input).small());
+            }
+        } else {
+            content_card = content_card.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.text_tertiary)
+                    .child(format!(
+                        "按列表顺序逐篇导入为富文本文档{}，标题取各自原文标题。",
+                        if articles > 0 && images > 0 {
+                            "（图片条目会带上本地原图）"
+                        } else {
+                            ""
+                        }
+                    )),
+            );
+        }
 
-            fld_sec = fld_sec.child(
+        // ---- 正文 ----
+        let mut body = v_flex()
+            .id("qd:body")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scrollbar()
+            .px(px(20.))
+            .py(px(10.))
+            .gap(px(12.));
+
+        if let Some(err) = error.filter(|_| has_cli) {
+            body = body.child(
                 h_flex()
-                    .h(px(32.))
-                    .px(px(9.))
-                    .gap(px(6.))
-                    .rounded(px(8.))
-                    .bg(p.canvas)
+                    .w_full()
+                    .gap(px(8.))
+                    .items_start()
+                    .p(px(10.))
+                    .rounded(px(RADIUS_CARD))
+                    .bg(alpha_mul(p.danger, 0.10))
                     .border_1()
-                    .border_color(p.border)
-                    .items_center()
-                    .child(icon_el(IconName::Search, 13., p.text_tertiary))
+                    .border_color(alpha_mul(p.danger, 0.32))
+                    .child(icon_el(IconName::CircleAlert, 14., p.danger))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .child(Input::new(&search_input).appearance(false)),
+                            .text_size(px(11.5))
+                            .line_height(relative(1.5))
+                            .text_color(p.danger)
+                            .child(err),
                     ),
             );
-            if let Some(nf_inp) = new_folder_inp {
-                fld_sec = fld_sec.child(Input::new(&nf_inp).small());
-            }
-
-            let mut list = v_flex()
-                .id("qd:folder-list")
-                .size_full()
-                .p(px(5.))
-                .gap(px(2.))
-                .overflow_y_scrollbar();
-
-            if loading {
-                list = list.child(
-                    div()
-                        .p(px(12.))
-                        .text_size(px(12.))
-                        .text_color(p.text_tertiary)
-                        .child("正在读取 Quiet 文件夹…"),
-                );
-            } else {
-                // 库根目录项
-                let root_sel = selected_folder == selected_lib;
-                let root_name = selected_lib.clone();
-                if search_kw.is_empty() || root_name.to_lowercase().contains(&search_kw) {
-                    list = list.child(
-                        h_flex()
-                            .id("qd:fld:root")
-                            .h(px(28.))
-                            .flex_shrink_0()
-                            .px(px(8.))
-                            .gap(px(6.))
-                            .rounded(px(crate::palette::RADIUS_CHIP))
-                            .bg(if root_sel {
-                                p.accent_soft
-                            } else {
-                                transparent()
-                            })
-                            .hover(|s| s.bg(if root_sel { p.accent_soft } else { p.hover }))
-                            .items_center()
-                            .cursor_pointer()
-                            .child(icon_el(IconName::Folders, 13., p.accent))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(12.5))
-                                    .font_weight(if root_sel {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if root_sel { p.accent } else { p.text })
-                                    .child(format!("{root_name}（库根目录）")),
-                            )
-                            .when(root_sel, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(qd) = &mut this.quiet_dialog {
-                                    qd.selected_folder = root_name.clone();
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-
-                for f in &folders {
-                    if !search_kw.is_empty() && !f.path.to_lowercase().contains(&search_kw) {
-                        continue;
-                    }
-                    let fpath = f.path.clone();
-                    let active = selected_folder == fpath;
-                    let indent = if search_kw.is_empty() {
-                        8.0 + (f.depth.min(5) as f32) * 14.0
-                    } else {
-                        8.0
-                    };
-                    let display = if search_kw.is_empty() {
-                        f.title.clone()
-                    } else {
-                        f.path
-                            .strip_prefix(&format!("{selected_lib}/"))
-                            .unwrap_or(&f.path)
-                            .to_string()
-                    };
-                    list = list.child(
-                        h_flex()
-                            .id(format!("qd:fld:{fpath}"))
-                            .h(px(28.))
-                            .flex_shrink_0()
-                            .pl(px(indent))
-                            .pr(px(8.))
-                            .gap(px(6.))
-                            .rounded(px(crate::palette::RADIUS_CHIP))
-                            .bg(if active { p.accent_soft } else { transparent() })
-                            .hover(|s| s.bg(if active { p.accent_soft } else { p.hover }))
-                            .items_center()
-                            .cursor_pointer()
-                            .child(icon_el(
-                                IconName::Folder,
-                                13.,
-                                if active { p.accent } else { p.text_secondary },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .text_size(px(12.5))
-                                    .font_weight(if active {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if active { p.accent } else { p.text })
-                                    .text_ellipsis()
-                                    .child(display),
-                            )
-                            .when(active, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if let Some(qd) = &mut this.quiet_dialog {
-                                    qd.selected_folder = fpath.clone();
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-            }
-
-            let list_frame = div()
-                .h(px(216.))
-                .w_full()
-                .rounded(px(crate::palette::RADIUS_CARD))
-                .bg(p.subtle)
-                .border_1()
-                .border_color(p.border)
-                .overflow_hidden()
-                .child(list);
-
-            fld_sec = fld_sec.child(list_frame);
-            panel = panel.child(fld_sec);
         }
 
-        // 选项复选框
-        panel = panel.child(
-            h_flex()
-                .gap(px(16.))
-                .items_center()
-                .child(
-                    h_flex()
-                        .id("qd:opt-hl")
-                        .gap(px(6.))
-                        .items_center()
-                        .cursor_pointer()
-                        .child(icon_el(
-                            if include_hl {
-                                IconName::CircleCheck
-                            } else {
-                                IconName::CircleDot
-                            },
-                            14.,
-                            if include_hl {
-                                p.accent
-                            } else {
-                                p.text_tertiary
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.text_secondary)
-                                .child("附带划词高亮与批注"),
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(qd) = &mut this.quiet_dialog {
-                                qd.include_highlights = !qd.include_highlights;
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    h_flex()
-                        .id("qd:opt-open")
-                        .gap(px(6.))
-                        .items_center()
-                        .cursor_pointer()
-                        .child(icon_el(
-                            if open_after {
-                                IconName::CircleCheck
-                            } else {
-                                IconName::CircleDot
-                            },
-                            14.,
-                            if open_after {
-                                p.accent
-                            } else {
-                                p.text_tertiary
-                            },
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.text_secondary)
-                                .child("导出后在 Quiet 中打开"),
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(qd) = &mut this.quiet_dialog {
-                                qd.open_after = !qd.open_after;
-                            }
-                            cx.notify();
-                        })),
-                ),
-        );
+        body = body.child(content_card);
+        if let Some(target) = self.render_quiet_target_card(cx) {
+            body = body.child(target);
+        }
+        if let Some(options) = self.render_quiet_options_card(all_images, batch, cx) {
+            body = body.child(options);
+        }
 
-        // 底部按钮行
-        let can_cli_export = has_cli && !selected_folder.is_empty() && !exporting && !loading;
-        let ids_fallback = ids.clone();
-        let mut footer = h_flex()
-            .pt(px(12.))
-            .border_t_1()
-            .border_color(p.divider)
-            .justify_between()
-            .items_center();
-        if ids_fallback.len() == 1 {
-            let fid = ids_fallback[0].clone();
-            footer = footer.child(
+        // ---- 固定底栏 ----
+        let can_export = has_cli
+            && !selected_lib.is_empty()
+            && !selected_folder.is_empty()
+            && !loading
+            && !locked
+            && !creating;
+        let submit_hover = self.hover_value("qd:submit");
+        let cancel_hover = self.hover_value("qd:cancel");
+        let xml_hover = self.hover_value("qd:xml");
+        let close_hover = self.hover_value("qd:close");
+
+        let mut footer_left = h_flex().items_center();
+        if show_xml_fallback(ids.len(), &kinds) {
+            let fid = ids[0].clone();
+            footer_left = footer_left.child(
                 div()
-                    .id("qd:xml-fallback")
-                    .h(px(32.))
+                    .id("qd:xml")
+                    .h(px(30.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(alpha_mul(p.hover, xml_hover))
                     .border_1()
                     .border_color(p.divider)
-                    .hover(|s| s.bg(p.hover))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
+                    .text_size(px(11.5))
+                    .text_color(if locked {
+                        p.text_tertiary
+                    } else {
+                        p.text_secondary
+                    })
                     .child("导出本地 .xml 文件…")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qd:xml", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if this.quiet_dialog.as_ref().is_some_and(|q| q.exporting) {
+                            return;
+                        }
                         this.close_quiet_export_dialog();
                         this.export_quiet_xml_file(fid.clone(), cx);
                     })),
             );
-        } else {
-            footer = footer.child(div());
         }
 
-        footer = footer.child(
-            h_flex()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .id("qd:cancel")
-                        .h(px(32.))
-                        .px(px(14.))
-                        .rounded(px(8.))
-                        .bg(p.subtle)
-                        .hover(|s| s.bg(p.hover))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .text_color(p.text_secondary)
-                        .child("取消")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.close_quiet_export_dialog();
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .id("qd:submit")
-                        .h(px(32.))
-                        .px(px(16.))
-                        .rounded(px(8.))
-                        .bg(if can_cli_export {
-                            p.accent
-                        } else {
-                            alpha_mul(p.accent, 0.35)
-                        })
-                        .flex()
-                        .items_center()
-                        .when(can_cli_export, |d| d.cursor_pointer())
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(white())
-                        .child(if exporting {
-                            "正在导入 Quiet…"
-                        } else {
-                            "导出为富文本文档"
-                        })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if !can_cli_export {
-                                return;
-                            }
-                            let title_val = this
-                                .quiet_dialog
-                                .as_ref()
-                                .map(|qd| qd.title_input.read(cx).value().to_string());
-                            let job = this.quiet_dialog.as_mut().and_then(|qd| {
-                                let bin = qd.cli_bin.clone()?;
-                                qd.exporting = true;
-                                qd.error = None;
-                                Some(Job::QuietCliImport {
-                                    bin,
-                                    ids: qd.ids.clone(),
-                                    target_in: qd.selected_folder.clone(),
-                                    title_override: if qd.ids.len() == 1 {
-                                        title_val
-                                    } else {
-                                        None
-                                    },
-                                    include_highlights: qd.include_highlights,
-                                    open_after: qd.open_after,
-                                })
-                            });
-                            if let Some(j) = job {
-                                this.bg.send(j);
-                            }
-                            cx.notify();
-                        })),
-                ),
-        );
+        let footer = h_flex()
+            .px(px(20.))
+            .py(px(12.))
+            .border_t_1()
+            .border_color(p.divider)
+            .justify_between()
+            .items_center()
+            .gap(px(10.))
+            .child(footer_left)
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(
+                        div()
+                            .id("qd:cancel")
+                            .h(px(30.))
+                            .px(px(14.))
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(alpha_mul(p.hover, cancel_hover))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.5))
+                            .text_color(if locked {
+                                p.text_tertiary
+                            } else {
+                                p.text_secondary
+                            })
+                            .child("取消")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("qd:cancel", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if this
+                                    .quiet_dialog
+                                    .as_ref()
+                                    .is_some_and(|q| q.exporting)
+                                {
+                                    return;
+                                }
+                                this.close_quiet_export_dialog();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .id("qd:submit")
+                            .h(px(30.))
+                            .px(px(16.))
+                            .gap(px(6.))
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(if can_export {
+                                mix(p.accent, white(), 0.06 * submit_hover)
+                            } else {
+                                p.hover
+                            })
+                            .border_1()
+                            .border_color(if can_export { p.accent } else { p.border })
+                            .items_center()
+                            .justify_center()
+                            .when(can_export, |d| d.cursor_pointer())
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if can_export {
+                                white()
+                            } else {
+                                p.text_tertiary
+                            })
+                            .when(exporting, |d| {
+                                d.child(icon_el(IconName::LoaderCircle, 12., p.text_tertiary))
+                            })
+                            .child(if exporting {
+                                "正在导入 Quiet…"
+                            } else {
+                                "导出到 Quiet"
+                            })
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("qd:submit", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.submit_quiet_export(window, cx);
+                            })),
+                    ),
+            );
 
-        panel = panel.child(footer);
+        // ---- 壳层：圆角 20 + 固定顶栏 + 滚动正文 + 固定底栏 ----
+        let shell_w = DIALOG_W.min((self.viewport_w - 32.0).max(320.0));
+        let shell_h = (self.viewport_h - 48.0).clamp(DIALOG_MIN_H, DIALOG_H);
+
+        let header = h_flex()
+            .px(px(20.))
+            .pt(px(16.))
+            .pb(px(13.))
+            .gap(px(12.))
+            .items_start()
+            .justify_between()
+            .border_b_1()
+            .border_color(p.divider)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child("导出到 Quiet"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_tertiary)
+                            .child("以富文本文档导入到本地 Quiet 知识库"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("qd:close")
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(alpha_mul(p.hover, close_hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(
+                        IconName::X,
+                        14.,
+                        if locked {
+                            p.text_tertiary
+                        } else {
+                            p.text_secondary
+                        },
+                    ))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qd:close", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.close_quiet_export_dialog();
+                        cx.notify();
+                    })),
+            );
+
+        let shell = v_flex()
+            .relative()
+            .w(px(shell_w))
+            .h(px(shell_h))
+            .rounded(px(RADIUS_DIALOG))
+            .overflow_hidden()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(body)
+            .child(footer);
 
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(hsla(0., 0., 0., 0.42))
-                .flex()
-                .items_center()
-                .justify_center()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
@@ -823,7 +1762,151 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(panel),
+                .child(div().absolute().inset_0().bg(hsla(0., 0., 0.04, 0.48)))
+                .child(
+                    v_flex()
+                        .relative()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(shell),
+                ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
+    use super::{
+        batch_summary, begin_library_switch, can_close, count_kinds, esc_action,
+        filtered_folder_indices, pick_default_library, relative_folder, root_matches,
+        selection_all_images, show_highlight_option, show_xml_fallback, EscAction, QuietFolder,
+        QuietLibrary,
+    };
+    use crate::api::ItemKind;
+
+    fn lib(name: &str, available: bool) -> QuietLibrary {
+        QuietLibrary {
+            name: name.to_string(),
+            path: format!("/tmp/{name}"),
+            is_default: name == "main",
+            available,
+        }
+    }
+
+    #[test]
+    fn default_library_skips_unavailable_and_falls_back_to_first_available() {
+        let libs = vec![lib("gone", false), lib("main", false), lib("work", true)];
+        // 上次记住的库已不可用：不能盲选它。
+        assert_eq!(
+            pick_default_library(&libs, Some("gone")).as_deref(),
+            Some("work")
+        );
+        // 没有记住时取首个可用库。
+        assert_eq!(pick_default_library(&libs, None).as_deref(), Some("work"));
+        // 记住的库可用则优先。
+        assert_eq!(
+            pick_default_library(&libs, Some("work")).as_deref(),
+            Some("work")
+        );
+        // 全部不可用：不返回任何目标，交给引导报错。
+        let dead = vec![lib("gone", false), lib("main", false)];
+        assert_eq!(pick_default_library(&dead, Some("main")), None);
+        assert_eq!(pick_default_library(&[], Some("main")), None);
+    }
+
+    #[test]
+    fn batch_summary_reports_articles_and_images() {
+        assert_eq!(
+            batch_summary(&[ItemKind::Article, ItemKind::Article, ItemKind::Image]),
+            "已选 2 篇剪藏 · 1 张图片"
+        );
+        assert_eq!(batch_summary(&[ItemKind::Image]), "已选 1 张图片");
+        assert_eq!(batch_summary(&[ItemKind::Article]), "已选 1 篇剪藏");
+        assert_eq!(count_kinds(&[ItemKind::Article]), (1, 0));
+        assert_eq!(count_kinds(&[ItemKind::Image, ItemKind::Image]), (0, 2));
+    }
+
+    #[test]
+    fn image_only_selection_hides_highlights_and_xml_fallback() {
+        let images = [ItemKind::Image, ItemKind::Image];
+        let articles = [ItemKind::Article];
+        let mixed = [ItemKind::Article, ItemKind::Image];
+
+        assert!(selection_all_images(&images));
+        assert!(!show_highlight_option(&images));
+        assert!(!show_xml_fallback(1, &images));
+
+        assert!(!selection_all_images(&articles));
+        assert!(show_highlight_option(&articles));
+        assert!(show_xml_fallback(1, &articles));
+        assert!(!show_xml_fallback(3, &articles));
+
+        assert!(!selection_all_images(&mixed));
+        assert!(!show_xml_fallback(2, &mixed));
+        // 空选区不算「纯图」，避免把入口全部藏掉。
+        assert!(!selection_all_images(&[]));
+    }
+
+    #[test]
+    fn exporting_blocks_all_close_paths() {
+        assert!(!can_close(true));
+        assert!(can_close(false));
+        // X / 遮罩 / Esc 共用一个判定。
+        assert_eq!(esc_action(true, false), EscAction::Ignore);
+        assert_eq!(esc_action(true, true), EscAction::Ignore);
+    }
+
+    #[test]
+    fn escape_layers_new_folder_before_dialog() {
+        assert_eq!(esc_action(false, true), EscAction::CancelNewFolder);
+        assert_eq!(esc_action(false, false), EscAction::Close);
+    }
+
+    #[test]
+    fn library_switch_clears_stale_error_and_folder_tree() {
+        let mut error = Some("旧的导出失败".to_string());
+        let mut folders = vec![QuietFolder {
+            path: "lib/work".into(),
+            title: "work".into(),
+            depth: 0,
+        }];
+        let mut loading = false;
+        let mut selected = "lib/other".to_string();
+        begin_library_switch(&mut error, &mut folders, &mut loading, &mut selected, "lib");
+        assert_eq!(error, None);
+        assert!(folders.is_empty());
+        assert!(loading);
+        assert_eq!(selected, "lib");
+    }
+
+    #[test]
+    fn folder_filter_detects_empty_state() {
+        let folders = vec![
+            QuietFolder {
+                path: "lib/work/reading".into(),
+                title: "reading".into(),
+                depth: 1,
+            },
+            QuietFolder {
+                path: "lib/work/Archive".into(),
+                title: "Archive".into(),
+                depth: 1,
+            },
+        ];
+        // 空搜索：全量，且库根可见。
+        assert_eq!(filtered_folder_indices(&folders, "lib", "  ").len(), 2);
+        assert!(root_matches("lib", ""));
+        // 大小写不敏感、命中相对路径。
+        assert_eq!(
+            filtered_folder_indices(&folders, "lib", " READ ").len(),
+            1
+        );
+        // 无匹配：不返回行 → 渲染空态 + 一键清空筛选。
+        let none = filtered_folder_indices(&folders, "lib", "zzz");
+        assert!(none.is_empty());
+        assert!(!root_matches("lib", "zzz"));
+        assert_eq!(relative_folder("lib", "lib/work/reading"), "work/reading");
     }
 }
