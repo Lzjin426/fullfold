@@ -251,6 +251,8 @@ impl AppView {
                 return;
             }
         }
+        // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
+        self.hover_intent.reset();
         let prev_anno = self
             .clip_reader
             .as_ref()
@@ -980,7 +982,7 @@ impl AppView {
             .w(px(30.))
             .h(px(28.))
             .flex_shrink_0()
-            .rounded(px(7.))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)
             .flex()
             .items_center()
@@ -996,7 +998,7 @@ impl AppView {
                     .min_w(px(12.))
                     .h(px(12.))
                     .px(px(3.))
-                    .rounded(px(6.))
+                    .rounded(px(crate::palette::RADIUS_CHIP))
                     .bg(p.accent)
                     .flex()
                     .items_center()
@@ -1027,7 +1029,7 @@ impl AppView {
             .w(px(30.))
             .h(px(28.))
             .flex_shrink_0()
-            .rounded(px(7.))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)
             .flex()
             .items_center()
@@ -1150,6 +1152,15 @@ impl AppView {
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:focus", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:focus");
+                } else {
+                    this.tip_leave("reader-top", "rp:focus");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "rp:focus");
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1178,6 +1189,15 @@ impl AppView {
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:origin", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:origin");
+                    } else {
+                        this.tip_leave("reader-top", "rp:origin");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:origin");
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1199,6 +1219,15 @@ impl AppView {
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:typo", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:typo");
+                    } else {
+                        this.tip_leave("reader-top", "rp:typo");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:typo");
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1224,6 +1253,15 @@ impl AppView {
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:anno", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:anno");
+                    } else {
+                        this.tip_leave("reader-top", "rp:anno");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:anno");
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1247,6 +1285,15 @@ impl AppView {
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:share", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:share");
+                } else {
+                    this.tip_leave("reader-top", "rp:share");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "rp:share");
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1274,6 +1321,15 @@ impl AppView {
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:archive", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:archive");
+                } else {
+                    this.tip_leave("reader-top", "rp:archive");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "rp:archive");
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1285,6 +1341,15 @@ impl AppView {
             self.reader_dots_btn("rp:more", more_open)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:more", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:more");
+                    } else {
+                        this.tip_leave("reader-top", "rp:more");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:more");
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1303,32 +1368,33 @@ impl AppView {
         let tip_base = if mac { 14.0 } else { 14.0 + crate::WINDOW_CONTROLS_W };
         let mut hover_tip: Option<(String, f32, bool)> = None;
         if !typo_open && self.popup.is_none() {
-            if self.hover_value("rp:focus") > 0.02 {
-                hover_tip = Some((focus_tip.clone(), 10.0, true));
-            } else {
-                // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
-                let tools: Vec<(&str, &String)> = visible_reader_tools(
-                    source_url.is_some(),
-                    is_article,
-                )
-                .into_iter()
-                .map(|key| match key {
-                    "rp:origin" => (key, &origin_tip),
-                    "rp:typo" => (key, &typo_tip),
-                    "rp:anno" => (key, &anno_tip),
-                    "rp:share" => (key, &share_tip),
-                    "rp:archive" => (key, &archive_tip),
-                    _ => (key, &more_tip),
-                })
-                .collect();
-                let last = tools.len().saturating_sub(1);
-                if let Some((idx, (_, text))) = tools
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (key, _))| self.hover_value(key) > 0.02)
-                {
-                    let slot = last.saturating_sub(idx);
-                    hover_tip = Some(((*text).clone(), tip_base + slot as f32 * 34.0, false));
+            // 025：由 HoverIntent 决定何时显示。首次 500ms，相邻 0ms，离开 400ms 宽限。
+            if let Some(open_key) = self.hover_intent.open_key().map(str::to_string) {
+                if open_key == "rp:focus" {
+                    hover_tip = Some((focus_tip.clone(), 10.0, true));
+                } else {
+                    // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
+                    let tools: Vec<(&str, &String)> = visible_reader_tools(
+                        source_url.is_some(),
+                        is_article,
+                    )
+                    .into_iter()
+                    .map(|key| match key {
+                        "rp:origin" => (key, &origin_tip),
+                        "rp:typo" => (key, &typo_tip),
+                        "rp:anno" => (key, &anno_tip),
+                        "rp:share" => (key, &share_tip),
+                        "rp:archive" => (key, &archive_tip),
+                        _ => (key, &more_tip),
+                    })
+                    .collect();
+                    let last = tools.len().saturating_sub(1);
+                    if let Some((idx, (_, text))) =
+                        tools.iter().enumerate().find(|(_, (key, _))| *key == open_key)
+                    {
+                        let slot = last.saturating_sub(idx);
+                        hover_tip = Some(((*text).clone(), tip_base + slot as f32 * 34.0, false));
+                    }
                 }
             }
         }
@@ -1389,7 +1455,7 @@ impl AppView {
         if let Some((text, offset, left_side)) = hover_tip {
             let mut bubble = div()
                 .absolute()
-                .top(px(50.))
+                .top(px(54.))
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(6.))
@@ -1680,14 +1746,21 @@ impl AppView {
             .sel_popover_pos
             .unwrap_or_else(|| point(px(fallback_x), px(150.0)));
 
-        let min_x = (reader_left + 12.0).min((self.viewport_w - pop_w - 12.0).max(12.0));
-        let max_x = (self.viewport_w - pop_w - 12.0).max(min_x);
-        let left = (anchor.x.as_f32() - pop_w * 0.5).clamp(min_x, max_x);
-        let top = if anchor.y.as_f32() >= 142.0 {
-            anchor.y.as_f32() - pop_h - 10.0
-        } else {
-            (anchor.y.as_f32() + 24.0).min((self.viewport_h - pop_h - 56.0).max(64.0))
-        };
+        // 026：优先放在选区上方，放不下自动翻到下方，并避开阅读顶栏与底部快捷栏。
+        let view = crate::overlay_pos::Rect::new(
+            reader_left,
+            52.0,
+            (self.viewport_w - reader_left).max(1.0),
+            (self.viewport_h - 52.0 - 72.0).max(90.0),
+        );
+        let placed = crate::overlay_pos::place(
+            crate::overlay_pos::Rect::new(anchor.x.as_f32(), anchor.y.as_f32(), 0.0, 20.0),
+            (pop_w, pop_h),
+            view,
+            crate::overlay_pos::Side::Top,
+        );
+        let left = placed.x;
+        let top = placed.y;
 
         let sel_hl = sel_snap.clone();
         let sel_note = sel_snap.clone();
@@ -1700,7 +1773,7 @@ impl AppView {
             .h(px(34.))
             .px(px(10.))
             .gap(px(9.))
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
@@ -1749,7 +1822,7 @@ impl AppView {
             .h(px(36.))
             .px(px(6.))
             .gap(px(4.))
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
@@ -1760,7 +1833,7 @@ impl AppView {
                     .id("rp:hl-quick")
                     .w(px(32.))
                     .h(px(26.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .hover(|s| s.bg(p.hover))
                     .flex()
                     .items_center()
@@ -1786,7 +1859,7 @@ impl AppView {
                     .id("rp:hl-note")
                     .w(px(32.))
                     .h(px(26.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .hover(|s| s.bg(p.hover))
                     .flex()
                     .items_center()
@@ -1813,7 +1886,7 @@ impl AppView {
                     .id("rp:hl-copy")
                     .w(px(32.))
                     .h(px(26.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .hover(|s| s.bg(p.hover))
                     .flex()
                     .items_center()
@@ -1839,7 +1912,7 @@ impl AppView {
                     .id("rp:hl-dismiss")
                     .w(px(28.))
                     .h(px(26.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .hover(|s| s.bg(p.hover))
                     .flex()
                     .items_center()
@@ -1972,7 +2045,7 @@ impl AppView {
                     .w_full()
                     .max_w(px(780.))
                     .p(px(12.))
-                    .rounded(px(10.))
+                    .rounded(px(crate::palette::RADIUS_CARD))
                     .bg(p.subtle)
                     .text_size(px(13.))
                     .line_height(relative(1.6))
@@ -2029,7 +2102,7 @@ impl AppView {
                         .id("rp:anno-copy-all")
                         .px(px(7.))
                         .h(px(22.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
                         .bg(p.hover)
                         .flex()
                         .items_center()
@@ -2074,7 +2147,7 @@ impl AppView {
                     .id(format!("rp:hl-card:{hl_id}"))
                     .p(px(10.))
                     .gap(px(6.))
-                    .rounded(px(10.))
+                    .rounded(px(crate::palette::RADIUS_CARD))
                     .bg(p.raised)
                     .border_1()
                     .border_color(p.border)
@@ -2223,7 +2296,7 @@ impl AppView {
                     .h(px(22.))
                     .px(px(7.))
                     .gap(px(4.))
-                    .rounded(px(11.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(p.subtle)
                     .items_center()
                     .text_size(px(11.5))
@@ -2318,7 +2391,7 @@ impl AppView {
                 .max_h(px(260.))
                 .p(px(6.))
                 .gap(px(2.))
-                .rounded(px(10.))
+                .rounded(px(crate::palette::RADIUS_CARD))
                 .bg(p.raised)
                 .border_1()
                 .border_color(p.border)
@@ -2390,20 +2463,60 @@ impl AppView {
         bar
     }
 
-    fn render_typography_popover(&self, cx: &mut Context<Self>) -> Div {
+    fn render_typography_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let fs = self.settings.reader_font_size;
         let lh = self.settings.reader_line_height;
         let rw = self.settings.reader_width.clone();
 
-        v_flex()
-            .absolute()
-            .top(px(56.))
-            .right(px(90.))
-            .w(px(236.))
+        // 026：弹层挂在阅读区自己的相对容器里，必须用阅读区本地宽度定位；
+        // 三栏模式下若误用整窗宽度会飞出 overflow_hidden 右侧。
+        let vh = self.viewport_h;
+        let sidebar = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.sidebar_spring.value.max(0.0)
+        };
+        let feed = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.content_w
+        };
+        let inspector = if self.inspector_collapsed {
+            0.0
+        } else {
+            self.inspector_spring.value.max(0.0)
+        };
+        let pane_w = crate::overlay_pos::pane_width(
+            self.viewport_w,
+            sidebar,
+            feed,
+            inspector,
+        );
+        let controls = if cfg!(target_os = "macos") {
+            14.0
+        } else {
+            14.0 + crate::WINDOW_CONTROLS_W
+        };
+        let desired_x = (pane_w - controls - 90.0 - 236.0).max(16.0);
+        let view = crate::overlay_pos::Rect::new(
+            0.0,
+            52.0,
+            pane_w,
+            (vh - 52.0 - 72.0).max(120.0),
+        );
+        let placed = crate::overlay_pos::clamp_into((desired_x, 56.0), (236.0, 340.0), view);
+        let max_h = placed.max_height.unwrap_or_else(|| {
+            crate::overlay_pos::height_from(view, placed.y).max(120.0)
+        });
+
+        let panel = v_flex()
+            .w_full()
+            .max_h(px(max_h))
+            .overflow_y_scrollbar()
             .p(px(12.))
             .gap(px(10.))
-            .rounded(px(12.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
@@ -2429,7 +2542,7 @@ impl AppView {
                                     .id("rp:fs-dec")
                                     .w(px(28.))
                                     .h(px(24.))
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(p.subtle)
                                     .flex()
                                     .items_center()
@@ -2448,7 +2561,7 @@ impl AppView {
                                     .id("rp:fs-inc")
                                     .w(px(28.))
                                     .h(px(24.))
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(p.subtle)
                                     .flex()
                                     .items_center()
@@ -2483,7 +2596,7 @@ impl AppView {
                                         .id(format!("rp:lh:{v}"))
                                         .px(px(7.))
                                         .h(px(24.))
-                                        .rounded(px(6.))
+                                        .rounded(px(crate::palette::RADIUS_CONTROL))
                                         .bg(if active { p.accent_soft } else { p.subtle })
                                         .text_size(px(11.5))
                                         .text_color(if active {
@@ -2545,7 +2658,16 @@ impl AppView {
                                 }),
                         ),
                     ),
-            )
+            );
+
+        // overflow_y_scrollbar 会包一层 Scrollable；绝对定位必须放在外层包装上，
+        // 否则滚动层本身仍在文档流里，弹层会被裁成不可见。
+        div()
+            .absolute()
+            .left(px(placed.x))
+            .top(px(placed.y))
+            .w(px(236.))
+            .child(panel)
     }
 }
 

@@ -58,7 +58,7 @@ impl AppView {
             .flex_shrink_0()
             .pl(px(10.0 + indent))
             .pr(px(10.))
-            .rounded(px(9.))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
             .bg(bg)
             .flex()
             .items_center()
@@ -133,7 +133,7 @@ impl AppView {
                 .h(px(28.))
                 .p(px(2.))
                 .gap(px(2.))
-                .rounded(px(14.))
+                .rounded(px(crate::palette::RADIUS_PILL))
                 .bg(crate::palette::sidebar_pill(&p, fullscreen))
                 .border_1()
                 .border_color(p.border)
@@ -213,9 +213,9 @@ impl AppView {
             let seg = h_flex()
                 .mx(px(10.))
                 .mb(px(8.))
-                .p(px(2.5))
+                .p(px(2.))
                 .h(px(30.))
-                .rounded(px(9.))
+                .rounded(px(10.))
                 .bg(crate::palette::seg_trough(&p))
                 .border_1()
                 .border_color(crate::palette::seg_trough_border(&p))
@@ -228,7 +228,7 @@ impl AppView {
                         .flex_1()
                         .h_full()
                         .gap(px(5.))
-                        .rounded(px(7.))
+                        .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
                         .bg(if is_clips {
                             crate::palette::seg_thumb(&p)
                         } else {
@@ -272,7 +272,7 @@ impl AppView {
                         .flex_1()
                         .h_full()
                         .gap(px(5.))
-                        .rounded(px(7.))
+                        .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
                         .bg(if !is_clips {
                             crate::palette::seg_thumb(&p)
                         } else {

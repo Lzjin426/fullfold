@@ -74,6 +74,36 @@ pub const FOLDER_COLORS: [u32; 8] = [
     0x64748B, // 石板灰
 ];
 
+// ---------- 递进式同心圆角（004） ----------
+//
+// 所有嵌套容器按 `内圆角 = 外圆角 − 内边距` 递进，并落在 4px 网格上：
+// 弹窗 20 + pad 8 → 内卡 12 + pad 4 → 控件 8；侧栏凹槽 10 + pad 2 → 滑块 8。
+// 胶囊与圆形仍使用 999（渲染层按全圆角处理），不参与递进。
+
+/// 大弹窗 / 设置窗外壳。
+pub const RADIUS_DIALOG: f32 = 20.0;
+/// 卡片、通知卡内层。
+pub const RADIUS_CARD: f32 = 12.0;
+/// 按钮、输入框、分段滑块等交互控件。
+pub const RADIUS_CONTROL: f32 = 8.0;
+/// 小组件、标签、色块。
+pub const RADIUS_CHIP: f32 = 6.0;
+/// 顶部 Toast。
+pub const RADIUS_TOAST: f32 = 14.0;
+/// 右上角持久通知卡。
+pub const RADIUS_NOTIFICATION: f32 = 16.0;
+/// 胶囊 / 圆形（渲染层按全圆角处理）。
+pub const RADIUS_PILL: f32 = 999.0;
+
+/// 计算与外层同心的内层圆角：`r = R - p`，下限 4px，并按 4px 网格取整。
+///
+/// 内层不会大于外层；当外层本身小于 4px 时返回 4px 下限。
+pub fn concentric_radius(outer: f32, pad: f32) -> f32 {
+    let raw = (outer - pad).max(4.0).min(outer.max(4.0));
+    // 向下取整到 4px 网格，保证内层既与外层同心又绝不超过外层。
+    ((raw / 4.0).floor() * 4.0).max(4.0)
+}
+
 fn c(v: u32) -> Hsla {
     rgb(v).into()
 }
@@ -294,4 +324,32 @@ pub fn folder_color(id: &str) -> Hsla {
         h = h.wrapping_mul(131).wrapping_add(b as u32);
     }
     c(FOLDER_COLORS[(h as usize) % FOLDER_COLORS.len()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::concentric_radius;
+
+    #[test]
+    fn concentric_radius_follows_outer_minus_padding() {
+        // 弹窗 20 + pad 8 → 内卡 12；内卡 12 + pad 4 → 控件 8。
+        assert_eq!(concentric_radius(20.0, 8.0), 12.0);
+        assert_eq!(concentric_radius(12.0, 4.0), 8.0);
+        // 侧栏凹槽 10 + pad 2 → 滑块 8。
+        assert_eq!(concentric_radius(10.0, 2.0), 8.0);
+        // 下限 4：内层不出现 0/负圆角。
+        assert_eq!(concentric_radius(16.0, 16.0), 4.0);
+        assert_eq!(concentric_radius(8.0, 20.0), 4.0);
+    }
+
+    #[test]
+    fn concentric_radius_stays_on_four_px_grid_and_never_exceeds_outer() {
+        for outer in [12.0f32, 14.0, 16.0, 20.0] {
+            for pad in [0.0f32, 2.0, 4.0, 6.0, 8.0, 10.0, 14.0] {
+                let r = concentric_radius(outer, pad);
+                assert!((r - 4.0).abs() < 0.01 || ((r / 4.0).round() * 4.0 - r).abs() < 0.01);
+                assert!(r <= outer.max(4.0));
+            }
+        }
+    }
 }

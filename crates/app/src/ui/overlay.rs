@@ -574,7 +574,7 @@ impl AppView {
                                 .relative()
                                 .w(px(panel_w))
                                 .h(px(panel_h))
-                                .rounded(px(16.))
+                                .rounded(px(crate::palette::RADIUS_DIALOG))
                                 .bg(p.raised)
                                 .border_1()
                                 .border_color(p.card_border)
@@ -793,7 +793,7 @@ impl AppView {
                             v_flex()
                                 .relative()
                                 .w(px(380.))
-                                .rounded(px(16.))
+                                .rounded(px(crate::palette::RADIUS_DIALOG))
                                 .bg(p.raised)
                                 .border_1()
                                 .border_color(p.border)
@@ -1063,29 +1063,42 @@ impl AppView {
         let cm = self.context_menu.clone()?;
         let p = self.palette;
         let menu_w = 224.0f32;
+        // 预估高度只用于「避开视窗底部」的定位；实际展示高度由可用空间决定，
+        // 不再用估算值反向截短菜单。标签区不在右键菜单里，因此只计文件夹。
         let est_h = match &cm.kind {
-            ContextMenuKind::Item(_) => 320.0,
-            ContextMenuKind::Folder { .. } => 160.0,
+            ContextMenuKind::Item(_) => context_menu_est_h(
+                self.folders.len(),
+                self.nav != NavSel::Trash && !self.folders.is_empty(),
+                self.nav == NavSel::Trash,
+            ),
+            ContextMenuKind::Folder { .. } => 176.0,
             ContextMenuKind::Tag(_) => 60.0,
             ContextMenuKind::TrashNav => 60.0,
         };
-        let x = cm
-            .pos
-            .x
-            .as_f32()
-            .clamp(8.0, (self.viewport_w - menu_w - 8.0).max(8.0));
-        let y = cm
-            .pos
-            .y
-            .as_f32()
-            .clamp(8.0, (self.viewport_h - est_h - 8.0).max(8.0));
+        // 026：右键菜单也进四边 16px 安全区；内容超高时限高滚动。
+        let placed = crate::overlay_pos::clamp_into(
+            (cm.pos.x.as_f32(), cm.pos.y.as_f32()),
+            (menu_w, est_h),
+            crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h),
+        );
+        let x = placed.x;
+        let y = placed.y;
+        let max_h = placed.max_height.unwrap_or_else(|| {
+            crate::overlay_pos::height_from(
+                crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h),
+                y,
+            )
+            .max(80.0)
+        });
 
         let mut panel = v_flex()
             .id("ctx-menu")
             .w(px(menu_w))
+            .max_h(px(max_h))
+            .overflow_y_scrollbar()
             .p(px(6.))
             .gap(px(2.))
-            .rounded(px(12.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
@@ -1566,9 +1579,10 @@ impl AppView {
                 .child(
                     v_flex()
                         .w(px(372.))
+                        .max_h(px((self.viewport_h - 32.0).max(180.0)))
                         .p(px(20.))
                         .gap(px(12.))
-                        .rounded(px(14.))
+                        .rounded(px(crate::palette::RADIUS_DIALOG))
                         .bg(p.raised)
                         .border_1()
                         .border_color(p.border)
@@ -1579,20 +1593,31 @@ impl AppView {
                         .mt(px(8.0 * (1.0 - prog)))
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_size(px(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .child(title),
                         )
-                        .children(subtitle.map(|sub| {
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(p.text_secondary)
-                                .child(sub)
-                        }))
-                        .children(input.map(|inp| Input::new(&inp)))
+                        // 026：标题与按钮常驻，中间内容区独立滚动。
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .max_h(px((self.viewport_h - 150.0).max(80.0)))
+                                .overflow_y_scrollbar()
+                                .gap(px(12.))
+                                .children(subtitle.map(|sub| {
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_secondary)
+                                        .child(sub)
+                                }))
+                                .children(input.map(|inp| Input::new(&inp))),
+                        )
                         .child(
                             h_flex()
+                                .flex_shrink_0()
                                 .pt(px(4.))
                                 .gap(px(8.))
                                 .justify_end()
@@ -1709,7 +1734,7 @@ impl AppView {
             .w(px(440.))
             .p(px(24.))
             .gap(px(12.))
-            .rounded(px(16.))
+            .rounded(px(crate::palette::RADIUS_DIALOG))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
@@ -1933,5 +1958,44 @@ impl AppView {
                         .child(msg),
                 ),
         )
+    }
+}
+
+
+/// 右键菜单的实际渲染项高度估算：顶部 6 行动作、可选文件夹区、底部分隔与动作。
+/// 仅用于贴边定位，不用于限制真实高度。
+fn context_menu_est_h(folder_count: usize, has_folder_section: bool, trash: bool) -> f32 {
+    let mut h = 240.0;
+    if has_folder_section {
+        h += 24.0 + folder_count.min(5) as f32 * 26.0;
+    }
+    h + if trash { 64.0 } else { 32.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::context_menu_est_h;
+
+    #[::core::prelude::v1::test]
+    fn empty_folder_menu_estimate_never_caps_large_window() {
+        let est = context_menu_est_h(0, false, false);
+        assert!(est < 400.0, "0 文件夹时估算不应异常膨胀：{est}");
+        // 900 高窗口、光标 y=100：可用高度 784，绝不能被 220/估算值截断。
+        let available = crate::overlay_pos::height_from(
+            crate::overlay_pos::Rect::new(0.0, 0.0, 900.0, 900.0),
+            100.0,
+        );
+        assert_eq!(available, 784.0);
+        assert!(available > est);
+    }
+
+    #[::core::prelude::v1::test]
+    fn folder_section_grows_with_visible_rows() {
+        assert!(context_menu_est_h(5, true, false) > context_menu_est_h(0, false, false));
+        assert_eq!(
+            context_menu_est_h(5, true, false),
+            context_menu_est_h(50, true, false),
+            "文件夹列表封顶 5 行估算"
+        );
     }
 }

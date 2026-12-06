@@ -155,7 +155,7 @@ fn reserved_target_card(
 ) -> Div {
     v_flex()
         .min_w(px(0.))
-        .rounded(px(11.))
+        .rounded(px(crate::palette::RADIUS_CARD))
         .bg(p.subtle)
         .border_1()
         .border_color(p.divider)
@@ -409,7 +409,7 @@ impl AppView {
                             .id("set:close")
                             .w(px(26.))
                             .h(px(26.))
-                            .rounded(px(7.))
+                            .rounded(px(crate::palette::RADIUS_CONTROL))
                             .bg(alpha_mul(p.hover, close_hover))
                             .flex()
                             .items_center()
@@ -463,9 +463,9 @@ impl AppView {
                         .child(
                             h_flex()
                                 .relative()
-                                .w(px(668.))
-                                .h(px(600.))
-                                .rounded(px(16.))
+                                .w(px(668.0f32.min((self.viewport_w - 32.0).max(320.0))))
+                                .h(px(600.0f32.min((self.viewport_h - 32.0).max(320.0))))
+                                .rounded(px(crate::palette::RADIUS_DIALOG))
                                 .overflow_hidden()
                                 .bg(p.raised)
                                 .border_1()
@@ -519,7 +519,7 @@ impl AppView {
         };
 
         let status_card = v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -579,7 +579,7 @@ impl AppView {
         let code_for_copy = code.clone();
 
         let pair_card = v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -700,7 +700,7 @@ impl AppView {
         let ext_dir_for_click = ext_dir.clone();
 
         let guide_card = v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -723,7 +723,7 @@ impl AppView {
                                 .id("set:ext:open-dir")
                                 .h(px(26.))
                                 .px(px(9.))
-                                .rounded(px(7.))
+                                .rounded(px(crate::palette::RADIUS_CONTROL))
                                 .bg(if ext_open_hover > 0.01 {
                                     p.hover
                                 } else {
@@ -784,8 +784,8 @@ impl AppView {
 
         // 1. 主题模式
         let mut theme_seg = h_flex()
-            .p(px(3.))
-            .rounded(px(9.))
+            .p(px(2.))
+            .rounded(px(10.))
             .bg(p.raised)
             .border_1()
             .border_color(p.divider)
@@ -802,7 +802,7 @@ impl AppView {
                     .id(id)
                     .px(px(12.))
                     .h(px(26.))
-                    .rounded(px(6.))
+                    .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
                     .bg(if active { p.accent } else { transparent() })
                     .flex()
                     .items_center()
@@ -827,7 +827,7 @@ impl AppView {
         }
 
         let theme_card = v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -915,8 +915,8 @@ impl AppView {
                     )
                     .child({
                         let mut seg = h_flex()
-                            .p(px(3.))
-                            .rounded(px(9.))
+                            .p(px(2.))
+                            .rounded(px(10.))
                             .bg(p.raised)
                             .border_1()
                             .border_color(p.divider)
@@ -931,7 +931,7 @@ impl AppView {
                                     .id(id)
                                     .px(px(14.))
                                     .h(px(26.))
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
                                     .bg(if active { p.accent } else { transparent() })
                                     .flex()
                                     .items_center()
@@ -961,7 +961,7 @@ impl AppView {
 
         let reset_hover = self.hover_value("set:layout:reset");
         let layout_card = h_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -990,7 +990,7 @@ impl AppView {
                     .id("set:layout:reset")
                     .h(px(28.))
                     .px(px(11.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .bg(if reset_hover > 0.01 { p.hover } else { p.raised })
                     .border_1()
                     .border_color(p.border)
@@ -1088,7 +1088,7 @@ impl AppView {
                 .id(id)
                 .h(px(28.))
                 .px(px(11.))
-                .rounded(px(7.))
+                .rounded(px(crate::palette::RADIUS_CONTROL))
                 .bg(bg)
                 .border_1()
                 .border_color(if primary { transparent() } else { p.border })
@@ -1101,7 +1101,7 @@ impl AppView {
         };
 
         v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -1285,7 +1285,7 @@ impl AppView {
         let rw = self.settings.reader_width.clone();
 
         let controls = v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -1322,7 +1322,7 @@ impl AppView {
                                     .id("set:rd:fs-dec")
                                     .w(px(28.))
                                     .h(px(26.))
-                                    .rounded(px(7.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(p.raised)
                                     .border_1()
                                     .border_color(p.border)
@@ -1355,7 +1355,7 @@ impl AppView {
                                     .id("set:rd:fs-inc")
                                     .w(px(28.))
                                     .h(px(26.))
-                                    .rounded(px(7.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(p.raised)
                                     .border_1()
                                     .border_color(p.border)
@@ -1400,8 +1400,8 @@ impl AppView {
                     )
                     .child({
                         let mut seg = h_flex()
-                            .p(px(3.))
-                            .rounded(px(9.))
+                            .p(px(2.))
+                            .rounded(px(10.))
                             .bg(p.raised)
                             .border_1()
                             .border_color(p.divider)
@@ -1417,7 +1417,7 @@ impl AppView {
                                     .id(id)
                                     .px(px(12.))
                                     .h(px(26.))
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
                                     .bg(if active { p.accent } else { transparent() })
                                     .flex()
                                     .items_center()
@@ -1469,8 +1469,8 @@ impl AppView {
                     )
                     .child({
                         let mut seg = h_flex()
-                            .p(px(3.))
-                            .rounded(px(9.))
+                            .p(px(2.))
+                            .rounded(px(10.))
                             .bg(p.raised)
                             .border_1()
                             .border_color(p.divider)
@@ -1486,7 +1486,7 @@ impl AppView {
                                     .id(id)
                                     .px(px(12.))
                                     .h(px(26.))
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
                                     .bg(if active { p.accent } else { transparent() })
                                     .flex()
                                     .items_center()
@@ -1515,7 +1515,7 @@ impl AppView {
             );
 
         let preview_card = v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -1579,7 +1579,7 @@ impl AppView {
 
         // ---- 目标 1：Quiet.md（已内置可用，可展开配置） ----
         let quiet_card = v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -1591,7 +1591,7 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .rounded(px(7.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .bg(alpha_mul(p.hover, head_hover))
                     .child(
                         v_flex()
@@ -1704,7 +1704,7 @@ impl AppView {
                                         .id("set:conn:clear-quiet")
                                         .h(px(26.))
                                         .px(px(10.))
-                                        .rounded(px(7.))
+                                        .rounded(px(crate::palette::RADIUS_CONTROL))
                                         .bg(if clear_hover > 0.01 { p.hover } else { p.raised })
                                         .border_1()
                                         .border_color(p.border)
@@ -1798,7 +1798,7 @@ impl AppView {
 
         // 名称/路径与操作按钮同一行，保持连接中心清爽。
         let lib_card = h_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)
@@ -1838,7 +1838,7 @@ impl AppView {
                                 .id("set:conn:open-lib")
                                 .h(px(28.))
                                 .px(px(11.))
-                                .rounded(px(7.))
+                                .rounded(px(crate::palette::RADIUS_CONTROL))
                                 .bg(if open_lib_hover > 0.01 {
                                     p.hover
                                 } else {
@@ -1875,7 +1875,7 @@ impl AppView {
                             .id("set:conn:switch-lib")
                             .h(px(28.))
                             .px(px(11.))
-                            .rounded(px(7.))
+                            .rounded(px(crate::palette::RADIUS_CONTROL))
                             .bg(if switch_lib_hover > 0.01 {
                                 p.hover
                             } else {
@@ -1914,7 +1914,7 @@ impl AppView {
         let copy_hover = self.hover_value("set:conn:copy-skill");
         let recheck_hover = self.hover_value("set:conn:recheck");
         let cli_card = v_flex()
-            .rounded(px(11.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider)

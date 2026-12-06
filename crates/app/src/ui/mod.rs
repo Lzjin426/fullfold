@@ -3,6 +3,7 @@ pub mod content;
 pub mod empty_state;
 pub mod skeleton;
 pub mod inspector;
+pub mod notifications;
 pub mod onboarding;
 pub mod overlay;
 pub mod quiet_modal;
