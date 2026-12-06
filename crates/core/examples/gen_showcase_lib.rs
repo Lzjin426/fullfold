@@ -306,7 +306,7 @@ fn main() {
         (&gal_bot, "海滨植物与鹦鹉螺博物手绘", vec!["插画", "配色"], &g_ui.id, false),
         (&cover_typo, "瑞士现代主义几何网格构图", vec!["排版", "配色"], &g_ui.id, false),
         (&cover_arch, "阳极氧化铝与棱镜工作台", vec!["极简", "玻璃质感"], &g_arch.id, false),
-        (&gal_beach, "夏日像素沙滩与海平线", vec!["像素风", "蓝调"], &g_coast.id, true),
+        (&gal_beach, "冰川丝绒柔光渐层", vec!["极简", "蓝调", "配色"], &g_ui.id, true),
     ];
 
     for (path, title, tags, folder_id, fav) in gallery_specs {
