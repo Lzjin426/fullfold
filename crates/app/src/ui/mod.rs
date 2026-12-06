@@ -1,5 +1,6 @@
 pub mod content;
 pub mod inspector;
+pub mod onboarding;
 pub mod overlay;
 pub mod quiet_modal;
 pub mod reader_pane;
