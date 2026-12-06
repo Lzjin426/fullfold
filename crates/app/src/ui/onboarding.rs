@@ -65,6 +65,9 @@ impl AppView {
     }
 
     fn onboarding_open_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.welcome.as_ref().is_some_and(|w| w.busy) {
+            return;
+        }
         if let Some(w) = &mut self.welcome {
             w.busy = true;
             w.error = None;
@@ -80,65 +83,6 @@ impl AppView {
         let p = self.palette;
         let dark = p.is_dark;
 
-        let brand_bg = if dark {
-            hsla(0., 0., 0.08, 0.64)
-        } else {
-            hsla(0., 0., 1., 0.78)
-        };
-        let brand_border = if dark {
-            hsla(0., 0., 1., 0.12)
-        } else {
-            hsla(0., 0., 0., 0.06)
-        };
-        let brand_text = if dark {
-            hsla(0., 0., 0.96, 1.0)
-        } else {
-            hsla(0., 0., 0.11, 1.0)
-        };
-
-        // macOS 避开系统红绿灯安全区；Windows 顶部 20px 即可。
-        #[cfg(target_os = "macos")]
-        let (brand_top, brand_left) = (44.0, 22.0);
-        #[cfg(not(target_os = "macos"))]
-        let (brand_top, brand_left) = (20.0, 22.0);
-
-        let brand = h_flex()
-            .absolute()
-            .top(px(brand_top))
-            .left(px(brand_left))
-            .gap(px(9.))
-            .items_center()
-            .pl(px(6.))
-            .pr(px(11.))
-            .py(px(5.))
-            .rounded(px(9.))
-            .bg(brand_bg)
-            .border_1()
-            .border_color(brand_border)
-            .child(
-                div()
-                    .size(px(20.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(linear_gradient(
-                        135.0,
-                        linear_color_stop(p.accent, 0.0),
-                        linear_color_stop(rgb(0x64A8FF), 1.0),
-                    ))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(white())
-                    .child("F"),
-            )
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(brand_text)
-                    .child("Fullfold"),
-            );
         let scrim = if dark {
             linear_gradient(
                 0.0,
@@ -190,7 +134,6 @@ impl AppView {
             .flex_shrink_0()
             .overflow_hidden()
             .child(img(hero_image(dark)).size_full().object_fit(ObjectFit::Cover))
-            .child(brand)
             .child(copy)
     }
 
@@ -256,6 +199,7 @@ impl AppView {
 
         let mut main = v_flex()
             .w_full()
+            .max_w(px(440.))
             .gap(px(22.))
             .child(
                 v_flex()
@@ -442,11 +386,13 @@ impl AppView {
             .pb(px(26.))
             .pl(px(46.))
             .pr(px(46.))
+            .gap(px(16.))
             .child(
                 v_flex()
                     .flex_1()
                     .w_full()
                     .min_h(px(0.))
+                    .items_center()
                     .justify_center()
                     .child(main),
             )
