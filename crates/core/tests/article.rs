@@ -310,8 +310,8 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     );
     assert!(quiet.xml.contains("<img src=\".assets/"), "{}", quiet.xml);
     assert!(
-        quiet.xml.contains("<cite>https://example.com/post</cite>"),
-        "{}",
+        quiet.xml.contains("<a href=\"https://example.com/post\">https://example.com/post</a>"),
+        "来源应是可点击链接：{}",
         quiet.xml
     );
     assert!(

@@ -1,0 +1,329 @@
+//! 面向 Quiet 的 Markdown 导出内容质量：10 类网页内容逐项锁定。
+
+use fullfold_core::{
+    Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Filter, Fullfold,
+    Highlight, ItemKind, Patch, QuietMarkdownExport, Sort,
+};
+
+const RICH_MARKDOWN: &str = r#"# 富文本标题
+
+## 行内与块级公式
+
+中文公式$E=mc^2$紧邻汉字。
+
+$$
+a=1
+b=2$$
+
+$$
+\begin{aligned}x&=1\\alpha y&=2\end{aligned}
+$$
+
+## 表格
+
+| 命令 | 说明 |
+| --- | --- |
+| `a | b` | 管道 |
+| `x ｜ y` | 全角 |
+
+## 代码
+
+    第一行 echo
+    第二行 log
+
+## HTML 残留
+
+<details><summary>更多</summary>细节 &amp; 其他 &nbsp; 文本 E=mc<sup>2</sup></details>
+
+-------
+
+自动链接 <https://example.com/a_(b)>
+
+引用式 [文字][ref]
+
+[ref]: https://example.com/target
+
+wiki 引用 [[不存在页面]] 结束
+"#;
+
+fn rich_payload() -> CapturePayload {
+    CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/a_(b)".into(),
+            title: "富文本标题".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: RICH_MARKDOWN.into(),
+            html: "<p>富文本标题</p>".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn export_rich(include_highlights: bool) -> QuietMarkdownExport {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let mut payload = rich_payload();
+    payload.article.as_mut().unwrap().markdown = RICH_MARKDOWN.to_string();
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    // 高亮故意乱序写入，导出时应按 start 排序。
+    backend
+        .patch(
+            &id,
+            &Patch {
+                tags: Some(vec!["算法".into(), "测试".into()]),
+                note: Some("备注第一行\n# 不该是标题\n- 不该是列表".into()),
+                highlights: Some(vec![
+                    Highlight {
+                        id: "hl_2".into(),
+                        start: 120,
+                        end: 130,
+                        quote: "[!NOTE] 第二段引文\n[[也不存在]]".into(),
+                        color: "yellow".into(),
+                        note: "批注第二行\n# 续行不是标题".into(),
+                        created_at: 2,
+                    },
+                    Highlight {
+                        id: "hl_1".into(),
+                        start: 10,
+                        end: 20,
+                        quote: "💡 第一段引文".into(),
+                        color: "green".into(),
+                        note: String::new(),
+                        created_at: 1,
+                    },
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.kind, ItemKind::Article);
+    assert_eq!(item.tags, vec!["测试".to_string(), "算法".to_string()]);
+    backend.export_quiet_markdown(&id, include_highlights).unwrap()
+}
+
+fn assert_no_wiki_link(markdown: &str) {
+    let bytes = markdown.as_bytes();
+    for (idx, _) in markdown.match_indices("[[") {
+        let mut from = idx.saturating_sub(12);
+        while !markdown.is_char_boundary(from) {
+            from += 1;
+        }
+        let mut to = (idx + 12).min(markdown.len());
+        while !markdown.is_char_boundary(to) {
+            to -= 1;
+        }
+        assert!(
+            idx > 0 && bytes[idx - 1] == b'\\',
+            "未中和的 wiki 链接：…{}…",
+            &markdown[from..to]
+        );
+    }
+}
+
+#[test]
+fn quiet_markdown_survives_every_content_kind() {
+    let export = export_rich(true);
+    let md = &export.markdown;
+
+    // 1) [[…]] 全部中和（否则 Quiet 会 not_found 中止整篇导入）
+    assert!(md.contains("\\[[不存在页面]]"), "{md}");
+    assert_no_wiki_link(md);
+
+    // 2) 块级公式末行的闭合 $$ 拆到独立行
+    assert!(md.contains("$$\na=1\nb=2\n$$"), "{md}");
+    // 3) 矩阵 \\ 紧跟字母命令补空格
+    assert!(md.contains("\\\\ alpha"), "{md}");
+    // 4) 行内公式紧邻汉字补安全空格
+    assert!(md.contains("中文公式 $E=mc^2$ 紧邻汉字"), "{md}");
+
+    // 5) 表格单元格里的竖线补转义（列数不变）
+    assert!(md.contains("`a \\| b`"), "{md}");
+    assert!(md.contains("`x \\| y`"), "{md}");
+    let row = md
+        .lines()
+        .find(|line| line.contains("`a \\| b`"))
+        .expect("表格行");
+    let pipes = row
+        .as_bytes()
+        .iter()
+        .enumerate()
+        .filter(|(idx, byte)| **byte == b'|' && (*idx == 0 || row.as_bytes()[idx - 1] != b'\\'))
+        .count();
+    assert_eq!(pipes, 3, "表格行应保持 2 列：{row}");
+
+    // 6) 4 空格缩进代码块转围栏
+    assert!(md.contains("```\n第一行 echo\n第二行 log\n```"), "{md}");
+
+    // 7) <details>/<sup>/实体 收敛成可读 Markdown
+    assert!(md.contains("**更多**"), "{md}");
+    assert!(md.contains("细节 & 其他"), "{md}");
+    assert!(!md.contains("&amp;"), "{md}");
+    assert!(!md.contains("<details"), "{md}");
+    assert!(!md.contains("<sup>"), "{md}");
+
+    // 8) 分隔线归一到 ---（Quiet 只认 3 个连字符）
+    assert!(!md.contains("-------"), "{md}");
+    assert!(md.contains("\n---\n"), "{md}");
+
+    // 9) 自动链接与引用式链接都变成行内链接；含 ) 的目标要编码
+    assert!(md.contains("(https://example.com/a_%28b%29)"), "{md}");
+    assert!(md.contains("[文字](https://example.com/target)"), "{md}");
+    assert!(!md.contains("[ref]:"), "{md}");
+
+    // 10) 元信息：标签 + 剪藏日期 + 原文链接
+    assert!(md.contains("标签：测试、算法"), "{md}");
+    assert!(md.contains("剪藏：20"), "{md}");
+    assert!(md.contains("原文：["), "{md}");
+
+    // 高亮按 start 排序、Callout 被中和、续行不污染大纲
+    let first = md.find("第一段引文").unwrap();
+    let second = md.find("第二段引文").unwrap();
+    assert!(first < second, "高亮应按 start 排序：{md}");
+    assert!(md.contains("> \u{200b}💡 第一段引文"), "{md}");
+    assert!(md.contains("> \\[!NOTE] 第二段引文"), "{md}");
+    assert!(md.contains("\\[[也不存在]]"), "{md}");
+    assert!(md.contains("\\# 续行不是标题"), "{md}");
+
+    // 备注里的块语法被转义
+    assert!(md.contains("## 备注"), "{md}");
+    assert!(md.contains("\\# 不该是标题"), "{md}");
+    assert!(md.contains("\\- 不该是列表"), "{md}");
+
+    // 正文标题整体降级，避免与上方章节倒挂
+    assert!(!md.contains("\n# 富文本标题"), "{md}");
+    assert!(md.contains("## 富文本标题"), "{md}");
+    assert!(md.contains("### 行内与块级公式"), "{md}");
+}
+
+#[test]
+fn quiet_markdown_skips_highlights_when_disabled() {
+    let export = export_rich(false);
+    assert!(!export.markdown.contains("划词高亮与批注"), "{}", export.markdown);
+    assert!(!export.markdown.contains("第一段引文"), "{}", export.markdown);
+}
+
+#[test]
+fn quiet_markdown_falls_back_on_empty_body() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/empty".into(),
+            title: "空正文".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: String::new(),
+            html: String::new(),
+            text: "这是一段摘要".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let export = backend.export_quiet_markdown(&id, true).unwrap();
+    let md = &export.markdown;
+    assert!(!md.trim().is_empty(), "空正文不应写出空白文档");
+    assert!(md.contains("未提取到文字内容"), "{md}");
+    assert!(md.contains("https://example.com/empty"), "{md}");
+}
+
+#[test]
+fn quiet_xml_keeps_quiet_docxml_shapes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/xml".into(),
+            title: "XML 形态".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: concat!(
+                "# 标题\n\n",
+                "- [ ] 待办甲\n- [x] 待办乙\n\n",
+                "```rust\nfn main() {}\n```\n\n",
+                "行内 $a^2$ 公式\n\n",
+                "$$\nx=1\ny=2\n$$\n\n",
+                "![](https://cdn.example.com/a.png)\n\n",
+                "段落文字 ![图](https://cdn.example.com/b.png) 收尾\n"
+            )
+            .into(),
+            html: "<p>标题</p>".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(vec![Highlight {
+                    id: "hl".into(),
+                    start: 0,
+                    end: 2,
+                    quote: "引文".into(),
+                    color: "yellow".into(),
+                    note: "批注".into(),
+                    created_at: 1,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let quiet = backend.export_quiet(&id).unwrap();
+    let xml = &quiet.xml;
+    assert!(xml.contains("<latex>a^2</latex>"), "{xml}");
+    assert!(xml.contains("<latex>\nx=1\ny=2\n</latex>"), "{xml}");
+    assert!(xml.contains("<pre lang=\"rust\"><code>"), "{xml}");
+    assert!(xml.contains("<checkbox done=\"false\">"), "{xml}");
+    assert!(xml.contains("<checkbox done=\"true\">"), "{xml}");
+    assert!(
+        xml.contains("<a href=\"https://example.com/xml\">"),
+        "来源要用可点击链接：{xml}"
+    );
+    assert!(xml.contains("划词高亮与批注"), "{xml}");
+    assert!(xml.contains("批注：批注"), "{xml}");
+    // 图片必须是块级元素，不能嵌在 <p> 里
+    assert!(!xml.contains("<p><img"), "{xml}");
+    // 结构与 Quiet 的 docxml 解析兼容
+    let mut reader = quick_xml::Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(error) => panic!("Quiet XML 解析失败：{error}\n{xml}"),
+        }
+    }
+}
+
+#[test]
+fn quiet_markdown_export_is_searchable_after_rescan() {
+    // 清洗只影响导出文本，不影响库内正文与索引。
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let report = backend.save_capture(&rich_payload(), &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let export = backend.export_quiet_markdown(&id, true).unwrap();
+    assert!(export.title.contains("富文本标题"));
+    let mut filter = Filter::default();
+    filter.text = "紧邻汉字".into();
+    let page = backend.query(&filter, Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+}

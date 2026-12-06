@@ -9,6 +9,8 @@ use ammonia::Builder;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use url::Url;
 
+use crate::quiet_md;
+
 /// 正文进索引的最大字节数。
 pub(crate) const ARTICLE_TEXT_LIMIT: usize = 200 * 1024;
 
@@ -110,20 +112,74 @@ pub(crate) fn first_heading(markdown: &str) -> Option<String> {
     None
 }
 
-/// 把 Markdown 里的远程图片/链接地址替换成本地相对路径。
+/// 把 Markdown 里**图片**的远程地址替换成本地相对路径。
+///
+/// 只改 `![alt](dest)` 的目标，不碰普通超链接、HTML 属性与代码块里的示例，
+/// 避免把正文里的 `https://…` 文字或代码示例一起改掉。
 pub(crate) fn rewrite_markdown_urls(markdown: &str, mapping: &HashMap<String, String>) -> String {
+    if mapping.is_empty() {
+        return markdown.to_string();
+    }
     let mut keys: Vec<&String> = mapping.keys().filter(|key| !key.is_empty()).collect();
     keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
-    let mut out = markdown.to_string();
-    for remote in keys {
-        let local = &mapping[remote];
-        out = out.replace(&format!("](<{remote}>)"), &format!("](<{local}>)"));
-        out = out.replace(&format!("]({remote}"), &format!("]({local}"));
-        out = out.replace(&format!("<{remote}>"), &format!("<{local}>"));
-        out = out.replace(&format!("src=\"{remote}\""), &format!("src=\"{local}\""));
-        out = out.replace(&format!("src='{remote}'"), &format!("src='{local}'"));
+    let mut lines: Vec<String> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for raw_line in markdown.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fch, flen)) = fence {
+            lines.push(line.to_string());
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            lines.push(line.to_string());
+            continue;
+        }
+        lines.push(rewrite_image_dests(line, &mapping));
+    }
+    let mut out = lines.join("\n");
+    if markdown.ends_with('\n') {
+        out.push('\n');
     }
     out
+}
+
+fn rewrite_image_dests(line: &str, mapping: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    while i < line.len() {
+        if line[i..].starts_with("![") {
+            if let Some((alt, dest, end)) = parse_markdown_image(line, i) {
+                if let Some(local) = lookup_local(&dest, mapping) {
+                    out.push_str(&format!("![{alt}]({local})"));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&line[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
+fn lookup_local(dest: &str, mapping: &HashMap<String, String>) -> Option<String> {
+    let direct = mapping.get(dest);
+    if let Some(local) = direct {
+        return Some(local.clone());
+    }
+    let normalized = dest.replace('\\', "/");
+    mapping
+        .get(&normalized)
+        .or_else(|| {
+            dest.strip_prefix("files/")
+                .and_then(|rel| mapping.get(rel))
+        })
+        .cloned()
 }
 
 /// 快照文件位于条目的 `files/` 目录内，`img src` 必须相对它解析，
@@ -172,12 +228,19 @@ pub(crate) fn markdown_to_html(markdown: &str) -> String {
 }
 
 /// 生成 Quiet DocxXML 片段与需要复制的资源文件。
+///
+/// 产出遵循 Quiet 自己的 `docxml.rs` 读写规则：公式用 `<latex>`、代码块带
+/// `<pre lang="…">`、任务列表用 `<checkbox done="…">`、来源用可点击 `<a href>`，
+/// 图片一律作块级元素（不嵌在 `<p>` 里），并附带高亮批注。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn quiet_export(
     item_dir: &Path,
     title: &str,
     markdown: &str,
     source_url: Option<&str>,
     cover: Option<&str>,
+    highlights: &[crate::api::Highlight],
+    excerpt: Option<&str>,
 ) -> (String, Vec<PathBuf>) {
     let mut assets: Vec<PathBuf> = Vec::new();
     let mut asset_map: HashMap<String, String> = HashMap::new();
@@ -224,12 +287,34 @@ pub(crate) fn quiet_export(
     let mut in_image = false;
     let mut in_table_head = false;
     let mut table_body_open = false;
+    // 段落延迟打开：只含图片的段落要退化成块级图片。
+    let mut p_pending = false;
+    let mut p_open = false;
+    let mut task_stack: Vec<bool> = Vec::new();
+    let mut task_open = 0usize;
+    // 任何行内事件到来前先补齐 `<p>` 开头。
+    let ensure_p = |out: &mut String, pending: &mut bool, open: &mut bool| {
+        if *pending && !*open {
+            out.push_str("<p>");
+            *open = true;
+            *pending = false;
+        }
+    };
     for event in Parser::new_ext(markdown, Options::all()) {
         match event {
-            Event::Start(Tag::Paragraph) => out.push_str("<p>"),
-            Event::End(TagEnd::Paragraph) => out.push_str("</p>"),
+            Event::Start(Tag::Paragraph) => {
+                p_pending = true;
+            }
+            Event::End(TagEnd::Paragraph) => {
+                if p_open {
+                    out.push_str("</p>");
+                }
+                p_pending = false;
+                p_open = false;
+            }
             Event::Start(Tag::Heading { level, .. }) => {
                 out.push_str(&format!("<{level}>"));
+                p_pending = false;
             }
             Event::End(TagEnd::Heading(level)) => {
                 out.push_str(&format!("</{level}>"));
@@ -250,8 +335,28 @@ pub(crate) fn quiet_export(
                     out.push_str("</ul>");
                 }
             }
-            Event::Start(Tag::Item) => out.push_str("<li>"),
-            Event::End(TagEnd::Item) => out.push_str("</li>"),
+            Event::Start(Tag::Item) => {
+                out.push_str("<li>");
+                task_stack.push(false);
+            }
+            Event::End(TagEnd::Item) => {
+                if task_stack.pop().unwrap_or(false) {
+                    out.push_str("</checkbox>");
+                    task_open = task_open.saturating_sub(1);
+                }
+                out.push_str("</li>");
+            }
+            Event::TaskListMarker(done) => {
+                out.push_str(if done {
+                    "<checkbox done=\"true\">"
+                } else {
+                    "<checkbox done=\"false\">"
+                });
+                if let Some(last) = task_stack.last_mut() {
+                    *last = true;
+                }
+                task_open += 1;
+            }
             Event::Start(Tag::Table(_)) => {
                 table_body_open = false;
                 out.push_str("<table>");
@@ -280,51 +385,163 @@ pub(crate) fn quiet_export(
             Event::End(TagEnd::TableCell) => {
                 out.push_str(if in_table_head { "</th>" } else { "</td>" });
             }
-            Event::Start(Tag::Strong) => out.push_str("<strong>"),
+            Event::Start(Tag::Strong) => {
+                ensure_p(&mut out, &mut p_pending, &mut p_open);
+                out.push_str("<strong>");
+            }
             Event::End(TagEnd::Strong) => out.push_str("</strong>"),
-            Event::Start(Tag::Emphasis) => out.push_str("<em>"),
+            Event::Start(Tag::Emphasis) => {
+                ensure_p(&mut out, &mut p_pending, &mut p_open);
+                out.push_str("<em>");
+            }
             Event::End(TagEnd::Emphasis) => out.push_str("</em>"),
-            Event::Start(Tag::Strikethrough) => out.push_str("<s>"),
+            Event::Start(Tag::Strikethrough) => {
+                ensure_p(&mut out, &mut p_pending, &mut p_open);
+                out.push_str("<s>");
+            }
             Event::End(TagEnd::Strikethrough) => out.push_str("</s>"),
-            Event::Start(Tag::CodeBlock(_)) => out.push_str("<pre><code>"),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let lang = match kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '+' && c != '#')
+                        .to_string(),
+                    pulldown_cmark::CodeBlockKind::Indented => String::new(),
+                };
+                if lang.is_empty() {
+                    out.push_str("<pre><code>");
+                } else {
+                    out.push_str(&format!("<pre lang=\"{}\"><code>", escape_xml(&lang)));
+                }
+            }
             Event::End(TagEnd::CodeBlock) => out.push_str("</code></pre>"),
             Event::Start(Tag::Link { dest_url, .. }) => {
+                ensure_p(&mut out, &mut p_pending, &mut p_open);
                 out.push_str(&format!("<a href=\"{}\">", escape_xml(&dest_url)));
             }
             Event::End(TagEnd::Link) => out.push_str("</a>"),
             Event::Start(Tag::Image { dest_url, .. }) => {
                 in_image = true;
                 let src = image_src(&dest_url, &asset_map);
-                out.push_str(&format!("<img src=\"{}\"/>", escape_xml(&src)));
+                let img = format!("<img src=\"{}\"/>", escape_xml(&src));
+                // 图片一律作块级元素：Quiet 才能读成图片块，而不是段落里的行内节点。
+                if p_open {
+                    out.push_str("</p>");
+                    p_open = false;
+                }
+                out.push_str(&img);
+                p_pending = false;
             }
             Event::End(TagEnd::Image) => in_image = false,
-            Event::Text(text) if !in_image => out.push_str(&escape_xml(&text)),
+            Event::Text(text) if !in_image => {
+                ensure_p(&mut out, &mut p_pending, &mut p_open);
+                out.push_str(&escape_xml(&text));
+            }
             Event::Code(code) if !in_image => {
+                ensure_p(&mut out, &mut p_pending, &mut p_open);
                 out.push_str("<code>");
                 out.push_str(&escape_xml(&code));
                 out.push_str("</code>");
             }
-            Event::InlineMath(math) | Event::DisplayMath(math) if !in_image => {
-                out.push_str(&escape_xml(&math));
+            Event::InlineMath(math) if !in_image => {
+                ensure_p(&mut out, &mut p_pending, &mut p_open);
+                out.push_str(&format!(
+                    "<latex>{}</latex>",
+                    escape_xml(&math.replace("\r\n", "\n"))
+                ));
+            }
+            Event::DisplayMath(math) if !in_image => {
+                if p_open {
+                    out.push_str("</p>");
+                    p_open = false;
+                }
+                p_pending = false;
+                out.push_str(&format!(
+                    "<p align=\"center\"><latex>{}</latex></p>",
+                    escape_xml(&math.replace("\r\n", "\n"))
+                ));
             }
             Event::SoftBreak => out.push(' '),
-            Event::HardBreak => out.push_str("<br/>"),
-            Event::Rule => out.push_str("<hr/>"),
+            Event::HardBreak => {
+                ensure_p(&mut out, &mut p_pending, &mut p_open);
+                out.push_str("<br/>");
+            }
+            Event::Rule => {
+                if p_open {
+                    out.push_str("</p>");
+                    p_open = false;
+                }
+                p_pending = false;
+                out.push_str("<hr/>");
+            }
             Event::Html(_) | Event::InlineHtml(_) => {}
             _ => {}
         }
     }
+    let _ = task_open;
+
+    if highlights_selected(highlights) {
+        out.push_str("<h2>划词高亮与批注</h2>");
+        let mut ordered: Vec<&crate::api::Highlight> = highlights.iter().collect();
+        ordered.sort_by_key(|h| (h.start, h.end));
+        for hl in ordered {
+            let quote = hl.quote.replace("\r\n", "\n").replace('\r', "\n");
+            let quote = quote.trim();
+            let note = hl.note.replace("\r\n", "\n").replace('\r', "\n");
+            let note = note.trim();
+            if quote.is_empty() && note.is_empty() {
+                continue;
+            }
+            out.push_str("<blockquote>");
+            if !quote.is_empty() {
+                out.push_str("<p>");
+                out.push_str(&escape_xml(&quote.replace('\n', " ")));
+                out.push_str("</p>");
+            }
+            if !note.is_empty() {
+                out.push_str("<p>");
+                out.push_str(&escape_xml("批注："));
+                for (idx, line) in note.split('\n').enumerate() {
+                    if idx > 0 {
+                        out.push_str("<br/>");
+                    }
+                    out.push_str(&escape_xml(line));
+                }
+                out.push_str("</p>");
+            }
+            out.push_str("</blockquote>");
+        }
+    }
+
+    if let Some(ex) = excerpt.map(str::trim).filter(|s| !s.is_empty()) {
+        if markdown.trim().is_empty() {
+            out.push_str("<p>");
+            out.push_str(&escape_xml(&format!("摘要：{}", one_line(ex))));
+            out.push_str("</p>");
+        }
+    }
 
     if let Some(url) = source_url.map(str::trim).filter(|url| !url.is_empty()) {
-        out.push_str("<p><cite>");
+        out.push_str("<p><a href=\"");
         out.push_str(&escape_xml(url));
-        out.push_str("</cite></p>");
+        out.push_str("\">");
+        out.push_str(&escape_xml(url));
+        out.push_str("</a></p>");
     }
 
     (out, assets)
 }
 
+fn highlights_selected(highlights: &[crate::api::Highlight]) -> bool {
+    !highlights.is_empty()
+}
+
 /// 生成面向 `quiet import` 的 Markdown 文本与同级图片资源列表。
+///
+/// 输出前会把正文交给 `quiet_md` 做面向 Quiet 的清洗：中和 `[[…]]`、修块级公式、
+/// 保护表格与代码块、展开 HTML 残留，并按需补标签/日期/来源。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn quiet_markdown_article(
     item_dir: &Path,
@@ -333,6 +550,9 @@ pub(crate) fn quiet_markdown_article(
     source_url: Option<&str>,
     author: Option<&str>,
     published_at: Option<&str>,
+    tags: &[String],
+    added_at: Option<&str>,
+    excerpt: Option<&str>,
     cover: Option<&str>,
     note: &str,
     highlights: &[crate::api::Highlight],
@@ -369,58 +589,152 @@ pub(crate) fn quiet_markdown_article(
     let referenced: HashSet<String> = image_destinations(markdown).into_iter().collect();
     let mut out = String::new();
 
-    // 元信息引用块（来源链接 / 作者 / 日期）
+    // 元信息引用块（作者 / 日期 / 剪藏日期 / 标签 / 来源链接）
     let mut meta_parts: Vec<String> = Vec::new();
     if let Some(author) = author.map(str::trim).filter(|s| !s.is_empty()) {
-        meta_parts.push(format!("作者：{author}"));
+        meta_parts.push(format!("作者：{}", one_line(author)));
     }
     if let Some(date) = published_at.map(str::trim).filter(|s| !s.is_empty()) {
-        meta_parts.push(format!("日期：{date}"));
+        meta_parts.push(format!("日期：{}", one_line(date)));
+    }
+    if let Some(date) = capture_date(added_at) {
+        meta_parts.push(format!("剪藏：{date}"));
+    }
+    if !tags.is_empty() {
+        meta_parts.push(format!("标签：{}", tags.join("、")));
     }
     if let Some(url) = source_url.map(str::trim).filter(|s| !s.is_empty()) {
-        meta_parts.push(format!("原文：[{url}]({url})"));
+        let dest = quiet_md::escape_link_dest(url);
+        meta_parts.push(format!("原文：[{url}]({dest})"));
     }
     if !meta_parts.is_empty() {
         out.push_str("> ");
-        out.push_str(&meta_parts.join(" · "));
+        out.push_str(&quiet_md::defuse_callout(&meta_parts.join(" · ")));
         out.push_str("\n\n");
     }
 
+    // 标题层级：上方已有 h2 小节时，正文里的 h1 会倒挂，统一降级。
+    let mut heading_sections = false;
+
     if !note.trim().is_empty() {
+        heading_sections = true;
         out.push_str("## 备注\n\n");
-        out.push_str(note.trim());
+        out.push_str(&quiet_md::sanitize_quiet_block_text(note));
         out.push_str("\n\n");
     }
 
     if include_highlights && !highlights.is_empty() {
+        heading_sections = true;
         out.push_str("## 划词高亮与批注\n\n");
-        for hl in highlights {
-            let quote = hl.quote.trim().replace('\n', "\n> ");
+        let mut ordered: Vec<&crate::api::Highlight> = highlights.iter().collect();
+        ordered.sort_by_key(|h| (h.start, h.end));
+        for hl in ordered {
+            let quote = quiet_md::sanitize_quiet_annotation(&hl.quote);
             if !quote.is_empty() {
-                out.push_str(&format!("> {quote}\n"));
+                for (idx, line) in quote.split('\n').enumerate() {
+                    if line.trim().is_empty() {
+                        out.push_str(">\n");
+                    } else if idx == 0 {
+                        out.push_str(&format!("> {}\n", quiet_md::defuse_callout(line)));
+                    } else {
+                        out.push_str(&format!("> {}\n", quiet_md::escape_block_start(line)));
+                    }
+                }
+                out.push('\n');
             }
-            if !hl.note.trim().is_empty() {
-                out.push_str(&format!("\n批注：{}\n", hl.note.trim()));
+            let note = quiet_md::sanitize_quiet_annotation(&hl.note);
+            if !note.is_empty() {
+                for (idx, line) in note.split('\n').enumerate() {
+                    if idx == 0 {
+                        out.push_str(&format!("批注：{line}\n"));
+                    } else {
+                        out.push_str(&format!("{line}\n"));
+                    }
+                }
+                out.push('\n');
             }
-            out.push('\n');
         }
         out.push_str("---\n\n");
     }
 
-    if let Some(cover) = cover {
-        if !referenced.contains(cover) {
-            if let Some(local) = mapping.get(&cover.replace('\\', "/")) {
-                let alt = sanitize_image_alt(title);
-                out.push_str(&format!("![{alt}]({local})\n\n"));
-            }
-        }
+    let cleaned = {
+        let rewritten = rewrite_markdown_urls(markdown, &mapping);
+        let normalized = normalize_markdown_images_for_quiet(&rewritten);
+        quiet_md::prepare_quiet_markdown(&normalized)
+    };
+    let body_empty = cleaned.trim().is_empty();
+
+    let cover_block = match cover {
+        Some(cover) if !referenced.contains(cover) => mapping
+            .get(&cover.replace('\\', "/"))
+            .map(|local| format!("![{}]({})\n\n", sanitize_image_alt(title), local)),
+        _ => None,
+    };
+    if let Some(block) = &cover_block {
+        out.push_str(block);
     }
 
-    let rewritten = rewrite_markdown_urls(markdown, &mapping);
-    let normalized = normalize_markdown_images_for_quiet(&rewritten);
-    out.push_str(normalized.trim());
-    out.push('\n');
+    let demote = heading_sections
+        && first_heading_level(&cleaned).is_some_and(|level| level == 1);
+    let body = quiet_md::fix_heading_levels(&cleaned, title, demote);
+    let body = body.trim();
+    if !body.is_empty() {
+        out.push_str(body);
+        out.push('\n');
+    } else if body_empty {
+        // 纯图/提取失败的网页：不写空白文档，给摘要、来源与封面兜底。
+        out.push_str("（网页正文未提取到文字内容，已保留封面与来源）\n\n");
+        if let Some(ex) = excerpt.map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str(&format!("> 摘要：{}\n\n", one_line(ex)));
+        }
+        if let Some(url) = source_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let dest = quiet_md::escape_link_dest(url);
+            out.push_str(&format!("原文：[{url}]({dest})\n\n"));
+        }
+        if cover_block.is_none() {
+            out.push_str("（该页面没有封面图，请打开原文查看。）\n");
+        }
+    }
     (out, assets)
+}
+
+fn one_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn capture_date(added_at: Option<&str>) -> Option<String> {
+    let text = added_at?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Some(dt.format("%Y-%m-%d").to_string());
+    }
+    let head: String = text.chars().take(10).collect();
+    if head.len() == 10 && head.as_bytes().get(4) == Some(&b'-') {
+        return Some(head);
+    }
+    None
+}
+
+fn first_heading_level(markdown: &str) -> Option<usize> {
+    let mut fence: Option<(char, usize)> = None;
+    for line in markdown.lines() {
+        if let Some((fch, flen)) = fence {
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+        if let Some((level, _)) = quiet_md::heading_level(line) {
+            return Some(level);
+        }
+    }
+    None
 }
 
 /// 生成单图素材导出到 Quiet 的 Markdown 与图片资源。
@@ -553,7 +867,8 @@ fn sanitize_image_alt(alt: &str) -> String {
 fn opening_fence(line: &str) -> Option<(char, usize)> {
     let bytes = line.as_bytes();
     let mut i = 0;
-    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+    // 列表里缩进 >= 4 空格的围栏代码块也要认出来，否则会破坏里面的图片语法示例。
+    while i < bytes.len() && bytes[i] == b' ' {
         i += 1;
     }
     let ch = *bytes.get(i)? as char;
@@ -576,7 +891,7 @@ fn opening_fence(line: &str) -> Option<(char, usize)> {
 fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
     let bytes = line.as_bytes();
     let mut i = 0;
-    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+    while i < bytes.len() && bytes[i] == b' ' {
         i += 1;
     }
     let mut count = 0;
@@ -899,6 +1214,12 @@ mod tests {
         let md = "```md\n![](code1.jpg) ![](code2.jpg)\n```\n\n行内代码 `![](inline.jpg)` 保持不变\n\n| 列1 | 列2 |\n| --- | --- |\n| ![](t.jpg) | 文本 |";
         let got = normalize_markdown_images_for_quiet(md);
         assert_eq!(got, md);
+    }
+
+    #[test]
+    fn keeps_images_inside_list_indented_code_fences() {
+        let md = "1. 步骤：\n\n    ```md\n    ![](/tmp/a.jpg) ![](/tmp/b.jpg)\n    ```\n\n后文";
+        assert_eq!(normalize_markdown_images_for_quiet(md), md);
     }
 
     #[test]
