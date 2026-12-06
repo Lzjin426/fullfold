@@ -1,0 +1,296 @@
+//! 025 · 悬停延时与连续热区。
+//!
+//! 纯计时状态机，不依赖 GPUI：上层把指针进入/离开/按下与当前时刻喂进来，
+//! 由渲染层按 [`HoverIntent::open_key`] 决定是否显示提示。
+//!
+//! 规则（与 kubai-hover-timing 的「标签」档一致）：
+//! 1. 组内首次悬停等待 500ms 才展示；快速扫过一排按钮时不弹出。
+//! 2. 同组已有提示打开时，移到相邻触发器 0ms 原地切换文案。
+//! 3. 离开整组立即隐藏，并保留 400ms 宽限期；宽限期内再进入同组任意
+//!    触发器仍 0ms 立即弹出，超时恢复 500ms 等待。
+//! 4. 按下触发器时立刻隐藏提示，且指针移出该触发器前不再重弹。
+
+use std::time::{Duration, Instant};
+
+/// 首次悬停的等待时长。
+pub const DWELL: Duration = Duration::from_millis(500);
+/// 离开后的立即重开宽限期。
+pub const GRACE: Duration = Duration::from_millis(400);
+
+/// 指针进入一个触发器后，上层需要做什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnterAction {
+    /// 启动 500ms 等待；等待期间由帧时钟推进。
+    Wait,
+    /// 同组已有提示或仍在宽限期：立刻原地显示。
+    ShowNow,
+    /// 该触发器刚被按下，指针离开前保持静默。
+    Suppressed,
+}
+
+#[derive(Debug, Default)]
+pub struct HoverIntent {
+    group: Option<String>,
+    key: Option<String>,
+    entered_at: Option<Instant>,
+    open: Option<(String, String)>,
+    grace_group: Option<String>,
+    grace_until: Option<Instant>,
+    suppressed: Option<(String, String)>,
+}
+
+impl HoverIntent {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 指针进入 `group` 中的 `key`。返回上层应立即显示还是开始等待。
+    pub fn enter(&mut self, group: &str, key: &str, now: Instant) -> EnterAction {
+        // 指针换到别的触发器时，旧触发器的「按下静默」自动失效。
+        if self
+            .suppressed
+            .as_ref()
+            .is_some_and(|(g, k)| g != group || k != key)
+        {
+            self.suppressed = None;
+        }
+
+        let same = self.group.as_deref() == Some(group) && self.key.as_deref() == Some(key);
+        if !same {
+            self.group = Some(group.to_string());
+            self.key = Some(key.to_string());
+            self.entered_at = Some(now);
+        }
+
+        if self
+            .suppressed
+            .as_ref()
+            .is_some_and(|(g, k)| g == group && k == key)
+        {
+            self.open = None;
+            return EnterAction::Suppressed;
+        }
+
+        // 同组已有提示：相邻触发器 0ms 原地切换。
+        if let Some((open_group, _)) = &self.open {
+            if open_group == group {
+                self.open = Some((group.to_string(), key.to_string()));
+                return EnterAction::ShowNow;
+            }
+        }
+
+        // 刚离开同组、仍在 400ms 宽限期内：立即弹出。
+        if self.grace_group.as_deref() == Some(group)
+            && self.grace_until.is_some_and(|until| now <= until)
+        {
+            self.open = Some((group.to_string(), key.to_string()));
+            return EnterAction::ShowNow;
+        }
+
+        EnterAction::Wait
+    }
+
+    /// 指针离开 `key`。只有当前悬停的触发器才生效（避免相邻按钮的
+    /// 离开事件晚于新按钮的进入事件，把刚切换的提示误关掉）。
+    pub fn leave(&mut self, group: &str, key: &str, now: Instant) {
+        if self.group.as_deref() != Some(group) || self.key.as_deref() != Some(key) {
+            return;
+        }
+        if let Some((open_group, _)) = self.open.take() {
+            self.grace_group = Some(open_group);
+            self.grace_until = Some(now + GRACE);
+        }
+        if self
+            .suppressed
+            .as_ref()
+            .is_some_and(|(g, k)| g == group && k == key)
+        {
+            self.suppressed = None;
+        }
+        self.group = None;
+        self.key = None;
+        self.entered_at = None;
+    }
+
+    /// 按下当前触发器：立即隐藏并静默到指针离开。
+    pub fn press(&mut self) -> bool {
+        let Some(group) = self.group.clone() else {
+            return false;
+        };
+        let Some(key) = self.key.clone() else {
+            return false;
+        };
+        let had = self.open.take().is_some();
+        self.suppressed = Some((group, key));
+        had
+    }
+
+    /// 帧时钟推进：等待满 500ms 时打开当前悬停的提示。
+    /// 返回是否发生了状态变化（需要重绘）。
+    pub fn tick(&mut self, now: Instant) -> bool {
+        if self.open.is_some() {
+            return false;
+        }
+        let (Some(group), Some(key), Some(at)) = (&self.group, &self.key, self.entered_at) else {
+            return false;
+        };
+        if self
+            .suppressed
+            .as_ref()
+            .is_some_and(|(g, k)| g == group && k == key)
+        {
+            return false;
+        }
+        if now.saturating_duration_since(at) >= DWELL {
+            self.open = Some((group.clone(), key.clone()));
+            return true;
+        }
+        false
+    }
+
+    /// 是否仍在等待首次弹出的计时（上层据此保持帧时钟运行）。
+    pub fn pending(&self) -> bool {
+        if self.open.is_some() {
+            return false;
+        }
+        let (Some(group), Some(key), Some(_)) = (&self.group, &self.key, self.entered_at) else {
+            return false;
+        };
+        !self
+            .suppressed
+            .as_ref()
+            .is_some_and(|(g, k)| g == group && k == key)
+    }
+
+    /// 当前已打开提示的触发器 key。
+    pub fn open_key(&self) -> Option<&str> {
+        self.open.as_ref().map(|(_, k)| k.as_str())
+    }
+
+    /// 某触发器是否正显示提示。
+    #[cfg(test)]
+    pub fn is_open(&self, key: &str) -> bool {
+        self.open_key() == Some(key)
+    }
+
+    /// 是否处于按下后的静默态（用于测试）。
+    #[cfg(test)]
+    pub fn suppressed(&self) -> bool {
+        self.suppressed.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(base: Instant, ms: u64) -> Instant {
+        base + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn first_hover_waits_full_dwell() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        assert_eq!(hi.enter("top", "a", t0), EnterAction::Wait);
+        assert!(!hi.tick(at(t0, 499)));
+        assert!(!hi.is_open("a"));
+        assert!(hi.tick(at(t0, 500)));
+        assert!(hi.is_open("a"));
+    }
+
+    #[test]
+    fn sweeping_across_a_row_never_opens() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        // 快速扫过：每隔 80ms 换一个按钮，总计 480ms，任何一次都不该弹出。
+        for (i, ms) in [0u64, 80, 160, 240, 320, 400].iter().enumerate() {
+            let key = ["a", "b", "c", "d", "e", "f"][i];
+            hi.enter("top", key, at(t0, *ms));
+            assert!(!hi.tick(at(t0, ms + 79)));
+            assert!(hi.open_key().is_none());
+        }
+    }
+
+    #[test]
+    fn adjacent_trigger_switches_immediately() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        hi.enter("top", "a", t0);
+        hi.tick(at(t0, 500));
+        assert!(hi.is_open("a"));
+        assert_eq!(hi.enter("top", "b", at(t0, 620)), EnterAction::ShowNow);
+        assert!(hi.is_open("b"));
+        assert_eq!(hi.enter("top", "c", at(t0, 640)), EnterAction::ShowNow);
+        assert!(hi.is_open("c"));
+    }
+
+    #[test]
+    fn leaving_group_hides_and_keeps_grace() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        hi.enter("top", "a", t0);
+        hi.tick(at(t0, 500));
+        hi.leave("top", "a", at(t0, 600));
+        assert!(hi.open_key().is_none(), "离开整组应立即隐藏");
+
+        // 宽限期内回到同组任意按钮：0ms 立刻弹出。
+        assert_eq!(hi.enter("top", "b", at(t0, 900)), EnterAction::ShowNow);
+        assert!(hi.is_open("b"));
+
+        // 再次离开，等过了 400ms 宽限，恢复 500ms 等待。
+        hi.leave("top", "b", at(t0, 1000));
+        assert_eq!(hi.enter("top", "c", at(t0, 1401)), EnterAction::Wait);
+        assert!(!hi.tick(at(t0, 1800)));
+        assert!(hi.tick(at(t0, 1901)));
+    }
+
+    #[test]
+    fn stale_leave_from_previous_button_is_ignored() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        hi.enter("top", "a", t0);
+        hi.tick(at(t0, 500));
+        // B 的进入先到，A 的离开晚到：不能把 B 的提示关掉。
+        hi.enter("top", "b", at(t0, 700));
+        hi.leave("top", "a", at(t0, 701));
+        assert!(hi.is_open("b"));
+    }
+
+    #[test]
+    fn press_hides_until_pointer_leaves() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        hi.enter("top", "a", t0);
+        hi.tick(at(t0, 500));
+        assert!(hi.press());
+        assert!(!hi.is_open("a"));
+        assert!(hi.suppressed());
+
+        // 指针还在按钮上：不再重弹。
+        assert!(!hi.tick(at(t0, 1200)));
+        assert!(!hi.is_open("a"));
+
+        // 移到相邻按钮：静默解除；按下后没有打开的提示，按首次悬停重新等 500ms。
+        assert_eq!(hi.enter("top", "b", at(t0, 1300)), EnterAction::Wait);
+        assert!(!hi.tick(at(t0, 1799)));
+        assert!(hi.tick(at(t0, 1801)));
+        assert!(hi.is_open("b"));
+
+        // 回到刚按下的按钮：已离开过它，且仍在同组 400ms 宽限期内，0ms 弹出。
+        hi.leave("top", "b", at(t0, 1900));
+        assert_eq!(hi.enter("top", "a", at(t0, 2000)), EnterAction::ShowNow);
+    }
+
+    #[test]
+    fn press_after_leaving_clears_suppression() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        hi.enter("top", "a", t0);
+        hi.tick(at(t0, 500));
+        hi.press();
+        hi.leave("top", "a", at(t0, 700));
+        assert!(!hi.suppressed());
+        assert_eq!(hi.enter("top", "a", at(t0, 1500)), EnterAction::Wait);
+    }
+}

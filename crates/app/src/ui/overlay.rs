@@ -574,7 +574,7 @@ impl AppView {
                                 .relative()
                                 .w(px(panel_w))
                                 .h(px(panel_h))
-                                .rounded(px(16.))
+                                .rounded(px(crate::palette::RADIUS_DIALOG))
                                 .bg(p.raised)
                                 .border_1()
                                 .border_color(p.card_border)
@@ -793,7 +793,7 @@ impl AppView {
                             v_flex()
                                 .relative()
                                 .w(px(380.))
-                                .rounded(px(16.))
+                                .rounded(px(crate::palette::RADIUS_DIALOG))
                                 .bg(p.raised)
                                 .border_1()
                                 .border_color(p.border)
@@ -1063,29 +1063,40 @@ impl AppView {
         let cm = self.context_menu.clone()?;
         let p = self.palette;
         let menu_w = 224.0f32;
+        // 预估高度要覆盖「打开/复制/归类 + 文件夹 + 标签 + 底部动作」的完整菜单，
+        // 否则贴底右键时仍会按偏小的高度定位而被裁切。真实内容超过此值时限高滚动。
         let est_h = match &cm.kind {
-            ContextMenuKind::Item(_) => 320.0,
-            ContextMenuKind::Folder { .. } => 160.0,
+            ContextMenuKind::Item(_) => {
+                (220.0
+                    + (self.folders.len().min(8) + self.tags.len().min(8)) as f32 * 26.0)
+                    .clamp(220.0, 640.0)
+            }
+            ContextMenuKind::Folder { .. } => {
+                (120.0 + self.folders.len().min(10) as f32 * 26.0).clamp(120.0, 380.0)
+            }
             ContextMenuKind::Tag(_) => 60.0,
             ContextMenuKind::TrashNav => 60.0,
         };
-        let x = cm
-            .pos
-            .x
-            .as_f32()
-            .clamp(8.0, (self.viewport_w - menu_w - 8.0).max(8.0));
-        let y = cm
-            .pos
-            .y
-            .as_f32()
-            .clamp(8.0, (self.viewport_h - est_h - 8.0).max(8.0));
+        // 026：右键菜单也进四边 16px 安全区；内容超高时限高滚动。
+        let placed = crate::overlay_pos::clamp_into(
+            (cm.pos.x.as_f32(), cm.pos.y.as_f32()),
+            (menu_w, est_h),
+            crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h),
+        );
+        let x = placed.x;
+        let y = placed.y;
+        let max_h = placed
+            .max_height
+            .unwrap_or((self.viewport_h - 32.0).min(est_h).max(80.0));
 
         let mut panel = v_flex()
             .id("ctx-menu")
             .w(px(menu_w))
+            .max_h(px(max_h))
+            .overflow_y_scrollbar()
             .p(px(6.))
             .gap(px(2.))
-            .rounded(px(12.))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
@@ -1566,9 +1577,10 @@ impl AppView {
                 .child(
                     v_flex()
                         .w(px(372.))
+                        .max_h(px((self.viewport_h - 32.0).max(180.0)))
                         .p(px(20.))
                         .gap(px(12.))
-                        .rounded(px(14.))
+                        .rounded(px(crate::palette::RADIUS_DIALOG))
                         .bg(p.raised)
                         .border_1()
                         .border_color(p.border)
@@ -1579,20 +1591,31 @@ impl AppView {
                         .mt(px(8.0 * (1.0 - prog)))
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_size(px(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text)
                                 .child(title),
                         )
-                        .children(subtitle.map(|sub| {
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(p.text_secondary)
-                                .child(sub)
-                        }))
-                        .children(input.map(|inp| Input::new(&inp)))
+                        // 026：标题与按钮常驻，中间内容区独立滚动。
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .max_h(px((self.viewport_h - 150.0).max(80.0)))
+                                .overflow_y_scrollbar()
+                                .gap(px(12.))
+                                .children(subtitle.map(|sub| {
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_secondary)
+                                        .child(sub)
+                                }))
+                                .children(input.map(|inp| Input::new(&inp))),
+                        )
                         .child(
                             h_flex()
+                                .flex_shrink_0()
                                 .pt(px(4.))
                                 .gap(px(8.))
                                 .justify_end()
@@ -1709,7 +1732,7 @@ impl AppView {
             .w(px(440.))
             .p(px(24.))
             .gap(px(12.))
-            .rounded(px(16.))
+            .rounded(px(crate::palette::RADIUS_DIALOG))
             .bg(p.raised)
             .border_1()
             .border_color(p.border)

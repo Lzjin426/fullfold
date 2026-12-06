@@ -1,4 +1,4 @@
-#![recursion_limit = "512"]
+#![recursion_limit = "2048"]
 
 //! Fullfold（tuxia）桌面界面。
 //!
@@ -12,12 +12,14 @@ mod clipboard;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod fake;
+mod hover_intent;
 mod hotkey;
 mod image_cache;
 mod logging;
 mod math;
 mod motion;
 mod native_glass;
+mod overlay_pos;
 mod palette;
 mod quiet_cli;
 mod reader_frames;
@@ -378,6 +380,12 @@ pub(crate) struct UndoTrash {
     pub at: Instant,
 }
 
+/// 可撤销的批量状态变更：记录每项改动前的状态，撤销时逐组回滚。
+pub(crate) struct UndoStatus {
+    pub entries: Vec<(ItemId, ItemStatus)>,
+    pub at: Instant,
+}
+
 // ---------- 子状态 ----------
 
 pub(crate) enum EditInput {
@@ -613,6 +621,11 @@ pub(crate) struct AppView {
     pub article_meta: HashMap<ItemId, Option<ArticleMeta>>,
     pub article_meta_pending: HashSet<ItemId>,
     pub undo_trash: Option<UndoTrash>,
+    pub undo_status: Option<UndoStatus>,
+    /// 纯图标顶栏的悬停意图状态机（500ms 首次等待 / 0ms 相邻切换 / 400ms 宽限）。
+    pub hover_intent: hover_intent::HoverIntent,
+    /// 桌面端两级提示：顶部 Toast + 右上角持久通知卡。
+    pub notices: ui::notifications::NoticeCenter,
     pub tag_picker_open: bool,
     pub folder_picker_open: bool,
     pub editing: Option<Editing>,
@@ -827,6 +840,9 @@ impl AppView {
             article_meta: HashMap::new(),
             article_meta_pending: HashSet::new(),
             undo_trash: None,
+            undo_status: None,
+            hover_intent: hover_intent::HoverIntent::new(),
+            notices: ui::notifications::NoticeCenter::new(),
             tag_picker_open: false,
             folder_picker_open: false,
             editing: None,
@@ -872,7 +888,13 @@ impl AppView {
                         this.update(cx, |this, cx| {
                             this.capture_hotkey_ok = ok;
                             if !ok {
-                                this.show_notice("全局捕获快捷键被占用".into());
+                                this.notify_important(
+                                    "hotkey-occupied",
+                                    "全局捕获快捷键被占用",
+                                    "Ctrl+Alt+V 已被其他应用占用，捕获快捷键暂不可用。",
+                                    true,
+                                    None,
+                                );
                                 cx.notify();
                             }
                         });
@@ -1169,6 +1191,13 @@ impl AppView {
             }
             Err(error) => {
                 self.bridge_error = Some(format!("本地桥启动失败：{error}"));
+                self.notify_important(
+                    "bridge-start",
+                    "本地桥启动失败",
+                    format!("浏览器扩展暂时无法连接：{error}"),
+                    true,
+                    Some(ui::notifications::NoticeAction::OpenConnections),
+                );
             }
         }
     }
@@ -1453,7 +1482,13 @@ impl AppView {
             }
             Msg::QuietDone(result) => match result {
                 Ok(path) => self.show_notice(format!("已导出 {}", path.display())),
-                Err(e) => self.show_notice(format!("导出失败：{e}")),
+                Err(e) => self.notify_important(
+                    "quiet-export",
+                    "导出失败",
+                    e,
+                    true,
+                    None,
+                ),
             },
             Msg::QuietLibraries(res) => self.handle_quiet_libraries(res),
             Msg::QuietFolders { library, result } => self.handle_quiet_folders(library, result),
@@ -1517,7 +1552,13 @@ impl AppView {
                         self.request_query(false);
                     }
                 }
-                Err(e) => self.show_notice(e),
+                Err(e) => self.notify_important(
+                    "patch-failed",
+                    "修改未保存",
+                    e,
+                    true,
+                    None,
+                ),
             },
             Msg::OpDone { what, result } => match result {
                 Ok(()) => {
@@ -1557,7 +1598,13 @@ impl AppView {
                 }
                 Err(e) => {
                     self.pending_deleted_folder = None;
-                    self.show_notice(e);
+                    self.notify_important(
+                        "op-failed",
+                        "操作未完成",
+                        e,
+                        true,
+                        None,
+                    );
                 }
             },
             Msg::ImportProgress(p) => {
@@ -1568,9 +1615,21 @@ impl AppView {
                         im.target = (im.target + 0.07).min(0.9);
                     }
                 }
+                // 大批量后台导入：右上角持久进度卡，完成前一直可见。
+                if p.total >= 10 {
+                    let detail = if p.total > 0 {
+                        let pct = (p.done * 100 / p.total).min(100);
+                        format!("已完成 {pct}%（{} / {}）", p.done, p.total)
+                    } else {
+                        format!("已处理 {} 项", p.done)
+                    };
+                    self.notices
+                        .update_card("import-progress", detail, Instant::now());
+                }
             }
             Msg::ImportDone(result) => {
                 self.import = None;
+                self.notices.remove_card("import-progress");
                 match result {
                     Ok(report) => {
                         let msg = if std::mem::take(&mut self.capture_import_pending) {
@@ -1598,10 +1657,35 @@ impl AppView {
                             )
                         };
                         self.show_notice(msg);
+                        if !report.failed.is_empty() {
+                            let sample = report
+                                .failed
+                                .iter()
+                                .take(2)
+                                .map(|f| f.0.clone())
+                                .collect::<Vec<_>>()
+                                .join("、");
+                            self.notify_important(
+                                "import-failed",
+                                format!("导入未全部完成（失败 {} 项）", report.failed.len()),
+                                format!("{sample}{}。可重试扫描或检查磁盘写入权限。",
+                                    if report.failed.len() > 2 { " 等" } else { "" }),
+                                true,
+                                Some(ui::notifications::NoticeAction::RetryRescan),
+                            );
+                        }
                         self.refresh_stats();
                         self.request_query(false);
                     }
-                    Err(e) => self.show_notice(e),
+                    Err(e) => {
+                        self.notify_important(
+                            "import-failed",
+                            "导入失败",
+                            e,
+                            true,
+                            Some(ui::notifications::NoticeAction::RetryRescan),
+                        );
+                    }
                 }
             }
             Msg::Thumb { id, px, path } => match path {
@@ -1645,10 +1729,10 @@ impl AppView {
             }
             Msg::Notice(msg) => self.show_notice(msg),
             Msg::Rescanned(result) => {
-                self.show_notice(match result {
-                    Ok(()) => "图库扫描完成".to_string(),
-                    Err(e) => e,
-                });
+                match result {
+                    Ok(()) => self.show_notice("图库扫描完成".into()),
+                    Err(e) => self.notify_failure("扫描图库失败", e),
+                }
                 self.request_query(false);
                 self.refresh_stats();
             }
@@ -1656,8 +1740,108 @@ impl AppView {
         cx.notify();
     }
 
+    /// 兼容旧调用：普通反馈统一走顶部状态 Toast（3s 自动淡出）。
     pub fn show_notice(&mut self, msg: String) {
-        self.import_hint = Some((msg, Instant::now()));
+        self.import_hint = None;
+        self.notices
+            .apply(ui::notifications::NoticeRequest::Status(msg), Instant::now());
+    }
+
+    /// 可撤销操作：顶部 Toast 停留 5s，带「撤销」按钮，撤销后原地变为「已恢复」。
+    pub fn show_undo_notice(&mut self, msg: String) {
+        self.import_hint = None;
+        self.notices
+            .apply(ui::notifications::NoticeRequest::Undo(msg), Instant::now());
+    }
+
+    /// 重要异常 / 不可忽略反馈：右上角持久通知卡，绝不自动消失。
+    pub fn notify_important(
+        &mut self,
+        key: impl Into<String>,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        danger: bool,
+        action: Option<ui::notifications::NoticeAction>,
+    ) {
+        self.notices.apply(
+            ui::notifications::NoticeRequest::Important {
+                key: key.into(),
+                title: title.into(),
+                body: body.into(),
+                tone: if danger {
+                    ui::notifications::Tone::Danger
+                } else {
+                    ui::notifications::Tone::Neutral
+                },
+                action,
+            },
+            Instant::now(),
+        );
+    }
+
+    /// 普通错误（操作未完成、导入失败等）：持久通知 + 可选重试。
+    pub fn notify_failure(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        let title = title.into();
+        self.notify_important(
+            format!("failure:{title}"),
+            title,
+            body,
+            true,
+            Some(ui::notifications::NoticeAction::RetryRescan),
+        );
+    }
+
+    /// Toast 上的「撤销」：优先回滚回收站，其次回滚状态变更。
+    pub fn undo_from_toast(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if let Some(u) = self.undo_trash.take() {
+            self.bg.send(Job::Restore(u.ids));
+            self.undo_status = None;
+            self.notices.resolve_undo("已恢复", now);
+            self.request_query(true);
+            self.refresh_stats();
+            cx.notify();
+            return;
+        }
+        let Some(u) = self.undo_status.take() else {
+            return;
+        };
+        let mut groups: Vec<(ItemStatus, Vec<ItemId>)> = Vec::new();
+        for (id, status) in u.entries {
+            if let Some((_, ids)) = groups.iter_mut().find(|(s, _)| *s == status) {
+                ids.push(id);
+            } else {
+                groups.push((status, vec![id]));
+            }
+        }
+        for (status, ids) in groups {
+            self.bg.send(Job::PatchMany {
+                ids,
+                patch: Patch {
+                    status: Some(status),
+                    ..Default::default()
+                },
+            });
+        }
+        self.notices.resolve_undo("已恢复", now);
+        self.request_query(true);
+        self.refresh_stats();
+        cx.notify();
+    }
+
+    /// 纯图标顶栏：指针进入一个触发器。
+    pub fn tip_enter(&mut self, group: &str, key: &str) {
+        self.hover_intent.enter(group, key, Instant::now());
+    }
+
+    /// 纯图标顶栏：指针离开一个触发器。
+    pub fn tip_leave(&mut self, group: &str, key: &str) {
+        self.hover_intent.leave(group, key, Instant::now());
+    }
+
+    /// 纯图标顶栏：按下触发器后立刻收起提示，指针离开前不再重弹。
+    pub fn tip_press(&mut self, _group: &str, _key: &str) {
+        self.hover_intent.press();
     }
 
     fn edit_may_change_view(&self) -> bool {
@@ -1794,23 +1978,48 @@ impl AppView {
             ids: ids.clone(),
             at: Instant::now(),
         });
+        self.undo_status = None;
         self.selection.retain(|s| !ids.contains(s));
         self.load_selection();
         self.bg.send(Job::Trash(ids));
-        self.show_notice(format!("已将 {count} 项移入回收站"));
+        self.show_undo_notice(format!("已将 {count} 项移入回收站"));
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn undo_last_trash(&mut self, cx: &mut Context<Self>) {
-        if let Some(u) = self.undo_trash.take() {
-            self.bg.send(Job::Restore(u.ids));
-            self.show_notice("已撤回删除并恢复到图库".into());
-            cx.notify();
-        }
+        self.undo_from_toast(cx);
     }
 
     /// 批量改状态（收件箱整理 / 归档 / 取消归档）。
     /// 先发补丁再发查询：后台线程 FIFO，查询一定看到新状态。
+    /// 记录这些条目改动前的状态，供 Toast「撤销」逐组回滚。
+    fn previous_statuses(&self, ids: &[ItemId]) -> Option<Vec<(ItemId, ItemStatus)>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let prev = self
+                .sel_item
+                .as_ref()
+                .filter(|(cur, _, _)| cur == id)
+                .map(|(_, item, _)| item.status)
+                .or_else(|| {
+                    self.sel_items
+                        .iter()
+                        .find(|item| &item.id == id)
+                        .map(|item| item.status)
+                })
+                .or_else(|| {
+                    self.clip_reader
+                        .as_ref()
+                        .and_then(|clip| clip.item.as_ref())
+                        .filter(|item| &item.id == id)
+                        .map(|item| item.status)
+                })?;
+            out.push((id.clone(), prev));
+        }
+        Some(out)
+    }
+
     pub fn set_status_for(
         &mut self,
         ids: Vec<ItemId>,
@@ -1821,6 +2030,7 @@ impl AppView {
         if ids.is_empty() {
             return;
         }
+        let prev = self.previous_statuses(&ids);
         let patch = Patch {
             status: Some(status),
             ..Default::default()
@@ -1836,7 +2046,20 @@ impl AppView {
         self.selection.clear();
         self.load_selection();
         self.request_query(true);
-        self.show_notice(toast);
+        match prev {
+            Some(entries) if entries.iter().any(|(_, s)| *s != status) => {
+                self.undo_trash = None;
+                self.undo_status = Some(UndoStatus {
+                    entries,
+                    at: Instant::now(),
+                });
+                self.show_undo_notice(toast);
+            }
+            _ => {
+                self.undo_status = None;
+                self.show_notice(toast);
+            }
+        }
         cx.notify();
     }
 
@@ -3275,6 +3498,17 @@ impl AppView {
         active |= self.inspector_spring.step(dt);
         active |= self.roll_total.step(dt);
 
+        // 025：悬停意图帧时钟。等待 500ms 期间保持帧推进，到点自动弹出；
+        // 相邻切换/关闭由指针事件即时完成，不阻塞主线程。
+        self.hover_intent.tick(now);
+        if self.hover_intent.pending() {
+            active = true;
+        }
+        // 016：Toast 倒计时；通知卡常驻，不参与过期清理。
+        if self.notices.tick(now) {
+            active = true;
+        }
+
         // 搜索历史防抖（停顿 450ms 记录一次历史，避免击键污染）
         if let Some(dirty_at) = self.search_dirty_at {
             if dirty_at.elapsed() >= Duration::from_millis(450) {
@@ -3379,6 +3613,13 @@ impl AppView {
         if let Some(u) = &self.undo_trash {
             if u.at.elapsed() > Duration::from_secs(8) {
                 self.undo_trash = None;
+            } else {
+                active = true;
+            }
+        }
+        if let Some(u) = &self.undo_status {
+            if u.at.elapsed() > Duration::from_secs(6) {
+                self.undo_status = None;
             } else {
                 active = true;
             }
@@ -3971,7 +4212,7 @@ impl Render for AppView {
             None
         };
         let inspector = self.render_inspector(window, cx);
-        let root_toasts = self.render_root_toasts(cx);
+        let notice_layers = self.render_notice_layers(cx);
         let update_pill = self.render_update_pill(cx);
         let sel_popover = self.render_selection_popover(cx);
         let root_popup = self.render_root_popup(window, cx);
@@ -4138,7 +4379,7 @@ impl Render for AppView {
                 .size_full()
                 .relative()
                 .child(root)
-                .children(root_toasts)
+                .children(notice_layers)
                 .children(update_pill)
                 .children(root_popup)
                 .children(drag)
@@ -4158,7 +4399,7 @@ impl Render for AppView {
             .relative()
             .child(root)
             .child(inspector)
-            .children(root_toasts)
+            .children(notice_layers)
             .children(update_pill)
             .children(sel_popover)
             .children(root_popup)

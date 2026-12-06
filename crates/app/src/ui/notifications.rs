@@ -1,0 +1,661 @@
+//! 016 · 桌面端提示分级。
+//!
+//! 两层提示，语义清晰：
+//! - **顶部居中极简 Toast**：回答用户刚做的事。状态型 3s 自动淡出；可撤销
+//!   操作停留 5s 并带「撤销」，撤销后原地变为「已恢复」再停留 1.5s。
+//! - **右上角持久通知卡**：用户没料到的异常 / 不可忽略的反馈 / 大批量后台
+//!   导入进度。绝不自动消失，保留关闭按钮与可选动作，最多叠 3 条。
+//!
+//! 本模块上半部分是纯数据模型（可单测），下半部分是 GPUI 渲染层。
+
+use crate::bg::Job;
+use crate::palette::{
+    alpha_mul, mix, RADIUS_CONTROL, RADIUS_NOTIFICATION, RADIUS_TOAST,
+};
+use crate::ui::settings_modal::SettingsTab;
+use crate::ui::widgets::{icon_el, popup_shadow};
+use crate::AppView;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::*;
+use std::time::{Duration, Instant};
+
+/// 状态型 Toast 停留时长。
+pub const TOAST_STATUS_TTL: Duration = Duration::from_secs(3);
+/// 撤销型 Toast 停留时长。
+pub const TOAST_UNDO_TTL: Duration = Duration::from_secs(5);
+/// 撤销成功后的结果文案停留时长。
+pub const TOAST_RESOLVED_TTL: Duration = Duration::from_millis(1500);
+/// 持久通知最多同时展示条数。
+pub const NOTICE_MAX: usize = 3;
+pub const TOAST_TOP: f32 = 14.0;
+pub const TOAST_H: f32 = 40.0;
+pub const NOTICE_TOP: f32 = 60.0;
+pub const NOTICE_W: f32 = 336.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    Success,
+    Danger,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Status,
+    Undo,
+    Resolved,
+}
+
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub text: String,
+    pub kind: ToastKind,
+    pub tone: Tone,
+    pub shown_at: Instant,
+    pub expires_at: Option<Instant>,
+    /// 悬停暂停时保留的剩余时间。
+    remaining: Duration,
+}
+
+impl Toast {
+    fn new(text: String, kind: ToastKind, tone: Tone, ttl: Duration, now: Instant) -> Self {
+        Self {
+            text,
+            kind,
+            tone,
+            shown_at: now,
+            expires_at: Some(now + ttl),
+            remaining: ttl,
+        }
+    }
+
+    /// 指针进入 Toast：暂停自动消失，已过时间不再计入。
+    pub fn hover(&mut self, now: Instant) {
+        if let Some(at) = self.expires_at.take() {
+            self.remaining = at.saturating_duration_since(now);
+        }
+    }
+
+    /// 指针离开 Toast：从剩余时间继续倒计时。
+    pub fn unhover(&mut self, now: Instant) {
+        if self.expires_at.is_none() {
+            self.expires_at = Some(now + self.remaining);
+        }
+    }
+
+    pub fn is_expired(&self, now: Instant) -> bool {
+        self.expires_at.is_some_and(|at| now >= at)
+    }
+
+    /// 入场 140ms 淡入、离场约 200ms 淡出。
+    pub fn alpha(&self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.shown_at);
+        let enter = (elapsed.as_secs_f32() / 0.14).clamp(0.0, 1.0);
+        let leave = self
+            .expires_at
+            .map(|at| {
+                let left = at.saturating_duration_since(now).as_secs_f32();
+                (left / 0.20).clamp(0.0, 1.0)
+            })
+            .unwrap_or(1.0);
+        enter.min(leave)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeAction {
+    RetryRescan,
+    OpenConnections,
+}
+
+#[derive(Debug, Clone)]
+pub struct NoticeCard {
+    pub id: u64,
+    pub key: String,
+    pub title: String,
+    pub body: String,
+    pub tone: Tone,
+    pub action: Option<NoticeAction>,
+    pub shown_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub enum NoticeRequest {
+    /// 状态型：已完成，无需动作。
+    Status(String),
+    /// 可撤销：操作已执行，给 5 秒撤销窗口。
+    Undo(String),
+    /// 持久通知：重要异常 / 不可忽略反馈。
+    Important {
+        key: String,
+        title: String,
+        body: String,
+        tone: Tone,
+        action: Option<NoticeAction>,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct NoticeCenter {
+    pub toast: Option<Toast>,
+    /// 最新的在前。
+    pub cards: Vec<NoticeCard>,
+    next_id: u64,
+}
+
+impl NoticeCenter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// 单一入口：按请求类型路由到 Toast 或持久通知。
+    pub fn apply(&mut self, req: NoticeRequest, now: Instant) {
+        match req {
+            NoticeRequest::Status(text) => self.push_status(text, now),
+            NoticeRequest::Undo(text) => self.push_undo(text, now),
+            NoticeRequest::Important {
+                key,
+                title,
+                body,
+                tone,
+                action,
+            } => {
+                self.push_card(key, title, body, tone, action, now);
+            }
+        }
+    }
+
+    /// 状态型 Toast：替换当前 Toast（同一时刻只显示一条）。
+    pub fn push_status(&mut self, text: String, now: Instant) {
+        self.toast = Some(Toast::new(
+            text,
+            ToastKind::Status,
+            Tone::Success,
+            TOAST_STATUS_TTL,
+            now,
+        ));
+    }
+
+    /// 撤销型 Toast：保留 5 秒供用户撤销。
+    pub fn push_undo(&mut self, text: String, now: Instant) {
+        self.toast = Some(Toast::new(
+            text,
+            ToastKind::Undo,
+            Tone::Neutral,
+            TOAST_UNDO_TTL,
+            now,
+        ));
+    }
+
+    /// 撤销成功：原地改写为「已恢复」，停留 1.5 秒。
+    /// 返回是否确实处于可撤销状态（重复点击/已过期时不改写）。
+    pub fn resolve_undo(&mut self, text: impl Into<String>, now: Instant) -> bool {
+        let Some(toast) = &mut self.toast else {
+            return false;
+        };
+        if toast.kind != ToastKind::Undo || toast.is_expired(now) {
+            return false;
+        }
+        toast.text = text.into();
+        toast.kind = ToastKind::Resolved;
+        toast.tone = Tone::Success;
+        toast.shown_at = now;
+        toast.expires_at = Some(now + TOAST_RESOLVED_TTL);
+        toast.remaining = TOAST_RESOLVED_TTL;
+        true
+    }
+
+    /// 持久通知：按 key 去重（同 key 更新内容并置顶），最多 3 条。
+    pub fn push_card(
+        &mut self,
+        key: impl Into<String>,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        tone: Tone,
+        action: Option<NoticeAction>,
+        now: Instant,
+    ) -> u64 {
+        let key = key.into();
+        let title = title.into();
+        let body = body.into();
+        if let Some(ix) = self.cards.iter().position(|c| c.key == key) {
+            let mut card = self.cards.remove(ix);
+            card.title = title;
+            card.body = body;
+            card.tone = tone;
+            card.action = action;
+            card.shown_at = now;
+            let id = card.id;
+            self.cards.insert(0, card);
+            return id;
+        }
+        let id = self.id();
+        self.cards.insert(
+            0,
+            NoticeCard {
+                id,
+                key,
+                title,
+                body,
+                tone,
+                action,
+                shown_at: now,
+            },
+        );
+        self.cards.truncate(NOTICE_MAX);
+        id
+    }
+
+    /// 后台进度等原地更新：不存在时创建。
+    pub fn update_card(&mut self, key: &str, body: impl Into<String>, now: Instant) {
+        if let Some(ix) = self.cards.iter().position(|c| c.key == key) {
+            let mut card = self.cards.remove(ix);
+            card.body = body.into();
+            self.cards.insert(0, card);
+        } else {
+            self.push_card(
+                key,
+                "正在后台导入",
+                body.into(),
+                Tone::Neutral,
+                None,
+                now,
+            );
+        }
+    }
+
+    pub fn remove_card(&mut self, key: &str) {
+        self.cards.retain(|c| c.key != key);
+    }
+
+    pub fn remove_card_id(&mut self, id: u64) {
+        self.cards.retain(|c| c.id != id);
+    }
+
+    /// 帧时钟：清理到期 Toast，返回是否仍有 Toast（用于维持重绘）。
+    pub fn tick(&mut self, now: Instant) -> bool {
+        if self.toast.as_ref().is_some_and(|t| t.is_expired(now)) {
+            self.toast = None;
+        }
+        self.toast.is_some()
+    }
+
+    pub fn toast_hover(&mut self, hovered: bool, now: Instant) {
+        if let Some(toast) = &mut self.toast {
+            if hovered {
+                toast.hover(now);
+            } else {
+                toast.unhover(now);
+            }
+        }
+    }
+}
+
+// ---------- 渲染层 ----------
+
+impl AppView {
+    /// 窗口根层的两层提示：顶部居中 Toast + 右上角持久通知卡。
+    pub fn render_notice_layers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = self.palette;
+        let now = Instant::now();
+        let mut out: Vec<AnyElement> = Vec::new();
+        let vw = self.viewport_w;
+
+        if let Some(toast) = self.notices.toast.clone() {
+            let alpha = toast.alpha(now);
+            if alpha > 0.001 {
+                let undo = toast.kind == ToastKind::Undo;
+                let resolved = toast.kind == ToastKind::Resolved;
+                let text_len = toast.text.chars().count() as f32 * 13.0;
+                let w = (text_len + if undo { 118.0 } else { 74.0 })
+                    .clamp(176.0, 440.0)
+                    .min((vw - 32.0).max(160.0));
+                let left = ((vw - w) * 0.5).max(8.0);
+                let (icon, tint) = match (toast.kind, toast.tone) {
+                    (ToastKind::Undo, _) => (IconName::RotateCcw, p.accent),
+                    (_, Tone::Danger) => (IconName::CircleAlert, p.danger),
+                    (_, Tone::Success) => (IconName::CircleCheck, p.accent),
+                    _ => (IconName::Info, p.text_secondary),
+                };
+                let tile_bg = match toast.tone {
+                    Tone::Danger => alpha_mul(p.danger, 0.12),
+                    _ => p.accent_soft,
+                };
+                let mut toast_el = h_flex()
+                    .id("toast:root")
+                    .absolute()
+                    .top(px(TOAST_TOP))
+                    .left(px(left))
+                    .w(px(w))
+                    .h(px(TOAST_H))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(px(RADIUS_TOAST))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow(popup_shadow(p.is_dark))
+                    .occlude()
+                    .items_center()
+                    .opacity(alpha)
+                    .mt(px(6.0 * (1.0 - alpha)))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        this.notices.toast_hover(*hovered, Instant::now());
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(tile_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon_el(icon, 14., tint)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(13.))
+                            .text_color(p.text)
+                            .text_ellipsis()
+                            .child(toast.text.clone()),
+                    );
+                if undo {
+                    toast_el = toast_el.child(
+                        div()
+                            .id("toast:undo")
+                            .h(px(28.))
+                            .px(px(10.))
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(alpha_mul(p.accent, 0.12))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.accent)
+                            .child("撤销")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.undo_from_toast(cx);
+                            })),
+                    );
+                } else if resolved {
+                    toast_el = toast_el.child(
+                        div()
+                            .h(px(24.))
+                            .px(px(2.))
+                            .flex()
+                            .items_center()
+                            .child(icon_el(IconName::Check, 13., p.accent)),
+                    );
+                }
+                out.push(toast_el.into_any_element());
+            }
+        }
+
+        if !self.notices.cards.is_empty() {
+            let mut stack = v_flex()
+                .absolute()
+                .top(px(NOTICE_TOP))
+                .right(px(16.))
+                .w(px(NOTICE_W))
+                .gap(px(8.));
+            for card in self.notices.cards.iter().take(NOTICE_MAX).cloned() {
+                let age = now.saturating_duration_since(card.shown_at).as_secs_f32();
+                let enter = (age / 0.20).clamp(0.0, 1.0);
+                let (icon, tint, tile_bg) = match card.tone {
+                    Tone::Danger => (
+                        IconName::CircleAlert,
+                        p.danger,
+                        alpha_mul(p.danger, 0.12),
+                    ),
+                    Tone::Success => (IconName::CircleCheck, p.accent, p.accent_soft),
+                    Tone::Neutral => (IconName::Info, p.accent, p.accent_soft),
+                };
+                let action_label = match card.action {
+                    Some(NoticeAction::RetryRescan) => Some("重试扫描"),
+                    Some(NoticeAction::OpenConnections) => Some("连接设置"),
+                    None => None,
+                };
+                let card_id = card.id;
+                let action = card.action;
+                let mut card_el = v_flex()
+                    .id(("notice-card", card_id))
+                    .w_full()
+                    .p(px(12.))
+                    .gap(px(6.))
+                    .rounded(px(RADIUS_NOTIFICATION))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(mix(p.border, tint, 0.18))
+                    .shadow(popup_shadow(p.is_dark))
+                    .occlude()
+                    .opacity(enter)
+                    .mt(px(-6.0 * (1.0 - enter)))
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .rounded(px(RADIUS_CONTROL))
+                                    .bg(tile_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon_el(icon, 14., tint)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .text_ellipsis()
+                                    .child(card.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id(("notice-close", card_id))
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .rounded(px(RADIUS_CONTROL))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .child(icon_el(IconName::X, 12., p.text_tertiary))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.notices.remove_card_id(card_id);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl(px(32.))
+                            .text_size(px(12.))
+                            .line_height(relative(1.4))
+                            .text_color(p.text_secondary)
+                            .child(card.body.clone()),
+                    );
+                if let Some(label) = action_label {
+                    card_el = card_el.child(
+                        h_flex().justify_end().pt(px(2.)).child(
+                            div()
+                                .id(("notice-action", card_id))
+                                .h(px(26.))
+                                .px(px(10.))
+                                .rounded(px(RADIUS_CONTROL))
+                                .bg(alpha_mul(p.accent, 0.10))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(12.))
+                                .text_color(p.accent)
+                                .child(label)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.notices.remove_card_id(card_id);
+                                    match action {
+                                        Some(NoticeAction::RetryRescan) => {
+                                            this.bg.send(Job::Rescan);
+                                            this.show_notice("正在重新扫描图库…".into());
+                                        }
+                                        Some(NoticeAction::OpenConnections) => {
+                                            this.open_settings(SettingsTab::Connections, cx);
+                                        }
+                                        None => {}
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                }
+                stack = stack.child(card_el);
+            }
+            out.push(stack.into_any_element());
+        }
+
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(base: Instant, ms: u64) -> Instant {
+        base + Duration::from_millis(ms)
+    }
+
+    #[::core::prelude::v1::test]
+    fn status_route_uses_three_second_toast() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.apply(NoticeRequest::Status("Link copied".into()), t0);
+        assert_eq!(nc.toast.as_ref().unwrap().kind, ToastKind::Status);
+        assert!(nc.tick(at(t0, 2999)));
+        assert!(!nc.toast.as_ref().unwrap().is_expired(at(t0, 2999)));
+        assert!(nc.toast.as_ref().unwrap().is_expired(at(t0, 3000)));
+        assert!(!nc.tick(at(t0, 3000)));
+        assert!(nc.toast.is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn undo_route_uses_five_second_toast_and_resolves_in_place() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.apply(NoticeRequest::Undo("已将 2 项移入回收站".into()), t0);
+        assert_eq!(nc.toast.as_ref().unwrap().kind, ToastKind::Undo);
+        assert!(!nc.toast.as_ref().unwrap().is_expired(at(t0, 4999)));
+
+        assert!(nc.resolve_undo("已恢复", at(t0, 1200)));
+        let toast = nc.toast.as_ref().unwrap();
+        assert_eq!(toast.kind, ToastKind::Resolved);
+        assert_eq!(toast.text, "已恢复");
+        assert!(!toast.is_expired(at(t0, 2699)));
+        assert!(toast.is_expired(at(t0, 2700)));
+
+        // 已恢复后再次点击不会重复改写。
+        assert!(!nc.resolve_undo("已恢复", at(t0, 1400)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn important_route_creates_persistent_card_not_toast() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.apply(
+            NoticeRequest::Important {
+                key: "hotkey".into(),
+                title: "全局捕获快捷键被占用".into(),
+                body: "Ctrl+Alt+V 已被其他应用占用".into(),
+                tone: Tone::Danger,
+                action: None,
+            },
+            t0,
+        );
+        assert!(nc.toast.is_none());
+        assert_eq!(nc.cards.len(), 1);
+        assert_eq!(nc.cards[0].key, "hotkey");
+        // 通知永不自动消失。
+        assert!(!nc.tick(at(t0, 60_000)));
+        assert_eq!(nc.cards.len(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn cards_dedupe_by_key_and_move_to_front() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.push_card("a", "A", "one", Tone::Neutral, None, t0);
+        nc.push_card("b", "B", "two", Tone::Neutral, None, at(t0, 10));
+        nc.push_card("a", "A2", "updated", Tone::Danger, None, at(t0, 20));
+        assert_eq!(nc.cards.len(), 2);
+        assert_eq!(nc.cards[0].key, "a");
+        assert_eq!(nc.cards[0].body, "updated");
+        assert_eq!(nc.cards[0].tone, Tone::Danger);
+    }
+
+    #[::core::prelude::v1::test]
+    fn cards_cap_at_three_and_keep_newest() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        for (i, key) in ["a", "b", "c", "d", "e"].iter().enumerate() {
+            nc.push_card(
+                *key,
+                format!("T{i}"),
+                "body",
+                Tone::Neutral,
+                None,
+                at(t0, i as u64),
+            );
+        }
+        assert_eq!(nc.cards.len(), NOTICE_MAX);
+        assert_eq!(
+            nc.cards.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(),
+            vec!["e", "d", "c"]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn hover_pauses_toast_countdown() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.push_status("done".into(), t0);
+        nc.toast_hover(true, at(t0, 2000));
+        let toast = nc.toast.as_ref().unwrap();
+        assert!(toast.expires_at.is_none());
+        // 悬停 10 秒也不消失。
+        assert!(nc.tick(at(t0, 12_000)));
+        assert!(nc.toast.is_some());
+        nc.toast_hover(false, at(t0, 12_000));
+        let toast = nc.toast.as_ref().unwrap();
+        assert!(!toast.is_expired(at(t0, 12_999)));
+        assert!(toast.is_expired(at(t0, 13_000)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn progress_card_updates_in_place() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.update_card("import", "已完成 3 / 20", at(t0, 0));
+        nc.update_card("import", "已完成 9 / 20", at(t0, 50));
+        assert_eq!(nc.cards.len(), 1);
+        assert_eq!(nc.cards[0].body, "已完成 9 / 20");
+        nc.remove_card("import");
+        assert!(nc.cards.is_empty());
+    }
+}
