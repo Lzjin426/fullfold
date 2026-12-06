@@ -9,6 +9,7 @@ use crate::api::Folder;
 use crate::bg::Job;
 use crate::motion::overlay_frame;
 use crate::palette::{alpha_mul, folder_color, hex_to_hsla, mix};
+use crate::ui::onboarding::is_first_run_onboarding;
 use crate::ui::widgets::*;
 use crate::{AppView, ContextMenuKind, DialogKind, NavSel};
 use gpui_kit::assets::IconName;
@@ -1686,12 +1687,21 @@ impl AppView {
     }
 
     pub fn render_welcome(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let w = self.welcome.as_ref()?;
+        let (can_cancel, prog, busy, error) = {
+            let w = self.welcome.as_ref()?;
+            (
+                w.can_cancel,
+                w.anim.value.clamp(0.0, 1.0),
+                w.busy,
+                w.error.clone(),
+            )
+        };
+        // 首次建库 / 当前无可用库：整窗左右对开满幅出血引导页。
+        // 应用内主动切换库（can_cancel）仍走下方原有 440px 轻量弹窗。
+        if is_first_run_onboarding(can_cancel) {
+            return Some(self.render_first_run_onboarding(cx));
+        }
         let p = self.palette;
-        let prog = w.anim.value.clamp(0.0, 1.0);
-        let busy = w.busy;
-        let error = w.error.clone();
-        let can_cancel = w.can_cancel;
         let recent: Vec<String> = self.settings.recent.clone();
         let current = self.lib.as_ref().map(|l| l.name.clone());
 
