@@ -3,8 +3,8 @@
 //! 核心原则：
 //! 1. 所有未选中、未悬停的交互行背景一律透明，彻底避免半透明叠加产生的“方块补丁”。
 //! 2. 中间内容画布保持高通透纯白（浅色）/ 深炭黑（深色），最大化衬托摄影与设计素材本身。
-//! 3. 侧栏与检查器在 macOS 上叠加原生毛玻璃（WindowBackgroundAppearance::Blurred），
-//!    在 Windows/Linux 上采用干净纯净的微灰实色，跨平台视觉一致。
+//! 3. 侧栏在 macOS 与 Windows 11 22H2+ 上叠加原生毛玻璃（WindowBackgroundAppearance::Blurred），
+//!    旧版 Windows / Linux 回退干净纯净的微灰实色，保证跨平台视觉与可读性。
 
 use gpui_kit::{hsla, rgb, Hsla};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -203,6 +203,19 @@ pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
     }
 }
 
+/// Windows 11 22H2+ Acrylic 侧栏薄雾色。
+///
+/// 纯函数、不依赖平台与全局开关，便于在任意 CI 平台锁定 Quiet.md 的取值：
+/// 浅色 `0xF3F3F5 @ 0.80`、深色 `0x161618 @ 0.82`。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn windows_glass_panel_tint(is_dark: bool) -> Hsla {
+    if is_dark {
+        with_alpha(0x161618, 0.82)
+    } else {
+        with_alpha(0xF3F3F5, 0.80)
+    }
+}
+
 /// 侧栏的液态玻璃着色层：
 /// - macOS 原生 `NSGlassEffectView` 就绪时，浅色模式完全透明（0 遮挡，真实液态玻璃折射直接透出），
 ///   深色模式铺克制深色压底保证白字在亮壁纸上清晰可读（与 Quiet.md 相同策略）；
@@ -229,11 +242,7 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
     }
     #[cfg(target_os = "windows")]
     {
-        if p.is_dark {
-            with_alpha(0x161618, 0.82)
-        } else {
-            with_alpha(0xF3F3F5, 0.80)
-        }
+        windows_glass_panel_tint(p.is_dark)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -416,7 +425,7 @@ mod tests {
     mod glass {
         use super::super::{
             glass_enabled, glass_panel, platform_glass_supported, set_translucent_glass,
-            translucent_glass, Palette,
+            translucent_glass, windows_glass_panel_tint, with_alpha, Palette,
         };
         use std::sync::{Mutex, MutexGuard};
 
@@ -466,17 +475,37 @@ mod tests {
             set_translucent_glass(previous);
         }
 
+        #[test]
+        fn windows_tint_values_are_stable() {
+            // 纯函数在任意平台都能锁定 Quiet.md 取值，不依赖 build 与全局开关。
+            assert_eq!(
+                windows_glass_panel_tint(false),
+                with_alpha(0xF3F3F5, 0.80)
+            );
+            assert_eq!(
+                windows_glass_panel_tint(true),
+                with_alpha(0x161618, 0.82)
+            );
+            assert!((windows_glass_panel_tint(false).a - 0.80).abs() < 1e-3);
+            assert!((windows_glass_panel_tint(true).a - 0.82).abs() < 1e-3);
+        }
+
         #[cfg(target_os = "windows")]
         #[test]
         fn windows_panel_uses_quiet_mist_tint() {
             let _guard = lock();
             let previous = translucent_glass();
             set_translucent_glass(true);
-            let light = glass_panel(&Palette::light(), false);
-            let dark = glass_panel(&Palette::dark(), false);
-            assert!((light.a - 0.80).abs() < 1e-3);
-            assert!((dark.a - 0.82).abs() < 1e-3);
-            assert_ne!(light, dark);
+            let light = Palette::light();
+            let dark = Palette::dark();
+            if platform_glass_supported() {
+                assert_eq!(glass_panel(&light, false), windows_glass_panel_tint(false));
+                assert_eq!(glass_panel(&dark, false), windows_glass_panel_tint(true));
+            } else {
+                // Win10 / Win11 21H2 / CI windows-2022：必须回退纯实色。
+                assert_eq!(glass_panel(&light, false), light.sidebar);
+                assert_eq!(glass_panel(&dark, false), dark.sidebar);
+            }
             set_translucent_glass(previous);
         }
     }
