@@ -162,6 +162,16 @@ pub fn place_point(point: (f32, f32), size: (f32, f32), view: Rect, preferred: S
     place(Rect::point(point.0, point.1), size, view, preferred)
 }
 
+/// 阅读区在三栏布局中的实际可用宽度（扣除侧栏、剪藏列表与检查器）。
+pub fn pane_width(viewport_w: f32, sidebar: f32, feed: f32, inspector: f32) -> f32 {
+    (viewport_w - sidebar - feed - inspector).max(360.0)
+}
+
+/// 浮层从 `y` 到视窗底部安全线的可用高度。
+pub fn height_from(view: Rect, y: f32) -> f32 {
+    (view.inset(SAFE_MARGIN).bottom() - y).max(0.0)
+}
+
 /// 没有触发元素、只有一个期望位置时（右键菜单）：直接夹紧进安全区。
 pub fn clamp_into(desired: (f32, f32), size: (f32, f32), view: Rect) -> Placed {
     let safe = view.inset(SAFE_MARGIN);
@@ -266,6 +276,23 @@ mod tests {
         let p = place_point((640.0, 760.0), (180.0, 40.0), VIEW, Side::Bottom);
         assert_eq!(p.side, Side::Top);
         assert_eq!(p.y, 760.0 - 8.0 - 40.0);
+    }
+
+    #[test]
+    fn pane_local_popover_stays_inside_reader() {
+        let pane = pane_width(1704.0, 224.0, 326.0, 0.0);
+        assert_eq!(pane, 1154.0);
+        // 非 macOS 让出窗口控制区 124 + 右侧 14 + 旧右偏移 90。
+        let desired_x = pane - (14.0 + 124.0) - 90.0 - 236.0;
+        assert_eq!(desired_x, 690.0);
+        assert!(desired_x >= 16.0);
+        assert!(desired_x + 236.0 <= pane - 16.0);
+    }
+
+    #[test]
+    fn height_from_keeps_bottom_safe_margin() {
+        assert_eq!(height_from(VIEW, 100.0), 684.0);
+        assert_eq!(height_from(VIEW, 10_000.0), 0.0);
     }
 
     #[test]

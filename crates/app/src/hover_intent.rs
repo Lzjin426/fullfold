@@ -62,6 +62,15 @@ impl HoverIntent {
             self.entered_at = Some(now);
         }
 
+        // 跨组进入：上一组的提示不能挂在别处继续显示。
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|(open_group, _)| open_group != group)
+        {
+            self.open = None;
+        }
+
         if self
             .suppressed
             .as_ref()
@@ -84,6 +93,9 @@ impl HoverIntent {
             && self.grace_until.is_some_and(|until| now <= until)
         {
             self.open = Some((group.to_string(), key.to_string()));
+            // 宽限期已消费，避免之后跨组返回时误判为仍然“热”。
+            self.grace_group = None;
+            self.grace_until = None;
             return EnterAction::ShowNow;
         }
 
@@ -121,6 +133,8 @@ impl HoverIntent {
             return false;
         };
         let had = self.open.take().is_some();
+        self.grace_group = None;
+        self.grace_until = None;
         self.suppressed = Some((group, key));
         had
     }
@@ -177,6 +191,11 @@ impl HoverIntent {
     #[cfg(test)]
     pub fn suppressed(&self) -> bool {
         self.suppressed.is_some()
+    }
+
+    /// 切换文章 / 空间 / 打开弹层时彻底复位，避免条件卸载的按钮留下旧气泡。
+    pub fn reset(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -280,6 +299,51 @@ mod tests {
         // 回到刚按下的按钮：已离开过它，且仍在同组 400ms 宽限期内，0ms 弹出。
         hi.leave("top", "b", at(t0, 1900));
         assert_eq!(hi.enter("top", "a", at(t0, 2000)), EnterAction::ShowNow);
+    }
+
+    #[test]
+    fn cross_group_enter_hides_previous_groups_tip() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        hi.enter("top", "a", t0);
+        hi.tick(at(t0, 500));
+        assert!(hi.is_open("a"));
+
+        // 另一组首次进入：旧提示必须消失，且新组仍等待 500ms。
+        assert_eq!(hi.enter("feed", "x", at(t0, 620)), EnterAction::Wait);
+        assert!(hi.open_key().is_none());
+        assert!(!hi.tick(at(t0, 1000)));
+        assert!(hi.tick(at(t0, 1121)));
+        assert!(hi.is_open("x"));
+    }
+
+    #[test]
+    fn press_clears_grace_window() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        hi.enter("top", "a", t0);
+        hi.tick(at(t0, 500));
+        hi.leave("top", "a", at(t0, 600)); // 宽限到 1000
+        hi.enter("top", "b", at(t0, 700)); // 消费宽限，立即打开
+        assert!(hi.is_open("b"));
+        hi.press();
+        assert!(!hi.is_open("b"));
+        // 按下后不应保留旧宽限期：离开再回来要重新等 500ms。
+        hi.leave("top", "b", at(t0, 800));
+        assert_eq!(hi.enter("top", "a", at(t0, 900)), EnterAction::Wait);
+    }
+
+    #[test]
+    fn reset_clears_everything() {
+        let t0 = Instant::now();
+        let mut hi = HoverIntent::new();
+        hi.enter("top", "a", t0);
+        hi.tick(at(t0, 500));
+        hi.reset();
+        assert!(hi.open_key().is_none());
+        assert!(!hi.pending());
+        assert!(!hi.suppressed());
+        assert_eq!(hi.enter("top", "a", at(t0, 600)), EnterAction::Wait);
     }
 
     #[test]

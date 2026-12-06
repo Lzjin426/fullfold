@@ -251,6 +251,8 @@ impl AppView {
                 return;
             }
         }
+        // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
+        self.hover_intent.reset();
         let prev_anno = self
             .clip_reader
             .as_ref()
@@ -1751,8 +1753,8 @@ impl AppView {
             (self.viewport_w - reader_left).max(1.0),
             (self.viewport_h - 52.0 - 72.0).max(90.0),
         );
-        let placed = crate::overlay_pos::place_point(
-            (anchor.x.as_f32(), anchor.y.as_f32()),
+        let placed = crate::overlay_pos::place(
+            crate::overlay_pos::Rect::new(anchor.x.as_f32(), anchor.y.as_f32(), 0.0, 20.0),
             (pop_w, pop_h),
             view,
             crate::overlay_pos::Side::Top,
@@ -2294,7 +2296,7 @@ impl AppView {
                     .h(px(22.))
                     .px(px(7.))
                     .gap(px(4.))
-                    .rounded(px(crate::palette::RADIUS_CARD))
+                    .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(p.subtle)
                     .items_center()
                     .text_size(px(11.5))
@@ -2467,21 +2469,49 @@ impl AppView {
         let lh = self.settings.reader_line_height;
         let rw = self.settings.reader_width.clone();
 
-        // 026：顶栏菜单定位进安全区；窗口过矮时限高滚动，绝不压住底栏或被裁切。
+        // 026：弹层挂在阅读区自己的相对容器里，必须用阅读区本地宽度定位；
+        // 三栏模式下若误用整窗宽度会飞出 overflow_hidden 右侧。
         let vh = self.viewport_h;
-        let desired_x = (self.viewport_w - 90.0 - 236.0).max(16.0);
-        let placed = crate::overlay_pos::clamp_into(
-            (desired_x, 56.0),
-            (236.0, 340.0),
-            crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, (vh - 72.0).max(120.0)),
+        let sidebar = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.sidebar_spring.value.max(0.0)
+        };
+        let feed = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.content_w
+        };
+        let inspector = if self.inspector_collapsed {
+            0.0
+        } else {
+            self.inspector_spring.value.max(0.0)
+        };
+        let pane_w = crate::overlay_pos::pane_width(
+            self.viewport_w,
+            sidebar,
+            feed,
+            inspector,
         );
-        let max_h = placed.max_height.unwrap_or((vh - 56.0 - 88.0).max(120.0));
+        let controls = if cfg!(target_os = "macos") {
+            14.0
+        } else {
+            14.0 + crate::WINDOW_CONTROLS_W
+        };
+        let desired_x = (pane_w - controls - 90.0 - 236.0).max(16.0);
+        let view = crate::overlay_pos::Rect::new(
+            0.0,
+            52.0,
+            pane_w,
+            (vh - 52.0 - 72.0).max(120.0),
+        );
+        let placed = crate::overlay_pos::clamp_into((desired_x, 56.0), (236.0, 340.0), view);
+        let max_h = placed.max_height.unwrap_or_else(|| {
+            crate::overlay_pos::height_from(view, placed.y).max(120.0)
+        });
 
-        v_flex()
-            .absolute()
-            .left(px(placed.x))
-            .top(px(placed.y))
-            .w(px(236.))
+        let panel = v_flex()
+            .w_full()
             .max_h(px(max_h))
             .overflow_y_scrollbar()
             .p(px(12.))
@@ -2628,7 +2658,16 @@ impl AppView {
                                 }),
                         ),
                     ),
-            )
+            );
+
+        // overflow_y_scrollbar 会包一层 Scrollable；绝对定位必须放在外层包装上，
+        // 否则滚动层本身仍在文档流里，弹层会被裁成不可见。
+        div()
+            .absolute()
+            .left(px(placed.x))
+            .top(px(placed.y))
+            .w(px(236.))
+            .child(panel)
     }
 }
 

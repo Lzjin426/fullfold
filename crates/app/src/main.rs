@@ -377,13 +377,11 @@ pub(crate) struct DialogState {
 
 pub(crate) struct UndoTrash {
     pub ids: Vec<ItemId>,
-    pub at: Instant,
 }
 
 /// 可撤销的批量状态变更：记录每项改动前的状态，撤销时逐组回滚。
 pub(crate) struct UndoStatus {
     pub entries: Vec<(ItemId, ItemStatus)>,
-    pub at: Instant,
 }
 
 // ---------- 子状态 ----------
@@ -885,7 +883,7 @@ impl AppView {
             while let Ok(ev) = hot_rx.recv().await {
                 match ev {
                     hotkey::HotkeyEvent::Registered(ok) => {
-                        this.update(cx, |this, cx| {
+                        let _ = this.update(cx, |this, cx| {
                             this.capture_hotkey_ok = ok;
                             if !ok {
                                 this.notify_important(
@@ -900,7 +898,7 @@ impl AppView {
                         });
                     }
                     hotkey::HotkeyEvent::Pressed => {
-                        this.update(cx, |this, cx| {
+                        let _ = this.update(cx, |this, cx| {
                             this.handle_global_capture(cx);
                         });
                     }
@@ -977,6 +975,7 @@ impl AppView {
         self.clip_focus_mode = false;
         self.context_menu = None;
         self.popup = None;
+        self.hover_intent.reset();
         // 剪藏与图库的文件夹和标签互相隔离，切换空间时重置跨空间的导航与筛选
         if matches!(
             self.nav,
@@ -1079,6 +1078,7 @@ impl AppView {
         self.editing = None;
         self.context_menu = None;
         self.undo_trash = None;
+        self.undo_status = None;
         self.collapsed_folders.clear();
         self.clip_focus_mode = false;
         self.clip_kind_filter = None;
@@ -1814,14 +1814,20 @@ impl AppView {
                 groups.push((status, vec![id]));
             }
         }
-        for (status, ids) in groups {
-            self.bg.send(Job::PatchMany {
-                ids,
-                patch: Patch {
-                    status: Some(status),
-                    ..Default::default()
-                },
-            });
+        for (status, mut ids) in groups {
+            let patch = Patch {
+                status: Some(status),
+                ..Default::default()
+            };
+            if ids.len() == 1 {
+                // 单条撤销走 Patch：后台回包会同步 clip_reader.item，顶栏归档图标立即复原。
+                self.bg.send(Job::Patch {
+                    id: ids.remove(0),
+                    patch,
+                });
+            } else {
+                self.bg.send(Job::PatchMany { ids, patch });
+            }
         }
         self.notices.resolve_undo("已恢复", now);
         self.request_query(true);
@@ -1974,10 +1980,7 @@ impl AppView {
             return;
         }
         let count = ids.len();
-        self.undo_trash = Some(UndoTrash {
-            ids: ids.clone(),
-            at: Instant::now(),
-        });
+        self.undo_trash = Some(UndoTrash { ids: ids.clone() });
         self.undo_status = None;
         self.selection.retain(|s| !ids.contains(s));
         self.load_selection();
@@ -2049,10 +2052,7 @@ impl AppView {
         match prev {
             Some(entries) if entries.iter().any(|(_, s)| *s != status) => {
                 self.undo_trash = None;
-                self.undo_status = Some(UndoStatus {
-                    entries,
-                    at: Instant::now(),
-                });
+                self.undo_status = Some(UndoStatus { entries });
                 self.show_undo_notice(toast);
             }
             _ => {
@@ -2829,6 +2829,7 @@ impl AppView {
         self.popup = Some(kind);
         self.popup_anchor_left = anchor_left;
         // 弹层展开时收起所有悬停说明与悬停底色，避免气泡压住菜单首项。
+        self.hover_intent.reset();
         for value in self.hover.values_mut() {
             value.0 = 0.0;
             value.1 = 0.0;
@@ -3504,9 +3505,15 @@ impl AppView {
         if self.hover_intent.pending() {
             active = true;
         }
-        // 016：Toast 倒计时；通知卡常驻，不参与过期清理。
+        // 016：Toast 倒计时与通知卡入场淡入需要帧；静止后自动停帧。
         if self.notices.tick(now) {
             active = true;
+        }
+        // 撤销数据严格绑定当前 Undo Toast：悬停暂停多久都有效，Toast 被覆盖/
+        // 过期/撤销后立即清理，不再使用独立墙钟清空。
+        if !self.notices.undo_active() {
+            self.undo_trash = None;
+            self.undo_status = None;
         }
 
         // 搜索历史防抖（停顿 450ms 记录一次历史，避免击键污染）
@@ -3606,20 +3613,6 @@ impl AppView {
         if let Some((_, at)) = &self.import_hint {
             if at.elapsed() > Duration::from_millis(4500) {
                 self.import_hint = None;
-            } else {
-                active = true;
-            }
-        }
-        if let Some(u) = &self.undo_trash {
-            if u.at.elapsed() > Duration::from_secs(8) {
-                self.undo_trash = None;
-            } else {
-                active = true;
-            }
-        }
-        if let Some(u) = &self.undo_status {
-            if u.at.elapsed() > Duration::from_secs(6) {
-                self.undo_status = None;
             } else {
                 active = true;
             }
@@ -4379,7 +4372,6 @@ impl Render for AppView {
                 .size_full()
                 .relative()
                 .child(root)
-                .children(notice_layers)
                 .children(update_pill)
                 .children(root_popup)
                 .children(drag)
@@ -4391,6 +4383,7 @@ impl Render for AppView {
                 .children(settings_dlg)
                 .children(quiet_dlg)
                 .children(welcome)
+                .children(notice_layers)
                 .children(window_controls);
         }
 
@@ -4399,7 +4392,6 @@ impl Render for AppView {
             .relative()
             .child(root)
             .child(inspector)
-            .children(notice_layers)
             .children(update_pill)
             .children(sel_popover)
             .children(root_popup)
@@ -4412,6 +4404,7 @@ impl Render for AppView {
             .children(settings_dlg)
             .children(quiet_dlg)
             .children(welcome)
+            .children(notice_layers)
             .children(window_controls)
     }
 }

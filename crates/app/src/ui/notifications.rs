@@ -278,12 +278,36 @@ impl NoticeCenter {
         self.cards.retain(|c| c.id != id);
     }
 
-    /// 帧时钟：清理到期 Toast，返回是否仍有 Toast（用于维持重绘）。
+    /// 帧时钟：清理到期 Toast，并返回是否还需要继续重绘。
+    ///
+    /// - 倒计时中的 Toast 需要逐帧更新剩余时间和离场淡出；
+    /// - 悬停暂停的 Toast 在入场动画（140ms）结束后可以停帧，不空转；
+    /// - 新通知卡入场（220ms）需要驱动淡入，播完立即停帧。
     pub fn tick(&mut self, now: Instant) -> bool {
-        if self.toast.as_ref().is_some_and(|t| t.is_expired(now)) {
-            self.toast = None;
+        let mut toast_active = false;
+        if let Some(toast) = &self.toast {
+            if toast.is_expired(now) {
+                self.toast = None;
+            } else if toast.expires_at.is_some() {
+                toast_active = true;
+            } else {
+                // 悬停暂停：只在入场淡入阶段需要帧。
+                toast_active = now.saturating_duration_since(toast.shown_at)
+                    < Duration::from_millis(140);
+            }
         }
-        self.toast.is_some()
+        let cards_entering = self.cards.iter().take(NOTICE_MAX).any(|card| {
+            now.saturating_duration_since(card.shown_at) < Duration::from_millis(220)
+        });
+        toast_active || cards_entering
+    }
+
+    /// 当前是否有一条可撤销 Toast 正在展示。撤销数据严格跟随它的生命周期，
+    /// 不使用独立的墙钟，避免悬停暂停后撤销按钮变成死按钮。
+    pub fn undo_active(&self) -> bool {
+        self.toast
+            .as_ref()
+            .is_some_and(|toast| toast.kind == ToastKind::Undo)
     }
 
     pub fn toast_hover(&mut self, hovered: bool, now: Instant) {
@@ -638,13 +662,55 @@ mod tests {
         nc.toast_hover(true, at(t0, 2000));
         let toast = nc.toast.as_ref().unwrap();
         assert!(toast.expires_at.is_none());
-        // 悬停 10 秒也不消失。
-        assert!(nc.tick(at(t0, 12_000)));
+        // 悬停 10 秒也不消失；入场结束后不再需要满帧。
+        assert!(!nc.tick(at(t0, 12_000)));
         assert!(nc.toast.is_some());
         nc.toast_hover(false, at(t0, 12_000));
         let toast = nc.toast.as_ref().unwrap();
         assert!(!toast.is_expired(at(t0, 12_999)));
         assert!(toast.is_expired(at(t0, 13_000)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn tick_drives_card_entrance_then_stops() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.push_card("hotkey", "Hotkey", "body", Tone::Danger, None, t0);
+        assert!(nc.tick(at(t0, 60)), "入场阶段需要帧");
+        assert!(nc.tick(at(t0, 219)), "220ms 内仍需驱动淡入");
+        assert!(!nc.tick(at(t0, 221)), "淡入结束后应停帧");
+        assert!(!nc.tick(at(t0, 5_000)), "静止通知卡不空转");
+        assert_eq!(nc.cards.len(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn hover_paused_toast_stops_frames_after_entrance() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.push_status("done".into(), t0);
+        nc.toast_hover(true, at(t0, 200));
+        assert!(!nc.tick(at(t0, 200)), "入场已完成且悬停暂停时不再满帧");
+
+        let mut fresh = NoticeCenter::new();
+        fresh.push_status("done".into(), t0);
+        fresh.toast_hover(true, t0);
+        assert!(fresh.tick(at(t0, 100)), "入场未完成时仍需帧");
+    }
+
+    #[::core::prelude::v1::test]
+    fn undo_active_tracks_undo_toast_lifetime() {
+        let t0 = Instant::now();
+        let mut nc = NoticeCenter::new();
+        nc.push_undo("trash".into(), t0);
+        assert!(nc.undo_active());
+        // 悬停暂停超过 8 秒：Toast 与撤销数据都仍然有效。
+        nc.toast_hover(true, at(t0, 1_000));
+        assert!(nc.undo_active());
+        assert!(!nc.tick(at(t0, 9_000)));
+        assert!(nc.undo_active());
+        // 被新的状态 Toast 覆盖后，撤销自然失效。
+        nc.push_status("copied".into(), at(t0, 10_000));
+        assert!(!nc.undo_active());
     }
 
     #[::core::prelude::v1::test]
