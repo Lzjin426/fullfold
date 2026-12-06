@@ -7,72 +7,134 @@
   </head>
   <body>
     <main class="app">
-      <header class="header">
-        <div class="brand">Fullfold <span class="brand-sub">网页剪藏 & 抓图</span></div>
+      <header class="ext-header">
+        <div class="ext-brand">
+          <span class="brand-icon" aria-hidden="true">F</span>
+          <span>Fullfold</span>
+        </div>
         <div class="header-right">
-          <button id="unpair-btn" class="btn ghost hidden" title="解除当前扩展配对">解绑</button>
-          <span id="bridge-badge" class="badge muted">检测中…</span>
+          <span id="bridge-badge" class="conn-pill checking" title="连接状态">
+            <span class="dot"></span>
+            <span id="bridge-badge-text">检测中</span>
+          </span>
+          <button id="recheck-btn" class="icon-btn" type="button" title="重新检测连接" aria-label="重新检测连接">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M13.3 8a5.3 5.3 0 1 1-1.6-3.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+              <path d="M13.2 2.3v3.3H9.9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
         </div>
       </header>
 
-      <p id="status-line" class="status-line">正在检测 Fullfold 桌面端…</p>
+      <!-- 顶部固定提示区：永远紧贴顶栏，滚动主体内容也不会被卷走 -->
+      <div id="banner-slot" class="banner-slot" role="status" aria-live="polite"></div>
 
-      <div id="offline-bar" class="offline-bar hidden">
-        <span id="offline-text">离线待同步 0 条</span>
-        <button id="flush-offline-btn" class="btn ghost">立即同步</button>
+      <div class="ext-body">
+        <section id="pair-panel" class="card-box pair-card hidden" aria-label="连接 Fullfold 桌面端">
+          <div class="pair-title">连接 Fullfold 桌面端</div>
+          <div class="pair-desc">打开桌面端「设置 → 浏览器扩展」生成 6 位配对码，填入下方即可：</div>
+          <div class="pair-row">
+            <input
+              id="pair-code"
+              class="pair-input"
+              inputmode="numeric"
+              maxlength="6"
+              placeholder="6 位配对码"
+              autocomplete="one-time-code"
+              aria-label="6 位配对码"
+            />
+            <button id="pair-btn" class="btn-primary pair-btn" type="button">配对</button>
+          </div>
+        </section>
+
+        <div id="main-content" class="main-content">
+          <div class="space-switch" role="tablist" aria-label="保存方式">
+            <button
+              id="tab-article"
+              class="tab active"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              aria-controls="article-pane"
+              data-tab="article"
+            >
+              剪藏文章
+            </button>
+            <button
+              id="tab-images"
+              class="tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="images-pane"
+              data-tab="images"
+            >
+              页面图片<span id="image-count" class="count-pill hidden">0</span>
+            </button>
+          </div>
+
+          <section id="article-pane" class="pane" role="tabpanel" aria-labelledby="tab-article">
+            <div class="page-card">
+              <div id="page-thumb" class="page-thumb"><span id="page-initial">F</span></div>
+              <div class="page-meta">
+                <div id="page-title" class="page-title">正在读取当前网页…</div>
+                <div class="page-domain">
+                  <span id="page-domain">—</span>
+                  <span id="saved-badge" class="saved-tag hidden">已保存过</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card-box">
+              <div class="field-row">
+                <label class="field">
+                  <span>存入文件夹</span>
+                  <select id="folder-select">
+                    <option value="">默认（未分类）</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>添加标签</span>
+                  <input id="tags-input" type="text" placeholder="空格分隔，如 设计 灵感" />
+                </label>
+              </div>
+              <div id="tag-chips" class="chips hidden"></div>
+              <button id="save-article-btn" class="btn-primary" type="button">
+                <span>保存整页文章与快照</span>
+                <span class="kbd">Alt+Shift+S</span>
+              </button>
+            </div>
+          </section>
+
+          <section id="images-pane" class="pane hidden" role="tabpanel" aria-labelledby="tab-images">
+            <div class="card-box">
+              <div class="img-toolbar">
+                <span id="image-summary">还没有扫描这个页面</span>
+                <div class="img-actions">
+                  <button
+                    id="scan-more-btn"
+                    class="tiny-ghost"
+                    type="button"
+                    title="会短暂滚动整个页面以加载懒加载图片，扫完会回到你原来的位置"
+                  >
+                    滚动扫更多图
+                  </button>
+                  <button id="toggle-all" class="tiny-ghost" type="button">全选</button>
+                </div>
+              </div>
+              <div id="image-grid" class="img-grid" role="group" aria-label="页面图片">
+                <p class="empty">切换到「页面图片」时才会扫描，不会自动滚动网页。</p>
+              </div>
+              <button id="save-images-btn" class="btn-primary" type="button" disabled>保存所选图片</button>
+            </div>
+          </section>
+        </div>
       </div>
 
-      <section id="pair-panel" class="panel hidden">
-        <h2>连接 Fullfold</h2>
-        <p class="hint">在 Fullfold 桌面端「设置 → 浏览器扩展配对…」生成 6 位配对码。</p>
-        <div class="pair-row">
-          <input
-            id="pair-code"
-            inputmode="numeric"
-            maxlength="6"
-            placeholder="6 位配对码"
-            autocomplete="one-time-code"
-          />
-          <button id="pair-btn" class="btn primary">配对</button>
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <h2>保存网页文章 <span id="saved-badge" class="badge ok hidden">已保存</span></h2>
-          <span class="hint">快捷键 Alt+Shift+S</span>
-        </div>
-        <div class="classify-grid">
-          <label class="field">
-            <span>收藏夹</span>
-            <select id="folder-select">
-              <option value="">默认（未分类）</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>标签</span>
-            <input id="tags-input" type="text" placeholder="空格或逗号分隔，如 ui x" />
-          </label>
-        </div>
-        <div id="tag-chips" class="tag-chips hidden"></div>
-        <button id="save-article-btn" class="btn primary wide">保存整页文章（含本地化图片）</button>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <h2>页面图片 <span id="image-count" class="count"></span></h2>
-          <div class="panel-actions">
-            <button id="rescan-btn" class="btn ghost" title="重新扫描当前页面的图片">重扫</button>
-            <button id="toggle-all" class="btn ghost">全不选</button>
-          </div>
-        </div>
-        <div id="image-grid" class="grid">
-          <p class="empty">正在扫描页面图片…</p>
-        </div>
-        <button id="save-images-btn" class="btn primary wide" disabled>保存所选图片</button>
-      </section>
-
-      <p id="message" class="message hidden"></p>
+      <footer class="ext-footer">
+        <span id="footer-lib">正在读取图库…</span>
+        <button id="unpair-btn" class="link-btn hidden" type="button" title="解除当前扩展与图库的配对">解绑</button>
+      </footer>
     </main>
     <script type="module" src="/src/popup/main.ts"></script>
   </body>

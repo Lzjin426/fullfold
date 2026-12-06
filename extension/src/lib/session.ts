@@ -5,10 +5,14 @@ const LAST_RESULT_KEY = 'Fullfold.lastResult';
 const OFFLINE_QUEUE_KEY = 'Fullfold.offlineQueue';
 const MAX_OFFLINE_ITEMS = 20;
 
+export type LastResultKind = 'ok' | 'warn' | 'err' | 'info';
+
 export interface LastCaptureResult {
   at: number;
   ok: boolean;
   message: string;
+  /** 提示语义；旧数据没有该字段时按 ok 推断 */
+  kind?: LastResultKind;
 }
 
 export interface OfflineQueueItem {
@@ -44,7 +48,10 @@ export async function loadLastResult(): Promise<LastCaptureResult | null> {
   if (typeof v.at !== 'number' || typeof v.ok !== 'boolean' || typeof v.message !== 'string') {
     return null;
   }
-  return { at: v.at, ok: v.ok, message: v.message };
+  const kind = v.kind;
+  const parsedKind: LastResultKind | undefined =
+    kind === 'ok' || kind === 'warn' || kind === 'err' || kind === 'info' ? kind : undefined;
+  return { at: v.at, ok: v.ok, message: v.message, kind: parsedKind };
 }
 
 export async function loadOfflineQueue(): Promise<OfflineQueueItem[]> {

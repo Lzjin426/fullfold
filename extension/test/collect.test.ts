@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { collectPageImages } from '../src/lib/collect';
 
 const resolveUrl = (path: string): string => new URL(path, document.baseURI).href;
+const originalScrollTo = window.scrollTo;
 
 beforeAll(() => {
   // jsdom 不做布局，按 data-test-width/height 伪造元素尺寸
@@ -26,6 +27,10 @@ beforeAll(() => {
 
 beforeEach(() => {
   document.body.innerHTML = '';
+});
+
+afterAll(() => {
+  window.scrollTo = originalScrollTo;
 });
 
 describe('collectPageImages', () => {
@@ -95,5 +100,42 @@ describe('collectPageImages', () => {
     expect(result.images).toHaveLength(1);
     expect(result.images[0]!.url).toBe(resolveUrl('/dup.jpg'));
     expect(result.images[0]!.alt).toBe('第二次出现的同一张图');
+  });
+});
+
+describe('collectPageImages 滚动策略', () => {
+  it('默认不滚动页面（打开弹窗 / 切换标签页不再让网页上下乱窜）', async () => {
+    document.body.innerHTML = '<img src="/default.jpg" alt="默认">';
+    const scrollTo = vi.fn();
+    window.scrollTo = scrollTo as unknown as typeof window.scrollTo;
+
+    const result = await collectPageImages();
+
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(result.images).toHaveLength(1);
+    expect(result.images[0]!.url).toBe(resolveUrl('/default.jpg'));
+  });
+
+  it('只有显式传 scroll: true 才滚动，并在结束后回到原位置', async () => {
+    document.body.innerHTML = '<img src="/scrolled.jpg" alt="懒加载">';
+    let y = 0;
+    const positions: number[] = [];
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => y });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+    Object.defineProperty(document.documentElement, 'scrollHeight', {
+      configurable: true,
+      get: () => 4000,
+    });
+    window.scrollTo = ((_x: number, next: number) => {
+      y = next;
+      positions.push(next);
+    }) as unknown as typeof window.scrollTo;
+
+    const result = await collectPageImages({ scroll: true });
+
+    expect(positions.length).toBeGreaterThan(1);
+    expect(Math.max(...positions)).toBeGreaterThan(0);
+    expect(y).toBe(0);
+    expect(result.images).toHaveLength(1);
   });
 });

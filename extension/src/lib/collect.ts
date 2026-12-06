@@ -20,14 +20,18 @@ export interface CollectPageImagesResult {
 }
 
 export interface CollectOptions {
-  /** 收集前先自动滚动一遍触发懒加载，默认 true */
+  /**
+   * 是否先滚动一遍页面触发懒加载图片。
+   * 默认 false：用户只是打开插件或切换标签页时，绝不擅自滚动正在阅读的网页。
+   * 只有用户明确点击「滚动扫更多图」时，才传 true。
+   */
   scroll?: boolean;
 }
 
 export async function collectPageImages(options: CollectOptions = {}): Promise<CollectPageImagesResult> {
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-  if (options.scroll !== false) {
+  if (options.scroll === true) {
     const viewport = window.innerHeight || 800;
     const step = Math.max(240, Math.floor(viewport * 0.85));
     const originalY = window.scrollY || 0;
