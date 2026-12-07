@@ -36,11 +36,19 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
 objc = "0.2.7"
+
+# 阅读区原生内嵌网页快照（Windows WebView2 / macOS WKWebView）。
+# Linux 未装 webkit2gtk，因此严格限定在 windows|macos，Linux 走安全空桩。
+# 显式关掉 drag-drop（避免劫持主窗外部文件拖入）与 devtools/transparent/fullscreen。
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+wry = { version = "0.53", default-features = false, features = ["os-webview", "protocol"] }
 raw-window-handle = "0.6.2"
 
 [dev-dependencies]
 # 与 gpui-base 的 TextView 相同的 Markdown 解析器，用于公式切分/误判回归测试。
 markdown = "1"
+# 内嵌网页快照的路径穿越/MIME 单测需要临时目录。
+tempfile = "3"
 
 [build-dependencies]
 embed-resource = "=3.0.12"

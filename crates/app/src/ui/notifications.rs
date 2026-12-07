@@ -28,7 +28,7 @@ pub const TOAST_UNDO_TTL: Duration = Duration::from_secs(5);
 pub const TOAST_RESOLVED_TTL: Duration = Duration::from_millis(1500);
 /// 持久通知最多同时展示条数。
 pub const NOTICE_MAX: usize = 3;
-pub const TOAST_TOP: f32 = 14.0;
+pub const TOAST_TOP: f32 = 6.0;
 pub const TOAST_H: f32 = 40.0;
 pub const NOTICE_TOP: f32 = 60.0;
 pub const NOTICE_W: f32 = 336.0;
