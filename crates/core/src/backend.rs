@@ -12,10 +12,11 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::api::{
-    ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport,
+    ArticleDoc, ArticleInsert, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport,
     CaptureVideoMeta, CoreError, Counts, Exif, Filter, Folder, FolderId, ImportProgress,
-    ImportReport, ImportSource, Item, ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch,
-    QuietExport, QuietMarkdownExport, Result, ScopeFilter, Sort, TagCount,
+    ImportReport, ImportSource, InsertContent, InsertKind, InsertPosition, Item, ItemId, ItemKind,
+    ItemStatus, LibraryInfo, Page, Patch, QuietExport, QuietMarkdownExport, Result, ScopeFilter,
+    Sort, TagCount,
 };
 use crate::article;
 use crate::capture;
@@ -427,6 +428,27 @@ impl Backend for Fullfold {
         // 成功时视频已移入文章目录；重复或失败时在这里清掉临时文件与暂存目录。
         let _ = fs::remove_file(temp_path);
         let _ = fs::remove_dir_all(&staging);
+        result
+    }
+
+    fn insert_into_article(
+        &self,
+        article_id: &ItemId,
+        position: InsertPosition,
+        content: InsertContent,
+    ) -> Result<Item> {
+        let staging = self.meta_dir.join(STAGING_DIR).join(new_id("insert"));
+        let result = self.insert_into_article_inner(article_id, position, content, &staging);
+        // 视频在写锁外先复制到暂存目录；无论成败都在这里清掉。
+        let _ = fs::remove_dir_all(&staging);
+        result
+    }
+
+    fn remove_article_insert(&self, article_id: &ItemId, insert_id: &str) -> Result<Item> {
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        let result = self.remove_article_insert_locked(article_id, insert_id);
+        let _ = self.finish_mutation(was_dirty);
         result
     }
 
@@ -1049,6 +1071,7 @@ impl Fullfold {
             read_progress: 0.0,
             highlights: Vec::new(),
             failed_images: Vec::new(),
+            inserts: Vec::new(),
             deleted_at: None,
         };
 
@@ -1264,6 +1287,195 @@ impl Fullfold {
         Ok((located, item))
     }
 
+    /// 往文章正文插入内容；调用方负责删除 `staging` 暂存目录。
+    fn insert_into_article_inner(
+        &self,
+        article_id: &ItemId,
+        position: InsertPosition,
+        content: InsertContent,
+        staging: &Path,
+    ) -> Result<Item> {
+        // 先确认目标是文章，再做耗时的哈希、探测与转码；这些都在拿写锁之前完成。
+        self.locate_article(article_id)?;
+        let prepared = self.prepare_insert(content, staging)?;
+
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        let result = self.insert_prepared_locked(article_id, position, &prepared);
+        let _ = self.finish_mutation(was_dirty);
+        result
+    }
+
+    /// 把插入内容整理成正文块与待放置的文件（写锁外执行）。
+    fn prepare_insert(&self, content: InsertContent, staging: &Path) -> Result<PreparedInsert> {
+        match content {
+            InsertContent::Text(text) => {
+                if text.trim().is_empty() {
+                    return Err(CoreError::Unsupported("插入的文字为空".to_string()));
+                }
+                Ok(PreparedInsert {
+                    kind: InsertKind::Text,
+                    block: text,
+                    file: None,
+                })
+            }
+            InsertContent::ImageBytes(bytes) => {
+                let png = png_bytes(bytes)?;
+                Ok(prepared_inline_image(png, "png"))
+            }
+            InsertContent::GalleryItem(id) => self.prepare_gallery_insert(&id, staging),
+        }
+    }
+
+    /// 图库素材：图片按阅读器能否显示决定原样复制或转 PNG；视频先探测再复制到暂存目录。
+    fn prepare_gallery_insert(&self, id: &ItemId, staging: &Path) -> Result<PreparedInsert> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        match item.kind {
+            ItemKind::Image => {
+                let original = original_file(&located.dir)
+                    .ok_or_else(|| CoreError::Corrupt(format!("条目 {id} 缺少原图")))?;
+                let (bytes, ext) = displayable_image_bytes(fs::read(&original)?)?;
+                Ok(prepared_inline_image(bytes, ext))
+            }
+            ItemKind::Video => {
+                let original = original_file(&located.dir)
+                    .ok_or_else(|| CoreError::Corrupt(format!("条目 {id} 缺少视频文件")))?;
+                let ext = file_ext(&original);
+                if !video::is_video_ext(&ext) {
+                    return Err(CoreError::Unsupported(format!("不支持的视频格式：{ext}")));
+                }
+                video::probe(&original)?;
+                let (sha256, bytes) = sha256_file(&original)?;
+                if bytes == 0 {
+                    return Err(CoreError::Unsupported("视频文件为空".to_string()));
+                }
+                fs::create_dir_all(staging)?;
+                let staged = staging.join(format!("video.{ext}"));
+                fs::copy(&original, &staged)?;
+                let rel = format!("{}{}.{ext}", article::VIDEO_DIR_PREFIX, &sha256[..8]);
+                let raw_name = if item.title.trim().is_empty() {
+                    item.original_filename.as_str()
+                } else {
+                    item.title.as_str()
+                };
+                let name = article::sanitize_video_name(raw_name);
+                Ok(PreparedInsert {
+                    kind: InsertKind::Video,
+                    block: article::video_link_line(&name, &rel),
+                    file: Some(PreparedFile {
+                        rel,
+                        source: FileSource::Staged(staged),
+                    }),
+                })
+            }
+            ItemKind::Article => Err(CoreError::Unsupported(format!(
+                "条目 {id} 既不是图片也不是视频"
+            ))),
+        }
+    }
+
+    /// 写锁内：改正文、平移高亮与插入记录、放置素材文件、重建该条索引。
+    fn insert_prepared_locked(
+        &self,
+        article_id: &ItemId,
+        position: InsertPosition,
+        prepared: &PreparedInsert,
+    ) -> Result<Item> {
+        let (located, mut item) = self.locate_article(article_id)?;
+        let markdown_path = located.dir.join("files").join("content.md");
+        let markdown = fs::read_to_string(&markdown_path)?;
+        let block = article::normalize_insert_block(&prepared.block, &markdown)
+            .ok_or_else(|| CoreError::Unsupported("插入内容为空".to_string()))?;
+        let (new_markdown, offset, len, block_start) =
+            article::insert_block_markdown(&markdown, position, &block);
+
+        // 只有这次新放的文件才归插入所有，失败时也只回收它。
+        let placed = place_insert_file(&located.dir, prepared.file.as_ref())?;
+
+        article::shift_highlights_for_insert(&mut item.highlights, offset, len);
+        for record in &mut item.inserts {
+            record.offset = article::shift_offset_for_insert(record.offset, offset, len);
+        }
+        item.inserts.push(ArticleInsert {
+            id: new_id("ins"),
+            kind: prepared.kind,
+            markdown: block,
+            file: prepared.file.as_ref().map(|file| file.rel.clone()),
+            offset: block_start,
+            created_at: now_ms(),
+            owned: placed.is_some(),
+        });
+        let written = write_article_body(
+            &located.dir,
+            &markdown_path,
+            &markdown,
+            &new_markdown,
+            &item,
+        );
+        if let Err(error) = written {
+            if let Some(path) = placed {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+
+        let index_text = article::index_text(&new_markdown);
+        self.db()?
+            .upsert(&item, located.trashed, Some(&index_text))?;
+        item.to_item()
+    }
+
+    /// 写锁内删除一条插入；正文找不到该块时只删记录。
+    fn remove_article_insert_locked(&self, article_id: &ItemId, insert_id: &str) -> Result<Item> {
+        let (located, mut item) = self.locate_article(article_id)?;
+        let index = item
+            .inserts
+            .iter()
+            .position(|record| record.id == insert_id)
+            .ok_or_else(|| CoreError::NotFound(format!("插入记录 {insert_id}")))?;
+        let record = item.inserts.remove(index);
+        let delete_candidate = take_or_hand_over_file(&mut item.inserts, &record);
+        let markdown_path = located.dir.join("files").join("content.md");
+        let markdown = fs::read_to_string(&markdown_path)?;
+
+        let removed = article::remove_block_markdown(&markdown, &record.markdown, record.offset);
+        let Some((new_markdown, offset, len)) = removed else {
+            // 正文已被改动、块不在了：只删记录，正文与素材文件都不动。
+            write_item_json(&located.dir, &item)?;
+            self.db()?.update_fields(&item, located.trashed)?;
+            return item.to_item();
+        };
+
+        article::shift_highlights_for_removal(&mut item.highlights, offset, len);
+        for other in &mut item.inserts {
+            other.offset = article::shift_offset_for_removal(other.offset, offset, len);
+        }
+        write_article_body(
+            &located.dir,
+            &markdown_path,
+            &markdown,
+            &new_markdown,
+            &item,
+        )?;
+
+        if let Some(rel) = delete_candidate.as_deref() {
+            let snapshot = fs::read_to_string(located.dir.join("files").join("snapshot.html"))
+                .unwrap_or_default();
+            let in_markdown = new_markdown.contains(rel);
+            let in_snapshot = snapshot.contains(rel);
+            let safe_path = is_insert_asset_path(rel);
+            if !in_markdown && !in_snapshot && safe_path {
+                let _ = fs::remove_file(located.dir.join(rel));
+            }
+        }
+
+        let index_text = article::index_text(&new_markdown);
+        self.db()?
+            .upsert(&item, located.trashed, Some(&index_text))?;
+        item.to_item()
+    }
+
     /// 完成一个视频条目：放置原件 → 探测尺寸/时长/封面 → 写 `poster.jpg`、`item.json`
     /// → 移入最终目录 → 写索引。任一步失败都清理 staging 与半成品目录。
     ///
@@ -1320,6 +1532,7 @@ impl Fullfold {
                 read_progress: 0.0,
                 highlights: Vec::new(),
                 failed_images: Vec::new(),
+                inserts: Vec::new(),
                 deleted_at: None,
             };
             write_item_json(&staging, &item)?;
@@ -1470,6 +1683,7 @@ impl Fullfold {
             read_progress: 0.0,
             highlights: Vec::new(),
             failed_images: Vec::new(),
+            inserts: Vec::new(),
             deleted_at: None,
         };
 
@@ -1665,6 +1879,7 @@ impl Fullfold {
                 read_progress: 0.0,
                 highlights: Vec::new(),
                 failed_images,
+                inserts: Vec::new(),
                 deleted_at: None,
             };
 
@@ -1966,6 +2181,136 @@ fn encode_poster(poster: &image::DynamicImage) -> Result<Vec<u8>> {
         )
         .map_err(|e| CoreError::Unsupported(format!("封面 JPEG 编码失败：{e}")))?;
     Ok(out)
+}
+
+/// 写锁外准备好的插入内容。
+struct PreparedInsert {
+    kind: InsertKind,
+    /// 尚未按正文换行符整理的块。
+    block: String,
+    file: Option<PreparedFile>,
+}
+
+/// 需要放进文章目录的素材文件。
+struct PreparedFile {
+    /// 相对条目目录的路径。
+    rel: String,
+    source: FileSource,
+}
+
+enum FileSource {
+    /// 图片字节，写锁内原子写入。
+    Bytes(Vec<u8>),
+    /// 已复制到暂存目录的视频，写锁内改名移入。
+    Staged(PathBuf),
+}
+
+/// 把素材放进文章目录，返回新放置的路径；没有素材、或同内容的文件已在（只存一份）时返回 `None`。
+fn place_insert_file(item_dir: &Path, file: Option<&PreparedFile>) -> Result<Option<PathBuf>> {
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    let dest = item_dir.join(&file.rel);
+    if dest.is_file() {
+        return Ok(None);
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match &file.source {
+        FileSource::Bytes(bytes) => atomic_write(&dest, bytes)?,
+        FileSource::Staged(path) => rename_or_copy_file(path, &dest)?,
+    }
+    Ok(Some(dest))
+}
+
+/// 图片插入：`files/inline/<sha8>.<ext>` 与独占一段的 `![](...)`。
+fn prepared_inline_image(bytes: Vec<u8>, ext: &str) -> PreparedInsert {
+    let sha256 = hex_lower(&Sha256::digest(&bytes));
+    let rel = format!("{}{}.{ext}", article::INLINE_DIR_PREFIX, &sha256[..8]);
+    PreparedInsert {
+        kind: InsertKind::Image,
+        block: format!("![]({rel})"),
+        file: Some(PreparedFile {
+            rel,
+            source: FileSource::Bytes(bytes),
+        }),
+    }
+}
+
+/// 阅读器能直接显示的格式原样返回；其它格式尽量解码后转 PNG，解不了返回 `Unsupported`。
+fn displayable_image_bytes(bytes: Vec<u8>) -> Result<(Vec<u8>, &'static str)> {
+    let displayable_ext = image::guess_format(&bytes).ok().and_then(format_ext);
+    if let Some(ext) = displayable_ext {
+        return Ok((bytes, ext));
+    }
+    Ok((encode_png(&bytes)?, "png"))
+}
+
+/// 统一转成 PNG 字节；本来就是 PNG 时原样返回。
+fn png_bytes(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if image::guess_format(&bytes).ok() == Some(ImageFormat::Png) {
+        return Ok(bytes);
+    }
+    encode_png(&bytes)
+}
+
+fn encode_png(bytes: &[u8]) -> Result<Vec<u8>> {
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|e| CoreError::Unsupported(format!("无法识别的图片格式：{e}")))?;
+    let mut out = Vec::new();
+    decoded
+        .write_to(&mut io::Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(|e| CoreError::Unsupported(format!("PNG 编码失败：{e}")))?;
+    Ok(out)
+}
+
+/// 先写正文再写 `item.json`；后者失败时把正文写回原样，避免高亮偏移与正文错位。
+fn write_article_body(
+    item_dir: &Path,
+    markdown_path: &Path,
+    old_markdown: &str,
+    new_markdown: &str,
+    item: &ItemJson,
+) -> Result<()> {
+    atomic_write(markdown_path, new_markdown.as_bytes())?;
+    if let Err(error) = write_item_json(item_dir, item) {
+        let _ = atomic_write(markdown_path, old_markdown.as_bytes());
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// 删除一条插入记录时决定素材文件的去留。
+///
+/// 只有由插入新建（`owned`）的文件才可能被删；若剩下的插入记录里还有引用同一文件的，
+/// 把所有权交给其中第一条并返回 `None`，否则返回待删路径（调用方再核对正文与快照引用）。
+fn take_or_hand_over_file(
+    remaining: &mut [ArticleInsert],
+    removed: &ArticleInsert,
+) -> Option<String> {
+    let rel = removed.file.as_ref()?;
+    if !removed.owned {
+        return None;
+    }
+    let heir = remaining
+        .iter_mut()
+        .find(|other| other.file.as_ref() == Some(rel));
+    match heir {
+        Some(other) => {
+            other.owned = true;
+            None
+        }
+        None => Some(rel.clone()),
+    }
+}
+
+/// 插入记录里的素材路径必须落在 `files/inline/` 或 `files/video/` 下，防止误删其它文件。
+fn is_insert_asset_path(rel: &str) -> bool {
+    let in_asset_dir = rel.starts_with(article::INLINE_DIR_PREFIX)
+        || rel.starts_with(article::VIDEO_DIR_PREFIX);
+    let escapes = rel.split('/').any(|part| part == ".." || part.is_empty());
+    in_asset_dir && !escapes
 }
 
 fn empty_exif() -> Exif {

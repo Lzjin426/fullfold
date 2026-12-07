@@ -128,6 +128,41 @@ pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
+/// 正文浮动操作胶囊外壳的高度（px）；右键胶囊定位按它估算。
+pub(crate) const ACTION_PILL_H: f32 = 36.0;
+
+/// 正文浮动操作胶囊外壳（划词胶囊下层、正文右键「插入」胶囊共用）。
+pub(crate) fn action_pill_shell(p: &Palette) -> Div {
+    h_flex()
+        .h(px(ACTION_PILL_H))
+        .px(px(6.))
+        .gap(px(4.))
+        .rounded(px(crate::palette::RADIUS_CARD))
+        .bg(p.raised)
+        .border_1()
+        .border_color(p.border)
+        .shadow(popup_shadow(p.is_dark))
+        .items_center()
+}
+
+/// 浮动操作胶囊里的「插入」按钮（图标 + 文字）；点击行为由调用方挂。
+pub(crate) fn insert_action_button(id: &'static str, p: &Palette) -> Stateful<Div> {
+    let hover_bg = p.hover;
+    div()
+        .id(id)
+        .h(px(26.))
+        .px(px(7.))
+        .gap(px(4.))
+        .rounded(px(7.))
+        .hover(move |s| s.bg(hover_bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(icon_el(IconName::Plus, 13.5, p.text))
+        .child(div().text_size(px(12.)).text_color(p.text).child("插入"))
+}
+
 /// 统一的悬浮液态玻璃胶囊容器（外层 32px 高、圆角 16px、内边距 2px；内部按钮绝对无外边框）。
 pub(crate) fn pill_group(p: &Palette) -> Div {
     h_flex()

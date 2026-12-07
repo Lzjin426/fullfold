@@ -2,6 +2,7 @@ pub mod card_exit;
 pub mod content;
 pub mod empty_state;
 pub mod skeleton;
+pub mod insert_modal;
 pub mod inspector;
 pub mod notifications;
 pub mod onboarding;

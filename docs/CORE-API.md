@@ -167,6 +167,46 @@ pub trait Backend {
 }
 ```
 
+## 往文章正文插入内容
+
+```rust
+pub enum InsertPosition {
+    Before(usize), // content.md 字节偏移；插到包含它的块之前（传选区起点）
+    After(usize),  // 插到包含它的块之后（传选区终点）
+    End,           // 追加到文末
+}
+
+pub enum InsertContent {
+    Text(String),          // 原样 Markdown，作独立段落，不转义
+    GalleryItem(ItemId),   // 图库图片或视频，复制进文章目录
+    ImageBytes(Vec<u8>),   // 例如剪贴板图片，统一存 PNG
+}
+
+pub enum InsertKind { Text, Image, Video }
+
+/// item.json 的 `inserts` 数组元素；`Item::inserts` 同此。旧 item.json 缺该字段时为空。
+pub struct ArticleInsert {
+    pub id: String,           // ins_...
+    pub kind: InsertKind,
+    pub markdown: String,     // 插入的原始 Markdown 块（不含分隔空行）
+    pub file: Option<String>, // files/inline/<sha8>.<ext> 或 files/video/<sha8>.<ext>
+    pub offset: usize,        // 块起点，仅作删除定位提示
+    pub created_at: i64,
+    pub owned: bool,          // 素材文件由这次插入新建；复用原有文件时为 false
+}
+
+// Backend 新增（默认实现返回 Unsupported）
+fn insert_into_article(&self, article_id: &ItemId, position: InsertPosition, content: InsertContent) -> Result<Item>;
+fn remove_article_insert(&self, article_id: &ItemId, insert_id: &str) -> Result<Item>;
+```
+
+- 块按空行切分，代码块内空行不切；选区在代码块、表格、列表里时插到整块之外。插入块前后各恰好一个空行。
+- 图片存 `files/inline/<sha8>.<ext>`，正文写 `![](...)`；阅读器无法显示的格式转 PNG，转不了返回 `Unsupported`。
+  视频存 `files/video/<sha8>.<ext>`（先 `probe`），正文写独占一行的 `[▶ name](...)`。同 sha 只存一份。
+- 高亮偏移随插入右移、随删除逆向回移；正文全文索引同步更新。不改 `snapshot.html`。
+- 删除按文本匹配移除块与分隔空行，正文逐字节复原；素材文件只在由插入新建（`owned`）且 `content.md` 与 `snapshot.html` 都不再引用时删除，同文件的其它插入记录会接过所有权；找不到块时只删记录。
+- 目标不存在或不是文章返回 `NotFound`；素材既不是图片也不是视频返回 `Unsupported`，正文不变。
+
 ## 约定
 
 - 所有方法都是阻塞调用；界面线负责放到后台线程，不允许在渲染线程里直接调用导入或 `thumbnail`。

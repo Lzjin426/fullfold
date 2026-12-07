@@ -298,6 +298,7 @@ impl FakeBackend {
                 read_progress: 0.0,
                 highlights: Vec::new(),
                 failed_images: Vec::new(),
+                inserts: Vec::new(),
                 deleted_at: None,
             });
         }
@@ -357,6 +358,7 @@ impl FakeBackend {
                 read_progress: 0.0,
                 highlights: Vec::new(),
                 failed_images: Vec::new(),
+                inserts: Vec::new(),
                 deleted_at: None,
             });
         }

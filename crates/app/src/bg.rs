@@ -87,6 +87,24 @@ pub enum Job {
     ArticleDoc(ItemId),
     /// 三栏剪藏阅读器一次性加载完整条目、目录、正文与本地快照路径。
     ArticleFull(ItemId),
+    /// 往文章正文插入文字 / 图库素材 / 图片字节；成功后连同新正文一起回传。
+    InsertIntoArticle {
+        id: ItemId,
+        position: InsertPosition,
+        content: InsertContent,
+    },
+    /// 删除一条插入记录并从正文移除对应块。
+    RemoveArticleInsert {
+        id: ItemId,
+        insert_id: String,
+    },
+    /// 插入弹窗「素材库」分页：只查图库空间，按添加时间倒序。
+    InsertGalleryPage {
+        generation: u64,
+        text: String,
+        offset: usize,
+        limit: usize,
+    },
     /// 用系统默认浏览器打开指定 URL（跳回原网页）。
     OpenUrl(String),
     /// 用系统默认应用/浏览器打开指定本地文件（如离线 snapshot.html）。
@@ -190,6 +208,18 @@ pub enum Msg {
         markdown: Option<std::result::Result<String, String>>,
         snapshot: Option<PathBuf>,
     },
+    /// 正文插入 / 删除插入的结果：(更新后的条目, 新的 content.md 全文)。
+    ArticleBodyEdited {
+        id: ItemId,
+        op: BodyEditOp,
+        result: std::result::Result<(Item, String), String>,
+    },
+    /// 插入弹窗「素材库」的一页结果；`generation` 过期的直接丢弃。
+    InsertGalleryPage {
+        generation: u64,
+        offset: usize,
+        page: std::result::Result<Page, String>,
+    },
     /// 写出的 xml 路径。
     QuietDone(std::result::Result<PathBuf, String>),
     QuietLibraries(std::result::Result<(PathBuf, Vec<QuietLibrary>), String>),
@@ -211,8 +241,24 @@ pub enum Msg {
     Rescanned(std::result::Result<(), String>),
 }
 
+/// 正文编辑的种类，决定界面成功后是关弹窗还是只刷新。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyEditOp {
+    Insert,
+    Remove,
+}
+
 fn err(e: CoreError) -> String {
     e.to_string()
+}
+
+/// 正文编辑成功后重新读取 content.md，界面用它重建阅读视图。
+fn read_article_markdown(
+    backend: &SharedBackend,
+    id: &ItemId,
+) -> std::result::Result<String, String> {
+    let doc = backend.article(id).map_err(err)?;
+    std::fs::read_to_string(&doc.markdown_path).map_err(|e| format!("读取正文失败：{e}"))
 }
 
 /// 核心库视频落库错误 → 桥的错误分类（决定 422 / 500）。
@@ -276,6 +322,22 @@ impl Worker {
         if let Ok(mut guard) = self.shared.lock() {
             *guard = Some(next);
         }
+    }
+
+    /// 执行一次正文编辑并回传 `ArticleBodyEdited`：成功时连同新正文一起带回。
+    fn send_body_edit(
+        &self,
+        id: ItemId,
+        op: BodyEditOp,
+        edit: impl FnOnce(&SharedBackend, &ItemId) -> Result<Item>,
+    ) {
+        let result = match &self.backend {
+            Some(b) => edit(b, &id)
+                .map_err(err)
+                .and_then(|item| Ok((item, read_article_markdown(b, &id)?))),
+            None => Err("尚未打开图库".into()),
+        };
+        let _ = self.tx.send(Msg::ArticleBodyEdited { id, op, result });
     }
 
     fn run(&mut self, job: Job) {
@@ -744,6 +806,41 @@ impl Worker {
                         });
                     }
                 }
+            }
+            Job::InsertIntoArticle {
+                id,
+                position,
+                content,
+            } => self.send_body_edit(id, BodyEditOp::Insert, |b, id| {
+                b.insert_into_article(id, position, content)
+            }),
+            Job::RemoveArticleInsert { id, insert_id } => {
+                self.send_body_edit(id, BodyEditOp::Remove, |b, id| {
+                    b.remove_article_insert(id, &insert_id)
+                })
+            }
+            Job::InsertGalleryPage {
+                generation,
+                text,
+                offset,
+                limit,
+            } => {
+                let filter = Filter {
+                    scope: Some(ScopeFilter::Gallery),
+                    text,
+                    ..Default::default()
+                };
+                let page = match &self.backend {
+                    Some(b) => b
+                        .query(&filter, Sort::AddedDesc, offset, limit)
+                        .map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::InsertGalleryPage {
+                    generation,
+                    offset,
+                    page,
+                });
             }
             Job::OpenUrl(url) => {
                 if let Err(e) = open_url_external(&url) {

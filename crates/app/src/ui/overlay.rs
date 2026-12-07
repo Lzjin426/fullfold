@@ -1327,6 +1327,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let cm = self.context_menu.clone()?;
+        // 正文右键：不是菜单，而是只有「插入」按钮的小胶囊；pos 已是算好的胶囊左上角。
+        if let ContextMenuKind::ArticleBlock { article_id, block } = &cm.kind {
+            let pill = self.render_block_insert_pill(article_id.clone(), *block, cx);
+            return Some(self.context_menu_layer(cm.pos, true, pill, cx));
+        }
         let p = self.palette;
         let menu_w = 224.0f32;
         // 预估高度只用于「避开视窗底部」的定位；实际展示高度由可用空间决定，
@@ -1340,6 +1345,8 @@ impl AppView {
             ContextMenuKind::Folder { .. } => 176.0,
             ContextMenuKind::Tag(_) => 60.0,
             ContextMenuKind::TrashNav => 60.0,
+            // 上方已单独渲染成胶囊。
+            ContextMenuKind::ArticleBlock { .. } => return None,
         };
         // 026：右键菜单也进四边 16px 安全区；内容超高时限高滚动。
         let placed = crate::overlay_pos::clamp_into(
@@ -1749,30 +1756,62 @@ impl AppView {
                         })),
                 );
             }
+            // 上方已单独渲染成胶囊。
+            ContextMenuKind::ArticleBlock { .. } => {}
         }
 
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.context_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, _, _, cx| {
-                        this.context_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .child(div().absolute().left(px(x)).top(px(y)).child(panel)),
-        )
+        Some(self.context_menu_layer(point(px(x), px(y)), false, panel, cx))
+    }
+
+    /// 正文右键「插入」胶囊：外观同划词胶囊下层，点「插入」打开插入弹窗（默认段落后）。
+    fn render_block_insert_pill(
+        &mut self,
+        article_id: crate::api::ItemId,
+        block: (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        action_pill_shell(&p)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(insert_action_button("ctx:ab:insert", &p).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| {
+                    this.insert_at_article_block(&article_id, block, window, cx);
+                },
+            )))
+    }
+
+    /// 右键菜单的全窗遮罩层：点别处（左 / 右键）关闭，`content` 放在 `origin`。
+    ///
+    /// 正文右键胶囊随正文滚动失效（`close_on_scroll`）：遮罩上滚动即关闭；其它菜单只拦截滚动。
+    fn context_menu_layer(
+        &mut self,
+        origin: Point<Pixels>,
+        close_on_scroll: bool,
+        content: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut layer = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(cx.listener(move |this, _: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                if close_on_scroll {
+                    this.context_menu = None;
+                    cx.notify();
+                }
+            }));
+        // 左键、右键点在外面都关闭（中键不关）。
+        for button in [MouseButton::Left, MouseButton::Right] {
+            layer = layer.on_mouse_down(
+                button,
+                cx.listener(|this, _, _, cx| {
+                    this.context_menu = None;
+                    cx.notify();
+                }),
+            );
+        }
+        layer.child(div().absolute().left(origin.x).top(origin.y).child(content))
     }
 
     // ---------- 统一弹窗（新建/重命名/确认删除/回收站） ----------

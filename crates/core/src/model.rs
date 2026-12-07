@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{
-    CoreError, Folder, FolderId, Highlight, Item, ItemId, ItemKind, ItemStatus, Result,
-    ScopeFilter,
+    ArticleInsert, CoreError, Folder, FolderId, Highlight, Item, ItemId, ItemKind, ItemStatus,
+    Result, ScopeFilter,
 };
 use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3339_to_ms};
 
@@ -72,6 +72,9 @@ pub(crate) struct ItemJson {
     pub highlights: Vec<Highlight>,
     #[serde(default)]
     pub failed_images: Vec<String>,
+    /// 用户往文章正文插入的内容记录；旧数据没有该字段时为空。
+    #[serde(default)]
+    pub inserts: Vec<ArticleInsert>,
     #[serde(default)]
     pub deleted_at: Option<String>,
 }
@@ -163,6 +166,7 @@ impl ItemJson {
             read_progress: self.read_progress.clamp(0.0, 1.0),
             highlights: self.highlights.clone(),
             failed_images: self.failed_images.clone(),
+            inserts: self.inserts.clone(),
             deleted_at,
         })
     }

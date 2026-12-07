@@ -9,6 +9,7 @@ use ammonia::Builder;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use url::Url;
 
+use crate::api::InsertPosition;
 use crate::quiet_md;
 
 /// 正文进索引的最大字节数。
@@ -1291,6 +1292,8 @@ fn escape_xml(value: &str) -> String {
 pub(crate) const VIDEO_PLACEHOLDER_TEXT: &str = "▶ 视频";
 /// 附加进文章的视频在条目目录里的相对目录前缀。
 pub(crate) const VIDEO_DIR_PREFIX: &str = "files/video/";
+/// 插入到正文的图片相对条目目录的存放前缀。
+pub(crate) const INLINE_DIR_PREFIX: &str = "files/inline/";
 /// 视频显示名最多保留的字符数。
 const VIDEO_NAME_MAX_CHARS: usize = 200;
 
@@ -1320,7 +1323,7 @@ pub(crate) fn sanitize_video_name(name: &str) -> String {
 }
 
 /// 一行视频链接：`[▶ name](rel)`；`name` 需已清洗。
-fn video_link_line(name: &str, rel: &str) -> String {
+pub(crate) fn video_link_line(name: &str, rel: &str) -> String {
     format!("[▶ {name}]({rel})")
 }
 
@@ -1588,6 +1591,589 @@ pub(crate) fn attach_video_html(
         return format!("{body}\n<p>{anchor}</p>\n");
     };
     format!("{}{anchor}{}", &html[..start], &html[end..])
+}
+
+/// 正文里的一行：`start` 为行首字节偏移，`end` 为行内容结束处（不含 `\n` / `\r\n`）。
+struct LineSpan<'a> {
+    start: usize,
+    end: usize,
+    text: &'a str,
+}
+
+/// 按行切分并记下字节偏移；兼容 `\r\n` 与末行没有换行。
+fn line_spans(markdown: &str) -> Vec<LineSpan<'_>> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for raw in markdown.split_inclusive('\n') {
+        let content = raw.strip_suffix('\n').unwrap_or(raw);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        out.push(LineSpan {
+            start: pos,
+            end: pos + content.len(),
+            text: content,
+        });
+        pos += raw.len();
+    }
+    out
+}
+
+/// 一个 Markdown 块：`start` 为首行行首，`end` 为末行内容结束处（不含换行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockSpan {
+    start: usize,
+    end: usize,
+}
+
+/// 列表项行：`- ` / `* ` / `+ ` / `1. ` / `1) ` 开头（允许前导空白），或只有标记本身。
+fn is_list_item_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    for marker in ['-', '*', '+'] {
+        let Some(rest) = trimmed.strip_prefix(marker) else {
+            continue;
+        };
+        if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
+            return true;
+        }
+    }
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    let has_number = (1..=9).contains(&digits);
+    if !has_number {
+        return false;
+    }
+    let rest = &trimmed[digits..];
+    let Some(after) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')')) else {
+        return false;
+    };
+    after.is_empty() || after.starts_with(' ') || after.starts_with('\t')
+}
+
+/// 缩进行（至少两个空格或一个制表符），在列表之后视为列表项的续行。
+fn is_indented_line(line: &str) -> bool {
+    line.starts_with("  ") || line.starts_with('\t')
+}
+
+/// 按空行切分 Markdown 块：代码块内的空行不切；被空行隔开的列表项与其缩进续段合成一个块，
+/// 表格本身没有空行，天然是一个块。
+fn markdown_blocks(markdown: &str) -> Vec<BlockSpan> {
+    let mut raw: Vec<(BlockSpan, &str)> = Vec::new();
+    let mut current: Option<(BlockSpan, &str)> = None;
+    let mut fence: Option<(char, usize)> = None;
+    for line in line_spans(markdown) {
+        if let Some((ch, len)) = fence {
+            if let Some((span, _)) = current.as_mut() {
+                span.end = line.end;
+            }
+            if is_closing_fence(line.text, ch, len) {
+                fence = None;
+            }
+            continue;
+        }
+        if line.text.trim().is_empty() {
+            if let Some(block) = current.take() {
+                raw.push(block);
+            }
+            continue;
+        }
+        match current.as_mut() {
+            Some((span, _)) => span.end = line.end,
+            None => {
+                current = Some((
+                    BlockSpan {
+                        start: line.start,
+                        end: line.end,
+                    },
+                    line.text,
+                ));
+            }
+        }
+        if let Some(open) = opening_fence(line.text) {
+            fence = Some(open);
+        }
+    }
+    if let Some(block) = current.take() {
+        raw.push(block);
+    }
+
+    let mut merged: Vec<(BlockSpan, bool)> = Vec::new();
+    for (span, first_line) in raw {
+        let starts_list = is_list_item_line(first_line);
+        let continues_list = starts_list || is_indented_line(first_line);
+        if let Some((last, last_is_list)) = merged.last_mut() {
+            if *last_is_list && continues_list {
+                last.end = span.end;
+                continue;
+            }
+        }
+        merged.push((span, starts_list));
+    }
+    merged.into_iter().map(|(span, _)| span).collect()
+}
+
+/// 正文使用的换行符：出现过 `\r\n` 就沿用 `\r\n`。
+fn markdown_newline(markdown: &str) -> &'static str {
+    if markdown.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+/// 把待插入内容整理成一个块：统一换行为正文的换行符，去掉首尾空行；全空返回 `None`。
+pub(crate) fn normalize_insert_block(block: &str, markdown: &str) -> Option<String> {
+    let unified = block.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = unified.split('\n').collect();
+    let first = lines.iter().position(|line| !line.trim().is_empty())?;
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    Some(lines[first..=last].join(markdown_newline(markdown)))
+}
+
+/// 插入点：某个块之前、最后一个块之后，或正文没有任何块。
+enum InsertAnchor {
+    BeforeBlock(usize),
+    AfterLast,
+    Empty,
+}
+
+fn resolve_insert_anchor(blocks: &[BlockSpan], position: InsertPosition) -> InsertAnchor {
+    if blocks.is_empty() {
+        return InsertAnchor::Empty;
+    }
+    match position {
+        InsertPosition::End => InsertAnchor::AfterLast,
+        InsertPosition::Before(offset) => {
+            // 包含偏移的块；偏移落在块间空行里时取其后的块。
+            match blocks.iter().position(|block| block.end >= offset) {
+                Some(index) => InsertAnchor::BeforeBlock(index),
+                None => InsertAnchor::AfterLast,
+            }
+        }
+        InsertPosition::After(offset) => {
+            // 包含偏移的块；偏移恰在块首或落在空行里时取其前的块。
+            let index = blocks
+                .iter()
+                .rposition(|block| block.start < offset)
+                .unwrap_or(0);
+            // 「某块之后」统一写成「下一块之前」，删除时的分隔空行判定只需两种形态。
+            if index + 1 < blocks.len() {
+                InsertAnchor::BeforeBlock(index + 1)
+            } else {
+                InsertAnchor::AfterLast
+            }
+        }
+    }
+}
+
+/// 往 Markdown 插入一个独立块，返回 `(新正文, 插入点字节偏移, 插入字节数, 块起点字节偏移)`。
+///
+/// `block` 应先经 [`normalize_insert_block`] 整理。插入块与相邻块之间恰好一个空行；
+/// 选区落在代码块、表格或列表里时插到整块之外。插入的字节为 `new[offset..offset + len]`，
+/// 其中块本身从「块起点」开始（插在最后一块之后时，前面还有分隔空行）。
+pub(crate) fn insert_block_markdown(
+    markdown: &str,
+    position: InsertPosition,
+    block: &str,
+) -> (String, usize, usize, usize) {
+    let nl = markdown_newline(markdown);
+    let blocks = markdown_blocks(markdown);
+    let (offset, inserted, block_start) = match resolve_insert_anchor(&blocks, position) {
+        InsertAnchor::BeforeBlock(index) => {
+            let offset = blocks[index].start;
+            (offset, format!("{block}{nl}{nl}"), offset)
+        }
+        InsertAnchor::AfterLast => {
+            let offset = blocks[blocks.len() - 1].end;
+            (offset, format!("{nl}{nl}{block}"), offset + 2 * nl.len())
+        }
+        InsertAnchor::Empty if markdown.is_empty() => (0, format!("{block}{nl}"), 0),
+        InsertAnchor::Empty => (0, format!("{block}{nl}{nl}"), 0),
+    };
+    let mut out = String::with_capacity(markdown.len() + inserted.len());
+    out.push_str(&markdown[..offset]);
+    out.push_str(&inserted);
+    out.push_str(&markdown[offset..]);
+    (out, offset, inserted.len(), block_start)
+}
+
+/// 去掉位置 `pos`（须是行首）之前的一个换行，返回去掉后的位置。
+fn strip_newline_before(markdown: &str, pos: usize) -> usize {
+    let before = &markdown[..pos];
+    if before.ends_with("\r\n") {
+        pos - 2
+    } else if before.ends_with('\n') {
+        pos - 1
+    } else {
+        pos
+    }
+}
+
+/// 跳过位置 `pos`（须是行尾）之后的一个换行，返回跳过后的位置。
+fn skip_newline_after(markdown: &str, pos: usize) -> usize {
+    let rest = &markdown[pos..];
+    if rest.starts_with("\r\n") {
+        pos + 2
+    } else if rest.starts_with('\n') {
+        pos + 1
+    } else {
+        pos
+    }
+}
+
+/// `pos` 是行首且前一行为空行（或 `pos` 就在文首）；`pos` 不在行首时返回 false。
+fn previous_line_blank(markdown: &str, pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    let line_end = strip_newline_before(markdown, pos);
+    if line_end == pos {
+        return false;
+    }
+    let line_start = markdown[..line_end].rfind('\n').map_or(0, |i| i + 1);
+    markdown[line_start..line_end].trim().is_empty()
+}
+
+/// `pos` 是行尾且后一行为空行（或 `pos` 就是文末）；`pos` 不在行尾时返回 false。
+fn next_line_blank(markdown: &str, pos: usize) -> bool {
+    if pos == markdown.len() {
+        return true;
+    }
+    let line_start = skip_newline_after(markdown, pos);
+    if line_start == pos {
+        return false;
+    }
+    let line_end = markdown[line_start..]
+        .find('\n')
+        .map_or(markdown.len(), |i| line_start + i);
+    markdown[line_start..line_end].trim().is_empty()
+}
+
+/// 正文里作为独立块出现的 `block` 的起点，按与 `hint` 的距离从近到远取第一个。
+fn find_standalone_block(markdown: &str, block: &str, hint: usize) -> Option<usize> {
+    if block.is_empty() {
+        return None;
+    }
+    markdown
+        .match_indices(block)
+        .map(|(start, _)| start)
+        .filter(|&start| {
+            // 两个判定都已包含「匹配独占整行」：不在行首 / 行尾时各自返回 false。
+            let blank_before = previous_line_blank(markdown, start);
+            let blank_after = next_line_blank(markdown, start + block.len());
+            blank_before && blank_after
+        })
+        .min_by_key(|&start| start.abs_diff(hint))
+}
+
+/// 从 Markdown 删掉一个由 [`insert_block_markdown`] 插入的块及其分隔空行，
+/// 返回 `(新正文, 删除起点字节偏移, 删除字节数)`；找不到独立成块的匹配时返回 `None`。
+///
+/// 正文有多处相同的块时取起点离 `hint` 最近的一处。
+pub(crate) fn remove_block_markdown(
+    markdown: &str,
+    block: &str,
+    hint: usize,
+) -> Option<(String, usize, usize)> {
+    let start = find_standalone_block(markdown, block, hint)?;
+    let end = start + block.len();
+    let has_content_after = !markdown[end..].trim().is_empty();
+    let (cut_start, cut_end) = if has_content_after || start == 0 {
+        // 插在某块之前（或空正文）：块后跟着换行与一个空行。
+        let line_start = skip_newline_after(markdown, end);
+        let next_end = markdown[line_start..]
+            .find('\n')
+            .map(|i| line_start + i + 1);
+        let blank_line_follows = line_start > end
+            && next_end.is_some_and(|next| markdown[line_start..next].trim().is_empty());
+        let cut_end = match next_end {
+            Some(next) if blank_line_follows => next,
+            _ => line_start,
+        };
+        (start, cut_end)
+    } else {
+        // 插在最后一块之后：块前是上一块的换行与一个空行。
+        let blank_end = strip_newline_before(markdown, start);
+        let blank_start = markdown[..blank_end].rfind('\n').map_or(0, |i| i + 1);
+        (strip_newline_before(markdown, blank_start), end)
+    };
+    let mut out = String::with_capacity(markdown.len() - (cut_end - cut_start));
+    out.push_str(&markdown[..cut_start]);
+    out.push_str(&markdown[cut_end..]);
+    Some((out, cut_start, cut_end - cut_start))
+}
+
+/// 在 `offset` 处插入 `len` 字节后的新偏移：插入点及之后的位置右移。
+pub(crate) fn shift_offset_for_insert(pos: usize, offset: usize, len: usize) -> usize {
+    if pos >= offset { pos + len } else { pos }
+}
+
+/// 删掉 `[offset, offset + len)` 后的新偏移：删除区之后左移，落在区内的收到 `offset`。
+pub(crate) fn shift_offset_for_removal(pos: usize, offset: usize, len: usize) -> usize {
+    let cut_end = offset + len;
+    if pos >= cut_end {
+        pos - len
+    } else if pos > offset {
+        offset
+    } else {
+        pos
+    }
+}
+
+/// 插入后平移高亮：起点在插入点及之后的整体右移；跨过插入点的只移终点。
+pub(crate) fn shift_highlights_for_insert(
+    highlights: &mut [crate::api::Highlight],
+    offset: usize,
+    len: usize,
+) {
+    for hl in highlights {
+        if hl.start >= offset {
+            hl.start += len;
+            hl.end += len;
+        } else if hl.end > offset {
+            hl.end += len;
+        }
+    }
+}
+
+/// 删除后逆向平移高亮；完全落在删除区内的高亮（标在插入内容上的）一并丢弃。
+pub(crate) fn shift_highlights_for_removal(
+    highlights: &mut Vec<crate::api::Highlight>,
+    offset: usize,
+    len: usize,
+) {
+    let cut_end = offset + len;
+    highlights.retain(|hl| {
+        let inside_removed = hl.start >= offset && hl.end <= cut_end;
+        !inside_removed
+    });
+    for hl in highlights.iter_mut() {
+        hl.start = shift_offset_for_removal(hl.start, offset, len);
+        hl.end = shift_offset_for_removal(hl.end, offset, len);
+    }
+}
+
+#[cfg(test)]
+mod insert_block_tests {
+    use super::*;
+    use crate::api::Highlight;
+
+    fn hl(id: &str, start: usize, end: usize) -> Highlight {
+        Highlight {
+            id: id.to_string(),
+            start,
+            end,
+            quote: String::new(),
+            color: "yellow".to_string(),
+            note: String::new(),
+            created_at: 0,
+        }
+    }
+
+    fn at(markdown: &str, needle: &str) -> usize {
+        markdown.find(needle).expect("needle present")
+    }
+
+    /// 插入后再删除，正文与高亮都应逐字节复原。
+    fn assert_round_trip(markdown: &str, position: InsertPosition, block: &str) -> String {
+        let block = normalize_insert_block(block, markdown).expect("non-empty block");
+        let (inserted, offset, len, block_start) =
+            insert_block_markdown(markdown, position, &block);
+        assert_eq!(inserted.len(), markdown.len() + len);
+        assert!(inserted[block_start..].starts_with(&block), "块起点应指向块本身");
+        let (restored, cut, cut_len) =
+            remove_block_markdown(&inserted, &block, offset).expect("block found");
+        assert_eq!(restored, markdown, "删除后应逐字节复原");
+        assert_eq!((cut, cut_len), (offset, len), "删除区间应与插入区间一致");
+        inserted
+    }
+
+    #[test]
+    fn inserts_before_block_containing_selection_start() {
+        let md = "# 标题\n\n第一段文字。\n\n第二段文字。\n";
+        let got = assert_round_trip(md, InsertPosition::Before(at(md, "一段") + 3), "新段落");
+        assert_eq!(got, "# 标题\n\n新段落\n\n第一段文字。\n\n第二段文字。\n");
+    }
+
+    #[test]
+    fn inserts_after_block_containing_selection_end() {
+        let md = "# 标题\n\n第一段文字。\n\n第二段文字。\n";
+        let got = assert_round_trip(md, InsertPosition::After(at(md, "文字。") + 3), "新段落");
+        assert_eq!(got, "# 标题\n\n第一段文字。\n\n新段落\n\n第二段文字。\n");
+    }
+
+    #[test]
+    fn inserts_at_end_of_file() {
+        let md = "第一段\n\n第二段\n";
+        let got = assert_round_trip(md, InsertPosition::End, "![](files/inline/a.png)");
+        assert_eq!(got, "第一段\n\n第二段\n\n![](files/inline/a.png)\n");
+    }
+
+    #[test]
+    fn after_last_block_without_trailing_newline() {
+        let md = "第一段\n\n第二段";
+        let got = assert_round_trip(md, InsertPosition::After(md.len()), "尾巴");
+        assert_eq!(got, "第一段\n\n第二段\n\n尾巴");
+    }
+
+    #[test]
+    fn before_first_block_at_start_of_file() {
+        let md = "第一段\n\n第二段\n";
+        let got = assert_round_trip(md, InsertPosition::Before(0), "开头");
+        assert_eq!(got, "开头\n\n第一段\n\n第二段\n");
+    }
+
+    #[test]
+    fn after_selection_end_at_next_block_start_uses_previous_block() {
+        let md = "第一段\n\n第二段\n";
+        let got = assert_round_trip(md, InsertPosition::After(at(md, "第二段")), "中间");
+        assert_eq!(got, "第一段\n\n中间\n\n第二段\n");
+    }
+
+    #[test]
+    fn selection_inside_code_fence_inserts_outside_whole_fence() {
+        let md = "前文\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\n后文\n";
+        let inside = at(md, "fn b");
+        let after = assert_round_trip(md, InsertPosition::After(inside), "插入");
+        assert_eq!(
+            after,
+            "前文\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\n插入\n\n后文\n"
+        );
+        let before = assert_round_trip(md, InsertPosition::Before(inside), "插入");
+        assert_eq!(
+            before,
+            "前文\n\n插入\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\n后文\n"
+        );
+    }
+
+    #[test]
+    fn selection_inside_table_inserts_outside_whole_table() {
+        let md = "前文\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n后文\n";
+        let inside = at(md, "| 1");
+        let after = assert_round_trip(md, InsertPosition::After(inside + 2), "插入");
+        assert_eq!(
+            after,
+            "前文\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n插入\n\n后文\n"
+        );
+        let before = assert_round_trip(md, InsertPosition::Before(inside), "插入");
+        assert_eq!(
+            before,
+            "前文\n\n插入\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n后文\n"
+        );
+    }
+
+    #[test]
+    fn selection_inside_loose_list_inserts_outside_whole_list() {
+        let md = "前文\n\n- 第一项\n\n- 第二项\n\n  续段\n\n1. 有序\n\n后文\n";
+        let inside = at(md, "第二项");
+        let after = assert_round_trip(md, InsertPosition::After(inside + 3), "插入");
+        assert_eq!(
+            after,
+            "前文\n\n- 第一项\n\n- 第二项\n\n  续段\n\n1. 有序\n\n插入\n\n后文\n"
+        );
+        let before = assert_round_trip(md, InsertPosition::Before(inside), "插入");
+        assert_eq!(
+            before,
+            "前文\n\n插入\n\n- 第一项\n\n- 第二项\n\n  续段\n\n1. 有序\n\n后文\n"
+        );
+    }
+
+    #[test]
+    fn crlf_document_keeps_crlf() {
+        let md = "第一段\r\n\r\n第二段\r\n";
+        let got = assert_round_trip(md, InsertPosition::After(at(md, "第一段")), "多行\n文字");
+        assert_eq!(got, "第一段\r\n\r\n多行\r\n文字\r\n\r\n第二段\r\n");
+        let end = assert_round_trip(md, InsertPosition::End, "尾巴");
+        assert_eq!(end, "第一段\r\n\r\n第二段\r\n\r\n尾巴\r\n");
+    }
+
+    #[test]
+    fn empty_and_blank_documents() {
+        assert_eq!(assert_round_trip("", InsertPosition::End, "唯一"), "唯一\n");
+        assert_eq!(
+            assert_round_trip("  \n", InsertPosition::Before(0), "唯一"),
+            "唯一\n\n  \n"
+        );
+    }
+
+    #[test]
+    fn extra_blank_lines_are_not_multiplied() {
+        let md = "第一段\n\n\n第二段\n";
+        let got = assert_round_trip(md, InsertPosition::Before(at(md, "第二段")), "插入");
+        assert_eq!(got, "第一段\n\n\n插入\n\n第二段\n");
+    }
+
+    #[test]
+    fn normalize_trims_blank_edges_and_rejects_empty() {
+        assert_eq!(
+            normalize_insert_block("\n  \n**粗体**\n\n第二行\n\n", "x\n").as_deref(),
+            Some("**粗体**\n\n第二行")
+        );
+        assert_eq!(normalize_insert_block(" \n\t\n", "x\n"), None);
+    }
+
+    #[test]
+    fn remove_picks_copy_closest_to_hint() {
+        let md = "A\n\nB\n\nC\n";
+        let block = "![](files/inline/a.png)";
+        let (once, first_offset, _, _) =
+            insert_block_markdown(md, InsertPosition::Before(at(md, "B")), block);
+        let (twice, second_offset, _, _) =
+            insert_block_markdown(&once, InsertPosition::Before(at(&once, "C")), block);
+        let (after_remove, _, _) =
+            remove_block_markdown(&twice, block, second_offset).expect("found");
+        assert_eq!(after_remove, once);
+        let (first_removed, _, _) =
+            remove_block_markdown(&twice, block, first_offset).expect("found");
+        assert_eq!(first_removed, "A\n\nB\n\n![](files/inline/a.png)\n\nC\n");
+    }
+
+    #[test]
+    fn remove_ignores_text_that_is_not_a_standalone_block() {
+        let md = "前文 插入 后文\n";
+        assert!(remove_block_markdown(md, "插入", 0).is_none());
+    }
+
+    #[test]
+    fn highlights_shift_on_insert_and_restore_on_remove() {
+        let md = "第一段文字。\n\n第二段文字。\n\n第三段。\n";
+        let first = at(md, "第一段");
+        let second = at(md, "第二段");
+        let third = at(md, "第三段");
+        let original = vec![
+            hl("before", first, first + 6),
+            hl("after", second, second + 6),
+            hl("spanning", first + 3, third + 3),
+            hl("tail", third, third + 6),
+        ];
+        let block = "插入的文字";
+        let (inserted, offset, len, _) =
+            insert_block_markdown(md, InsertPosition::Before(second), block);
+        let mut shifted = original.clone();
+        shift_highlights_for_insert(&mut shifted, offset, len);
+        assert_eq!(shifted[0], original[0], "插入点之前的高亮不动");
+        assert_eq!(shifted[1].start, original[1].start + len);
+        assert_eq!(shifted[2].start, original[2].start);
+        assert_eq!(shifted[2].end, original[2].end + len);
+        assert_eq!(&inserted[shifted[1].start..shifted[1].end], "第二");
+        assert_eq!(&inserted[shifted[3].start..shifted[3].end], "第三");
+
+        // 标在插入内容上的新高亮，删除时随块丢弃。
+        let on_block = at(&inserted, block);
+        shifted.push(hl("on-insert", on_block, on_block + 6));
+        let (restored, cut, cut_len) =
+            remove_block_markdown(&inserted, block, offset).expect("found");
+        shift_highlights_for_removal(&mut shifted, cut, cut_len);
+        assert_eq!(restored, md);
+        assert_eq!(shifted, original, "删除后高亮完全复原");
+    }
+
+    #[test]
+    fn highlight_ending_at_insert_point_does_not_grow() {
+        let md = "第一段\n\n第二段\n";
+        let second = at(md, "第二段");
+        let mut highlights = vec![hl("through-blank", 0, second)];
+        let (_, offset, len, _) = insert_block_markdown(md, InsertPosition::Before(second), "X");
+        shift_highlights_for_insert(&mut highlights, offset, len);
+        assert_eq!((highlights[0].start, highlights[0].end), (0, second));
+    }
 }
 
 #[cfg(test)]

@@ -110,6 +110,64 @@ fn default_highlight_color() -> String {
     "yellow".to_string()
 }
 
+/// 往文章正文插入内容的位置。偏移均为 `content.md` 的 UTF-8 字节偏移。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertPosition {
+    /// 插到包含该偏移的 Markdown 块之前（通常传选区起点）。
+    Before(usize),
+    /// 插到包含该偏移的 Markdown 块之后（通常传选区终点）。
+    After(usize),
+    /// 追加到文末。
+    End,
+}
+
+/// 往文章正文插入的内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsertContent {
+    /// 一段原样 Markdown 文字，作为独立段落插入，不做转义。
+    Text(String),
+    /// 图库里的图片或视频条目；文件会复制进文章目录，不引用原件。
+    GalleryItem(ItemId),
+    /// 图片字节（例如剪贴板图片），统一存为 PNG。
+    ImageBytes(Vec<u8>),
+}
+
+/// 插入内容的类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InsertKind {
+    /// 文字。
+    Text,
+    /// 图片。
+    Image,
+    /// 视频。
+    Video,
+}
+
+/// 文章里一条「插入」记录，供标注栏列出与删除。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArticleInsert {
+    /// 记录唯一 ID，形如 `ins_...`。
+    pub id: String,
+    /// 内容类型。
+    pub kind: InsertKind,
+    /// 插入正文的原始 Markdown 块（不含前后分隔空行）。
+    pub markdown: String,
+    /// 素材文件相对条目目录的路径，例如 `files/inline/1a2b3c4d.png`；文字为 `None`。
+    #[serde(default)]
+    pub file: Option<String>,
+    /// 块在 `content.md` 里的起始字节偏移，仅作删除时的定位提示；正文有同样的块时据此挑最近的一处。
+    #[serde(default)]
+    pub offset: usize,
+    /// 创建时间，unix 毫秒。
+    #[serde(default)]
+    pub created_at: i64,
+    /// 素材文件是否由插入新建（插入前目录里没有同名文件）。只有为 true 的记录删除时才可能删文件，
+    /// 避免误删剪藏时已有、只被 `snapshot.html` 等引用的原有素材；旧记录缺该字段时按 false 处理。
+    #[serde(default)]
+    pub owned: bool,
+}
+
 /// 核心库错误。界面只按这五类给出提示。
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -269,6 +327,8 @@ pub struct Item {
     pub highlights: Vec<Highlight>,
     /// 下载失败未本地化的远程图片 URL 列表。
     pub failed_images: Vec<String>,
+    /// 用户往文章正文插入的内容记录；非文章为空。
+    pub inserts: Vec<ArticleInsert>,
     /// 进回收站的时间，unix 毫秒；未删除为 `None`。
     pub deleted_at: Option<i64>,
 }
@@ -658,6 +718,31 @@ pub trait Backend {
         let _ = std::fs::remove_file(temp_path);
         Err(CoreError::Unsupported(
             "当前后端不支持把视频附加进文章".to_string(),
+        ))
+    }
+    /// 往文章正文插入文字、图库素材或图片字节，返回更新后的条目（高亮已随插入右移）。
+    ///
+    /// 插入块前后各留一个空行；选区落在代码块、表格或列表里时插到整块之外。
+    /// 图片存为 `files/inline/<sha8>.<ext>`，视频存为 `files/video/<sha8>.<ext>`，同内容只存一份。
+    /// 目标不存在或不是文章时返回 `CoreError::NotFound`；素材既不是图片也不是视频、
+    /// 或阅读器无法显示且无法转成 PNG 时返回 `CoreError::Unsupported`，正文不变。
+    fn insert_into_article(
+        &self,
+        article_id: &ItemId,
+        position: InsertPosition,
+        content: InsertContent,
+    ) -> Result<Item> {
+        let _ = (article_id, position, content);
+        Err(CoreError::Unsupported(
+            "当前后端不支持往文章插入内容".to_string(),
+        ))
+    }
+    /// 删除一条插入：按文本从正文移除该块与插入时加的分隔空行，高亮逆向回移；
+    /// 素材文件仅在正文不再引用时删除。正文里已找不到该块时只删记录。
+    fn remove_article_insert(&self, article_id: &ItemId, insert_id: &str) -> Result<Item> {
+        let _ = (article_id, insert_id);
+        Err(CoreError::Unsupported(
+            "当前后端不支持删除文章插入".to_string(),
         ))
     }
     /// 读取文章正文路径与纯文本。

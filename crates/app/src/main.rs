@@ -343,11 +343,17 @@ pub(crate) enum ContextMenuKind {
     Folder { id: FolderId, name: String },
     Tag(String),
     TrashNav,
+    /// 阅读器正文右键（渲染成「插入」胶囊）：命中的顶层块在 content.md 里的字节范围。
+    ArticleBlock {
+        article_id: ItemId,
+        block: (usize, usize),
+    },
 }
 
 #[derive(Clone)]
 pub(crate) struct ContextMenu {
     pub kind: ContextMenuKind,
+    /// 菜单弹出点（窗口坐标）；`ArticleBlock` 为已算好的「插入」胶囊左上角。
     pub pos: Point<Pixels>,
 }
 
@@ -560,6 +566,8 @@ pub(crate) struct AppView {
     /// 阅读区「网页快照」的原生内嵌 WebView 宿主（懒创建，空闲 30s 释放）。
     pub snapshot_webview: snapshot_webview::SnapshotHost,
     pub quiet_dialog: Option<ui::quiet_modal::QuietExportDialog>,
+    /// 「插入到正文」弹窗（剪藏阅读器选区浮条 / 底栏打开）。
+    pub insert_dialog: Option<ui::insert_modal::InsertDialog>,
 
     pub nav: NavSel,
     pub sort: Sort,
@@ -805,6 +813,7 @@ impl AppView {
             clip_reader: None,
             snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_dialog: None,
+            insert_dialog: None,
             nav: NavSel::All,
             sort: Sort::AddedDesc,
             view_mode,
@@ -1132,6 +1141,7 @@ impl AppView {
         self.reader = None;
         self.clip_reader = None;
         self.quiet_dialog = None;
+        self.insert_dialog = None;
         self.article_meta.clear();
         self.article_meta_pending.clear();
         self.thumb_fade.clear();
@@ -1574,6 +1584,14 @@ impl AppView {
             } => {
                 self.apply_article_full(id, item, dir, markdown, snapshot, cx);
             }
+            Msg::ArticleBodyEdited { id, op, result } => {
+                self.handle_article_body_edited(id, op, result, cx);
+            }
+            Msg::InsertGalleryPage {
+                generation,
+                offset,
+                page,
+            } => self.handle_insert_gallery_page(generation, offset, page),
             Msg::QuietDone(result) => match result {
                 Ok(path) => self.show_notice(format!("已导出 {}", path.display())),
                 Err(e) => self.notify_important(
@@ -3950,7 +3968,8 @@ impl AppView {
         actions.request_next_frame
     }
 
-    fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 返回本帧是否仍有动画/后台任务（即是否已请求下一帧）。
+    fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.pump_bg(window, cx);
 
         let now = Instant::now();
@@ -4163,6 +4182,7 @@ impl AppView {
         if active {
             window.request_animation_frame();
         }
+        active
     }
 
     // ---------- 键盘快捷键 ----------
@@ -4188,6 +4208,15 @@ impl AppView {
 
         if key == "," && cmd {
             self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+            return;
+        }
+
+        // 0.15 插入到正文弹窗
+        if self.insert_dialog.is_some() {
+            if key == "escape" {
+                self.dismiss_insert_dialog();
+                cx.notify();
+            }
             return;
         }
 
@@ -4680,6 +4709,12 @@ impl AppView {
     }
 }
 
+/// render 结束后是否需要补请求一帧：tick 时空闲（未请求下一帧），
+/// 但 render 期间发出了后台任务，结果无人轮询。
+fn needs_followup_frame(tick_active: bool, bg_busy_after_render: bool) -> bool {
+    !tick_active && bg_busy_after_render
+}
+
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         boot_perf::first_frame();
@@ -4690,7 +4725,7 @@ impl Render for AppView {
             self.grid_focus.focus(window, cx);
             self.focused_once = true;
         }
-        self.tick_animations(window, cx);
+        let tick_active = self.tick_animations(window, cx);
         self.sync_layout();
 
         let is_clips = self.space == AppSpace::Clips;
@@ -4716,10 +4751,16 @@ impl Render for AppView {
         let pair = self.render_pair_dialog(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
+        let insert_dlg = self.render_insert_dialog(window, cx);
         let dialog = self.render_dialog(window, cx);
         let welcome = self.render_welcome(window, cx);
         let window_controls = self.render_window_controls(window, cx);
         let drag = self.render_drag_overlay(self.drag_count);
+
+        // render_* 期间才发出的后台任务（如缩略图）tick 时看不到，补请求一帧去取结果
+        if needs_followup_frame(tick_active, self.bg.busy()) {
+            window.request_animation_frame();
+        }
 
         let show_sidebar_splitter = !(is_clips && self.clip_focus_mode) && !self.sidebar_collapsed;
         let show_feed_splitter = is_clips && !self.clip_focus_mode;
@@ -4880,6 +4921,7 @@ impl Render for AppView {
                 .children(pair)
                 .children(settings_dlg)
                 .children(quiet_dlg)
+                .children(insert_dlg)
                 .children(welcome)
                 .children(notice_layers)
                 .children(window_controls);
@@ -4901,6 +4943,7 @@ impl Render for AppView {
             .children(pair)
             .children(settings_dlg)
             .children(quiet_dlg)
+            .children(insert_dlg)
             .children(welcome)
             .children(notice_layers)
             .children(window_controls)
@@ -5076,4 +5119,25 @@ fn main() {
         })
         .expect("无法打开窗口");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_followup_frame;
+
+    #[test]
+    fn followup_frame_when_idle_at_tick_but_busy_after_render() {
+        assert!(needs_followup_frame(false, true));
+    }
+
+    #[test]
+    fn no_followup_frame_when_tick_already_active() {
+        assert!(!needs_followup_frame(true, true));
+        assert!(!needs_followup_frame(true, false));
+    }
+
+    #[test]
+    fn no_followup_frame_when_everything_idle() {
+        assert!(!needs_followup_frame(false, false));
+    }
 }
