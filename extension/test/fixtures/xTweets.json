@@ -1,0 +1,94 @@
+{
+  "single": {
+    "__typename": "Tweet",
+    "id_str": "719944021058060289",
+    "text": "@King0fNerd Are you sure you made the right choice? Find out in theaters. https://t.co/GpgYi9xMJI",
+    "user": {
+      "screen_name": "CaptainAmerica"
+    },
+    "mediaDetails": [
+      {
+        "type": "video",
+        "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/717462543795523584/pu/img/UzE7ECvE6Y8tbfwd.jpg",
+        "video_info": {
+          "aspect_ratio": [
+            16,
+            9
+          ],
+          "duration_millis": 3170,
+          "variants": [
+            {
+              "content_type": "application/x-mpegURL",
+              "url": "https://video.twimg.com/ext_tw_video/717462543795523584/pu/pl/S_E0ncF9WrFU1qxa.m3u8"
+            },
+            {
+              "bitrate": 320000,
+              "content_type": "video/mp4",
+              "url": "https://video.twimg.com/ext_tw_video/717462543795523584/pu/vid/320x180/Gsrpy292sRwF1P2s.mp4"
+            },
+            {
+              "bitrate": 832000,
+              "content_type": "video/mp4",
+              "url": "https://video.twimg.com/ext_tw_video/717462543795523584/pu/vid/640x360/Ne_T0puXKLBU411T.mp4"
+            },
+            {
+              "bitrate": 2176000,
+              "content_type": "video/mp4",
+              "url": "https://video.twimg.com/ext_tw_video/717462543795523584/pu/vid/1280x720/jkWo76O5ZLxpBTVN.mp4"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "photoAndVideo": {
+    "__typename": "Tweet",
+    "id_str": "1577855540407197696",
+    "text": "gm ✨️ now I can post image and video. nice update. https://t.co/cG7XgiINOm",
+    "user": {
+      "screen_name": "oshtru"
+    },
+    "mediaDetails": [
+      {
+        "type": "photo",
+        "media_url_https": "https://pbs.twimg.com/media/FeWrKrMaYAELAxK.jpg"
+      },
+      {
+        "type": "video",
+        "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/1577855447914409984/pu/img/5V20pjPHBu3nz6jb.jpg",
+        "video_info": {
+          "aspect_ratio": [
+            4,
+            5
+          ],
+          "duration_millis": 30030,
+          "variants": [
+            {
+              "content_type": "application/x-mpegURL",
+              "url": "https://video.twimg.com/ext_tw_video/1577855447914409984/pu/pl/fWr-j7UHJPKp0D1w.m3u8?tag=12"
+            },
+            {
+              "bitrate": 632000,
+              "content_type": "video/mp4",
+              "url": "https://video.twimg.com/ext_tw_video/1577855447914409984/pu/vid/320x400/HYijkv-UtUL9d8qo.mp4?tag=12"
+            },
+            {
+              "bitrate": 950000,
+              "content_type": "video/mp4",
+              "url": "https://video.twimg.com/ext_tw_video/1577855447914409984/pu/vid/480x600/7-QYdEW4oBKK4vSr.mp4?tag=12"
+            },
+            {
+              "bitrate": 2176000,
+              "content_type": "video/mp4",
+              "url": "https://video.twimg.com/ext_tw_video/1577855447914409984/pu/vid/720x900/Dn3XhZkvCK_gMg0d.mp4?tag=12"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "tombstone": {
+    "__typename": "TweetTombstone",
+    "tombstone": {}
+  }
+}

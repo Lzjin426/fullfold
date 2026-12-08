@@ -35,7 +35,9 @@ import {
   type VideoSaveRequest,
   type VideoSaveResponse,
 } from './lib/videoJob';
+import { chromeScanFrames } from './lib/videoDiscover';
 import { createSerialQueue, createSniffWriter, loadSniffedVideos } from './lib/videoSniff';
+import { fetchTweetVideosCached, isXPage, resolveXSpots, X_UNAVAILABLE_REASON, xSpotsOf } from './lib/xVideo';
 
 const OFFSCREEN_PATH = 'offscreen.html';
 const VIDEO_RULE_MIN_ID = 47900;
@@ -360,6 +362,7 @@ function handleJobUpdate(state: VideoJobState, hooks: VideoStatusHooks): Promise
 /**
  * 右键视频：srcUrl 是普通 http(s) 地址时直接用；是 blob:（MSE 流）或缺失时，
  * 退回该标签页最近一次嗅探到的可下载地址；都没有则报不支持。
+ * X / Twitter 的视频都是 blob:，按所在推文取最高清晰度的直链。
  */
 export async function handleSaveVideoMenu(
   info: chrome.contextMenus.OnClickData,
@@ -378,6 +381,19 @@ export async function handleSaveVideoMenu(
     return;
   }
 
+  const isXStream = srcKind !== 'ok' && isXPage(pageUrl);
+  if (isXStream) {
+    const request = await xVideoRequest(tabId, srcUrl);
+    if (!request) {
+      diag.warn(DIAG_EVENTS.noVideo, { tabId, pageUrl, srcUrl, via: 'context-menu', site: 'x' });
+      await hooks.fail(`无法获取这个 X 视频的下载地址（${X_UNAVAILABLE_REASON}）。`);
+      return;
+    }
+    const result = await startVideoSave([request], hooks);
+    if (!result.ok) await hooks.fail(result.message);
+    return;
+  }
+
   let videoUrl = srcKind === 'ok' ? srcUrl : '';
   if (!videoUrl) {
     if (srcKind === 'blob') diag.warn(DIAG_EVENTS.filtered, { tabId, blob: [srcUrl], via: 'context-menu' });
@@ -393,6 +409,18 @@ export async function handleSaveVideoMenu(
 
   const result = await startVideoSave([{ videoUrl, pageUrl, pageTitle }], hooks);
   if (!result.ok) await hooks.fail(result.message);
+}
+
+/** 右键的 X 视频：按 blob: 地址在页面上找到它所在的推文，取最高清晰度 */
+async function xVideoRequest(tabId: number, srcUrl: string): Promise<VideoSaveRequest | null> {
+  const frames = await chromeScanFrames(tabId).catch(() => []);
+  const spot = xSpotsOf(frames).find((candidate) => srcUrl !== '' && candidate.src === srcUrl);
+  if (!spot) return null;
+  const resolved = await resolveXSpots([spot], fetchTweetVideosCached);
+  for (const failure of resolved.failures) diag.warn(DIAG_EVENTS.xVideoUnavailable, { ...failure });
+  const video = resolved.candidates[0];
+  if (!video) return null;
+  return { videoUrl: video.url, pageUrl: video.sourceUrl || '', pageTitle: video.title || '' };
 }
 
 // ───────────────────────── 消息 ─────────────────────────

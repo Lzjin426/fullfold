@@ -10,7 +10,7 @@ import {
   type ArticleFlowResult,
 } from '../lib/articleVideos';
 import { chromeLocalDiagStore, createDiagLogger, relaySink, storeSink } from '../lib/diagLog';
-import { discoverTabVideos } from '../lib/videoDiscover';
+import { discoverArticleVideos } from '../lib/videoDiscover';
 import {
   awaitCommittedVideos,
   awaitPrefetchedVideos,
@@ -1256,9 +1256,9 @@ async function saveArticleWithVideos(
       const sent = await sendExtractedArticle(article, page, tab, label, { deferSuccess: true });
       return sent.report ?? null;
     },
-    discover: (pageUrl) => {
+    discover: (pageUrl, slots) => {
       showProgress('正在查找页面视频…');
-      return discoverTabVideos(tabId, pageUrl, articleVideoLogger);
+      return discoverArticleVideos(tabId, pageUrl, articleVideoLogger, slots);
     },
     onVideoDownloadStart: (count) => {
       showProgress(`正在下载 ${count} 个视频…`, '下完后才会保存文章，请勿关闭弹窗。');
@@ -1357,7 +1357,10 @@ async function handleSaveSelection(): Promise<void> {
   });
 }
 
-/** 选区模式 → 整页模式（本次弹窗会话内单向切换）；图片列表作废，回到图片页时按整页重扫 */
+/**
+ * 选区模式 → 整页模式（本次弹窗会话内单向切换）；图片列表作废，回到图片页时按整页重扫；
+ * 视频列表立即按整页重扫（不滚动页面，很快）。
+ */
 function switchToFullPage(): void {
   if (state.mode === 'page') return;
   state.mode = 'page';
@@ -1367,6 +1370,7 @@ function switchToFullPage(): void {
   state.scanError = false;
   renderGrid();
   if (state.tabView === 'images') void scanImages({ scroll: false });
+  void videoPanel?.scan();
 }
 
 async function detectCaptureMode(): Promise<void> {
@@ -1430,12 +1434,16 @@ function bindEvents(): void {
   });
 }
 
+/** 弹窗「视频」页签；init 里创建 */
+let videoPanel: { scan(): Promise<void> } | null = null;
+
 async function init(): Promise<void> {
   bindEvents();
-  const videoPanel = initVideoPanel({
+  videoPanel = initVideoPanel({
     getTab: () => state.tab,
     getOptions: currentCaptureOptions,
     showMessage: showVideoMessage,
+    isSelectionMode: () => state.mode === 'selection',
   });
   state.tab = await getActiveTab();
   state.pageUrl = state.tab?.url ?? '';
@@ -1454,11 +1462,12 @@ async function init(): Promise<void> {
   }
 
   renderAll();
-  // 视频查找很快且不滚动页面，与其他初始化并行
-  void videoPanel.scan();
 
-  // 选区检测与桌面端探测互不依赖，并行执行
-  await Promise.all([detectCaptureMode(), refreshBridgeState()]);
+  // 选区检测与桌面端探测互不依赖，并行执行。
+  // 视频查找很快且不滚动页面，但要等选区检测完：选区模式下只列选区内的视频。
+  const modeDetected = detectCaptureMode();
+  void modeDetected.catch(() => {}).then(() => videoPanel?.scan());
+  await Promise.all([modeDetected, refreshBridgeState()]);
 }
 
 void init();

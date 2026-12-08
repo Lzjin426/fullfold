@@ -341,6 +341,93 @@ describe('视频与占位的匹配', () => {
   });
 });
 
+describe('blob: 占位按页面位置配对', () => {
+  const pageBlob = (n: number) => `blob:https://example.com/${n}`;
+  const sniffedUrl = (n: number) => `https://v.example.com/${n}.mp4`;
+  const threeOnPage = () => merged([pageBlob(1), pageBlob(2), pageBlob(3)], [sniffedUrl(1), sniffedUrl(2), sniffedUrl(3)]);
+
+  it('选区占位是页面第 2 个 blob 视频、嗅探候选也是 3 个：配到第 2 个候选', () => {
+    const plan = planArticleVideos([{ src: pageBlob(2) }], threeOnPage(), { appendUnplaced: false });
+    expect(plan.planned).toEqual([{ videoUrl: sniffedUrl(2), slot: 0, name: '2.mp4' }]);
+    expect(plan.skipped).toEqual([]);
+  });
+
+  it('选区模式下数量对不上就不猜：记为 blob_unmatched，不带任何视频', () => {
+    const fewer = merged([pageBlob(1), pageBlob(2), pageBlob(3)], [sniffedUrl(1), sniffedUrl(2)]);
+    const plan = planArticleVideos([{ src: pageBlob(2) }], fewer, { appendUnplaced: false });
+    expect(plan.planned).toEqual([]);
+    expect(plan.skipped).toEqual([{ slot: 0, url: pageBlob(2), reason: 'blob_unmatched' }]);
+  });
+
+  it('选区模式下占位地址不在页面列表里（或没有地址）同样不猜', () => {
+    const plan = planArticleVideos([{ src: pageBlob(9) }, { src: '' }], threeOnPage(), { appendUnplaced: false });
+    expect(plan.planned).toEqual([]);
+    expect(plan.skipped.map((skip) => skip.reason)).toEqual(['blob_unmatched', 'blob_unmatched']);
+  });
+
+  it('整页模式数量对得上时也按位置配，剩下的追加到文末', () => {
+    const plan = planArticleVideos([{ src: pageBlob(3) }, { src: '' }], threeOnPage());
+    expect(plan.planned).toEqual([
+      { videoUrl: sniffedUrl(3), slot: 0, name: '3.mp4' },
+      { videoUrl: sniffedUrl(1), slot: 1, name: '1.mp4' },
+      { videoUrl: sniffedUrl(2), slot: null, name: '2.mp4' },
+    ]);
+  });
+
+  it('整页模式数量对不上时仍按顺序取', () => {
+    const fewer = merged([pageBlob(1), pageBlob(2), pageBlob(3)], [sniffedUrl(1), sniffedUrl(2)]);
+    const plan = planArticleVideos([{ src: pageBlob(2) }], fewer);
+    expect(plan.planned[0]).toEqual({ videoUrl: sniffedUrl(1), slot: 0, name: '1.mp4' });
+  });
+});
+
+describe('blob: 占位与 X 视频', () => {
+  const xCandidate = (tweetId: string, blob: string) => ({
+    url: `https://video.twimg.com/ext_tw_video/${tweetId}/pu/vid/1280x720/v.mp4`,
+    poster: '',
+    duration: 0,
+    width: 1280,
+    height: 720,
+    sources: ['scan' as const],
+    status: 'ok' as const,
+    tweetId,
+    blobSrcs: [blob],
+  });
+  const BLOB_1 = 'blob:https://x.com/1';
+  const BLOB_2 = 'blob:https://x.com/2';
+  const xMerged = (extra: MergeResult['candidates'] = []): MergeResult => ({
+    candidates: [xCandidate('1', BLOB_1), xCandidate('2', BLOB_2), ...extra],
+    blobs: [],
+    hls: [],
+    pageBlobs: [],
+    xSpotBlobs: [BLOB_1, BLOB_2, 'blob:https://x.com/3'],
+  });
+  const sniffOnly = {
+    url: 'https://cdn.example.com/ad.mp4',
+    poster: '',
+    duration: 0,
+    width: 0,
+    height: 0,
+    sources: ['sniff' as const],
+    status: 'ok' as const,
+  };
+
+  it('选区占位按 blob: 地址配到对应推文的候选（最高档），放回原位置', () => {
+    const plan = planArticleVideos([{ src: BLOB_2 }], xMerged(), { appendUnplaced: false });
+    expect(plan.planned).toEqual([{ videoUrl: xCandidate('2', BLOB_2).url, slot: 0, name: 'v.mp4' }]);
+    expect(plan.skipped).toEqual([]);
+  });
+
+  it('配不上的 X 占位不去拿嗅探候选', () => {
+    const selection = planArticleVideos([{ src: 'blob:https://x.com/3' }], xMerged([sniffOnly]), { appendUnplaced: false });
+    expect(selection.planned).toEqual([]);
+    expect(selection.skipped).toEqual([{ slot: 0, url: 'blob:https://x.com/3', reason: 'blob_unmatched' }]);
+    const page = planArticleVideos([{ src: 'blob:https://x.com/3' }], xMerged([sniffOnly]));
+    expect(page.planned.map((p) => p.slot)).toEqual([null, null, null]);
+    expect(page.skipped).toEqual([{ slot: 0, url: 'blob:https://x.com/3', reason: 'blob_unmatched' }]);
+  });
+});
+
 function report(items: string[], duplicates = 0): CaptureReport {
   return { accepted: items.length, duplicates, failed: [], items };
 }
@@ -455,6 +542,17 @@ describe('保存选中部分：只带选区内的视频', () => {
     expect(deps.discover).not.toHaveBeenCalled();
     expect(deps.prefetchVideos).not.toHaveBeenCalled();
     expect(result.videos).toEqual({ articleExists: false, dispatched: 0, unsaved: 0 });
+  });
+
+  it('查找视频时带上正文占位，供 X 页面保留配上占位的推文视频', async () => {
+    const slots = [{ src: 'blob:https://x.com/1' }];
+    const deps = flowDeps({
+      appendUnplacedVideos: false,
+      extract: vi.fn(async () => selectionPage(slots)),
+      discover: vi.fn(async () => merged([])),
+    });
+    await captureArticleWithVideos(deps);
+    expect(deps.discover).toHaveBeenCalledWith(PAGE_URL, slots);
   });
 
   it('整页保存（默认）仍把正文外的视频追加到文末', async () => {

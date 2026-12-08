@@ -11,7 +11,7 @@ import {
   relaySink,
   storeSink,
 } from '../lib/diagLog';
-import { errorText, formatDuration, type VideoCandidate } from '../lib/video';
+import { errorText, formatBytes, formatDuration, type VideoCandidate } from '../lib/video';
 import { chromeScanFrames, discoverVideos } from '../lib/videoDiscover';
 import {
   jobProgressText,
@@ -24,6 +24,7 @@ import {
 } from '../lib/videoJob';
 import { loadSniffedVideos } from '../lib/videoSniff';
 import { isCapturablePage } from '../lib/tabExtract';
+import { variantLabel, X_UNAVAILABLE_REASON } from '../lib/xVideo';
 
 /** busy = 进行中（带进度条，不自动消失）；其余为一次性提示 */
 export type VideoMessageKind = 'busy' | 'info' | 'success' | 'error';
@@ -32,6 +33,8 @@ export interface VideoPanelDeps {
   getTab(): chrome.tabs.Tab | null;
   getOptions(): CaptureOptions;
   showMessage(text: string, kind: VideoMessageKind, autoHideMs: number): void;
+  /** 弹窗是否处于「保存选中部分」模式：是则只列选区内的视频 */
+  isSelectionMode(): boolean;
 }
 
 /** 只显示最近半小时内的任务 */
@@ -67,9 +70,16 @@ export function initVideoPanel(deps: VideoPanelDeps): { scan(): Promise<void> } 
   const logger = createDiagLogger(relaySink(storeSink(chromeLocalDiagStore())));
   let candidates: VideoCandidate[] = [];
   let blobCount = 0;
+  let xUnavailable = 0;
   const selected = new Set<string>();
+  /** 候选地址 → 用户选的清晰度地址；没选过就用候选自己的地址（最高档） */
+  const chosenVariant = new Map<string, string>();
   let scanning = false;
   let saving = false;
+  /** 最近一次扫描是否只看选区（决定空列表的提示） */
+  let scannedSelection = false;
+  /** 每次扫描递增；模式切换会在旧扫描未结束时发起新扫描，只采用最后一次的结果 */
+  let scanGeneration = 0;
 
   const updateControls = (): void => {
     const tab = deps.getTab();
@@ -129,7 +139,7 @@ export function initVideoPanel(deps: VideoPanelDeps): { scan(): Promise<void> } 
     info.className = 'video-info';
     const name = document.createElement('span');
     name.className = 'video-name';
-    name.textContent = shortName(video.url);
+    name.textContent = video.title || shortName(video.url);
     const meta = document.createElement('span');
     meta.className = 'video-meta';
     const bits = [
@@ -145,23 +155,49 @@ export function initVideoPanel(deps: VideoPanelDeps): { scan(): Promise<void> } 
       meta.append(warn);
     }
     info.append(name, meta);
+    const variants = video.variants ?? [];
+    if (variants.length > 0) {
+      const quality = document.createElement('select');
+      quality.className = 'video-quality';
+      quality.title = '清晰度';
+      for (const variant of variants) {
+        const option = document.createElement('option');
+        option.value = variant.url;
+        option.textContent = variantLabel(variant, video.duration, formatBytes);
+        quality.append(option);
+      }
+      quality.value = chosenVariant.get(video.url) ?? video.url;
+      quality.disabled = variants.length === 1;
+      quality.addEventListener('change', () => chosenVariant.set(video.url, quality.value));
+      info.append(quality);
+    }
 
     item.append(checkbox, thumb, info);
     return item;
   };
 
+  const emptyText = (): string => {
+    const nothingInSelection = scannedSelection && xUnavailable === 0 && blobCount === 0;
+    if (nothingInSelection) return '选区内没有发现视频。可点「整页」查看整页的视频。';
+    if (xUnavailable > 0) return `发现 ${xUnavailable} 个 X 视频，但无法获取下载地址（${X_UNAVAILABLE_REASON}）。`;
+    if (blobCount > 0) return `只发现 ${blobCount} 个 blob: 流视频（MSE），暂不支持保存。可先播放视频再点「重扫」。`;
+    return '没有发现视频地址。可先播放视频再点「重扫」。';
+  };
+
   const renderList = (): void => {
     if (candidates.length === 0) {
-      showEmpty(
-        blobCount > 0
-          ? `只发现 ${blobCount} 个 blob: 流视频（MSE），暂不支持保存。可先播放视频再点「重扫」。`
-          : '没有发现视频地址。可先播放视频再点「重扫」。',
-      );
+      showEmpty(emptyText());
       updateControls();
       return;
     }
     const fragment = document.createDocumentFragment();
     for (const video of candidates) fragment.append(renderItem(video));
+    if (xUnavailable > 0) {
+      const note = document.createElement('p');
+      note.className = 'empty';
+      note.textContent = `另有 ${xUnavailable} 个 X 视频无法获取下载地址（${X_UNAVAILABLE_REASON}）。`;
+      fragment.append(note);
+    }
     if (blobCount > 0) {
       const note = document.createElement('p');
       note.className = 'empty';
@@ -179,25 +215,35 @@ export function initVideoPanel(deps: VideoPanelDeps): { scan(): Promise<void> } 
       updateControls();
       return;
     }
+    const generation = ++scanGeneration;
+    const selectionOnly = deps.isSelectionMode();
     scanning = true;
     updateControls();
     showEmpty('正在查找页面视频…');
     try {
       const result = await discoverVideos(tab.id, tab.url || '', {
-        loadSniffed: loadSniffedVideos,
-        scanFrames: chromeScanFrames,
+        // 选区模式只列页面上找得到位置的视频：纯嗅探到的地址不知道是否在选区里
+        loadSniffed: selectionOnly ? async () => [] : loadSniffedVideos,
+        scanFrames: (tabId) => chromeScanFrames(tabId, { selectionOnly }),
         logger,
       });
+      if (generation !== scanGeneration) return;
+      scannedSelection = selectionOnly;
       candidates = result.candidates;
       blobCount = result.blobs.length;
+      xUnavailable = result.xUnavailable ?? 0;
       selected.clear();
+      chosenVariant.clear();
       const saveable = candidates.filter((c) => c.status === 'ok');
       // 可保存的视频默认全部勾选，不想要的由用户取消
       for (const video of saveable) selected.add(video.url);
       renderList();
     } finally {
-      scanning = false;
-      updateControls();
+      const isLatestScan = generation === scanGeneration;
+      if (isLatestScan) {
+        scanning = false;
+        updateControls();
+      }
     }
   };
 
@@ -207,9 +253,10 @@ export function initVideoPanel(deps: VideoPanelDeps): { scan(): Promise<void> } 
     if (!tab || chosen.length === 0) return;
     const options = deps.getOptions();
     const requests: VideoSaveRequest[] = chosen.map((c) => ({
-      videoUrl: c.url,
-      pageUrl: tab.url || '',
-      pageTitle: tab.title || '',
+      videoUrl: chosenVariant.get(c.url) ?? c.url,
+      // 信息流里的视频记到它自己的推文上，而不是「主页」
+      pageUrl: c.sourceUrl || tab.url || '',
+      pageTitle: c.title || tab.title || '',
       ...options,
     }));
     saving = true;

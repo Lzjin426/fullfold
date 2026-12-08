@@ -30,7 +30,7 @@ import {
   type ArticleFlowDeps,
   type ArticleFlowResult,
 } from './lib/articleVideos';
-import { discoverTabVideos } from './lib/videoDiscover';
+import { discoverArticleVideos } from './lib/videoDiscover';
 import {
   backgroundDiag,
   commitVideos,
@@ -318,7 +318,7 @@ async function saveArticleWithVideos(
     extract,
     appendUnplacedVideos: scope === 'page',
     sendArticle: (article, page) => sendExtractedArticle(article, page, tab, label, { deferSuccess: true }),
-    discover: (pageUrl) => discoverTabVideos(tabId, pageUrl, backgroundDiag),
+    discover: (pageUrl, slots) => discoverArticleVideos(tabId, pageUrl, backgroundDiag, slots),
     prefetchVideos,
     commitVideos: (jobIds, articleId) => commitVideos(jobIds, articleId, videoHooks),
     discardVideos,

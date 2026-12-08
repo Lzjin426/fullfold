@@ -131,10 +131,30 @@ export interface ScannedVideo {
   height: number;
 }
 
+/** X / Twitter 页面上的一个视频位：播放器是 MSE 流，直链要另外按推文 ID 去取（见 xVideo.ts） */
+export interface XVideoSpot {
+  tweetId: string;
+  /** 封面地址，用来在推文的多个视频里认出是哪一个；可能为空 */
+  poster: string;
+  /** `<video>` 当前的 blob: 地址；播放器还没建好时为空 */
+  src: string;
+}
+
 export interface FrameScan {
   frameId: number;
   frameUrl: string;
   videos: ScannedVideo[];
+  xSpots?: XVideoSpot[];
+}
+
+/** 同一个视频的一档清晰度 */
+export interface VideoVariant {
+  url: string;
+  /** 像素，未知为 0 */
+  width: number;
+  height: number;
+  /** bit/s，未知为 0 */
+  bitrate: number;
 }
 
 export type VideoSource = 'scan' | 'sniff';
@@ -143,6 +163,16 @@ export interface VideoCandidate extends ScannedVideo {
   sources: VideoSource[];
   /** ok 可保存；hls 展示但不可保存 */
   status: 'ok' | 'hls';
+  /** 可选的清晰度，从高到低；有值时 `url` 是其中最高的一档 */
+  variants?: VideoVariant[];
+  /** 列表里显示的名称；没有则用地址里的文件名 */
+  title?: string;
+  /** 来自哪条推文（仅 X 视频） */
+  tweetId?: string;
+  /** 视频所属的网页；没有则用当前标签页的地址 */
+  sourceUrl?: string;
+  /** 页面上正在播放这个视频的 `<video>` 的 blob: 地址（仅 X 视频），用来与正文里的 blob: 占位精确配对 */
+  blobSrcs?: string[];
 }
 
 export interface MergeResult {
@@ -151,6 +181,15 @@ export interface MergeResult {
   blobs: string[];
   /** 标记为不支持的 HLS 地址 */
   hls: string[];
+  /** 页面上有、但没能取到直链的 X 视频个数 */
+  xUnavailable?: number;
+  /**
+   * 页面上全部 blob: 视频（扫描顺序，去重；不含 X 视频位）：
+   * 正文里的 blob: 占位按它是页面第几个流视频，与同样多的嗅探地址按位置配对
+   */
+  pageBlobs?: string[];
+  /** X 视频位的 blob: 地址：这些占位只配对应推文的候选，配不上就不带 */
+  xSpotBlobs?: string[];
 }
 
 /** 合并嗅探与扫描结果：按 URL（去 hash）去重，扫描结果（带元数据）在前 */
@@ -158,12 +197,14 @@ export function mergeVideoCandidates(sniffed: SniffedVideo[], frames: FrameScan[
   const candidates: VideoCandidate[] = [];
   const byUrl = new Map<string, VideoCandidate>();
   const blobs = new Set<string>();
+  const pageBlobs = new Set<string>();
 
   const add = (raw: ScannedVideo, source: VideoSource): void => {
     const url = stripHash(raw.url);
     const kind = classifyVideoUrl(url);
     if (kind === 'blob') {
       blobs.add(url);
+      if (source === 'scan') pageBlobs.add(url);
       return;
     }
     if (kind === 'invalid') return;
@@ -191,7 +232,7 @@ export function mergeVideoCandidates(sniffed: SniffedVideo[], frames: FrameScan[
   }
 
   const hls = candidates.filter((c) => c.status === 'hls').map((c) => c.url);
-  return { candidates, blobs: Array.from(blobs), hls };
+  return { candidates, blobs: Array.from(blobs), hls, pageBlobs: Array.from(pageBlobs) };
 }
 
 export function protocolSupportsVideo(protocol: number): boolean {

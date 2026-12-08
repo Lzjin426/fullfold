@@ -41,6 +41,8 @@ export const DIAG_EVENTS = {
   articleVideoSkipped: 'article_video.skipped',
   articleVideoFailed: 'article_video.failed',
   articleVideoDispatched: 'article_video.dispatched',
+  xVideoResolved: 'x_video.resolved',
+  xVideoUnavailable: 'x_video.unavailable',
 } as const;
 
 const HTTP_LIKE = /^https?:/i;

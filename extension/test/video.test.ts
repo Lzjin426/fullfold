@@ -124,6 +124,7 @@ describe('mergeVideoCandidates', () => {
     );
 
     expect(result.blobs).toEqual(['blob:https://www.zhihu.com/abc']);
+    expect(result.pageBlobs).toEqual(['blob:https://www.zhihu.com/abc']);
     expect(result.hls).toEqual(['https://cdn.example.com/hls/index.m3u8']);
     expect(result.candidates.map((c) => [c.url, c.status, c.sources])).toEqual([
       [ZHIHU_MP4, 'ok', ['scan', 'sniff']],
@@ -135,7 +136,7 @@ describe('mergeVideoCandidates', () => {
   });
 
   it('两边都为空时返回空', () => {
-    expect(mergeVideoCandidates([], [])).toEqual({ candidates: [], blobs: [], hls: [] });
+    expect(mergeVideoCandidates([], [])).toEqual({ candidates: [], blobs: [], hls: [], pageBlobs: [] });
   });
 });
 

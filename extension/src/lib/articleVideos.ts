@@ -62,8 +62,12 @@ export function videoNameFromUrl(url: string): string {
 /**
  * 把正文占位与页面上发现的视频配对：
  * - 占位本身是直链：精确对应自己的位置（m3u8 跳过）；
- * - `blob:` 或取不到地址的占位：按 DOM 顺序依次取下一个只来自嗅探（不含扫描）的未占用候选
- *   （候选为 m3u8 则跳过，没有候选则 blob_unmatched）；
+ * - `blob:` 或取不到地址的占位，依次尝试：
+ *   1. 候选记着同一个 blob: 地址（X 视频）：精确放回该位置，用候选自己的地址（最高档）；
+ *      X 视频位的 blob: 占位只走这一步，配不上就 blob_unmatched（X 上嗅探到的都是清单 / 分片）；
+ *   2. 页面 blob: 视频数与「只来自嗅探、未被占用」的候选数相同：占位是页面第 k 个 blob: 视频就取第 k 个候选；
+ *   3. 否则：整页（appendUnplaced）按 DOM 顺序取下一个未用的嗅探候选；保存选中部分时不猜，记 blob_unmatched。
+ *   取到的候选为 m3u8 则跳过，没有候选则 blob_unmatched；
  * - 剩下没被占用的候选（含扫描到的正文外直链）：可保存的以空 slot 追加到文末，m3u8 跳过；
  *   `appendUnplaced: false`（保存选中部分）时这些候选一律不带，也不计入跳过。
  */
@@ -72,6 +76,7 @@ export function planArticleVideos(
   merged: MergeResult,
   options: { appendUnplaced?: boolean } = {},
 ): ArticleVideoPlan {
+  const appendUnplaced = options.appendUnplaced ?? true;
   const planned: PlannedArticleVideo[] = [];
   const skipped: SkippedArticleVideo[] = [];
   const used = new Set<string>();
@@ -100,6 +105,11 @@ export function planArticleVideos(
     const isScanned = candidate.sources.includes('scan');
     return isSniffed && !isScanned;
   });
+  const pageBlobs = merged.pageBlobs ?? [];
+  const xSpotBlobs = new Set(merged.xSpotBlobs ?? []);
+  // 页面上每个 blob: 视频恰好对应一个嗅探地址时，才能按位置一一对上
+  const canPairByPosition = pageBlobs.length > 0 && pageBlobs.length === sniffOnly.length;
+
   const place = (candidate: VideoCandidate, slot: number | null): void => {
     if (candidate.status === 'hls') {
       skipped.push({ slot, url: candidate.url, reason: 'hls' });
@@ -109,19 +119,32 @@ export function planArticleVideos(
   };
 
   const matched = new Set<string>();
-  let cursor = 0;
+  const isFree = (candidate: VideoCandidate | undefined): candidate is VideoCandidate =>
+    candidate !== undefined && !matched.has(candidate.url);
+  const pickFor = (src: string): VideoCandidate | undefined => {
+    const sameBlob = src ? unused.find((candidate) => candidate.blobSrcs?.includes(src)) : undefined;
+    if (isFree(sameBlob)) return sameBlob;
+    if (xSpotBlobs.has(src)) return undefined;
+    const position = pageBlobs.indexOf(src);
+    if (canPairByPosition && position >= 0) {
+      const byPosition = sniffOnly[position];
+      return isFree(byPosition) ? byPosition : undefined;
+    }
+    if (!appendUnplaced) return undefined;
+    return sniffOnly.find(isFree);
+  };
+
   for (const index of pendingSlots) {
-    const candidate = sniffOnly[cursor];
+    const src = slots[index].src;
+    const candidate = pickFor(stripHash(src));
     if (!candidate) {
-      skipped.push({ slot: index, url: slots[index].src, reason: 'blob_unmatched' });
+      skipped.push({ slot: index, url: src, reason: 'blob_unmatched' });
       continue;
     }
-    cursor += 1;
     matched.add(candidate.url);
     place(candidate, index);
   }
 
-  const appendUnplaced = options.appendUnplaced ?? true;
   if (appendUnplaced) {
     for (const candidate of unused.filter((item) => !matched.has(item.url))) place(candidate, null);
   }
@@ -149,8 +172,8 @@ export function articleFullySaved(videos: ArticleVideoOutcome | null): boolean {
 }
 
 export interface ArticleVideoDeps {
-  /** 发现页面上的视频（嗅探 + 扫描） */
-  discover(pageUrl: string): Promise<MergeResult>;
+  /** 发现页面上的视频（嗅探 + 扫描）；slots 是正文里的视频占位（X 页面据此保留配得上的推文视频） */
+  discover(pageUrl: string, slots: ArticleVideoSlot[]): Promise<MergeResult>;
   /** 下载并暂存视频，全部有结果后返回；任何一个下载失败则整体失败 */
   prefetchVideos(requests: VideoSaveRequest[]): Promise<VideoPrefetchResponse>;
   /** 文章已保存：把暂存的视频上传并附加进文章 */
@@ -192,7 +215,7 @@ export async function prefetchArticleVideos(
 
   let merged = EMPTY_MERGE;
   try {
-    merged = await deps.discover(input.pageUrl);
+    merged = await deps.discover(input.pageUrl, input.slots);
   } catch (error) {
     deps.logger.warn(DIAG_EVENTS.articleVideoFailed, { stage: 'discover', message: errorText(error) });
   }

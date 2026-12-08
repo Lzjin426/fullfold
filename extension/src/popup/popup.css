@@ -930,6 +930,18 @@ body.unsupported-page .ext-body {
   color: var(--warn-text);
 }
 
+.video-quality {
+  margin-top: 3px;
+  max-width: 100%;
+  align-self: flex-start;
+  padding: 1px 4px;
+  font: inherit;
+  color: inherit;
+  background: var(--raised);
+  border: 1px solid var(--text-3);
+  border-radius: 4px;
+}
+
 .video-jobs {
   display: flex;
   flex-direction: column;
