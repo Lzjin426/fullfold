@@ -406,7 +406,8 @@ function escapeHtml(value: string): string {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 /**
@@ -529,6 +530,11 @@ function runDefuddleOnDocument(
   pageUrl: string,
   pageTitle: string,
 ): ArticleExtraction {
+  // 在 Defuddle 之前解析文档基准 URL 并采集 <main> 内紧跟主 </article> 的文末相关推荐/延伸阅读块，
+  // 避免 Defuddle 只保留 <article> 时遗漏 “You might also enjoy / 您可能也会喜欢” 等延伸阅读列表。
+  const resolvedBaseUrl = resolveDocumentBaseUrl(doc, pageUrl);
+  const trailingRelated = extractTrailingRelatedBlock(doc, pageUrl);
+
   const defuddle = new Defuddle(doc, {
     url: pageUrl,
     separateMarkdown: true,
@@ -537,13 +543,26 @@ function runDefuddleOnDocument(
   });
   const result = defuddle.parse();
 
-  const html = (result.content ?? '').trim();
+  let html = (result.content ?? '').trim();
   if (!html) {
     return { ok: false, error: '未能提取正文（可能是动态页面或不受支持的页面类型）。' };
   }
-  const text = htmlToText(html);
+  let text = htmlToText(html);
   const rawMarkdown = (result.contentMarkdown ?? '').trim() || text;
-  const markdown = cleanupBrokenMarkdownBreaks(rawMarkdown);
+  let markdown = cleanupBrokenMarkdownBreaks(rawMarkdown);
+  let wordCount = typeof result.wordCount === 'number' ? result.wordCount : 0;
+
+  if (
+    trailingRelated &&
+    !isRelatedBlockAlreadyPresent(trailingRelated, html, markdown, text, resolvedBaseUrl)
+  ) {
+    const rendered = renderTrailingRelatedBlock(trailingRelated, html, markdown);
+    html = `${html}\n${rendered.html}`;
+    markdown = `${markdown}\n\n${rendered.markdown}`;
+    text = htmlToText(html);
+    wordCount += countTextWords(rendered.text);
+  }
+
   const inlineImages = extractInlineImages(html, pageUrl);
   const cover = absolutize(result.image, pageUrl) ?? inlineImages[0] ?? null;
 
@@ -560,9 +579,868 @@ function runDefuddleOnDocument(
       html,
       text,
       inlineImages,
-      wordCount: typeof result.wordCount === 'number' ? result.wordCount : 0,
+      wordCount,
     },
   };
+}
+
+interface TrailingRelatedItem {
+  title: string;
+  href: string;
+  suffix: string | null;
+}
+
+interface TrailingRelatedBlock {
+  heading: string | null;
+  headingTag: 'p' | 'h2' | 'h3';
+  listTag: 'ul' | 'ol';
+  items: TrailingRelatedItem[];
+}
+
+const DISALLOWED_RELATED_ROOT_TAGS = new Set([
+  'footer',
+  'nav',
+  'aside',
+  'header',
+  'form',
+  'dialog',
+  'script',
+  'style',
+  'noscript',
+  'template',
+  'iframe',
+  'menu',
+]);
+
+const DISALLOWED_RELATED_DESCENDANT_SELECTOR =
+  'form, input, textarea, select, button, iframe, nav, footer, aside, dialog, menu';
+
+const DISALLOWED_ARIA_ROLES = new Set([
+  'navigation',
+  'contentinfo',
+  'banner',
+  'complementary',
+  'search',
+  'form',
+  'dialog',
+  'alert',
+  'alertdialog',
+  'menu',
+  'menubar',
+  'tablist',
+  'toolbar',
+]);
+
+const ALLOWED_HEADING_TAGS = new Set([
+  'p',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'div',
+  'span',
+  'strong',
+  'b',
+]);
+
+const IGNORABLE_SIBLING_TAGS = new Set(['hr', 'br', 'script', 'style', 'noscript', 'template']);
+
+const BLOCK_TEXT_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'dd',
+  'details',
+  'div',
+  'dl',
+  'dt',
+  'figcaption',
+  'figure',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'summary',
+  'table',
+  'td',
+  'th',
+  'tr',
+  'ul',
+]);
+
+const NOISE_ATTR_RE =
+  /(?:^|[\s_-])(?:comments?|commentlist|commentbox|disqus|utterances|giscus|waline|twikoo|valine|isso|remark42|respond|replies|nav|navbar|navigation|menu|breadcrumbs?|pagination|paginate|pager|page[\s_-]?numbers?|page[\s_-]?links?|postnav|prev[\s_-]?next|toc|sidebar|widgets?|footer|copyright|legal|colophon|newsletter|subscri(?:be|ption)|signup|sign[\s_-]?up|mailing|promo|ads?|advert(?:isement)?|sponsor(?:ed)?|adsense|adslot|share|sharing|socials?|follow|author[\s_-]?bio|author[\s_-]?card|bio|reactions?|claps?|tags?|taglist|categor(?:y|ies)|categorylist|lang(?:uages?)?|locales?|i18n|translations?)(?:$|[\s_-])/i;
+
+const NOISE_HEADING_RE =
+  /(?:\b(?:comments?|leave a (?:comment|reply)|discussion|responses?|subscribe|subscription|newsletter|receive my updates|sign ?up|follow(?: me| us)?|share(?: this)?|sponsors?|advertisements?|sponsored|navigation|table of contents|previous|next post|pagination|page\s*\d+|tags?|categor(?:y|ies)|languages?|translations?|available in|other languages|about the author|copyright|legal)\b|^\s*pages?\s*$|评论|留言|发表评论|讨论区|订阅|邮件列表|接收更新|关注我|分享到|分享给|赞助|广告|上一篇|下一篇|分页|页码|目录|标签|分类|类别|其他语言|多语言|翻译|关于作者|版权声明)/i;
+
+const GENERIC_UTILITY_LINK_TEXT_RE =
+  /^(?:home|index|about|contact|privacy|terms|subscribe|unsubscribe|rss|feed|atom|login|log ?in|sign ?in|sign ?up|register|prev(?:ious)?|next|back|top|more|menu|search|上一页|下一页|上一篇|下一篇|首页|关于|联系|订阅|登录|注册)$/i;
+
+const PAGINATION_LINK_TEXT_RE = /^(?:page\s*\d+|第\s*\d+\s*页|\d+)$/i;
+
+const SOCIAL_PLATFORM_TEXT_RE =
+  /^(?:twitter|x|twitter\s*\/\s*x|x\s*\/\s*twitter|mastodon|bluesky|bsky|github|gitlab|youtube|instagram|facebook|linkedin|threads|tiktok|reddit|substack|discord|telegram|rss|email|mail|weibo|wechat|zhihu|bilibili|微博|微信|微信公众号|知乎|b站|哔哩哔哩|小红书|抖音)$/i;
+
+const UTILITY_PATH_RE =
+  /^\/(?:subscribe|unsubscribe|newsletter|rss(?:\.xml)?|feed(?:\.xml)?|atom(?:\.xml)?|login|signin|signup|register|privacy(?:-policy)?|terms(?:-of-service)?|cookies?(?:-policy)?|contact|sitemap(?:\.xml)?)$/i;
+
+const SHARE_URL_RE =
+  /(?:\/intent\/|\/sharer(?:\.php)?|\/share\?|addtoany\.com|facebook\.com\/sharer|reddit\.com\/submit|linkedin\.com\/sharing|news\.ycombinator\.com\/submitlink)/i;
+
+const SOCIAL_PROFILE_HOSTS = new Set([
+  'twitter.com',
+  'x.com',
+  'instagram.com',
+  'facebook.com',
+  'tiktok.com',
+  'threads.net',
+  'bsky.app',
+  'mastodon.social',
+  'mastodon.online',
+  'mstdn.social',
+  'fosstodon.org',
+  'hachyderm.io',
+  'linkedin.com',
+  'pinterest.com',
+  't.me',
+  'discord.gg',
+  'discord.com',
+]);
+
+const HANDLE_PROFILE_PATH_RE = /^\/@[^/]+$/;
+
+const TAG_PATH_RE = /\/(?:tags?|topics?|categor(?:y|ies)|labels?)(?:\/|$)/i;
+
+const PAGINATION_PATH_RE = /\/page\/\d+\/?$/i;
+
+function resolveDocumentBaseUrl(doc: Document, pageUrl: string): string {
+  const baseHref = doc.querySelector('base[href]')?.getAttribute('href');
+  return (baseHref ? absolutize(baseHref, pageUrl) : null) || pageUrl;
+}
+
+/**
+ * 保守地识别位于 `<main>` 内、紧跟在主 `</article>` 之后的文末相关推荐/延伸阅读列表块。
+ * 严格排除 `<footer>`、`<nav>`、`<aside>`、表单、评论区、社交/分享条与标签云等噪声。
+ */
+export function extractTrailingRelatedBlock(
+  doc: Document,
+  pageUrl: string,
+): TrailingRelatedBlock | null {
+  const located = findMainAndPrimaryArticle(doc);
+  if (!located) return null;
+
+  const resolvedBaseUrl = resolveDocumentBaseUrl(doc, pageUrl);
+  if (!resolvedBaseUrl) return null;
+
+  const { main, article } = located;
+
+  // 若 <article> 被纯布局 wrapper 包裹在 <main> 内部且其后无有效同级节点，向上退到 <main> 内部同级层
+  let anchor: Element = article;
+  while (anchor.parentElement && anchor.parentElement !== main) {
+    if (nextSubstantialSibling(anchor)) break;
+    anchor = anchor.parentElement;
+  }
+
+  const first = nextSubstantialSibling(anchor);
+  if (!first) return null;
+
+  const firstTag = first.tagName.toLowerCase();
+
+  // 情况 1：紧跟 </article> 的独立包装容器（如 <div class="wrap"> / <section class="related">）
+  if (firstTag === 'div' || firstTag === 'section') {
+    return parseWrappedRelatedBlock(first, resolvedBaseUrl, pageUrl);
+  }
+
+  // 情况 2：紧跟 </article> 的裸列表 <ul> / <ol>
+  if (firstTag === 'ul' || firstTag === 'ol') {
+    if (hasNoiseSignal(first)) return null;
+    return parseRelatedList(first, null, resolvedBaseUrl, pageUrl);
+  }
+
+  // 情况 3：紧跟 </article> 的短引导标题（如 <p> / <h2> / <h3>）+ 紧随其后的 <ul> / <ol>
+  if (ALLOWED_HEADING_TAGS.has(firstTag) && !DISALLOWED_RELATED_ROOT_TAGS.has(firstTag)) {
+    const second = nextSubstantialSibling(first);
+    if (second) {
+      const secondTag = second.tagName.toLowerCase();
+      if ((secondTag === 'ul' || secondTag === 'ol') && !hasNoiseSignal(first) && !hasNoiseSignal(second)) {
+        const headingInfo = parseHeadingElement(first, resolvedBaseUrl);
+        if (!headingInfo) return null;
+        return parseRelatedList(second, headingInfo, resolvedBaseUrl, pageUrl);
+      }
+    }
+  }
+
+  return null;
+}
+
+function findMainAndPrimaryArticle(doc: Document): { main: Element; article: Element } | null {
+  let mains: Element[] = Array.from(doc.querySelectorAll('main')).filter(
+    (el) => !isVisiblyHiddenElement(el),
+  );
+  if (mains.length === 0) {
+    mains = Array.from(doc.querySelectorAll('[role="main"]')).filter(
+      (el) => !isVisiblyHiddenElement(el),
+    );
+  }
+  if (mains.length === 0) return null;
+
+  let main: Element | null = null;
+  let bestLen = -1;
+  for (const cand of mains) {
+    const len = extractCleanInlineText(cand).length;
+    if (len > bestLen) {
+      bestLen = len;
+      main = cand;
+    }
+  }
+  if (!main) return null;
+
+  // 只统计 <main> 内顶层文章（排除嵌套在 article/aside/nav/footer/header 里的卡片）
+  const topArticles = Array.from(main.querySelectorAll('article')).filter((art) => {
+    if (isVisiblyHiddenElement(art)) return false;
+    let cur = art.parentElement;
+    while (cur && cur !== main) {
+      const t = cur.tagName.toLowerCase();
+      if (t === 'article' || t === 'aside' || t === 'nav' || t === 'footer' || t === 'header') {
+        return false;
+      }
+      cur = cur.parentElement;
+    }
+    return true;
+  });
+
+  if (topArticles.length !== 1) return null;
+  const article = topArticles[0];
+  if (article === main) return null;
+  if (extractCleanInlineText(article).length < 20) return null;
+
+  return { main, article };
+}
+
+function nextSubstantialSibling(el: Element): Element | null {
+  let cur = el.nextElementSibling;
+  while (cur) {
+    if (!isIgnorableSibling(cur)) {
+      return cur;
+    }
+    cur = cur.nextElementSibling;
+  }
+  return null;
+}
+
+function isIgnorableSibling(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (IGNORABLE_SIBLING_TAGS.has(tag)) return true;
+  if (isVisiblyHiddenElement(el)) return true;
+  // 禁止标签、带噪声标识的空容器（如 #comments 挂载点）、或含 iframe/svg/img/a 的块（广告/纯图标分享栏）
+  // 必须阻断向后扫描，绝不可越过它们误抓后面的无关区块。
+  if (DISALLOWED_RELATED_ROOT_TAGS.has(tag)) return false;
+  if (hasNoiseSignal(el)) return false;
+  if (tag === 'iframe' || tag === 'svg' || tag === 'img' || tag === 'a') return false;
+  if (el.querySelector('iframe, svg, img, a')) return false;
+  return extractCleanInlineText(el).length === 0;
+}
+
+function parseWrappedRelatedBlock(
+  root: Element,
+  baseUrl: string,
+  pageUrl: string,
+): TrailingRelatedBlock | null {
+  if (hasNoiseSignal(root)) return null;
+
+  // 逐层剥离单子节点中性布局 wrapper（最多 3 层）
+  let el: Element = root;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (hasDirectNonWhitespaceText(el)) break;
+    const meaningfulChildren = Array.from(el.children).filter((c) => !isIgnorableSibling(c));
+    if (meaningfulChildren.length !== 1) break;
+    const onlyChild = meaningfulChildren[0];
+    const onlyTag = onlyChild.tagName.toLowerCase();
+    if (onlyTag !== 'div' && onlyTag !== 'section') break;
+    if (hasNoiseSignal(onlyChild)) return null;
+    el = onlyChild;
+  }
+
+  // 统计顶层列表（排除嵌套列表）
+  const lists = Array.from(el.querySelectorAll('ul, ol')).filter((list) => {
+    let cur = list.parentElement;
+    while (cur && cur !== el) {
+      const t = cur.tagName.toLowerCase();
+      if (t === 'ul' || t === 'ol') return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  });
+  if (lists.length !== 1) return null;
+  const list = lists[0];
+  if (hasNoiseSignal(list)) return null;
+
+  // 容器内不能存在散落的非空白直属文本节点（防止混入段落/版权声明等）
+  if (hasDirectNonWhitespaceText(el)) return null;
+
+  const meaningfulChildren = Array.from(el.children).filter((c) => !isIgnorableSibling(c));
+  const listBranch = meaningfulChildren.find((c) => c === list || c.contains(list));
+  if (!listBranch) return null;
+
+  // 如果列表被包在某个子容器里，该子容器除列表本身外不得携带其它文字
+  if (listBranch !== list && !isPureListWrapper(listBranch, list)) {
+    return null;
+  }
+
+  const nonListChildren = meaningfulChildren.filter((c) => c !== listBranch);
+  if (nonListChildren.length > 1) return null;
+
+  let headingInfo: { text: string; tag: 'p' | 'h2' | 'h3' } | null = null;
+  if (nonListChildren.length === 1) {
+    const headingEl = nonListChildren[0];
+    // 引导标题必须位于列表之前
+    if (!(headingEl.compareDocumentPosition(listBranch) & 4 /* DOCUMENT_POSITION_FOLLOWING */)) {
+      return null;
+    }
+    if (hasNoiseSignal(headingEl)) return null;
+    headingInfo = parseHeadingElement(headingEl, baseUrl);
+    if (!headingInfo) return null;
+  }
+
+  return parseRelatedList(list, headingInfo, baseUrl, pageUrl);
+}
+
+function isPureListWrapper(wrapper: Element, list: Element): boolean {
+  let cur: Element | null = list;
+  while (cur && cur !== wrapper) {
+    const parent: Element | null = cur.parentElement;
+    if (!parent) return false;
+    if (hasDirectNonWhitespaceText(parent)) return false;
+    for (const child of Array.from(parent.children)) {
+      if (child !== cur && !isIgnorableSibling(child)) {
+        return false;
+      }
+    }
+    cur = parent;
+  }
+  return cur === wrapper;
+}
+
+function parseHeadingElement(
+  el: Element,
+  baseUrl: string,
+): { text: string; tag: 'p' | 'h2' | 'h3' } | null {
+  const tag = el.tagName.toLowerCase();
+  if (!ALLOWED_HEADING_TAGS.has(tag)) return null;
+
+  const text = extractCleanInlineText(el);
+  if (text.length < 1 || text.length > 120) return null;
+  if (NOISE_HEADING_RE.test(text)) return null;
+
+  // 引导标题里一般不含链接；即使包含 1 个站内标题链接（兼容翻译拆分成多段同 href），也不得指向工具/社交地址
+  const distinctHeadingUrls = new Set<string>();
+  for (const a of Array.from(el.querySelectorAll('a[href]'))) {
+    const resolved = absolutize(a.getAttribute('href'), baseUrl);
+    if (!resolved) continue;
+    if (isUtilityOrSocialUrl(resolved)) return null;
+    distinctHeadingUrls.add(normalizeComparableUrl(resolved));
+  }
+  if (distinctHeadingUrls.size > 1) return null;
+
+  let headingTag: 'p' | 'h2' | 'h3' = 'p';
+  const innerHeading = /^h[1-6]$/.test(tag) ? el : el.querySelector('h1, h2, h3, h4, h5, h6');
+  if (innerHeading) {
+    const hTag = innerHeading.tagName.toLowerCase();
+    headingTag = hTag === 'h1' || hTag === 'h2' ? 'h2' : 'h3';
+  }
+  return { text, tag: headingTag };
+}
+
+function parseRelatedList(
+  list: Element,
+  headingInfo: { text: string; tag: 'p' | 'h2' | 'h3' } | null,
+  baseUrl: string,
+  pageUrl: string,
+): TrailingRelatedBlock | null {
+  const lis = Array.from(list.children).filter(
+    (c) => c.tagName.toLowerCase() === 'li' && !isVisiblyHiddenElement(c),
+  );
+  if (lis.length < 2 || lis.length > 25) return null;
+
+  const pageComparable = normalizeComparableUrl(pageUrl);
+  const items: TrailingRelatedItem[] = [];
+  const seenUrls = new Set<string>();
+  let tagLikeCount = 0;
+
+  for (const li of lis) {
+    if (hasNoiseSignal(li)) continue;
+
+    const liText = extractCleanInlineText(li);
+    if (!liText || liText.length > 300) continue;
+
+    const anchors = Array.from(li.querySelectorAll('a[href]'));
+    if (anchors.length === 0) continue;
+
+    // 按归一化 URL 聚合同一 <li> 内所有带非空文本的 <a>（兼容 Google 翻译把单个 <a> 拆分为多个同 href <a>）
+    const distinctNonEmptyUrls = new Set<string>();
+    const groupedByUrl = new Map<
+      string,
+      { href: string; comparable: string; parts: string[]; isTagLike: boolean }
+    >();
+
+    for (const a of anchors) {
+      const rawHref = (a.getAttribute('href') ?? '').trim();
+      if (!rawHref || rawHref.startsWith('#') || /^(?:mailto|tel|javascript|data|blob):/i.test(rawHref)) {
+        continue;
+      }
+
+      const resolved = absolutize(rawHref, baseUrl);
+      if (!resolved || !/^https?:\/\//i.test(resolved)) continue;
+
+      const chunkText = extractCleanInlineText(a);
+      // 忽略空文本链接（如文章卡片缩略图 <a><img/></a>），避免干扰有效 URL 计数或标题拼接
+      if (!chunkText) continue;
+
+      const comparable = normalizeComparableUrl(resolved);
+      distinctNonEmptyUrls.add(comparable);
+
+      if (a.hasAttribute('hreflang')) continue;
+      const rel = (a.getAttribute('rel') ?? '').toLowerCase();
+      if (/\b(?:prev|next|tag|me)\b/.test(rel)) continue;
+
+      if (pageComparable && comparable === pageComparable) continue;
+      if (isPaginationUrl(resolved, pageUrl)) continue;
+      if (isUtilityOrSocialUrl(resolved)) continue;
+
+      const existing = groupedByUrl.get(comparable);
+      if (existing) {
+        existing.parts.push(chunkText);
+      } else {
+        groupedByUrl.set(comparable, {
+          href: resolved,
+          comparable,
+          parts: [chunkText],
+          isTagLike: TAG_PATH_RE.test(pathnameOf(resolved)),
+        });
+      }
+    }
+
+    // 单个 <li> 含超过 3 个不同 URL 的带文本链接时，视为导航/标签栏而非单篇推荐条目
+    if (distinctNonEmptyUrls.size === 0 || distinctNonEmptyUrls.size > 3) continue;
+
+    let primary: { title: string; href: string; comparable: string; isTagLike: boolean } | null = null;
+    for (const group of groupedByUrl.values()) {
+      const title = joinSplitLinkParts(group.parts);
+      if (title.length < 2 || title.length > 200) continue;
+      if (GENERIC_UTILITY_LINK_TEXT_RE.test(title)) continue;
+      if (PAGINATION_LINK_TEXT_RE.test(title)) continue;
+      if (SOCIAL_PLATFORM_TEXT_RE.test(title)) continue;
+
+      if (!primary || title.length > primary.title.length) {
+        primary = {
+          title,
+          href: group.href,
+          comparable: group.comparable,
+          isTagLike: group.isTagLike || title.startsWith('#'),
+        };
+      }
+    }
+
+    if (!primary) continue;
+    if (seenUrls.has(primary.comparable)) continue;
+
+    // 确认该 <li> 以文章链接为主，避免把“作者名 + 长评论”误判成推荐列表
+    const ratio = primary.title.length / liText.length;
+    const nonLinkLen = Math.max(0, liText.length - primary.title.length);
+    if (ratio < 0.45 && !(nonLinkLen <= 40 && ratio >= 0.25)) {
+      continue;
+    }
+
+    let suffix: string | null = null;
+    if (liText.length > primary.title.length && liText.startsWith(primary.title)) {
+      const rest = liText.slice(primary.title.length).trim();
+      if (rest.length > 0 && rest.length <= 60) {
+        suffix = rest;
+      }
+    }
+
+    if (primary.isTagLike) {
+      tagLikeCount += 1;
+    }
+
+    seenUrls.add(primary.comparable);
+    items.push({ title: primary.title, href: primary.href, suffix });
+  }
+
+  if (items.length < 2) return null;
+  if (items.length / lis.length < 0.8) return null;
+  // 若一半及以上条目属于标签/分类路径，视为标签云或分类列表而非相关文章推荐
+  if (tagLikeCount / items.length >= 0.5) return null;
+
+  return {
+    heading: headingInfo?.text ?? null,
+    headingTag: headingInfo?.tag ?? 'p',
+    listTag: list.tagName.toLowerCase() === 'ol' ? 'ol' : 'ul',
+    items,
+  };
+}
+
+function joinSplitLinkParts(parts: string[]): string {
+  let out = '';
+  for (const raw of parts) {
+    const part = raw.trim();
+    if (!part) continue;
+    if (!out) {
+      out = part;
+      continue;
+    }
+    const prevLast = out.slice(-1);
+    const nextFirst = part.slice(0, 1);
+    const omitSpace =
+      CJK_LEADING_PUNCT_RE.test(out) ||
+      CJK_TRAILING_PUNCT_RE.test(part) ||
+      (isCjkChar(prevLast) && isCjkChar(nextFirst));
+    out = omitSpace ? `${out}${part}` : `${out} ${part}`;
+  }
+  return out.replace(/[\s\u00a0]+/g, ' ').trim();
+}
+
+function hasNoiseSignal(root: Element): boolean {
+  const rootTag = root.tagName.toLowerCase();
+  if (DISALLOWED_RELATED_ROOT_TAGS.has(rootTag)) return true;
+  if (isVisiblyHiddenElement(root)) return true;
+  if (root.querySelector(DISALLOWED_RELATED_DESCENDANT_SELECTOR)) return true;
+
+  const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
+  for (const node of nodes) {
+    const role = (node.getAttribute('role') ?? '').trim().toLowerCase();
+    if (role && DISALLOWED_ARIA_ROLES.has(role)) return true;
+
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'font') continue;
+
+    const attrText = [
+      node.getAttribute('id') ?? '',
+      node.getAttribute('class') ?? '',
+      node.getAttribute('aria-label') ?? '',
+      node.getAttribute('data-testid') ?? '',
+      node.getAttribute('data-component') ?? '',
+    ]
+      .join(' ')
+      .replace(/([a-z])([A-Z])/g, '$1 $2');
+
+    if (attrText.trim() && NOISE_ATTR_RE.test(attrText)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isVisiblyHiddenElement(el: Element): boolean {
+  if (el.hasAttribute('hidden')) return true;
+  if ((el.getAttribute('aria-hidden') ?? '').toLowerCase() === 'true') return true;
+  const style = (el.getAttribute('style') ?? '').toLowerCase();
+  if (/(?:^|;)\s*display\s*:\s*none\b/.test(style)) return true;
+  if (/(?:^|;)\s*visibility\s*:\s*hidden\b/.test(style)) return true;
+  return false;
+}
+
+function hasDirectNonWhitespaceText(el: Element): boolean {
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === 3 && (child.textContent ?? '').trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractCleanInlineText(el: Element): string {
+  const parts: string[] = [];
+  const walk = (node: Node): void => {
+    if (node.nodeType === 3 /* TEXT_NODE */) {
+      parts.push(node.textContent ?? '');
+      return;
+    }
+    if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
+    const elem = node as Element;
+    const tag = elem.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template' || tag === 'svg') {
+      return;
+    }
+    if (isVisiblyHiddenElement(elem)) return;
+    if (tag === 'br') {
+      parts.push(' ');
+      return;
+    }
+    const isBlock = BLOCK_TEXT_TAGS.has(tag);
+    if (isBlock) parts.push(' ');
+    for (const child of Array.from(elem.childNodes)) {
+      walk(child);
+    }
+    if (isBlock) parts.push(' ');
+  };
+  walk(el);
+  return parts.join('').replace(/[\s\u00a0]+/g, ' ').trim();
+}
+
+function matchesHostOrSubdomain(host: string, domains: Set<string>): boolean {
+  if (domains.has(host)) return true;
+  for (const domain of domains) {
+    if (host.endsWith(`.${domain}`)) return true;
+  }
+  return false;
+}
+
+function isUtilityOrSocialUrl(url: string): boolean {
+  if (SHARE_URL_RE.test(url)) return true;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    if (UTILITY_PATH_RE.test(pathname)) return true;
+    if (matchesHostOrSubdomain(host, SOCIAL_PROFILE_HOSTS)) {
+      return true;
+    }
+    // 识别自建 Mastodon / Fediverse 等站点的个人主页路径（/@username）
+    if (HANDLE_PROFILE_PATH_RE.test(pathname)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function isPaginationUrl(resolvedUrl: string, pageUrl: string): boolean {
+  try {
+    const cand = new URL(resolvedUrl);
+    if (PAGINATION_PATH_RE.test(cand.pathname)) return true;
+    if (!pageUrl) return false;
+    const page = new URL(pageUrl);
+    if (cand.origin.toLowerCase() !== page.origin.toLowerCase()) return false;
+    const candPath = cand.pathname.replace(/\/+$/, '') || '/';
+    const pagePath = page.pathname.replace(/\/+$/, '') || '/';
+    if (candPath !== pagePath) return false;
+    if (!cand.searchParams.has('page') && !cand.searchParams.has('paged')) return false;
+
+    const stripPaging = (params: URLSearchParams): string => {
+      const entries = Array.from(params.entries())
+        .filter(([k]) => k !== 'page' && k !== 'paged')
+        .sort(([a], [b]) => a.localeCompare(b));
+      return new URLSearchParams(entries).toString();
+    };
+    return stripPaging(cand.searchParams) === stripPaging(page.searchParams);
+  } catch {
+    return false;
+  }
+}
+
+function pathnameOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return '';
+  }
+}
+
+function normalizeComparableUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    const path = parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${parsed.origin.toLowerCase()}${path}${parsed.search}`;
+  } catch {
+    return url.trim().replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function isRelatedBlockAlreadyPresent(
+  block: TrailingRelatedBlock,
+  extractedHtml: string,
+  extractedMarkdown: string,
+  extractedText: string,
+  baseUrl: string,
+): boolean {
+  const blockUrlSet = new Set(block.items.map((item) => normalizeComparableUrl(item.href)));
+
+  // 1. 优先比对正文已提取的列表结构（<ul> / <ol>），避免正文前部段落顺带引用 2/3 条链接时误吞整个文末推荐块
+  if (typeof DOMParser !== 'undefined') {
+    const parsed = new DOMParser().parseFromString(extractedHtml, 'text/html');
+    for (const list of Array.from(parsed.querySelectorAll('ul, ol'))) {
+      const lis = Array.from(list.children).filter((c) => c.tagName.toLowerCase() === 'li');
+      if (lis.length === 0) continue;
+      const matchedUrlsInList = new Set<string>();
+      for (const li of lis) {
+        for (const a of Array.from(li.querySelectorAll('a[href]'))) {
+          const resolved = absolutize(a.getAttribute('href'), baseUrl);
+          if (!resolved) continue;
+          const comp = normalizeComparableUrl(resolved);
+          if (blockUrlSet.has(comp)) {
+            matchedUrlsInList.add(comp);
+          }
+        }
+      }
+      if (
+        matchedUrlsInList.size >= 2 &&
+        matchedUrlsInList.size / block.items.length >= 0.6 &&
+        matchedUrlsInList.size / lis.length >= 0.5
+      ) {
+        return true;
+      }
+    }
+  } else {
+    // 无 DOMParser 环境回退：仅统计 Markdown 列表行里的链接
+    const mdListUrls = new Set<string>();
+    for (const line of extractedMarkdown.split('\n')) {
+      if (!/^\s*(?:[-*+]|\d+\.)\s+/.test(line)) continue;
+      const mdLinkRe = /\]\(([^)\s]+)\)/g;
+      let mdMatch: RegExpExecArray | null;
+      while ((mdMatch = mdLinkRe.exec(line)) !== null) {
+        const resolved = absolutize(mdMatch[1], baseUrl);
+        if (resolved) mdListUrls.add(normalizeComparableUrl(resolved));
+      }
+    }
+    let matchedListLinks = 0;
+    for (const comp of blockUrlSet) {
+      if (mdListUrls.has(comp)) matchedListLinks += 1;
+    }
+    if (matchedListLinks >= 2 && matchedListLinks / block.items.length >= 0.6) {
+      return true;
+    }
+  }
+
+  // 2. 结合引导标题与标题后的文本/链接比对
+  const normText = extractedText.replace(/[\s\u00a0]+/g, ' ').trim().toLowerCase();
+  if (block.heading) {
+    const normHeading = block.heading.replace(/[\s\u00a0]+/g, ' ').trim().toLowerCase();
+    const headingIdx = normHeading ? normText.lastIndexOf(normHeading) : -1;
+    if (headingIdx >= 0) {
+      const afterHeading = normText.slice(headingIdx + normHeading.length);
+      const matchedTitles = block.items.filter((item) =>
+        afterHeading.includes(item.title.toLowerCase()),
+      ).length;
+      if (matchedTitles / block.items.length >= 0.5) {
+        return true;
+      }
+    }
+  }
+
+  // 3. 防御 Defuddle 在正文末尾保留全部纯文本推荐标题但剥离 <ul>/<a> 的场景（按比例取尾部，避免短文命中前部段落）
+  const tailLen = Math.min(1500, Math.ceil(normText.length * 0.35));
+  const tailText = normText.slice(-tailLen);
+  if (
+    block.items.every(
+      (item) => item.title.length >= 4 && tailText.includes(item.title.toLowerCase()),
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function escapeMarkdownText(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/([\[\]])/g, '\\$1')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeMarkdownParagraphLine(value: string): string {
+  let escaped = escapeMarkdownText(value);
+  if (/^#{1,6}(?:\s|$)/.test(escaped)) {
+    escaped = `\\${escaped}`;
+  } else if (/^(?:[-*+]\s|[-*_]{3,}\s*$)/.test(escaped)) {
+    escaped = `\\${escaped}`;
+  } else if (/^\d+[.)]\s/.test(escaped)) {
+    escaped = escaped.replace(/^(\d+)([.)])(\s)/, '$1\\$2$3');
+  } else if (/^(?:`{3,}|~{3,})/.test(escaped)) {
+    escaped = `\\${escaped}`;
+  }
+  return escaped;
+}
+
+function escapeMarkdownUrl(url: string): string {
+  return url
+    .replace(/\\/g, '%5C')
+    .replace(/`/g, '%60')
+    .replace(/\(/g, '%28')
+    .replace(/\)/g, '%29')
+    .replace(/</g, '%3C')
+    .replace(/>/g, '%3E')
+    .replace(/\s/g, '%20');
+}
+
+function renderTrailingRelatedBlock(
+  block: TrailingRelatedBlock,
+  existingHtml: string,
+  existingMarkdown: string,
+): { html: string; markdown: string; text: string } {
+  const htmlLines: string[] = [];
+  const mdLines: string[] = [];
+  const textLines: string[] = [];
+
+  const htmlEndsWithHr = /<hr\b[^>]*\/?>(?:\s*<\/(?:article|section|div)>)*\s*$/i.test(existingHtml);
+  const mdEndsWithHr = /(?:^|\n)(?:---|\*\*\*|___)\s*$/.test(existingMarkdown.trimEnd());
+
+  if (!htmlEndsWithHr) {
+    htmlLines.push('<hr>');
+  }
+  if (!mdEndsWithHr) {
+    mdLines.push('---', '');
+  }
+
+  htmlLines.push('<section data-fullfold-related="true">');
+  if (block.heading) {
+    const escapedHeadingHtml = escapeHtml(block.heading);
+    htmlLines.push(`<${block.headingTag}>${escapedHeadingHtml}</${block.headingTag}>`);
+    if (block.headingTag === 'h2') {
+      mdLines.push(`## ${escapeMarkdownText(block.heading)}`, '');
+    } else if (block.headingTag === 'h3') {
+      mdLines.push(`### ${escapeMarkdownText(block.heading)}`, '');
+    } else {
+      mdLines.push(escapeMarkdownParagraphLine(block.heading), '');
+    }
+    textLines.push(block.heading);
+  }
+
+  htmlLines.push(`<${block.listTag}>`);
+  block.items.forEach((item, index) => {
+    const suffixHtml = item.suffix ? ` ${escapeHtml(item.suffix)}` : '';
+    const suffixMd = item.suffix ? ` ${escapeMarkdownText(item.suffix)}` : '';
+    htmlLines.push(
+      `<li><a href="${escapeHtml(item.href)}">${escapeHtml(item.title)}</a>${suffixHtml}</li>`,
+    );
+    const marker = block.listTag === 'ol' ? `${index + 1}.` : '-';
+    const safeTitle = escapeMarkdownText(item.title);
+    const safeHref = escapeMarkdownUrl(item.href);
+    mdLines.push(`${marker} [${safeTitle}](${safeHref})${suffixMd}`);
+    textLines.push(`${item.title}${item.suffix ? ` ${item.suffix}` : ''}`);
+  });
+  htmlLines.push(`</${block.listTag}>`, '</section>');
+
+  return {
+    html: htmlLines.join('\n'),
+    markdown: mdLines.join('\n'),
+    text: textLines.join('\n'),
+  };
+}
+
+function countTextWords(text: string): number {
+  const tokens = text.match(/[\u3400-\u9fff\uf900-\ufaff]|[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g);
+  return tokens ? tokens.length : 0;
 }
 
 export function htmlToText(html: string): string {
