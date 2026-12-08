@@ -1022,6 +1022,62 @@ impl AppView {
             .child(theme_card)
             .child(layout_card)
             .child(self.render_update_card(cx))
+            .child(self.render_shortcuts_entry_card(cx))
+    }
+
+    /// 「外观与通用」底部：一个克制的「查看键盘快捷键」入口。
+    fn render_shortcuts_entry_card(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let hover = self.hover_value("set:shortcuts:open");
+        h_flex()
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .p(px(14.))
+            .items_center()
+            .justify_between()
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child("键盘快捷键"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(p.text_tertiary)
+                            .child("整理流、视图与阅读区的全部快捷键；随时按 ? 呼出"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("set:shortcuts:open")
+                    .h(px(28.))
+                    .px(px(11.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                    .bg(if hover > 0.01 { p.hover } else { p.raised })
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(p.text)
+                    .child("查看键盘快捷键")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:shortcuts:open", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_settings();
+                        this.open_shortcuts(window, cx);
+                    })),
+            )
     }
 
     // ---------- 软件更新卡片（版本号 + 自动检查 + 下载校验） ----------

@@ -300,6 +300,8 @@ pub(crate) struct OcclusionInput {
     pub is_article: bool,
     pub welcome: bool,
     pub settings: bool,
+    /// 「?」键盘快捷键速查浮层。
+    pub shortcuts: bool,
     pub quiet_dialog: bool,
     pub dialog: bool,
     pub overlay: bool,
@@ -330,6 +332,7 @@ pub(crate) fn should_show_webview(input: &OcclusionInput) -> bool {
     }
     !(input.welcome
         || input.settings
+        || input.shortcuts
         || input.quiet_dialog
         || input.dialog
         || input.overlay
@@ -1678,9 +1681,10 @@ mod tests {
         };
         assert!(should_show_webview(&base));
         // 每个遮挡开关单独打开都必须隐藏
-        let toggles: [(&str, fn(&mut OcclusionInput)); 16] = [
+        let toggles: [(&str, fn(&mut OcclusionInput)); 17] = [
             ("welcome", |i| i.welcome = true),
             ("settings", |i| i.settings = true),
+            ("shortcuts", |i| i.shortcuts = true),
             ("quiet_dialog", |i| i.quiet_dialog = true),
             ("dialog", |i| i.dialog = true),
             ("overlay", |i| i.overlay = true),
