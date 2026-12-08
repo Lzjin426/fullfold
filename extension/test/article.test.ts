@@ -550,4 +550,358 @@ describe('文末相关推荐块保留与防污染', () => {
       expect(res.article.text, `${tc.name} text`).not.toContain(tc.forbidden);
     }
   });
+
+  it('B1：Google 翻译将同一 href 的 <a> 拆成 2 段/4 段（含空缩略图链接）时完整还原标题', async () => {
+    const splitAnchorsHtml = `<!doctype html>
+    <html>
+    <head><title>翻译拆分链接测试</title></head>
+    <body>
+      <main>
+        <article>
+          <h1>翻译拆分链接测试</h1>
+          <p>这是一篇正文内容足够完整的文章，用来验证浏览器翻译插件把单个超链接拆成多个同 href 的锚点标签时，仍然能够正确还原完整标题。</p>
+          <p>第二段补充足够的正文内容，确保 Defuddle 正常提取文章主体而不回退到整页。</p>
+        </article>
+        <div class="wrap">
+          <p class="muted"><font dir="auto">您可能也会喜欢</font></p>
+          <ul>
+            <li>
+              <a href="/40-questions-decade"><img src="/thumb.png" alt=""></a>
+              <a href="/40-questions-decade"><font dir="auto">每十年</font></a>
+              <a href="/40-questions-decade"><font dir="auto">问自己</font></a>
+              <a href="/40-questions-decade"><font dir="auto">40 个</font></a>
+              <a href="/40-questions-decade"><font dir="auto">问题</font></a>
+            </li>
+            <li>
+              <a href="/concise"><font dir="auto">Concise explanations</font></a>
+              <a href="/concise"><font dir="auto">accelerate progress</font></a>
+            </li>
+          </ul>
+        </div>
+      </main>
+    </body>
+    </html>`;
+
+    const res = await extractArticleFromHtml(
+      'https://stephango.com/40-questions',
+      '翻译拆分链接测试',
+      splitAnchorsHtml,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.article.markdown).toContain(
+      '- [每十年问自己 40 个问题](https://stephango.com/40-questions-decade)',
+    );
+    expect(res.article.markdown).toContain(
+      '- [Concise explanations accelerate progress](https://stephango.com/concise)',
+    );
+    expect(res.article.html).toContain(
+      '<a href="https://stephango.com/40-questions-decade">每十年问自己 40 个问题</a>',
+    );
+  });
+
+  it('B2：过滤 /category/、.category-list、rel=tag、hreflang、分页、rel=me 与自定义 Mastodon/GitHub 列表', async () => {
+    const buildPage = (trailingMarkup: string): string => `<!doctype html>
+    <html>
+    <head><title>B2 噪声过滤测试</title></head>
+    <body>
+      <main>
+        <article>
+          <h1>B2 噪声过滤测试</h1>
+          <p>这是主文章正文第一段，内容充实以确保 Defuddle 稳定选中 article 节点作为正文内容。</p>
+          <p>这是主文章正文第二段，用于测试各类尾部非推荐链接列表被准确过滤。</p>
+        </article>
+        ${trailingMarkup}
+      </main>
+    </body>
+    </html>`;
+
+    const cases: Array<{ name: string; markup: string; forbidden: string }> = [
+      {
+        name: '/category/ 路径占比 >= 50%',
+        markup: `<div class="wrap"><ul><li><a href="/category/engineering">Engineering Notes</a></li><li><a href="/category/design">Design Essays</a></li><li><a href="/posts/real-post">One Real Post</a></li></ul></div>`,
+        forbidden: 'Engineering Notes',
+      },
+      {
+        name: '.category-list 类名',
+        markup: `<div class="category-list"><ul><li><a href="/topics-a">Topic Alpha</a></li><li><a href="/topics-b">Topic Beta</a></li></ul></div>`,
+        forbidden: 'Topic Alpha',
+      },
+      {
+        name: 'rel="tag" 标签列表',
+        markup: `<div class="wrap"><ul><li><a href="/essays/craft" rel="tag">Craftsmanship</a></li><li><a href="/essays/tools" rel="tag">Thinking Tools</a></li></ul></div>`,
+        forbidden: 'Craftsmanship',
+      },
+      {
+        name: '多语言 hreflang 切换',
+        markup: `<div class="wrap"><p>其他语言</p><ul><li><a href="/fr/post" hreflang="fr">Version française</a></li><li><a href="/ja/post" hreflang="ja">日本語版</a></li></ul></div>`,
+        forbidden: 'Version française',
+      },
+      {
+        name: '无标题纯 hreflang 切换',
+        markup: `<div class="wrap"><ul><li><a href="/de/post" hreflang="de">Deutsch lesen</a></li><li><a href="/es/post" hreflang="es">Leer en español</a></li></ul></div>`,
+        forbidden: 'Deutsch lesen',
+      },
+      {
+        name: '分页 ?page=2 / ?page=3',
+        markup: `<div class="wrap"><ul><li><a href="/posts/main?page=2">Page 2</a></li><li><a href="/posts/main?page=3">第 3 页</a></li></ul></div>`,
+        forbidden: 'Page 2',
+      },
+      {
+        name: '同路径 ?page=2 即使标题像文章',
+        markup: `<div class="wrap"><ul><li><a href="/posts/main?page=2">Older Entries Part Two</a></li><li><a href="/posts/main?page=3">Older Entries Part Three</a></li></ul></div>`,
+        forbidden: 'Older Entries Part Two',
+      },
+      {
+        name: 'rel="me" 与自定义 Mastodon/@handle、子域社媒、纯平台名列表',
+        markup: `<div class="wrap"><ul><li><a href="https://indieweb.social/@kepano" rel="me">IndieWeb Profile</a></li><li><a href="https://hachyderm.io/@alice">Custom Mastodon</a></li><li><a href="https://m.twitter.com/kepano">Mobile X</a></li><li><a href="https://github.com/kepano">GitHub</a></li><li><a href="https://kepano.substack.com">Substack</a></li></ul></div>`,
+        forbidden: 'Custom Mastodon',
+      },
+    ];
+
+    for (const tc of cases) {
+      const res = await extractArticleFromHtml(
+        'https://example.com/posts/main',
+        'B2 噪声过滤测试',
+        buildPage(tc.markup),
+      );
+      expect(res.ok, tc.name).toBe(true);
+      if (!res.ok) continue;
+      expect(res.article.markdown, `${tc.name} markdown`).not.toContain(tc.forbidden);
+      expect(res.article.html, `${tc.name} html`).not.toContain(tc.forbidden);
+    }
+  });
+
+  it('B3：<iframe>、空 #comments 容器与纯 <svg> 分享栏阻断向后穿透，绝不越界抓取后续块', async () => {
+    const buildWithBlocker = (blocker: string): string => `<!doctype html>
+    <html>
+    <head><title>阻断穿透测试</title></head>
+    <body>
+      <main>
+        <article>
+          <h1>阻断穿透测试</h1>
+          <p>这是主文章正文第一段，用来验证紧跟 article 后的 iframe、空评论挂载点或纯图标分享栏会阻断扫描。</p>
+          <p>第二段继续充实正文长度，确保 Defuddle 正常提取主文章，而不越过阻断块抓取后面的链接列表。</p>
+        </article>
+        ${blocker}
+        <div class="wrap">
+          <p>You might also enjoy</p>
+          <ul>
+            <li><a href="/should-not-leap-a">Should Not Leap A</a></li>
+            <li><a href="/should-not-leap-b">Should Not Leap B</a></li>
+          </ul>
+        </div>
+      </main>
+    </body>
+    </html>`;
+
+    const blockers = [
+      { name: '广告/评论 iframe', markup: '<iframe src="https://giscus.app/embed"></iframe>' },
+      { name: '空 #comments 挂载点', markup: '<div id="comments"></div>' },
+      {
+        name: '纯 SVG 分享栏（无文本）',
+        markup: '<div><a href="/share-x"><svg viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg></a></div>',
+      },
+    ];
+
+    for (const b of blockers) {
+      const res = await extractArticleFromHtml(
+        'https://example.com/posts/blocker',
+        '阻断穿透测试',
+        buildWithBlocker(b.markup),
+      );
+      expect(res.ok, b.name).toBe(true);
+      if (!res.ok) continue;
+      expect(res.article.markdown, `${b.name} markdown`).not.toContain('Should Not Leap A');
+      expect(res.article.html, `${b.name} html`).not.toContain('Should Not Leap A');
+    }
+  });
+
+  it('M1：转义 XSS、末尾反斜杠、方括号、URL 括号与段落标题块级语法触发字符', async () => {
+    const nastyHtml = `<!doctype html>
+    <html>
+    <head><title>特殊字符安全测试</title></head>
+    <body>
+      <main>
+        <article>
+          <h1>特殊字符安全测试</h1>
+          <p>这是一篇用于验证文末推荐块 HTML 与 Markdown 安全转义的测试文章，确保特殊字符不会破坏链接或注入原始标签。</p>
+          <p>第二段继续充实正文内容，保证 Defuddle 稳定识别主文章。</p>
+        </article>
+        <div class="wrap">
+          <p># Not a heading &lt;img src=x&gt; 'quote'</p>
+          <ul>
+            <li><a href="/post_(1)?q=a\\b">Title [demo] &lt;script&gt;alert(1)&lt;/script&gt; \\</a></li>
+            <li><a href="/post_(2)">Second &gt; safe 'item'</a></li>
+          </ul>
+        </div>
+      </main>
+    </body>
+    </html>`;
+
+    const res = await extractArticleFromHtml(
+      'https://example.com/posts/security',
+      '特殊字符安全测试',
+      nastyHtml,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    // 段落标题不触发 Markdown 标题语法且转义 HTML 标签
+    expect(res.article.markdown).toContain("\\# Not a heading &lt;img src=x&gt; 'quote'");
+    // 标题中先转义反斜杠再转义方括号，且转义 <script>
+    expect(res.article.markdown).toContain(
+      '- [Title \\[demo\\] &lt;script&gt;alert(1)&lt;/script&gt; \\\\](https://example.com/post_%281%29?q=a%5Cb)',
+    );
+    expect(res.article.markdown).not.toContain('<script>');
+    expect(res.article.html).not.toContain('<script>');
+    expect(res.article.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(res.article.html).toContain('&#39;quote&#39;');
+    expect(res.article.html).toContain('&#39;item&#39;');
+
+    // 验证 > / - / --- 段落标题均被安全转义，不误触发引用/列表/分隔线
+    for (const [rawHeading, expectedLine] of [
+      ['&gt; Related quote', '&gt; Related quote'],
+      ['- Related dash', '\\- Related dash'],
+      ['---', '\\---'],
+    ] as const) {
+      const hRes = await extractArticleFromHtml(
+        'https://example.com/posts/heading-syntax',
+        '标题语法转义',
+        `<!doctype html><html><head><title>标题语法转义</title></head><body><main><article><h1>标题语法转义</h1><p>这是一篇正文长度充足的文章，用于测试不同块级前缀引导语的 Markdown 转义效果。</p><p>第二段继续充实正文长度。</p></article><div class="wrap"><p>${rawHeading}</p><ul><li><a href="/p1">Article One</a></li><li><a href="/p2">Article Two</a></li></ul></div></main></body></html>`,
+      );
+      expect(hRes.ok).toBe(true);
+      if (hRes.ok) {
+        expect(hRes.article.markdown).toContain(`\n\n${expectedLine}\n\n- [Article One]`);
+      }
+    }
+  });
+
+  it('M2：支持 <base href> 解析，且正文前部段落顺带引用 2/3 条链接时不误吞文末推荐块', async () => {
+    const baseAndCitationsHtml = `<!doctype html>
+    <html>
+    <head>
+      <title>正文多处顺带引用测试</title>
+      <base href="https://stephango.com/essays/">
+    </head>
+    <body>
+      <main>
+        <article>
+          <h1>40 questions to ask yourself every year</h1>
+          <p>In my earlier note on <a href="40-questions-decade">thinking by decades</a> and another essay on <a href="concise">writing concisely</a>, I explored long-term reflection habits.</p>
+          <p>Every year I sit down in December and go through all forty questions carefully to capture honest observations about work, health, friendships, and curiosity.</p>
+          <p>Writing these answers down in plain text makes it effortless to revisit past years and notice how your priorities gradually evolve over time.</p>
+        </article>
+        <div class="wrap">
+          <p>You might also enjoy</p>
+          <ul>
+            <li><a href="40-questions-decade">40 questions to ask yourself every decade</a></li>
+            <li><a href="concise">Concise explanations accelerate progress</a></li>
+            <li><a href="buy-wisely">Buy wisely</a></li>
+          </ul>
+        </div>
+      </main>
+    </body>
+    </html>`;
+
+    const res = await extractArticleFromHtml(
+      'https://stephango.com/40-questions',
+      '40 questions to ask yourself every year',
+      baseAndCitationsHtml,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.article.html).toContain('data-fullfold-related="true"');
+    expect(res.article.markdown).toContain('You might also enjoy');
+    expect(res.article.markdown).toContain(
+      '- [40 questions to ask yourself every decade](https://stephango.com/essays/40-questions-decade)',
+    );
+    expect(res.article.markdown).toContain(
+      '- [Concise explanations accelerate progress](https://stephango.com/essays/concise)',
+    );
+    expect(res.article.markdown).toContain(
+      '- [Buy wisely](https://stephango.com/essays/buy-wisely)',
+    );
+  });
+
+  it('M3 与边界结构：块级子元素拼接不粘连、带属性 <hr> 不重复、无 <main>/空 <article>/多 <article> 不误触发、隐藏 <main> 回退 role=main', async () => {
+    // 1. <li> 内块级子元素 <h3> + <p> 之间有空格不粘连，且正文末尾 <hr class="divider"> 不重复输出 <hr>
+    const blockChildrenHtml = `<!doctype html>
+    <html>
+    <head><title>块级子元素测试</title></head>
+    <body>
+      <main hidden><article><p>隐藏的主区域不应该被选中。</p></article></main>
+      <div role="main">
+        <article>
+          <h1>块级子元素测试</h1>
+          <p>这是正文第一段，用来测试隐藏 main 回退到可见 role=main、块级子元素空格拼接以及带属性 hr 去重。</p>
+          <p>第二段继续充实正文长度，确保 Defuddle 完整提取正文内容。</p>
+          <hr class="divider">
+        </article>
+        <div class="wrap">
+          <p>Further reading</p>
+          <ul>
+            <li><h3><a href="/posts/a">First Principles</a></h3><p>2026-01</p></li>
+            <li><h3><a href="/posts/b">Clear Writing</a></h3><p>2026-02</p></li>
+          </ul>
+        </div>
+      </div>
+    </body>
+    </html>`;
+
+    const blockRes = await extractArticleFromHtml(
+      'https://example.com/posts/current',
+      '块级子元素测试',
+      blockChildrenHtml,
+    );
+    expect(blockRes.ok).toBe(true);
+    if (!blockRes.ok) return;
+    expect(blockRes.article.markdown).toContain(
+      '- [First Principles](https://example.com/posts/a) 2026-01',
+    );
+    expect(blockRes.article.markdown).toContain(
+      '- [Clear Writing](https://example.com/posts/b) 2026-02',
+    );
+    expect(blockRes.article.html).not.toContain('First Principles2026-01');
+    expect(blockRes.article.html).not.toMatch(/<hr[^>]*>\s*<\/article>\s*<hr>/i);
+
+    // 2. 无 <main> 时不触发
+    const noMainHtml = `<!doctype html><html><head><title>无 main</title></head><body>
+      <article><h1>无 main 测试</h1><p>这是一篇没有 main 包裹的文章正文，长度足够让 Defuddle 正常提取主文章内容。</p><p>第二段补充正文长度。</p></article>
+      <div class="wrap"><p>You might also enjoy</p><ul><li><a href="/a">No Main A</a></li><li><a href="/b">No Main B</a></li></ul></div>
+    </body></html>`;
+    const noMainRes = await extractArticleFromHtml('https://example.com/no-main', '无 main', noMainHtml);
+    expect(noMainRes.ok).toBe(true);
+    if (noMainRes.ok) {
+      expect(noMainRes.article.markdown).not.toContain('No Main A');
+    }
+
+    // 3. 多 <article> 列表页不触发
+    const multiArticleHtml = `<!doctype html><html><head><title>列表页</title></head><body>
+      <main>
+        <article><h2>文章一</h2><p>第一篇摘要内容足够长，模拟博客列表页中并列展示的多篇文章卡片。</p></article>
+        <article><h2>文章二</h2><p>第二篇摘要内容足够长，模拟博客列表页中并列展示的多篇文章卡片。</p></article>
+        <div class="wrap"><p>More</p><ul><li><a href="/a">Multi Article Trailing A</a></li><li><a href="/b">Multi Article Trailing B</a></li></ul></div>
+      </main>
+    </body></html>`;
+    const multiRes = await extractArticleFromHtml('https://example.com/blog', '列表页', multiArticleHtml);
+    expect(multiRes.ok).toBe(true);
+    if (multiRes.ok) {
+      expect(multiRes.article.html).not.toContain('data-fullfold-related');
+    }
+
+    // 4. 空 <article>（文本 < 20 字符）不触发
+    const emptyArticleHtml = `<!doctype html><html><head><title>空 article</title></head><body>
+      <main>
+        <article><p>短</p></article>
+        <div class="wrap"><p>You might also enjoy</p><ul><li><a href="/a">Empty Art A</a></li><li><a href="/b">Empty Art B</a></li></ul></div>
+      </main>
+    </body></html>`;
+    const emptyRes = await extractArticleFromHtml('https://example.com/empty', '空 article', emptyArticleHtml);
+    if (emptyRes.ok) {
+      expect(emptyRes.article.html).not.toContain('data-fullfold-related');
+    }
+  });
 });
