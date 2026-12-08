@@ -49,6 +49,11 @@ interface Control {
   /** 预置后台任务状态，测试顶部进度横幅 */
   sessionJobs?: unknown[];
   videoScanCalls: number;
+  storageChanged?: {
+    addListener: (fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void) => void;
+    removeListener: (fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void) => void;
+    emit: (changes: Record<string, { newValue?: unknown }>, area: string) => void;
+  };
 }
 
 const articleOutput = {
@@ -81,8 +86,19 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+function makeStorageEvent() {
+  const listeners = new Set<(changes: Record<string, { newValue?: unknown }>, area: string) => void>();
+  return {
+    addListener: (fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void) => listeners.add(fn),
+    removeListener: (fn: (changes: Record<string, { newValue?: unknown }>, area: string) => void) => listeners.delete(fn),
+    emit: (changes: Record<string, { newValue?: unknown }>, area: string) => listeners.forEach((fn) => fn(changes, area)),
+  };
+}
+
 function installChrome(control: Control): void {
   const store: Record<string, unknown> = { 'Fullfold.bridgeToken': 'token-1' };
+  const storageChanged = makeStorageEvent();
+  control.storageChanged = storageChanged;
   const profile = {
     tabs: {
       query: async () => [
@@ -104,6 +120,7 @@ function installChrome(control: Control): void {
           delete store[key];
         },
       },
+      onChanged: storageChanged,
       session: {
         get: async (key: string | null) => {
           if (key === null) return { 'Fullfold.videoJobs': control.sessionJobs ?? [] };
@@ -795,6 +812,7 @@ describe('弹窗：审查回归（视频线）', () => {
     click('save-images-btn');
     await vi.waitFor(() => expect(document.querySelector('.alert-card.warn')).not.toBeNull(), { timeout: 8000 });
     expect(document.querySelector('.alert-card.warn')?.textContent).toContain('视频需等桌面端运行');
+    expect(Array.from(document.querySelectorAll('.alert-card.warn button')).map((btn) => btn.textContent)).not.toContain('重试');
     expect(control.runtimeMessages.some((m) => m.type === 'video-save')).toBe(false);
   }, 12000);
 
@@ -815,6 +833,31 @@ describe('弹窗：审查回归（视频线）', () => {
     expect(control.runtimeMessages.filter((m) => m.type === 'video-save')).toHaveLength(1);
     expect(control.captureCalls).toBe(1);
   });
+
+  it('带 attachTo 的文章视频进入终态时不抢弹独立视频已保存/未保存横幅', async () => {
+    const uploading = {
+      id: 'v-article',
+      videoUrl: 'https://cdn.example.com/a.mp4',
+      pageTitle: '示例',
+      phase: 'uploading',
+      received: 1024,
+      total: 1024,
+      message: '上传中…',
+      attachTo: 'article-1',
+      hold: false,
+      updatedAt: 1,
+    };
+    const control = newControl({ sessionJobs: [uploading] });
+    await loadPopup(control);
+    control.sessionJobs = [{ ...uploading, phase: 'done', message: '已保存视频', updatedAt: 2 }];
+    control.storageChanged?.emit(
+      { 'Fullfold.videoJobs': { newValue: control.sessionJobs } },
+      'session',
+    );
+    await sleep(30);
+    expect(document.querySelector('.alert-title')?.textContent).not.toBe('视频已保存');
+    expect(document.querySelector('.alert-title')?.textContent).not.toBe('视频未保存');
+  }, 10000);
 
   it('顶部进度条区分下载总量未知与上传阶段', async () => {
     const control = newControl({

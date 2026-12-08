@@ -187,19 +187,27 @@ describe('轻量视频门控：审查回归', () => {
   }, 10000);
 
   it('关闭右键菜单前先核验总开关，关闭态不扫帧、不请求 X syndication', async () => {
-    installChrome();
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      JSON.stringify({ app: 'fullfold', protocol: 3, library: 'lib', inbox: 0, video_capture_enabled: false }),
-      { status: 200, headers: { 'content-type': 'application/json' } },
-    )));
+    const ctx = installChrome();
+    const executeScript = vi.fn(async () => []);
+    (ctx.chromeMock as unknown as { scripting: { executeScript: typeof executeScript } }).scripting = { executeScript };
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(
+        JSON.stringify({ app: 'fullfold', protocol: 3, library: 'lib', inbox: 0, video_capture_enabled: false }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }));
     const service = await import('../src/videoService');
     const fail = vi.fn(async () => {});
     await service.handleSaveVideoMenu(
-      { menuItemId: 'fullfold-save-video', editable: false, srcUrl: 'https://video.twimg.com/vid/1280x720/a.mp4', pageUrl: 'https://x.com/a/status/1' },
+      { menuItemId: 'fullfold-save-video', editable: false, srcUrl: 'blob:https://x.com/mock', pageUrl: 'https://x.com/a/status/1' },
       { id: 4, url: 'https://x.com/a/status/1', title: 'X' } as chrome.tabs.Tab,
       { busy: () => {}, succeed: async () => {}, fail },
     );
     expect(fail).toHaveBeenCalled();
     expect(service.videoGateEnabled()).toBe(false);
+    expect(executeScript).not.toHaveBeenCalled();
+    expect(urls.some((url) => url.includes('syndication'))).toBe(false);
   });
 });

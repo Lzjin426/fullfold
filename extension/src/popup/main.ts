@@ -66,7 +66,7 @@ type CaptureMode = 'selection' | 'page';
 
 type OpState =
   | { type: 'saving'; title: string; detail: string; progress: number | null }
-  | { type: 'warn'; title: string; detail: string }
+  | { type: 'warn'; title: string; detail: string; retryable?: boolean }
   | { type: 'info'; title: string; detail: string }
   | { type: 'failed'; title: string; detail: string; suggestImages: boolean }
   | { type: 'success'; title: string; detail: string };
@@ -424,7 +424,7 @@ function opCard(op: OpState): HTMLElement {
     if (state.offlineCount > 0) {
       actions.push({ label: `立即同步（${state.offlineCount}）`, onClick: () => void handleFlushOffline() });
     }
-    if (state.retry) {
+    if (op.retryable && state.retry) {
       actions.push({
         label: '重试',
         onClick: () => {
@@ -477,7 +477,9 @@ function videoJobCard(): HTMLElement | null {
     return alertCard(
       'info',
       `正在写入本地图库${where}`,
-      '视频已下载完，正在附加到文章；关闭弹窗也会继续完成',
+      job.attachTo
+        ? '视频已下载完，正在附加到文章；关闭弹窗也会继续完成'
+        : '视频已下载完，正在写入本地图库；关闭弹窗也会继续完成',
       [],
       false,
       percent,
@@ -499,7 +501,8 @@ function videoJobCard(): HTMLElement | null {
 /** 独立视频任务从排队/下载/上传跃迁到 done/error 时给一次终态反馈 */
 function announceVideoTransitions(next: VideoJobState[]): void {
   for (const job of next) {
-    if (!isTerminalPhase(job.phase) || job.hold) continue;
+    // 文章附带的视频由文章完成态统一提示，绝不能被独立视频横幅抢走
+    if (!isTerminalPhase(job.phase) || job.hold || job.attachTo) continue;
     const previous = videoJobsSnapshot.find((item) => item.id === job.id);
     if (!previous || isTerminalPhase(previous.phase)) continue;
     const title = job.phase === 'done' ? '视频已保存' : '视频未保存';
@@ -756,9 +759,12 @@ async function discoverVideos(): Promise<void> {
     );
     // 网格只展示前 MAX_SHOWN 项，默认选择也只覆盖这些，保存不会被看不见的候选撑爆
     state.selectedVideos = new Set(saveable.slice(0, MAX_SHOWN).map((video) => video.url));
+    const hasSelectedHls = selectionOnly
+      ? candidates.some((video) => video.status === 'hls')
+      : result.hls.length > 0;
     state.videoUnsupported =
       saveable.length === 0 &&
-      (result.hls.length > 0 || result.blobs.length > 0 || (result.xUnavailable ?? 0) > 0);
+      (hasSelectedHls || result.blobs.length > 0 || (result.xUnavailable ?? 0) > 0);
   } catch {
     state.videos = [];
     state.videoUnsupported = isStreamingSite(pageUrl);
@@ -1578,7 +1584,10 @@ async function doCapture(
   }
 
   const report = result.report;
-  if (!options.deferSuccess) {
+  if (options.deferSuccess) {
+    // 文章视频还在提交时不要留着「正在发送」卡，让顶部任务卡接管进度
+    if (state.op?.type === 'saving') setOp(null);
+  } else {
     const parts = [`新增 ${report.accepted}`];
     if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
     if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
@@ -1723,6 +1732,7 @@ async function handleSaveImages(): Promise<void> {
           type: 'warn',
           title: `已保存 ${list.length} 张图片，但视频未能开始下载`,
           detail: `${videoError}${limitNote ? ` ${limitNote}` : ''}`,
+          retryable: true,
         });
       }
     } else if (outcome === 'queued' && selectedVideos.length > 0) {
