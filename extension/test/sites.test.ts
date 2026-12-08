@@ -1,0 +1,58 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import { findAdapter } from '../src/lib/sites/registry';
+import { refererForImage, unsplashFallbackUrls, upgradeImageUrl } from '../src/lib/imageFetch';
+import { shouldShowSitePanel } from '../src/lib/selection';
+
+describe('站点注册表与图床工具', () => {
+  it('四个站点按 URL 唯一路由，普通网页零命中回退 Defuddle', () => {
+    expect(findAdapter('https://x.com/a/status/1')?.id).toBe('x');
+    expect(findAdapter('https://unsplash.com/photos/a')?.id).toBe('unsplash');
+    expect(findAdapter('https://www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b')?.id).toBe('xiaohongshu');
+    expect(findAdapter('https://www.bilibili.com/video/BV1xx411c7mD')?.id).toBe('bilibili');
+    expect(findAdapter('https://example.com/post')).toBeNull();
+    // X 子域排除规则保持原样
+    expect(findAdapter('https://developer.x.com/docs')).toBeNull();
+  });
+
+  it('refererForImage 覆盖 B 站、小红书与 Unsplash', () => {
+    expect(refererForImage('https://i0.hdslb.com/a.jpg', 'https://b23.tv/x')).toBe(
+      'https://www.bilibili.com/',
+    );
+    expect(refererForImage('https://sns-img-qc.xhscdn.com/a.jpg', 'https://example.com')).toBe(
+      'https://www.xiaohongshu.com/',
+    );
+    expect(refererForImage('https://images.unsplash.com/photo-1', 'https://example.com')).toBe(
+      'https://unsplash.com/',
+    );
+    expect(refererForImage('https://example.com/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
+    );
+  });
+
+  it('upgradeImageUrl 去 B 站后缀、清洗 Unsplash 裁切并保护签名链接', () => {
+    expect(upgradeImageUrl('//i0.hdslb.com/bfs/a.jpg@100w_100h.webp')).toBe(
+      'https://i0.hdslb.com/bfs/a.jpg',
+    );
+    const clean = upgradeImageUrl('https://images.unsplash.com/photo-1?ixid=x&w=800&crop=faces&q=50');
+    expect(clean).toContain('ixid=x');
+    expect(clean).toContain('q=95');
+    expect(clean).not.toContain('w=');
+    expect(clean).not.toContain('crop=');
+    const signed = 'https://images.unsplash.com/photo-1?ixid=x&s=secret&w=800';
+    expect(upgradeImageUrl(signed)).toBe(signed);
+    expect(upgradeImageUrl('https://plus.unsplash.com/premium?w=800&s=secret')).toContain(
+      'w=800',
+    );
+    expect(unsplashFallbackUrls(signed)).toEqual([]);
+    expect(unsplashFallbackUrls(clean)[0]).toContain('w=3840');
+  });
+
+  it('选区模式一律收起站点面板，Unsplash 图页仍可见识别条', () => {
+    expect(shouldShowSitePanel({ hasSite: true, tabView: 'images', mode: 'page' })).toBe(true);
+    expect(shouldShowSitePanel({ hasSite: true, tabView: 'article', mode: 'selection' })).toBe(
+      false,
+    );
+    expect(shouldShowSitePanel({ hasSite: false, tabView: 'article', mode: 'page' })).toBe(false);
+  });
+});

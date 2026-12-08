@@ -16,6 +16,9 @@ import {
   type SelectionExtraction,
 } from './lib/article';
 import { detectXPageKind, type XPageKind, type XProgress } from './lib/x';
+import { collectPageImages, type CollectOptions, type CollectPageImagesResult } from './lib/collect';
+import { findAdapter } from './lib/sites/registry';
+import type { SiteProbeResult } from './lib/sites/types';
 
 export interface LivePageExtractOutput {
   url: string;
@@ -52,6 +55,46 @@ export function extractCurrentPageAsync(options: LiveXOptions = {}): Promise<Liv
     title: document.title,
     extraction,
   }));
+}
+
+/** 统一站点探测：不滚动、不点击，优先用主世界只读快照辅助识别。 */
+export function probeSitePage(mainWorld?: Record<string, unknown> | null): SiteProbeResult | null {
+  const url = location.href;
+  const adapter = findAdapter(url);
+  if (!adapter) return null;
+  try {
+    return adapter.probe(document, url, mainWorld ?? null);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 页面图片收集入口：站点适配器命中且实现了精准收图时优先走它；
+ * 选区模式与普通页面直接回退通用 collectPageImages，绝不混入站点逻辑。
+ */
+export async function collectCurrentPageImages(
+  options: CollectOptions & { mainWorld?: Record<string, unknown> | null } = {},
+): Promise<CollectPageImagesResult> {
+  const url = location.href;
+  if (!options.selectionOnly) {
+    const adapter = findAdapter(url);
+    if (adapter?.collectImages) {
+      try {
+        const result = await adapter.collectImages(document, window, url, options);
+        if (result && result.images.length > 0) {
+          return {
+            pageUrl: result.pageUrl || url,
+            pageTitle: result.pageTitle || document.title,
+            images: result.images,
+          };
+        }
+      } catch {
+        // 站点解析失败安静回退通用扫图
+      }
+    }
+  }
+  return collectPageImages(options);
 }
 
 export function readXProgress(): XProgress | null {

@@ -14,6 +14,7 @@ import Defuddle, { createMarkdownContent } from 'defuddle/full';
 import { upgradeImageUrl } from './imageFetch';
 import { detectPageSelection } from './selection';
 import { buildSnapshotDocument } from './snapshot';
+import { findAdapter } from './sites/registry';
 import {
   buildXThreadArticle,
   collectXThreadLive,
@@ -44,6 +45,8 @@ export interface ExtractedArticle {
   snapshotHtml?: string;
   /** X 专项提取的识别结果（长文章 / 长串 / 单帖与截断提示）。 */
   xMeta?: XMeta;
+  /** 站点适配器给出的干净规范链接（去 tracking / 回跳参数），用于查重与来源展示。 */
+  sourceUrl?: string;
 }
 
 export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
@@ -280,6 +283,10 @@ export function extractXPostFromDocument(
 export interface LiveXOptions {
   expandThread?: boolean;
   maxThread?: number;
+  /** 站点开关（如 biliSaveTimestamp / xAutoExpandThread）。 */
+  prefs?: Record<string, boolean>;
+  /** 主世界只读状态快照（小红书 / B 站 SPA 数据）。 */
+  siteMainWorld?: Record<string, unknown> | null;
 }
 
 /**
@@ -293,6 +300,16 @@ export async function extractArticleFromLiveDocumentAsync(
   onProgress?: (progress: XProgress) => void,
 ): Promise<ArticleExtraction> {
   const pageUrl = win.location?.href || liveDoc.URL || '';
+  const siteAdapter = findAdapter(pageUrl);
+  if (siteAdapter && siteAdapter.id !== 'x') {
+    return siteAdapter.extractArticle(
+      liveDoc,
+      win,
+      pageUrl,
+      { prefs: options.prefs, mainWorld: options.siteMainWorld ?? null },
+      onProgress as ((progress: { stage: string; count?: number }) => void) | undefined,
+    );
+  }
   if (!isXUrl(pageUrl)) return extractArticleFromLiveDocument(liveDoc, win);
 
   const pageTitle = liveDoc.title || '';
