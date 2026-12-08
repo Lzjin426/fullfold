@@ -45,7 +45,8 @@ export function isXhsUrl(url: string): boolean {
 
 export function upgradeXiaohongshuImageUrl(raw: string): string {
   try {
-    const u = new URL(raw);
+    const normalized = raw.startsWith('//') ? `https:${raw}` : raw;
+    const u = new URL(normalized);
     u.protocol = 'https:';
     // 明确带水印参数的老路径才清洗；WB_DFT 的 !nd_... 后缀暴力删除会 403。
     if (/imageView2|watermark|(?:^|[?&])wm=/i.test(u.href)) {
@@ -122,6 +123,8 @@ export function noteFromMainWorld(
   if (String(mainWorld.noteId ?? '') !== urlNoteId) return null;
   const entry = mainWorld.entry as Record<string, unknown> | null | undefined;
   if (!entry || typeof entry !== 'object') return null;
+  const entryNoteId = String(entry.noteId ?? '').trim();
+  if (entryNoteId && entryNoteId !== urlNoteId) return null;
   const title = String(entry.title ?? '').trim();
   const desc = cleanDesc(String(entry.desc ?? ''));
   if (!title && !desc && imagesFromState(entry).length === 0) return null;
@@ -129,7 +132,7 @@ export function noteFromMainWorld(
     noteId: urlNoteId,
     title,
     desc,
-    author: textOf(null) || String((entry.user as Record<string, unknown>)?.nickname ?? '').trim() || null,
+    author: String((entry.user as Record<string, unknown>)?.nickname ?? '').trim() || null,
     publishedAt: dateFromMs(entry.time),
     tags: tagsFromState(entry),
     images: imagesFromState(entry),
@@ -144,18 +147,54 @@ function noteScope(doc: Document): Element | null {
   );
 }
 
+const XHS_EXCLUDED =
+  '.swiper-slide-duplicate, .feeds-container, .recommend-container, #note-comments, .comments-container, .comment-item';
+
+function insideExcluded(el: Element): boolean {
+  return Boolean(el.closest(XHS_EXCLUDED));
+}
+
+function textOutside(scope: Element, selector: string): string {
+  for (const el of Array.from(scope.querySelectorAll(selector))) {
+    if (insideExcluded(el)) continue;
+    const text = textOf(el);
+    if (text) return text;
+  }
+  return '';
+}
+
 function domFallbackNote(doc: Document, pageUrl: string): XhsNote | null {
   const noteId = xhsNoteId(pageUrl);
   const scope = noteScope(doc);
   if (!noteId || !scope) return null;
-  const title = textOf(scope.querySelector('#detail-title, .title, .note-title'));
-  const desc = cleanDesc(textOf(scope.querySelector('#detail-desc .note-text, #detail-desc, .note-text, .desc')));
-  const author = textOf(scope.querySelector('.author-wrapper .username, .author .username, .username'));
-  const dateText = textOf(scope.querySelector('.bottom-container .date, .date'));
+  const title = textOutside(scope, '#detail-title, .title, .note-title');
+  const desc = cleanDesc(
+    textOutside(scope, '#detail-desc .note-text, #detail-desc, .note-text, .desc'),
+  );
+  const author = textOutside(
+    scope,
+    '.author-wrapper .username, .author .username, .username',
+  );
+  const dateText = textOutside(scope, '.bottom-container .date, .date');
   const images: string[] = [];
   const seen = new Set<string>();
-  for (const img of Array.from(scope.querySelectorAll('.swiper-slide:not(.swiper-slide-duplicate) img, .media-container img'))) {
-    if (img.closest('.avatar, .author-wrapper, #note-comments, .comments-container, .comment-item')) continue;
+  // 必须先限定未复制的轮播 slide；media-container 兜底会同时命中 duplicate，
+  // 放在同一个并集选择器里会让复制图排到封面之前。
+  const primary = Array.from(
+    scope.querySelectorAll('.swiper-slide:not(.swiper-slide-duplicate) img'),
+  );
+  const nodes = primary.length > 0 ? primary : Array.from(scope.querySelectorAll('.media-container img'));
+  const ordered = nodes
+    .map((img, order) => {
+      const slide = img.closest('[data-swiper-slide-index]');
+      const index = Number(slide?.getAttribute('data-swiper-slide-index') ?? NaN);
+      // 没有索引的节点用 DOM 顺序占位，保证混合场景也不会把封面排到最后。
+      return { img, order, index: Number.isFinite(index) ? index : order };
+    })
+    .sort((a, b) => a.index - b.index || a.order - b.order);
+  for (const { img } of ordered) {
+    if (insideExcluded(img)) continue;
+    if (img.closest('.avatar, .author-wrapper')) continue;
     const raw = (img as HTMLImageElement).currentSrc || img.getAttribute('src') || '';
     if (!raw || /avatar/i.test(raw)) continue;
     const width = Number(img.getAttribute('width') ?? 0);
@@ -167,6 +206,7 @@ function domFallbackNote(doc: Document, pageUrl: string): XhsNote | null {
     }
   }
   const tags = Array.from(scope.querySelectorAll('a#hash-tag, a.tag'))
+    .filter((a) => !insideExcluded(a))
     .map((a) => textOf(a).replace(/^#/, '').trim())
     .filter(Boolean);
   if (!title && !desc && images.length === 0) return null;
@@ -292,14 +332,14 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
       width: 0,
       height: 0,
       author: note.author ?? undefined,
-      sourceUrl: url,
+      sourceUrl: cleanSourceUrl(url),
       previewUrl: imageUrl,
     }));
     return {
       pageUrl: url,
       pageTitle: note.title || doc.title,
       author: note.author,
-      sourceUrl: url,
+      sourceUrl: cleanSourceUrl(url),
       images,
     };
   },

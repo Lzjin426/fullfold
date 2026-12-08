@@ -399,6 +399,12 @@ describe('弹窗：三站点主动适配', () => {
       expect(stored.biliSaveTimestamp).toBe(false);
     });
     expect(document.getElementById('save-article-label')?.textContent).toBe('保存视频卡片');
+    // 图片页签只看图，不应再显示「记下当前播放时间点」这类文章专用开关。
+    click('tab-images');
+    await vi.waitFor(
+      () => expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(true),
+      { timeout: 4000 },
+    );
   });
 
   it('小红书切「页面图片」走站点精准收图，仅列全套轮播图', async () => {

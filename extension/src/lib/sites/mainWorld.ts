@@ -19,14 +19,19 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
     const win = window as unknown as AnyRecord;
     if (siteId === 'xiaohongshu') {
       const match = location.pathname.match(
-        /\/(?:explore|discovery\/item)\/([0-9a-f]{8,32})|\/user\/profile\/[^/]+\/([0-9a-f]{8,32})/i,
+        /\/(?:explore|discovery\/item)\/([0-9a-f]{16,32})|\/user\/profile\/[^/]+\/([0-9a-f]{16,32})/i,
       );
       const noteId = match ? match[1] || match[2] || '' : '';
       const state = win.__INITIAL_STATE__ as AnyRecord | undefined;
       const noteRoot = state?.note as AnyRecord | undefined;
       const map = noteRoot?.noteDetailMap as AnyRecord | undefined;
       const entry = noteId && map ? (map[noteId] as AnyRecord | undefined) : undefined;
-      return clone({ noteId, entry: entry?.note ?? null }) as AnyRecord | null;
+      const note = (entry?.note ?? null) as AnyRecord | null;
+      // 状态里的 noteId 若存在且与 URL 不一致，宁可让调用方降级 DOM，也不串上一篇。
+      if (note?.noteId && String(note.noteId) !== noteId) {
+        return clone({ noteId, entry: null }) as AnyRecord | null;
+      }
+      return clone({ noteId, entry: note }) as AnyRecord | null;
     }
     if (siteId === 'bilibili') {
       const state = win.__INITIAL_STATE__ as AnyRecord | undefined;
@@ -43,7 +48,7 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
       }
       return clone({
         bvid: state?.bvid ?? null,
-        epId: state?.epId ?? null,
+        epId: state?.epId ?? (state?.epInfo as AnyRecord | undefined)?.id ?? null,
         videoData: state?.videoData ?? null,
         epInfo: state?.epInfo ?? null,
         mediaInfo: state?.mediaInfo ?? null,

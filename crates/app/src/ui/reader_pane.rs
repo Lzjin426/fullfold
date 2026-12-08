@@ -3032,6 +3032,10 @@ mod tests {
             clip_source_site(Some("https://developer.x.com/docs/1")).as_deref(),
             Some("developer.x.com")
         );
+        assert_eq!(
+            clip_source_site(Some("https://WWW.X.COM/alice/status/1")).as_deref(),
+            Some("X")
+        );
         assert_eq!(clip_source_site(None), None);
     }
 

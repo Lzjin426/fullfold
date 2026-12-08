@@ -51,11 +51,33 @@ describe('Unsplash 适配', () => {
     expect(parsed?.items[0]?.author).toBe('John Doe');
   });
 
+  it('照片页无宽高属性时保留首张主图，Modal 旧 og:url 不污染原页', () => {
+    document.head.innerHTML = `
+      <meta property="og:url" content="https://unsplash.com/s/photos/mountain">
+      <meta property="og:title" content="Misty lake with mountain">`;
+    setBody(`
+      <div role="dialog">
+        <img src="https://images.unsplash.com/photo-main?w=1600">
+        <img src="https://images.unsplash.com/photo-second?w=1600">
+        <figure data-testid="sponsored">
+          <img src="https://images.unsplash.com/photo-ad?w=1600">
+        </figure>
+        <a href="/@jane">Jane</a>
+      </div>`);
+    const parsed = parseUnsplash(document, 'https://unsplash.com/photos/modal?utm_source=x#photo');
+    expect(parsed?.items).toHaveLength(1);
+    expect(parsed?.items[0]?.url).toContain('photo-main');
+    expect(parsed?.items[0]?.sourceUrl).toBe('https://unsplash.com/photos/modal');
+    expect(parsed?.title).toBe('Misty lake with mountain');
+    document.head.innerHTML = '';
+  });
+
   it('合集页过滤广告与头像，逐张记录摄影师和原页', () => {
     setBody(`
       <main><h1>Mountain</h1></main>
       <div class="masonry">
         <figure>
+          <img src="https://images.unsplash.com/profile-alice?w=32" alt="Go to Alice's profile">
           <img src="https://images.unsplash.com/photo-a?w=1200">
           <a href="/@alice"><img alt="Go to Alice's profile" src="https://images.unsplash.com/profile-alice?w=32"></a>
           <a href="/photos/a">A</a>
@@ -93,6 +115,7 @@ describe('Unsplash 适配', () => {
     expect(unsplashFallbackUrls(signed)).toEqual([]);
     expect(unsplashPageKind('https://unsplash.com/collections/1/x')).toBe('collection');
     expect(unsplashPageKind('https://unsplash.com/zh/photos/abc')).toBe('photo');
+    expect(unsplashPageKind('https://unsplash.com/zh/s/photos/mountain')).toBe('gallery');
   });
 
   it('保存为作品卡时 html 为空并带摄影师与原页', async () => {

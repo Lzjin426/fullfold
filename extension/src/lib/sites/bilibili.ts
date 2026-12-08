@@ -54,8 +54,15 @@ export function biliPageKind(url: string): BiliPageKind | null {
 
 export function biliVideoId(url: string): string | null {
   try {
-    const match = new URL(url).pathname.match(BV_RE);
-    return match ? match[1] : null;
+    const u = new URL(url);
+    const match = u.pathname.match(BV_RE);
+    if (match) return match[1];
+    // 合集页 /list/...?bvid=BV... 也要能定位到实际视频。
+    if (/^\/list\//.test(u.pathname)) {
+      const queryBv = u.searchParams.get('bvid') ?? '';
+      return /^BV[0-9A-Za-z]+$/i.test(queryBv) ? queryBv : null;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -121,14 +128,42 @@ function currentTimeFromDom(doc: Document): number | null {
   return label ? parseClock(label) : null;
 }
 
+function pageNumber(url: string): number | null {
+  try {
+    const raw = new URL(url).searchParams.get('p');
+    const p = Number(raw);
+    return Number.isInteger(p) && p > 1 ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 清掉 query/hash，用于专栏/动态规范地址。 */
+function cleanCanonical(url: string): string {
+  try {
+    const u = new URL(url);
+    u.search = '';
+    u.hash = '';
+    return u.href;
+  } catch {
+    return url.split('#')[0].split('?')[0];
+  }
+}
+
 function canonicalVideoUrl(url: string, kind: BiliPageKind, p?: number): string {
   if (kind === 'bangumi') {
     const ep = epId(url);
-    return ep ? `https://www.bilibili.com/bangumi/play/ep${ep}` : url.split('?')[0];
+    return ep ? `https://www.bilibili.com/bangumi/play/ep${ep}` : cleanCanonical(url);
   }
   const bv = biliVideoId(url);
-  if (!bv) return url.split('?')[0];
-  return `https://www.bilibili.com/video/${bv}${p && p > 1 ? `?p=${p}` : ''}`;
+  if (!bv) return cleanCanonical(url);
+  const page = p ?? pageNumber(url);
+  return `https://www.bilibili.com/video/${bv}${page && page > 1 ? `?p=${page}` : ''}`;
+}
+
+/** 分 P 目录和章节必须基于不带 query 的地址重新拼，避免 ?p=2?p=3。 */
+function videoBaseUrl(canonical: string): string {
+  return cleanCanonical(canonical);
 }
 
 function parseChapters(doc: Document, desc: string): Array<{ time: string; label: string }> {
@@ -237,21 +272,26 @@ function metaFromState(
         Number.isFinite(Number(state.currentTime)) && Number(state.currentTime) >= 1
           ? Math.floor(Number(state.currentTime))
           : currentTimeFromDom(doc),
-      canonicalUrl: canonicalVideoUrl(url, kind, pages.find((page) => page.page > 0)?.page),
+      canonicalUrl: canonicalVideoUrl(url, kind),
     };
   }
   if (kind === 'bangumi') {
     const urlEp = epId(url);
-    if (!urlEp || String(state.epId ?? '') !== urlEp) return null;
     const media = state.mediaInfo as Record<string, unknown> | undefined;
     const ep = state.epInfo as Record<string, unknown> | undefined;
+    const stateEp = String(state.epId ?? ep?.id ?? '');
+    if (!urlEp || stateEp !== urlEp) return null;
     if (!media && !ep) return null;
-    const title = [media?.title, ep?.titleFormat ?? ep?.long_title]
-      .map((value) => String(value ?? '').trim())
-      .filter(Boolean)
-      .join(' · ');
+    const dom = domMeta(doc, url, kind);
+    const title =
+      [media?.title, ep?.titleFormat ?? ep?.long_title]
+        .map((value) => String(value ?? '').trim())
+        .filter(Boolean)
+        .join(' · ') ||
+      dom?.title ||
+      doc.title;
     return {
-      ...(domMeta(doc, url, kind) ?? {
+      ...(dom ?? {
         kind,
         title,
         cover: null,
@@ -269,6 +309,10 @@ function metaFromState(
       title,
       cover: ep?.cover ? cleanBiliImage(String(ep.cover)) : media?.cover ? cleanBiliImage(String(media.cover)) : null,
       desc: String(media?.evaluate ?? ''),
+      currentSec:
+        Number.isFinite(Number(state.currentTime)) && Number(state.currentTime) >= 1
+          ? Math.floor(Number(state.currentTime))
+          : currentTimeFromDom(doc),
     };
   }
   return null;
@@ -310,9 +354,10 @@ function renderVideoCard(meta: BiliMeta, url: string, saveTimestamp: boolean): E
   if (meta.desc.trim()) parts.push('## 视频简介', '', meta.desc.trim(), '');
   if (meta.pages.length > 0) {
     parts.push('## 分 P 目录', '');
+    const base = videoBaseUrl(canonical);
     for (const page of meta.pages) {
       const suffix = page.page > 1 ? `?p=${page.page}` : '';
-      parts.push(`- [P${page.page} · ${page.part || '分 P'}（${page.duration}）](${canonical}${suffix})`);
+      parts.push(`- [P${page.page} · ${page.part || '分 P'}（${page.duration}）](${base}${suffix})`);
     }
     parts.push('');
   }
@@ -343,11 +388,17 @@ function renderVideoCard(meta: BiliMeta, url: string, saveTimestamp: boolean): E
   };
 }
 
+const BILI_EXCLUDED =
+  'bili-comments, .comment, .comment-wrapper, #comment, #commentapp, .rec-list, .recommend-list-v1';
+
 function articleScope(doc: Document, kind: BiliPageKind): Element | null {
   if (kind === 'column') {
     return doc.querySelector('#read-article-holder, .article-content, .opus-module-content');
   }
-  return doc.querySelector('.opus-module-content, .bili-rich-text, .opus-detail');
+  // 动态正文与 bili-album 是同级节点，必须拿外层容器，不能只取 .bili-rich-text。
+  const dynamic = doc.querySelector('.bili-dyn-item__main');
+  if (dynamic) return dynamic;
+  return doc.querySelector('.opus-detail, .opus-module-content, .bili-rich-text');
 }
 
 export function articleImages(doc: Document, kind: BiliPageKind): string[] {
@@ -355,8 +406,12 @@ export function articleImages(doc: Document, kind: BiliPageKind): string[] {
   if (!scope) return [];
   const out: string[] = [];
   for (const img of Array.from(scope.querySelectorAll('img'))) {
-    if (img.closest('.avatar, .up-info, .comment, bili-comments, .rec-list')) continue;
-    const raw = (img as HTMLImageElement).currentSrc || img.getAttribute('src') || '';
+    if (img.closest(`.avatar, .up-info, ${BILI_EXCLUDED}`)) continue;
+    const raw =
+      img.getAttribute('data-src') ||
+      (img as HTMLImageElement).currentSrc ||
+      img.getAttribute('src') ||
+      '';
     if (!raw || /avatar|emoji/i.test(raw)) continue;
     const width = Number(img.getAttribute('width') ?? 0);
     if (width && width < 120) continue;
@@ -366,14 +421,29 @@ export function articleImages(doc: Document, kind: BiliPageKind): string[] {
   return out;
 }
 
+function plainTextBlocks(scope: Element): string[] {
+  // 老动态/opus 正文可能整体是 div + <br>，没有 p/li 可抓；此时按可见行兜底。
+  const clone = scope.cloneNode(true) as Element;
+  clone.querySelectorAll(BILI_EXCLUDED).forEach((node) => node.remove());
+  clone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+  // 没有 p/li 的老正文常是嵌套 div，补行尾换行，避免两段粘成一行。
+  clone.querySelectorAll('div, section, article, figure, figcaption').forEach((node) => {
+    node.append('\n');
+  });
+  return (clone.textContent ?? '')
+    .split(/\n+/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
 function blocksToMarkdown(scope: Element): string {
   const lines: string[] = [];
-  for (const node of Array.from(scope.querySelectorAll('h1, h2, h3, p, blockquote, li, img'))) {
-    if (node.closest('figure') && node.tagName.toLowerCase() !== 'img' && node.tagName.toLowerCase() !== 'figcaption') {
-      continue;
-    }
+  for (const node of Array.from(scope.querySelectorAll('h1, h2, h3, p, blockquote, li'))) {
+    if (node.closest(BILI_EXCLUDED)) continue;
+    if (node.closest('figure')) continue;
     const tag = node.tagName.toLowerCase();
-    if (tag === 'img') continue;
+    // blockquote/li 的文本已由外层节点整体输出，内部 p/li 再输出会重复两遍。
+    if (node.parentElement?.closest('blockquote, li')) continue;
     const text = textOf(node);
     if (!text) continue;
     if (tag === 'h1') lines.push(`# ${text}`, '');
@@ -383,6 +453,7 @@ function blocksToMarkdown(scope: Element): string {
     else if (tag === 'blockquote') lines.push(`> ${text}`, '');
     else lines.push(text, '');
   }
+  if (lines.length === 0) lines.push(...plainTextBlocks(scope));
   return lines.join('\n').trim();
 }
 
@@ -409,7 +480,7 @@ function renderArticlePage(doc: Document, url: string, kind: BiliPageKind): Extr
     text: markdown,
     inlineImages: images,
     wordCount: markdown.length,
-    sourceUrl: url.split('?')[0],
+    sourceUrl: cleanCanonical(url),
   };
 }
 
@@ -513,9 +584,15 @@ export const bilibiliSiteAdapter: SiteAdapter = {
       width: 0,
       height: 0,
       author: author ?? undefined,
-      sourceUrl: url,
+      sourceUrl: cleanCanonical(url),
       previewUrl: imageUrl,
     }));
-    return { pageUrl: url, pageTitle: doc.title, author, sourceUrl: url, images };
+    return {
+      pageUrl: url,
+      pageTitle: doc.title,
+      author,
+      sourceUrl: cleanCanonical(url),
+      images,
+    };
   },
 };

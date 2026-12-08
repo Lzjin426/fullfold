@@ -53,6 +53,11 @@ pub(crate) fn resolve_image(
     download_image(&image.url, referer.as_deref())
 }
 
+/// 域名后缀必须落在点边界上，`evil-hdslb.com` 不能被当成 B 站图床。
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
 /// 防盗链图床的 Referer 兜底：来源页是 b23.tv / t.bilibili.com / 空值时，
 /// 仍给图床一个可用的主站 Referer，避免回退下载 403。
 pub(crate) fn effective_referer(image_url: &str, page_referer: Option<&str>) -> Option<String> {
@@ -60,20 +65,20 @@ pub(crate) fn effective_referer(image_url: &str, page_referer: Option<&str>) -> 
         .ok()
         .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()));
     if let Some(host) = host {
-        let fixed = if host.ends_with("hdslb.com")
-            || host.ends_with("biliimg.com")
-            || host.ends_with("bilivideo.com")
+        let fixed = if host_matches(&host, "hdslb.com")
+            || host_matches(&host, "biliimg.com")
+            || host_matches(&host, "bilivideo.com")
         {
             Some("https://www.bilibili.com/")
-        } else if host.ends_with("xhscdn.com") || host.ends_with("xiaohongshu.com") {
+        } else if host_matches(&host, "xhscdn.com") || host_matches(&host, "xiaohongshu.com") {
             Some("https://www.xiaohongshu.com/")
-        } else if host.ends_with("qpic.cn") || host.ends_with("qlogo.cn") {
+        } else if host_matches(&host, "qpic.cn") || host_matches(&host, "qlogo.cn") {
             Some("https://mp.weixin.qq.com/")
-        } else if host.ends_with("zhimg.com") {
+        } else if host_matches(&host, "zhimg.com") {
             Some("https://www.zhihu.com/")
-        } else if host.ends_with("twimg.com") {
+        } else if host_matches(&host, "twimg.com") {
             Some("https://x.com/")
-        } else if host.ends_with("unsplash.com") {
+        } else if host_matches(&host, "unsplash.com") {
             Some("https://unsplash.com/")
         } else {
             None
@@ -263,6 +268,19 @@ mod referer_tests {
         assert_eq!(
             effective_referer("https://sns-img-qc.xhscdn.com/a.jpg", None).as_deref(),
             Some("https://www.xiaohongshu.com/")
+        );
+    }
+
+    #[test]
+    fn lookalike_hosts_do_not_get_a_hotlink_referer() {
+        assert_eq!(
+            effective_referer("https://evil-hdslb.com/a.jpg", Some("https://example.com/post"))
+                .as_deref(),
+            Some("https://example.com/post")
+        );
+        assert_eq!(
+            effective_referer("https://fake-xhscdn.com/a.jpg", None),
+            None
         );
     }
 

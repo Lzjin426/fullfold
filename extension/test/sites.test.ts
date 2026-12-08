@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { findAdapter } from '../src/lib/sites/registry';
-import { refererForImage, unsplashFallbackUrls, upgradeImageUrl } from '../src/lib/imageFetch';
-import { shouldShowSitePanel } from '../src/lib/selection';
+import {
+  hostMatches,
+  refererForImage,
+  unsplashFallbackUrls,
+  upgradeImageUrl,
+} from '../src/lib/imageFetch';
+import { shouldShowSitePanel, shouldShowSiteToggle } from '../src/lib/selection';
 
 describe('站点注册表与图床工具', () => {
   it('四个站点按 URL 唯一路由，普通网页零命中回退 Defuddle', () => {
@@ -28,6 +33,12 @@ describe('站点注册表与图床工具', () => {
     expect(refererForImage('https://example.com/a.jpg', 'https://example.com/post')).toBe(
       'https://example.com/post',
     );
+    // 域名后缀必须有点边界，仿冒域不能拿到主站 Referer。
+    expect(refererForImage('https://evil-hdslb.com/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
+    );
+    expect(hostMatches('evil-hdslb.com', 'hdslb.com')).toBe(false);
+    expect(hostMatches('i0.hdslb.com', 'hdslb.com')).toBe(true);
   });
 
   it('upgradeImageUrl 去 B 站后缀、清洗 Unsplash 裁切并保护签名链接', () => {
@@ -54,5 +65,7 @@ describe('站点注册表与图床工具', () => {
       false,
     );
     expect(shouldShowSitePanel({ hasSite: false, tabView: 'article', mode: 'page' })).toBe(false);
+    expect(shouldShowSiteToggle({ hasToggle: true, tabView: 'article' })).toBe(true);
+    expect(shouldShowSiteToggle({ hasToggle: true, tabView: 'images' })).toBe(false);
   });
 });

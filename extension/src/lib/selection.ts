@@ -54,6 +54,14 @@ export function shouldShowSitePanel(state: {
   return state.hasSite && state.mode !== 'selection';
 }
 
+/** 图片页签不需要「记时间点 / 展开长串」这类文章专用开关，避免误导。 */
+export function shouldShowSiteToggle(state: {
+  hasToggle: boolean;
+  tabView: 'article' | 'images';
+}): boolean {
+  return state.hasToggle && state.tabView === 'article';
+}
+
 /** 只有空白字符的「选区」不算选区，保存流程应直接跳过（右键空白处常出现）。 */
 export function hasUsableSelectionText(text: string | null | undefined): boolean {
   return typeof text === 'string' && text.trim().length > 0;

@@ -9,28 +9,39 @@ const DNR_RULE_BASE_ID = 47800;
 export const PREVIEW_RULE_BASE_ID = 47900;
 export const PREVIEW_RULE_MAX_ID = 47949;
 
+/** 后缀必须落在点边界上，`evil-hdslb.com` 不能被当成 B 站图床。 */
+export function hostMatches(host: string, domain: string): boolean {
+  const value = host.toLowerCase();
+  const suffix = domain.toLowerCase();
+  return value === suffix || value.endsWith(`.${suffix}`);
+}
+
 /**
  * 为已知防盗链图床选择正确的 Referer，其余默认使用当前页面 URL。
  */
 export function refererForImage(imageUrl: string, pageUrl: string): string {
   try {
     const host = new URL(imageUrl).hostname.toLowerCase();
-    if (host.endsWith('qpic.cn') || host.endsWith('qlogo.cn')) {
+    if (hostMatches(host, 'qpic.cn') || hostMatches(host, 'qlogo.cn')) {
       return 'https://mp.weixin.qq.com/';
     }
-    if (host.endsWith('twimg.com')) {
+    if (hostMatches(host, 'twimg.com')) {
       return 'https://x.com/';
     }
-    if (host.endsWith('zhimg.com')) {
+    if (hostMatches(host, 'zhimg.com')) {
       return 'https://www.zhihu.com/';
     }
-    if (host.endsWith('xhscdn.com') || host.endsWith('xiaohongshu.com')) {
+    if (hostMatches(host, 'xhscdn.com') || hostMatches(host, 'xiaohongshu.com')) {
       return 'https://www.xiaohongshu.com/';
     }
-    if (host.endsWith('hdslb.com') || host.endsWith('biliimg.com') || host.endsWith('bilivideo.com')) {
+    if (
+      hostMatches(host, 'hdslb.com') ||
+      hostMatches(host, 'biliimg.com') ||
+      hostMatches(host, 'bilivideo.com')
+    ) {
       return 'https://www.bilibili.com/';
     }
-    if (host.endsWith('unsplash.com')) {
+    if (hostMatches(host, 'unsplash.com')) {
       return 'https://unsplash.com/';
     }
   } catch {
@@ -227,6 +238,9 @@ async function fetchOneImageDataUrlOnce(url: string): Promise<string | null> {
       signal: controller.signal,
     });
     if (!res.ok) return null;
+    // 超 12MB 直接走 4K 降级，不把整张原图读进内存再丢弃。
+    const declared = Number(res.headers.get('content-length') ?? 0);
+    if (Number.isFinite(declared) && declared > MAX_INLINE_IMAGE_BYTES) return null;
     let blob = await res.blob();
     if (blob.size === 0 || blob.size > MAX_INLINE_IMAGE_BYTES) return null;
     const mime = (blob.type || res.headers.get('content-type') || '').toLowerCase();

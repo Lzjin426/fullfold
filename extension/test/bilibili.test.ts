@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   biliPageKind,
+  biliVideoId,
   cleanBiliImage,
   formatClock,
   parseClock,
@@ -55,6 +56,26 @@ describe('哔哩哔哩档位 A', () => {
     expect(result.article.author).toContain('影视飓风');
   });
 
+  it('?p=2 保留分集参数，分 P 目录不从带 ?p 的地址二次拼接', () => {
+    const result = renderBiliArticle(
+      document,
+      `${VIDEO_URL}&p=2`,
+      'video',
+      videoState(),
+      true,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const md = result.article.markdown;
+    expect(result.article.sourceUrl).toBe('https://www.bilibili.com/video/BV1xx411c7mD?p=2');
+    expect(md).toContain('?p=2&t=323');
+    expect(md).toContain('[P2 · 测试（13:42）](https://www.bilibili.com/video/BV1xx411c7mD?p=2)');
+    expect(md).not.toContain('?p=2?p=');
+    expect(biliVideoId('https://www.bilibili.com/list/1?bvid=BV1xx411c7mD')).toBe(
+      'BV1xx411c7mD',
+    );
+  });
+
   it('bvid 不匹配时安全降级活 DOM，不串上一个视频', () => {
     document.body.innerHTML = `
       <h1 class="video-title">当前视频标题</h1>
@@ -103,6 +124,64 @@ describe('哔哩哔哩档位 A', () => {
     expect(cleanBiliImage('//i0.hdslb.com/a.jpg@100w_100h.webp')).toBe('https://i0.hdslb.com/a.jpg');
   });
 
+  it('番剧当前进度优先取主世界 currentTime', () => {
+    const result = renderBiliArticle(
+      document,
+      'https://www.bilibili.com/bangumi/play/ep123456#reply',
+      'bangumi',
+      {
+        epId: '123456',
+        currentTime: 88,
+        mediaInfo: { title: '纪录片', evaluate: '简介' },
+        epInfo: { id: 123456, long_title: '第一集', cover: '//i0.hdslb.com/ep.jpg' },
+      },
+      true,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('?t=88');
+    expect(result.article.sourceUrl).toBe('https://www.bilibili.com/bangumi/play/ep123456');
+  });
+
+  it('动态外层同时收正文与 bili-album，懒图 data-src 不漏且评论不串入', () => {
+    document.body.innerHTML = `
+      <div class="opus-detail">
+        <div class="opus-module-content">
+          <p>动态正文</p>
+          <blockquote><p>引用一段</p></blockquote>
+          <ul><li><p>条目一</p></li></ul>
+          <div class="bili-album"><img data-src="//i0.hdslb.com/bfs/album/a.jpg@800w_600h.webp"></div>
+        </div>
+        <div id="comment">
+          <p>评论内容</p>
+          <img src="//i0.hdslb.com/comment.jpg">
+        </div>
+      </div>`;
+    const result = renderBiliArticle(document, 'https://www.bilibili.com/opus/123#reply', 'opus', null, true);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const md = result.article.markdown;
+    expect(md).toContain('动态正文');
+    expect(md).toContain('https://i0.hdslb.com/bfs/album/a.jpg');
+    expect(md).not.toContain('评论内容');
+    expect(md).not.toContain('comment.jpg');
+    expect(md.match(/引用一段/g)).toHaveLength(1);
+    expect(md.match(/条目一/g)).toHaveLength(1);
+    expect(result.article.sourceUrl).toBe('https://www.bilibili.com/opus/123');
+  });
+
+  it('老动态没有 p 块时按行回退正文', () => {
+    document.body.innerHTML = `
+      <div class="bili-dyn-item__main">
+        <div class="bili-rich-text"><div>老动态第一行</div><div>老动态第二行</div></div>
+      </div>`;
+    const result = renderBiliArticle(document, 'https://t.bilibili.com/123', 'opus', null, true);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('老动态第一行');
+    expect(result.article.markdown).toContain('老动态第二行');
+  });
+
   it('专栏与动态离线正文，去压缩后缀并屏蔽评论区', () => {
     document.body.innerHTML = `
       <h1>专栏标题</h1>
@@ -119,6 +198,7 @@ describe('哔哩哔哩档位 A', () => {
     expect(result.article.markdown).toContain('第一段正文');
     expect(result.article.markdown).toContain('https://i0.hdslb.com/bfs/article/a.jpg');
     expect(result.article.markdown).not.toContain('评论内容');
+    expect(result.article.sourceUrl).toBe('https://www.bilibili.com/read/cv123');
     expect(biliPageKind('https://t.bilibili.com/123')).toBe('opus');
     expect(biliPageKind('https://www.bilibili.com/opus/123')).toBe('opus');
     expect(bilibiliSiteAdapter.probe(document, VIDEO_URL, videoState())?.mediaTimestampSec).toBe(323);

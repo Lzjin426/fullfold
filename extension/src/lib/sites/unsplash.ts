@@ -26,10 +26,15 @@ export function unsplashPageKind(url: string): UnsplashPageKind | null {
   try {
     const u = new URL(url);
     if (!/(^|\.)unsplash\.com$/i.test(u.hostname)) return null;
-    if (/^\/s\/photos\//.test(u.pathname) || /^\/t\//.test(u.pathname) || /^\/@[^/]+/.test(u.pathname)) {
+    // 多语言前缀：/zh/s/photos/mountain、/zh/@name 也要识别为图集。
+    if (
+      /\/s\/photos\//.test(u.pathname) ||
+      /^\/t\//.test(u.pathname) ||
+      /\/@[^/]+/.test(u.pathname)
+    ) {
       return 'gallery';
     }
-    if (/^\/collections\//.test(u.pathname)) return 'collection';
+    if (/\/collections\//.test(u.pathname)) return 'collection';
     // 兼容 /zh/照片/ 一类本地化前缀：只要路径里出现 /photos/<id> 即照片详情。
     if (PHOTO_PATH_RE.test(u.pathname) || /\/photos\/[^/]+/i.test(u.pathname)) return 'photo';
   } catch {
@@ -145,8 +150,34 @@ function toItem(img: Element, card: Element, base: string): UnsplashItem | null 
   };
 }
 
+function renderedArea(img: Element): number {
+  const element = img as HTMLImageElement;
+  const natural = (element.naturalWidth || 0) * (element.naturalHeight || 0);
+  if (natural > 0) return natural;
+  const rect = element.getBoundingClientRect?.();
+  if (rect && rect.width > 0 && rect.height > 0) return rect.width * rect.height;
+  const width = Number(img.getAttribute('width') ?? 0);
+  const height = Number(img.getAttribute('height') ?? 0);
+  return width * height;
+}
+
+function cleanPageUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.search = '';
+    u.hash = '';
+    return u.href;
+  } catch {
+    return raw;
+  }
+}
+
 function isAdCard(card: Element): boolean {
-  if (card.closest('[data-testid*="sponsored"], [data-testid*="related"], [class*="sponsored"]')) {
+  if (
+    card.closest(
+      '[data-testid*="sponsored"], [data-testid*="related"], [class*="sponsored"], a[href*="istockphoto.com"], a[href*="gettyimages"]',
+    )
+  ) {
     return true;
   }
   return Boolean(card.querySelector('a[href*="istockphoto.com"], a[href*="gettyimages"], [data-testid*="istock"]'));
@@ -183,9 +214,14 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
   const scope = mainScope(doc);
   if (kind === 'photo') {
     const candidates = Array.from(scope.querySelectorAll('img')).filter((img) => {
-      if (img.closest('header, nav, a[href^="/@"], [data-testid*="related"], [data-testid*="sponsored"]')) {
+      if (
+        img.closest(
+          'header, nav, a[href^="/@"], [data-testid*="related"], [data-testid*="sponsored"]',
+        )
+      ) {
         return false;
       }
+      if (isAdCard(img)) return false;
       return Boolean(largestSrc(img, pageUrl));
     });
     let best: UnsplashItem | null = null;
@@ -193,23 +229,21 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
     for (const img of candidates) {
       const item = toItem(img, scope, pageUrl);
       if (!item) continue;
-      const width = Number(img.getAttribute('width') ?? 0);
-      const height = Number(img.getAttribute('height') ?? 0);
-      const area = width * height;
-      if (area >= bestArea) {
+      const area = renderedArea(img);
+      // 严格大于：真实页面常无 width/height 属性，面积同为 0 时保留 DOM 里第一张主图。
+      if (area > bestArea) {
         best = item;
         bestArea = area;
       }
     }
     if (!best) return null;
-    const title =
-      textOf(scope.querySelector('h1')) ||
-      best.alt ||
-      textOf(doc.querySelector('meta[property="og:title"]')) ||
-      doc.title ||
-      'Unsplash 照片';
-    const canonical =
-      doc.querySelector('meta[property="og:url"]')?.getAttribute('content')?.trim() || pageUrl;
+    const ogTitle = doc
+      .querySelector('meta[property="og:title"]')
+      ?.getAttribute('content')
+      ?.trim();
+    const title = textOf(scope.querySelector('h1')) || best.alt || ogTitle || doc.title || 'Unsplash 照片';
+    // Modal 弹层是 pushState 打开的，og:url 仍是搜索页/首页；照片原页以当前地址为准。
+    const canonical = cleanPageUrl(pageUrl);
     const author = best.author ?? authorOf(scope);
     return {
       kind,
@@ -229,9 +263,12 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
     if (card.closest('header, nav, footer')) continue;
     if (isAdCard(card)) continue;
     if (!card.querySelector('a[href*="/photos/"]')) continue;
-    const img = card.querySelector('img');
-    if (!img) continue;
-    const item = toItem(img, card, pageUrl);
+    // 卡片里第一张图可能是头像，逐张找第一张真正的作品图。
+    let item: UnsplashItem | null = null;
+    for (const img of Array.from(card.querySelectorAll('img'))) {
+      item = toItem(img, card, pageUrl);
+      if (item) break;
+    }
     if (!item || seen.has(item.url)) continue;
     seen.add(item.url);
     items.push(item);

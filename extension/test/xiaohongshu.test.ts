@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   noteFromMainWorld,
   parseXhsNote,
+  upgradeXiaohongshuImageUrl,
   xhsNoteId,
   xiaohongshuSiteAdapter,
 } from '../src/lib/sites/xiaohongshu';
@@ -91,6 +92,58 @@ describe('小红书适配', () => {
       {},
     );
     expect(empty.ok).toBe(false);
+  });
+
+  it('复制 slide 不会插到封面之前，并按 slide 索引保序', () => {
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div class="media-container">
+          <div class="swiper-slide swiper-slide-duplicate" data-swiper-slide-index="0">
+            <img src="https://sns-webpic-qc.xhscdn.com/duplicate.jpg">
+          </div>
+          <div class="swiper-slide" data-swiper-slide-index="1">
+            <img src="https://sns-webpic-qc.xhscdn.com/second.jpg">
+          </div>
+          <div class="swiper-slide" data-swiper-slide-index="0">
+            <img src="https://sns-webpic-qc.xhscdn.com/first.jpg">
+          </div>
+        </div>
+      </div>`;
+    const note = parseXhsNote(document, URL, null);
+    expect(note?.images).toEqual([
+      'https://sns-webpic-qc.xhscdn.com/first.jpg',
+      'https://sns-webpic-qc.xhscdn.com/second.jpg',
+    ]);
+    expect(upgradeXiaohongshuImageUrl('//sns-webpic-qc.xhscdn.com/a.jpg')).toBe(
+      'https://sns-webpic-qc.xhscdn.com/a.jpg',
+    );
+  });
+
+  it('正文、作者、日期、标签都不读取评论区与推荐流', () => {
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div id="detail-title">主标题</div>
+        <div id="detail-desc"><span class="note-text">主正文</span></div>
+        <div class="author-wrapper"><span class="username">主作者</span></div>
+        <div class="bottom-container"><span class="date">2024-09-06</span></div>
+        <a id="hash-tag" class="tag" href="/search?q=露营">#露营</a>
+        <div id="note-comments">
+          <div class="comment-item">
+            <div class="title">评论标题</div>
+            <div class="desc">评论正文</div>
+            <span class="username">评论作者</span>
+            <span class="date">2025-01-01</span>
+            <a class="tag" href="/x">#评论标签</a>
+          </div>
+        </div>
+        <div class="feeds-container"><div class="title">推荐标题</div></div>
+      </div>`;
+    const note = parseXhsNote(document, URL, null);
+    expect(note?.title).toBe('主标题');
+    expect(note?.desc).toBe('主正文');
+    expect(note?.author).toBe('主作者');
+    expect(note?.publishedAt).toBe('2024-09-06');
+    expect(note?.tags).toEqual(['露营']);
   });
 
   it('图文笔记输出正文 + 轮播图 + 话题，html 为空', async () => {

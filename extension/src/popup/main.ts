@@ -23,7 +23,7 @@ import type { ExtractedArticle } from '../lib/article';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
-import { shouldShowSitePanel } from '../lib/selection';
+import { shouldShowSitePanel, shouldShowSiteToggle } from '../lib/selection';
 import type { SiteProbeResult } from '../lib/sites/types';
 import { X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
 
@@ -462,7 +462,10 @@ function renderSitePanel(): void {
   els.siteToggle.setAttribute('aria-checked', String(enabled));
   els.siteToggle.disabled = state.busy;
   const row = document.getElementById('site-toggle-row');
-  row?.classList.toggle('hidden', !toggle);
+  row?.classList.toggle(
+    'hidden',
+    !shouldShowSiteToggle({ hasToggle: Boolean(toggle), tabView: state.tabView }),
+  );
   if (toggle) {
     els.siteToggleLabel.textContent = toggle.label;
     els.siteToggleHint.textContent = toggle.hint;
