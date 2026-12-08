@@ -675,7 +675,7 @@ impl Worker {
                                     Ok(doc) => {
                                         let md = std::fs::read_to_string(&doc.markdown_path)
                                             .map_err(|e| format!("读取正文失败：{e}"));
-                                        let snap = doc.html_path.is_file().then_some(doc.html_path);
+                                        let snap = doc.html_path.filter(|path| path.is_file());
                                         (Some(md), snap)
                                     }
                                     Err(e) => (Some(Err(err(e))), None),

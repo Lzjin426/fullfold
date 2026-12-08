@@ -93,8 +93,8 @@ describe('文章提取（Defuddle）', () => {
     expect(post!.author).toContain('@leyang');
     expect(post!.markdown).toContain('Vibe Design Tips');
     expect(post!.markdown).toContain('[https://vibedesign.tips](https://vibedesign.tips/)');
-    expect(post!.inlineImages).toEqual(['https://pbs.twimg.com/media/Abc123?format=jpg&name=large']);
-    expect(post!.cover).toBe('https://pbs.twimg.com/media/Abc123?format=jpg&name=large');
+    expect(post!.inlineImages).toEqual(['https://pbs.twimg.com/media/Abc123?format=jpg&name=orig']);
+    expect(post!.cover).toBe('https://pbs.twimg.com/media/Abc123?format=jpg&name=orig');
   });
 
   it('refererForImage 与 upgradeImageUrl 正确处理防盗链图床', () => {

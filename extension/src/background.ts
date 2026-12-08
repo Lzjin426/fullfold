@@ -1,4 +1,5 @@
 import { extractArticleFromTab } from './lib/tabExtract';
+import { X_THREAD_PREF_KEY } from './lib/x';
 import { probeBridge, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from './lib/imageFetch';
 import {
@@ -237,7 +238,10 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
       return;
     }
     await showSaving('正在提取正文与高保真快照…', tabId);
-    const page = await extractArticleFromTab(tab.id);
+    // 右键菜单与快捷键没有弹窗可点，沿用弹窗里保存的「自动展开长串」开关（默认开启）。
+    const stored = await chrome.storage.local.get(X_THREAD_PREF_KEY).catch(() => ({}) as Record<string, unknown>);
+    const expandThread = stored[X_THREAD_PREF_KEY] !== false;
+    const page = await extractArticleFromTab(tab.id, { expandThread });
     if (!page.extraction.ok) {
       const reason = describeFailure(page.extraction.error).message;
       await fail(captureFailureNotice(reason), reason, tabId);

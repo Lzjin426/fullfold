@@ -2964,9 +2964,49 @@ impl AppView {
     }
 }
 
+/// 阅读器来源行的站点名：x.com / twitter.com 统一显示简洁的 `X`，其余保持主机名。
+pub(crate) fn clip_source_site(url: Option<&str>) -> Option<String> {
+    let host = url
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.split_once("://").map(|(_, rest)| rest).or(Some(value)))
+        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or(""))
+        .map(|authority| authority.rsplit('@').next().unwrap_or(""))
+        .map(|authority| authority.split(':').next().unwrap_or(""))
+        .map(|host| host.trim_start_matches("www.").to_ascii_lowercase())?;
+    // 只认 X 自己的正文主机；developer.x.com / help.x.com / blog.x.com 等普通文章页保持原样。
+    let x_host = matches!(
+        host.as_str(),
+        "x.com" | "www.x.com" | "mobile.x.com" | "pro.x.com" | "twitter.com"
+            | "www.twitter.com" | "mobile.twitter.com"
+    );
+    if x_host {
+        return Some("X".to_string());
+    }
+    site_name(url)
+}
+
+/// 来源行日期：ISO 时间戳压成 `YYYY-MM-DD`，已经是简短日期的保持原样。
+pub(crate) fn clip_source_date(raw: Option<&str>) -> Option<String> {
+    let value = raw.map(str::trim).filter(|value| !value.is_empty())?;
+    let date = value.split(['T', ' ']).next().unwrap_or(value);
+    let bytes = date.as_bytes();
+    let iso_date = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit());
+    if iso_date {
+        return Some(date.to_string());
+    }
+    Some(value.to_string())
+}
+
 pub(crate) fn clip_source_line(item: &Item) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(site) = site_name(item.source_url.as_deref()) {
+    if let Some(site) = clip_source_site(item.source_url.as_deref()) {
         parts.push(site);
     }
     if let Some(author) = item
@@ -2977,13 +3017,8 @@ pub(crate) fn clip_source_line(item: &Item) -> String {
     {
         parts.push(author.to_string());
     }
-    if let Some(date) = item
-        .published_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        parts.push(date.to_string());
+    if let Some(date) = clip_source_date(item.published_at.as_deref()) {
+        parts.push(date);
     }
     if item.reading_min > 0 {
         parts.push(format!("{} 分钟", item.reading_min));
@@ -2994,6 +3029,38 @@ pub(crate) fn clip_source_line(item: &Item) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn x_sites_show_a_single_letter_source_label() {
+        assert_eq!(clip_source_site(Some("https://x.com/alice/status/1")).as_deref(), Some("X"));
+        assert_eq!(
+            clip_source_site(Some("https://mobile.twitter.com/alice/status/1")).as_deref(),
+            Some("X")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://example.com/post")).as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(clip_source_site(Some("https://pro.x.com/alice/status/1")).as_deref(), Some("X"));
+        // 普通文章页不能被误判成 X
+        assert_eq!(
+            clip_source_site(Some("https://developer.x.com/docs/1")).as_deref(),
+            Some("developer.x.com")
+        );
+        assert_eq!(clip_source_site(None), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn iso_timestamps_render_as_a_plain_date() {
+        assert_eq!(
+            clip_source_date(Some("2026-12-06T09:12:33.000Z")).as_deref(),
+            Some("2026-12-06")
+        );
+        assert_eq!(clip_source_date(Some("2026-12-06 09:12")).as_deref(), Some("2026-12-06"));
+        assert_eq!(clip_source_date(Some("2026-12-06")).as_deref(), Some("2026-12-06"));
+        assert_eq!(clip_source_date(Some("12月6日")).as_deref(), Some("12月6日"));
+        assert_eq!(clip_source_date(Some("   ")), None);
+    }
 
     #[::core::prelude::v1::test]
     fn resolves_relative_and_absolute_links() {
