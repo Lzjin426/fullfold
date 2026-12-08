@@ -938,7 +938,7 @@ impl AppView {
             .bg(card_bg)
             .border_1()
             .border_color(card_border)
-            .when(!selected, |d| d.shadow(pill_shadow(p.is_dark)))
+            .when(!selected, |d| d.shadow(card_shadow(p.is_dark)))
             .overflow_hidden()
             .cursor_pointer()
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
