@@ -209,6 +209,15 @@ pub(crate) fn preferred_reader_image(
     }
 }
 
+/// 文章内嵌视频链接：只接受 `files/video/<文件名>`，拒绝任何路径穿越。
+fn video_link_path(href: &str) -> Option<&str> {
+    let href = href.trim();
+    let href = href.split(['?', '#']).next()?;
+    let rest = href.strip_prefix("files/video/")?;
+    let valid = !rest.is_empty() && !rest.contains('/') && !rest.contains('\\') && !rest.contains("..");
+    valid.then_some(rest)
+}
+
 fn resolve_link_url(href: &str, base: Option<&str>) -> Option<String> {
     let raw = href.trim();
     if raw.is_empty() || raw.starts_with('#') {
@@ -1916,6 +1925,8 @@ impl AppView {
                 .map(|c| c.image_overrides.clone())
                 .unwrap_or_default();
             let base_url = source_url_for_links.clone();
+            let video_dir = dir.clone();
+            let video_owner = cx.entity().downgrade();
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
             let reader_view = div()
                 .flex_1()
@@ -1989,6 +2000,23 @@ impl AppView {
                             }
                         })
                         .on_link_click(move |url: &SharedString, _, _, cx| {
+                            // 文章内嵌视频（`files/video/`）：优先拉起软件内默认静音预览。
+                            if let (Some(rel), Some(dir)) = (video_link_path(url.as_ref()), &video_dir)
+                            {
+                                if let Some(path) = crate::reader_frames::safe_local_join(dir, rel) {
+                                    if path.is_file() {
+                                        let title = path
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or("视频")
+                                            .to_string();
+                                        let _ = video_owner.update(cx, |this, cx| {
+                                            this.open_standalone_video(path, title, cx);
+                                        });
+                                        return;
+                                    }
+                                }
+                            }
                             if let Some(target) = resolve_link_url(url.as_ref(), base_url.as_deref())
                             {
                                 cx.open_url(&target);

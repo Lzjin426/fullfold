@@ -458,11 +458,12 @@ fn primary_button(
                 let target = this.current_folder_id();
                 cx.spawn(async move |this, cx| {
                     let picked: Vec<std::path::PathBuf> = rfd::AsyncFileDialog::new()
-                        .set_title("选择要导入的图片")
+                        .set_title("选择要导入的图片或视频")
                         .add_filter(
-                            "图片",
+                            "图片与视频",
                             &[
                                 "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico",
+                                "mp4", "mov", "m4v",
                             ],
                         )
                         .pick_files()

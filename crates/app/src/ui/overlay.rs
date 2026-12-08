@@ -25,7 +25,16 @@ use std::time::Instant;
 impl AppView {
     // ---------- 高清空格大图预览 ----------
 
-    pub fn render_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        // 视频预览走独立叠层（同一套淡入淡出与关闭动画）。
+        if self
+            .overlay
+            .as_ref()
+            .and_then(|ov| ov.video.as_ref())
+            .is_some()
+        {
+            return self.render_video_overlay(window.scale_factor(), cx);
+        }
         let now = Instant::now();
         let (prog, index, zoom, pan) = {
             let ov = self.overlay.as_ref()?;
@@ -412,7 +421,7 @@ impl AppView {
         )
     }
 
-    fn overlay_icon_button(
+    pub(crate) fn overlay_icon_button(
         &self,
         key: &str,
         icon: IconName,
