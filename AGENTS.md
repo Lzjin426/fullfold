@@ -85,6 +85,16 @@ python tools/perf/run.py --mode full    # 10,000 条完整基准，约 4 分钟
 - 日志：应用启动最早阶段调用 `logging::install()`；Windows 日志在 `%LOCALAPPDATA%\fullfold\logs\fullfold.log`，panic 会先落盘再交给默认钩子。测试用 `FULLFOLD_LOG_DIR` 隔离。
 - 不要在用户目录写测试数据；基准与手工验证都在系统临时目录下的 `fullfold-evidence/` 等仓库外目录进行，证据不入 git。
 
+## 双设备协同与发版门禁
+
+两台电脑分工发版：设备 A 开发自测，设备 B 在另一台机器补测平台差异，云端三端 CI 兜底。
+**验收记录只写在 GitHub 发版检查单 Issue 里，不提交进 git。**
+
+- **设备 A（准备发版）**：跑 `python scripts/check.py`；用 `python scripts/release_checklist.py --version v<版本>` 生成清单并粘进 Issue；勾掉已测项、写清未覆盖项，再交棒。
+- **设备 B（接棒）**：先读检查单，或跑 `python scripts/release_checklist.py --platform <windows|macos|linux>` 只取本平台必测项；改过 `extension/**` 或本地桥，先 `cd extension && npm ci && npm run build` 并提醒维护者刷新扩展；一律用隔离库与隔离配置目录，测完回勾 Issue。
+- **风险分层**：T0（文档 / CI / 测试）云端 CI 全绿即可；T1（通用源码）本平台 2 分钟快检；T2（平台原生高危）双端真机逐条签收。等级与必测项以脚本输出为准。
+- **发版总闸**：云端三端 CI 未全绿、Issue 双端必测项未全部勾选、`hygiene.py --tag` 或 `check.py` 未过、维护者未明确同意，一律不得打 tag 发版。
+
 ## 提交与验收
 
 - 提交信息用简短的祈使句，必要时加 `feat:` / `fix:` / `docs:` / `perf:` 前缀；一次提交只做一件事。

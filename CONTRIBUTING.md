@@ -57,6 +57,7 @@ python scripts/check.py --install  # 缺 node_modules 时先 npm ci
 | `scripts/hygiene.py` | 扫描全部 git 跟踪文件：本机路径/用户名、密钥与私钥、私人协作链接、禁入目录（含任意层级 `node_modules/`、`.env*`）、>1 MB 大文件、`AGENTS.md` 与 `CLAUDE.md` 是否存在且逐字节一致、版本号是否合法 semver 与 tag 匹配；`--staged` 改为直接扫描 Git 暂存区内容 |
 | `scripts/licences.py` | 依据 `Cargo.lock` 与 `extension/package-lock.json` 生成或校验 `THIRD_PARTY.md` |
 | `scripts/check.py` | 顺序执行上面两个脚本 + Rust 测试 + 扩展测试与构建 |
+| `scripts/release_checklist.py` | 按两个引用之间的改动自动算跨平台必测项（T0/T1/T2）、是否需重编扩展，输出可粘进 GitHub 发版检查单的 Markdown；`--platform` 只出本平台接棒动作，`--json` 给脚本读，`--self-test` 跑规则自测 |
 | `scripts/hooks/pre-commit` | opt-in 钩子，提交前用 `hygiene.py --staged` 秒级扫描暂存区 |
 
 启用（推荐）：
@@ -107,20 +108,49 @@ python scripts/licences.py --check  # CI 校验是否最新
 
 随应用分发的 KaTeX 字体、应用图标与截图在 `THIRD_PARTY.md` 的「随应用分发的字体与素材」一节说明。
 
-## 7. 三端发版检查清单
+## 7. 双设备协同开发与三端发版流程
 
-发版由 `.github/workflows/release.yml` 驱动，**卫生检查与三端构建必须全部成功才会发布 Release**。
+两台电脑分工：**设备 A** 写代码并自测，**云端三端 CI** 做编译与测试兜底，**设备 B** 在另一台机器补测平台差异，最后一起过发版总闸。
+**验收记录只写在 GitHub 发版检查单 Issue 里，不提交进 git 仓库。**
 
-1. 版本号：`Cargo.toml` 的 `workspace.package.version` **必须与 tag 完全一致**（`scripts/hygiene.py --tag v<版本>` 强校验，不一致直接失败）；浏览器扩展（`extension/public/manifest.json`、`extension/package.json`）与技能包（`skills/fullfold/version.json`）各自按自身变更决定是否跟着 bump，门禁只校验它们是否为合法 semver。
-2. 本地自检：
-   ```sh
-   python scripts/hygiene.py --tag v<版本>
-   python scripts/check.py
-   ```
-3. 扩展打包：`npm ci && npm test && npm run build` 后由 CI 生成 `fullfold-extension-chromium-<tag>.zip`。
-4. 桌面端产物（CI 三端并行）：macOS `arm64` + `x86_64` 两个 dmg（内含 `fullfold-cli`）、Windows x64 zip、Linux x86_64 tar.gz。
-5. 打 tag 触发发布：`git tag v<版本> && git push origin v<版本>`（仅维护者）。
-6. 发布后抽查：每个包都能安装/解压启动，`fullfold-cli` 在包内可执行，`SHA256SUMS.txt` 与产物一致。
+### 7.1 四步闭环
+
+1. **设备 A：开发自检与交棒**
+   - `python scripts/check.py` 全绿；
+   - 本机隔离库真机验（配置目录指向临时目录，不碰真实图库）；
+   - 生成检查单：`python scripts/release_checklist.py --version v<版本>`，把输出粘进 Issue（模板见 `.github/ISSUE_TEMPLATE/release-checklist.md`），勾掉已测项、写清未覆盖项。
+2. **云端三端 CI**：PR 上 `hygiene-and-extension` 与 `rust (ubuntu-22.04 / windows-2022 / macos-15)` 全绿，这是跨平台的最低保证。
+3. **设备 B：拉代码补测与回勾**
+   - 拉取分支，先跑 `python scripts/release_checklist.py --platform <windows|macos|linux>` 看本平台要测什么；
+   - **只要改过 `extension/**` 或本地桥：先 `cd extension && npm ci && npm run build`，再到浏览器扩展管理页点刷新**，否则测到的是旧版插件；
+   - 一律用隔离库与隔离配置目录（`APPDATA` / `LOCALAPPDATA` / `HOME` 指向临时目录）；
+   - 测完回 Issue 勾选本平台条目并写明结果（公开 Issue 若附截图或日志片段须脱敏，不含本机路径与真实库数据）；发现平台坑修完回推后，只补测受影响项。
+4. **发版总闸与双端抽查**：4 条红线全部满足才打 tag 发版，发版后双端抽查安装包。
+
+### 7.2 风险分层（T0 / T1 / T2）
+
+| 等级 | 覆盖的改动 | 必须做什么 |
+|---|---|---|
+| **T0** | `docs/**`、`README*.md`、`CONTRIBUTING.md`、`AGENTS.md`/`CLAUDE.md`、`THIRD_PARTY.md`、`LICENSE*`、`scripts/hygiene.py`、`scripts/licences.py`、`scripts/release_checklist.py`、`.github/ISSUE_TEMPLATE/**`、`crates/*/tests/**`、`extension/test/**` | 云端三端 CI 全绿即可，设备 B 免手工真机复测 |
+| **T1** | 其余源码与资源（含新文件兜底） | 本平台 2 分钟快检，并把触发文件对应的功能过一遍 |
+| **T2** | 七个平台原生高危面：内嵌网页快照、窗口外观与浮层、输入法与快捷键/剪贴板/拖拽、Quiet 导出与含空格中文路径、大图缓存与滚动性能、应用内更新与打包依赖、本地桥与扩展联调 | 双端真机逐条打勾，缺一条不过总闸 |
+
+整体等级取改动文件里的最高值；判定与必测项一律以 `scripts/release_checklist.py` 的输出为准，不要凭感觉缩小范围。
+
+### 7.3 发版前 4 条硬红线
+
+1. 云端三端 CI 全绿（`hygiene-and-extension` + 三个平台的 Rust 矩阵）；
+2. GitHub 发版检查单里双端必测项全部勾选，并写明验证结论（公开 Issue 附截图或日志片段须脱敏）；
+3. `python scripts/hygiene.py --tag v<版本>` 与 `python scripts/check.py` 全过；
+4. 获得维护者明确同意后，才执行打 tag 与推送发布。
+
+发版完成后，在双端抽查对应安装包：能安装/解压启动，随包 `fullfold-cli` 可执行，`SHA256SUMS.txt` 与产物一致。
+
+### 7.4 产物与版本
+
+- `Cargo.toml` 的 `workspace.package.version` 必须与 tag 一致（`hygiene.py --tag` 强校验）；扩展与技能包按自身变更 bump，门禁只校验 semver。
+- 产物：macOS `arm64` + `x86_64` 两个 dmg（内含 `fullfold-cli`）、Windows x64 zip、Linux x86_64 tar.gz、扩展 zip。
+- 发布由 `.github/workflows/release.yml` 驱动，卫生检查与三端构建全部成功才发布 Release；打 tag 由维护者执行。
 
 ## 8. 提交约定
 

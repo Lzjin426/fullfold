@@ -28,6 +28,9 @@ jobs:
       - name: Third-party licences
         run: python3 scripts/licences.py --check
 
+      - name: Release checklist rules
+        run: python3 scripts/release_checklist.py --self-test
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22

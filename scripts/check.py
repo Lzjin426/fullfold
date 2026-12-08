@@ -4,10 +4,11 @@
 默认依次运行：
   1. `scripts/hygiene.py`            仓库卫生门禁
   2. `scripts/licences.py --check`   第三方许可清单是否与锁文件一致
-  3. `cargo test --workspace --locked`
-  4. 浏览器扩展 `npm test` + `npm run build`
+  3. `scripts/release_checklist.py --self-test`  发版清单风险规则自测
+  4. `cargo test --workspace --locked`
+  5. 浏览器扩展 `npm test` + `npm run build`
 
-`--fast` 把第 3 步换成 `cargo check --workspace --locked`，适合提交前快速过一遍；
+`--fast` 把第 4 步换成 `cargo check --workspace --locked`，适合提交前快速过一遍；
 `--install` 会先跑 `npm ci` 补齐 `extension/node_modules`。
 
 Windows 上若 `%TEMP%` 含空格，脚本会自动为子进程挑一个无空格的临时目录
@@ -118,6 +119,10 @@ def main(argv: list[str]) -> int:
     try:
         runner.run("仓库卫生门禁", python_cmd() + ["scripts/hygiene.py"])
         runner.run("第三方许可检查", python_cmd() + ["scripts/licences.py", "--check"])
+        runner.run(
+            "发版清单规则自测",
+            python_cmd() + ["scripts/release_checklist.py", "--self-test"],
+        )
 
         cargo_cmd = ["cargo", "check" if args.fast else "test", "--workspace", "--locked"]
         runner.run("Rust " + ("check" if args.fast else "test"), cargo_cmd)
