@@ -149,8 +149,7 @@ impl AppView {
                                 cx.notify();
                             }))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.inspector_collapsed = true;
-                                this.inspector_spring.set(0.0);
+                                this.set_inspector_open(false);
                                 cx.notify();
                             })),
                     ),
@@ -241,7 +240,7 @@ impl AppView {
                                         this.set_hover_target("multi:copy", if *h { 1. } else { 0. });
                                         cx.notify();
                                     }))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _cx| {
                                         this.bg.send(Job::CopyItems(ids_copy.clone()));
                                     })),
                             )

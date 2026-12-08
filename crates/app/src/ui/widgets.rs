@@ -129,6 +129,9 @@ pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
 }
 
 /// 统一的悬浮液态玻璃胶囊容器（外层 32px 高、圆角 16px、内边距 2px；内部按钮绝对无外边框）。
+///
+/// 胶囊整体 `occlude`：命中时挡住下层命中盒，顶栏胶囊的点击不会穿透到画廊空白区
+/// （否则点一下右上角按钮就会先把选中清掉，刚展开的检查器立刻变成空态）。
 pub(crate) fn pill_group(p: &Palette) -> Div {
     h_flex()
         .h(px(32.))
@@ -140,6 +143,7 @@ pub(crate) fn pill_group(p: &Palette) -> Div {
         .border_color(p.border)
         .items_center()
         .shadow(pill_shadow(p.is_dark))
+        .occlude()
 }
 
 /// Finder 风格自然排序比较（`Chapter 2` 排在 `Chapter 10` 前面）。

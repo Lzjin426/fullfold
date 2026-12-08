@@ -1656,7 +1656,6 @@ impl AppView {
                     224.0
                 }
             }
-            PopupKind::InfoMenu => 236.0,
             PopupKind::ReaderMore => 224.0,
             PopupKind::ReaderShare => 248.0,
         };
@@ -2065,99 +2064,6 @@ impl AppView {
                     );
                 }
             }
-            PopupKind::InfoMenu => {
-                // 浏览器扩展配对入口（v5 §2）+ 检查器开关 + 桥/热键状态行
-                {
-                    let key = String::from("pop:info:pair");
-                    let hover = self.hover_value(&key);
-                    panel = panel.child(
-                        div()
-                            .id(key.clone())
-                            .h(px(32.))
-                            .px(px(8.))
-                            .rounded(px(7.))
-                            .bg(alpha_mul(p.hover, hover))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .text_color(p.text)
-                            .child(icon_el(IconName::ExternalLink, 15., p.text_secondary))
-                            .child("浏览器扩展配对…")
-                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.close_popup();
-                                this.open_pair_dialog(cx);
-                            })),
-                    );
-                }
-                {
-                    let key = String::from("pop:info:inspector");
-                    let hover = self.hover_value(&key);
-                    let on = !self.inspector_collapsed;
-                    panel = panel.child(
-                        div()
-                            .id(key.clone())
-                            .h(px(32.))
-                            .px(px(8.))
-                            .rounded(px(7.))
-                            .bg(alpha_mul(p.hover, hover))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .text_color(p.text)
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(icon_el(IconName::PanelLeft, 15., p.text_secondary))
-                                    .child("检查器面板"),
-                            )
-                            .when(on, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
-                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.inspector_collapsed = !this.inspector_collapsed;
-                                let w = if this.inspector_collapsed {
-                                    0.0
-                                } else {
-                                    crate::INSPECTOR_W
-                                };
-                                this.inspector_spring.set(w);
-                                this.close_popup();
-                                cx.notify();
-                            })),
-                    );
-                }
-                let mut status_lines: Vec<(String, Hsla)> = Vec::new();
-                if !self.capture_hotkey_ok {
-                    status_lines.push(("全局捕获快捷键被占用".to_string(), p.text_tertiary));
-                }
-                if let Some(error) = &self.bridge_error {
-                    status_lines.push((error.clone(), p.danger));
-                }
-                if !status_lines.is_empty() {
-                    panel = panel.child(div().py(px(2.)).child(sep(&p)));
-                    for (text, color) in status_lines {
-                        panel = panel.child(
-                            div()
-                                .px(px(8.))
-                                .py(px(2.))
-                                .text_size(px(11.))
-                                .text_color(color)
-                                .child(text),
-                        );
-                    }
-                }
-            }
             PopupKind::ReaderMore => {
                 let clip = self.clip_reader.as_ref();
                 let snapshot = clip.and_then(|c| c.snapshot.clone());
@@ -2229,7 +2135,7 @@ impl AppView {
                 {
                     let key = String::from("pop:reader:details");
                     let hover = self.hover_value(&key);
-                    let on = !self.inspector_collapsed;
+                    let on = !self.inspector_state.collapsed();
                     panel = panel.child(
                         div()
                             .id(key.clone())
@@ -2247,7 +2153,7 @@ impl AppView {
                                 h_flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .child(icon_el(IconName::Info, 15., p.text_secondary))
+                                    .child(icon_el(IconName::PanelRight, 15., p.text_secondary))
                                     .child("查看详情"),
                             )
                             .when(on, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
@@ -2257,12 +2163,7 @@ impl AppView {
                             }))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.close_popup();
-                                this.inspector_collapsed = !this.inspector_collapsed;
-                                this.inspector_spring.set(if this.inspector_collapsed {
-                                    0.0
-                                } else {
-                                    crate::INSPECTOR_W
-                                });
+                                this.toggle_inspector();
                                 cx.notify();
                             })),
                     );

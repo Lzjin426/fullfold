@@ -31,6 +31,8 @@ pub struct Settings {
     pub cli_enabled: bool,
     /// 启动时自动检查更新（缺省 true）。
     pub auto_check_updates: bool,
+    /// 图库空间是否默认展开右侧检查器（缺省 true；剪藏空间不读该偏好）。
+    pub gallery_inspector_open: bool,
     /// 上次检查更新的 Unix 时间戳（秒），用于 12 小时节流与跨启动记忆。
     pub update_checked_at: Option<u64>,
 }
@@ -55,6 +57,7 @@ impl Default for Settings {
             translucent_glass: true,
             cli_enabled: false,
             auto_check_updates: true,
+            gallery_inspector_open: true,
             update_checked_at: None,
         }
     }
@@ -265,6 +268,9 @@ fn parse_settings_json(text: &str) -> Settings {
     if let Some(v) = extract_bool_field(text, "auto_check_updates") {
         s.auto_check_updates = v;
     }
+    if let Some(v) = extract_bool_field(text, "gallery_inspector_open") {
+        s.gallery_inspector_open = v;
+    }
     s.update_checked_at = extract_u64_field(text, "update_checked_at");
     s
 }
@@ -293,7 +299,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"update_checked_at\":{}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"update_checked_at\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -307,6 +313,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
         settings.translucent_glass,
         settings.cli_enabled,
         settings.auto_check_updates,
+        settings.gallery_inspector_open,
         settings
             .update_checked_at
             .map(|v| v.to_string())
@@ -373,7 +380,28 @@ mod tests {
         assert!(!s.cli_enabled, "旧配置应默认关闭命令行");
         assert!(s.auto_check_updates, "旧配置应默认开启自动检查更新");
         assert_eq!(s.update_checked_at, None);
+        assert!(s.gallery_inspector_open, "旧配置应默认在图库展开检查器");
         assert_eq!(s.last.as_deref(), Some("/tmp/lib"));
+    }
+
+    #[test]
+    fn gallery_inspector_preference_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("fullfold_settings_insp_{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        assert!(s.gallery_inspector_open, "默认在图库展开检查器");
+        s.gallery_inspector_open = false;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
+        assert!(raw.contains("\"gallery_inspector_open\":false"));
+        let loaded = load_from(&file);
+        assert!(!loaded.gallery_inspector_open);
+        assert_eq!(loaded, s);
+        // 再开回来也能读回 true。
+        s.gallery_inspector_open = true;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        assert!(load_from(&file).gallery_inspector_open);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
