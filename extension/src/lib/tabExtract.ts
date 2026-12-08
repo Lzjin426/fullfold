@@ -17,9 +17,9 @@ import type { XPageKind, XProgress } from './x';
 
 interface ExtractorGlobal {
   __FULLFOLD_EXTRACTOR__?: {
-    extractCurrentPage?: () => LivePageExtractOutput;
+    extractCurrentPage?: (options?: XExtractArgs) => LivePageExtractOutput;
     extractCurrentPageAsync?: (options: XExtractArgs) => Promise<LivePageExtractOutput>;
-    extractSelection?: () => LiveSelectionExtractOutput;
+    extractSelection?: (options?: XExtractArgs) => LiveSelectionExtractOutput;
     readXProgress?: () => XProgress | null;
     probeXPage?: () => { kind: XPageKind | null };
     probeSitePage?: (mainWorld?: Record<string, unknown> | null) => SiteProbeResult | null;
@@ -29,6 +29,8 @@ interface ExtractorGlobal {
 
 export interface XExtractArgs {
   expandThread?: boolean;
+  /** 是否把正文视频换成占位（需桌面端 protocol >= 3 且总开关开启）。 */
+  videoPlaceholders?: boolean;
   /** 当前标签页 URL：用于决定是否需要主世界采样。 */
   pageUrl?: string;
   /** 站点开关（如 biliSaveTimestamp）。 */
@@ -167,7 +169,7 @@ export async function extractArticleFromTab(
       }
       if (api.extractCurrentPageAsync) return api.extractCurrentPageAsync(args);
       return api.extractCurrentPage
-        ? api.extractCurrentPage()
+        ? api.extractCurrentPage(args)
         : {
             url: location.href,
             title: document.title,
@@ -220,7 +222,10 @@ export async function extractArticleFromTab(
  * （含选区位于 iframe / input / textarea 内的情况），调用方应退回整页。
  * 选区路径不会走 X 长串采集，因此不会滚动或点击 X 页面。
  */
-export async function extractSelectionFromTab(tabId: number): Promise<LiveSelectionExtractOutput> {
+export async function extractSelectionFromTab(
+  tabId: number,
+  options: XExtractArgs = {},
+): Promise<LiveSelectionExtractOutput> {
   try {
     await injectExtractor(tabId);
   } catch {
@@ -233,13 +238,14 @@ export async function extractSelectionFromTab(tabId: number): Promise<LiveSelect
 
   const [run] = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => {
+    func: (args: XExtractArgs) => {
       const api = (globalThis as unknown as ExtractorGlobal).__FULLFOLD_EXTRACTOR__;
       if (!api || typeof api.extractSelection !== 'function') {
         return { url: location.href, title: document.title, notReady: true as const };
       }
-      return api.extractSelection();
+      return api.extractSelection(args);
     },
+    args: [options],
   });
 
   const result = run?.result;

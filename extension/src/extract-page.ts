@@ -36,11 +36,13 @@ interface ProgressHolder {
   __FULLFOLD_X_PROGRESS__?: XProgress;
 }
 
-export function extractCurrentPage(): LivePageExtractOutput {
+export function extractCurrentPage(options: LiveXOptions = {}): LivePageExtractOutput {
   return {
     url: location.href,
     title: document.title,
-    extraction: extractArticleFromLiveDocument(document, window),
+    extraction: extractArticleFromLiveDocument(document, window, {
+      videoPlaceholders: options.videoPlaceholders,
+    }),
   };
 }
 
@@ -109,10 +111,12 @@ export function probeXPage(): { kind: XPageKind | null } {
  * 只提取当前页面选中的部分；无选区时返回 `noSelection: true`，由调用方决定是否退回整页。
  * 这里绝不调用 X 长串采集，所以划选剪藏不会滚动或改动用户的页面。
  */
-export function extractSelection(): LiveSelectionExtractOutput {
+export function extractSelection(options: LiveXOptions = {}): LiveSelectionExtractOutput {
   return {
     url: location.href,
     title: document.title,
-    extraction: extractSelectionFromLiveDocument(document, window),
+    extraction: extractSelectionFromLiveDocument(document, window, {
+      videoPlaceholders: options.videoPlaceholders,
+    }),
   };
 }

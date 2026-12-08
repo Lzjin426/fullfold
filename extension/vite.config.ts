@@ -9,6 +9,7 @@ export default defineConfig({
       input: {
         popup: 'popup.html',
         background: 'src/background.ts',
+        offscreen: 'offscreen.html',
       },
       output: {
         entryFileNames: (chunk) => (chunk.name === 'background' ? 'background.js' : 'assets/[name]-[hash].js'),

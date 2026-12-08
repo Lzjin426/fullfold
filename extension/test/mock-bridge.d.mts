@@ -3,6 +3,8 @@ export interface MockBridgeOptions {
   library?: string | null;
   port?: number;
   inbox?: number;
+  protocol?: number;
+  videoCaptureEnabled?: boolean;
 }
 
 export interface MockCaptureRecord {
@@ -16,6 +18,9 @@ export interface MockBridge {
   port: number;
   code: string;
   captures: MockCaptureRecord[];
+  videoCaptures: Array<{ at: number; meta: Record<string, unknown>; bytes: number }>;
+  readonly videoCaptureEnabled: boolean;
+  setVideoCaptureEnabled(value: boolean): void;
   pairRequests: string[];
   close(): Promise<void>;
 }

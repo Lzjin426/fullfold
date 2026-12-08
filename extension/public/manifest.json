@@ -16,7 +16,9 @@
     "storage",
     "declarativeNetRequest",
     "alarms",
-    "notifications"
+    "notifications",
+    "webRequest",
+    "offscreen"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
