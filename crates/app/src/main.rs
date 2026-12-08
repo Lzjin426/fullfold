@@ -3309,9 +3309,28 @@ impl AppView {
         .detach();
     }
 
-    /// 主窗口右上角的温和更新提示（发现新版 / 下载中 / 已就绪）。
+    /// 阅读区当前是否处于「网页快照」显示模式（剪藏空间 + 文章 + 有离线快照 + 快照视图）。
+    fn is_snapshot_mode(&self) -> bool {
+        let Some(clip) = self.clip_reader.as_ref() else {
+            return false;
+        };
+        self.space == AppSpace::Clips
+            && clip.view_mode == ui::reader_pane::ReaderViewMode::Snapshot
+            && clip.snapshot.is_some()
+            && clip
+                .item
+                .as_ref()
+                .is_some_and(|i| i.kind == ItemKind::Article)
+    }
+
+    /// 主窗口温和更新提示（发现新版 / 下载中 / 已就绪）。
     fn render_update_pill(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         if self.update_pill_dismissed {
+            return None;
+        }
+        let in_snapshot = self.is_snapshot_mode();
+        // 网页快照全屏专注模式下不显示更新胶囊，避免打扰阅读或遮挡原生快照。
+        if in_snapshot && self.clip_focus_mode {
             return None;
         }
         let p = self.palette;
@@ -3331,23 +3350,28 @@ impl AppView {
             _ => return None,
         };
         let hover = self.hover_value("update:pill");
+        let mut pill = div()
+            .id("update:pill")
+            .absolute()
+            .h(px(28.))
+            .px(px(11.))
+            .rounded(px(14.))
+            .bg(crate::palette::mix(p.raised, p.canvas, hover * 0.5))
+            .border_1()
+            .border_color(p.border)
+            .shadow(ui::widgets::pill_shadow(p.is_dark))
+            .flex()
+            .items_center()
+            .gap(px(4.));
+        if in_snapshot {
+            // 网页快照模式：放在左侧栏/中栏左下角（底部 44px 栏之上），完全避开右侧快照区。
+            pill = pill.bottom(px(52.)).left(px(14.));
+        } else {
+            // 右下角安全区：避开顶栏按钮与阅读器底部工具条（BOTTOM_SAFE_H = 72）。
+            pill = pill.bottom(px(84.)).right(px(18.));
+        }
         Some(
-            div()
-                .id("update:pill")
-                .absolute()
-                // 右下角安全区：避开顶栏按钮与阅读器底部工具条（BOTTOM_SAFE_H = 72）。
-                .bottom(px(84.))
-                .right(px(18.))
-                .h(px(28.))
-                .px(px(11.))
-                .rounded(px(14.))
-                .bg(crate::palette::mix(p.raised, p.canvas, hover * 0.5))
-                .border_1()
-                .border_color(p.border)
-                .shadow(ui::widgets::pill_shadow(p.is_dark))
-                .flex()
-                .items_center()
-                .gap(px(4.))
+            pill
                 // 卡体与关闭按钮是并列的两个点击区，避免 `×` 触发整卡跳转。
                 .child(
                     h_flex()
@@ -3622,11 +3646,24 @@ impl AppView {
         let is_article = item
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(false);
-        let update_pill = !self.update_pill_dismissed
+        let update_pill_active = !self.update_pill_dismissed
             && matches!(
                 self.update_state,
-                update::State::Available(_) | update::State::Downloading(_) | update::State::Ready { .. }
+                update::State::Available(_)
+                    | update::State::Downloading(_)
+                    | update::State::Ready { .. }
             );
+        let typography = clip.map(|c| c.typography_open).unwrap_or(false);
+        let hover_tip = crate::snapshot_webview::should_render_reader_hover_tip(
+            mode_snapshot,
+            typography,
+            self.popup.is_some(),
+        ) && self.hover_intent.open_key().is_some();
+        let update_pill = crate::snapshot_webview::update_pill_overlaps_snapshot(
+            update_pill_active,
+            mode_snapshot,
+            self.clip_focus_mode,
+        );
         let input = crate::snapshot_webview::OcclusionInput {
             space_clips: self.space == AppSpace::Clips,
             mode_snapshot,
@@ -3645,10 +3682,10 @@ impl AppView {
             context_menu: self.context_menu.is_some(),
             popup: self.popup.is_some(),
             inspector: self.inspector_spring.value > 0.5,
-            typography: clip.map(|c| c.typography_open).unwrap_or(false),
+            typography,
             bottom_folder: clip.map(|c| c.bottom_folder_open).unwrap_or(false),
             notices: !self.notices.cards.is_empty(),
-            hover_tip: self.hover_intent.open_key().is_some(),
+            hover_tip,
             update_pill,
             selection_popover: clip
                 .map(|c| {
@@ -3660,8 +3697,9 @@ impl AppView {
         crate::snapshot_webview::should_show_webview(&input)
     }
 
-    /// 把阅读区当前状态推给内嵌快照宿主：懒创建、跟随 bounds、遮挡隐藏、销毁。
-    fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 把阅读区当前状态推给内嵌快照宿主：懒创建、跟随 bounds、遮挡冻结/隐藏、销毁。
+    /// 返回是否需要紧接着请求下一帧动画（用于「先画 1 帧冻结图，再隐藏 WebView」的无缝切换）。
+    fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let clip = self.clip_reader.as_ref();
         let item = clip.and_then(|c| c.item.clone());
         let item_article = item
@@ -3695,8 +3733,8 @@ impl AppView {
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },
         };
-        let job = self.snapshot_webview.sync(&frame);
-        if let Some(job) = job {
+        let actions = self.snapshot_webview.sync(&frame);
+        if let Some(job) = actions.create {
             let generation = job.generation;
             // 关键：`build_as_child` 必须在 update 之外执行（Windows 会泵送消息）。
             // `spawn_in` 拿到的窗口上下文可以在创建前再次确认窗口仍然存活。
@@ -3730,6 +3768,39 @@ impl AppView {
             )
             .detach();
         }
+        if let Some(freeze_job) = actions.freeze {
+            let generation = freeze_job.generation;
+            let item_id = freeze_job.item_id;
+            let timeout_tx = freeze_job.timeout_tx;
+            let rx = freeze_job.rx;
+            // 超时兜底：哪怕 WKWebView 回调异常延迟，120ms 内也必定隐藏 WebView 让出前台给弹窗。
+            cx.spawn(async move |_this, cx: &mut gpui_kit::AsyncApp| {
+                cx.background_executor()
+                    .timer(crate::snapshot_webview::FREEZE_CAPTURE_TIMEOUT)
+                    .await;
+                let _ = timeout_tx.try_send(crate::snapshot_webview::FreezeOutcome::TimedOut);
+            })
+            .detach();
+            // 注意：绝不能在异步回调中调用 `window.request_animation_frame()`（`rendered_entity_stack` 为空会 panic）；
+            // 只需 `cx.notify()` 唤醒下一次 `AppView::render -> tick_animations -> sync_snapshot_webview`。
+            cx.spawn(
+                async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
+                    let outcome = rx
+                        .recv()
+                        .await
+                        .unwrap_or(crate::snapshot_webview::FreezeOutcome::TimedOut);
+                    let _ = this.update(cx, |this, cx| {
+                        if this
+                            .snapshot_webview
+                            .finish_freeze(generation, &item_id, outcome)
+                        {
+                            cx.notify();
+                        }
+                    });
+                },
+            )
+            .detach();
+        }
         // 切回「纯净阅读」后界面静止就不再出帧，这里补一次 30 秒后的回收唤醒，
         // 保证隐藏的空闲 WebView 一定会被子进程回收，而不是等下一次交互。
         if self.snapshot_webview.take_reap_wakeup() {
@@ -3743,6 +3814,7 @@ impl AppView {
             })
             .detach();
         }
+        actions.request_next_frame
     }
 
     fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3755,13 +3827,13 @@ impl AppView {
         self.last_frame = now;
         let mut active = false;
 
+        if !cx.has_active_drag() {
+            self.drag_count = 0;
+        }
+
         active |= self.sidebar_spring.step(dt);
         active |= self.inspector_spring.step(dt);
         active |= self.roll_total.step(dt);
-
-        // 阅读区原生内嵌快照：跟随 bounds/遮挡、空闲回收（外链由常驻循环派发）。
-        self.sync_snapshot_webview(window, cx);
-        self.snapshot_webview.maybe_reap_idle(now);
 
         // 025：悬停意图帧时钟。等待 500ms 期间保持帧推进，到点自动弹出；
         // 相邻切换/关闭由指针事件即时完成，不阻塞主线程。
@@ -3939,6 +4011,13 @@ impl AppView {
                 }
             });
         }
+
+        // 必须在所有浮层/弹窗/菜单/气泡/通知/拖拽状态更新与清零之后再同步内嵌快照：
+        // 否则关闭动画最后一帧清零（如 popup/dialog/overlay/reader）且停帧时，
+        // WebView 永远收不到 set_visible(true) 而永久白屏。
+        active |= self.sync_snapshot_webview(window, cx);
+        self.snapshot_webview.maybe_reap_idle(now);
+        self.snapshot_webview.flush_retired_images(window, cx);
 
         if active {
             window.request_animation_frame();
@@ -4493,9 +4572,6 @@ impl Render for AppView {
         let dialog = self.render_dialog(window, cx);
         let welcome = self.render_welcome(window, cx);
         let window_controls = self.render_window_controls(window, cx);
-        if !cx.has_active_drag() {
-            self.drag_count = 0;
-        }
         let drag = self.render_drag_overlay(self.drag_count);
 
         let show_sidebar_splitter = !(is_clips && self.clip_focus_mode) && !self.sidebar_collapsed;

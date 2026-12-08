@@ -1392,10 +1392,23 @@ impl AppView {
 
         outer = outer.child(header);
 
+        let snapshot_mode = is_article
+            && has_snapshot
+            && self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.view_mode == ReaderViewMode::Snapshot)
+                .unwrap_or(false);
+
         // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
+        // 网页快照模式下抑制向下伸入快照区的气泡，避免鼠标移过顶栏按钮触发整页闪白。
         let tip_base = if mac { 14.0 } else { 14.0 + crate::WINDOW_CONTROLS_W };
         let mut hover_tip: Option<(String, f32, bool)> = None;
-        if !typo_open && self.popup.is_none() {
+        if crate::snapshot_webview::should_render_reader_hover_tip(
+            snapshot_mode,
+            typo_open,
+            self.popup.is_some(),
+        ) {
             // 025：由 HoverIntent 决定何时显示。首次 500ms，相邻 0ms，离开 400ms 宽限。
             if let Some(open_key) = self.hover_intent.open_key().map(str::to_string) {
                 if open_key == "rp:focus" {
@@ -1456,13 +1469,6 @@ impl AppView {
                 .child(format!("加载失败：{err}"))
                 .into_any_element()
         } else if let Some(item) = item_opt.clone() {
-            let snapshot_mode = is_article
-                && has_snapshot
-                && self
-                    .clip_reader
-                    .as_ref()
-                    .map(|c| c.view_mode == ReaderViewMode::Snapshot)
-                    .unwrap_or(false);
             if item.kind == ItemKind::Article {
                 if snapshot_mode {
                     self.render_snapshot_body(&item, window, cx).into_any_element()
@@ -1610,7 +1616,37 @@ impl AppView {
         host = host.child(probe);
 
         match &state {
-            crate::snapshot_webview::SnapshotState::Ready => host,
+            crate::snapshot_webview::SnapshotState::Ready => {
+                match self.snapshot_webview.frozen_backdrop() {
+                    crate::snapshot_webview::FrozenBackdrop::None => host,
+                    crate::snapshot_webview::FrozenBackdrop::Image {
+                        image,
+                        size: (w, h),
+                    } => host.child(
+                        img(image)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(px(w))
+                            .h(px(h)),
+                    ),
+                    crate::snapshot_webview::FrozenBackdrop::Fallback => host.child(
+                        v_flex()
+                            .absolute()
+                            .inset_0()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.))
+                            .child(icon_el(IconName::Globe, 24., p.text_tertiary))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.text_tertiary)
+                                    .child("浮层展开中，关闭后恢复网页快照"),
+                            ),
+                    ),
+                }
+            }
             crate::snapshot_webview::SnapshotState::Creating => host.child(
                 div()
                     .absolute()
