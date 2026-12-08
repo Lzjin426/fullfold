@@ -3781,20 +3781,19 @@ impl AppView {
                 let _ = timeout_tx.try_send(crate::snapshot_webview::FreezeOutcome::TimedOut);
             })
             .detach();
-            cx.spawn_in(
-                window,
-                async move |this: gpui_kit::WeakEntity<AppView>,
-                            cx: &mut gpui_kit::AsyncWindowContext| {
+            // 注意：绝不能在异步回调中调用 `window.request_animation_frame()`（`rendered_entity_stack` 为空会 panic）；
+            // 只需 `cx.notify()` 唤醒下一次 `AppView::render -> tick_animations -> sync_snapshot_webview`。
+            cx.spawn(
+                async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
                     let outcome = rx
                         .recv()
                         .await
                         .unwrap_or(crate::snapshot_webview::FreezeOutcome::TimedOut);
-                    let _ = this.update_in(cx, |this, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
                         if this
                             .snapshot_webview
                             .finish_freeze(generation, &item_id, outcome)
                         {
-                            window.request_animation_frame();
                             cx.notify();
                         }
                     });

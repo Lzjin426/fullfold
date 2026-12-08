@@ -1619,12 +1619,16 @@ impl AppView {
             crate::snapshot_webview::SnapshotState::Ready => {
                 match self.snapshot_webview.frozen_backdrop() {
                     crate::snapshot_webview::FrozenBackdrop::None => host,
-                    crate::snapshot_webview::FrozenBackdrop::Image(image) => host.child(
+                    crate::snapshot_webview::FrozenBackdrop::Image {
+                        image,
+                        size: (w, h),
+                    } => host.child(
                         img(image)
                             .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Fill),
+                            .top_0()
+                            .left_0()
+                            .w(px(w))
+                            .h(px(h)),
                     ),
                     crate::snapshot_webview::FrozenBackdrop::Fallback => host.child(
                         v_flex()

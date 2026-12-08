@@ -406,8 +406,12 @@ pub(crate) fn idle_expired(idle_since: Instant, now: Instant) -> bool {
 pub(crate) enum FrozenBackdrop {
     /// 无需垫底（未遮挡或尚未进入冻结绘制阶段）。
     None,
-    /// 已截取的当前 WebView 可见画面（straight BGRA8 `RenderImage`）。
-    Image(Arc<gpui_kit::RenderImage>),
+    /// 已截取的当前 WebView 可见画面（straight BGRA8 `RenderImage`）及抓取时的逻辑宽高。
+    /// 绘制时按左上角 1:1 逻辑尺寸锚定，避免浮层期间缩放窗口或拖分栏拉伸压扁网页文字。
+    Image {
+        image: Arc<gpui_kit::RenderImage>,
+        size: (f32, f32),
+    },
     /// 截图失败/超时或当前平台未支持截图时的温和降级占位。
     Fallback,
 }
@@ -495,19 +499,27 @@ mod platform {
             let timeout_tx = tx.clone();
             let wk = self.webview.webview();
             let block = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
-                let outcome = if !error.is_null() {
-                    FreezeOutcome::Failed("WKWebView 快照回调返回错误".to_string())
-                } else if image.is_null() {
-                    FreezeOutcome::Failed("WKWebView 快照回调图像为空".to_string())
-                } else {
-                    // SAFETY: `image` 由 AppKit/WebKit 在主线程 completionHandler 传入，
-                    // 非空且在回调作用域内有效；我们在回调内同步转为独立字节缓冲，不延长其生命周期。
-                    let ns_image = unsafe { &*image };
-                    match ns_image_to_render_image(ns_image) {
-                        Ok(render_img) => FreezeOutcome::Ready(render_img),
-                        Err(err) => FreezeOutcome::Failed(err),
+                // ObjC FFI 边界禁止 Rust unwind：兜底捕获任何意外 panic 并降级为 Failed。
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if !error.is_null() {
+                        // SAFETY: `error` 由 WebKit 在主线程 completionHandler 传入，非空且在本回调内有效。
+                        let desc = unsafe { (&*error).localizedDescription().to_string() };
+                        FreezeOutcome::Failed(format!("WKWebView 快照回调返回错误：{desc}"))
+                    } else if image.is_null() {
+                        FreezeOutcome::Failed("WKWebView 快照回调图像为空".to_string())
+                    } else {
+                        // SAFETY: `image` 由 AppKit/WebKit 在主线程 completionHandler 传入，
+                        // 非空且在回调作用域内有效；我们在回调内同步转为独立字节缓冲，不延长其生命周期。
+                        let ns_image = unsafe { &*image };
+                        match ns_image_to_render_image(ns_image) {
+                            Ok(render_img) => FreezeOutcome::Ready(render_img),
+                            Err(err) => FreezeOutcome::Failed(err),
+                        }
                     }
-                };
+                }))
+                .unwrap_or_else(|_| {
+                    FreezeOutcome::Failed("WKWebView 快照回调发生内部异常".to_string())
+                });
                 let _ = tx.try_send(outcome);
             });
             // SAFETY: 传 `None` 表示按 WKWebView 当前可见 bounds 与默认屏幕分辨率截取。
@@ -905,25 +917,29 @@ impl AppliedState {
     }
 }
 
+/// 已抓取的冻结帧及其捕获时的逻辑尺寸（px）。
+struct FrozenFrame {
+    image: Arc<gpui_kit::RenderImage>,
+    size: (f32, f32),
+}
+
 /// 冻结帧内部阶段：保证「先异步抓图 → 再由 GPUI 画 1 帧冻结图 → 下一帧再隐藏原生 WebView」，
 /// 肉眼零白屏闪烁；解除遮挡/换文章/销毁时立即回收纹理。
 enum FreezeState {
     /// 未冻结（WebView 正常显示或不需要垫底）。
     None,
     /// 正在异步截取当前 WebView 画面（期间原生 WebView 保持可见）。
-    Capturing { generation: u64, item_id: String },
+    Capturing {
+        generation: u64,
+        item_id: String,
+        size: (f32, f32),
+    },
     /// 截图或超时降级刚就绪，等待 GPUI 渲染 1 帧到 Metal layer。
-    ReadyToPaint {
-        image: Option<Arc<gpui_kit::RenderImage>>,
-    },
+    ReadyToPaint { frame: Option<FrozenFrame> },
     /// GPUI 本帧已绘制冻结帧，下一帧把原生 WebView 隐藏。
-    PaintedPendingHide {
-        image: Option<Arc<gpui_kit::RenderImage>>,
-    },
+    PaintedPendingHide { frame: Option<FrozenFrame> },
     /// 原生 WebView 已隐藏，底层稳定显示冻结帧（或柔和降级占位）。
-    Frozen {
-        image: Option<Arc<gpui_kit::RenderImage>>,
-    },
+    Frozen { frame: Option<FrozenFrame> },
 }
 
 impl Default for FreezeState {
@@ -955,13 +971,15 @@ pub(crate) struct FreezeController {
 impl FreezeController {
     /// 按当前遮挡状态推进一帧。
     ///
-    /// `can_capture_live` 表示此刻是否可以从屏幕上正在显示的真实 WebView 截取一帧
-    /// （平台支持 + 当前非重载 + 原生侧确实可见）。
+    /// - `can_capture_live`：此刻是否可以从屏幕上正在显示的真实 WebView 截取一帧
+    ///   （平台支持 + 当前非重载 + 原生侧确实可见）。
+    /// - `logical_size`：当前视口逻辑宽高（px），抓取成功后用于左上角 1:1 锚定绘制。
     pub(crate) fn step(
         &mut self,
         occluded: bool,
         can_capture_live: bool,
         item_id: &str,
+        logical_size: (f32, f32),
     ) -> FreezeStep {
         if !occluded {
             self.clear();
@@ -980,6 +998,7 @@ impl FreezeController {
                     self.state = FreezeState::Capturing {
                         generation,
                         item_id: item_id.to_string(),
+                        size: logical_size,
                     };
                     FreezeStep {
                         effective_visible: true,
@@ -987,7 +1006,7 @@ impl FreezeController {
                         request_next_frame: false,
                     }
                 } else {
-                    self.state = FreezeState::Frozen { image: None };
+                    self.state = FreezeState::Frozen { frame: None };
                     FreezeStep {
                         effective_visible: false,
                         start_capture: None,
@@ -998,10 +1017,12 @@ impl FreezeController {
             FreezeState::Capturing {
                 generation,
                 item_id,
+                size,
             } => {
                 self.state = FreezeState::Capturing {
                     generation,
                     item_id,
+                    size,
                 };
                 FreezeStep {
                     effective_visible: true,
@@ -1009,24 +1030,24 @@ impl FreezeController {
                     request_next_frame: false,
                 }
             }
-            FreezeState::ReadyToPaint { image } => {
-                self.state = FreezeState::PaintedPendingHide { image };
+            FreezeState::ReadyToPaint { frame } => {
+                self.state = FreezeState::PaintedPendingHide { frame };
                 FreezeStep {
                     effective_visible: true,
                     start_capture: None,
                     request_next_frame: true,
                 }
             }
-            FreezeState::PaintedPendingHide { image } => {
-                self.state = FreezeState::Frozen { image };
+            FreezeState::PaintedPendingHide { frame } => {
+                self.state = FreezeState::Frozen { frame };
                 FreezeStep {
                     effective_visible: false,
                     start_capture: None,
                     request_next_frame: false,
                 }
             }
-            FreezeState::Frozen { image } => {
-                self.state = FreezeState::Frozen { image };
+            FreezeState::Frozen { frame } => {
+                self.state = FreezeState::Frozen { frame };
                 FreezeStep {
                     effective_visible: false,
                     start_capture: None,
@@ -1041,7 +1062,7 @@ impl FreezeController {
         if matches!(self.state, FreezeState::Capturing { generation: cur, .. } if cur == generation)
         {
             self.generation += 1;
-            self.state = FreezeState::Frozen { image: None };
+            self.state = FreezeState::Frozen { frame: None };
         }
     }
 
@@ -1052,20 +1073,23 @@ impl FreezeController {
         item_id: &str,
         outcome: FreezeOutcome,
     ) -> bool {
-        let is_current = matches!(
-            &self.state,
+        let captured_size = match &self.state {
             FreezeState::Capturing {
                 generation: cur_gen,
                 item_id: cur_item,
-            } if *cur_gen == generation && cur_item == item_id
-        );
-        if !is_current {
-            // 晚到结果从未被画到窗口，直接 drop 即可释放内存。
-            drop(outcome);
-            return false;
-        }
-        let image = match outcome {
-            FreezeOutcome::Ready(img) => Some(img),
+                size,
+            } if *cur_gen == generation && cur_item == item_id => *size,
+            _ => {
+                // 晚到结果从未被画到窗口，直接 drop 即可释放内存。
+                drop(outcome);
+                return false;
+            }
+        };
+        let frame = match outcome {
+            FreezeOutcome::Ready(image) => Some(FrozenFrame {
+                image,
+                size: captured_size,
+            }),
             FreezeOutcome::Failed(err) => {
                 trace(format!("freeze capture failed: {err}"));
                 None
@@ -1075,7 +1099,7 @@ impl FreezeController {
                 None
             }
         };
-        self.state = FreezeState::ReadyToPaint { image };
+        self.state = FreezeState::ReadyToPaint { frame };
         true
     }
 
@@ -1083,10 +1107,13 @@ impl FreezeController {
     pub(crate) fn backdrop(&self) -> FrozenBackdrop {
         match &self.state {
             FreezeState::None | FreezeState::Capturing { .. } => FrozenBackdrop::None,
-            FreezeState::ReadyToPaint { image }
-            | FreezeState::PaintedPendingHide { image }
-            | FreezeState::Frozen { image } => match image {
-                Some(img) => FrozenBackdrop::Image(img.clone()),
+            FreezeState::ReadyToPaint { frame }
+            | FreezeState::PaintedPendingHide { frame }
+            | FreezeState::Frozen { frame } => match frame {
+                Some(frozen) => FrozenBackdrop::Image {
+                    image: frozen.image.clone(),
+                    size: frozen.size,
+                },
                 None => FrozenBackdrop::Fallback,
             },
         }
@@ -1100,10 +1127,10 @@ impl FreezeController {
         }
         let prev = std::mem::replace(&mut self.state, FreezeState::None);
         match prev {
-            FreezeState::ReadyToPaint { image: Some(img) }
-            | FreezeState::PaintedPendingHide { image: Some(img) }
-            | FreezeState::Frozen { image: Some(img) } => {
-                self.retired_images.push(img);
+            FreezeState::ReadyToPaint { frame: Some(f) }
+            | FreezeState::PaintedPendingHide { frame: Some(f) }
+            | FreezeState::Frozen { frame: Some(f) } => {
+                self.retired_images.push(f.image);
             }
             _ => {}
         }
@@ -1311,9 +1338,12 @@ impl SnapshotHost {
             let can_capture_live = !reload
                 && self.applied.visible() == Some(true)
                 && platform::capture_freeze_supported();
-            let step = self
-                .freeze
-                .step(frame.occluded, can_capture_live, &frame.item_id);
+            let step = self.freeze.step(
+                frame.occluded,
+                can_capture_live,
+                &frame.item_id,
+                (rect.2 as f32, rect.3 as f32),
+            );
             let mut effective_visible = step.effective_visible;
             actions.request_next_frame = step.request_next_frame;
 
@@ -1869,9 +1899,10 @@ mod tests {
     #[test]
     fn freeze_lifecycle_paints_before_hiding_and_restores_on_unocclude() {
         let mut fc = FreezeController::default();
+        let captured_size = (720.0, 540.0);
 
         // 1) 未遮挡：保持可见，无冻结帧。
-        let s0 = fc.step(false, true, "cap_1");
+        let s0 = fc.step(false, true, "cap_1", captured_size);
         assert_eq!(
             s0,
             FreezeStep {
@@ -1883,37 +1914,47 @@ mod tests {
         assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
 
         // 2) 打开浮层（occluded=true）：先发起异步截图，暂保持 WebView 可见避免闪白。
-        let s1 = fc.step(true, true, "cap_1");
+        let s1 = fc.step(true, true, "cap_1", captured_size);
         let generation = s1.start_capture.expect("应发起异步截图");
         assert!(s1.effective_visible, "抓取期间 WebView 必须保持可见");
         assert!(!s1.request_next_frame);
         assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
 
         // 等待期间重复 step 不重复抓图、仍保持可见。
-        let s1b = fc.step(true, true, "cap_1");
+        let s1b = fc.step(true, true, "cap_1", captured_size);
         assert!(s1b.effective_visible);
         assert!(s1b.start_capture.is_none());
 
-        // 3) 截图回调到达：进入 ReadyToPaint，底层垫图立即可供渲染。
+        // 3) 截图回调到达：进入 ReadyToPaint，底层垫图立即可供渲染并锁定抓取时的逻辑宽高。
         let img = dummy_render_image(4, 4);
         let img_id = img.id;
         assert!(fc.finish(generation, "cap_1", FreezeOutcome::Ready(img)));
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::Image(ref cur) if cur.id == img_id));
+        assert!(matches!(
+            fc.backdrop(),
+            FrozenBackdrop::Image { ref image, size } if image.id == img_id && size == captured_size
+        ));
 
         // 4) 帧 N：GPUI 本帧绘制冻结帧，仍保持 WebView 可见 1 帧并请求下一帧。
-        let s2 = fc.step(true, true, "cap_1");
+        let s2 = fc.step(true, true, "cap_1", captured_size);
         assert!(s2.effective_visible, "画冻结帧的同一帧先保持 WebView 可见");
         assert!(s2.request_next_frame, "必须请求下一帧完成隐藏切换");
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::Image(ref cur) if cur.id == img_id));
+        assert!(matches!(
+            fc.backdrop(),
+            FrozenBackdrop::Image { ref image, size } if image.id == img_id && size == captured_size
+        ));
 
-        // 5) 帧 N+1：底层已有冻结帧，此时才隐藏 WebView。
-        let s3 = fc.step(true, true, "cap_1");
+        // 5) 帧 N+1：即便此时窗口缩放或拖分栏，冻结帧仍锁定抓取时的 1:1 逻辑宽高防拉伸。
+        let resized = (960.0, 620.0);
+        let s3 = fc.step(true, true, "cap_1", resized);
         assert!(!s3.effective_visible, "冻结帧落地后必须隐藏原生 WebView");
         assert!(!s3.request_next_frame);
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::Image(ref cur) if cur.id == img_id));
+        assert!(matches!(
+            fc.backdrop(),
+            FrozenBackdrop::Image { ref image, size } if image.id == img_id && size == captured_size
+        ));
 
         // 6) 关闭浮层（occluded=false）：同一帧立刻恢复 WebView 可见并释放冻结帧纹理！
-        let s4 = fc.step(false, true, "cap_1");
+        let s4 = fc.step(false, true, "cap_1", resized);
         assert!(s4.effective_visible, "遮挡解除后必须立即恢复可见");
         assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
         let retired = fc.drain_retired();
@@ -1926,7 +1967,8 @@ mod tests {
     fn freeze_timeout_and_failure_always_hide_webview_with_fallback() {
         for outcome_kind in ["timeout", "failed"] {
             let mut fc = FreezeController::default();
-            let s1 = fc.step(true, true, "cap_1");
+            let sz = (640.0, 480.0);
+            let s1 = fc.step(true, true, "cap_1", sz);
             let generation = s1.start_capture.expect("应发起异步截图");
             assert!(s1.effective_visible);
 
@@ -1939,9 +1981,9 @@ mod tests {
             assert!(matches!(fc.backdrop(), FrozenBackdrop::Fallback));
 
             // 帧 N 先画柔和兜底提示并请求下一帧，帧 N+1 必定隐藏 WebView（绝不挡住弹窗）。
-            let s2 = fc.step(true, true, "cap_1");
+            let s2 = fc.step(true, true, "cap_1", sz);
             assert!(s2.request_next_frame);
-            let s3 = fc.step(true, true, "cap_1");
+            let s3 = fc.step(true, true, "cap_1", sz);
             assert!(!s3.effective_visible, "{outcome_kind} 后必须隐藏 WebView");
             assert!(matches!(fc.backdrop(), FrozenBackdrop::Fallback));
         }
@@ -1950,12 +1992,13 @@ mod tests {
     #[test]
     fn fast_unocclude_during_capture_discards_stale_callback_without_hiding() {
         let mut fc = FreezeController::default();
-        let s1 = fc.step(true, true, "cap_1");
+        let sz = (640.0, 480.0);
+        let s1 = fc.step(true, true, "cap_1", sz);
         let generation = s1.start_capture.expect("应发起异步截图");
         assert!(s1.effective_visible);
 
         // 回调尚未到达，用户就关掉了菜单（occluded=false）。
-        let s2 = fc.step(false, true, "cap_1");
+        let s2 = fc.step(false, true, "cap_1", sz);
         assert!(s2.effective_visible);
         assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
 
@@ -1966,7 +2009,7 @@ mod tests {
         assert!(fc.drain_retired().is_empty());
 
         // 再次保持未遮挡，持续可见。
-        let s3 = fc.step(false, true, "cap_1");
+        let s3 = fc.step(false, true, "cap_1", sz);
         assert!(s3.effective_visible);
     }
 
@@ -1974,14 +2017,15 @@ mod tests {
     fn freeze_without_live_capture_hides_immediately_with_fallback() {
         // 非 macOS 平台或 WebView 尚不可见时：不等待截图，立刻隐藏并提供柔和占位。
         let mut fc = FreezeController::default();
-        let s1 = fc.step(true, false, "cap_1");
+        let sz = (640.0, 480.0);
+        let s1 = fc.step(true, false, "cap_1", sz);
         assert!(!s1.effective_visible);
         assert!(s1.start_capture.is_none());
         assert!(!s1.request_next_frame);
         assert!(matches!(fc.backdrop(), FrozenBackdrop::Fallback));
 
         // 解除遮挡恢复可见。
-        let s2 = fc.step(false, false, "cap_1");
+        let s2 = fc.step(false, false, "cap_1", sz);
         assert!(s2.effective_visible);
         assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
     }
@@ -1989,12 +2033,13 @@ mod tests {
     #[test]
     fn clearing_freeze_on_item_switch_or_destroy_retires_texture_and_invalidates_gen() {
         let mut fc = FreezeController::default();
-        let generation = fc.step(true, true, "cap_a").start_capture.unwrap();
+        let sz = (640.0, 480.0);
+        let generation = fc.step(true, true, "cap_a", sz).start_capture.unwrap();
         let img = dummy_render_image(4, 4);
         assert!(fc.finish(generation, "cap_a", FreezeOutcome::Ready(img)));
-        let _ = fc.step(true, true, "cap_a");
-        let _ = fc.step(true, true, "cap_a");
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::Image(_)));
+        let _ = fc.step(true, true, "cap_a", sz);
+        let _ = fc.step(true, true, "cap_a", sz);
+        assert!(matches!(fc.backdrop(), FrozenBackdrop::Image { .. }));
 
         // 换文章 / 切回纯净阅读 / 销毁时调用 clear()
         fc.clear();
