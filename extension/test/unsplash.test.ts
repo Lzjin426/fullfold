@@ -53,10 +53,12 @@ describe('Unsplash 适配', () => {
 
   it('合集页过滤广告与头像，逐张记录摄影师和原页', () => {
     setBody(`
-      <main>
+      <main><h1>Mountain</h1></main>
+      <div class="masonry">
         <figure>
           <img src="https://images.unsplash.com/photo-a?w=1200">
-          <a href="/@alice">Alice</a><a href="/photos/a">A</a>
+          <a href="/@alice"><img alt="Go to Alice's profile" src="https://images.unsplash.com/profile-alice?w=32"></a>
+          <a href="/photos/a">A</a>
         </figure>
         <figure>
           <img src="https://images.unsplash.com/photo-b?w=1200">
@@ -68,7 +70,7 @@ describe('Unsplash 适配', () => {
         <figure>
           <img src="https://images.unsplash.com/profile-9?w=64"><a href="/@carol">Carol</a>
         </figure>
-      </main>`);
+      </div>`);
     const parsed = parseUnsplash(document, 'https://unsplash.com/s/photos/mountain');
     expect(parsed?.items).toHaveLength(2);
     expect(parsed?.items[0]?.url).toContain('photo-a');

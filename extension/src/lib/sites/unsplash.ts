@@ -84,10 +84,18 @@ function textOf(el: Element | null): string {
 }
 
 function authorOf(card: Element): string | null {
-  const link = card.querySelector('a[href^="/@"], a[href*="unsplash.com/@"], [data-testid="user-name"]');
-  if (!link) return null;
-  const name = textOf(link);
-  return name || null;
+  for (const link of Array.from(
+    card.querySelectorAll('a[href^="/@"], a[href*="unsplash.com/@"], [data-testid="user-name"]'),
+  )) {
+    const name = textOf(link);
+    if (name) return name;
+    const title = (link.getAttribute('title') ?? '').trim();
+    if (title) return title;
+    const alt = (link.querySelector('img')?.getAttribute('alt') ?? '').trim();
+    const match = alt.match(/^Go to (.+?)'s profile$/i);
+    if (match) return match[1].trim();
+  }
+  return null;
 }
 
 function sourceUrlOf(card: Element, base: string): string | null {
@@ -144,10 +152,22 @@ function isAdCard(card: Element): boolean {
   return Boolean(card.querySelector('a[href*="istockphoto.com"], a[href*="gettyimages"], [data-testid*="istock"]'));
 }
 
+function hasUnsplashImage(root: Element): boolean {
+  return Boolean(root.querySelector('img[src*="unsplash.com"], img[srcset*="unsplash.com"]'));
+}
+
 function mainScope(doc: Document): Element {
-  const modal = doc.querySelector('[role="dialog"], [data-testid="photo-modal"]');
-  if (modal) return modal;
-  return doc.querySelector('main') ?? doc.body;
+  // Cookie 同意弹层也是 [role=dialog]，必须只认真正含作品图的照片弹层。
+  for (const modal of Array.from(
+    doc.querySelectorAll('[data-testid="photo-modal"], [role="dialog"]'),
+  )) {
+    if (hasUnsplashImage(modal)) return modal;
+  }
+  const route = doc.querySelector('[data-testid="photos-route"]');
+  if (route) return route;
+  const main = doc.querySelector('main');
+  if (main && hasUnsplashImage(main)) return main;
+  return doc.body;
 }
 
 /** 解析页面上的作品图；照片页最多返回 1 张。 */
@@ -193,7 +213,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
     const author = best.author ?? authorOf(scope);
     return {
       kind,
-      items: [{ ...best, sourceUrl: best.sourceUrl ?? canonical }],
+      items: [{ ...best, sourceUrl: canonical }],
       title,
       author,
       description: textOf(scope.querySelector('figcaption, [data-testid="photo-description"]')),
@@ -202,8 +222,13 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
 
   const items: UnsplashItem[] = [];
   const seen = new Set<string>();
-  for (const card of Array.from(scope.querySelectorAll('figure'))) {
+  // 真实站点的瀑布流 figure 不在 <main> 内（data-testid=asset-grid-masonry-figure），
+  // 合集/搜索页直接扫 body，再用卡片必须带 /photos/ 链接来排除导航与推荐。
+  const galleryScope = doc.body;
+  for (const card of Array.from(galleryScope.querySelectorAll('figure'))) {
+    if (card.closest('header, nav, footer')) continue;
     if (isAdCard(card)) continue;
+    if (!card.querySelector('a[href*="/photos/"]')) continue;
     const img = card.querySelector('img');
     if (!img) continue;
     const item = toItem(img, card, pageUrl);
