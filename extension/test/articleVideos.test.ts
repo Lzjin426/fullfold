@@ -4,12 +4,16 @@ import { extractArticleFromHtml, extractArticleFromLiveDocument, VIDEO_PLACEHOLD
 import {
   ARTICLE_VIDEO_MIN_PROTOCOL,
   articleFullySaved,
+  articleResultDetail,
   articleResultMessage,
-  articleVideoSuffix,
   articleVideosEnabled,
   captureArticleWithVideos,
+  captureReportCounts,
+  captureReportMessage,
   planArticleVideos,
   type ArticleFlowDeps,
+  type ArticleSaveSummary,
+  type SentArticle,
 } from '../src/lib/articleVideos';
 import { createDiagLogger, type DiagEntry, type DiagSink } from '../src/lib/diagLog';
 import { clampVideoMeta, mergeVideoCandidates, type MergeResult } from '../src/lib/video';
@@ -432,6 +436,10 @@ function report(items: string[], duplicates = 0): CaptureReport {
   return { accepted: items.length, duplicates, failed: [], items };
 }
 
+function sent(items: string[], duplicates = 0, imagesSent = 0): SentArticle {
+  return { report: report(items, duplicates), imagesSent };
+}
+
 function selectionPage(videoSlots: Array<{ src: string }>) {
   return {
     url: PAGE_URL,
@@ -491,7 +499,7 @@ function flowDeps(overrides: Partial<ArticleFlowDeps> = {}): FlowMocks {
         },
       },
     })),
-    sendArticle: vi.fn(async () => report(['cap_new'])),
+    sendArticle: vi.fn(async () => sent(['cap_new'])),
     discover: vi.fn(async () => merged(['https://cdn.example.com/a.mp4'])),
     prefetchVideos: vi.fn(async (requests: unknown[]) => ({
       ok: true as const,
@@ -596,7 +604,7 @@ describe('保存整页时附带视频', () => {
     expect(deps.discardVideos).not.toHaveBeenCalled();
     expect(result.videos).toEqual({ articleExists: false, dispatched: 1, unsaved: 1 });
     expect(result.probeFailed).toBe(false);
-    expect(articleVideoSuffix(result.videos!)).toBe('，1 个视频正在写入文章，1 个视频未保存');
+    expect(articleResultMessage('整页', result)).toBe('整页：新增 1，视频写入中 1，视频未保存 1');
   });
 
   it('不等上传结束（后台保存）时视频还在写入，不算完全保存', async () => {
@@ -618,7 +626,7 @@ describe('保存整页时附带视频', () => {
       deps.commitVideos.mock.invocationCallOrder[0],
     );
     expect(articleFullySaved(result.videos)).toBe(true);
-    expect(articleVideoSuffix(result.videos!)).toBe('，1 个视频已写入，1 个视频未保存');
+    expect(articleResultMessage('整页', result)).toBe('整页：新增 1，视频 1，视频未保存 1');
   });
 
   it('等上传结束：有视频写入失败或超时未完成时不算完全保存', async () => {
@@ -626,13 +634,13 @@ describe('保存整页时附带视频', () => {
     const failedResult = await captureArticleWithVideos(failed);
     if (failedResult.kind !== 'saved') throw new Error('应为 saved');
     expect(articleFullySaved(failedResult.videos)).toBe(false);
-    expect(articleVideoSuffix(failedResult.videos!)).toBe('，1 个视频写入失败，1 个视频未保存');
+    expect(articleResultDetail(failedResult)).toBe('新增 1，视频失败 1，视频未保存 1');
 
     const slow = flowDeps({ awaitVideosWritten: vi.fn(async () => ({ written: 0, failed: 0, unfinished: 1 })) });
     const slowResult = await captureArticleWithVideos(slow);
     if (slowResult.kind !== 'saved') throw new Error('应为 saved');
     expect(articleFullySaved(slowResult.videos)).toBe(false);
-    expect(articleVideoSuffix(slowResult.videos!)).toContain('1 个视频仍在写入');
+    expect(articleResultDetail(slowResult)).toBe('新增 1，视频写入中 1，视频未保存 1');
   });
 
   it('等待上传结果抛错时按「仍在写入」处理，文章结果不受影响', async () => {
@@ -714,7 +722,7 @@ describe('保存整页时附带视频', () => {
     if (result.kind !== 'saved') return;
     expect(result.report.items).toEqual(['cap_new']);
     expect(result.videos).toEqual({ articleExists: false, dispatched: 0, unsaved: 2 });
-    expect(articleVideoSuffix(result.videos!)).toBe('，2 个视频未保存');
+    expect(articleResultDetail(result)).toBe('新增 1，视频未保存 2');
     expect(deps.discardVideos).toHaveBeenCalledWith(['j0']);
     await logger.flushed();
     const failed = entries.find((entry) => entry.event === 'article_video.failed');
@@ -730,14 +738,14 @@ describe('保存整页时附带视频', () => {
   });
 
   it('文章去重命中（没有新 ID）时丢弃已下载的视频，提示文章已存在', async () => {
-    const deps = flowDeps({ sendArticle: vi.fn(async () => report([], 1)) });
+    const deps = flowDeps({ sendArticle: vi.fn(async () => sent([], 1, 3)) });
     const result = await captureArticleWithVideos(deps);
     expect(result.kind).toBe('saved');
     if (result.kind !== 'saved') return;
     expect(deps.commitVideos).not.toHaveBeenCalled();
     expect(deps.discardVideos).toHaveBeenCalledWith(['j0']);
     expect(result.videos).toEqual({ articleExists: true, dispatched: 0, unsaved: 0 });
-    expect(articleResultMessage('整页', result.report, result.videos)).toBe('整页：文章已存在');
+    expect(articleResultMessage('整页', result)).toBe('整页：文章已存在');
   });
 
   it('桌面端 protocol < 3 时不插占位、不发视频', async () => {
@@ -780,7 +788,7 @@ describe('保存整页时附带视频', () => {
     expect(result.kind).toBe('saved');
     if (result.kind !== 'saved') return;
     expect(result.probeFailed).toBe(true);
-    expect(articleResultMessage('整页', result.report, result.videos, '，', result.probeFailed)).toBe(
+    expect(articleResultMessage('整页', result)).toBe(
       '整页：新增 1，未附带视频（没探测到桌面端版本，可重试）',
     );
     await logger.flushed();
@@ -817,5 +825,109 @@ describe('保存整页时附带视频', () => {
     expect(result).toEqual({ kind: 'extract_failed', error: '当前页面没有选中内容。', noSelection: true });
     expect(deps.prefetchVideos).not.toHaveBeenCalled();
     expect(deps.sendArticle).not.toHaveBeenCalled();
+  });
+});
+
+describe('文章保存结果文案：统一为「名称 数量」', () => {
+  function summary(overrides: Partial<ArticleSaveSummary> = {}): ArticleSaveSummary {
+    return { report: report(['cap_new']), imagesSent: 0, videos: null, probeFailed: false, ...overrides };
+  }
+
+  function failedImages(count: number): CaptureReport['failed'] {
+    return Array.from({ length: count }, (_, i) => ({ url: `https://example.com/${i}.jpg`, reason: 'http_404' }));
+  }
+
+  it('各项为 0 时只显示「新增 N」', () => {
+    expect(articleResultMessage('已保存文章', summary())).toBe('已保存文章：新增 1');
+    const unchanged = summary({ videos: { articleExists: false, dispatched: 0, unsaved: 0 } });
+    expect(articleResultDetail(unchanged)).toBe('新增 1');
+  });
+
+  it('图片数 = 发出的图片数 − 失败数，失败的单列「图片失败 N」', () => {
+    expect(articleResultDetail(summary({ imagesSent: 3 }))).toBe('新增 1，图片 3');
+    const partial = summary({ imagesSent: 3, report: { ...report(['cap_new']), failed: failedImages(1) } });
+    expect(articleResultDetail(partial)).toBe('新增 1，图片 2，图片失败 1');
+    const allFailed = summary({ imagesSent: 2, report: { ...report(['cap_new']), failed: failedImages(2) } });
+    expect(articleResultDetail(allFailed)).toBe('新增 1，图片失败 2');
+  });
+
+  it('失败数多于发出数时图片数不为负', () => {
+    const odd = summary({ imagesSent: 1, report: { ...report(['cap_new']), failed: failedImages(2) } });
+    expect(articleResultDetail(odd)).toBe('新增 1，图片失败 2');
+  });
+
+  it('文章没有新建（去重且未带视频）时不计图片', () => {
+    expect(articleResultDetail(summary({ report: report([], 1), imagesSent: 3 }))).toBe('新增 0，重复 1');
+  });
+
+  it('有 settled：写入、写入中、失败、未保存依次列出', () => {
+    const videos = {
+      articleExists: false,
+      dispatched: 4,
+      unsaved: 1,
+      settled: { written: 2, failed: 1, unfinished: 1 },
+    };
+    const partial = summary({ imagesSent: 3, report: { ...report(['cap_new']), failed: failedImages(1) }, videos });
+    expect(articleResultMessage('已保存文章', partial)).toBe(
+      '已保存文章：新增 1，图片 2，图片失败 1，视频 2，视频写入中 1，视频失败 1，视频未保存 1',
+    );
+  });
+
+  it('有 settled 时「视频写入中」取 unfinished，不看 dispatched', () => {
+    const videos = { articleExists: false, dispatched: 2, unsaved: 0, settled: { written: 2, failed: 0, unfinished: 0 } };
+    expect(articleResultDetail(summary({ imagesSent: 3, videos }))).toBe('新增 1，图片 3，视频 2');
+  });
+
+  it('没有 settled（后台不等结果）时交出去的视频都算「视频写入中」', () => {
+    const videos = { articleExists: false, dispatched: 2, unsaved: 1 };
+    expect(articleResultDetail(summary({ imagesSent: 1, videos }))).toBe('新增 1，图片 1，视频写入中 2，视频未保存 1');
+  });
+
+  it('joiner 用 「 · 」 时各项都用它连接', () => {
+    const videos = { articleExists: false, dispatched: 1, unsaved: 1, settled: { written: 1, failed: 0, unfinished: 0 } };
+    const partial = summary({ imagesSent: 2, report: { ...report(['cap_new']), failed: failedImages(1) }, videos });
+    expect(articleResultDetail(partial, ' · ')).toBe('新增 1 · 图片 1 · 图片失败 1 · 视频 1 · 视频未保存 1');
+  });
+
+  it('不再出现「N 个视频」的写法', () => {
+    const videos = { articleExists: false, dispatched: 3, unsaved: 2, settled: { written: 1, failed: 1, unfinished: 1 } };
+    expect(articleResultDetail(summary({ imagesSent: 2, videos }))).not.toMatch(/\d+ 个视频/);
+  });
+
+  it('文章已存在时只说「文章已存在」，不列任何数量', () => {
+    const videos = { articleExists: true, dispatched: 0, unsaved: 0 };
+    const duplicate = summary({ report: report([], 1), imagesSent: 3, videos });
+    expect(articleResultMessage('已保存文章', duplicate)).toBe('已保存文章：文章已存在');
+    expect(articleResultDetail(duplicate, ' · ')).toBe('文章已存在');
+  });
+
+  it('没探测到桌面端版本：说明接在数量项之后（两种 joiner 都用「，」接）', () => {
+    const probe = summary({ imagesSent: 2, probeFailed: true });
+    expect(articleResultDetail(probe)).toBe('新增 1，图片 2，未附带视频（没探测到桌面端版本，可重试）');
+    expect(articleResultDetail(probe, ' · ')).toBe('新增 1 · 图片 2，未附带视频（没探测到桌面端版本，可重试）');
+  });
+
+  it('流程把 sendArticle 带回的图片数传到结果里', async () => {
+    const deps = flowDeps({
+      sendArticle: vi.fn(async () => ({ report: { ...report(['cap_new']), failed: failedImages(1) }, imagesSent: 4 })),
+      awaitVideosWritten: vi.fn(async () => ({ written: 1, failed: 0, unfinished: 0 })),
+    });
+    const result = await captureArticleWithVideos(deps);
+    if (result.kind !== 'saved') throw new Error('应为 saved');
+    expect(result.imagesSent).toBe(4);
+    expect(articleResultMessage('已保存文章', result)).toBe(
+      '已保存文章：新增 1，图片 3，图片失败 1，视频 1，视频未保存 1',
+    );
+  });
+});
+
+describe('通用保存数量项（图片等非文章路径）', () => {
+  it('仍为「新增 N」「重复 N」「失败 N」，不带图片项', () => {
+    const plain = { accepted: 2, duplicates: 0, failed: [], items: ['a', 'b'] };
+    expect(captureReportCounts(plain)).toBe('新增 2');
+    const mixed = { accepted: 1, duplicates: 2, failed: [{ url: 'u', reason: 'r' }], items: ['a'] };
+    expect(captureReportCounts(mixed)).toBe('新增 1，重复 2，失败 1');
+    expect(captureReportCounts(mixed, ' · ')).toBe('新增 1 · 重复 2 · 失败 1');
+    expect(captureReportMessage('已存入 Fullfold', mixed)).toBe('已存入 Fullfold：新增 1，重复 2，失败 1');
   });
 });

@@ -5,7 +5,7 @@
  * 3. 视频都下到了再 POST /v1/capture 保存文章，拿到文章 ID（report.items[0]）；
  * 4. 最后把暂存的视频 POST /v1/capture/video，meta 带 attach_to / slot / name，
  *    桌面端把视频存进文章目录并替换对应占位。
- * 下不了的视频（HLS、配不上地址的 blob:、体积超限）不算失败，保留占位并计入「N 个视频未保存」。
+ * 下不了的视频（HLS、配不上地址的 blob:、体积超限）不算失败，保留占位并计入「视频未保存 N」。
  */
 
 import type { ArticleVideoSlot, ExtractedArticle } from './article';
@@ -310,56 +310,81 @@ async function discardQuietly(jobIds: string[], deps: ArticleVideoDeps): Promise
   await deps.discardVideos(jobIds).catch(() => {});
 }
 
-/** 附在文章保存提示后面的视频说明，如「，1 个视频正在写入文章，2 个视频未保存」 */
-export function articleVideoSuffix(outcome: ArticleVideoOutcome): string {
-  if (outcome.articleExists) return '';
-  let suffix = '';
-  const settled = outcome.settled;
-  if (settled) {
-    if (settled.written > 0) suffix += `，${settled.written} 个视频已写入`;
-    if (settled.failed > 0) suffix += `，${settled.failed} 个视频写入失败`;
-    if (settled.unfinished > 0) suffix += `，${settled.unfinished} 个视频仍在写入`;
-  } else if (outcome.dispatched > 0) {
-    suffix += `，${outcome.dispatched} 个视频正在写入文章`;
-  }
-  if (outcome.unsaved > 0) suffix += `，${outcome.unsaved} 个视频未保存`;
-  return suffix;
-}
-
-/** 保存结果文案（图片、选区、文章通用）：「label：新增 N，重复 N，失败 N」 */
-export function captureReportMessage(label: string, report: CaptureReport, joiner = '，'): string {
-  return `${label}：${reportCounts(report, joiner)}`;
-}
-
-function reportCounts(report: CaptureReport, joiner: string): string {
+/** 各类保存结果开头共用的数量项：「新增 N」始终列出，「重复 N」非 0 才列 */
+function acceptedCounts(report: CaptureReport): string[] {
   const parts = [`新增 ${report.accepted}`];
   if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
+  return parts;
+}
+
+/** 保存结果的通用数量项（图片、选区、文章通用）：「新增 N」，非 0 时再加「重复 N」「失败 N」 */
+export function captureReportCounts(report: CaptureReport, joiner = '，'): string {
+  const parts = acceptedCounts(report);
   if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
   return parts.join(joiner);
 }
 
-/** 文章保存结果文案：去重命中时只说「文章已存在」，否则沿用「新增/重复/失败」并附视频说明 */
-export function articleResultMessage(
-  label: string,
-  report: CaptureReport,
-  videos: ArticleVideoOutcome | null,
-  joiner = '，',
-  probeFailed = false,
-): string {
-  return `${label}：${articleResultDetail(report, videos, joiner, probeFailed)}`;
+/** 保存结果文案（图片、选区、文章通用）：「label：新增 N，重复 N，失败 N」 */
+export function captureReportMessage(label: string, report: CaptureReport, joiner = '，'): string {
+  return `${label}：${captureReportCounts(report, joiner)}`;
+}
+
+/** 发送文章后带回的结果：桌面端报告与发出的图片数（文章载荷 images 的长度） */
+export interface SentArticle {
+  report: CaptureReport;
+  imagesSent: number;
+}
+
+/** 生成文章保存提示所需的全部信息 */
+export interface ArticleSaveSummary extends SentArticle {
+  videos: ArticleVideoOutcome | null;
+  /** 没探测到桌面端协议版本，因此没有附带视频 */
+  probeFailed: boolean;
+}
+
+/** 视频的数量项：「视频 N」「视频写入中 N」「视频失败 N」「视频未保存 N」，为 0 的不列 */
+function articleVideoCounts(outcome: ArticleVideoOutcome): string[] {
+  const settled = outcome.settled;
+  // 不等上传结果（后台保存）时，交出去的视频都还在写入
+  const written = settled?.written ?? 0;
+  const writing = settled ? settled.unfinished : outcome.dispatched;
+  const failed = settled?.failed ?? 0;
+  const parts: string[] = [];
+  if (written > 0) parts.push(`视频 ${written}`);
+  if (writing > 0) parts.push(`视频写入中 ${writing}`);
+  if (failed > 0) parts.push(`视频失败 ${failed}`);
+  if (outcome.unsaved > 0) parts.push(`视频未保存 ${outcome.unsaved}`);
+  return parts;
+}
+
+/**
+ * 文章的数量项：「新增 N」「重复 N」「图片 N」「图片失败 N」再接视频各项，为 0 的不列（「新增 N」始终列出）。
+ * 文章场景里 report.failed 就是没存下来的图片；存下的图片数 = 发出的图片数 − 失败数。
+ */
+function articleCounts(summary: ArticleSaveSummary): string[] {
+  const { report, videos } = summary;
+  const imagesFailed = report.failed.length;
+  // 去重命中时桌面端没有新建文章，发出的图片一张也没存
+  const articleCreated = report.accepted > 0;
+  const imagesSaved = articleCreated ? Math.max(0, summary.imagesSent - imagesFailed) : 0;
+  const parts = acceptedCounts(report);
+  if (imagesSaved > 0) parts.push(`图片 ${imagesSaved}`);
+  if (imagesFailed > 0) parts.push(`图片失败 ${imagesFailed}`);
+  if (videos) parts.push(...articleVideoCounts(videos));
+  return parts;
+}
+
+/** 文章保存结果文案：「label：新增 1，图片 3，视频 2」；去重命中时为「label：文章已存在」 */
+export function articleResultMessage(label: string, summary: ArticleSaveSummary, joiner = '，'): string {
+  return `${label}：${articleResultDetail(summary, joiner)}`;
 }
 
 /** `articleResultMessage` 去掉「label：」前缀的部分，供标题与说明分开显示的提示卡使用 */
-export function articleResultDetail(
-  report: CaptureReport,
-  videos: ArticleVideoOutcome | null,
-  joiner = '，',
-  probeFailed = false,
-): string {
-  if (videos?.articleExists) return '文章已存在';
-  const suffix = videos ? articleVideoSuffix(videos) : '';
-  const probeNote = probeFailed ? '，未附带视频（没探测到桌面端版本，可重试）' : '';
-  return `${reportCounts(report, joiner)}${suffix}${probeNote}`;
+export function articleResultDetail(summary: ArticleSaveSummary, joiner = '，'): string {
+  if (summary.videos?.articleExists) return '文章已存在';
+  const counts = articleCounts(summary).join(joiner);
+  const probeNote = summary.probeFailed ? '，未附带视频（没探测到桌面端版本，可重试）' : '';
+  return `${counts}${probeNote}`;
 }
 
 /** 整页（LivePageExtractOutput）与选区（LiveSelectionExtractOutput）提取结果的共同形状 */
@@ -374,8 +399,8 @@ export interface ArticleFlowDeps extends ArticleVideoDeps {
   probeProtocol(): Promise<number | null>;
   /** 提取整页或选区；选区已失效时失败分支带 `noSelection: true` */
   extract(videoPlaceholders: boolean): Promise<ArticleFlowPage>;
-  /** 发送文章；已送达返回报告，进离线队列或失败返回 null（提示由实现自行给出） */
-  sendArticle(article: ExtractedArticle, page: { url: string; title: string }): Promise<CaptureReport | null>;
+  /** 发送文章；已送达返回报告与发出的图片数，进离线队列或失败返回 null（提示由实现自行给出） */
+  sendArticle(article: ExtractedArticle, page: { url: string; title: string }): Promise<SentArticle | null>;
 }
 
 export type ArticleFlowResult =
@@ -384,13 +409,7 @@ export type ArticleFlowResult =
   /** 视频没能下载完，文章也没有保存 */
   | { kind: 'video_failed'; message: string }
   | { kind: 'not_saved' }
-  | {
-      kind: 'saved';
-      report: CaptureReport;
-      videos: ArticleVideoOutcome | null;
-      /** 没探测到桌面端协议版本，因此没有附带视频 */
-      probeFailed: boolean;
-    };
+  | ({ kind: 'saved' } & ArticleSaveSummary);
 
 const PROBE_ATTEMPTS = 2;
 
@@ -425,9 +444,9 @@ export async function captureArticleWithVideos(deps: ArticleFlowDeps): Promise<A
   const article = page.extraction.article;
 
   if (!enabled) {
-    const report = await deps.sendArticle(article, page);
-    if (!report) return { kind: 'not_saved' };
-    return { kind: 'saved', report, videos: null, probeFailed: protocol === null };
+    const sent = await deps.sendArticle(article, page);
+    if (!sent) return { kind: 'not_saved' };
+    return { kind: 'saved', ...sent, videos: null, probeFailed: protocol === null };
   }
 
   const prefetched = await prefetchArticleVideos(
@@ -441,18 +460,18 @@ export async function captureArticleWithVideos(deps: ArticleFlowDeps): Promise<A
   );
   if (!prefetched.ok) return { kind: 'video_failed', message: prefetched.message };
 
-  let report: CaptureReport | null;
+  let sent: SentArticle | null;
   try {
-    report = await deps.sendArticle(article, page);
+    sent = await deps.sendArticle(article, page);
   } catch (error) {
     await discardQuietly(prefetched.jobIds, deps);
     throw error;
   }
-  if (!report) {
+  if (!sent) {
     await discardQuietly(prefetched.jobIds, deps);
     return { kind: 'not_saved' };
   }
 
-  const videos = await commitArticleVideos(report, prefetched, deps);
-  return { kind: 'saved', report, videos, probeFailed: false };
+  const videos = await commitArticleVideos(sent.report, prefetched, deps);
+  return { kind: 'saved', ...sent, videos, probeFailed: false };
 }

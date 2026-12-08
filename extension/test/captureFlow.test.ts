@@ -56,6 +56,21 @@ describe('deliverCapture：后台保存投递', () => {
     expect(tabId).toBe(42);
   });
 
+  it('成功文案仍为「新增 / 重复 / 失败」，提示卡用「 · 」、日志用「，」', async () => {
+    const { deps, announce } = makeDeps({
+      sendCapture: async () => ({
+        ok: true,
+        report: { accepted: 1, duplicates: 2, failed: [{ url: 'u', reason: 'r' }], items: ['a'] },
+      }),
+    });
+
+    await deliverCapture(payload, '已存入 Fullfold', 42, deps);
+
+    const [notice, detail] = announce.mock.calls[0]!;
+    expect(detail).toBe('已存入 Fullfold：新增 1，重复 2，失败 1。');
+    expect((notice as { sub?: string }).sub).toBe('新增 1 · 重复 2 · 失败 1，可在桌面端收件箱查看。');
+  });
+
   it('桌面端未运行时暂存离线队列：走警告态并保留 tabId', async () => {
     const { deps, announce, enqueueOffline } = makeDeps({
       probeBridge: async () => ({ ok: false }),

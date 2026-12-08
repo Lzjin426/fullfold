@@ -6,8 +6,10 @@ import {
   articleFullySaved,
   articleResultDetail,
   captureArticleWithVideos,
+  captureReportCounts,
   type ArticleFlowDeps,
   type ArticleFlowResult,
+  type SentArticle,
 } from '../lib/articleVideos';
 import { chromeLocalDiagStore, createDiagLogger, relaySink, storeSink } from '../lib/diagLog';
 import { discoverArticleVideos } from '../lib/videoDiscover';
@@ -1045,10 +1047,7 @@ async function doCapture(
 
   const report = result.report;
   if (options.deferSuccess) return { outcome: 'saved', report };
-  const parts = [`新增 ${report.accepted}`];
-  if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
-  if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
-  setOp({ type: 'success', title: label, detail: `${parts.join(' · ')}，已写入 Fullfold。` }, 6500);
+  setOp({ type: 'success', title: label, detail: `${captureReportCounts(report, ' · ')}，已写入 Fullfold。` }, 6500);
   await showSavedState();
   return { outcome: 'saved', report };
 }
@@ -1115,6 +1114,7 @@ async function handleSaveImages(): Promise<void> {
 
 /**
  * 把提取好的文章（整页或选区）构建为载荷、本地化配图并发送。
+ * 已送达返回报告与发出的图片数；进离线队列或失败返回 null（提示已由 doCapture 给出）。
  */
 async function sendExtractedArticle(
   article: ExtractedArticle,
@@ -1122,7 +1122,7 @@ async function sendExtractedArticle(
   tab: chrome.tabs.Tab,
   label: string,
   options: CaptureUiOptions = {},
-): Promise<CaptureResult> {
+): Promise<SentArticle | null> {
   const rawPayload = buildExtractedArticlePayload(article, page, tab, currentCaptureOptions());
 
   let finalPayload = rawPayload;
@@ -1144,7 +1144,9 @@ async function sendExtractedArticle(
     });
     finalPayload = enriched.payload;
   }
-  return doCapture(finalPayload, label, options);
+  const { report } = await doCapture(finalPayload, label, options);
+  if (!report) return null;
+  return { report, imagesSent: finalPayload.images.length };
 }
 
 function warnUnsupportedPage(): void {
@@ -1252,10 +1254,7 @@ async function saveArticleWithVideos(
     extract: spec.extract,
     appendUnplacedVideos: spec.appendUnplacedVideos,
     // 成功状态等视频也写完再显示，免得视频还在传就显示已保存
-    sendArticle: async (article, page) => {
-      const sent = await sendExtractedArticle(article, page, tab, label, { deferSuccess: true });
-      return sent.report ?? null;
-    },
+    sendArticle: (article, page) => sendExtractedArticle(article, page, tab, label, { deferSuccess: true }),
     discover: (pageUrl, slots) => {
       showProgress('正在查找页面视频…');
       return discoverArticleVideos(tabId, pageUrl, articleVideoLogger, slots);
@@ -1276,7 +1275,7 @@ async function saveArticleWithVideos(
   }
   if (result.kind !== 'saved') return result;
 
-  const detail = articleResultDetail(result.report, result.videos, ' · ', result.probeFailed);
+  const detail = articleResultDetail(result, ' · ');
   await showSavedState();
   if (!articleFullySaved(result.videos)) {
     // 文章在库里，但有视频没写进去：保持警告态，不显示绿色成功

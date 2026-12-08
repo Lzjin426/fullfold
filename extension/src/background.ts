@@ -29,6 +29,7 @@ import {
   captureArticleWithVideos,
   type ArticleFlowDeps,
   type ArticleFlowResult,
+  type SentArticle,
 } from './lib/articleVideos';
 import { discoverArticleVideos } from './lib/videoDiscover';
 import {
@@ -293,12 +294,14 @@ async function sendExtractedArticle(
   tab: chrome.tabs.Tab,
   label: string,
   options: { deferSuccess?: boolean } = {},
-): Promise<CaptureReport | null> {
+): Promise<SentArticle | null> {
   const tabId = tab.id ?? null;
   const rawPayload = buildExtractedArticlePayload(article, page, tab);
   await showSaving(`正在本地化 ${rawPayload.images.length} 张配图与快照…`, tabId);
   const { payload } = await enrichPayloadWithImageBytes(rawPayload, rawPayload.source.url);
-  return sendOrQueue(payload, label, tabId, options);
+  const report = await sendOrQueue(payload, label, tabId, options);
+  if (!report) return null;
+  return { report, imagesSent: payload.images.length };
 }
 
 /**
@@ -331,8 +334,8 @@ async function saveArticleWithVideos(
   }
   if (result.kind !== 'saved') return result;
 
-  const message = articleResultMessage(label, result.report, result.videos, '，', result.probeFailed);
-  const detail = articleResultDetail(result.report, result.videos, ' · ', result.probeFailed);
+  const message = articleResultMessage(label, result, '，');
+  const detail = articleResultDetail(result, ' · ');
   // 后台不等视频写完：还有视频在写入时只给进行中提示，写完后由 videoHooks 报最终结果，绝不提前显示绿色成功
   const fullySaved = articleFullySaved(result.videos);
   const notice: Notice = fullySaved
