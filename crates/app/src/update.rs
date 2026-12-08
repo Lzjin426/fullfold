@@ -1117,7 +1117,11 @@ mod tests {
                 while !stop_thread.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // macOS/BSD 上 accept() 出来的连接会继承 listener 的 O_NONBLOCK，
+                            // 不切回阻塞态会导致 read_line 立刻 WouldBlock 断连。
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
                             serve(&mut stream, &routes);
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
