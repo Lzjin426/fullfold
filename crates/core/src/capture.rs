@@ -49,7 +49,48 @@ pub(crate) fn resolve_image(
             }
         }
     }
-    download_image(&image.url, referer)
+    let referer = effective_referer(&image.url, referer);
+    download_image(&image.url, referer.as_deref())
+}
+
+/// 防盗链图床的 Referer 兜底：来源页是 b23.tv / t.bilibili.com / 空值时，
+/// 仍给图床一个可用的主站 Referer，避免回退下载 403。
+pub(crate) fn effective_referer(image_url: &str, page_referer: Option<&str>) -> Option<String> {
+    let host = Url::parse(image_url)
+        .ok()
+        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()));
+    if let Some(host) = host {
+        let fixed = if host.ends_with("hdslb.com")
+            || host.ends_with("biliimg.com")
+            || host.ends_with("bilivideo.com")
+        {
+            Some("https://www.bilibili.com/")
+        } else if host.ends_with("xhscdn.com") || host.ends_with("xiaohongshu.com") {
+            Some("https://www.xiaohongshu.com/")
+        } else if host.ends_with("qpic.cn") || host.ends_with("qlogo.cn") {
+            Some("https://mp.weixin.qq.com/")
+        } else if host.ends_with("zhimg.com") {
+            Some("https://www.zhihu.com/")
+        } else if host.ends_with("twimg.com") {
+            Some("https://x.com/")
+        } else if host.ends_with("unsplash.com") {
+            Some("https://unsplash.com/")
+        } else {
+            None
+        };
+        if let Some(referer) = fixed {
+            return Some(referer.to_string());
+        }
+    }
+    page_referer
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| {
+            Url::parse(value)
+                .map(|url| matches!(url.scheme(), "http" | "https"))
+                .unwrap_or(false)
+        })
+        .map(ToOwned::to_owned)
 }
 
 /// 解码扩展传来的 Base64（支持裸 Base64 或 `data:image/...;base64,...`）。
@@ -204,5 +245,38 @@ fn image_ext(format: ImageFormat) -> Option<&'static str> {
         ImageFormat::Tiff => Some("tiff"),
         ImageFormat::Ico => Some("ico"),
         _ => None,
+    }
+}
+
+
+#[cfg(test)]
+mod referer_tests {
+    use super::effective_referer;
+
+    #[test]
+    fn hotlink_hosts_get_a_stable_primary_referer() {
+        assert_eq!(
+            effective_referer("https://i0.hdslb.com/bfs/archive/a.jpg", Some("https://b23.tv/x"))
+                .as_deref(),
+            Some("https://www.bilibili.com/")
+        );
+        assert_eq!(
+            effective_referer("https://sns-img-qc.xhscdn.com/a.jpg", None).as_deref(),
+            Some("https://www.xiaohongshu.com/")
+        );
+    }
+
+    #[test]
+    fn other_hosts_keep_a_valid_page_referer() {
+        assert_eq!(
+            effective_referer("https://example.com/a.jpg", Some("https://example.com/post"))
+                .as_deref(),
+            Some("https://example.com/post")
+        );
+        assert_eq!(
+            effective_referer("https://example.com/a.jpg", Some("not a url")),
+            None
+        );
+        assert_eq!(effective_referer("https://example.com/a.jpg", Some("  ")), None);
     }
 }

@@ -1156,6 +1156,8 @@ mod tests {
                 url: "https://cdn.example.com/a.png".into(),
                 alt: "图A".into(),
                 data_base64: Some(png_b64.into()),
+                author: None,
+                source_url: None,
                 ..Default::default()
             }],
             article: Some(CaptureArticle {

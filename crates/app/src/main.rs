@@ -5113,12 +5113,21 @@ pub(crate) fn site_name(url: Option<&str>) -> Option<String> {
         .split(':')
         .next()
         .unwrap_or("");
-    let host = host.trim_start_matches("www.");
+    let host = host.trim_start_matches("www.").to_ascii_lowercase();
     if host.is_empty() {
-        None
-    } else {
-        Some(host.to_string())
+        return None;
     }
+    // 全软件统一来源标：列表卡、瀑布流、图片详情与阅读区共用这一份白名单。
+    // 只认正文主域，developer.x.com / help.x.com / live.bilibili.com 等保持原主机名。
+    let brand = match host.as_str() {
+        "x.com" | "mobile.x.com" | "pro.x.com" | "twitter.com" | "mobile.twitter.com" => "X",
+        "unsplash.com" | "images.unsplash.com" | "plus.unsplash.com" => "Unsplash",
+        "xiaohongshu.com" | "xhslink.com" => "小红书",
+        "bilibili.com" | "m.bilibili.com" | "t.bilibili.com" | "space.bilibili.com"
+        | "b23.tv" => "哔哩哔哩",
+        _ => return Some(host),
+    };
+    Some(brand.to_string())
 }
 
 /// 把正文 Markdown 中的本地图片目的地（`files/...`）改成绝对 `file:///` 路径。
