@@ -49,6 +49,8 @@ pub enum ItemKind {
     Image,
     /// 文章。
     Article,
+    /// 本地视频；网格与缩略图使用封面帧 `files/poster.jpg`。
+    Video,
 }
 
 impl ItemKind {
@@ -57,6 +59,7 @@ impl ItemKind {
         match self {
             ItemKind::Image => "image",
             ItemKind::Article => "article",
+            ItemKind::Video => "video",
         }
     }
 
@@ -64,6 +67,7 @@ impl ItemKind {
     pub(crate) fn from_json(value: Option<&str>) -> Self {
         match value {
             Some("article") => ItemKind::Article,
+            Some("video") => ItemKind::Video,
             _ => ItemKind::Image,
         }
     }
@@ -73,7 +77,7 @@ impl ItemKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScopeFilter {
-    /// 图库：全部图片素材（`kind == Image`）。
+    /// 图库：全部图片与视频素材（`kind` 为 `Image` 或 `Video`）。
     #[default]
     Gallery,
     /// 网页剪藏：全部网页文章（`kind == Article`）。
@@ -196,6 +200,8 @@ pub struct ItemSummary {
     pub excerpt: Option<String>,
     /// 预计阅读分钟数；图片为 0。
     pub reading_min: u32,
+    /// 视频时长，毫秒；图片与文章为 0。
+    pub duration_ms: u64,
     /// 是否已读。
     pub read: bool,
     /// 划词高亮条数。
@@ -251,6 +257,8 @@ pub struct Item {
     pub excerpt: Option<String>,
     /// 预计阅读分钟数；图片为 0。
     pub reading_min: u32,
+    /// 视频时长，毫秒；图片与文章为 0。
+    pub duration_ms: u64,
     /// 文章封面相对路径，例如 `files/cover.jpg`。
     pub cover: Option<String>,
     /// 是否已读。
@@ -331,7 +339,7 @@ pub struct Filter {
     pub exts: Vec<String>,
     /// 空间范围过滤（图库 vs 网页剪藏）；`None` 表示全部。
     pub scope: Option<ScopeFilter>,
-    /// 按内容类型过滤（图片 / 文章）；`None` 表示全部。
+    /// 按内容类型过滤（图片 / 文章 / 视频）；`None` 表示全部。
     pub kind: Option<ItemKind>,
     /// 只看未读。
     pub unread: bool,
@@ -524,6 +532,31 @@ pub struct CaptureReport {
     pub items: Vec<ItemId>,
 }
 
+/// 浏览器扩展上传的网页视频的元数据（视频字节本身已由本地桥写入临时文件）。
+#[derive(Debug, Clone, Default)]
+pub struct CaptureVideoMeta {
+    /// 视频所在页面 URL，落库为 `source_url`。
+    pub page_url: String,
+    /// 页面标题，落库为条目标题；为空时用视频文件名。
+    pub page_title: String,
+    /// 视频文件本身的 URL，用于推断扩展名与兜底标题。
+    pub video_url: String,
+    /// 上传请求的 `Content-Type`，用于推断扩展名。
+    pub content_type: String,
+    /// 可选：剪藏时顺手打上的标签。
+    pub tags: Vec<String>,
+    /// 可选：剪藏时顺手归入的文件夹 ID。
+    pub folders: Vec<FolderId>,
+    /// 可选：剪藏时顺手写的备注。
+    pub note: String,
+    /// 可选：要附加到的文章条目 ID；有值时视频存进该文章而不是新建视频条目。
+    pub attach_to: Option<ItemId>,
+    /// 可选：文章正文里第几个视频占位（从 0 起）；为空或找不到时追加到文末。
+    pub slot: Option<u32>,
+    /// 可选：附加进文章时显示的视频名（原文件名）。
+    pub name: String,
+}
+
 /// 文章文档路径与纯文本。
 #[derive(Debug, Clone)]
 pub struct ArticleDoc {
@@ -651,6 +684,39 @@ pub trait Backend {
         payload: &CapturePayload,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport>;
+    /// 保存浏览器扩展上传的网页视频。
+    ///
+    /// `temp_path` 是本地桥写好的临时文件（应位于库的 staging 目录，保证可 rename）；
+    /// 无论成功、重复还是失败，返回后该临时文件都不会残留。
+    /// 不是可识别的视频（如下载到错误页）或当前平台不支持时返回 `CoreError::Unsupported`。
+    fn save_captured_video(
+        &self,
+        meta: &CaptureVideoMeta,
+        temp_path: &std::path::Path,
+    ) -> Result<CaptureReport> {
+        let _ = (meta, temp_path);
+        let _ = std::fs::remove_file(temp_path);
+        Err(CoreError::Unsupported("当前后端不支持网页视频".to_string()))
+    }
+    /// 把浏览器扩展上传的网页视频附加进已保存的文章条目。
+    ///
+    /// 视频存为文章目录下的 `files/video/<sha8>.<ext>`，并把正文第 `slot` 个视频占位行
+    /// 换成 `[▶ name](files/video/<sha8>.<ext>)`；`slot` 为空或找不到时追加到文末。
+    /// 目标不存在或不是文章时返回 `CoreError::NotFound`；不是可识别的视频时返回
+    /// `CoreError::Unsupported`。无论结果如何，返回后 `temp_path` 都不会残留。
+    fn attach_video_to_article(
+        &self,
+        article_id: &ItemId,
+        slot: Option<u32>,
+        name: &str,
+        temp_path: &std::path::Path,
+    ) -> Result<CaptureReport> {
+        let _ = (article_id, slot, name);
+        let _ = std::fs::remove_file(temp_path);
+        Err(CoreError::Unsupported(
+            "当前后端不支持把视频附加进文章".to_string(),
+        ))
+    }
     /// 读取文章正文路径与纯文本。
     fn article(&self, id: &ItemId) -> Result<ArticleDoc>;
     /// 导出 Quiet DocxXML 与资源清单。
@@ -729,7 +795,7 @@ pub trait Backend {
 
     /// 返回缩略图缓存文件路径，必要时同步生成；同一张图并发调用串行化。
     fn thumbnail(&self, id: &ItemId, px: u32) -> Result<PathBuf>;
-    /// 返回库内原图绝对路径（用于复制原图、Finder 显示、导出与高清预览）。
+    /// 返回库内原图绝对路径（用于复制原图、Finder 显示、导出与高清预览）；视频返回视频文件本身。
     fn original_path(&self, id: &ItemId) -> Result<PathBuf>;
 
     /// 库目录被外部改动后重建索引；启动时索引缺失也会调用。

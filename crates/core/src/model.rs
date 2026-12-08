@@ -11,7 +11,12 @@ use crate::api::{
 };
 use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3339_to_ms};
 
+/// 图片与文章条目写入的 schema 版本；保持 1，旧版本仍能读取这些条目。
 pub(crate) const ITEM_SCHEMA_VERSION: u32 = 1;
+/// 视频条目写入的 schema 版本；旧版本据此拒读视频，而不是误当成图片。
+pub(crate) const VIDEO_ITEM_SCHEMA_VERSION: u32 = 2;
+/// 当前能读取的最高 schema 版本。
+pub(crate) const MAX_ITEM_SCHEMA_VERSION: u32 = VIDEO_ITEM_SCHEMA_VERSION;
 pub(crate) const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 /// `item.json` 的序列化形态；`added_at` / `deleted_at` 用 RFC3339。
@@ -54,6 +59,9 @@ pub(crate) struct ItemJson {
     pub excerpt: Option<String>,
     #[serde(default)]
     pub reading_min: u32,
+    /// 视频时长，毫秒；图片与文章为 0。
+    #[serde(default)]
+    pub duration_ms: u64,
     #[serde(default)]
     pub cover: Option<String>,
     #[serde(default)]
@@ -149,6 +157,7 @@ impl ItemJson {
             published_at: self.published_at.clone(),
             excerpt: self.excerpt.clone(),
             reading_min: self.reading_min,
+            duration_ms: self.duration_ms,
             cover: self.cover.clone(),
             read: self.read,
             read_progress: self.read_progress.clamp(0.0, 1.0),
@@ -196,12 +205,12 @@ pub(crate) fn read_item_json(item_dir: &Path) -> Result<ItemJson> {
     let bytes = fs::read(&path)?;
     let item: ItemJson = serde_json::from_slice(&bytes)
         .map_err(|e| CoreError::Corrupt(format!("{} 解析失败：{e}", path.display())))?;
-    if item.schema_version > ITEM_SCHEMA_VERSION {
+    if item.schema_version > MAX_ITEM_SCHEMA_VERSION {
         return Err(CoreError::Unsupported(format!(
             "{} 的 schema_version={} 高于当前支持的 {}",
             path.display(),
             item.schema_version,
-            ITEM_SCHEMA_VERSION
+            MAX_ITEM_SCHEMA_VERSION
         )));
     }
     Ok(item)
