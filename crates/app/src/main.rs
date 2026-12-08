@@ -28,6 +28,7 @@ mod settings;
 mod snapshot_webview;
 mod update;
 mod ui;
+mod window_state;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -625,6 +626,18 @@ pub(crate) struct AppView {
     pub bridge_error: Option<String>,
     /// 统一「设置」弹窗当前页签；`None` 表示关闭。
     pub settings_tab: Option<ui::settings_modal::SettingsTab>,
+    /// 「?」键盘快捷键速查浮层是否打开。
+    pub shortcuts_open: bool,
+    /// 速查浮层的搜索词（实时过滤）。
+    pub shortcut_query: String,
+    /// 速查浮层搜索输入框。
+    pub shortcut_search: Entity<InputState>,
+    /// 上次落盘的窗口矩形；`bounds_pending` 是最近一次观察到、等待 2s 防抖写盘的矩形。
+    /// 只记录「窗口态 + 可见」的窗口：最小化（Windows 会报 -32000）与最大化/全屏不覆盖。
+    pub bounds_saved: Option<window_state::SavedBounds>,
+    pub bounds_pending: Option<window_state::SavedBounds>,
+    /// 是否已有一个 2s 防抖任务在等待（避免拖拽时为每次移动都起一个任务）。
+    pub bounds_debounce_active: bool,
     /// 「设置 → 浏览器扩展」里配对卡的「已连接」缓存与上次检查时间。
     pub pair_connected: bool,
     pub pair_conn_at: Option<Instant>,
@@ -765,6 +778,19 @@ impl AppView {
             }
         }));
 
+        let shortcut_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索操作或按键…")
+        });
+        // 速查卡搜索用「观察输入实体」而不是 Change 事件：部分输入路径（逐键、IME、
+        // 程序化 set_value）不会派发 Change，但每次文本变化都会通知实体本身。
+        subs.push(cx.observe(&shortcut_search, |this, input, cx| {
+            let next = input.read(cx).value().to_string();
+            if next != this.shortcut_query {
+                this.shortcut_query = next;
+                cx.notify();
+            }
+        }));
+
         let mut app = Self {
             palette,
             theme_pref,
@@ -787,7 +813,7 @@ impl AppView {
             snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_dialog: None,
             nav: NavSel::All,
-            sort: Sort::AddedDesc,
+            sort: settings.sort_value(),
             view_mode,
             tile_scale,
             popup: None,
@@ -821,9 +847,9 @@ impl AppView {
             sidebar_w,
             clip_feed_w,
             pane_drag: None,
-            sidebar_spring: Spring::new(sidebar_w),
+            sidebar_spring: Spring::new(if settings.sidebar_collapsed { 0.0 } else { sidebar_w }),
             inspector_spring: Spring::new(inspector_state.target_width()),
-            sidebar_collapsed: false,
+            sidebar_collapsed: settings.sidebar_collapsed,
             inspector_state,
             layout_sig: (255, 0, 0, 0, false),
             mason: Rc::new(Vec::new()),
@@ -851,6 +877,12 @@ impl AppView {
             bridge: None,
             bridge_error: None,
             settings_tab: None,
+            shortcuts_open: false,
+            shortcut_query: String::new(),
+            shortcut_search,
+            bounds_saved: saved_window_bounds(window),
+            bounds_pending: None,
+            bounds_debounce_active: false,
             pair_connected: false,
             pair_conn_at: None,
             bridge_status: std::sync::Arc::new(std::sync::Mutex::new(
@@ -893,7 +925,30 @@ impl AppView {
             boot: Instant::now(),
             ready_logged: false,
         };
+        // 窗口移动/缩放：只记最新矩形，2s 防抖落盘；拖完静止也能写回最终坐标。
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.note_window_bounds(window, cx);
+        }));
+        // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
+        subs.push(cx.on_app_quit(|this, _cx| {
+            this.flush_pending_window_bounds();
+            async {}
+        }));
         app.subscriptions = subs;
+        // 关闭窗口前把最终位置/尺寸落盘（最大化/全屏时保留上一次窗口态）。
+        {
+            let entity = cx.entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                let saved = saved_window_bounds(window);
+                entity.update(cx, |this, _| {
+                    this.bounds_pending = None;
+                    if let Some(saved) = saved {
+                        this.persist_window_bounds(saved);
+                    }
+                });
+                true
+            });
+        }
         // 启动时自动检查更新：12h 节流、离线静默、性能基准模式跳过。
         app.schedule_auto_update_check(cx);
 
@@ -975,7 +1030,72 @@ impl AppView {
             .round()
             .clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W) as u32;
         self.settings.gallery_inspector_open = self.inspector_state.gallery_open();
+        self.settings.set_sort(self.sort);
+        self.settings.sidebar_collapsed = self.sidebar_collapsed;
         settings::save(&self.settings);
+    }
+
+    /// 立即把窗口矩形写进设置并落盘（防抖到期或关闭窗口时用）。
+    fn persist_window_bounds(&mut self, bounds: window_state::SavedBounds) {
+        if self.is_fake || !bounds.is_valid() {
+            return;
+        }
+        self.bounds_saved = Some(bounds);
+        self.settings.set_window_bounds(bounds);
+        settings::save(&self.settings);
+    }
+
+    /// 窗口移动/缩放（`cx.observe_window_bounds`）：只记最新矩形，
+    /// 由一次性 2s 防抖任务统一落盘；不做帧轮询，空闲不产生任何写盘与帧。
+    fn note_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.is_fake {
+            return;
+        }
+        let Some(saved) = saved_window_bounds(window) else {
+            return;
+        };
+        if self.bounds_saved == Some(saved) && self.bounds_pending.is_none() {
+            return;
+        }
+        self.bounds_pending = Some(saved);
+        self.ensure_bounds_debounce(cx);
+    }
+
+    /// 起一个 2s 后落盘的防抖任务；已在跑就不再重复起（拖拽时事件再多也只有一个）。
+    fn ensure_bounds_debounce(&mut self, cx: &mut Context<Self>) {
+        if self.bounds_debounce_active || self.bounds_pending.is_none() {
+            return;
+        }
+        self.bounds_debounce_active = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |this, _cx| {
+                this.bounds_debounce_active = false;
+                this.flush_pending_window_bounds();
+            });
+        })
+        .detach();
+    }
+
+    /// 把防抖期间攒下的最终矩形落盘；与上次一致时什么都不写。
+    fn flush_pending_window_bounds(&mut self) {
+        let Some(saved) = self.bounds_pending.take() else {
+            return;
+        };
+        if self.bounds_saved == Some(saved) {
+            return;
+        }
+        self.persist_window_bounds(saved);
+    }
+
+    /// 侧栏收起/展开（工具栏胶囊、侧栏按钮、Cmd+\ 共用），并持久化偏好。
+    pub(crate) fn set_sidebar_collapsed(&mut self, collapsed: bool) {
+        self.sidebar_collapsed = collapsed;
+        self.sidebar_spring
+            .set(if collapsed { 0.0 } else { self.sidebar_w });
+        self.save_preferences();
     }
 
     /// 把当前阅读页的正文首帧与大图登记为待释放，切文章/离开剪藏/关闭阅读时调用。
@@ -1294,11 +1414,58 @@ impl AppView {
         let Some(id) = reader_id else {
             return;
         };
-        if let Some(ix) = self.items.iter().position(|i| i.id == id) {
-            self.anchor_ix = Some(ix);
-        }
+        self.anchor_ix = self.items.iter().position(|i| i.id == id);
         self.selection = vec![id];
         self.load_selection();
+    }
+
+    /// 统一 `E`：归档 / 取消归档当前选中项。
+    ///
+    /// 剪藏下若阅读区正打开文章而选中为空，先复用选区同步再归档。
+    /// 全部选中项都已归档时执行「取消归档」，否则归档。
+    pub(crate) fn archive_toggle_selection(&mut self, cx: &mut Context<Self>) {
+        self.sync_clip_selection_with_reader();
+        if self.selection.is_empty() {
+            return;
+        }
+        let ids = self.selection.clone();
+        let n = ids.len();
+        // 状态来源：批量选中的完整条目、阅读区当前文章、以及单选缓存的 sel_item。
+        // 单选走 `Job::Item` 只填 sel_item（sel_items 为空），漏掉它会让「已归档」
+        // 条目在标签/文件夹/搜索结果等视图里按 E 再次归档而不是取消归档。
+        let mut known: Vec<(ItemId, ItemStatus)> = self
+            .sel_items
+            .iter()
+            .map(|i| (i.id.clone(), i.status))
+            .collect();
+        if let Some(item) = self.clip_reader.as_ref().and_then(|c| c.item.as_ref()) {
+            known.push((item.id.clone(), item.status));
+        }
+        if let Some((id, item, _)) = self.sel_item.as_ref() {
+            known.push((id.clone(), item.status));
+        }
+        let all_archived = selection_all_archived(&ids, &known, self.nav == NavSel::Archived);
+        if all_archived {
+            self.set_status_for(ids, ItemStatus::Filed, format!("已取消归档 {n} 项"), cx);
+        } else {
+            self.set_status_for(ids, ItemStatus::Archived, format!("已归档 {n} 项"), cx);
+        }
+    }
+
+    /// 统一 `T` / `M`：为当前选中项打开标签 / 文件夹选择器。
+    ///
+    /// 选择器渲染在右侧检查器里：先补齐剪藏选区，再确保检查器展开。
+    pub(crate) fn open_picker_for_selection(&mut self, tag: bool, cx: &mut Context<Self>) {
+        self.sync_clip_selection_with_reader();
+        if self.selection.is_empty() {
+            return;
+        }
+        self.context_menu = None;
+        self.popup = None;
+        self.set_inspector_open(true);
+        self.tag_picker_open = tag;
+        self.folder_picker_open = !tag;
+        cx.notify();
     }
 
     /// 已连接判定：本进程配对用过，或库内 token 文件已有 token。
@@ -3720,6 +3887,7 @@ impl AppView {
             is_article,
             welcome: self.welcome.is_some(),
             settings: self.settings_tab.is_some(),
+            shortcuts: self.shortcuts_open,
             quiet_dialog: self.quiet_dialog.is_some(),
             dialog: self.dialog.is_some(),
             overlay: self.overlay.is_some(),
@@ -4074,6 +4242,23 @@ impl AppView {
         let mods = ev.keystroke.modifiers;
         let cmd = mods.control || mods.platform;
 
+        // 0. 快捷键速查浮层：模态吞掉其余按键；Esc 先清搜索词，再按一次关闭。
+        if self.shortcuts_open {
+            if key == "escape" {
+                // 以输入框里的实际文本为准，避免观察尚未同步时误判为「空」而直接关窗。
+                let typed = self.shortcut_search.read(cx).value().to_string();
+                if typed.trim().is_empty() {
+                    self.close_shortcuts(window, cx);
+                } else {
+                    self.shortcut_query.clear();
+                    self.shortcut_search
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
         // 0. 设置弹窗（含 ⌘, 切换关闭）
         if self.settings_tab.is_some() {
             if key == "escape" || (key == "," && cmd) {
@@ -4228,6 +4413,19 @@ impl AppView {
             return;
         }
 
+        // 5.4 剪藏阅读区：Shift+E 打开分享 / 导出菜单（E 已统一给「归档 / 取消归档」）。
+        if mods.shift && !cmd && !mods.alt && key == "e" && self.space == AppSpace::Clips {
+            if self.clip_reader.is_some() {
+                if self.popup == Some(PopupKind::ReaderShare) {
+                    self.close_popup();
+                } else {
+                    self.open_popup(PopupKind::ReaderShare, false);
+                }
+                cx.notify();
+                return;
+            }
+        }
+
         // 5.5 剪藏阅读区：划词标注撤销/重做 + 顶栏动作快捷键。
         // 搜索框、批注输入框、检查器编辑态已在上方提前 return，绝不抢文本输入框的撤销。
         if cmd && self.space == AppSpace::Clips && self.clip_reader.is_some() {
@@ -4280,6 +4478,20 @@ impl AppView {
                     _ => {}
                 }
             }
+        }
+
+        // 5.6 弹出菜单 / 右键菜单打开时，未带修饰键的单键不穿透到底层列表；
+        // Esc 只负责收起菜单，⌘/Ctrl 组合键仍照常生效。
+        if (self.popup.is_some() || self.context_menu.is_some()) && (!cmd || key == "escape") {
+            if key == "escape" {
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
+                } else {
+                    self.close_popup();
+                }
+                cx.notify();
+            }
+            return;
         }
 
         // 6. 画廊主视图快捷键
@@ -4379,26 +4591,31 @@ impl AppView {
                 }
             }
             "f" if !cmd => {
+                // 剪藏下阅读区可能开着文章而选区为空：先与阅读栏对齐再切星标。
+                self.sync_clip_selection_with_reader();
                 if !self.selection.is_empty() {
                     let ids = self.selection.clone();
                     self.toggle_favorite_for(ids, cx);
                 }
             }
-            "e" | "E" => {
-                if !cmd && !mods.alt && !self.selection.is_empty() {
-                    let ids = self.selection.clone();
-                    let n = ids.len();
-                    if mods.shift {
-                        self.set_status_for(
-                            ids,
-                            ItemStatus::Archived,
-                            format!("已归档 {n} 项"),
-                            cx,
-                        );
-                    } else {
-                        self.set_status_for(ids, ItemStatus::Filed, format!("已整理 {n} 项"), cx);
-                    }
-                }
+            "e" if !cmd && !mods.alt && !mods.shift => {
+                self.archive_toggle_selection(cx);
+            }
+            "t" if !cmd && !mods.alt && !mods.shift => {
+                self.open_picker_for_selection(true, cx);
+            }
+            "m" if !cmd && !mods.alt && !mods.shift => {
+                self.open_picker_for_selection(false, cx);
+            }
+            "j" if !cmd && !mods.alt && !mods.shift => {
+                self.navigate_arrow("down", false, cx);
+            }
+            "k" if !cmd && !mods.alt && !mods.shift => {
+                self.navigate_arrow("up", false, cx);
+            }
+            // 只认 Shift+/ 产出的 "?"：裸 "/" 不弹速查卡（避免与搜索习惯冲突）。
+            "?" if !cmd && !mods.alt => {
+                self.open_shortcuts(window, cx);
             }
             "u" | "U" => {
                 if !cmd && self.nav == NavSel::Archived && !self.selection.is_empty() {
@@ -4408,9 +4625,8 @@ impl AppView {
                 }
             }
             "\\" if cmd => {
-                self.sidebar_collapsed = !self.sidebar_collapsed;
-                self.sidebar_spring
-                    .set(if self.sidebar_collapsed { 0.0 } else { self.sidebar_w });
+                let next = !self.sidebar_collapsed;
+                self.set_sidebar_collapsed(next);
             }
             "i" if cmd => {
                 self.toggle_inspector();
@@ -4599,6 +4815,7 @@ impl Render for AppView {
         let overlay = self.render_overlay(window, cx);
         let reader = self.render_reader(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
+        let shortcuts = self.render_shortcuts_overlay(cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let dialog = self.render_dialog(window, cx);
         let welcome = self.render_welcome(window, cx);
@@ -4762,6 +4979,7 @@ impl Render for AppView {
                 .children(overlay)
                 .children(reader)
                 .children(settings_dlg)
+                .children(shortcuts)
                 .children(quiet_dlg)
                 .children(welcome)
                 .children(notice_layers)
@@ -4782,6 +5000,7 @@ impl Render for AppView {
             .children(overlay)
             .children(reader)
             .children(settings_dlg)
+            .children(shortcuts)
             .children(quiet_dlg)
             .children(welcome)
             .children(notice_layers)
@@ -4888,6 +5107,42 @@ fn apply_theme(pref: ThemePref, cx: &mut App) {
     });
 }
 
+/// 当前窗口可持久化的窗口态：只在「可见 + 窗口态」时取。
+///
+/// Windows 最小化会把 `bounds()` 报成 `-32000`（`WM_MOVE`），但 `is_maximized()`
+/// 仍为 false；`window_bounds()` 在 Windows 走 `GetWindowPlacement.rcNormalPosition`，
+/// 拿到的始终是还原后的真实位置，不会被最小化污染。
+/// 选中项是否「全部已归档」：状态未知（不在已知列表里）时回退到当前视图。
+fn selection_all_archived(
+    ids: &[ItemId],
+    known: &[(ItemId, ItemStatus)],
+    fallback_archived: bool,
+) -> bool {
+    ids.iter().all(|id| {
+        known
+            .iter()
+            .find(|(known_id, _)| known_id == id)
+            .map(|(_, status)| *status == ItemStatus::Archived)
+            .unwrap_or(fallback_archived)
+    })
+}
+
+fn saved_window_bounds(window: &Window) -> Option<window_state::SavedBounds> {
+    if !window.is_visible() || window.is_maximized() || window.is_fullscreen() {
+        return None;
+    }
+    let WindowBounds::Windowed(bounds) = window.window_bounds() else {
+        return None;
+    };
+    let saved = window_state::SavedBounds::new(
+        bounds.origin.x.as_f32(),
+        bounds.origin.y.as_f32(),
+        bounds.size.width.as_f32(),
+        bounds.size.height.as_f32(),
+    );
+    saved.is_valid().then_some(saved)
+}
+
 fn main() {
     // 最早阶段落盘日志：Windows GUI 子系统没有控制台，闪退只能靠这里留痕。
     logging::install();
@@ -4943,9 +5198,62 @@ fn main() {
         } else {
             size(px(1360.), px(860.))
         };
+        // 窗口位置与尺寸：有保存值就按当前屏幕钳制恢复，否则居中。
+        const MIN_WIN_W: f32 = 1040.0;
+        const MIN_WIN_H: f32 = 660.0;
+        let showcase = std::env::var("FULLFOLD_SHOWCASE_SCENE").is_ok();
+        // 显示器可用区（已扣任务栏 / 菜单栏）与对应 DisplayId：恢复副屏坐标时
+        // 必须把命中的那块屏一并交给 WindowOptions，否则 GPUI 会用主屏校验并丢弃保存值。
+        let screens: Vec<(DisplayId, window_state::ScreenRect)> = if showcase {
+            Vec::new()
+        } else {
+            cx.displays()
+                .iter()
+                .map(|d| {
+                    let b = d.visible_bounds();
+                    (
+                        d.id(),
+                        window_state::ScreenRect::new(
+                            b.origin.x.as_f32(),
+                            b.origin.y.as_f32(),
+                            b.size.width.as_f32(),
+                            b.size.height.as_f32(),
+                        ),
+                    )
+                })
+                .collect()
+        };
+        let rects: Vec<window_state::ScreenRect> = screens.iter().map(|(_, r)| *r).collect();
+        let saved = if showcase {
+            None
+        } else {
+            boot_settings.window_bounds().filter(|b| b.is_valid())
+        };
+        let (restored, screen_ix) = match saved {
+            Some(saved) => window_state::clamp_bounds_on_screen(saved, &rects, MIN_WIN_W, MIN_WIN_H),
+            None => (
+                window_state::centered_bounds(
+                    &rects,
+                    win_size.width.as_f32(),
+                    win_size.height.as_f32(),
+                    MIN_WIN_W,
+                    MIN_WIN_H,
+                ),
+                if rects.is_empty() { None } else { Some(0) },
+            ),
+        };
+        let window_bounds = if screens.is_empty() {
+            WindowBounds::centered(None, win_size, cx)
+        } else {
+            WindowBounds::Windowed(Bounds {
+                origin: point(px(restored.x), px(restored.y)),
+                size: size(px(restored.w), px(restored.h)),
+            })
+        };
         let window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, win_size, cx)),
-            window_min_size: Some(size(px(1040.), px(660.))),
+            window_bounds: Some(window_bounds),
+            display_id: screen_ix.and_then(|ix| screens.get(ix).map(|(id, _)| *id)),
+            window_min_size: Some(size(px(MIN_WIN_W), px(MIN_WIN_H))),
             titlebar,
             window_background,
             use_display_p3,
@@ -4958,4 +5266,47 @@ fn main() {
         })
         .expect("无法打开窗口");
     });
+}
+
+#[cfg(test)]
+mod selection_tests {
+    // 不能 `use super::*`：会把 `gpui_kit::*` 里的测试宏带进来遮住 `#[test]`。
+    use super::{selection_all_archived, ItemId, ItemStatus};
+
+    fn ids(list: &[&str]) -> Vec<ItemId> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn single_archived_item_selected_via_sel_item_can_unarchive() {
+        // 单选走 Job::Item：只填 sel_item，sel_items 为空；在「标签 / 文件夹 / 搜索」
+        // 等非归档视图里按 E，必须识别为「已归档」并发起取消归档。
+        let selected = ids(&["cap_a"]);
+        let known = vec![("cap_a".to_string(), ItemStatus::Archived)];
+        assert!(selection_all_archived(&selected, &known, false));
+    }
+
+    #[test]
+    fn single_filed_item_is_archived() {
+        let selected = ids(&["cap_a"]);
+        let known = vec![("cap_a".to_string(), ItemStatus::Filed)];
+        assert!(!selection_all_archived(&selected, &known, false));
+    }
+
+    #[test]
+    fn mixed_selection_archives_unless_all_archived() {
+        let selected = ids(&["cap_a", "cap_b"]);
+        let known = vec![
+            ("cap_a".to_string(), ItemStatus::Archived),
+            ("cap_b".to_string(), ItemStatus::Filed),
+        ];
+        assert!(!selection_all_archived(&selected, &known, false));
+    }
+
+    #[test]
+    fn unknown_status_falls_back_to_current_view() {
+        let selected = ids(&["cap_a"]);
+        assert!(selection_all_archived(&selected, &[], true));
+        assert!(!selection_all_archived(&selected, &[], false));
+    }
 }

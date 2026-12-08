@@ -358,6 +358,59 @@ pub enum Sort {
     SizeAsc,
 }
 
+impl Sort {
+    /// 稳定的持久化名称（与 `fullfold-cli --sort` 共用同一套字符串）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Sort::AddedDesc => "added-desc",
+            Sort::AddedAsc => "added-asc",
+            Sort::TitleAsc => "title-asc",
+            Sort::TitleDesc => "title-desc",
+            Sort::SizeDesc => "size-desc",
+            Sort::SizeAsc => "size-asc",
+        }
+    }
+
+    /// 从持久化名称解析；未知值返回 `None`，由调用方回退默认。
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "added-desc" => Some(Sort::AddedDesc),
+            "added-asc" => Some(Sort::AddedAsc),
+            "title-asc" => Some(Sort::TitleAsc),
+            "title-desc" => Some(Sort::TitleDesc),
+            "size-desc" => Some(Sort::SizeDesc),
+            "size-asc" => Some(Sort::SizeAsc),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::Sort;
+
+    #[test]
+    fn sort_names_roundtrip() {
+        for sort in [
+            Sort::AddedDesc,
+            Sort::AddedAsc,
+            Sort::TitleAsc,
+            Sort::TitleDesc,
+            Sort::SizeDesc,
+            Sort::SizeAsc,
+        ] {
+            assert_eq!(Sort::from_str(sort.as_str()), Some(sort));
+        }
+    }
+
+    #[test]
+    fn sort_rejects_unknown_names() {
+        assert_eq!(Sort::from_str(""), None);
+        assert_eq!(Sort::from_str("最近添加"), None);
+        assert_eq!(Sort::from_str("AddedDesc"), None);
+    }
+}
+
 #[derive(Debug, Clone)]
 /// 一页查询结果。
 pub struct Page {

@@ -33,6 +33,15 @@ pub struct Settings {
     pub auto_check_updates: bool,
     /// 图库空间是否默认展开右侧检查器（缺省 true；剪藏空间不读该偏好）。
     pub gallery_inspector_open: bool,
+    /// 列表排序方式（`Sort::as_str` 的稳定名称，缺省 `added-desc`）。
+    pub sort: String,
+    /// 左侧栏是否收起（缺省 false = 展开）。
+    pub sidebar_collapsed: bool,
+    /// 上次窗口位置与尺寸（逻辑像素）；四个字段齐全才恢复，缺一即回退居中。
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub window_w: Option<u32>,
+    pub window_h: Option<u32>,
     /// 上次检查更新的 Unix 时间戳（秒），用于 12 小时节流与跨启动记忆。
     pub update_checked_at: Option<u64>,
 }
@@ -58,6 +67,12 @@ impl Default for Settings {
             cli_enabled: false,
             auto_check_updates: true,
             gallery_inspector_open: true,
+            sort: "added-desc".to_string(),
+            sidebar_collapsed: false,
+            window_x: None,
+            window_y: None,
+            window_w: None,
+            window_h: None,
             update_checked_at: None,
         }
     }
@@ -194,6 +209,27 @@ fn extract_u64_field(text: &str, key: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+fn extract_i32_field(text: &str, key: &str) -> Option<i32> {
+    let needle = format!("\"{key}\"");
+    let idx = text.rfind(&needle)?;
+    let tail = text[idx + needle.len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let mut end = 0;
+    for (i, c) in tail.char_indices() {
+        if c == '-' || c.is_ascii_digit() {
+            end = i + c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    tail[..end].parse().ok()
+}
+
 fn extract_bool_field(text: &str, key: &str) -> Option<bool> {
     let needle = format!("\"{key}\"");
     let idx = text.rfind(&needle)?;
@@ -271,6 +307,19 @@ fn parse_settings_json(text: &str) -> Settings {
     if let Some(v) = extract_bool_field(text, "gallery_inspector_open") {
         s.gallery_inspector_open = v;
     }
+    // 排序：只接受已知名称，未知值回退默认（旧配置缺字段同样回退）。
+    if let Some(sort) = extract_string_field(text, "sort") {
+        if crate::api::Sort::from_str(&sort).is_some() {
+            s.sort = sort;
+        }
+    }
+    if let Some(v) = extract_bool_field(text, "sidebar_collapsed") {
+        s.sidebar_collapsed = v;
+    }
+    s.window_x = extract_i32_field(text, "window_x");
+    s.window_y = extract_i32_field(text, "window_y");
+    s.window_w = extract_u32_field(text, "window_w");
+    s.window_h = extract_u32_field(text, "window_h");
     s.update_checked_at = extract_u64_field(text, "update_checked_at");
     s
 }
@@ -299,7 +348,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"update_checked_at\":{}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -314,6 +363,12 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
         settings.cli_enabled,
         settings.auto_check_updates,
         settings.gallery_inspector_open,
+        esc(&settings.sort),
+        settings.sidebar_collapsed,
+        settings.window_x.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string()),
+        settings.window_y.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string()),
+        settings.window_w.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string()),
+        settings.window_h.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string()),
         settings
             .update_checked_at
             .map(|v| v.to_string())
@@ -338,6 +393,37 @@ impl Settings {
         self.recent.insert(0, root.to_string());
         self.recent.truncate(8);
         self.last = Some(root.to_string());
+    }
+
+    /// 持久化的排序方式；未知/损坏值回退「最近添加」。
+    pub fn sort_value(&self) -> crate::api::Sort {
+        crate::api::Sort::from_str(&self.sort).unwrap_or(crate::api::Sort::AddedDesc)
+    }
+
+    pub fn set_sort(&mut self, sort: crate::api::Sort) {
+        self.sort = sort.as_str().to_string();
+    }
+
+    /// 四个窗口字段齐全且尺寸为正时，返回可恢复的矩形。
+    pub fn window_bounds(&self) -> Option<crate::window_state::SavedBounds> {
+        let (Some(x), Some(y), Some(w), Some(h)) =
+            (self.window_x, self.window_y, self.window_w, self.window_h)
+        else {
+            return None;
+        };
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let bounds = crate::window_state::SavedBounds::new(x as f32, y as f32, w as f32, h as f32);
+        bounds.is_valid().then_some(bounds)
+    }
+
+    /// 把窗口矩形写回设置（四舍五入到整数逻辑像素）。
+    pub fn set_window_bounds(&mut self, bounds: crate::window_state::SavedBounds) {
+        self.window_x = Some(bounds.x.round() as i32);
+        self.window_y = Some(bounds.y.round() as i32);
+        self.window_w = Some(bounds.w.round().max(1.0) as u32);
+        self.window_h = Some(bounds.h.round().max(1.0) as u32);
     }
 }
 
@@ -430,5 +516,71 @@ mod tests {
         assert!(loaded.cli_enabled);
         assert_eq!(loaded, s);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sort_sidebar_and_window_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("fullfold_settings_b1_{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        assert_eq!(s.sort_value(), crate::api::Sort::AddedDesc);
+        assert!(!s.sidebar_collapsed);
+        assert!(s.window_bounds().is_none());
+
+        s.set_sort(crate::api::Sort::TitleDesc);
+        s.sidebar_collapsed = true;
+        s.set_window_bounds(crate::window_state::SavedBounds::new(-120.5, 64.4, 1360.0, 860.0));
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let loaded = load_from(&file);
+        assert_eq!(loaded.sort, "title-desc");
+        assert_eq!(loaded.sort_value(), crate::api::Sort::TitleDesc);
+        assert!(loaded.sidebar_collapsed);
+        assert_eq!(
+            loaded.window_bounds(),
+            // -120.5 四舍五入按「远离零」取整为 -121（与 set_window_bounds 一致）。
+            Some(crate::window_state::SavedBounds::new(-121.0, 64.0, 1360.0, 860.0))
+        );
+        assert_eq!(loaded, s);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_config_defaults_new_hand_feel_fields() {
+        let text = r#"{"recent":[],"last":"/tmp/lib","theme":"light","space":"gallery","view_mode":"rows","tile_scale":215,"reader_font_size":15,"reader_line_height":175,"reader_width":"medium","sidebar_width":224,"clip_feed_width":336,"quiet_library":null,"quiet_folder":null,"quiet_include_highlights":true,"translucent_glass":true,"cli_enabled":false,"auto_check_updates":true,"gallery_inspector_open":false}"#;
+        let s = parse_settings_json(text);
+        assert_eq!(s.sort, "added-desc", "旧配置应回退最近添加");
+        assert!(!s.sidebar_collapsed, "旧配置应默认展开侧栏");
+        assert!(s.window_bounds().is_none(), "旧配置没有窗口记忆");
+        assert!(!s.gallery_inspector_open);
+    }
+
+    #[test]
+    fn unknown_sort_value_falls_back_to_default() {
+        let text = r#"{"recent":[],"sort":"最近添加","window_x":10,"window_y":20,"window_w":0,"window_h":860}"#;
+        let s = parse_settings_json(text);
+        assert_eq!(s.sort, "added-desc");
+        assert_eq!(s.sort_value(), crate::api::Sort::AddedDesc);
+        assert!(s.window_bounds().is_none(), "宽高为 0 的窗口记忆必须丢弃");
+    }
+
+    #[test]
+    fn partial_window_fields_are_ignored() {
+        let text = r#"{"recent":[],"window_x":10,"window_y":20}"#;
+        let s = parse_settings_json(text);
+        assert_eq!(s.window_x, Some(10));
+        assert_eq!(s.window_y, Some(20));
+        assert!(s.window_bounds().is_none(), "缺宽高时不得恢复窗口");
+    }
+
+    #[test]
+    fn negative_window_origin_is_parsed() {
+        let text = r#"{"recent":[],"window_x":-1920,"window_y":-40,"window_w":1360,"window_h":860}"#;
+        let s = parse_settings_json(text);
+        assert_eq!(s.window_x, Some(-1920));
+        assert_eq!(s.window_y, Some(-40));
+        assert_eq!(
+            s.window_bounds(),
+            Some(crate::window_state::SavedBounds::new(-1920.0, -40.0, 1360.0, 860.0))
+        );
     }
 }

@@ -444,17 +444,12 @@ fn parse_status(value: &str, _is_search: bool) -> Result<StatusSelect> {
 }
 
 fn parse_sort(value: &str) -> Result<Sort> {
-    match value {
-        "added-desc" => Ok(Sort::AddedDesc),
-        "added-asc" => Ok(Sort::AddedAsc),
-        "title-asc" => Ok(Sort::TitleAsc),
-        "title-desc" => Ok(Sort::TitleDesc),
-        "size-desc" => Ok(Sort::SizeDesc),
-        "size-asc" => Ok(Sort::SizeAsc),
-        other => Err(CliError::Usage(format!(
-            "--sort 只接受 added-desc / added-asc / title-asc / title-desc / size-desc / size-asc，收到：{other}"
-        ))),
-    }
+    // 与设置持久化共用 `Sort::from_str`，避免两处名称漂移。
+    Sort::from_str(value).ok_or_else(|| {
+        CliError::Usage(format!(
+            "--sort 只接受 added-desc / added-asc / title-asc / title-desc / size-desc / size-asc，收到：{value}"
+        ))
+    })
 }
 
 // ---------------------------------------------------------------- read

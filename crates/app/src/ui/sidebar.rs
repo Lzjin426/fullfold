@@ -170,8 +170,7 @@ impl AppView {
                             cx.notify();
                         }))
                         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                            this.sidebar_collapsed = true;
-                            this.sidebar_spring.set(0.0);
+                            this.set_sidebar_collapsed(true);
                             cx.notify();
                         })),
                 );

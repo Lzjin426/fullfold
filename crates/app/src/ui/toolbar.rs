@@ -126,8 +126,7 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        this.sidebar_collapsed = false;
-                        this.sidebar_spring.set(this.sidebar_w);
+                        this.set_sidebar_collapsed(false);
                         cx.notify();
                     })),
             );
@@ -163,10 +162,12 @@ impl AppView {
         }
 
         if self.space == AppSpace::Gallery {
+            // 左侧空白拖拽区：与右侧对称，拖拽/滚轮照旧，点击不穿透到画廊清选中。
             bar = bar.child(
                 div()
                     .flex_1()
                     .h_full()
+                    .block_mouse_except_scroll()
                     .window_control_area(WindowControlArea::Drag),
             );
         }

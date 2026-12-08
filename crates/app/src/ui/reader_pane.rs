@@ -1132,11 +1132,12 @@ impl AppView {
         let origin_tip = format!("打开原文（{k}O）");
         let typo_tip = format!("排版与字号（{k}= / {k}-）");
         let anno_tip = format!("批注与高亮（{k}⇧H）");
-        let share_tip = format!("分享 / 导出（{k}⇧E）");
+        let share_tip = "分享 / 导出（⇧E）".to_string();
+        // `E` 是全软件统一的归档 / 取消归档；`⌘⇧A` 保留为兼容快捷键。
         let archive_tip = if is_archived {
-            format!("取消归档（{k}⇧A）")
+            "取消归档（E）".to_string()
         } else {
-            format!("归档（{k}⇧A）")
+            "归档（E）".to_string()
         };
         let more_tip = "更多操作".to_string();
 
