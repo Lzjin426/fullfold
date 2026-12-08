@@ -1,6 +1,42 @@
-target/
-dist/
-.DS_Store
-*.log
+# 构建与产物
+/target/
+/dist/
+/dist-preview/
+/dist-release.*
+/archive/
+extension/dist/
+node_modules/
 __pycache__/
 *.pyc
+
+# 调试符号与系统杂项
+.DS_Store
+Thumbs.db
+*.log
+*.pdb
+*.dSYM/
+
+# 密钥与凭据（红线：绝不入库）
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+*.mobileprovision
+
+# 本地资料库与内部过程目录
+.fullfold/
+.tuxia/
+opti_result_*
+reports/
+.local/
+*.patch
+
+# 编辑器与 AI 工具本地目录
+.vscode/
+.idea/
+.claude/
+.qoder/
+.codex/

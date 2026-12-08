@@ -35,9 +35,23 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${TAG}"
 
+  hygiene:
+    name: Hygiene & third-party licences
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Repository hygiene
+        run: python3 scripts/hygiene.py --tag "${{ needs.meta.outputs.tag }}"
+
+      - name: Third-party licences
+        run: python3 scripts/licences.py --check
+
   extension:
     name: Browser Extension (Chromium MV3)
-    needs: meta
+    needs: [meta, hygiene]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -69,7 +83,7 @@ jobs:
 
   macos:
     name: macOS (arm64 + x86_64)
-    needs: meta
+    needs: [meta, hygiene]
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -122,7 +136,7 @@ jobs:
 
   windows:
     name: Windows (x64)
-    needs: meta
+    needs: [meta, hygiene]
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -175,7 +189,7 @@ jobs:
 
   linux:
     name: Linux (x86_64)
-    needs: meta
+    needs: [meta, hygiene]
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -227,8 +241,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [meta, extension, macos, windows, linux]
-    if: always() && needs.extension.result == 'success' && (needs.macos.result == 'success' || needs.windows.result == 'success' || needs.linux.result == 'success')
+    # 任一端失败或卫生检查未通过都不发布，杜绝缺包半成品。
+    needs: [meta, hygiene, extension, macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

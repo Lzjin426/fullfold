@@ -393,7 +393,7 @@ fn is_quiet_unsafe_path_char(ch: char) -> bool {
 }
 
 /// Quiet 解析图片路径时遇到空格会截断，暂存目录必须整条路径无空格：
-/// `%TEMP%` 是 `C:\\Users\\<用户名>\\…` 时要回退到无空格目录。
+/// `%TEMP%` 是 `C:\\Users\\Alice Smith\\…` 时要回退到无空格目录。
 fn create_clean_stage_dir() -> Option<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

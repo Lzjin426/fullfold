@@ -1,0 +1,19 @@
+#!/bin/sh
+# Fullfold opt-in pre-commit：只跑秒级的仓库卫生门禁。
+# 启用：git config core.hooksPath scripts/hooks
+# 关闭：git config --unset core.hooksPath
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+if command -v python3 >/dev/null 2>&1; then
+    PY=python3
+elif command -v python >/dev/null 2>&1; then
+    PY=python
+elif command -v py >/dev/null 2>&1; then
+    PY="py -3"
+else
+    echo "pre-commit: 找不到 Python 3，跳过卫生检查" >&2
+    exit 0
+fi
+
+exec $PY scripts/hygiene.py
