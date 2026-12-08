@@ -5,6 +5,9 @@ const MAX_TOTAL_BASE64_BYTES = 36 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
 const CONCURRENCY = 4;
 const DNR_RULE_BASE_ID = 47800;
+/** 常驻会话规则段：仅供扩展自身（tabIds [-1]）预览 B 站/小红书图床，绝不碰普通网页。 */
+export const PREVIEW_RULE_BASE_ID = 47900;
+export const PREVIEW_RULE_MAX_ID = 47949;
 
 /**
  * 为已知防盗链图床选择正确的 Referer，其余默认使用当前页面 URL。
@@ -21,8 +24,14 @@ export function refererForImage(imageUrl: string, pageUrl: string): string {
     if (host.endsWith('zhimg.com')) {
       return 'https://www.zhihu.com/';
     }
-    if (host.endsWith('xhscdn.com')) {
+    if (host.endsWith('xhscdn.com') || host.endsWith('xiaohongshu.com')) {
       return 'https://www.xiaohongshu.com/';
+    }
+    if (host.endsWith('hdslb.com') || host.endsWith('biliimg.com') || host.endsWith('bilivideo.com')) {
+      return 'https://www.bilibili.com/';
+    }
+    if (host.endsWith('unsplash.com')) {
+      return 'https://unsplash.com/';
     }
   } catch {
     // fall through
@@ -35,7 +44,8 @@ export function refererForImage(imageUrl: string, pageUrl: string): string {
  */
 export function upgradeImageUrl(rawUrl: string): string {
   try {
-    const u = new URL(rawUrl);
+    const normalized = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl;
+    const u = new URL(normalized);
     if (u.hostname.endsWith('twimg.com') && u.pathname.startsWith('/media/')) {
       const name = u.searchParams.get('name');
       if (!name || name !== 'orig') {
@@ -43,10 +53,47 @@ export function upgradeImageUrl(rawUrl: string): string {
       }
       return u.href;
     }
+    // B 站图床：去掉 @...w_...h / @...q / @progressive 压缩后缀，拿回原图。
+    if (/(^|\.)(hdslb\.com|biliimg\.com)$/i.test(u.hostname)) {
+      u.protocol = 'https:';
+      u.pathname = u.pathname.replace(/@[^/]*$/, '');
+      return u.href;
+    }
+    // Unsplash Imgix：签名链接（plus 域或含 s=）绝不动；普通图去掉裁切参数、保留 ixid。
+    if (u.hostname === 'images.unsplash.com' && !u.searchParams.has('s')) {
+      const keep: Array<[string, string]> = [];
+      for (const key of ['ixid', 'ixlib']) {
+        const value = u.searchParams.get(key);
+        if (value) keep.push([key, value]);
+      }
+      const next = new URLSearchParams();
+      for (const [key, value] of keep) next.set(key, value);
+      next.set('q', '95');
+      u.search = next.toString();
+      return u.href;
+    }
   } catch {
     // ignore
   }
   return rawUrl;
+}
+
+/** Unsplash 普通图（无签名）超 12MB / 403 / 413 时的无裁切 4K 重试候选。 */
+export function unsplashFallbackUrls(rawUrl: string): string[] {
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname !== 'images.unsplash.com' || u.searchParams.has('s')) return [];
+    const out: string[] = [];
+    const fourK = new URL(u.href);
+    fourK.searchParams.set('w', '3840');
+    fourK.searchParams.set('q', '90');
+    fourK.searchParams.set('fm', 'jpg');
+    out.push(fourK.href);
+    if (fourK.href !== u.href) out.push(u.href);
+    return Array.from(new Set(out)).filter((url) => url !== rawUrl);
+  } catch {
+    return [];
+  }
 }
 
 async function installRefererRules(
@@ -92,6 +139,8 @@ async function installRefererRules(
       },
       condition: {
         requestDomains: [host],
+        // -1：仅扩展页面与 Service Worker 自身，零干扰普通网页。
+        tabIds: [-1],
         resourceTypes: [
           chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
           chrome.declarativeNetRequest.ResourceType.IMAGE,
@@ -169,7 +218,7 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   return `data:${mime};base64,${btoa(binary)}`;
 }
 
-async function fetchOneImageDataUrl(url: string): Promise<string | null> {
+async function fetchOneImageDataUrlOnce(url: string): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
@@ -195,6 +244,59 @@ async function fetchOneImageDataUrl(url: string): Promise<string | null> {
     return null;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function fetchOneImageDataUrl(url: string): Promise<string | null> {
+  const first = await fetchOneImageDataUrlOnce(url);
+  if (first) return first;
+  for (const fallback of unsplashFallbackUrls(url)) {
+    const retry = await fetchOneImageDataUrlOnce(fallback);
+    if (retry) return retry;
+  }
+  return null;
+}
+
+/** 弹窗预览用的常驻 Referer 规则：仅扩展自身请求（tabIds [-1]），普通网页零影响。 */
+export async function installPreviewRefererRules(): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.declarativeNetRequest?.updateSessionRules) return;
+  const targets: Array<[string, string]> = [
+    ['hdslb.com', 'https://www.bilibili.com/'],
+    ['biliimg.com', 'https://www.bilibili.com/'],
+    ['xhscdn.com', 'https://www.xiaohongshu.com/'],
+    ['xiaohongshu.com', 'https://www.xiaohongshu.com/'],
+    ['qpic.cn', 'https://mp.weixin.qq.com/'],
+  ];
+  const removeRuleIds = Array.from(
+    { length: PREVIEW_RULE_MAX_ID - PREVIEW_RULE_BASE_ID + 1 },
+    (_, index) => PREVIEW_RULE_BASE_ID + index,
+  );
+  const rules: chrome.declarativeNetRequest.Rule[] = targets.map(([domain, referer], index) => ({
+    id: PREVIEW_RULE_BASE_ID + index,
+    priority: 2,
+    action: {
+      type: chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS,
+      requestHeaders: [
+        {
+          header: 'Referer',
+          operation: chrome.declarativeNetRequest.HeaderOperation.SET,
+          value: referer,
+        },
+      ],
+    },
+    condition: {
+      requestDomains: [domain],
+      tabIds: [-1],
+      resourceTypes: [
+        chrome.declarativeNetRequest.ResourceType.IMAGE,
+        chrome.declarativeNetRequest.ResourceType.XMLHTTPREQUEST,
+      ],
+    },
+  }));
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds, addRules: rules });
+  } catch {
+    // 规则注册失败不影响正常保存，只是预览可能裂图
   }
 }
 

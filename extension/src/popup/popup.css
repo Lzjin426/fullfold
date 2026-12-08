@@ -866,6 +866,8 @@ body.unsupported-page .ext-body {
 
 .x-panel {
   gap: 8px;
+  /* 识别条现在位于双页签下方，与下方内容保持同样的 10px 呼吸。 */
+  margin: 0 0 10px;
 }
 
 .x-head {

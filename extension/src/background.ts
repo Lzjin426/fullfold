@@ -1,9 +1,10 @@
 import { extractArticleFromTab, extractSelectionFromTab, isCapturablePage } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
+import { BILI_TIMESTAMP_PREF_KEY } from './lib/sites/bilibili';
 import type { ExtractedArticle } from './lib/article';
 import { hasUsableSelectionText } from './lib/selection';
 import { probeBridge, sendCapture } from './lib/bridge';
-import { enrichPayloadWithImageBytes, upgradeImageUrl } from './lib/imageFetch';
+import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
 import {
   buildArticlePayload,
   buildExtractedArticlePayload,
@@ -53,12 +54,16 @@ function ensureMenus(): void {
 
 chrome.runtime.onInstalled.addListener(() => {
   ensureMenus();
+  void installPreviewRefererRules();
   void scheduleOfflineAlarmIfNeeded();
 });
 chrome.runtime.onStartup.addListener(() => {
   ensureMenus();
+  void installPreviewRefererRules();
   void flushOfflineQueue();
 });
+// Service Worker 每次唤醒都补齐常驻预览规则：扩展重载后也不必等下一次安装/开机。
+void installPreviewRefererRules();
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab?.id) return;
@@ -263,10 +268,19 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
       return;
     }
     await showSaving('正在提取正文与高保真快照…', tabId);
-    // 右键菜单与快捷键没有弹窗可点，沿用弹窗里保存的「自动展开长串」开关（默认开启）。
-    const stored = await chrome.storage.local.get(X_THREAD_PREF_KEY).catch(() => ({}) as Record<string, unknown>);
-    const expandThread = stored[X_THREAD_PREF_KEY] !== false;
-    const page = await extractArticleFromTab(tab.id, { expandThread });
+    // 右键菜单与快捷键没有弹窗可点，沿用弹窗里保存的站点开关（默认开启）。
+    const stored = await chrome.storage.local
+      .get([X_THREAD_PREF_KEY, BILI_TIMESTAMP_PREF_KEY])
+      .catch(() => ({}) as Record<string, unknown>);
+    const prefs = {
+      [X_THREAD_PREF_KEY]: stored[X_THREAD_PREF_KEY] !== false,
+      [BILI_TIMESTAMP_PREF_KEY]: stored[BILI_TIMESTAMP_PREF_KEY] !== false,
+    };
+    const page = await extractArticleFromTab(tab.id, {
+      expandThread: prefs[X_THREAD_PREF_KEY],
+      pageUrl: tab.url,
+      prefs,
+    });
     if (!page.extraction.ok) {
       await failWith(page.extraction.error, tabId);
       return;

@@ -10,21 +10,22 @@ import {
   sourceFromPage,
 } from '../lib/payload';
 import type { CaptureOptions } from '../lib/payload';
-import { collectPageImages } from '../lib/collect';
-import type { CollectedPageImage, CollectPageImagesResult } from '../lib/collect';
+import type { CollectedPageImage } from '../lib/collect';
 import {
+  collectImagesFromTab,
   detectSelectionInTab,
   extractArticleFromTab,
   extractSelectionFromTab,
   isCapturablePage,
-  probeXPage,
+  probeSiteInTab,
 } from '../lib/tabExtract';
 import type { ExtractedArticle } from '../lib/article';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
-import { shouldShowXPanel } from '../lib/selection';
-import { isXUrl, X_KIND_LABELS, X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
+import { shouldShowSitePanel } from '../lib/selection';
+import type { SiteProbeResult } from '../lib/sites/types';
+import { X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
 type TabView = 'article' | 'images';
@@ -64,7 +65,11 @@ interface State {
   offlineCount: number;
   op: OpState | null;
   retry: (() => Promise<void>) | null;
-  /** X 页面识别结果（非 X 页面为 null）。 */
+  /** 站点识别结果（普通页面为 null）。 */
+  site: SiteProbeResult | null;
+  /** 站点开关当前值，键为 prefKey。 */
+  sitePrefs: Record<string, boolean>;
+  /** X 页面识别结果（兼容既有 X 面板文案）。 */
   xKind: XPageKind | null;
   /** 「自动展开长帖并补全长串」开关，默认开启。 */
   xExpand: boolean;
@@ -98,6 +103,8 @@ const state: State = {
   offlineCount: 0,
   op: null,
   retry: null,
+  site: null,
+  sitePrefs: {},
   xKind: null,
   xExpand: true,
   xProgress: null,
@@ -139,14 +146,17 @@ const els = {
   grid: el<HTMLDivElement>('image-grid'),
   saveImagesBtn: el<HTMLButtonElement>('save-images-btn'),
   saveArticleBtn: el<HTMLButtonElement>('save-article-btn'),
-  xPanel: el<HTMLElement>('x-panel'),
-  xBadge: el<HTMLSpanElement>('x-badge'),
-  xCount: el<HTMLSpanElement>('x-count'),
-  xDesc: el<HTMLDivElement>('x-desc'),
-  xProgress: el<HTMLDivElement>('x-progress'),
-  xProgressFill: el<HTMLDivElement>('x-progress-fill'),
-  xToggle: el<HTMLButtonElement>('x-toggle'),
+  sitePanel: el<HTMLElement>('site-panel'),
+  siteBadge: el<HTMLSpanElement>('site-badge'),
+  siteCount: el<HTMLSpanElement>('site-count'),
+  siteDesc: el<HTMLDivElement>('site-desc'),
+  siteProgress: el<HTMLDivElement>('site-progress'),
+  siteProgressFill: el<HTMLDivElement>('site-progress-fill'),
+  siteToggle: el<HTMLButtonElement>('site-toggle'),
   saveSelectionBtn: el<HTMLButtonElement>('save-selection-btn'),
+  saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
+  siteToggleLabel: el<HTMLDivElement>('site-toggle-label'),
+  siteToggleHint: el<HTMLDivElement>('site-toggle-hint'),
   saveSelectionLabel: el<HTMLSpanElement>('save-selection-label'),
   fullPageBtn: el<HTMLButtonElement>('full-page-btn'),
   footerLib: el<HTMLSpanElement>('footer-lib'),
@@ -417,12 +427,6 @@ function renderPageCard(): void {
   els.savedBadge.classList.toggle('hidden', !state.saved);
 }
 
-const X_DESC: Record<XPageKind, string> = {
-  article: '按长文章结构完整解析，标题、列表、代码块与行内原图都会保留。',
-  thread: '已检测到同作者长串，保存时会自动补齐屏幕外的后续推文。',
-  post: '单条推文：引用、外链卡片与高清原图会分别成块保留。',
-};
-
 function xStageText(progress: XProgress | null, kind: XPageKind | null): string | null {
   if (!progress) return null;
   if (progress.stage === 'expand') return '正在展开折叠的长帖…';
@@ -442,43 +446,69 @@ function xProgressWidth(progress: XProgress | null): number {
   return 100;
 }
 
-function renderXPanel(): void {
-  // 选区模式不走 X 整页提取，面板与开关一起收起，避免误导
-  const show = shouldShowXPanel({ xKind: state.xKind, tabView: state.tabView, mode: state.mode });
-  els.xPanel.classList.toggle('hidden', !show);
-  els.xToggle.classList.toggle('on', state.xExpand);
-  els.xToggle.setAttribute('aria-checked', String(state.xExpand));
-  els.xToggle.disabled = state.busy;
-  if (!show || !state.xKind) return;
+function renderSitePanel(): void {
+  // 选区模式不走站点整页提取，面板与开关一起收起，避免误导
+  const show = shouldShowSitePanel({
+    hasSite: Boolean(state.site),
+    tabView: state.tabView,
+    mode: state.mode,
+  });
+  els.sitePanel.classList.toggle('hidden', !show);
+  const toggle = state.site?.toggle;
+  const enabled = toggle
+    ? state.sitePrefs[toggle.prefKey] ?? toggle.defaultValue
+    : state.xExpand;
+  els.siteToggle.classList.toggle('on', enabled);
+  els.siteToggle.setAttribute('aria-checked', String(enabled));
+  els.siteToggle.disabled = state.busy;
+  const row = document.getElementById('site-toggle-row');
+  row?.classList.toggle('hidden', !toggle);
+  if (toggle) {
+    els.siteToggleLabel.textContent = toggle.label;
+    els.siteToggleHint.textContent = toggle.hint;
+  }
+  if (!show || !state.site) return;
 
-  els.xBadge.textContent = `已识别：${X_KIND_LABELS[state.xKind]}`;
-  const stage = xStageText(state.xProgress, state.xKind);
-  els.xDesc.textContent = stage ?? X_DESC[state.xKind];
-  const count = state.xProgress?.count ?? 0;
-  // 长文章只有一篇，不显示生硬的「1 条」
-  const showCount = stage !== null && count > 0 && state.xKind !== 'article';
-  els.xCount.textContent = showCount ? `${count} 条` : '';
-  els.xProgress.classList.toggle('hidden', !state.xProgress);
-  els.xProgressFill.style.width = `${xProgressWidth(state.xProgress)}%`;
+  els.siteBadge.textContent = state.site.badgeText;
+  const isX = state.site.siteId === 'x' && state.xKind;
+  const stage = isX ? xStageText(state.xProgress, state.xKind) : null;
+  els.siteDesc.textContent = stage ?? state.site.description;
+  const count = state.xProgress?.count ?? state.site.imageCountHint ?? 0;
+  const showCount = count > 0 && !(isX && state.xKind === 'article');
+  els.siteCount.textContent = showCount ? `${count} ${state.site.siteId === 'x' ? '条' : '图'}` : '';
+  const hasProgress = Boolean(isX && state.xProgress);
+  els.siteProgress.classList.toggle('hidden', !hasProgress);
+  els.siteProgressFill.style.width = `${hasProgress ? xProgressWidth(state.xProgress) : 0}%`;
 }
 
-async function loadXPreference(): Promise<boolean> {
+async function loadSitePreference(key: string, fallback: boolean): Promise<boolean> {
   try {
-    const stored = await chrome.storage.local.get(X_THREAD_PREF_KEY);
-    return stored[X_THREAD_PREF_KEY] !== false;
+    const stored = await chrome.storage.local.get(key);
+    return stored[key] === undefined ? fallback : stored[key] !== false;
   } catch {
-    return true;
+    return fallback;
   }
 }
 
-async function detectXPage(): Promise<void> {
-  if (!state.tab?.id || !isXUrl(state.pageUrl)) {
+async function detectSitePage(): Promise<void> {
+  if (!state.tab?.id || !isCapturablePage(state.pageUrl)) {
+    state.site = null;
     state.xKind = null;
-    renderXPanel();
+    renderSitePanel();
     return;
   }
-  state.xKind = await probeXPage(state.tab.id);
-  renderXPanel();
+  state.site = await probeSiteInTab(state.tab.id, state.pageUrl);
+  state.xKind =
+    state.site?.siteId === 'x' && ['article', 'thread', 'post'].includes(state.site.pageKind)
+      ? (state.site.pageKind as XPageKind)
+      : null;
+  const toggle = state.site?.toggle;
+  if (toggle) {
+    state.sitePrefs[toggle.prefKey] = await loadSitePreference(toggle.prefKey, toggle.defaultValue);
+    if (toggle.prefKey === X_THREAD_PREF_KEY) state.xExpand = state.sitePrefs[toggle.prefKey];
+  }
+  renderSitePanel();
+  updateControls();
 }
 
 function renderTabs(): void {
@@ -512,6 +542,17 @@ function renderImageSummary(): void {
   els.imageCount.classList.toggle('hidden', !hasImages);
 }
 
+function articleLabel(): string {
+  const site = state.site;
+  if (!site) return '保存整页文章与快照';
+  if (site.siteId === 'xiaohongshu') return '保存小红书笔记';
+  if (site.siteId === 'bilibili') {
+    return site.pageKind === 'video' || site.pageKind === 'bangumi' ? '保存视频卡片' : '保存整页文章';
+  }
+  if (site.siteId === 'unsplash') return '保存作品卡';
+  return '保存文章';
+}
+
 function updateControls(): void {
   const canCapture = capturable();
   const blocked = state.busy || !canCapture || state.conn === 'no_library';
@@ -534,7 +575,10 @@ function updateControls(): void {
   els.saveImagesBtn.disabled = blocked || state.selected.size === 0;
 
   const selectedCount = state.selected.size;
-  els.saveImagesBtn.textContent = selectedCount > 0 ? `保存所选图片（${selectedCount}）` : '保存所选图片';
+  const photoOnly = state.site?.siteId === 'unsplash' && state.site.pageKind === 'photo';
+  const imagesLabel = photoOnly ? '保存高清原图' : '保存所选图片';
+  els.saveImagesBtn.textContent = selectedCount > 0 ? `${imagesLabel}（${selectedCount}）` : imagesLabel;
+  els.saveArticleLabel.textContent = articleLabel();
 
   const shown = state.images.slice(0, MAX_SHOWN);
   const allSelected = shown.length > 0 && shown.every((img) => state.selected.has(img.url));
@@ -550,7 +594,7 @@ function renderAll(): void {
   els.footerLib.title = els.footerLib.textContent ?? '';
   renderTabs();
   renderPageCard();
-  renderXPanel();
+  renderSitePanel();
   renderBanners();
   updateControls();
 }
@@ -689,7 +733,7 @@ function renderGrid(): void {
     const thumb = document.createElement('img');
     thumb.loading = 'lazy';
     thumb.alt = '';
-    thumb.src = img.url;
+    thumb.src = img.previewUrl ?? img.url;
     thumb.addEventListener('error', () => thumb.classList.add('broken'));
 
     const badge = document.createElement('span');
@@ -941,6 +985,7 @@ async function switchTab(tab: TabView): Promise<void> {
   if (state.tabView === tab) return;
   state.tabView = tab;
   renderTabs();
+  renderSitePanel();
   renderBanners();
   if (tab === 'images' && !state.scanned && !state.scanning) {
     if (state.busy) state.pendingScan = true;
@@ -973,14 +1018,12 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
   renderGrid();
   setBusy(true);
   try {
-    const [injection] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: collectPageImages,
-      // 选区模式只收集选区内的图片，collectPageImages 会自行跳过滚动。
-      args: [{ scroll: options.scroll, selectionOnly: state.mode === 'selection' }],
+    const result = await collectImagesFromTab(tab.id, tab.url, {
+      scroll: options.scroll,
+      selectionOnly: state.mode === 'selection',
     });
-    const result = injection?.result as CollectPageImagesResult | undefined;
-    state.images = result?.images ?? [];
+    if (!result) throw new Error('无法读取页面图片，请刷新后重试。');
+    state.images = result.images;
     if (result?.pageUrl) state.pageUrl = result.pageUrl;
     if (result?.pageTitle) state.pageTitle = result.pageTitle;
     state.scanned = true;
@@ -1179,6 +1222,16 @@ async function sendExtractedArticle(
   return doCapture(finalPayload, label);
 }
 
+function siteSavedLabel(): string {
+  const site = state.site;
+  if (site?.siteId === 'xiaohongshu') return '已保存小红书笔记';
+  if (site?.siteId === 'bilibili') {
+    return site.pageKind === 'video' || site.pageKind === 'bangumi' ? '已保存视频卡片' : '已保存哔哩哔哩文章';
+  }
+  if (site?.siteId === 'unsplash') return '已保存 Unsplash 作品';
+  return '已保存文章';
+}
+
 function warnUnsupportedPage(): void {
   setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
 }
@@ -1193,7 +1246,7 @@ async function handleSaveArticle(): Promise<void> {
 
   state.retry = handleSaveArticle;
   state.xProgress = null;
-  renderXPanel();
+  renderSitePanel();
   setBusy(true);
   try {
     setOp({
@@ -1202,9 +1255,12 @@ async function handleSaveArticle(): Promise<void> {
       detail: '整页内容会先在本机解析，不会上传到任何服务器。',
       progress: null,
     });
-    const page = await extractArticleFromTab(tab.id, { expandThread: state.xExpand }, (progress) => {
+    const page = await extractArticleFromTab(
+      tab.id,
+      { expandThread: state.xExpand, pageUrl: tab.url, prefs: { ...state.sitePrefs } },
+      (progress) => {
       state.xProgress = progress;
-      renderXPanel();
+      renderSitePanel();
       if (progress.stage === 'expand' || progress.stage === 'collect') {
         setOp({
           type: 'saving',
@@ -1216,7 +1272,7 @@ async function handleSaveArticle(): Promise<void> {
     });
     if (!page.extraction.ok) {
       state.xProgress = null;
-      renderXPanel();
+      renderSitePanel();
       failWith(page.extraction.error, '没能提取这篇文章');
       return;
     }
@@ -1229,24 +1285,24 @@ async function handleSaveArticle(): Promise<void> {
         count: article.xMeta.count,
         truncated: article.xMeta.truncated,
       };
-      renderXPanel();
+      renderSitePanel();
     }
-    const outcome = await sendExtractedArticle(article, page, tab, '已保存文章');
+    const outcome = await sendExtractedArticle(article, page, tab, siteSavedLabel());
     if (outcome === 'saved' && article.xMeta) {
       state.xProgress = {
         stage: 'done',
         count: article.xMeta.count,
         truncated: article.xMeta.truncated,
       };
-      renderXPanel();
+      renderSitePanel();
     } else if (outcome !== 'saved') {
       // 发送失败或进了离线队列，都不把面板卡在中间进度条上
       state.xProgress = null;
-      renderXPanel();
+      renderSitePanel();
     }
   } catch (error) {
     state.xProgress = null;
-    renderXPanel();
+    renderSitePanel();
     failWith(error);
   } finally {
     setBusy(false);
@@ -1296,7 +1352,7 @@ async function handleSaveSelection(): Promise<void> {
   // 选区已失效：退回整页模式，让用户确认后再保存整页
   if (!selectionLost) return;
   renderGrid();
-  renderXPanel();
+  renderSitePanel();
   renderBanners();
   if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
   setOp({
@@ -1323,7 +1379,7 @@ function switchToFullPage(): void {
   resetFullPageState();
   renderGrid();
   // 回到整页模式后 X 面板重新可见
-  renderXPanel();
+  renderSitePanel();
   renderBanners();
   if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
 }
@@ -1337,7 +1393,7 @@ async function detectCaptureMode(): Promise<void> {
   els.saveSelectionLabel.textContent = `保存选中部分（约 ${info.chars} 字）`;
   updateControls();
   // X 识别可能先完成并显示面板，这里必须同步收起，否则选区模式下会残留
-  renderXPanel();
+  renderSitePanel();
 }
 
 function handleToggleAll(): void {
@@ -1364,10 +1420,14 @@ function bindEvents(): void {
   els.toggleAllBtn.addEventListener('click', handleToggleAll);
   els.saveImagesBtn.addEventListener('click', () => void handleSaveImages());
   els.saveArticleBtn.addEventListener('click', () => void handleSaveArticle());
-  els.xToggle.addEventListener('click', () => {
-    state.xExpand = !state.xExpand;
-    renderXPanel();
-    void chrome.storage.local.set({ [X_THREAD_PREF_KEY]: state.xExpand }).catch(() => undefined);
+  els.siteToggle.addEventListener('click', () => {
+    const toggle = state.site?.toggle;
+    if (!toggle) return;
+    const next = !(state.sitePrefs[toggle.prefKey] ?? toggle.defaultValue);
+    state.sitePrefs[toggle.prefKey] = next;
+    if (toggle.prefKey === X_THREAD_PREF_KEY) state.xExpand = next;
+    renderSitePanel();
+    void chrome.storage.local.set({ [toggle.prefKey]: next }).catch(() => undefined);
   });
   els.saveSelectionBtn.addEventListener('click', () => void handleSaveSelection());
   els.fullPageBtn.addEventListener('click', () => {
@@ -1395,10 +1455,13 @@ async function init(): Promise<void> {
   }
 
   renderAll();
-  state.xExpand = await loadXPreference();
-  renderAll();
-  // X 识别与选区检测互不依赖，并行执行；选区模式下不会触发 X 长串滚动
-  await Promise.all([detectXPage(), detectCaptureMode(), refreshBridgeState()]);
+  // 先判选区再识别站点：有选区时站点自动切图页绝不抢走「保存选中部分」。
+  await detectCaptureMode();
+  await Promise.all([detectSitePage(), refreshBridgeState()]);
+  // Unsplash 照片/图集：无选区时自动切到「页面图片」，由 switchTab 触发一次不滚动扫描。
+  if (state.mode === 'page' && state.site?.preferredTab === 'images') {
+    await switchTab('images');
+  }
 }
 
 void init();

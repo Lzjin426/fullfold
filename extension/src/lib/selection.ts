@@ -45,6 +45,15 @@ export function shouldShowXPanel(state: {
   return Boolean(state.xKind) && state.tabView === 'article' && state.mode !== 'selection';
 }
 
+/** 站点面板只在整页模式、文章页签且识别到站点时显示；选区模式一律收起。 */
+export function shouldShowSitePanel(state: {
+  hasSite: boolean;
+  tabView: 'article' | 'images';
+  mode: 'selection' | 'page';
+}): boolean {
+  return state.hasSite && state.mode !== 'selection';
+}
+
 /** 只有空白字符的「选区」不算选区，保存流程应直接跳过（右键空白处常出现）。 */
 export function hasUsableSelectionText(text: string | null | undefined): boolean {
   return typeof text === 'string' && text.trim().length > 0;

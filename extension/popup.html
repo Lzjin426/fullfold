@@ -73,6 +73,31 @@
             </button>
           </div>
 
+<section id="site-panel" class="card-box x-panel hidden" aria-label="站点专项剪藏">
+              <div class="x-head">
+                <span id="site-badge" class="x-tag">已识别：X 推文</span>
+                <span id="site-count" class="x-count"></span>
+              </div>
+              <div id="site-desc" class="x-desc">保存时会自动补齐同作者长串。</div>
+              <div id="site-progress" class="x-progress hidden">
+                <div id="site-progress-fill" class="x-progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="site-toggle-row" class="x-toggle-row">
+                <div class="x-toggle-text">
+                  <div id="site-toggle-label" class="x-toggle-label">自动展开长帖并补全长串</div>
+                  <div id="site-toggle-hint" class="x-toggle-hint">剪藏时顺手轻滚到底（上限 30 条）</div>
+                </div>
+                <button
+                  id="site-toggle"
+                  class="x-switch on"
+                  type="button"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="自动展开长帖并补全长串"
+                ></button>
+              </div>
+            </section>
+
           <section id="article-pane" class="pane" role="tabpanel" aria-labelledby="tab-article">
             <div class="page-card">
               <div id="page-thumb" class="page-thumb"><span id="page-initial">F</span></div>
@@ -85,30 +110,7 @@
               </div>
             </div>
 
-            <section id="x-panel" class="card-box x-panel hidden" aria-label="X 专项剪藏">
-              <div class="x-head">
-                <span id="x-badge" class="x-tag">已识别：X 推文</span>
-                <span id="x-count" class="x-count"></span>
-              </div>
-              <div id="x-desc" class="x-desc">保存时会自动补齐同作者长串。</div>
-              <div id="x-progress" class="x-progress hidden">
-                <div id="x-progress-fill" class="x-progress-fill" style="width: 0%"></div>
-              </div>
-              <div class="x-toggle-row">
-                <div class="x-toggle-text">
-                  <div class="x-toggle-label">自动展开长帖并补全长串</div>
-                  <div class="x-toggle-hint">剪藏时顺手轻滚到底（上限 30 条）</div>
-                </div>
-                <button
-                  id="x-toggle"
-                  class="x-switch on"
-                  type="button"
-                  role="switch"
-                  aria-checked="true"
-                  aria-label="自动展开长帖并补全长串"
-                ></button>
-              </div>
-            </section>
+            
 
             <div class="card-box">
               <div class="field-row">
@@ -129,7 +131,7 @@
                 <span class="kbd">Alt+Shift+S</span>
               </button>
               <button id="save-article-btn" class="btn-primary" type="button">
-                <span>保存整页文章与快照</span>
+                <span id="save-article-label">保存整页文章与快照</span>
                 <span class="kbd">Alt+Shift+S</span>
               </button>
               <button
