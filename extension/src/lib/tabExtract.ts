@@ -97,6 +97,8 @@ export async function extractArticleFromTab(
     );
     while (!finished) {
       await sleep(350);
+      // 非 X 页面提取往往几十毫秒就结束，醒来先确认，避免白等一轮
+      if (finished) break;
       try {
         const [snapshot] = await chrome.scripting.executeScript({
           target: { tabId },

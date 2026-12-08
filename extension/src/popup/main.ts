@@ -59,8 +59,6 @@ interface State {
   xExpand: boolean;
   /** X 提取过程状态，用于面板进度条。 */
   xProgress: XProgress | null;
-  /** X 提取完成后的温和提示（如超过 30 条上限）。 */
-  xNotice: string | null;
 }
 
 const state: State = {
@@ -91,7 +89,6 @@ const state: State = {
   xKind: null,
   xExpand: true,
   xProgress: null,
-  xNotice: null,
 };
 
 const MAX_SHOWN = 80;
@@ -415,11 +412,12 @@ const X_DESC: Record<XPageKind, string> = {
   post: '单条推文：引用、外链卡片与高清原图会分别成块保留。',
 };
 
-function xStageText(progress: XProgress | null): string | null {
+function xStageText(progress: XProgress | null, kind: XPageKind | null): string | null {
   if (!progress) return null;
   if (progress.stage === 'expand') return '正在展开折叠的长帖…';
   if (progress.stage === 'collect') return `正在补齐同作者长串…已收 ${progress.count} 条`;
-  if (progress.stage === 'save') return '正在保存原图与离线快照…';
+  if (progress.stage === 'save') return '正在保存原图与正文…';
+  if (kind === 'article') return '已保存 X 长文章';
   return progress.truncated
     ? `已收齐前 ${progress.count} 条（达到 30 条上限）`
     : `已收齐 ${progress.count} 条推文`;
@@ -442,8 +440,8 @@ function renderXPanel(): void {
   if (!show || !state.xKind) return;
 
   els.xBadge.textContent = `已识别：${X_KIND_LABELS[state.xKind]}`;
-  const stage = xStageText(state.xProgress);
-  els.xDesc.textContent = stage ?? state.xNotice ?? X_DESC[state.xKind];
+  const stage = xStageText(state.xProgress, state.xKind);
+  els.xDesc.textContent = stage ?? X_DESC[state.xKind];
   const count = state.xProgress?.count ?? 0;
   els.xCount.textContent = stage && count > 0 ? `${count} 条` : '';
   els.xProgress.classList.toggle('hidden', !state.xProgress);
@@ -1133,6 +1131,8 @@ async function handleSaveArticle(): Promise<void> {
   }
 
   state.retry = handleSaveArticle;
+  state.xProgress = null;
+  renderXPanel();
   setBusy(true);
   try {
     setOp({
@@ -1163,7 +1163,6 @@ async function handleSaveArticle(): Promise<void> {
     const article = page.extraction.article;
     if (article.xMeta) {
       state.xKind = article.xMeta.kind;
-      state.xNotice = article.xMeta.notice ?? null;
       state.xProgress = {
         stage: 'save',
         count: article.xMeta.count,
@@ -1210,15 +1209,19 @@ async function handleSaveArticle(): Promise<void> {
       });
       finalPayload = enriched.payload;
     }
-    if (article.xMeta) {
+    const outcome = await doCapture(finalPayload, '已保存文章');
+    if (outcome === 'saved' && article.xMeta) {
       state.xProgress = {
         stage: 'done',
         count: article.xMeta.count,
         truncated: article.xMeta.truncated,
       };
       renderXPanel();
+    } else if (outcome === 'failed') {
+      // 发送失败不留下 100% 假完成
+      state.xProgress = null;
+      renderXPanel();
     }
-    await doCapture(finalPayload, '已保存文章');
   } catch (error) {
     failWith(error);
   } finally {

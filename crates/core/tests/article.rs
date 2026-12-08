@@ -286,7 +286,8 @@ fn article_capture_cleans_searches_and_exports_quiet() {
 
     let doc = backend.article(&id).unwrap();
     assert!(doc.markdown_path.is_file());
-    assert!(doc.html_path.is_file());
+    // 带正文 HTML 的文章仍有网页快照
+    assert!(doc.html_path.as_ref().is_some_and(|path| path.is_file()));
     assert!(doc.text.contains("独特正文短语"));
 
     let quiet = backend.export_quiet(&id).unwrap();
@@ -579,4 +580,42 @@ fn legacy_import_still_defaults_to_image_kind() {
     let _ = fs::remove_file(index.with_extension("db-shm"));
     let backend = Fullfold::open(&library).unwrap();
     assert_eq!(backend.item(&id).unwrap().kind, ItemKind::Image);
+}
+
+#[test]
+fn article_without_source_html_skips_snapshot_file() {
+    // X 页面刻意不抓残缺的整页快照：没有正文 HTML 时不应落盘替身 snapshot.html，
+    // 桌面端会自动只呈现「纯净阅读」。
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://x.com/alice/status/1".to_string(),
+            title: "X 推文".to_string(),
+            site: "x.com".to_string(),
+            author: Some("Alice (@alice)".to_string()),
+            published_at: Some("2026-12-06".to_string()),
+            excerpt: None,
+        },
+        images: Vec::new(),
+        article: Some(CaptureArticle {
+            markdown: "第一条正文。\n\n---\n\n第二条正文。".to_string(),
+            html: String::new(),
+            text: String::new(),
+            reading_min: 1,
+        }),
+        ..Default::default()
+    };
+
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let dir = dir_of(&library, &id);
+    assert!(dir.join("files/content.md").is_file());
+    assert!(!dir.join("files/snapshot.html").exists());
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.kind, ItemKind::Article);
+    assert!(item.cover.is_none());
 }

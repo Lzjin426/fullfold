@@ -17,6 +17,9 @@ import {
   buildXThreadArticle,
   collectXThreadLive,
   extractXFromDocument,
+  isXArticleDocument,
+  isXArticleUrl,
+  isXDetailUrl,
   isXUrl,
   xEmptyStateMessage,
   type XMeta,
@@ -290,15 +293,25 @@ export async function extractArticleFromLiveDocumentAsync(
       : { ok: false, error: xEmptyStateMessage(liveDoc, pageUrl) };
   };
 
-  // 长文章页、以及用户关掉「自动展开」时，只做静态解析
-  if (!liveDoc.querySelector('article[data-testid="tweet"]') || options.expandThread === false) {
+  // 长文章页必须先走长文解析：它的外层同样是一个 `article[data-testid="tweet"]`，
+  // 如果按「有推文就滚长串」处理，会去滚评论区并丢掉整篇正文。
+  const articlePage = isXArticleDocument(liveDoc) || isXArticleUrl(pageUrl);
+  const detailPage = isXDetailUrl(pageUrl);
+  // 列表页只做静态单帖解析，绝不盲滚；用户关掉开关时同样只做静态解析。
+  if (
+    articlePage ||
+    !detailPage ||
+    options.expandThread === false ||
+    !liveDoc.querySelector('article[data-testid="tweet"]')
+  ) {
     return staticResult();
   }
 
   try {
     const env: XScrollEnv = {
       scrollY: () => win.scrollY,
-      scrollTo: (y) => win.scrollTo({ top: y, behavior: 'smooth' }),
+      // 即时滚动：smooth 会在回程半路被下一个操作打断，停在半路
+      scrollTo: (y) => win.scrollTo({ top: y, behavior: 'auto' }),
       viewportHeight: () => win.innerHeight || 800,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     };

@@ -2974,10 +2974,12 @@ pub(crate) fn clip_source_site(url: Option<&str>) -> Option<String> {
         .map(|authority| authority.rsplit('@').next().unwrap_or(""))
         .map(|authority| authority.split(':').next().unwrap_or(""))
         .map(|host| host.trim_start_matches("www.").to_ascii_lowercase())?;
-    let x_host = host == "x.com"
-        || host == "twitter.com"
-        || host.ends_with(".x.com")
-        || host.ends_with(".twitter.com");
+    // 只认 X 自己的正文主机；developer.x.com / help.x.com / blog.x.com 等普通文章页保持原样。
+    let x_host = matches!(
+        host.as_str(),
+        "x.com" | "www.x.com" | "mobile.x.com" | "pro.x.com" | "twitter.com"
+            | "www.twitter.com" | "mobile.twitter.com"
+    );
     if x_host {
         return Some("X".to_string());
     }
@@ -3038,6 +3040,12 @@ mod tests {
         assert_eq!(
             clip_source_site(Some("https://example.com/post")).as_deref(),
             Some("example.com")
+        );
+        assert_eq!(clip_source_site(Some("https://pro.x.com/alice/status/1")).as_deref(), Some("X"));
+        // 普通文章页不能被误判成 X
+        assert_eq!(
+            clip_source_site(Some("https://developer.x.com/docs/1")).as_deref(),
+            Some("developer.x.com")
         );
         assert_eq!(clip_source_site(None), None);
     }

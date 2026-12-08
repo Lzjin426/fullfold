@@ -399,14 +399,15 @@ impl Backend for Fullfold {
             return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
         }
         let markdown = located.dir.join("files").join("content.md");
-        let html = located.dir.join("files").join("snapshot.html");
-        if !markdown.is_file() || !html.is_file() {
+        if !markdown.is_file() {
             return Err(CoreError::Corrupt(format!("文章 {id} 缺少正文文件")));
         }
+        let html = located.dir.join("files").join("snapshot.html");
         let content = fs::read_to_string(&markdown)?;
         Ok(ArticleDoc {
             markdown_path: markdown,
-            html_path: html,
+            // 没有快照文件就是 None：桌面端会自动落回纯净阅读，而不是把 Markdown 当网页快照。
+            html_path: html.is_file().then_some(html),
             text: article::plain_text(&content),
         })
     }
@@ -1259,12 +1260,18 @@ impl Fullfold {
             }
 
             let rewritten = article::rewrite_markdown_urls(&article_for_closure.markdown, &mapping);
-            let raw_html = if article_for_closure.html.trim().is_empty() {
-                article::markdown_to_html(&rewritten)
-            } else {
+            // 来源没有正文 HTML（如 X 页面刻意不抓残缺的整页虚拟滚动快照）时，
+            // 不再把 Markdown 临时转成的替身页冒充网页快照，直接不落盘 snapshot.html，
+            // 桌面端会自动只呈现「纯净阅读」。非 X 网页照常带完整 HTML，行为不变。
+            let has_source_html = !article_for_closure.html.trim().is_empty();
+            let raw_html = if has_source_html {
                 article_for_closure.html.clone()
+            } else {
+                article::markdown_to_html(&rewritten)
             };
-            let snapshot = if crate::snapshot::is_full_document(&raw_html) {
+            let snapshot = if !has_source_html {
+                String::new()
+            } else if crate::snapshot::is_full_document(&raw_html) {
                 crate::snapshot::sanitize(&raw_html, source_url, &mapping)
             } else {
                 article::sanitize_html(&raw_html, source_url, &mapping)
@@ -1334,10 +1341,12 @@ impl Fullfold {
                 &staging.join("files").join("content.md"),
                 rewritten.as_bytes(),
             )?;
-            atomic_write(
-                &staging.join("files").join("snapshot.html"),
-                snapshot.as_bytes(),
-            )?;
+            if !snapshot.trim().is_empty() {
+                atomic_write(
+                    &staging.join("files").join("snapshot.html"),
+                    snapshot.as_bytes(),
+                )?;
+            }
             write_item_json(&staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;

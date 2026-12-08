@@ -33,6 +33,8 @@ export function extractCurrentPage(): LivePageExtractOutput {
 
 /** 带 X 长串增强的异步提取；过程状态写给插件弹窗轮询。 */
 export function extractCurrentPageAsync(options: LiveXOptions = {}): Promise<LivePageExtractOutput> {
+  // 每次开始前先清掉上一轮的过程状态，弹窗不会读到上一次的 100%。
+  (globalThis as unknown as ProgressHolder).__FULLFOLD_X_PROGRESS__ = undefined;
   return extractArticleFromLiveDocumentAsync(document, window, options, (progress) => {
     (globalThis as unknown as ProgressHolder).__FULLFOLD_X_PROGRESS__ = progress;
   }).then((extraction) => ({

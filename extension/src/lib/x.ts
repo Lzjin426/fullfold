@@ -5,7 +5,8 @@
  * - 所有解析函数只吃传入的 `Document` / `Element`，不读全局，方便 Vitest + jsdom 覆盖；
  * - 输出一律是**标准 Markdown**（标题、列表、代码块、引用块），桌面端划词高亮、批注与导出 Quiet 全部通用；
  * - 静态解析负责“屏幕里已经有的内容”，`collectXThreadLive` 负责“需要展开与轻滚才拿得到的后续推文”；
- * - 引用推文、外链卡片、配图各自成块，绝不和主帖文字混成平级段落。
+ * - 引用推文、外链卡片、配图各自成块，绝不和主帖文字混成平级段落；
+ * - X 长文章与普通帖共用同一套推文解析，但长文章永远先走 `parseXArticle`，绝不去滚评论区。
  */
 import type { ExtractedArticle } from './article';
 
@@ -14,10 +15,21 @@ export const X_MAX_THREAD = 30;
 /** 「自动展开长帖并补全长串」开关在 chrome.storage.local 里的键。 */
 export const X_THREAD_PREF_KEY = 'xAutoExpandThread';
 
-const X_HOSTS = new Set(['x.com', 'twitter.com', 'mobile.x.com', 'mobile.twitter.com']);
+/** 只有这些主机才是「X 页面」；developer.x.com / help.x.com / blog.x.com 走普通网页提取。 */
+const X_HOSTS = new Set([
+  'x.com',
+  'www.x.com',
+  'mobile.x.com',
+  'pro.x.com',
+  'twitter.com',
+  'www.twitter.com',
+  'mobile.twitter.com',
+]);
 const X_MEDIA_HOSTS = new Set(['pbs.twimg.com', 'video.twimg.com']);
 const X_IMAGE_PATH_RE = /^\/(?:media|card_img|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)\//;
 const SHOW_MORE_TEXT_RE = /^(?:显示更多|展示更多|show\s+more|read\s+more)$/i;
+const NON_DETAIL_MESSAGE =
+  '当前是 X 的列表页（首页 / 搜索 / 个人主页），请点进具体帖子或长文章后再剪藏，才能收齐正文与配图。';
 
 export interface XImage {
   url: string;
@@ -89,17 +101,21 @@ function hostOf(url: string): string {
   }
 }
 
-/** x.com / twitter.com 及其移动端子域。 */
+/** 严格白名单：只有 X 自己的正文域名才算 X 页面。 */
 export function isXUrl(url: string): boolean {
-  const host = hostOf(url);
-  if (!host) return false;
-  if (X_HOSTS.has(host)) return true;
-  return host.endsWith('.x.com') || host.endsWith('.twitter.com');
+  return X_HOSTS.has(hostOf(url));
 }
 
 export function xStatusIdFromUrl(url: string): string | null {
   const match = url.match(/\/(?:status|statuses|i\/web\/status)\/(\d+)/);
   return match ? match[1] : null;
+}
+
+/** 详情页：单帖 /status/{id} 或长文章 /article(s)/；列表页一律不算。 */
+export function isXDetailUrl(url: string): boolean {
+  if (!isXUrl(url)) return false;
+  if (xStatusIdFromUrl(url)) return true;
+  return isXArticleUrl(url);
 }
 
 export function xHandleFromUrl(url: string): string | null {
@@ -145,12 +161,14 @@ function collapse(value: string): string {
   return value.replace(/[ \t\u00a0]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** 只接受 http(s)；`javascript:`、`data:`、`mailto:` 一律丢弃。 */
 function absolutize(raw: string | null | undefined, base: string): string | null {
   if (!raw) return null;
   const value = raw.trim();
-  if (!value || /^(data|blob|javascript|about|mailto):/i.test(value)) return null;
+  if (!value) return null;
   try {
-    return new URL(value, base).href;
+    const url = new URL(value, base);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
   } catch {
     return null;
   }
@@ -170,7 +188,7 @@ export function upgradeXImageUrl(raw: string): string {
   }
 }
 
-/** 只保留推文正文里的媒体图：滤掉头像、纯表情与站点图标。 */
+/** 只认推文正文里的媒体图：滤掉头像、纯表情与站点图标。 */
 function isTweetMediaImage(img: Element): boolean {
   const raw = img.getAttribute('src') ?? img.getAttribute('data-src') ?? '';
   if (!raw) return false;
@@ -209,7 +227,10 @@ function collectImages(root: Element, baseUrl: string): XImage[] {
   return out;
 }
 
-/** 把一段富文本节点转成行内 Markdown（保留加粗、斜体、代码、删除线与链接）。 */
+/**
+ * 把一段富文本节点转成行内 Markdown（保留加粗、斜体、代码、删除线与链接）。
+ * 正文媒体图由块级逻辑单独输出，这里返回空串，避免每张图上方多出一段 `Image` 文字。
+ */
 export function inlineMarkdown(root: Element, baseUrl: string): string {
   const walk = (node: Node): string => {
     if (node.nodeType === 3 /* TEXT_NODE */) return node.textContent ?? '';
@@ -217,7 +238,7 @@ export function inlineMarkdown(root: Element, baseUrl: string): string {
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
     if (tag === 'br') return '\n';
-    if (tag === 'img') return (el.getAttribute('alt') ?? '').trim();
+    if (tag === 'img') return isTweetMediaImage(el) ? '' : (el.getAttribute('alt') ?? '').trim();
     const inner = Array.from(el.childNodes).map(walk).join('');
     switch (tag) {
       case 'strong':
@@ -247,11 +268,6 @@ export function inlineMarkdown(root: Element, baseUrl: string): string {
         const display = /…$/.test(label) || label === '…' ? href : label;
         return `[${display}](${href})`;
       }
-      case 'blockquote':
-        return inner
-          .split('\n')
-          .map((line) => `> ${line.trim()}`)
-          .join('\n');
       default:
         return inner;
     }
@@ -263,9 +279,9 @@ export function inlineMarkdown(root: Element, baseUrl: string): string {
 /* 推文解析                                                             */
 /* ------------------------------------------------------------------ */
 
-function userNameScope(article: Element, quoteRoot: Element | null): Element | null {
-  for (const el of Array.from(article.querySelectorAll('[data-testid="User-Name"]'))) {
-    if (quoteRoot && quoteRoot.contains(el)) continue;
+function firstOutside(root: Element, selector: string, exclude: Element | null): Element | null {
+  for (const el of Array.from(root.querySelectorAll(selector))) {
+    if (exclude && (el === exclude || exclude.contains(el))) continue;
     return el;
   }
   return null;
@@ -274,20 +290,42 @@ function userNameScope(article: Element, quoteRoot: Element | null): Element | n
 function parseAuthor(scope: Element | null): { displayName: string | null; handle: string | null } {
   if (!scope) return { displayName: null, handle: null };
   const raw = text(scope).replace(/\s+/g, ' ');
+  // 真实 X 的 User-Name 是「显示名 span + @handle span」，textContent 之间可能完全没有空格，
+  // 所以优先找内容就是 @handle 的那个 span，再退回正则。
+  const spanTexts = Array.from(scope.querySelectorAll('span')).map((span) => text(span));
+  const handleSpan = spanTexts.find((value) => /^@[A-Za-z0-9_]{1,20}$/.test(value)) ?? null;
   const handleMatch = raw.match(/@([A-Za-z0-9_]{1,20})/);
-  const handle = handleMatch ? `@${handleMatch[1]}` : null;
-  const firstLine = raw.split('@')[0].trim();
-  const displayName = firstLine && firstLine !== handle ? firstLine : null;
+  const handle = handleSpan ?? (handleMatch ? `@${handleMatch[1]}` : null);
+  // 显示名取第一段 span 的文本，去掉可能夹带的 @handle，别把头像旁的用户名拼进来。
+  let displayName: string | null = (scope.querySelector('span')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  if (handle) displayName = displayName.replace(handle, '').trim();
+  displayName = displayName.replace(/^@\S+$/, '').trim();
+  if (!displayName || /^@/.test(displayName) || displayName === handle) displayName = null;
   return { displayName, handle };
 }
 
-/** 引用推文的容器：同时含作者行与正文，且不是主帖自己的时间戳链接。 */
+/**
+ * 引用推文的容器。
+ *
+ * 真实 X DOM 里引用推一定含被引用作者的 `User-Name`、`time[datetime]` 与正文或媒体图，
+ * 且它的作者行不是主帖自己的 `User-Name`。所以这里只排除「包住主帖作者行」的外壳，
+ * 绝不再用 `time[datetime]` 一刀切（否则真实引用推几乎全部漏拆）。
+ */
 function findQuoteRoot(article: Element): Element | null {
-  const candidates = Array.from(article.querySelectorAll('[role="link"], [data-testid="quoteTweet"]'));
+  const mainUserName = article.querySelector('[data-testid="User-Name"]');
+  const candidates = Array.from(
+    article.querySelectorAll('[data-testid="quoteTweet"], [role="link"]'),
+  );
   for (const candidate of candidates) {
-    if (!candidate.querySelector('[data-testid="User-Name"]')) continue;
-    if (!candidate.querySelector('[data-testid="tweetText"]')) continue;
-    if (candidate.querySelector('time[datetime]')) continue;
+    if (candidate === article) continue;
+    const userName = candidate.querySelector('[data-testid="User-Name"]');
+    if (!userName) continue;
+    if (mainUserName && candidate.contains(mainUserName)) continue;
+    // 一个引用容器里只应有一个作者行；出现两个说明它包住了主帖，跳过。
+    if (candidate.querySelectorAll('[data-testid="User-Name"]').length > 1) continue;
+    const hasText = Boolean(candidate.querySelector('[data-testid="tweetText"]'));
+    const hasMedia = Boolean(candidate.querySelector('img[src*="pbs.twimg.com/media/"]'));
+    if (!hasText && !hasMedia) continue;
     return candidate;
   }
   return null;
@@ -301,9 +339,34 @@ function parseQuotedTweet(quoteRoot: Element, baseUrl: string): XQuotedTweet {
   return { author, text: body, images: collectImages(quoteRoot, baseUrl) };
 }
 
-function parseLinkCard(article: Element, baseUrl: string): XLinkCard | null {
-  const root = article.querySelector('[data-testid="card.wrapper"], [data-testid="card.layoutLarge.media"]');
+/** 按「块」而不是源码换行取文本：React 渲染的真实卡片里经常全是 span，没有 \n。 */
+function cardTextLines(root: Element): string[] {
+  const blocks = Array.from(root.querySelectorAll('div')).filter(
+    (div) => div.querySelector('div') === null,
+  );
+  const lines = blocks
+    .map((block) => text(block).replace(/\s+/g, ' '))
+    .filter(Boolean);
+  const unique: string[] = [];
+  for (const line of lines) {
+    if (unique[unique.length - 1] === line) continue;
+    unique.push(line);
+  }
+  if (unique.length > 0) return unique;
+  return text(root)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function parseLinkCard(article: Element, quoteRoot: Element | null, baseUrl: string): XLinkCard | null {
+  const root =
+    article.querySelector('[data-testid="card.wrapper"]') ??
+    article.querySelector('[data-testid="card.layoutLarge.media"]')?.closest('[data-testid="card.wrapper"]') ??
+    null;
   if (!root) return null;
+  // 引用推文自己的卡片归引用块，绝不混进主帖
+  if (quoteRoot && quoteRoot.contains(root)) return null;
   const linkEl = root.closest('a[href]') ?? root.querySelector('a[href]');
   const href = absolutize(linkEl?.getAttribute('href'), baseUrl);
   if (!href) return null;
@@ -313,52 +376,54 @@ function parseLinkCard(article: Element, baseUrl: string): XLinkCard | null {
   } catch {
     domain = '';
   }
+  const lines = cardTextLines(root);
+  const looksLikeHost = (line: string): boolean => /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(line);
+  // 真实卡片链接常被包成 t.co，展示出来的站点域名才是用户想看的
+  if (domain === 't.co') {
+    domain = lines.find(looksLikeHost) ?? domain;
+  }
+  if (lines.length > 0 && looksLikeHost(lines[0])) lines.shift();
+  if (domain && lines[0] === domain) lines.shift();
+  const title = lines.shift() ?? domain;
+  const description = lines.filter((line) => line !== title && line !== domain).join(' ');
   const imageEl = root.querySelector('img');
   const rawImage = imageEl ? absolutize(imageEl.getAttribute('src'), baseUrl) : null;
   const image = rawImage ? upgradeXImageUrl(rawImage) : null;
-  const lines = text(root)
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length > 0 && /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(lines[0])) {
-    lines.shift();
-  }
-  const title = lines.shift() ?? domain;
-  const description = lines.filter((line) => line !== title && line !== domain).join(' ');
   return { url: href, domain, title, description, image };
 }
 
 /** 解析一条推文（主帖、长串中的一条、文内嵌推都用它）。 */
 export function parseXTweet(article: Element, baseUrl: string): XTweet | null {
   const quoteRoot = findQuoteRoot(article);
-  const authorEl = userNameScope(article, quoteRoot);
-  const { displayName, handle } = parseAuthor(authorEl);
+  const { displayName, handle } = parseAuthor(firstOutside(article, '[data-testid="User-Name"]', quoteRoot));
 
   const textNodes = Array.from(article.querySelectorAll('[data-testid="tweetText"]')).filter(
     (node) => !quoteRoot || !quoteRoot.contains(node),
   );
   const body = collapse(textNodes.map((node) => inlineMarkdown(node, baseUrl)).join('\n\n'));
+  const card = parseLinkCard(article, quoteRoot, baseUrl);
 
-  const card = parseLinkCard(article, baseUrl);
-  const cardImage = card?.image ?? null;
-  // 引用推自己的配图归引用块、外链卡片封面归卡片，都不进主帖图集。
-  const images = collectImages(article, baseUrl).filter((image) => {
-    if (image.url === cardImage) return false;
-    if (!quoteRoot) return true;
-    return !Array.from(quoteRoot.querySelectorAll('img')).some((img) => {
-      return imageFromElement(img, baseUrl)?.url === image.url;
-    });
-  });
+  const mainImages: XImage[] = [];
+  const seen = new Set<string>();
+  for (const img of Array.from(article.querySelectorAll('img'))) {
+    if (quoteRoot && quoteRoot.contains(img)) continue;
+    const parsed = imageFromElement(img, baseUrl);
+    if (!parsed || seen.has(parsed.url)) continue;
+    if (card?.image && parsed.url === card.image) continue;
+    seen.add(parsed.url);
+    mainImages.push(parsed);
+  }
 
   const timeEl =
     Array.from(article.querySelectorAll('time[datetime]')).find(
       (node) => !quoteRoot || !quoteRoot.contains(node),
     ) ?? null;
   const publishedAt = timeEl?.getAttribute('datetime') ?? null;
-
-  const idMatch = (article.querySelector('a[href*="/status/"]')?.getAttribute('href') ?? '').match(
-    /\/status\/(\d+)/,
+  const timeLink = timeEl?.closest('a[href*="/status/"]') ?? null;
+  const fallbackLink = Array.from(article.querySelectorAll('a[href*="/status/"]')).find(
+    (node) => !quoteRoot || !quoteRoot.contains(node),
   );
+  const idMatch = (timeLink ?? fallbackLink)?.getAttribute('href')?.match(/\/status\/(\d+)/) ?? null;
 
   const tweet: XTweet = {
     id: idMatch ? idMatch[1] : null,
@@ -366,7 +431,7 @@ export function parseXTweet(article: Element, baseUrl: string): XTweet | null {
     handle,
     publishedAt,
     text: body,
-    images,
+    images: mainImages,
     quote: quoteRoot ? parseQuotedTweet(quoteRoot, baseUrl) : null,
     card,
   };
@@ -374,11 +439,11 @@ export function parseXTweet(article: Element, baseUrl: string): XTweet | null {
   return tweet;
 }
 
-/** 去重指纹：优先 statusId，退化为「作者 + 正文前缀」。 */
+/** 去重指纹：优先 statusId，退化为稳定特征（作者 + 时间 + 首图 + 正文开头）。 */
 export function xTweetKey(tweet: XTweet): string {
   if (tweet.id) return `id:${tweet.id}`;
-  const prefix = tweet.text.replace(/\s+/g, ' ').slice(0, 80);
-  return `fp:${tweet.handle ?? ''}:${prefix}:${tweet.images.length}`;
+  const prefix = tweet.text.replace(/\s+/g, ' ').slice(0, 24);
+  return `fp:${tweet.handle ?? ''}:${tweet.publishedAt ?? ''}:${tweet.images[0]?.url ?? ''}:${prefix}`;
 }
 
 function sameAuthor(a: string | null, b: string | null): boolean {
@@ -392,7 +457,7 @@ function sameAuthor(a: string | null, b: string | null): boolean {
 
 /**
  * 从定位到的主帖出发，向上回溯同作者父推文、向下收集同作者连续后续推文。
- * 遇到其他作者的回复即视为长串边界（这就是 X 串的语义）。
+ * 一旦遇到其他作者（含广告、网友评论）立即视为长串边界，绝不跨区继续拼。
  */
 export function orderXThread(
   articles: Element[],
@@ -403,45 +468,62 @@ export function orderXThread(
   let mainIndex = 0;
   if (statusId) {
     const found = articles.findIndex((article) =>
-      Array.from(article.querySelectorAll('a[href*="/status/"]')).some((a) =>
-        (a.getAttribute('href') ?? '').includes(`/status/${statusId}`),
-      ),
+      Array.from(article.querySelectorAll('a[href*="/status/"]')).some((a) => {
+        const href = a.getAttribute('href') ?? '';
+        return new RegExp(`/status/${statusId}(?:[?#/]|$)`).test(href);
+      }),
     );
     if (found >= 0) mainIndex = found;
   }
-  const handle = parseAuthor(userNameScope(articles[mainIndex], findQuoteRoot(articles[mainIndex]))).handle;
+  const handle = parseAuthor(firstOutside(articles[mainIndex], '[data-testid="User-Name"]', findQuoteRoot(articles[mainIndex]))).handle;
   const entries: Element[] = [articles[mainIndex]];
   for (let i = mainIndex - 1; i >= 0 && entries.length < max; i -= 1) {
-    const candidate = parseAuthor(userNameScope(articles[i], findQuoteRoot(articles[i]))).handle;
+    const candidate = parseAuthor(firstOutside(articles[i], '[data-testid="User-Name"]', findQuoteRoot(articles[i]))).handle;
     if (!sameAuthor(candidate, handle)) break;
     entries.unshift(articles[i]);
   }
   for (let i = mainIndex + 1; i < articles.length && entries.length < max; i += 1) {
-    const candidate = parseAuthor(userNameScope(articles[i], findQuoteRoot(articles[i]))).handle;
+    const candidate = parseAuthor(firstOutside(articles[i], '[data-testid="User-Name"]', findQuoteRoot(articles[i]))).handle;
     if (!sameAuthor(candidate, handle)) break;
     entries.push(articles[i]);
   }
   return { mainIndex, entries };
 }
 
-/** 把新一批（可能因虚拟滚动重复出现的）推文并进已收集列表，按 statusId/指纹去重。 */
+/**
+ * 把新一批（可能因虚拟滚动重复出现的）推文并进已收集列表。
+ * 同 key 的新版本正文更长/图片更多时原地替换，保证「展开显示更多」后的完整正文不被丢弃。
+ */
 export function mergeXThread(
   collected: XTweet[],
   batch: XTweet[],
   max = X_MAX_THREAD,
-): { list: XTweet[]; added: number } {
+): { list: XTweet[]; added: number; updated: number } {
   const list = collected.slice();
-  const seen = new Set(list.map(xTweetKey));
+  const indexByKey = new Map(list.map((tweet, index) => [xTweetKey(tweet), index]));
   let added = 0;
+  let updated = 0;
   for (const tweet of batch) {
-    if (list.length >= max) break;
     const key = xTweetKey(tweet);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const at = indexByKey.get(key);
+    if (at !== undefined) {
+      const current = list[at];
+      const richer =
+        tweet.text.length > current.text.length ||
+        tweet.images.length > current.images.length ||
+        (!current.quote && Boolean(tweet.quote));
+      if (richer) {
+        list[at] = tweet;
+        updated += 1;
+      }
+      continue;
+    }
+    if (list.length >= max) break;
+    indexByKey.set(key, list.length);
     list.push(tweet);
     added += 1;
   }
-  return { list, added };
+  return { list, added, updated };
 }
 
 /** 轻滚采集的停止条件：到上限，或连续两轮没有新增同作者推文。 */
@@ -457,6 +539,11 @@ export function shouldStopXScroll(state: {
 /* ------------------------------------------------------------------ */
 /* Markdown 渲染                                                        */
 /* ------------------------------------------------------------------ */
+
+function authorLabel(displayName: string | null, handle: string | null): string | null {
+  if (displayName && handle) return `${displayName} (${handle})`;
+  return displayName ?? handle;
+}
 
 function renderQuote(quote: XQuotedTweet): string {
   const lines: string[] = [];
@@ -530,12 +617,12 @@ function headingLevel(el: Element): number {
 
 function listMarkdown(list: Element, baseUrl: string): string {
   const ordered = list.tagName.toLowerCase() === 'ol';
-  return Array.from(list.children)
-    .filter((child) => child.tagName.toLowerCase() === 'li')
+  return Array.from(list.querySelectorAll(':scope > li'))
     .map((item, index) => {
-      const body = inlineMarkdown(item, baseUrl).replace(/\n+/g, ' ');
-      return `${ordered ? `${index + 1}.` : '-'} ${body}`.trimEnd();
+      const body = inlineMarkdown(item, baseUrl).replace(/\n+/g, ' ').trim();
+      return body ? `${ordered ? `${index + 1}.` : '-'} ${body}` : '';
     })
+    .filter(Boolean)
     .join('\n');
 }
 
@@ -546,8 +633,50 @@ function codeBlock(el: Element): string {
   return `\`\`\`${lang}\n${code}\n\`\`\``;
 }
 
+const SEMANTIC_BLOCK_TAGS = new Set(['UL', 'OL', 'BLOCKQUOTE', 'PRE', 'FIGURE']);
+
+function isSemanticBlock(el: Element): boolean {
+  if (SEMANTIC_BLOCK_TAGS.has(el.tagName)) return true;
+  if (/^H[1-6]$/.test(el.tagName)) return true;
+  if (el.matches('article[data-testid="tweet"]')) return true;
+  return el.matches('[data-testid="quoteTweet"]');
+}
+
+/**
+ * 取出正文块。
+ * Draft.js 的真实结构是 `<ul><li><div data-block="true">…`、`<blockquote><div data-block>`，
+ * 因此遇到 ul/ol/blockquote/pre 或文内嵌推时必须整体收拢，不能展开到内部 `[data-block]`。
+ */
+function articleBlocks(root: Element): Element[] {
+  const out: Element[] = [];
+  const visit = (parent: Element): void => {
+    for (const child of Array.from(parent.children)) {
+      if (isSemanticBlock(child)) {
+        out.push(child);
+        continue;
+      }
+      if (child.matches('[data-block="true"]')) {
+        out.push(child);
+        continue;
+      }
+      visit(child);
+    }
+  };
+  visit(root);
+  return out;
+}
+
 function articleBlockMarkdown(block: Element, baseUrl: string): string {
-  // 文内嵌入的其他推文：收成干净的引用块，绝不和正文混成平级段落。
+  if (block.matches('article[data-testid="tweet"]')) {
+    const embedded = parseXTweet(block, baseUrl);
+    if (!embedded) return '';
+    return renderQuote({
+      author: authorLabel(embedded.displayName, embedded.handle),
+      text: embedded.text,
+      images: embedded.images,
+    });
+  }
+  // 文内嵌入的另一条推文：整块收成引用块，绝不和正文混成平级段落。
   if (block.matches('[data-testid="quoteTweet"]') || (block.matches('[role="link"]') && block.querySelector('[data-testid="tweetText"]'))) {
     return renderQuote(parseQuotedTweet(block, baseUrl));
   }
@@ -575,13 +704,6 @@ function articleBlockMarkdown(block: Element, baseUrl: string): string {
   return parts.join('\n\n');
 }
 
-function articleBlocks(root: Element): Element[] {
-  const selector =
-    '[data-block="true"], [data-testid="quoteTweet"], h1,h2,h3,h4,h5,h6,p,ul,ol,blockquote,pre,figure';
-  // 只保留最内层的块，避免 `div[data-block] > pre` 这类嵌套被重复输出；顺序仍是文档顺序。
-  return Array.from(root.querySelectorAll(selector)).filter((el) => el.querySelector(selector) === null);
-}
-
 /** 解析 X 长文章正文（标题、小标题、列表、代码块、行内原图、文内嵌推）。 */
 export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | null {
   const articleRoot =
@@ -603,34 +725,28 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
     doc.querySelector('[data-testid="User-Name"]') ?? doc.querySelector('[data-testid="UserName"]');
   const author = parseAuthor(authorScope);
 
-  const blocks = articleBlocks(bodyRoot);
-
   const parts: string[] = [];
   const images: XImage[] = [];
   const seen = new Set<string>();
-  const pushImages = (list: XImage[]): void => {
-    for (const image of list) {
-      if (seen.has(image.url)) continue;
-      seen.add(image.url);
-      images.push(image);
-    }
-  };
-
-  for (const block of blocks) {
+  for (const block of articleBlocks(bodyRoot)) {
     const md = articleBlockMarkdown(block, pageUrl).trim();
     if (!md) continue;
     if (parts[parts.length - 1] === md) continue;
     parts.push(md);
-    pushImages(collectImages(block, pageUrl));
+    for (const image of collectImages(block, pageUrl)) {
+      if (seen.has(image.url)) continue;
+      seen.add(image.url);
+      images.push(image);
+    }
   }
 
-  // 封面：位于正文容器之外的媒体图（X Articles 的头图）；放进正文最前面，位置不丢。
+  // 封面：位于正文容器之外的媒体图（X Articles 头图）；正文已收录同一张时不重复。
   const coverImg = Array.from(articleRoot.querySelectorAll('img')).find(
     (img) => isTweetMediaImage(img) && !bodyRoot.contains(img),
   );
   const cover = coverImg ? imageFromElement(coverImg, pageUrl)?.url ?? null : null;
-  const markdown =
-    (cover ? `![封面](${cover})\n\n` : '') + parts.filter(Boolean).join('\n\n');
+  const includeCover = Boolean(cover) && !seen.has(cover as string);
+  const markdown = (includeCover ? `![封面](${cover})\n\n` : '') + parts.filter(Boolean).join('\n\n');
 
   const timeEl = doc.querySelector('article time[datetime]') ?? doc.querySelector('time[datetime]');
   const publishedAt = timeEl?.getAttribute('datetime') ?? null;
@@ -649,40 +765,6 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
 /* 组装成 ExtractedArticle                                              */
 /* ------------------------------------------------------------------ */
 
-function basicHtml(markdown: string, title: string): string {
-  const escape = (value: string): string =>
-    value
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  const blocks = markdown.split(/\n{2,}/);
-  const rendered = blocks.map((block) => {
-    const image = block.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
-    if (image) {
-      return `<p><img src="${escape(image[2])}" alt="${escape(image[1])}"></p>`;
-    }
-    const heading = block.match(/^(#{2,6})\s+(.*)$/);
-    if (heading) {
-      const level = heading[1].length;
-      return `<h${level}>${escape(heading[2])}</h${level}>`;
-    }
-    if (block.startsWith('>')) {
-      const body = block
-        .split('\n')
-        .map((line) => line.replace(/^>\s?/, ''))
-        .join('\n');
-      return `<blockquote>${escape(body)}</blockquote>`;
-    }
-    if (block.startsWith('```')) {
-      const body = block.split('\n').slice(1, -1).join('\n');
-      return `<pre><code>${escape(body)}</code></pre>`;
-    }
-    return `<p>${escape(block).replace(/\n/g, '<br>')}</p>`;
-  });
-  return `<article><h1>${escape(title)}</h1>${rendered.join('\n')}</article>`;
-}
-
 function markdownToPlain(markdown: string): string {
   return markdown
     .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
@@ -696,11 +778,6 @@ function markdownToPlain(markdown: string): string {
     .trim();
 }
 
-function authorLabel(displayName: string | null, handle: string | null): string | null {
-  if (displayName && handle) return `${displayName} (${handle})`;
-  return displayName ?? handle;
-}
-
 function titleFromTweets(tweets: XTweet[], pageTitle: string): string {
   const first = tweets.find((tweet) => tweet.text)?.text ?? '';
   const line = first.split('\n').find((item) => item.trim()) ?? '';
@@ -711,15 +788,14 @@ function titleFromTweets(tweets: XTweet[], pageTitle: string): string {
 }
 
 function toExtracted(input: {
-    title: string;
-    author: string | null;
-    publishedAt: string | null;
-    markdown: string;
-    cover: string | null;
-    images: XImage[];
-    meta: XMeta;
-  },
-): ExtractedArticle {
+  title: string;
+  author: string | null;
+  publishedAt: string | null;
+  markdown: string;
+  cover: string | null;
+  images: XImage[];
+  meta: XMeta;
+}): ExtractedArticle {
   const markdown = input.markdown.trim();
   const plain = markdownToPlain(markdown);
   const inlineImages = input.images.map((image) => image.url);
@@ -731,7 +807,9 @@ function toExtracted(input: {
     site: 'x.com',
     cover: input.cover ?? inlineImages[0] ?? null,
     markdown,
-    html: basicHtml(markdown, input.title),
+    // X 页面刻意不抓残缺的整页快照：留空让桌面端只呈现纯净阅读，
+    // 后台也不会为「没有正文 HTML」的条目落盘替身 snapshot.html。
+    html: '',
     text: plain,
     inlineImages,
     wordCount: plain.length,
@@ -743,56 +821,16 @@ function toExtracted(input: {
 /* 静态入口（屏幕里已有的内容）                                          */
 /* ------------------------------------------------------------------ */
 
-function buildThreadMeta(tweets: XTweet[], max: number, kindHint?: XPageKind): XMeta {
-  const truncated = tweets.length >= max;
-  const kind: XPageKind = kindHint ?? (tweets.length > 1 ? 'thread' : 'post');
+function threadMeta(tweets: XTweet[], kind: XPageKind, truncated: boolean): XMeta {
   return {
     kind,
     count: tweets.length,
     truncated,
     notice: truncated
-      ? `该长串超过 ${max} 条上限，已保存前 ${max} 条同作者推文，其余可在原帖继续查看。`
+      ? `该长串超过 ${X_MAX_THREAD} 条上限，已保存前 ${X_MAX_THREAD} 条同作者推文，其余可在原帖继续查看。`
       : undefined,
     handle: tweets[0]?.handle ?? null,
   };
-}
-
-/** 静态解析整页：长文章 → 长串 → 单帖。拿不到内容返回 null，由调用方给兜底提示。 */
-export function extractXFromDocument(
-  pageUrl: string,
-  pageTitle: string,
-  doc: Document,
-  options: XExtractOptions = {},
-): ExtractedArticle | null {
-  if (!isXUrl(pageUrl)) return null;
-  const max = Math.max(1, options.maxThread ?? X_MAX_THREAD);
-
-  if (isXArticleDocument(doc) || isXArticleUrl(pageUrl)) {
-    const article = parseXArticle(doc, pageUrl);
-    if (article && article.markdown) {
-      return toExtracted({
-        title: article.title,
-        author: authorLabel(article.author.displayName, article.author.handle ?? xHandleFromUrl(pageUrl)),
-        publishedAt: article.publishedAt,
-        markdown: article.markdown,
-        cover: article.cover,
-        images: article.images,
-        meta: { kind: 'article', count: 1, truncated: false },
-      });
-    }
-  }
-
-  const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
-  if (articles.length === 0) return null;
-
-  const statusId = xStatusIdFromUrl(pageUrl);
-  const { entries } = orderXThread(articles, statusId, max);
-  const tweets = entries
-    .map((entry) => parseXTweet(entry, pageUrl))
-    .filter((tweet): tweet is XTweet => tweet !== null);
-  if (tweets.length === 0) return null;
-
-  return buildXThreadArticle(pageUrl, pageTitle, tweets, buildThreadMeta(tweets, max));
 }
 
 /** 把已收齐的推文（静态或活页面采集）组装成最终剪藏结果。 */
@@ -830,13 +868,61 @@ export function buildXThreadArticle(
   });
 }
 
-/** X 页面找不到正文时的中文兜底提示（未登录 / 登录墙 / 还没渲染出来）。 */
+/** 静态解析整页：长文章 → 长串 → 单帖。拿不到内容返回 null，由调用方给兜底提示。 */
+export function extractXFromDocument(
+  pageUrl: string,
+  pageTitle: string,
+  doc: Document,
+  options: XExtractOptions = {},
+): ExtractedArticle | null {
+  if (!isXUrl(pageUrl)) return null;
+
+  if (isXArticleDocument(doc) || isXArticleUrl(pageUrl)) {
+    const article = parseXArticle(doc, pageUrl);
+    if (article && article.markdown) {
+      return toExtracted({
+        title: article.title,
+        author: authorLabel(article.author.displayName, article.author.handle ?? xHandleFromUrl(pageUrl)),
+        publishedAt: article.publishedAt,
+        markdown: article.markdown,
+        cover: article.cover,
+        images: article.images,
+        meta: { kind: 'article', count: 1, truncated: false },
+      });
+    }
+  }
+
+  const max = Math.max(1, options.maxThread ?? X_MAX_THREAD);
+  const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
+  if (articles.length === 0) return null;
+
+  // 列表页（首页 / 搜索 / 个人主页）绝不去拼假长串，只按单帖处理。
+  const detail = isXDetailUrl(pageUrl);
+  const statusId = xStatusIdFromUrl(pageUrl);
+  const { entries, mainIndex } = orderXThread(articles, statusId, Number.MAX_SAFE_INTEGER);
+  const ordered = detail ? entries : [articles[Math.max(mainIndex, 0)]];
+  const total = ordered.length;
+  const visible = ordered.slice(0, max);
+  const tweets = visible
+    .map((entry) => parseXTweet(entry, pageUrl))
+    .filter((tweet): tweet is XTweet => tweet !== null);
+  if (tweets.length === 0) return null;
+
+  const truncated = total > max;
+  const kind: XPageKind = total > 1 ? 'thread' : 'post';
+  return buildXThreadArticle(pageUrl, pageTitle, tweets, threadMeta(tweets, kind, truncated));
+}
+
+/** X 页面找不到正文时的中文兜底提示（未登录 / 登录墙 / 列表页 / 还没渲染出来）。 */
 export function xEmptyStateMessage(doc: Document, pageUrl: string): string {
   const loginWall = Boolean(
     doc.querySelector('[data-testid="loginButton"], [data-testid="LoginForm_Login_Button"]'),
   );
   if (loginWall) {
     return '当前页面需要先登录 X 才能读取完整推文，登录后再点一次剪藏即可。';
+  }
+  if (isXUrl(pageUrl) && !isXDetailUrl(pageUrl)) {
+    return NON_DETAIL_MESSAGE;
   }
   if (isXArticleUrl(pageUrl)) {
     return '当前页面未加载完整 X 长文章，请先在浏览器打开原文并等正文出现后重试。';
@@ -855,66 +941,93 @@ export interface XScrollEnv {
   sleep(ms: number): Promise<void>;
 }
 
-function showMoreLinks(doc: Document): HTMLElement[] {
-  const nodes = Array.from(
-    doc.querySelectorAll(
-      '[data-testid="tweet-text-show-more-link"], [data-testid="tweet-text-show-more-link"] button, button[data-testid="tweet-text-show-more-link"]',
-    ),
-  );
-  const fromText = Array.from(doc.querySelectorAll('button, [role="button"]')).filter((el) =>
-    SHOW_MORE_TEXT_RE.test(text(el).replace(/\s+/g, ' ')),
-  );
-  const all = [...nodes, ...fromText];
+function authorOfArticle(article: Element): string | null {
+  return parseAuthor(firstOutside(article, '[data-testid="User-Name"]', findQuoteRoot(article))).handle;
+}
+
+/**
+ * 「显示更多」只在指定推文内部找，并且跳过任何会导航走的链接
+ * （站外链接、个人主页、以及后代带 `a[href]` 的按钮），避免误点侧栏跳走。
+ */
+function showMoreLinks(article: Element): HTMLElement[] {
+  const quoteRoot = findQuoteRoot(article);
   const out: HTMLElement[] = [];
-  for (const el of all) {
+  for (const el of Array.from(
+    article.querySelectorAll('[data-testid="tweet-text-show-more-link"], button, [role="button"]'),
+  )) {
+    if (quoteRoot && quoteRoot.contains(el)) continue;
+    if (out.some((parent) => parent.contains(el))) continue;
     const html = el as HTMLElement;
-    if (out.includes(html)) continue;
-    // 跳过会跳走的外链（有些站点的「显示更多」是文章链接）
-    const link = html.closest('a[href]');
-    const href = link?.getAttribute('href') ?? '';
-    if (href && /^https?:\/\//i.test(href) && !isXUrl(href)) continue;
+    if (html.matches('[data-testid="tweet-text-show-more-link"]')) {
+      // 展开链接自身常常指向本推文（相对路径），允许；指向站外或非推文路径就跳过。
+      const anchor = html.closest('a[href]');
+      const href = anchor?.getAttribute('href') ?? '';
+      if (href && !/^(?:\/|https?:\/\/(?:www\.)?(?:x|twitter)\.com\/)/i.test(href)) continue;
+      out.push(html);
+      continue;
+    }
+    if (!SHOW_MORE_TEXT_RE.test(text(html).replace(/\s+/g, ' '))) continue;
+    if (html.closest('a[href]')) continue;
     out.push(html);
   }
   return out;
 }
 
 /**
- * 安全展开同作者推文里未跳页的「显示更多」。
- * 返回实际点开的数量；任何一次点击失败都静默跳过，不影响整次剪藏。
+ * 安全展开同作者推文里未跳页的「显示更多」：只在传入的长串推文里点，
+ * 只有展开前后文本确实变长才计入 opened。
  */
-export async function expandXShowMore(doc: Document, env: XScrollEnv, pauseMs = 220): Promise<number> {
+export async function expandXShowMore(
+  articles: Element[],
+  env: XScrollEnv,
+  pauseMs = 220,
+): Promise<number> {
   let opened = 0;
-  for (const button of showMoreLinks(doc)) {
-    const before = text(button.closest('article') ?? button).length;
-    try {
-      button.click();
-    } catch {
-      continue;
-    }
-    opened += 1;
-    await env.sleep(pauseMs);
-    const after = text(button.closest('article') ?? button).length;
-    if (after <= before) {
-      // 没变化说明不是展开按钮，继续下一个即可
-      continue;
+  for (const article of articles) {
+    for (const button of showMoreLinks(article)) {
+      const scope = button.closest('article') ?? article;
+      const before = text(scope).length;
+      try {
+        button.click();
+      } catch {
+        continue;
+      }
+      await env.sleep(pauseMs);
+      if (text(scope).length > before) opened += 1;
     }
   }
   return opened;
 }
 
-function currentSameAuthorTweets(doc: Document, baseUrl: string, handle: string | null): XTweet[] {
-  if (!handle) return [];
-  return Array.from(doc.querySelectorAll('article[data-testid="tweet"]'))
-    .map((article) => parseXTweet(article, baseUrl))
-    .filter((tweet): tweet is XTweet => tweet !== null && sameAuthor(tweet.handle, handle));
+/** 主帖下方第一条非同作者推文即长串边界。 */
+function contiguousThread(
+  doc: Document,
+  baseUrl: string,
+  statusId: string | null,
+): { tweets: XTweet[]; boundary: boolean; handle: string | null } {
+  const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
+  if (articles.length === 0) return { tweets: [], boundary: true, handle: null };
+  const { mainIndex } = orderXThread(articles, statusId, Number.MAX_SAFE_INTEGER);
+  if (mainIndex < 0) return { tweets: [], boundary: true, handle: null };
+  const handle = authorOfArticle(articles[mainIndex]);
+  const tweets: XTweet[] = [];
+  for (let i = mainIndex; i < articles.length; i += 1) {
+    if (!sameAuthor(authorOfArticle(articles[i]), handle)) {
+      return { tweets, boundary: true, handle };
+    }
+    const parsed = parseXTweet(articles[i], baseUrl);
+    if (parsed) tweets.push(parsed);
+  }
+  return { tweets, boundary: false, handle };
 }
 
 /**
- * 活页面长串采集：先展开折叠长帖，再边轻滚边累积去重。
+ * 活页面长串采集：先展开当前同作者推文，再边轻滚边按 statusId 累积去重。
  *
- * X 时间线是虚拟滚动，滚出视口的推文会从 DOM 卸载，所以必须每一轮把 DOM 里
- * 同作者推文抓出来按 statusId 去重累积，而不是滚动结束再读一次。
- * 结束后恢复用户原来的滚动位置。
+ * X 时间线是虚拟滚动，滚出视口的推文会从 DOM 卸载，所以必须每一轮把**从主帖开始的
+ * 连续同作者**推文抓出来累积；一旦出现非同作者（评论、广告、推荐）立刻判定到边界，
+ * 不再继续下滚，避免把作者在评论区回复网友的散帖拼进正文。
+ * 结束后用 `try/finally` 把用户送回原位置（即时滚动，不用 smooth，防止被断在半路）。
  */
 export async function collectXThreadLive(
   doc: Document,
@@ -922,60 +1035,107 @@ export async function collectXThreadLive(
   env: XScrollEnv,
   options: XExtractOptions = {},
   onProgress?: (progress: XProgress) => void,
-): Promise<{ tweets: XTweet[]; meta: XMeta; expanded: number; scrolled: boolean }> {
+): Promise<{ tweets: XTweet[]; meta: XMeta; expanded: number; scrolled: boolean; truncated: boolean }> {
   const max = Math.max(1, options.maxThread ?? X_MAX_THREAD);
   const startY = env.scrollY();
   const statusId = xStatusIdFromUrl(baseUrl);
-  const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
-  const { entries } = orderXThread(articles, statusId, max);
-  const handle =
-    parseAuthor(entries[0] ? userNameScope(entries[0], findQuoteRoot(entries[0])) : null).handle ??
-    null;
+  const detail = isXDetailUrl(baseUrl);
+  const canExpand = options.expandThread !== false;
 
-  const seed = entries
-    .map((entry) => parseXTweet(entry, baseUrl))
-    .filter((tweet): tweet is XTweet => tweet !== null);
-  let list = seed;
+  const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
+  const ordered = orderXThread(articles, statusId, Number.MAX_SAFE_INTEGER);
+  const handle = ordered.entries.length > 0 ? authorOfArticle(ordered.entries[0]) : null;
+
+  let list: XTweet[] = [];
   let expanded = 0;
   let scrolled = false;
+  let truncated = false;
 
-  if (options.expandThread !== false && handle) {
-    onProgress?.({ stage: 'expand', count: list.length, truncated: false });
-    expanded = await expandXShowMore(doc, env);
-    const refreshed = currentSameAuthorTweets(doc, baseUrl, handle);
-    const merged = mergeXThread(list, refreshed, max);
+  const seedFromDom = (): { tweets: XTweet[]; boundary: boolean } => {
+    if (!handle) return { tweets: [], boundary: true };
+    return contiguousThread(doc, baseUrl, statusId);
+  };
+
+  const applyBatch = (batch: XTweet[]): { added: number; updated: number } => {
+    const merged = mergeXThread(list, batch, max);
     list = merged.list;
-  }
+    return { added: merged.added, updated: merged.updated };
+  };
 
-  let idleRounds = 0;
-  if (handle) {
-    for (let round = 0; round < 18; round += 1) {
-      if (list.length >= max) break;
-      if (shouldStopXScroll({ count: list.length, max, idleRounds })) break;
-      const before = env.scrollY();
-      const step = Math.max(240, Math.round(env.viewportHeight() * 0.85));
-      env.scrollTo(before + step);
-      scrolled = true;
-      // 等 X 完成懒加载与虚拟滚动补位；测试里传入的是可控假时钟。
-      await env.sleep(420);
-      const batch = currentSameAuthorTweets(doc, baseUrl, handle);
-      const merged = mergeXThread(list, batch, max);
-      idleRounds = merged.added === 0 ? idleRounds + 1 : 0;
-      list = merged.list;
-      onProgress?.({ stage: 'collect', count: list.length, truncated: list.length >= max });
-      if (shouldStopXScroll({ count: list.length, max, idleRounds })) break;
+  try {
+    // 列表页：只取当前主帖单条，绝不下滚
+    if (!detail) {
+      const single = ordered.entries[0] ? parseXTweet(ordered.entries[0], baseUrl) : null;
+      if (single) list = [single];
+      onProgress?.({ stage: 'done', count: list.length, truncated: false });
+      return {
+        tweets: list,
+        meta: threadMeta(list, 'post', false),
+        expanded: 0,
+        scrolled: false,
+        truncated: false,
+      };
     }
+
+    // 先展开屏幕里已有的同作者推文，再建 seed，避免「展开后正文被去重丢弃」
+    if (canExpand && handle) {
+      onProgress?.({ stage: 'expand', count: ordered.entries.length, truncated: false });
+      const entries = ordered.entries.filter((entry) => sameAuthor(authorOfArticle(entry), handle));
+      expanded = await expandXShowMore(entries, env);
+    }
+
+    const seed = seedFromDom();
+    applyBatch(seed.tweets);
+    let idleRounds = 0;
+    let boundary = seed.boundary;
+
+    if (seed.tweets.length > max) truncated = true;
+
+    for (let round = 0; round < 18 && canExpand; round += 1) {
+      if (!detail) break;
+      if (boundary) break;
+      if (list.length >= max) {
+        truncated = seedFromDom().tweets.length > max || truncated;
+        break;
+      }
+      if (shouldStopXScroll({ count: list.length, max, idleRounds })) break;
+
+      const step = Math.max(240, Math.round(env.viewportHeight() * 0.85));
+      env.scrollTo(env.scrollY() + step);
+      scrolled = true;
+      await env.sleep(420);
+
+      const next = seedFromDom();
+      boundary = next.boundary;
+      if (next.tweets.length > max) truncated = true;
+      const merged = applyBatch(next.tweets);
+      // 新一轮滚动出来的折叠长帖也要顺手展开，下轮再把完整正文替换进来
+      if (canExpand && next.tweets.length < max) {
+        const freshArticles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]')).filter(
+          (article) => sameAuthor(authorOfArticle(article), handle),
+        );
+        await expandXShowMore(freshArticles, env);
+      }
+      idleRounds = merged.added === 0 && merged.updated === 0 ? idleRounds + 1 : 0;
+      onProgress?.({ stage: 'collect', count: list.length, truncated });
+    }
+
+  } finally {
+    // 即时滚动恢复，smooth 会在回程半路被打断
+    env.scrollTo(startY);
   }
 
-  env.scrollTo(startY);
-
-  const truncated = list.length >= max;
-  const meta = buildThreadMeta(list, max, list.length > 1 ? 'thread' : 'post');
-  meta.notice = truncated
-    ? `该长串超过 ${max} 条上限，已保存前 ${max} 条同作者推文，其余可在原帖继续查看。`
-    : meta.notice;
-  onProgress?.({ stage: 'done', count: list.length, truncated });
-  return { tweets: list, meta, expanded, scrolled };
+  if (detail && seedFromDom().tweets.length > max) truncated = true;
+  const visible = list.slice(0, max);
+  const truncatedFinal = truncated;
+  onProgress?.({ stage: 'done', count: visible.length, truncated: truncatedFinal });
+  return {
+    tweets: visible,
+    meta: threadMeta(visible, visible.length > 1 ? 'thread' : 'post', truncatedFinal),
+    expanded,
+    scrolled,
+    truncated: truncatedFinal,
+  };
 }
 
 /** 活页面的「轻量探测」：只判断页面类型，不滚动、不点击。 */
@@ -984,8 +1144,9 @@ export function detectXPageKind(doc: Document, pageUrl: string): XPageKind | nul
   if (isXArticleDocument(doc) || isXArticleUrl(pageUrl)) return 'article';
   const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
   if (articles.length === 0) return null;
+  if (!isXDetailUrl(pageUrl)) return 'post';
   const statusId = xStatusIdFromUrl(pageUrl);
-  const { entries } = orderXThread(articles, statusId);
+  const { entries } = orderXThread(articles, statusId, Number.MAX_SAFE_INTEGER);
   return entries.length > 1 ? 'thread' : 'post';
 }
 
