@@ -106,6 +106,8 @@ fn main() {
             alt: "钴蓝海玻璃材质".into(),
             role: "cover".into(),
             data_base64: Some(load_data_uri(&cover_ocean)),
+            author: None,
+            source_url: None,
             ..Default::default()
         }],
         article: Some(CaptureArticle {
@@ -141,6 +143,8 @@ fn main() {
             alt: "瑞士网格排版".into(),
             role: "cover".into(),
             data_base64: Some(load_data_uri(&cover_typo)),
+            author: None,
+            source_url: None,
             ..Default::default()
         }],
         article: Some(CaptureArticle {
@@ -180,6 +184,8 @@ fn main() {
             alt: "极简建筑光影".into(),
             role: "cover".into(),
             data_base64: Some(load_data_uri(&gal_arch)),
+            author: None,
+            source_url: None,
             ..Default::default()
         }],
         article: Some(CaptureArticle {
@@ -242,6 +248,8 @@ fn main() {
             alt: "建筑棱镜光影".into(),
             role: "cover".into(),
             data_base64: Some(load_data_uri(&cover_arch)),
+            author: None,
+            source_url: None,
             ..Default::default()
         }],
         article: Some(CaptureArticle {

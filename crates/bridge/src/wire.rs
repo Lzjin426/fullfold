@@ -56,6 +56,10 @@ struct WireImage {
     role: String,
     #[serde(default)]
     data_base64: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    source_url: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -133,6 +137,8 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
                 height: image.height,
                 role: image.role,
                 data_base64: image.data_base64,
+                author: image.author,
+                source_url: image.source_url,
             })
             .collect(),
         article,

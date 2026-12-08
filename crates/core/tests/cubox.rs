@@ -77,6 +77,8 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
                 alt: "封面".to_string(),
                 role: "cover".to_string(),
                 data_base64: Some(cover_b64),
+                author: None,
+                source_url: None,
                 ..Default::default()
             },
             CaptureImage {
@@ -84,6 +86,8 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
                 alt: "内图".to_string(),
                 role: "inline".to_string(),
                 data_base64: Some(inline_b64),
+                author: None,
+                source_url: None,
                 ..Default::default()
             },
         ],
@@ -119,6 +123,8 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
                     alt: "X 配图".to_string(),
                     role: "inline".to_string(),
                     data_base64: Some(web_img_b64),
+                    author: None,
+                    source_url: None,
                     ..Default::default()
                 }],
                 tags: vec!["design".to_string()],

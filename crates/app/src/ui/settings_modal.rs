@@ -1136,6 +1136,7 @@ impl AppView {
         let check_hover = self.hover_value("set:upd:check");
         let dl_hover = self.hover_value("set:upd:download");
         let reveal_hover = self.hover_value("set:upd:reveal");
+        let whatsnew_hover = self.hover_value("set:upd:whatsnew");
         let busy = matches!(state, UpdateState::Checking | UpdateState::Downloading(_));
 
         let green = if p.is_dark {
@@ -1382,6 +1383,49 @@ impl AppView {
                                     })),
                                 )
                             }),
+                    ),
+            )
+            .child(sep(&p))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("本版新变化"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(format!(
+                                        "在左侧栏底部重新查看 v{version} 的更新亮点，不另开弹窗"
+                                    )),
+                            ),
+                    )
+                    .child(
+                        small_button(
+                            "set:upd:whatsnew",
+                            "查看本版新变化",
+                            whatsnew_hover,
+                            false,
+                        )
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("set:upd:whatsnew", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.reveal_whats_new(cx);
+                        })),
                     ),
             )
     }

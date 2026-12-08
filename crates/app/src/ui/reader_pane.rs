@@ -2995,23 +2995,7 @@ impl AppView {
 
 /// 阅读器来源行的站点名：x.com / twitter.com 统一显示简洁的 `X`，其余保持主机名。
 pub(crate) fn clip_source_site(url: Option<&str>) -> Option<String> {
-    let host = url
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.split_once("://").map(|(_, rest)| rest).or(Some(value)))
-        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or(""))
-        .map(|authority| authority.rsplit('@').next().unwrap_or(""))
-        .map(|authority| authority.split(':').next().unwrap_or(""))
-        .map(|host| host.trim_start_matches("www.").to_ascii_lowercase())?;
-    // 只认 X 自己的正文主机；developer.x.com / help.x.com / blog.x.com 等普通文章页保持原样。
-    let x_host = matches!(
-        host.as_str(),
-        "x.com" | "www.x.com" | "mobile.x.com" | "pro.x.com" | "twitter.com"
-            | "www.twitter.com" | "mobile.twitter.com"
-    );
-    if x_host {
-        return Some("X".to_string());
-    }
+    // 与 main.rs 的 site_name 共用同一份品牌白名单，避免阅读区与列表卡口径不一致。
     site_name(url)
 }
 
@@ -3076,7 +3060,48 @@ mod tests {
             clip_source_site(Some("https://developer.x.com/docs/1")).as_deref(),
             Some("developer.x.com")
         );
+        assert_eq!(
+            clip_source_site(Some("https://WWW.X.COM/alice/status/1")).as_deref(),
+            Some("X")
+        );
         assert_eq!(clip_source_site(None), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn branded_sites_use_one_shared_source_label() {
+        assert_eq!(
+            clip_source_site(Some("https://unsplash.com/photos/a")).as_deref(),
+            Some("Unsplash")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://images.unsplash.com/photo-1")).as_deref(),
+            Some("Unsplash")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://www.xiaohongshu.com/explore/abc")).as_deref(),
+            Some("小红书")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://xhslink.com/a1b2")).as_deref(),
+            Some("小红书")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://www.bilibili.com/video/BV1xx")).as_deref(),
+            Some("哔哩哔哩")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://b23.tv/abc")).as_deref(),
+            Some("哔哩哔哩")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://m.bilibili.com/video/BV1xx")).as_deref(),
+            Some("哔哩哔哩")
+        );
+        // 直播子域不在归档白名单内，保持原主机名
+        assert_eq!(
+            clip_source_site(Some("https://live.bilibili.com/1")).as_deref(),
+            Some("live.bilibili.com")
+        );
     }
 
     #[::core::prelude::v1::test]

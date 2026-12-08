@@ -27,6 +27,7 @@ function pageImages(count: number) {
 
 interface Control {
   images: ReturnType<typeof pageImages>;
+  siteImages?: ReturnType<typeof pageImages>;
   scanCalls: number;
   scanFails: number;
   captureCalls: number;
@@ -34,6 +35,9 @@ interface Control {
   healthCalls: number;
   healthOffline: boolean;
   healthDelay: number;
+  pageUrl?: string;
+  hasSelection?: boolean;
+  siteProbe?: Record<string, unknown> | null;
 }
 
 const articleOutput = {
@@ -73,7 +77,7 @@ function installChrome(control: Control): void {
       query: async () => [
         {
           id: 1,
-          url: 'https://example.com/post',
+          url: control.pageUrl ?? 'https://example.com/post',
           title: '示例文章',
           favIconUrl: 'https://example.com/favicon.ico',
         },
@@ -98,10 +102,17 @@ function installChrome(control: Control): void {
       executeScript: async (opts: {
         func?: unknown;
         args?: unknown[];
+        files?: string[];
       }): Promise<Array<{ result?: unknown }>> => {
         const source = String(opts.func ?? '');
-        const first = opts.args?.[0];
-        if (first && typeof first === 'object' && 'scroll' in first) {
+        if (opts.files) return [{ result: true }];
+        if (source.includes('hasSelection')) {
+          return [{ result: { hasSelection: Boolean(control.hasSelection), chars: 12 } }];
+        }
+        if (source.includes('probeSitePage')) {
+          return [{ result: control.siteProbe ?? null }];
+        }
+        if (source.includes('collectCurrentPageImages')) {
           control.scanCalls += 1;
           if (control.scanFails > 0) {
             control.scanFails -= 1;
@@ -110,13 +121,14 @@ function installChrome(control: Control): void {
           return [
             {
               result: {
-                pageUrl: 'https://example.com/post',
+                pageUrl: control.pageUrl ?? 'https://example.com/post',
                 pageTitle: '示例文章',
-                images: control.images,
+                images: control.siteImages ?? control.images,
               },
             },
           ];
         }
+        if (source.includes('readMainWorldState')) return [{ result: null }];
         if (source.includes('extractCurrentPage')) return [{ result: articleOutput }];
         if (source.includes('__FULLFOLD_EXTRACTOR__')) return [{ result: true }];
         return [{ result: null }];
@@ -311,5 +323,109 @@ describe('弹窗：重新检测竞态', () => {
     await vi.waitFor(() => expect(recheck.disabled).toBe(false), { timeout: 4000 });
     expect(control.healthCalls).toBe(1);
     expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接');
+  });
+});
+
+
+describe('弹窗：三站点主动适配', () => {
+  it('Unsplash 照片页无选区自动切「页面图片」并显示识别条', async () => {
+    const control = newControl({
+      pageUrl: 'https://unsplash.com/photos/abc',
+      images: pageImages(1),
+      siteProbe: {
+        siteId: 'unsplash',
+        siteLabel: 'Unsplash',
+        pageKind: 'photo',
+        badgeText: '已识别：Unsplash 照片',
+        description: '已换取无裁切高清原图，保留摄影师与原页链接。',
+        preferredTab: 'images',
+        imageCountHint: 1,
+      },
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('tab-images')?.classList.contains('active')).toBe(true), { timeout: 4000 });
+    expect(document.getElementById('site-panel')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('site-badge')?.textContent).toContain('Unsplash');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(1), { timeout: 4000 });
+    expect(control.scanCalls).toBe(1);
+  });
+
+  it('Unsplash 有选区时不切页签，保存选中部分优先且收起站点面板', async () => {
+    const control = newControl({
+      pageUrl: 'https://unsplash.com/photos/abc',
+      hasSelection: true,
+      siteProbe: {
+        siteId: 'unsplash',
+        siteLabel: 'Unsplash',
+        pageKind: 'photo',
+        badgeText: '已识别：Unsplash 照片',
+        description: '已换取无裁切高清原图。',
+        preferredTab: 'images',
+      },
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('site-panel')?.classList.contains('hidden')).toBe(true), { timeout: 4000 });
+    expect(document.getElementById('tab-article')?.classList.contains('active')).toBe(true);
+    expect(document.getElementById('save-selection-btn')?.classList.contains('hidden')).toBe(false);
+    expect(control.scanCalls).toBe(0);
+  });
+
+  it('B 站视频页展示时间点开关并持久化 biliSaveTimestamp', async () => {
+    const control = newControl({
+      pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      siteProbe: {
+        siteId: 'bilibili',
+        siteLabel: '哔哩哔哩',
+        pageKind: 'video',
+        badgeText: '已识别：哔哩哔哩视频',
+        description: '保存高清封面、简介、分 P/章节与回跳链接（不下载视频文件）。',
+        preferredTab: 'article',
+        mediaTimestampSec: 323,
+        toggle: {
+          prefKey: 'biliSaveTimestamp',
+          defaultValue: true,
+          label: '记下当前播放时间点',
+          hint: '生成一键回跳 05:23 的链接',
+        },
+      },
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
+    expect(document.getElementById('site-toggle-label')?.textContent).toBe('记下当前播放时间点');
+    expect(document.getElementById('site-toggle-hint')?.textContent).toContain('05:23');
+    click('site-toggle');
+    await vi.waitFor(async () => {
+      const stored = (await chrome.storage.local.get('biliSaveTimestamp')) as Record<string, unknown>;
+      expect(stored.biliSaveTimestamp).toBe(false);
+    });
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存视频卡片');
+    // 图片页签只看图，不应再显示「记下当前播放时间点」这类文章专用开关。
+    click('tab-images');
+    await vi.waitFor(
+      () => expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(true),
+      { timeout: 4000 },
+    );
+  });
+
+  it('小红书切「页面图片」走站点精准收图，仅列全套轮播图', async () => {
+    const control = newControl({
+      pageUrl: 'https://www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b',
+      images: pageImages(6),
+      siteImages: pageImages(2),
+      siteProbe: {
+        siteId: 'xiaohongshu',
+        siteLabel: '小红书',
+        pageKind: 'note',
+        badgeText: '已识别：小红书图文笔记',
+        description: '正文、话题与全套无水印轮播图一起保存。',
+        preferredTab: 'article',
+        imageCountHint: 2,
+      },
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('site-badge')?.textContent).toContain('小红书'), { timeout: 4000 });
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), { timeout: 4000 });
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存小红书笔记');
   });
 });

@@ -31,6 +31,7 @@ mod ui;
 #[cfg(target_os = "macos")]
 mod video_player;
 mod video_webview;
+mod whats_new;
 mod window_state;
 
 use std::cell::Cell;
@@ -64,7 +65,7 @@ pub(crate) const CLIP_FEED_W: f32 = 336.0;
 pub(crate) const CLIP_FEED_MIN_W: f32 = 240.0;
 pub(crate) const CLIP_FEED_MAX_W: f32 = 520.0;
 pub(crate) const CLIP_PAD_X: f32 = 8.0;
-pub(crate) const CLIP_CARD_GAP: f32 = 8.0;
+pub(crate) const CLIP_CARD_GAP: f32 = 10.0;
 /// macOS 红绿灯右侧水平安全区（x=16 起点 + 52px 宽度 + 16px 对称留白）
 pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 84.0;
 pub(crate) const INSPECTOR_W: f32 = 308.0;
@@ -177,6 +178,8 @@ pub struct NavSnap {
     colors: Vec<String>,
     exts: Vec<String>,
     tags: Vec<String>,
+    /// 图库内容类型筛选（全部/图片/视频），也要能随前进后退恢复。
+    media: Option<ItemKind>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -435,6 +438,15 @@ pub(crate) struct VideoPreview {
     pub mount: Option<std::sync::Arc<video_webview::VideoMount>>,
 }
 
+/// 文章内嵌视频（无条目）在预览里只能看：翻页/删除/复制一律拦下，
+/// 否则会把 `index = 0` 当成图库首条误操作。GPUI 与 WebView 转发两条路共用。
+fn standalone_blocks_key(standalone: bool, key: &str, cmd: bool) -> bool {
+    if !standalone {
+        return false;
+    }
+    matches!(key, "left" | "right" | "delete" | "backspace") || (cmd && key == "c")
+}
+
 impl VideoPreview {
     fn new(title: String, duration_ms: u64, muted: bool, standalone: bool) -> Self {
         Self {
@@ -586,8 +598,8 @@ pub(crate) struct AppView {
     pub snapshot_webview: snapshot_webview::SnapshotHost,
     /// Windows 内嵌视频播放器宿主（懒创建 + 遮挡矩阵 + 空闲回收）。
     pub video_webview: video_webview::VideoHost,
-    pub video_events_tx: async_channel::Sender<video_webview::VideoEvent>,
-    pub video_events_rx: async_channel::Receiver<video_webview::VideoEvent>,
+    pub video_events_tx: async_channel::Sender<(u64, video_webview::VideoEvent)>,
+    pub video_events_rx: async_channel::Receiver<(u64, video_webview::VideoEvent)>,
     /// 视频画面区域（逻辑像素 + scale），由预览渲染时回填。
     pub video_viewport: Rc<Cell<(f32, f32, f32, f32, f32)>>,
     /// macOS 原生 AVPlayer（默认静音，画面经 GPUI surface 绘制）。
@@ -733,6 +745,12 @@ pub(crate) struct AppView {
     pub update_state: update::State,
     /// 本次会话是否手动收起了更新提示胶囊。
     pub update_pill_dismissed: bool,
+    /// 侧栏底部「新版本亮点」卡片是否可见（一次性、不持久化）。
+    pub whats_new_open: bool,
+    /// 更新卡内部滚动位置：用于按真实溢出/触底动态显示底部渐隐。
+    pub whats_new_scroll: ScrollHandle,
+    /// 更新卡是否已完成首帧高度测量（测量后补一帧，决定初始渐隐）。
+    pub whats_new_measured: bool,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
     pub conn_quiet_open: bool,
     /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
@@ -751,7 +769,7 @@ pub(crate) struct AppView {
 
 impl AppView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let video_events = async_channel::unbounded::<video_webview::VideoEvent>();
+        let video_events = async_channel::unbounded::<(u64, video_webview::VideoEvent)>();
         let bg = Bg::start();
         let settings = settings::load();
         // 「透明玻璃效果」用户开关：在主题/首帧之前生效，palette 的玻璃函数统一读取它。
@@ -977,6 +995,9 @@ impl AppView {
             frames_since_report: 0,
             update_state: update::State::Idle,
             update_pill_dismissed: false,
+            whats_new_open: false,
+            whats_new_scroll: ScrollHandle::new(),
+            whats_new_measured: false,
             conn_quiet_open: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
@@ -1065,9 +1086,13 @@ impl AppView {
         {
             let events = app.video_events_rx.clone();
             cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
-                while let Ok(event) = events.recv().await {
+                while let Ok((generation, event)) = events.recv().await {
                     let alive = this
                         .update(cx, |this, cx| {
+                            // 切视频/关预览后旧页面的进度与错误一律丢弃，避免串台。
+                            if this.video_webview.generation() != generation {
+                                return;
+                            }
                             this.apply_video_event(event, cx);
                             cx.notify();
                         })
@@ -1094,6 +1119,37 @@ impl AppView {
             app.open_welcome(false);
         }
         app
+    }
+
+    /// 「设置 → 软件更新 → 查看本版新变化」：关设置、退出专注阅读、展开侧栏并重新唤出同一张卡片。
+    pub fn reveal_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.close_settings();
+        self.context_menu = None;
+        self.popup = None;
+        let plan = whats_new::reveal_plan(self.clip_focus_mode, self.sidebar_collapsed);
+        let sidebar_changed = self.sidebar_collapsed != plan.sidebar_collapsed;
+        self.clip_focus_mode = plan.clip_focus_mode;
+        self.sidebar_collapsed = plan.sidebar_collapsed;
+        self.sidebar_spring.set(self.sidebar_w);
+        self.whats_new_scroll.set_offset(point(px(0.), px(0.)));
+        self.whats_new_measured = false;
+        self.whats_new_open = true;
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let version_changed = self.settings.last_seen_version.as_deref() != Some(current.as_str());
+        if version_changed {
+            self.settings.last_seen_version = Some(current);
+        }
+        if version_changed || sidebar_changed {
+            self.save_preferences();
+        }
+        cx.notify();
+    }
+
+    /// 收起侧栏底部更新卡片（本次会话内不再出现，版本已提前记入已读）。
+    pub fn dismiss_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.whats_new_open = false;
+        self.whats_new_measured = false;
+        cx.notify();
     }
 
     pub fn save_preferences(&mut self) {
@@ -1233,8 +1289,13 @@ impl AppView {
         }
         self.break_view_motion();
         self.space = next;
-        // 切空间立刻释放 WebView2 子进程，不等待空闲计时。
+        // 切空间立刻释放 WebView2 / AVPlayer，不等待空闲计时。
         self.snapshot_webview.destroy();
+        self.video_webview.destroy();
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_video = None;
+        }
         self.clip_focus_mode = false;
         self.context_menu = None;
         self.popup = None;
@@ -1249,6 +1310,10 @@ impl AppView {
         self.filter_tags.clear();
         self.filter_colors.clear();
         self.filter_exts.clear();
+        if next != AppSpace::Gallery {
+            // 内容类型筛选是图库专属，离开图库必须清掉，避免剪藏出现无法清除的筛选条。
+            self.media_kind_filter = None;
+        }
         // 图库恢复偏好（默认展开），剪藏收起（按需悬浮）；切空间不写偏好。
         self.inspector_state.switch_space(next);
         self.inspector_spring
@@ -1274,7 +1339,8 @@ impl AppView {
             || !self.filter_tags.is_empty()
             || !self.filter_colors.is_empty()
             || !self.filter_exts.is_empty()
-            || self.media_kind_filter.is_some()
+            // 内容类型筛选只属于图库：带进剪藏会变成清不掉的空白条。
+            || (self.space == AppSpace::Gallery && self.media_kind_filter.is_some())
     }
 
     pub fn current_folder_id(&self) -> Option<FolderId> {
@@ -1287,8 +1353,13 @@ impl AppView {
     // ---------- 库与欢迎层 ----------
 
     pub fn open_welcome(&mut self, can_cancel: bool) {
-        // 欢迎页/换库都要立刻释放内嵌快照子进程。
+        // 欢迎页/换库都要立刻释放内嵌快照与视频子进程。
         self.snapshot_webview.destroy();
+        self.video_webview.destroy();
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_video = None;
+        }
         if self.welcome.is_some() {
             if let Some(w) = &mut self.welcome {
                 w.can_cancel = can_cancel;
@@ -1318,8 +1389,41 @@ impl AppView {
     }
 
     fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
-        // 换库：旧库的离线快照立刻释放，避免继续持有旧库路径的 WebView。
+        // 全新安装 / 首次建库引导：更新卡必须保持安静，只静默记录版本号。
+        // 必须在 remember() 写入 recent 之前判断，否则新装也会被当成老用户；
+        // 同时要求没有上次库路径，避免「上次库失效、重新选库」的老用户被当成新装。
+        let fresh_install = whats_new::is_fresh_install(
+            self.settings.recent.is_empty(),
+            self.settings.last.as_deref(),
+        );
+        let onboarding = fresh_install
+            && self
+                .welcome
+                .as_ref()
+                .map(|w| !w.can_cancel)
+                .unwrap_or(false);
+        // 触发判定也要在 remember()/save 之前完成，已读版本随同一次写盘落盘。
+        let perf = self.perf_on
+            || self.is_fake
+            || boot_perf::enabled()
+            || self.showcase_scene.is_some();
+        let decision = whats_new::decide(
+            self.settings.last_seen_version.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+            fresh_install,
+            onboarding,
+            perf,
+        );
+        if decision.record {
+            self.settings.last_seen_version = Some(env!("CARGO_PKG_VERSION").to_string());
+        }
+        // 换库：旧库的离线快照/视频播放器立刻释放，避免继续持有旧库路径的 WebView。
         self.snapshot_webview.destroy();
+        self.video_webview.destroy();
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_video = None;
+        }
         self.bg.root = Some(info.root.clone());
         self.lib = Some(info.clone());
         self.thumbs.clear();
@@ -1379,6 +1483,9 @@ impl AppView {
             self.settings.remember(&info.root.display().to_string());
             self.save_preferences();
         }
+        self.whats_new_open = decision.show && whats_new::current_release().is_some();
+        self.whats_new_measured = false;
+        self.whats_new_scroll.set_offset(point(px(0.), px(0.)));
         // 先取计数再查列表：后台 FIFO 保证计数先到，避免全归档库闪一帧首次空库。
         self.refresh_stats();
         self.request_query(true);
@@ -2116,6 +2223,7 @@ impl AppView {
                             .filter(|item| item.id == id)
                             .map(|_| ov.index)
                     });
+                    let mut filled = false;
                     if current.is_some() {
                         if let Some(video) = self
                             .overlay
@@ -2125,10 +2233,14 @@ impl AppView {
                         {
                             video.path = Some(p);
                             video.error = None;
-                            #[cfg(target_os = "macos")]
-                            this.prepare_mac_video();
-                            cx.notify();
+                            filled = true;
                         }
+                    }
+                    if filled {
+                        // macOS 的 AVPlayer 要等真实路径就绪才能建；此时 overlay 借用已结束。
+                        #[cfg(target_os = "macos")]
+                        self.prepare_mac_video();
+                        cx.notify();
                     }
                 }
             }
@@ -3097,6 +3209,16 @@ impl AppView {
     }
 
     pub fn preview_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        // 文章内嵌视频没有对应的列表条目：左右键不能跳进图库。
+        if self
+            .overlay
+            .as_ref()
+            .and_then(|ov| ov.video.as_ref())
+            .map(|v| v.standalone)
+            .unwrap_or(false)
+        {
+            return;
+        }
         let n = self.items.len();
         if n == 0 {
             return;
@@ -3185,11 +3307,7 @@ impl AppView {
             return;
         };
         let muted = self.settings.video_muted;
-        let mut player = crate::video_player::VideoPlayer::new(&path);
-        if let Some(player) = player.as_mut() {
-            player.set_muted(muted);
-            player.play();
-        }
+        let player = crate::video_player::VideoPlayer::new(&path, muted);
         if player.is_none() {
             if let Some(video) = self.overlay.as_mut().and_then(|ov| ov.video.as_mut()) {
                 video.error = Some("无法创建系统视频播放器".to_string());
@@ -3315,12 +3433,40 @@ impl AppView {
 
     /// WebView 拿到焦点时转发回来的按键：等价于 GPUI 层的同一动作。
     fn handle_video_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        // 预览已关或上层有模态/浮层时不再响应，避免按键落到别的视图。
+        if self.overlay.is_none() || self.settings_tab.is_some() || self.shortcuts_open {
+            return;
+        }
+        let standalone = self
+            .overlay
+            .as_ref()
+            .and_then(|ov| ov.video.as_ref())
+            .map(|v| v.standalone)
+            .unwrap_or(false);
+        if standalone_blocks_key(standalone, key.to_ascii_lowercase().as_str(), false) {
+            return;
+        }
         match key {
             "Escape" => self.close_preview(),
             "Space" => self.toggle_video_playback(cx),
             "ArrowLeft" => self.preview_step(-1, cx),
             "ArrowRight" => self.preview_step(1, cx),
             "KeyF" => self.toggle_video_muted(cx),
+            "Settings" => {
+                // 播放中按 Ctrl/⌘+, ：先藏播放层再开设置，避免 WebView 盖住弹窗。
+                self.video_webview.destroy();
+                self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+            }
+            "Shortcuts" => {
+                // 与 `open_shortcuts` 同口径收层；这里拿不到 window，焦点交给根层即可。
+                self.video_webview.destroy();
+                self.shortcuts_open = true;
+                self.shortcut_query.clear();
+                self.popup = None;
+                self.context_menu = None;
+                self.tag_picker_open = false;
+                self.folder_picker_open = false;
+            }
             "Delete" | "Backspace" => {
                 if let Some(idx) = self.overlay.as_ref().map(|ov| ov.index) {
                     if let Some(id) = self.items.get(idx).map(|i| i.id.clone()) {
@@ -3335,12 +3481,13 @@ impl AppView {
 
     /// 内嵌视频宿主同步：懒创建、跟随画面区域、遮挡立即隐藏暂停、空闲 30s 回收。
     fn sync_video_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (path, muted, show_video) = match self.overlay.as_ref() {
+        let (path, muted, show_video, playing) = match self.overlay.as_ref() {
             Some(ov) => match &ov.video {
                 Some(video) => (
                     video.path.clone(),
                     video.muted,
                     !ov.closing && video.error.is_none(),
+                    video.playing,
                 ),
                 None => {
                     self.video_webview.destroy();
@@ -3377,7 +3524,9 @@ impl AppView {
                 self.video_webview.destroy();
                 return false;
             }
-            let mount = std::sync::Arc::new(video_webview::VideoMount { path, ext, total });
+            let mount = std::sync::Arc::new(video_webview::VideoMount::new(
+                path, ext, total, muted,
+            ));
             if let Some(video) = self.overlay.as_mut().and_then(|ov| ov.video.as_mut()) {
                 video.mount = Some(mount);
             }
@@ -3406,10 +3555,11 @@ impl AppView {
                     }
                 }
             }
-            if wants {
-                return true;
-            }
+            // macOS 走 AVPlayer：有帧就继续请求下一帧，没帧就停，绝不落到 Windows 的宿主同步。
+            return wants;
         }
+        #[cfg(target_os = "windows")]
+        {
         let (x, y, w, h, scale) = self.video_viewport.get();
         let bounds_valid = w > 24.0 && h > 24.0;
         let input = video_webview::VideoOcclusionInput {
@@ -3432,6 +3582,7 @@ impl AppView {
             popup: self.popup.is_some() || self.tag_picker_open || self.folder_picker_open,
             drag: self.drag_count > 0,
             notices: !self.notices.cards.is_empty(),
+            reader: self.reader.is_some(),
         };
         let show = video_webview::should_show_video_webview(&input) && show_video;
         let request = video_webview::HostRequest {
@@ -3440,12 +3591,17 @@ impl AppView {
             scale,
             muted,
             show,
+            playing,
         };
         let actions = self.video_webview.sync(
             Some(request),
             self.video_events_tx.clone(),
             Instant::now(),
         );
+        if self.video_webview.take_geometry_dirty() {
+            // 尺寸/DPR 变了：立刻再排一帧，让子 WebView 与画面区同帧对齐。
+            window.request_animation_frame();
+        }
         #[cfg(target_os = "windows")]
         if let Some(job) = actions.create {
             let generation = job.generation;
@@ -3466,7 +3622,21 @@ impl AppView {
                     let _ = this.update(cx, |this, cx| {
                         match built {
                             Ok(live) => this.video_webview.install(generation, live),
-                            Err(message) => this.video_webview.fail(generation, message),
+                            Err(message) => {
+                                // 创建失败要回到预览层，降级卡才会出现（否则永远黑屏）。
+                                let current = this.video_webview.create_is_current(generation);
+                                this.video_webview.fail(generation, message.clone());
+                                if current {
+                                    if let Some(video) = this
+                                        .overlay
+                                        .as_mut()
+                                        .and_then(|ov| ov.video.as_mut())
+                                    {
+                                        video.error = Some(message);
+                                        video.playing = false;
+                                    }
+                                }
+                            }
                         }
                         cx.notify();
                     });
@@ -3486,6 +3656,11 @@ impl AppView {
             .detach();
         }
         actions.request_next_frame
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
     }
 
     // ---------- 文章卡与阅读页 ----------
@@ -3757,6 +3932,7 @@ impl AppView {
         self.filter_colors.clear();
         self.filter_exts.clear();
         self.filter_tags.clear();
+        self.media_kind_filter = None;
         self.search_text.clear();
         self.search_open = false;
         self.search_focused = false;
@@ -3788,6 +3964,7 @@ impl AppView {
             colors: self.filter_colors.clone(),
             exts: self.filter_exts.clone(),
             tags: self.filter_tags.clone(),
+            media: self.media_kind_filter,
         };
         if self.hist_ix < self.hist.len() {
             self.hist.truncate(self.hist_ix);
@@ -3799,6 +3976,7 @@ impl AppView {
                 && last.colors == snap.colors
                 && last.exts == snap.exts
                 && last.tags == snap.tags
+                && last.media == snap.media
             {
                 return;
             }
@@ -3829,6 +4007,7 @@ impl AppView {
         self.filter_colors = snap.colors;
         self.filter_exts = snap.exts;
         self.filter_tags = snap.tags;
+        self.media_kind_filter = snap.media;
         let text = snap.text.clone();
         self.search
             .clone()
@@ -4836,6 +5015,19 @@ impl AppView {
                 .as_ref()
                 .and_then(|ov| ov.video.as_ref())
                 .is_some();
+            let standalone = self
+                .overlay
+                .as_ref()
+                .and_then(|ov| ov.video.as_ref())
+                .map(|v| v.standalone)
+                .unwrap_or(false);
+            if standalone_blocks_key(standalone, key, cmd) {
+                // 只拦这些键，Esc/空格/F 等仍可正常用。
+                if !matches!(key, "escape" | "space" | "f") {
+                    cx.notify();
+                    return;
+                }
+            }
             match key {
                 "escape" => self.close_preview(),
                 "space" if video_open => self.toggle_video_playback(cx),
@@ -4887,6 +5079,20 @@ impl AppView {
                             if self.nav == NavSel::Trash {
                                 self.close_preview();
                                 self.open_confirm_purge_dialog(vec![id], cx);
+                            } else if video_open {
+                                // 视频预览删除：先停掉旧播放器（WebView/AVPlayer），
+                                // 还有下一条就顺着预览走，最后一条直接关闭预览。
+                                self.video_webview.destroy();
+                                #[cfg(target_os = "macos")]
+                                {
+                                    self.mac_video = None;
+                                }
+                                if self.items.len() <= 1 {
+                                    self.close_preview();
+                                } else {
+                                    self.preview_step(1, cx);
+                                }
+                                self.trash_items(vec![id], cx);
                             } else {
                                 if self.items.len() <= 1 {
                                     self.close_preview();
@@ -5583,12 +5789,22 @@ pub(crate) fn site_name(url: Option<&str>) -> Option<String> {
         .split(':')
         .next()
         .unwrap_or("");
-    let host = host.trim_start_matches("www.");
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
     if host.is_empty() {
-        None
-    } else {
-        Some(host.to_string())
+        return None;
     }
+    // 全软件统一来源标：列表卡、瀑布流、图片详情与阅读区共用这一份白名单。
+    // 只认正文主域，developer.x.com / help.x.com / live.bilibili.com 等保持原主机名。
+    let brand = match host {
+        "x.com" | "mobile.x.com" | "pro.x.com" | "twitter.com" | "mobile.twitter.com" => "X",
+        "unsplash.com" | "images.unsplash.com" | "plus.unsplash.com" => "Unsplash",
+        "xiaohongshu.com" | "xhslink.com" => "小红书",
+        "bilibili.com" | "m.bilibili.com" | "t.bilibili.com" | "space.bilibili.com"
+        | "b23.tv" => "哔哩哔哩",
+        _ => return Some(host.to_string()),
+    };
+    Some(brand.to_string())
 }
 
 /// 把正文 Markdown 中的本地图片目的地（`files/...`）改成绝对 `file:///` 路径。
@@ -5813,10 +6029,28 @@ fn main() {
 #[cfg(test)]
 mod selection_tests {
     // 不能 `use super::*`：会把 `gpui_kit::*` 里的测试宏带进来遮住 `#[test]`。
-    use super::{selection_all_archived, ItemId, ItemStatus};
+    use super::{selection_all_archived, standalone_blocks_key, ItemId, ItemStatus};
 
     fn ids(list: &[&str]) -> Vec<ItemId> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn standalone_video_blocks_list_operations() {
+        // 文章内嵌视频：翻页/删除/复制都会误伤图库首条，必须全拦。
+        for key in ["left", "right", "delete", "backspace"] {
+            assert!(standalone_blocks_key(true, key, false), "{key}");
+        }
+        assert!(standalone_blocks_key(true, "c", true));
+        // 普通视频与图片不受影响。
+        assert!(!standalone_blocks_key(false, "delete", false));
+        assert!(!standalone_blocks_key(false, "left", false));
+        // 其它键（Esc/空格/F）仍可用。
+        assert!(!standalone_blocks_key(true, "escape", false));
+        assert!(!standalone_blocks_key(true, "space", false));
+        assert!(!standalone_blocks_key(true, "f", false));
+        // 不带修饰的 c 不是复制。
+        assert!(!standalone_blocks_key(true, "c", false));
     }
 
     #[test]

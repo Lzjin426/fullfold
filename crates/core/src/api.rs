@@ -475,6 +475,10 @@ pub struct CaptureImage {
     pub role: String,
     /// 可选：浏览器扩展已抓取的图片字节（Base64 或 data URL），存在时跳过桌面端公网下载。
     pub data_base64: Option<String>,
+    /// 可选：单图级作者（如 Unsplash 合集里的摄影师），为空时回退来源作者。
+    pub author: Option<String>,
+    /// 可选：单图级原页链接（如该照片详情页），为空时回退来源链接。
+    pub source_url: Option<String>,
 }
 
 /// 扩展提取出的文章正文。

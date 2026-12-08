@@ -170,6 +170,8 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
                 height: 0,
                 role: "cover".to_string(),
                 data_base64: None,
+                author: None,
+                source_url: None,
             },
             CaptureImage {
                 url: inline.clone(),
@@ -179,6 +181,8 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
                 height: 0,
                 role: "inline".to_string(),
                 data_base64: None,
+                author: None,
+                source_url: None,
             },
             CaptureImage {
                 url: missing,
@@ -188,6 +192,8 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
                 height: 0,
                 role: "inline".to_string(),
                 data_base64: None,
+                author: None,
+                source_url: None,
             },
         ],
         article: Some(CaptureArticle {
@@ -405,6 +411,8 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
                 height: 18,
                 role: "cover".to_string(),
                 data_base64: None,
+                author: None,
+                source_url: None,
             },
             CaptureImage {
                 url: inline,
@@ -414,6 +422,8 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
                 height: 12,
                 role: "inline".to_string(),
                 data_base64: None,
+                author: None,
+                source_url: None,
             },
         ],
         article: Some(CaptureArticle {
@@ -476,6 +486,8 @@ fn image_capture_deduplicates_and_reports_404() {
                 height: 18,
                 role: "inline".to_string(),
                 data_base64: None,
+                author: None,
+                source_url: None,
             },
             CaptureImage {
                 url: cover.clone(),
@@ -485,6 +497,8 @@ fn image_capture_deduplicates_and_reports_404() {
                 height: 0,
                 role: "inline".to_string(),
                 data_base64: None,
+                author: None,
+                source_url: None,
             },
             CaptureImage {
                 url: missing.clone(),
@@ -494,6 +508,8 @@ fn image_capture_deduplicates_and_reports_404() {
                 height: 0,
                 role: "inline".to_string(),
                 data_base64: None,
+                author: None,
+                source_url: None,
             },
         ],
         article: None,

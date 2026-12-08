@@ -1452,8 +1452,8 @@ impl Fullfold {
             sha256: downloaded.sha256.clone(),
             palette: downloaded.palette.clone(),
             source_path: None,
-            source_url: clean_option(Some(source.url.as_str())),
-            author: clean_option(source.author.as_deref()),
+            source_url: effective_image_source_url(image, source),
+            author: effective_image_author(image, source),
             published_at: clean_option(source.published_at.as_deref()),
             excerpt: clean_option(source.excerpt.as_deref()),
             reading_min: 0,
@@ -1959,6 +1959,22 @@ fn empty_exif() -> Exif {
     }
 }
 
+/// 单图级原页优先；为空时回退整个来源页（保持旧行为）。
+fn effective_image_source_url(
+    image: &CaptureImage,
+    source: &crate::api::CaptureSource,
+) -> Option<String> {
+    clean_option(image.source_url.as_deref()).or_else(|| clean_option(Some(source.url.as_str())))
+}
+
+/// 单图级作者优先；为空时回退来源作者。
+fn effective_image_author(
+    image: &CaptureImage,
+    source: &crate::api::CaptureSource,
+) -> Option<String> {
+    clean_option(image.author.as_deref()).or_else(|| clean_option(source.author.as_deref()))
+}
+
 fn clean_option(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -2059,5 +2075,54 @@ fn reason(error: &CoreError) -> String {
         CoreError::Unsupported(message) => message.clone(),
         CoreError::Corrupt(message) => format!("数据损坏：{message}"),
         CoreError::Locked(message) => format!("被占用：{message}"),
+    }
+}
+
+
+#[cfg(test)]
+mod capture_metadata_tests {
+    use super::*;
+    use crate::api::CaptureSource;
+
+    fn image(author: Option<&str>, source_url: Option<&str>) -> CaptureImage {
+        CaptureImage {
+            url: "https://example.com/a.jpg".into(),
+            author: author.map(str::to_string),
+            source_url: source_url.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn source(author: Option<&str>, url: &str) -> CaptureSource {
+        CaptureSource {
+            url: url.into(),
+            title: "t".into(),
+            site: "s".into(),
+            author: author.map(str::to_string),
+            published_at: None,
+            excerpt: None,
+        }
+    }
+
+    #[test]
+    fn per_image_author_and_source_url_win_over_page_source() {
+        let img = image(Some("  Jane Doe "), Some(" https://unsplash.com/photos/1 "));
+        let src = source(Some("Page Author"), "https://unsplash.com/s/photos/x");
+        assert_eq!(effective_image_author(&img, &src).as_deref(), Some("Jane Doe"));
+        assert_eq!(
+            effective_image_source_url(&img, &src).as_deref(),
+            Some("https://unsplash.com/photos/1")
+        );
+    }
+
+    #[test]
+    fn missing_per_image_metadata_falls_back_to_page_source() {
+        let img = image(None, Some("   "));
+        let src = source(Some("Page Author"), "https://www.bilibili.com/video/BV1");
+        assert_eq!(effective_image_author(&img, &src).as_deref(), Some("Page Author"));
+        assert_eq!(
+            effective_image_source_url(&img, &src).as_deref(),
+            Some("https://www.bilibili.com/video/BV1")
+        );
     }
 }

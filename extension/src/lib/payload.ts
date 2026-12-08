@@ -53,6 +53,8 @@ export function buildImagesPayload(
       width: Math.max(0, Math.round(img.width || 0)),
       height: Math.max(0, Math.round(img.height || 0)),
       role,
+      ...(img.author?.trim() ? { author: img.author.trim() } : {}),
+      ...(img.sourceUrl?.trim() ? { source_url: img.sourceUrl.trim() } : {}),
     })),
   };
   applyOptions(payload, options);
@@ -118,7 +120,10 @@ export function buildExtractedArticlePayload(
   tab: { url?: string; title?: string },
   options?: CaptureOptions,
 ): ArticleCapturePayload {
-  const source = sourceFromPage(page.url || tab.url || '', page.title || tab.title || '');
+  const source = sourceFromPage(
+    article.sourceUrl || page.url || tab.url || '',
+    page.title || tab.title || '',
+  );
   source.title = article.title || source.title;
   source.site = article.site || source.site;
   source.author = article.author;

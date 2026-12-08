@@ -9,6 +9,10 @@
 
 import type { LivePageExtractOutput, LiveSelectionExtractOutput } from '../extract-page';
 import { detectPageSelection, type PageSelectionInfo } from './selection';
+import { findAdapter } from './sites/registry';
+import { readMainWorldState } from './sites/mainWorld';
+import type { SiteProbeResult } from './sites/types';
+import type { CollectOptions, CollectPageImagesResult } from './collect';
 import type { XPageKind, XProgress } from './x';
 
 interface ExtractorGlobal {
@@ -18,11 +22,19 @@ interface ExtractorGlobal {
     extractSelection?: () => LiveSelectionExtractOutput;
     readXProgress?: () => XProgress | null;
     probeXPage?: () => { kind: XPageKind | null };
+    probeSitePage?: (mainWorld?: Record<string, unknown> | null) => SiteProbeResult | null;
+    collectCurrentPageImages?: (options: CollectOptions & { mainWorld?: Record<string, unknown> | null }) => Promise<CollectPageImagesResult>;
   };
 }
 
 export interface XExtractArgs {
   expandThread?: boolean;
+  /** 当前标签页 URL：用于决定是否需要主世界采样。 */
+  pageUrl?: string;
+  /** 站点开关（如 biliSaveTimestamp）。 */
+  prefs?: Record<string, boolean>;
+  /** 主世界只读快照（由 tabExtract 自动注入）。 */
+  siteMainWorld?: Record<string, unknown> | null;
 }
 
 const EXTRACTOR_NOT_READY_ERROR = '页面提取脚本未能初始化，请刷新页面后重试。';
@@ -38,6 +50,71 @@ async function injectExtractor(tabId: number): Promise<void> {
     target: { tabId },
     files: ['extract-page.js'],
   });
+}
+
+/** 按需读取主世界只读状态：只有小红书笔记 / B 站视频番剧才执行，其余零开销。 */
+export async function readSiteMainWorld(
+  tabId: number,
+  tabUrl: string,
+): Promise<Record<string, unknown> | null> {
+  const adapter = findAdapter(tabUrl);
+  if (!adapter?.needsMainWorldState?.(tabUrl)) return null;
+  try {
+    const [run] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: readMainWorldState,
+      args: [adapter.id],
+    });
+    return (run?.result as Record<string, unknown> | null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 统一站点探测：不滚动、不点击，返回弹窗识别条所需信息。 */
+export async function probeSiteInTab(tabId: number, tabUrl: string): Promise<SiteProbeResult | null> {
+  const adapter = findAdapter(tabUrl);
+  if (!adapter) return null;
+  try {
+    await injectExtractor(tabId);
+    const mainWorld = await readSiteMainWorld(tabId, tabUrl);
+    const [run] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (state: Record<string, unknown> | null) => {
+        const api = (globalThis as unknown as ExtractorGlobal).__FULLFOLD_EXTRACTOR__;
+        return api?.probeSitePage?.(state) ?? null;
+      },
+      args: [mainWorld],
+    });
+    return (run?.result as SiteProbeResult | null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 标签页图片收集：站点精准收图优先，选区模式始终回退通用扫图。 */
+export async function collectImagesFromTab(
+  tabId: number,
+  tabUrl: string,
+  options: CollectOptions = {},
+): Promise<CollectPageImagesResult | null> {
+  try {
+    await injectExtractor(tabId);
+    const mainWorld = options.selectionOnly ? null : await readSiteMainWorld(tabId, tabUrl);
+    const [run] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: async (args: CollectOptions & { mainWorld?: Record<string, unknown> | null }) => {
+        const api = (globalThis as unknown as ExtractorGlobal).__FULLFOLD_EXTRACTOR__;
+        if (!api?.collectCurrentPageImages) return null;
+        return api.collectCurrentPageImages(args);
+      },
+      args: [{ ...options, mainWorld }],
+    });
+    return (run?.result as CollectPageImagesResult | null) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** 可剪藏的页面：仅 http/https 网页 */
@@ -72,6 +149,10 @@ export async function extractArticleFromTab(
   onProgress?: (progress: XProgress) => void,
 ): Promise<LivePageExtractOutput> {
   await injectExtractor(tabId);
+  const mainWorld = options.pageUrl
+    ? await readSiteMainWorld(tabId, options.pageUrl)
+    : null;
+  const args: XExtractArgs = { ...options, siteMainWorld: mainWorld };
 
   const pending = chrome.scripting.executeScript({
     target: { tabId },
@@ -93,7 +174,7 @@ export async function extractArticleFromTab(
             extraction: { ok: false as const, error: '页面提取脚本未能初始化，请刷新页面后重试。' },
           };
     },
-    args: [options],
+    args: [args],
   });
 
   if (onProgress) {

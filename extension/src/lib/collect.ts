@@ -11,6 +11,12 @@ export interface CollectedPageImage {
   caption: string;
   width: number;
   height: number;
+  /** 单图级作者（站点适配器精确收图时填写）。 */
+  author?: string;
+  /** 单图级原页链接（站点适配器精确收图时填写）。 */
+  sourceUrl?: string;
+  /** 弹窗缩略图地址（不参与下载），默认回退到 url。 */
+  previewUrl?: string;
 }
 
 export interface CollectPageImagesResult {
