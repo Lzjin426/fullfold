@@ -1721,6 +1721,8 @@ impl AppView {
                             }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.sort = s;
+                                // 排序是独立偏好：只改排序（不动侧栏/窗口）也要立刻落盘。
+                                this.save_preferences();
                                 this.request_query(true);
                                 this.hist_push();
                                 this.restart_view_fade();

@@ -33,18 +33,10 @@ pub(crate) enum SpaceTag {
     Gallery,
 }
 
-/// 行尾小徽章：本批新增 / 本批统一的防冲突键。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Badge {
-    New,
-    Unified,
-}
-
 pub(crate) struct ShortcutItem {
     pub label: &'static str,
     pub keys: &'static [Key],
     pub alt: &'static [Key],
-    pub badge: Option<Badge>,
 }
 
 pub(crate) struct ShortcutGroup {
@@ -66,38 +58,32 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
             ShortcutItem {
                 label: "上下 / 左右切换条目",
                 keys: &[k("↑"), k("↓"), k("J"), k("K")],
-                alt: &[],
-                badge: Some(Badge::New),
+                alt: &[k("←"), k("→")],
             },
             ShortcutItem {
                 label: "快速打标签",
                 keys: &[k("T")],
                 alt: &[],
-                badge: Some(Badge::New),
             },
             ShortcutItem {
                 label: "归入文件夹",
                 keys: &[k("M")],
                 alt: &[],
-                badge: Some(Badge::New),
             },
             ShortcutItem {
                 label: "归档 / 取消归档",
                 keys: &[k("E")],
                 alt: &[],
-                badge: Some(Badge::Unified),
             },
             ShortcutItem {
                 label: "切换星标",
                 keys: &[k("F")],
                 alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "移入回收站",
                 keys: &[k("Del")],
                 alt: &[],
-                badge: None,
             },
         ],
     },
@@ -109,37 +95,31 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
                 label: "切到剪藏 / 图库",
                 keys: &[Key::Mod, k("1")],
                 alt: &[Key::Mod, k("2")],
-                badge: None,
             },
             ShortcutItem {
                 label: "收起 / 展开侧栏",
                 keys: &[Key::Mod, k("\\")],
                 alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "开关右侧检查器",
                 keys: &[Key::Mod, k("I")],
                 alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "聚焦顶部搜索",
                 keys: &[Key::Mod, k("F")],
                 alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "打开设置",
                 keys: &[Key::Mod, k(",")],
                 alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "打开本快捷键速查",
                 keys: &[k("?")],
                 alt: &[],
-                badge: Some(Badge::New),
             },
         ],
     },
@@ -151,31 +131,31 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
                 label: "专注全宽阅读",
                 keys: &[Key::Mod, Key::Shift, k("F")],
                 alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "展开 / 收起划词批注栏",
                 keys: &[Key::Mod, Key::Shift, k("H")],
                 alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "分享 / 导出到 Quiet",
                 keys: &[Key::Shift, k("E")],
                 alt: &[],
-                badge: Some(Badge::Unified),
+            },
+            ShortcutItem {
+                label: "打开原网页",
+                keys: &[k("O")],
+                alt: &[],
             },
             ShortcutItem {
                 label: "调整正文字号 / 重置",
                 keys: &[Key::Mod, k("+")],
                 alt: &[Key::Mod, k("0")],
-                badge: None,
             },
             ShortcutItem {
                 label: "撤销 / 重做划词标注",
                 keys: &[Key::Mod, k("Z")],
-                alt: &[],
-                badge: None,
+                alt: &[Key::Mod, Key::Shift, k("Z")],
             },
         ],
     },
@@ -187,31 +167,21 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
                 label: "空格大图预览 / 关闭",
                 keys: &[k("Space")],
                 alt: &[],
-                badge: None,
-            },
-            ShortcutItem {
-                label: "打开原文件或原网页",
-                keys: &[k("O")],
-                alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "调整卡片缩放 / 重置",
                 keys: &[Key::Mod, k("+")],
                 alt: &[Key::Mod, k("0")],
-                badge: None,
             },
             ShortcutItem {
                 label: "粘贴剪贴板图片或链接",
                 keys: &[Key::Mod, k("V")],
                 alt: &[],
-                badge: None,
             },
             ShortcutItem {
                 label: "历史后退 / 前进",
                 keys: &[Key::Mod, k("[")],
                 alt: &[Key::Mod, k("]")],
-                badge: None,
             },
         ],
     },
@@ -351,43 +321,14 @@ impl AppView {
         row
     }
 
-    fn sc_badge(&self, badge: Badge) -> Div {
-        let p = self.palette;
-        match badge {
-            Badge::New => div()
-                .ml(px(6.))
-                .px(px(5.))
-                .py(px(1.))
-                .rounded(px(4.))
-                .bg(p.accent_soft)
-                .text_size(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.accent)
-                .child("新增"),
-            Badge::Unified => div()
-                .ml(px(6.))
-                .px(px(5.))
-                .py(px(1.))
-                .rounded(px(4.))
-                .bg(hsla(0., 0.72, 0.52, 0.12))
-                .text_size(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.danger)
-                .child("统一"),
-        }
-    }
-
     fn sc_row(&self, item: &'static ShortcutItem) -> Div {
         let p = self.palette;
-        let mut label = h_flex().items_center().child(
+        let label = h_flex().items_center().child(
             div()
                 .text_size(px(12.5))
                 .text_color(p.text_secondary)
                 .child(item.label),
         );
-        if let Some(badge) = item.badge {
-            label = label.child(self.sc_badge(badge));
-        }
         h_flex()
             .items_center()
             .justify_between()
@@ -559,18 +500,11 @@ impl AppView {
             .border_color(p.divider)
             .bg(p.subtle)
             .items_center()
-            .justify_between()
             .child(
                 div()
                     .text_size(px(11.5))
                     .text_color(p.text_tertiary)
                     .child("输入框聚焦时不会抢占单键快捷键 · 按 Esc 关闭"),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child("标蓝为本批新增 · 标红为本批统一防冲突"),
             )
     }
 
@@ -586,7 +520,9 @@ impl AppView {
         let card = v_flex()
             .relative()
             .w(px(680.0f32.min((self.viewport_w - 32.0).max(320.0))))
-            .h(px(600.0f32.min((self.viewport_h - 32.0).max(320.0))))
+            // 640 恰好容下两行分组（6 / 5 行）加页眉页脚，不出现半截行；
+            // 窗口更矮时退回内部滚动。
+            .h(px(640.0f32.min((self.viewport_h - 32.0).max(320.0))))
             .rounded(px(crate::palette::RADIUS_DIALOG))
             .overflow_hidden()
             .bg(p.raised)
@@ -608,7 +544,12 @@ impl AppView {
                     if ev.keystroke.key != "escape" {
                         return;
                     }
-                    if this.shortcut_query.trim().is_empty() {
+                    // 必须吞掉这次 Esc：否则清空搜索词后事件继续冒泡到根 handle_key，
+                    // 根 handler 看到空词会立刻把浮层关掉（一次 Esc 直接关窗）。
+                    cx.stop_propagation();
+                    // 以输入框实际文本为准，别被尚未同步的镜像字段骗到。
+                    let typed = this.shortcut_search.read(cx).value().to_string();
+                    if typed.trim().is_empty() {
                         this.close_shortcuts(window, cx);
                     } else {
                         this.shortcut_query.clear();
@@ -734,5 +675,23 @@ mod tests {
         );
         assert_eq!(tag.expect("标签行").keys, &[Key::Char("T")]);
         assert_eq!(folder.expect("文件夹行").keys, &[Key::Char("M")]);
+    }
+
+    #[test]
+    fn open_source_is_described_as_web_page_under_clips_reader() {
+        // `O` 只打开 source_url（原网页），不打开本地原文件：文案与分组都要如实。
+        let group = GROUPS
+            .iter()
+            .find(|g| g.title == "剪藏阅读区")
+            .expect("剪藏阅读区分组");
+        let item = group
+            .items
+            .iter()
+            .find(|i| i.keys == [Key::Char("O")])
+            .expect("打开原网页行");
+        assert_eq!(item.label, "打开原网页");
+        for group in GROUPS {
+            assert!(group.items.iter().all(|i| i.label != "打开原文件或原网页"));
+        }
     }
 }
