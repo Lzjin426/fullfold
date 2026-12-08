@@ -14,6 +14,7 @@ pub fn kind_name(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Article => "article",
         ItemKind::Image => "image",
+        ItemKind::Video => "video",
     }
 }
 
@@ -21,6 +22,7 @@ pub fn kind_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Article => "文章",
         ItemKind::Image => "图片",
+        ItemKind::Video => "视频",
     }
 }
 
@@ -52,6 +54,15 @@ pub fn date(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map(|value| value.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| ms.to_string())
+}
+
+/// 毫秒 → `m:ss`；0 表示容器没给时长。
+pub fn duration(ms: u64) -> String {
+    if ms == 0 {
+        return "未知".to_string();
+    }
+    let total = (ms + 500) / 1000;
+    format!("{}:{:02}", total / 60, total % 60)
 }
 
 pub fn bytes(value: u64) -> String {

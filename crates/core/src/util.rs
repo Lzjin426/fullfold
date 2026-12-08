@@ -89,6 +89,27 @@ pub fn meta_dir(root: &Path) -> PathBuf {
 /// rename 进同步区会得到 `EDEADLK`（Resource deadlock avoided），导入全部失败。
 pub(crate) const STAGING_DIR: &str = "staging";
 
+/// 跨目录移动文件：正常是一次 rename，跨卷（或目录不可 rename）时退回复制。
+/// 库的暂存目录：`<元数据目录>/staging`。
+///
+/// 本地桥把浏览器上传的视频先流式写到这里，与最终条目目录同卷，落库时可直接 rename。
+/// 打开库时会清空该目录，因此只能放短期临时文件。
+pub fn staging_dir(root: &Path) -> PathBuf {
+    meta_dir(root).join(STAGING_DIR)
+}
+
+pub(crate) fn rename_or_copy_file(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if let Err(error) = std::fs::copy(from, to) {
+        // 跨卷复制中途失败会留下半截目标文件，必须清掉，避免下次被当成完整原件。
+        let _ = std::fs::remove_file(to);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 /// 旧版本使用的暂存目录名；打开库时清理掉。
 pub(crate) const LEGACY_TMP_DIR: &str = "tmp";
 

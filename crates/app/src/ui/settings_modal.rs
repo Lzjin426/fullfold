@@ -107,6 +107,8 @@ fn toggle_switch(p: &Palette, on: bool) -> Div {
     div()
         .w(px(36.))
         .h(px(20.))
+        // 长文案旁边的开关绝不能被压扁（h_flex 默认允许收缩）。
+        .flex_shrink_0()
         .rounded(px(10.))
         .p(px(2.))
         .bg(if on { p.accent } else { p.border })
@@ -216,6 +218,12 @@ fn reserved_target_card(
 
 impl AppView {
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        // 设置是模态：先拆掉内嵌视频 WebView / AVPlayer，否则原生子窗会盖在弹窗上。
+        self.video_webview.destroy();
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_video = None;
+        }
         self.context_menu = None;
         self.popup = None;
         let entering_ext = tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);
@@ -774,10 +782,54 @@ impl AppView {
                     .child("3. 点击工具栏中的「Fullfold捕获」图标，粘贴上方 6 位配对码即可完成连接。"),
             );
 
+        // 「同时收集网页与 X 视频」总开关：默认关闭，切换立即落盘并实时更新本地桥状态。
+        let video_on = self.settings.video_capture_enabled;
+        let video_card = v_flex()
+            .id("set:ext:video")
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .p(px(14.))
+            .gap(px(6.))
+            .cursor_pointer()
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .child(
+                        v_flex()
+                            .gap(px(3.))
+                            // 占满剩余宽度并允许收缩，长说明才会换行而不是把开关挤出卡片。
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("同时收集网页与 X 视频"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child("仅支持普通网页视频与 X，可在插件里切换分辨率（默认最高画质）；不支持 B 站 / YouTube 等流媒体和加密视频。关闭时后台不嗅探，零开销。"),
+                            ),
+                    )
+                    .child(toggle_switch(&p, video_on)),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let next = !this.settings.video_capture_enabled;
+                this.set_video_capture_enabled(next, cx);
+            }));
+
         v_flex()
             .gap(px(12.))
             .child(status_card)
             .child(pair_card)
+            .child(video_card)
             .child(guide_card)
     }
 

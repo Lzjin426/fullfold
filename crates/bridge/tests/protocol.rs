@@ -21,9 +21,11 @@ fn health_pair_status_and_persistence() {
     let (status, body) = request(addr, "GET", "/v1/health", None, None);
     assert_eq!(status, 200);
     assert_eq!(body["app"], "fullfold");
-    assert_eq!(body["protocol"], 1);
+    assert_eq!(body["protocol"], 3);
     assert_eq!(body["library"], "lib1");
     assert_eq!(body["inbox"], 12);
+    // 默认关闭：扩展据此零开销门控。
+    assert_eq!(body["video_capture_enabled"], false);
 
     let (status, body) = request(addr, "GET", "/v1/status", Some("deadbeef"), None);
     assert_eq!(status, 401);
@@ -50,6 +52,7 @@ fn health_pair_status_and_persistence() {
     assert_eq!(status, 200);
     assert_eq!(body["library"], "lib1");
     assert_eq!(body["inbox"], 12);
+    assert_eq!(body["video_capture_enabled"], false);
     assert!(body["version"].is_string());
 
     // 配对码一次性。

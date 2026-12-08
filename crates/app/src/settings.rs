@@ -44,6 +44,10 @@ pub struct Settings {
     pub window_h: Option<u32>,
     /// 上次检查更新的 Unix 时间戳（秒），用于 12 小时节流与跨启动记忆。
     pub update_checked_at: Option<u64>,
+    /// 「同时收集网页与 X 视频」总开关（缺省 false；关闭时扩展后台零嗅探）。
+    pub video_capture_enabled: bool,
+    /// 软件内视频播放是否静音（缺省 true，并记住用户切换偏好）。
+    pub video_muted: bool,
     /// 上次已读过「新版本亮点」的版本号；`None` 表示老配置首次引入该字段。
     pub last_seen_version: Option<String>,
 }
@@ -76,6 +80,8 @@ impl Default for Settings {
             window_w: None,
             window_h: None,
             update_checked_at: None,
+            video_capture_enabled: false,
+            video_muted: true,
             last_seen_version: None,
         }
     }
@@ -319,6 +325,13 @@ fn parse_settings_json(text: &str) -> Settings {
     if let Some(v) = extract_bool_field(text, "sidebar_collapsed") {
         s.sidebar_collapsed = v;
     }
+    // 视频：默认关闭收集（零开销），默认静音播放。
+    if let Some(v) = extract_bool_field(text, "video_capture_enabled") {
+        s.video_capture_enabled = v;
+    }
+    if let Some(v) = extract_bool_field(text, "video_muted") {
+        s.video_muted = v;
+    }
     s.window_x = extract_i32_field(text, "window_x");
     s.window_y = extract_i32_field(text, "window_y");
     s.window_w = extract_u32_field(text, "window_w");
@@ -354,7 +367,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{},\"last_seen_version\":{}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{},\"video_capture_enabled\":{},\"video_muted\":{},\"last_seen_version\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -379,6 +392,8 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
             .update_checked_at
             .map(|v| v.to_string())
             .unwrap_or_else(|| "null".to_string()),
+        settings.video_capture_enabled,
+        settings.video_muted,
         opt_json(&settings.last_seen_version),
     );
     let tmp = p.with_extension("json.tmp");
@@ -599,6 +614,30 @@ mod tests {
         assert_eq!(s.window_x, Some(10));
         assert_eq!(s.window_y, Some(20));
         assert!(s.window_bounds().is_none(), "缺宽高时不得恢复窗口");
+    }
+
+    #[test]
+    fn video_preferences_default_and_roundtrip() {
+        // 旧配置没有两个视频字段：收集默认关、播放默认静音。
+        let text = r#"{"recent":[],"theme":"light"}"#;
+        let s = parse_settings_json(text);
+        assert!(!s.video_capture_enabled, "旧配置应默认关闭视频收集");
+        assert!(s.video_muted, "旧配置应默认静音播放");
+
+        let dir = std::env::temp_dir().join(format!("fullfold_settings_video_{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        s.video_capture_enabled = true;
+        s.video_muted = false;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
+        assert!(raw.contains("\"video_capture_enabled\":true"));
+        assert!(raw.contains("\"video_muted\":false"));
+        let loaded = load_from(&file);
+        assert!(loaded.video_capture_enabled);
+        assert!(!loaded.video_muted);
+        assert_eq!(loaded, s);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

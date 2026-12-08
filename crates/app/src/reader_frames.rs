@@ -64,13 +64,18 @@ pub(crate) fn safe_local_join(dir: &Path, dest: &str) -> Option<PathBuf> {
     Some(dir.join(rel))
 }
 
-/// 严格解析正文里的本地图片路径：安全拼接后 canonicalize，
-/// 校验最终文件确实位于文章目录内（含符号链接逃逸）。
-pub(crate) fn safe_local_image_path(dir: &Path, dest: &str) -> Option<PathBuf> {
+/// 严格解析正文里的本地附件路径（图片、视频）：安全拼接后 canonicalize，
+/// 校验最终文件确实位于条目目录内（含符号链接逃逸）。
+pub(crate) fn safe_local_asset_path(dir: &Path, dest: &str) -> Option<PathBuf> {
     let joined = safe_local_join(dir, dest)?;
     let dir = dir.canonicalize().ok()?;
     let source = joined.canonicalize().ok()?;
     source.starts_with(&dir).then_some(source)
+}
+
+/// 严格解析正文里的本地图片路径（`safe_local_asset_path` 的语义别名）。
+pub(crate) fn safe_local_image_path(dir: &Path, dest: &str) -> Option<PathBuf> {
+    safe_local_asset_path(dir, dest)
 }
 
 /// 收集 Markdown 中所有本地图片目标（跳过 `http(s)://` 与 `data:`）。

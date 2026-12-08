@@ -20,7 +20,7 @@ fn assert_cors(headers: &[(String, String)]) {
     assert_eq!(header(headers, "access-control-allow-origin"), "*");
     assert_eq!(
         header(headers, "access-control-allow-headers"),
-        "Authorization, Content-Type"
+        "Authorization, Content-Type, X-Fullfold-Meta"
     );
     assert_eq!(
         header(headers, "access-control-allow-methods"),
