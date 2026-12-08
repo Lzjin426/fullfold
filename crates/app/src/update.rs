@@ -248,7 +248,9 @@ impl Target {
                         || n.contains("macos-intel"))
             }
             Target::WindowsX64 => {
-                n.ends_with(".zip") && n.contains("windows") && (n.contains("x64") || n.contains("x86_64"))
+                (n.ends_with(".exe") || n.ends_with(".zip"))
+                    && n.contains("windows")
+                    && (n.contains("x64") || n.contains("x86_64"))
             }
             Target::LinuxX86_64 => {
                 (n.ends_with(".tar.gz") || n.ends_with(".tgz"))
@@ -256,6 +258,21 @@ impl Target {
                     && (n.contains("x86_64") || n.contains("x64"))
             }
         }
+    }
+
+    /// 从一组 Release 资产中挑选最适合当前平台的安装包。
+    ///
+    /// Windows x64 同时发布一键安装向导（`.exe`）与绿色便携包（`.zip`）时，优先选 `.exe` 安装向导；
+    /// 旧版本仅提供 `.zip` 时自动回退到 `.zip`，保证平滑升级。
+    pub fn select_asset<'a>(self, assets: &'a [Asset]) -> Option<&'a Asset> {
+        if matches!(self, Target::WindowsX64) {
+            if let Some(installer) = assets.iter().find(|a| {
+                self.matches(&a.name) && a.name.to_ascii_lowercase().ends_with(".exe")
+            }) {
+                return Some(installer);
+            }
+        }
+        assets.iter().find(|a| self.matches(&a.name))
     }
 }
 
@@ -558,10 +575,8 @@ pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, 
     if latest <= current_version {
         return Ok(None);
     }
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| target.matches(&a.name))
+    let asset = target
+        .select_asset(&release.assets)
         .cloned()
         .ok_or_else(|| {
             format!(
@@ -851,6 +866,7 @@ mod tests {
         let names = [
             "Fullfold-v0.2.0-macos-arm64.dmg",
             "Fullfold-v0.2.0-macos-x86_64.dmg",
+            "Fullfold-v0.2.0-windows-x64-setup.exe",
             "Fullfold-v0.2.0-windows-x64.zip",
             "Fullfold-v0.2.0-linux-x86_64.tar.gz",
         ];
@@ -858,9 +874,12 @@ mod tests {
         assert!(!Target::MacosX86_64.matches(names[0]));
         assert!(Target::MacosX86_64.matches(names[1]));
         assert!(Target::WindowsX64.matches(names[2]));
+        assert!(Target::WindowsX64.matches(names[3]));
+        assert!(!Target::WindowsX64.matches("Fullfold-v0.2.0-windows-arm64-setup.exe"));
         assert!(!Target::WindowsX64.matches("fullfold-extension-chromium-v0.2.0.zip"));
-        assert!(Target::LinuxX86_64.matches(names[3]));
+        assert!(Target::LinuxX86_64.matches(names[4]));
         assert!(!Target::LinuxX86_64.matches(names[2]));
+        assert!(!Target::LinuxX86_64.matches(names[3]));
         for t in [
             Target::MacosArm64,
             Target::MacosX86_64,
@@ -869,6 +888,32 @@ mod tests {
         ] {
             assert!(!t.matches(SHA256SUMS));
         }
+    }
+
+    #[test]
+    fn windows_select_asset_prefers_installer_over_portable_zip() {
+        let zip = Asset {
+            name: "Fullfold-v0.3.0-windows-x64.zip".to_string(),
+            url: "https://example.invalid/zip".to_string(),
+            size: Some(100),
+        };
+        let setup = Asset {
+            name: "Fullfold-v0.3.0-windows-x64-setup.exe".to_string(),
+            url: "https://example.invalid/setup".to_string(),
+            size: Some(90),
+        };
+        // 即使便携 zip 排在前面，也必须优先选中一键安装向导 .exe。
+        let both = [zip.clone(), setup.clone()];
+        assert_eq!(
+            Target::WindowsX64.select_asset(&both).map(|a| a.name.as_str()),
+            Some("Fullfold-v0.3.0-windows-x64-setup.exe")
+        );
+        // 仅提供旧版便携 zip 时自动回退，不破坏兼容。
+        let zip_only = [zip];
+        assert_eq!(
+            Target::WindowsX64.select_asset(&zip_only).map(|a| a.name.as_str()),
+            Some("Fullfold-v0.3.0-windows-x64.zip")
+        );
     }
 
     #[test]
@@ -1056,10 +1101,8 @@ mod tests {
 
     fn offer_from(release: &Release, target: Target) -> Result<Offer, String> {
         let latest = Version::parse(&release.tag).ok_or("bad tag")?;
-        let asset = release
-            .assets
-            .iter()
-            .find(|a| target.matches(&a.name))
+        let asset = target
+            .select_asset(&release.assets)
             .cloned()
             .ok_or_else(|| {
                 format!(

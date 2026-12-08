@@ -86,7 +86,7 @@ Measured on a reproducible **10,000-item mixed library** (5,000 real JPEGs + 5,0
 | | |
 |---|---|
 | macOS download (`.dmg`, ULMO) | ~14 MB |
-| Windows package (`.zip`) | ~14 MB |
+| Windows installer (`.exe`) / portable (`.zip`) | ~14 MB |
 | Runtime | Native Rust + GPUI; zero Electron; snapshot WebView lazy-loaded & auto-reclaimed |
 
 <sub>macOS: Apple M5 / 24 GiB, macOS 27.3, 120 Hz Liquid Retina XDR (`ri_phys_footprint`). Windows: i5-14600KF / 34.2 GB / RTX 4060, 144 Hz (`PrivateUsage`). Full methodology, raw metrics, and one-command script (`python3 tools/perf/run.py --mode full`): [docs/PERFORMANCE-BENCH.md](docs/PERFORMANCE-BENCH.md).</sub>
@@ -107,11 +107,13 @@ Fullfold stands on the shoulders of great desktop tools and open-source projects
 
 Download the latest packages from [GitHub Releases](https://github.com/Lzjin426/fullfold/releases):
 
-1. **Desktop App (macOS Apple Silicon)**: Open `Fullfold-v*.dmg` and drag **Fullfold** into `/Applications`.
-   > Because early alpha builds are ad-hoc signed (not yet Apple-notarized), run this once if macOS blocks the first launch:
-   > ```bash
-   > xattr -cr /Applications/Fullfold.app
-   > ```
+1. **Desktop App**:
+   - **Windows (x64)**: Run `Fullfold-v*-windows-x64-setup.exe` for a per-user one-click install (no admin prompt; creates Start Menu & Desktop shortcuts; uninstall never touches your local library). A portable `Fullfold-v*-windows-x64.zip` is also available.
+   - **macOS (Apple Silicon / Intel)**: Open `Fullfold-v*.dmg` and drag **Fullfold** into `/Applications`.
+     > Because early alpha builds are ad-hoc signed (not yet Apple-notarized), run this once if macOS blocks the first launch:
+     > ```bash
+     > xattr -cr /Applications/Fullfold.app
+     > ```
 2. **Browser Extension (Chrome / Arc / Edge / Brave / Dia / Vivaldi)**:
    - Unzip `fullfold-extension-chromium-v*.zip` (no Node.js required).
    - Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`) and enable **Developer mode**.

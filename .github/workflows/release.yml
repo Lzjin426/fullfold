@@ -135,11 +135,12 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Test, build, and package Windows x64 zip
+      - name: Test, build, and package Windows x64 installer & zip
         shell: pwsh
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ needs.meta.outputs.tag }}"
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'Visual Studio C++ tools were not found' }
@@ -149,28 +150,21 @@ jobs:
           & cargo test --workspace --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
 
-          # 分发用瘦身档：LTO + 单编译单元 + strip 符号（见 Cargo.toml 的 [profile.dist]）。
-          # 桌面程序与随包命令行工具一起构建。
-          & cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
-          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          # 同时产出正式一键安装向导 (.exe) 与绿色便携压缩包 (.zip)，并随包携带 VC++ 运行库 DLL。
+          & scripts/package_windows.ps1 -Tag $env:TAG -Profile dist -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
 
-          $outDir = "dist/$tag"
-          $stage = Join-Path $env:RUNNER_TEMP "fullfold-win-$tag/Fullfold"
-          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/dist/fullfold.exe" "$stage/Fullfold.exe"
-          Copy-Item "target/dist/fullfold-cli.exe" "$stage/fullfold-cli.exe"
-          Copy-Item "LICENSE" "$stage/LICENSE"
-          if (!(Test-Path "$stage/fullfold-cli.exe")) { throw 'fullfold-cli.exe missing from package' }
-
-          $zipPath = "$outDir/Fullfold-$tag-windows-x64.zip"
-          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          Compress-Archive -Path $stage -DestinationPath $zipPath
+          # 无头 CI 端到端验证静默安装、PATH 写入与清理、CLI 版本和彻底卸载。
+          $setup = "dist/$($env:TAG)/Fullfold-$($env:TAG)-windows-x64-setup.exe"
+          & scripts/test_windows_installer.ps1 -Installer $setup -SkipGuiLaunch
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer self-test failed' }
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: dist/${{ needs.meta.outputs.tag }}/Fullfold-*-windows-x64.zip
+          path: |
+            dist/${{ needs.meta.outputs.tag }}/Fullfold-*-windows-x64-setup.exe
+            dist/${{ needs.meta.outputs.tag }}/Fullfold-*-windows-x64.zip
           if-no-files-found: error
 
   linux:
@@ -257,7 +251,8 @@ jobs:
           ### Downloads
           - **macOS (Apple Silicon)**: \`Fullfold-${TAG}-macos-arm64.dmg\`
           - **macOS (Intel)**: \`Fullfold-${TAG}-macos-x86_64.dmg\`
-          - **Windows (x64)**: \`Fullfold-${TAG}-windows-x64.zip\`
+          - **Windows (x64 Installer, Recommended)**: \`Fullfold-${TAG}-windows-x64-setup.exe\`
+          - **Windows (x64 Portable Zip)**: \`Fullfold-${TAG}-windows-x64.zip\`
           - **Linux (x86_64)**: \`Fullfold-${TAG}-linux-x86_64.tar.gz\`
           - **Browser Extension (Chrome / Arc / Edge / Brave / Dia / Vivaldi)**: \`fullfold-extension-chromium-${TAG}.zip\`
 
@@ -266,6 +261,7 @@ jobs:
           The AI skill and install notes live in \`skills/fullfold/\` and \`docs/AGENT_INSTALL.md\`.
 
           ### Installation Notes
+          - **Windows**: Run \`Fullfold-${TAG}-windows-x64-setup.exe\` for a per-user one-click install (no administrator prompt; creates Start Menu & Desktop shortcuts; uninstall never deletes your local library). Prefer a portable folder? Unzip \`Fullfold-${TAG}-windows-x64.zip\`.
           - **macOS**: Drag **Fullfold.app** into \`/Applications\`. Alpha builds are ad-hoc signed; if macOS Gatekeeper blocks the first launch, run once:
             \`\`\`bash
             xattr -cr /Applications/Fullfold.app
