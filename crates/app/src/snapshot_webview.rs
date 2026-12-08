@@ -300,7 +300,6 @@ pub(crate) struct OcclusionInput {
     pub is_article: bool,
     pub welcome: bool,
     pub settings: bool,
-    pub pair: bool,
     pub quiet_dialog: bool,
     pub dialog: bool,
     pub overlay: bool,
@@ -331,7 +330,6 @@ pub(crate) fn should_show_webview(input: &OcclusionInput) -> bool {
     }
     !(input.welcome
         || input.settings
-        || input.pair
         || input.quiet_dialog
         || input.dialog
         || input.overlay
@@ -1680,10 +1678,9 @@ mod tests {
         };
         assert!(should_show_webview(&base));
         // 每个遮挡开关单独打开都必须隐藏
-        let toggles: [(&str, fn(&mut OcclusionInput)); 17] = [
+        let toggles: [(&str, fn(&mut OcclusionInput)); 16] = [
             ("welcome", |i| i.welcome = true),
             ("settings", |i| i.settings = true),
-            ("pair", |i| i.pair = true),
             ("quiet_dialog", |i| i.quiet_dialog = true),
             ("dialog", |i| i.dialog = true),
             ("overlay", |i| i.overlay = true),

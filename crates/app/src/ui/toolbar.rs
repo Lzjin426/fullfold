@@ -252,8 +252,8 @@ impl AppView {
         );
 
         // 右侧按钮组：
-        // - 剪藏模式合并为紧凑三合一胶囊（筛选 | 搜索 | ⓘ），窄栏绝不挤压裁切；
-        // - 图库模式保持两组轻胶囊（筛选+搜索 / 导入+信息）。
+        // - 剪藏模式合并为紧凑三合一胶囊（筛选 | 搜索 | 检查器开关），窄栏绝不挤压裁切；
+        // - 图库模式保持两组轻胶囊（筛选+搜索 / 导入+检查器开关）。
         let filter_active = self.popup == Some(PopupKind::Filter);
         let has_filters = !self.filter_colors.is_empty()
             || !self.filter_exts.is_empty()
@@ -300,11 +300,13 @@ impl AppView {
                 }
                 cx.notify();
             }));
-        let info_btn = self
+        // 检查器一键开关：展开时高亮，点击直接切换，不再弹二级菜单。
+        // 图标用 PanelRight，与左侧侧栏 PanelLeft 左右对称。
+        let inspector_btn = self
             .pill_inner_btn(
                 "tb:inspector",
-                IconName::Info,
-                self.popup == Some(PopupKind::InfoMenu),
+                IconName::PanelRight,
+                !self.inspector_state.collapsed(),
                 true,
                 false,
             )
@@ -313,11 +315,7 @@ impl AppView {
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if this.popup == Some(PopupKind::InfoMenu) {
-                    this.close_popup();
-                } else {
-                    this.open_popup(PopupKind::InfoMenu, false);
-                }
+                this.toggle_inspector();
                 cx.notify();
             }));
 
@@ -348,14 +346,14 @@ impl AppView {
                         cx.notify();
                     })),
                 )
-                .child(info_btn);
+                .child(inspector_btn);
             bar = bar.child(group1).child(group2);
         } else {
             let merged = pill_group(&p)
                 .flex_shrink_0()
                 .child(filter_btn)
                 .child(search_btn)
-                .child(info_btn);
+                .child(inspector_btn);
             bar = bar.child(merged);
         }
 

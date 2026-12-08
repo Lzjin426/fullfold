@@ -2007,7 +2007,6 @@ impl AppView {
         }
         if self.quiet_dialog.is_some()
             || self.dialog.is_some()
-            || self.pair_open
             || self.settings_tab.is_some()
             || self.welcome.is_some()
         {
@@ -2776,7 +2775,7 @@ impl AppView {
         } else {
             self.content_w
         };
-        let inspector = if self.inspector_collapsed {
+        let inspector = if self.inspector_state.collapsed() {
             0.0
         } else {
             self.inspector_spring.value.max(0.0)

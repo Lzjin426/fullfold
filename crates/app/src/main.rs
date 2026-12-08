@@ -15,6 +15,7 @@ mod fake;
 mod hover_intent;
 mod hotkey;
 mod image_cache;
+mod inspector_pref;
 mod logging;
 mod math;
 mod motion;
@@ -201,7 +202,6 @@ impl ThemePref {
 pub(crate) enum PopupKind {
     Filter,
     ImportMenu,
-    InfoMenu,
     /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML、查看详情。
     ReaderMore,
     /// 阅读区通用「分享 / 导出」多目标菜单。
@@ -585,7 +585,8 @@ pub(crate) struct AppView {
     pub sidebar_spring: Spring,
     pub inspector_spring: Spring,
     pub sidebar_collapsed: bool,
-    pub inspector_collapsed: bool,
+    /// 检查器状态机：图库记住偏好，剪藏只做临时悬浮。
+    pub inspector_state: inspector_pref::InspectorState,
 
     pub layout_sig: (u8, usize, usize, u32, bool),
     pub mason: Rc<Vec<CardPos>>,
@@ -620,10 +621,8 @@ pub(crate) struct AppView {
     pub reader: Option<ReaderState>,
     /// 本地桥句柄；打开库后启动，换库/退出时 drop 停止。
     pub bridge: Option<fullfold_bridge::BridgeHandle>,
-    /// 桥启动失败原因（端口全占用等），显示在 ⓘ 菜单里。
+    /// 桥启动失败原因（端口全占用等），显示在「设置 → 浏览器扩展」里。
     pub bridge_error: Option<String>,
-    /// 浏览器扩展配对弹层是否打开（兼容旧入口）。
-    pub pair_open: bool,
     /// 统一「设置」弹窗当前页签；`None` 表示关闭。
     pub settings_tab: Option<ui::settings_modal::SettingsTab>,
     /// 配对弹层「已连接」缓存与上次检查时间。
@@ -721,6 +720,8 @@ impl AppView {
             Some("clips" | "settings") => AppSpace::Clips,
             _ => AppSpace::from_str(&settings.space),
         });
+        let inspector_state =
+            inspector_pref::InspectorState::for_space(settings.gallery_inspector_open, space);
         let view_mode = ViewMode::from_str(&settings.view_mode);
         let tile_scale = if showcase_scene.is_some() {
             230.0
@@ -761,7 +762,6 @@ impl AppView {
                 }
                 InputEvent::Focus => this.search_focused = true,
                 InputEvent::Blur => this.search_focused = false,
-                _ => {}
             }
         }));
 
@@ -822,9 +822,9 @@ impl AppView {
             clip_feed_w,
             pane_drag: None,
             sidebar_spring: Spring::new(sidebar_w),
-            inspector_spring: Spring::new(0.0),
+            inspector_spring: Spring::new(inspector_state.target_width()),
             sidebar_collapsed: false,
-            inspector_collapsed: true,
+            inspector_state,
             layout_sig: (255, 0, 0, 0, false),
             mason: Rc::new(Vec::new()),
             mason_bands: Rc::new(Vec::new()),
@@ -850,7 +850,6 @@ impl AppView {
             reader: None,
             bridge: None,
             bridge_error: None,
-            pair_open: false,
             settings_tab: None,
             pair_connected: false,
             pair_conn_at: None,
@@ -975,6 +974,7 @@ impl AppView {
             .clip_feed_w
             .round()
             .clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W) as u32;
+        self.settings.gallery_inspector_open = self.inspector_state.gallery_open();
         settings::save(&self.settings);
     }
 
@@ -1025,11 +1025,10 @@ impl AppView {
         self.filter_tags.clear();
         self.filter_colors.clear();
         self.filter_exts.clear();
-        if next == AppSpace::Clips {
-            // 剪藏三栏默认收起右侧检查器（按需悬浮展开）
-            self.inspector_collapsed = true;
-            self.inspector_spring.set(0.0);
-        }
+        // 图库恢复偏好（默认展开），剪藏收起（按需悬浮）；切空间不写偏好。
+        self.inspector_state.switch_space(next);
+        self.inspector_spring
+            .set(self.inspector_state.target_width());
         self.layout_sig = (255, 0, 0, 0, false);
         self.reset_scroll_pending = true;
         self.save_preferences();
@@ -1128,10 +1127,9 @@ impl AppView {
         self.collapsed_folders.clear();
         self.clip_focus_mode = false;
         self.clip_kind_filter = None;
-        if self.space == AppSpace::Clips {
-            self.inspector_collapsed = true;
-            self.inspector_spring.set(0.0);
-        }
+        self.inspector_state.switch_space(self.space);
+        self.inspector_spring
+            .set(self.inspector_state.target_width());
         self.nav = NavSel::All;
         // 首屏落点：计数回来后收件箱有货则切到收件箱，否则留在全部。
         // 宣发场景与性能基准（FULLFOLD_PERF）保持「全部」，避免实测对象被收件箱子集替换。
@@ -1249,18 +1247,25 @@ impl AppView {
         }
     }
 
-    /// 打开配对弹层：直接进入统一「设置 → 浏览器扩展」页签并生成新码。
-    pub fn open_pair_dialog(&mut self, cx: &mut Context<Self>) {
-        self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+    /// 右上角按钮 / 顶栏 × 按钮 / Cmd(Ctrl)+I 共用的检查器开关。
+    ///
+    /// 图库空间会同步偏好并持久化；剪藏空间只切换本次悬浮显示。
+    pub(crate) fn toggle_inspector(&mut self) {
+        let pref_changed = self.inspector_state.toggle(self.space);
+        self.inspector_spring
+            .set(self.inspector_state.target_width());
+        if pref_changed {
+            self.save_preferences();
+        }
     }
 
-    /// 关闭配对弹层：立即作废当前展示的配对码。
-    pub fn close_pair_dialog(&mut self) {
-        if self.pair_open {
-            self.pair_open = false;
-            if let Some(handle) = &self.bridge {
-                handle.refresh_pair_code();
-            }
+    /// 显式展开或收起检查器，语义同 [`Self::toggle_inspector`]。
+    pub(crate) fn set_inspector_open(&mut self, open: bool) {
+        let pref_changed = self.inspector_state.set_open(self.space, open);
+        self.inspector_spring
+            .set(self.inspector_state.target_width());
+        if pref_changed {
+            self.save_preferences();
         }
     }
 
@@ -1383,7 +1388,7 @@ impl AppView {
                                         if !self.items.is_empty() {
                                             self.select_index(0, false, cx);
                                         }
-                                        self.inspector_collapsed = false;
+                                        self.inspector_state.force_open(true);
                                         self.inspector_spring.snap(INSPECTOR_W);
                                         self.sync_layout();
                                     }
@@ -3673,7 +3678,6 @@ impl AppView {
             is_article,
             welcome: self.welcome.is_some(),
             settings: self.settings_tab.is_some(),
-            pair: self.pair_open,
             quiet_dialog: self.quiet_dialog.is_some(),
             dialog: self.dialog.is_some(),
             overlay: self.overlay.is_some(),
@@ -3932,9 +3936,6 @@ impl AppView {
                 self.reader = None;
             }
         }
-        if self.pair_open {
-            active = true;
-        }
         if let Some(im) = &mut self.import {
             active = true;
             im.progress = approach(im.progress, im.target, dt, 240.0);
@@ -4068,15 +4069,6 @@ impl AppView {
                 "escape" => self.close_reader(),
                 "c" if cmd => self.reader_copy(cx),
                 _ => {}
-            }
-            cx.notify();
-            return;
-        }
-
-        // 0.5 浏览器扩展配对弹层
-        if self.pair_open {
-            if key == "escape" {
-                self.close_pair_dialog();
             }
             cx.notify();
             return;
@@ -4376,12 +4368,7 @@ impl AppView {
                     .set(if self.sidebar_collapsed { 0.0 } else { self.sidebar_w });
             }
             "i" if cmd => {
-                self.inspector_collapsed = !self.inspector_collapsed;
-                self.inspector_spring.set(if self.inspector_collapsed {
-                    0.0
-                } else {
-                    INSPECTOR_W
-                });
+                self.toggle_inspector();
             }
             "[" if cmd => self.hist_back(window, cx),
             "]" if cmd => self.hist_forward(window, cx),
@@ -4566,7 +4553,6 @@ impl Render for AppView {
         let ctx_menu = self.render_context_menu(window, cx);
         let overlay = self.render_overlay(window, cx);
         let reader = self.render_reader(window, cx);
-        let pair = self.render_pair_dialog(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let dialog = self.render_dialog(window, cx);
@@ -4730,7 +4716,6 @@ impl Render for AppView {
                 .children(dialog)
                 .children(overlay)
                 .children(reader)
-                .children(pair)
                 .children(settings_dlg)
                 .children(quiet_dlg)
                 .children(welcome)
@@ -4751,7 +4736,6 @@ impl Render for AppView {
             .children(dialog)
             .children(overlay)
             .children(reader)
-            .children(pair)
             .children(settings_dlg)
             .children(quiet_dlg)
             .children(welcome)
