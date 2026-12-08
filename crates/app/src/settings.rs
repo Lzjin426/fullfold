@@ -35,6 +35,8 @@ pub struct Settings {
     pub gallery_inspector_open: bool,
     /// 上次检查更新的 Unix 时间戳（秒），用于 12 小时节流与跨启动记忆。
     pub update_checked_at: Option<u64>,
+    /// 上次已读过「新版本亮点」的版本号；`None` 表示老配置首次引入该字段。
+    pub last_seen_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             auto_check_updates: true,
             gallery_inspector_open: true,
             update_checked_at: None,
+            last_seen_version: None,
         }
     }
 }
@@ -272,6 +275,9 @@ fn parse_settings_json(text: &str) -> Settings {
         s.gallery_inspector_open = v;
     }
     s.update_checked_at = extract_u64_field(text, "update_checked_at");
+    // 旧配置没有该字段时保持 None，由启动逻辑判定为「老用户首次引入」。
+    s.last_seen_version =
+        extract_string_field(text, "last_seen_version").filter(|v| !v.trim().is_empty());
     s
 }
 
@@ -299,7 +305,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"update_checked_at\":{}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"update_checked_at\":{},\"last_seen_version\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -318,6 +324,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
             .update_checked_at
             .map(|v| v.to_string())
             .unwrap_or_else(|| "null".to_string()),
+        opt_json(&settings.last_seen_version),
     );
     let tmp = p.with_extension("json.tmp");
     let res = (|| -> std::io::Result<()> {
@@ -381,6 +388,7 @@ mod tests {
         assert!(s.auto_check_updates, "旧配置应默认开启自动检查更新");
         assert_eq!(s.update_checked_at, None);
         assert!(s.gallery_inspector_open, "旧配置应默认在图库展开检查器");
+        assert_eq!(s.last_seen_version, None, "旧配置没有已读版本号");
         assert_eq!(s.last.as_deref(), Some("/tmp/lib"));
     }
 
@@ -401,6 +409,27 @@ mod tests {
         s.gallery_inspector_open = true;
         save_to(&file, &s).expect("写入 settings.json 失败");
         assert!(load_from(&file).gallery_inspector_open);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_seen_version_roundtrips_and_legacy_defaults_to_none() {
+        let dir =
+            std::env::temp_dir().join(format!("fullfold_settings_whatsnew_{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        s.last_seen_version = Some("0.0.2".to_string());
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
+        assert!(raw.contains("\"last_seen_version\":\"0.0.2\""));
+        let loaded = load_from(&file);
+        assert_eq!(loaded.last_seen_version.as_deref(), Some("0.0.2"));
+        assert_eq!(loaded, s);
+
+        // 再写回 None 也要能清掉。
+        s.last_seen_version = None;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        assert_eq!(load_from(&file).last_seen_version, None);
         let _ = fs::remove_dir_all(&dir);
     }
 

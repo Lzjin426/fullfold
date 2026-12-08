@@ -25,12 +25,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from fnmatch import fnmatchcase
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+WHATS_NEW_PATH = ROOT / "crates/app/src/whats_new.rs"
+CARGO_TOML_PATH = ROOT / "Cargo.toml"
 PLATFORMS = ("windows", "macos", "linux")
 PLATFORM_TITLES = {"windows": "Windows", "macos": "macOS", "linux": "Linux"}
 TIER_RANK = {"T0": 0, "T1": 1, "T2": 2}
@@ -656,6 +659,28 @@ def self_test() -> int:
     )
     expect("JSON 可序列化", isinstance(json.dumps(payload, ensure_ascii=False), str))
 
+    # 发版亮点登记
+    sample_cargo = '[workspace]\nmembers = ["crates/app"]\n\n[workspace.package]\nversion = "1.2.3"\nedition = "2024"\n'
+    expect("从 workspace 读取版本号", workspace_version(sample_cargo) == "1.2.3")
+    sample_whats_new = '''pub const RELEASES: &[Release] = &[Release {
+    version: "1.2.3",
+    highlights: &[Highlight { title: "标题", detail: "说明" }],
+}];'''
+    expect("已登记版本通过核对", whats_new_audit("1.2.3", sample_whats_new) == [])
+    expect(
+        "未登记版本被拦下",
+        whats_new_audit("1.2.4", sample_whats_new) != [],
+    )
+    empty_whats_new = '''Release {
+    version: "1.2.3",
+    highlights: &[],
+}'''
+    expect(
+        "空亮点被拦下",
+        whats_new_audit("1.2.3", empty_whats_new) != [],
+    )
+    expect("真实仓库当前版本已登记亮点", whats_new_audit_repo() == [], "; ".join(whats_new_audit_repo()))
+
     # 路径匹配
     expect("目录通配匹配子目录", matches("docs/images/a.png", "docs/**"))
     expect("测试通配匹配任意 crate", matches("crates/bridge/tests/x.rs", "crates/*/tests/**"))
@@ -670,6 +695,54 @@ def self_test() -> int:
         return 1
     print(f"\n自测通过：{len(cases)} 项规则正反用例。")
     return 0
+
+
+# ---------------------------------------------------------------- 发版亮点登记核对
+
+
+def workspace_version(source: str) -> str | None:
+    """从根 Cargo.toml 的 `[workspace.package]` 里取当前版本号。"""
+    in_section = False
+    for line in source.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_section = stripped == "[workspace.package]"
+            continue
+        if in_section:
+            match = re.match(r'version\s*=\s*"([^"]+)"', stripped)
+            if match:
+                return match.group(1)
+    return None
+
+
+def whats_new_audit(version: str, source: str) -> list[str]:
+    """核对 `whats_new.rs` 是否登记了该版本，且亮点标题/说明均非空。"""
+    for block in source.split("Release {")[1:]:
+        match = re.search(r'version:\s*"([^"]+)"', block)
+        if not match or match.group(1) != version:
+            continue
+        titles = [t for t in re.findall(r'title:\s*"([^"]*)"', block) if t.strip()]
+        details = [d for d in re.findall(r'detail:\s*"([^"]*)"', block) if d.strip()]
+        errors: list[str] = []
+        if not titles:
+            errors.append(f"whats_new.rs 里 v{version} 没有填写任何亮点标题")
+        if len(details) != len(titles):
+            errors.append(f"whats_new.rs 里 v{version} 的 title/detail 数量不一致")
+        return errors
+    return [f"whats_new.rs 尚未登记当前版本 v{version} 的更新亮点"]
+
+
+def whats_new_audit_repo() -> list[str]:
+    """真实仓库核对：当前 Cargo.toml 版本必须有非空的离线亮点条目。"""
+    try:
+        cargo = CARGO_TOML_PATH.read_text(encoding="utf-8")
+        source = WHATS_NEW_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"读取发版亮点文件失败：{exc}"]
+    version = workspace_version(cargo)
+    if not version:
+        return ["无法从 Cargo.toml 的 [workspace.package] 读取当前版本号"]
+    return whats_new_audit(version, source)
 
 
 # ---------------------------------------------------------------- 入口
@@ -693,6 +766,16 @@ def main(argv: list[str]) -> int:
 
     if args.self_test:
         return self_test()
+
+    whats_new_errors = whats_new_audit_repo()
+    if whats_new_errors:
+        for message in whats_new_errors:
+            print(f"✗ {message}", file=sys.stderr)
+        print(
+            "发版前请先在 crates/app/src/whats_new.rs 补齐当前版本的更新亮点。",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         head_sha = verify_ref(args.head)

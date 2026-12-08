@@ -841,6 +841,11 @@ impl AppView {
         scroll = scroll.child(div().h(px(12.)).flex_shrink_0());
         inner = inner.child(scroll);
 
+        // —— 侧栏底部更新卡片（Quiet 式，一次性、不遮挡正文） ——
+        if self.whats_new_open {
+            inner = inner.child(self.render_whats_new_card(cx));
+        }
+
         // —— 底部极简栏：库切换 + 主题切钮 + 设置入口 ——
         {
             let key = "nav:library";
@@ -954,6 +959,160 @@ impl AppView {
         }
 
         outer.child(inner)
+    }
+
+    /// 侧栏底部「新版本亮点」卡片：内嵌、可滚动、带底部渐隐，绝不遮挡正文。
+    fn render_whats_new_card(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let Some(release) = crate::whats_new::current_release() else {
+            return div();
+        };
+        let close_hover = self.hover_value("whatsnew:close");
+        let link_hover = self.hover_value("whatsnew:link");
+        // 最高占侧栏 46%，长清单在卡内滚动，导航区自动让出高度。
+        let max_h = (self.viewport_h * 0.46).clamp(190.0, 340.0);
+        let long_list = release.highlights.len() >= 5;
+
+        let mut list = v_flex()
+            .id("whatsnew-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .gap(px(8.))
+            .pr(px(4.))
+            .overflow_y_scrollbar();
+        for highlight in release.highlights {
+            list = list.child(
+                v_flex()
+                    .gap(px(1.))
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.5))
+                                    .line_height(relative(1.45))
+                                    .text_color(p.text_tertiary)
+                                    .child("·"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .line_height(relative(1.45))
+                                    .text_color(p.text_secondary)
+                                    .child(highlight.title),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl(px(12.))
+                            .text_size(px(11.))
+                            .line_height(relative(1.5))
+                            .text_color(p.text_tertiary)
+                            .child(highlight.detail),
+                    ),
+            );
+        }
+
+        let mut body = div().relative().flex_1().min_h(px(0.)).child(list);
+        if long_list {
+            body = body.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right(px(4.))
+                    .bottom_0()
+                    .h(px(24.))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(alpha_mul(p.raised, 0.0), 0.0),
+                        linear_color_stop(p.raised, 1.0),
+                    )),
+            );
+        }
+
+        v_flex()
+            .mx(px(10.))
+            .my(px(6.))
+            .p(px(10.))
+            .pb(px(8.))
+            .gap(px(6.))
+            .max_h(px(max_h))
+            .flex_shrink_0()
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.card_border)
+            .shadow(card_shadow(p.is_dark))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child(format!("新版本 v{}", release.version)),
+                    )
+                    .child(
+                        div()
+                            .id("whatsnew:close")
+                            .w(px(22.))
+                            .h(px(22.))
+                            .flex_shrink_0()
+                            .rounded(px(crate::palette::RADIUS_CONTROL))
+                            .bg(alpha_mul(p.hover, close_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon_el(
+                                IconName::X,
+                                11.,
+                                mix(p.text_tertiary, p.text, close_hover),
+                            ))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("whatsnew:close", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.dismiss_whats_new(cx);
+                            })),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .id("whatsnew:link")
+                    .flex_shrink_0()
+                    .pt(px(2.))
+                    .text_size(px(11.))
+                    .text_color(if link_hover > 0.01 {
+                        p.accent
+                    } else {
+                        p.text_tertiary
+                    })
+                    .cursor_pointer()
+                    .child("查看完整历史 ↗")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("whatsnew:link", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.bg
+                            .send(Job::OpenUrl(crate::whats_new::RELEASES_URL.to_string()));
+                        cx.notify();
+                    })),
+            )
     }
 }
 

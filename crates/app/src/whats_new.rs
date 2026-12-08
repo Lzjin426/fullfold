@@ -1,0 +1,229 @@
+//! 离线内置的版本亮点（Quiet 式侧栏底部更新卡的数据源）。
+//!
+//! 设计要点：
+//! - 数据随安装包编译进二进制，断网也能秒开，不依赖任何网络请求；
+//! - 只登记「当前版本」的 3–5 条人话亮点，跨多版本升级也只展示最新一版；
+//! - 触发判定是纯函数，便于覆盖全新安装、升级、重启、降级、非法版本串等边界。
+
+/// 一条版本亮点：短标题 + 一句说明。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Highlight {
+    pub title: &'static str,
+    pub detail: &'static str,
+}
+
+/// 一个版本的亮点清单。
+#[derive(Clone, Copy, Debug)]
+pub struct Release {
+    pub version: &'static str,
+    pub highlights: &'static [Highlight],
+}
+
+/// 完整更新历史（GitHub Releases 页面）。
+pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
+
+/// 内置版本亮点。发版前必须为 `Cargo.toml` 的当前版本补一条，
+/// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
+pub const RELEASES: &[Release] = &[Release {
+    version: "0.0.2",
+    highlights: &[
+        Highlight {
+            title: "检查器一键开关",
+            detail: "图库默认展开并记住偏好，剪藏时自动收起，不挡正文。",
+        },
+        Highlight {
+            title: "统一快捷键",
+            detail: "E 归档、Shift+E 导出，按 ? 随时呼出快捷键速查卡。",
+        },
+        Highlight {
+            title: "X 帖子与长文章",
+            detail: "长串自动补齐、引用与卡片完整保留，原图直存更清晰。",
+        },
+        Highlight {
+            title: "Windows 一键安装",
+            detail: "向导装完即用，更新检查自动认领安装包并核对 SHA-256。",
+        },
+    ],
+}];
+
+/// 当前编译版本对应的高亮条目；未登记时返回 `None`（卡片会保持安静）。
+pub fn current_release() -> Option<&'static Release> {
+    release_for(env!("CARGO_PKG_VERSION"))
+}
+
+/// 按版本号查内置条目。
+pub fn release_for(version: &str) -> Option<&'static Release> {
+    RELEASES.iter().find(|release| release.version == version)
+}
+
+/// 解析 `x.y.z` 形式的版本号；非法字符串返回 `None`。
+pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
+    let text = text.trim().trim_start_matches('v');
+    let mut parts = text.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// 本次启动对更新卡片的处理决定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trigger {
+    /// 是否在侧栏底部展示更新卡片。
+    pub show: bool,
+    /// 是否静默把当前版本记为已读（不展示）。
+    pub record: bool,
+}
+
+/// 纯触发判定。
+///
+/// - `fresh_install`：全新安装（无历史库）或新手引导正在显示；
+/// - `onboarding`：首次建库引导页可见；
+/// - `perf_mode`：性能基准模式，绝不弹卡片、也不写已读。
+pub fn decide(
+    last_seen: Option<&str>,
+    current: &str,
+    fresh_install: bool,
+    onboarding: bool,
+    perf_mode: bool,
+) -> Trigger {
+    if perf_mode {
+        return Trigger {
+            show: false,
+            record: false,
+        };
+    }
+    // 全新安装 / 引导页：静默记录，绝不和新手引导撞车。
+    if fresh_install || onboarding {
+        return Trigger {
+            show: false,
+            record: true,
+        };
+    }
+    let Some(current_parsed) = parse_version(current) else {
+        // 当前版本号都读不出来时不冒险打扰用户。
+        return Trigger {
+            show: false,
+            record: false,
+        };
+    };
+    match last_seen.and_then(parse_version) {
+        Some(seen) if seen >= current_parsed => Trigger {
+            show: false,
+            record: false,
+        },
+        // 老用户首次引入字段（None）或确实升级：展示一次并立即记已读。
+        _ => Trigger {
+            show: true,
+            record: true,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_and_v_prefixed_versions() {
+        assert_eq!(parse_version("0.0.2"), Some((0, 0, 2)));
+        assert_eq!(parse_version("v1.2.30"), Some((1, 2, 30)));
+        assert_eq!(parse_version(" 0.1.0 "), Some((0, 1, 0)));
+        assert_eq!(parse_version("0.0"), None);
+        assert_eq!(parse_version("0.0.2.1"), None);
+        assert_eq!(parse_version("abc"), None);
+        assert_eq!(parse_version("0.0.x"), None);
+    }
+
+    #[test]
+    fn fresh_install_records_silently_without_showing() {
+        let t = decide(None, "0.0.2", true, false, false);
+        assert!(!t.show, "全新安装绝不展示更新卡");
+        assert!(t.record, "全新安装要静默记录当前版本");
+    }
+
+    #[test]
+    fn onboarding_records_silently_without_showing() {
+        let t = decide(None, "0.0.2", false, true, false);
+        assert!(!t.show);
+        assert!(t.record);
+    }
+
+    #[test]
+    fn upgrade_shows_once_then_stays_quiet_across_restarts() {
+        let first = decide(Some("0.0.1"), "0.0.2", false, false, false);
+        assert!(first.show, "旧版升新版应展示一次");
+        assert!(first.record, "一展示就要把当前版本落盘");
+        let restart = decide(Some("0.0.2"), "0.0.2", false, false, false);
+        assert!(!restart.show, "重启后同版不应复现");
+        assert!(!restart.record);
+    }
+
+    #[test]
+    fn legacy_user_without_field_sees_card_once() {
+        let t = decide(None, "0.0.2", false, false, false);
+        assert!(t.show, "已有图库的老用户首次引入字段应看到一次");
+        assert!(t.record);
+    }
+
+    #[test]
+    fn same_or_downgraded_version_never_shows() {
+        assert!(!decide(Some("0.0.2"), "0.0.2", false, false, false).show);
+        assert!(!decide(Some("0.0.3"), "0.0.2", false, false, false).show);
+    }
+
+    #[test]
+    fn multi_version_jump_shows_latest_release_only() {
+        let t = decide(Some("0.0.0"), "0.0.3", false, false, false);
+        assert!(t.show);
+        // 卡片数据只取当前版本这一条，不逐版回放。
+        assert!(release_for("0.0.3").is_none());
+        assert_eq!(current_release().map(|r| r.version), Some(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn invalid_versions_fall_back_safely() {
+        // 旧值非法：当作没记录过，展示一次并写入当前版本。
+        let broken_old = decide(Some("nightly"), "0.0.2", false, false, false);
+        assert!(broken_old.show);
+        assert!(broken_old.record);
+        // 当前值非法：不展示也不写。
+        let broken_current = decide(Some("0.0.1"), "dev", false, false, false);
+        assert!(!broken_current.show);
+        assert!(!broken_current.record);
+    }
+
+    #[test]
+    fn perf_mode_never_shows_or_records() {
+        let t = decide(None, "0.0.2", false, false, true);
+        assert!(!t.show);
+        assert!(!t.record);
+    }
+
+    #[test]
+    fn every_registered_release_has_three_to_five_highlights() {
+        for release in RELEASES {
+            assert!(
+                (3..=5).contains(&release.highlights.len()),
+                "版本 {} 的亮点数量应为 3–5 条",
+                release.version
+            );
+            for highlight in release.highlights {
+                assert!(!highlight.title.trim().is_empty());
+                assert!(!highlight.detail.trim().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn current_version_is_registered() {
+        assert!(
+            current_release().is_some(),
+            "当前版本 {} 尚未在 whats_new.rs 登记亮点",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}
