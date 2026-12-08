@@ -927,6 +927,28 @@ impl AppView {
                     })),
                 );
 
+                if let Some(url) = copyable_source_url(
+                    n,
+                    primary_summary.as_ref().and_then(|i| i.source_url.as_deref()),
+                ) {
+                    panel = panel.child(
+                        self.menu_item(
+                            "ctx:copy-url",
+                            IconName::Link,
+                            "复制原网页链接",
+                            None,
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                            this.show_notice("已复制链接".into());
+                            cx.notify();
+                        })),
+                    );
+                }
+
                 if n == 1 {
                     let pid1 = primary_id.clone();
                     let pid2 = primary_id.clone();
@@ -1677,9 +1699,22 @@ fn context_menu_est_h(folder_count: usize, has_folder_section: bool, trash: bool
     h + if trash { 64.0 } else { 32.0 }
 }
 
+/// 右键菜单「复制原网页链接」可用的来源网址：仅单选、且去空白后非空时才显示。
+pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<String> {
+    if n != 1 {
+        return None;
+    }
+    let url = source_url?.trim();
+    if url.is_empty() {
+        None
+    } else {
+        Some(url.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::context_menu_est_h;
+    use super::{context_menu_est_h, copyable_source_url};
 
     #[::core::prelude::v1::test]
     fn empty_folder_menu_estimate_never_caps_large_window() {
@@ -1692,6 +1727,21 @@ mod tests {
         );
         assert_eq!(available, 784.0);
         assert!(available > est);
+    }
+
+    #[::core::prelude::v1::test]
+    fn copy_url_only_for_single_selection_with_real_source() {
+        assert_eq!(
+            copyable_source_url(1, Some(" https://x.com/alice/status/1 \n")),
+            Some("https://x.com/alice/status/1".to_string())
+        );
+        assert_eq!(copyable_source_url(1, None), None, "本地素材无来源网址");
+        assert_eq!(copyable_source_url(1, Some("   ")), None, "空白网址不显示");
+        assert_eq!(
+            copyable_source_url(2, Some("https://example.com/a")),
+            None,
+            "多选不显示复制链接"
+        );
     }
 
     #[::core::prelude::v1::test]
