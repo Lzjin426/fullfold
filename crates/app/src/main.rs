@@ -671,6 +671,10 @@ pub(crate) struct AppView {
     pub update_pill_dismissed: bool,
     /// 侧栏底部「新版本亮点」卡片是否可见（一次性、不持久化）。
     pub whats_new_open: bool,
+    /// 更新卡内部滚动位置：用于按真实溢出/触底动态显示底部渐隐。
+    pub whats_new_scroll: ScrollHandle,
+    /// 更新卡是否已完成首帧高度测量（测量后补一帧，决定初始渐隐）。
+    pub whats_new_measured: bool,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
     pub conn_quiet_open: bool,
     /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
@@ -886,6 +890,8 @@ impl AppView {
             update_state: update::State::Idle,
             update_pill_dismissed: false,
             whats_new_open: false,
+            whats_new_scroll: ScrollHandle::new(),
+            whats_new_measured: false,
             conn_quiet_open: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
@@ -962,13 +968,17 @@ impl AppView {
         app
     }
 
-    /// 「设置 → 软件更新 → 查看本版新变化」：关设置、展开侧栏并重新唤出同一张侧栏卡片。
+    /// 「设置 → 软件更新 → 查看本版新变化」：关设置、退出专注阅读、展开侧栏并重新唤出同一张卡片。
     pub fn reveal_whats_new(&mut self, cx: &mut Context<Self>) {
         self.close_settings();
         self.context_menu = None;
         self.popup = None;
-        self.sidebar_collapsed = false;
+        let plan = whats_new::reveal_plan(self.clip_focus_mode, self.sidebar_collapsed);
+        self.clip_focus_mode = plan.clip_focus_mode;
+        self.sidebar_collapsed = plan.sidebar_collapsed;
         self.sidebar_spring.set(self.sidebar_w);
+        self.whats_new_scroll.set_offset(point(px(0.), px(0.)));
+        self.whats_new_measured = false;
         self.whats_new_open = true;
         let current = env!("CARGO_PKG_VERSION").to_string();
         if self.settings.last_seen_version.as_deref() != Some(current.as_str()) {
@@ -981,6 +991,7 @@ impl AppView {
     /// 收起侧栏底部更新卡片（本次会话内不再出现，版本已提前记入已读）。
     pub fn dismiss_whats_new(&mut self, cx: &mut Context<Self>) {
         self.whats_new_open = false;
+        self.whats_new_measured = false;
         cx.notify();
     }
 
@@ -1120,9 +1131,33 @@ impl AppView {
 
     fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
         // 全新安装 / 首次建库引导：更新卡必须保持安静，只静默记录版本号。
-        // 必须在 remember() 写入 recent 之前判断，否则新装也会被当成老用户。
-        let fresh_install = self.settings.recent.is_empty();
-        let onboarding = self.welcome.as_ref().map(|w| !w.can_cancel).unwrap_or(false);
+        // 必须在 remember() 写入 recent 之前判断，否则新装也会被当成老用户；
+        // 同时要求没有上次库路径，避免「上次库失效、重新选库」的老用户被当成新装。
+        let fresh_install = whats_new::is_fresh_install(
+            self.settings.recent.is_empty(),
+            self.settings.last.as_deref(),
+        );
+        let onboarding = fresh_install
+            && self
+                .welcome
+                .as_ref()
+                .map(|w| !w.can_cancel)
+                .unwrap_or(false);
+        // 触发判定也要在 remember()/save 之前完成，已读版本随同一次写盘落盘。
+        let perf = self.perf_on
+            || self.is_fake
+            || boot_perf::enabled()
+            || self.showcase_scene.is_some();
+        let decision = whats_new::decide(
+            self.settings.last_seen_version.as_deref(),
+            env!("CARGO_PKG_VERSION"),
+            fresh_install,
+            onboarding,
+            perf,
+        );
+        if decision.record {
+            self.settings.last_seen_version = Some(env!("CARGO_PKG_VERSION").to_string());
+        }
         // 换库：旧库的离线快照立刻释放，避免继续持有旧库路径的 WebView。
         self.snapshot_webview.destroy();
         self.bg.root = Some(info.root.clone());
@@ -1183,21 +1218,9 @@ impl AppView {
             self.settings.remember(&info.root.display().to_string());
             self.save_preferences();
         }
-        // 「新版本亮点」：老用户首次引入字段或真正升级时露一次面；一展示即记已读，
-        // 哪怕没点叉下次重启也不再出现。性能基准 / 宣发场景下完全不打扰。
-        let perf = self.perf_on || boot_perf::enabled() || self.showcase_scene.is_some();
-        let decision = whats_new::decide(
-            self.settings.last_seen_version.as_deref(),
-            env!("CARGO_PKG_VERSION"),
-            fresh_install,
-            onboarding,
-            perf,
-        );
-        if decision.record && !self.is_fake {
-            self.settings.last_seen_version = Some(env!("CARGO_PKG_VERSION").to_string());
-            settings::save(&self.settings);
-        }
         self.whats_new_open = decision.show && whats_new::current_release().is_some();
+        self.whats_new_measured = false;
+        self.whats_new_scroll.set_offset(point(px(0.), px(0.)));
         // 先取计数再查列表：后台 FIFO 保证计数先到，避免全归档库闪一帧首次空库。
         self.refresh_stats();
         self.request_query(true);

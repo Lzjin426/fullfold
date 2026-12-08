@@ -1689,10 +1689,10 @@ impl AppView {
 }
 
 
-/// 右键菜单的实际渲染项高度估算：顶部 6 行动作、可选文件夹区、底部分隔与动作。
-/// 仅用于贴边定位，不用于限制真实高度。
+/// 右键菜单的实际渲染项高度估算：顶部 7 行动作（含「复制原网页链接」）、
+/// 可选文件夹区、底部分隔与动作。仅用于贴边定位，不用于限制真实高度。
 fn context_menu_est_h(folder_count: usize, has_folder_section: bool, trash: bool) -> f32 {
-    let mut h = 240.0;
+    let mut h = 272.0;
     if has_folder_section {
         h += 24.0 + folder_count.min(5) as f32 * 26.0;
     }
@@ -1720,6 +1720,10 @@ mod tests {
     fn empty_folder_menu_estimate_never_caps_large_window() {
         let est = context_menu_est_h(0, false, false);
         assert!(est < 400.0, "0 文件夹时估算不应异常膨胀：{est}");
+        assert!(
+            est >= 272.0,
+            "单选且有来源链接时菜单有 7 行（含复制原网页链接），估算不能少算：{est}"
+        );
         // 900 高窗口、光标 y=100：可用高度 784，绝不能被 220/估算值截断。
         let available = crate::overlay_pos::height_from(
             crate::overlay_pos::Rect::new(0.0, 0.0, 900.0, 900.0),

@@ -41,7 +41,7 @@ pub const RELEASES: &[Release] = &[Release {
         },
         Highlight {
             title: "Windows 一键安装",
-            detail: "向导装完即用，更新检查自动认领安装包并核对 SHA-256。",
+            detail: "向导装完即用，更新检查自动认领安装包并核对文件完整。",
         },
     ],
 }];
@@ -54,6 +54,37 @@ pub fn current_release() -> Option<&'static Release> {
 /// 按版本号查内置条目。
 pub fn release_for(version: &str) -> Option<&'static Release> {
     RELEASES.iter().find(|release| release.version == version)
+}
+
+/// 手动唤出更新卡时的侧栏目标状态：专注阅读与收起状态都必须让位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevealPlan {
+    pub clip_focus_mode: bool,
+    pub sidebar_collapsed: bool,
+}
+
+/// 唤出更新卡时强制退出专注阅读并展开侧栏，保证卡片真的看得见。
+pub fn reveal_plan(_clip_focus_mode: bool, _sidebar_collapsed: bool) -> RevealPlan {
+    RevealPlan {
+        clip_focus_mode: false,
+        sidebar_collapsed: false,
+    }
+}
+
+/// 全新安装：既没有历史库，也没有上次打开的库路径。
+///
+/// 只看 `recent` 会把「上次库路径失效、重新选库」的老用户误判成新装，
+/// 从而静默吞掉本该出现的版本亮点。
+pub fn is_fresh_install(recent_is_empty: bool, last: Option<&str>) -> bool {
+    recent_is_empty && last.is_none()
+}
+
+/// 卡内滚动渐隐：内容真的溢出，且还没滚到底时才显示。
+///
+/// `offset_y` 为负值（向下滚动为负）；滚到底时 `-offset_y >= max_offset_y`，
+/// 渐隐必须消失，不能永久盖住最后一条说明。
+pub fn fade_visible(max_offset_y: f32, offset_y: f32) -> bool {
+    max_offset_y > 2.0 && -offset_y < max_offset_y - 2.0
 }
 
 /// 解析 `x.y.z` 形式的版本号；非法字符串返回 `None`。
@@ -126,6 +157,34 @@ pub fn decide(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_install_requires_no_last_library_too() {
+        assert!(is_fresh_install(true, None));
+        assert!(!is_fresh_install(false, None), "有历史库的老用户不是新装");
+        assert!(
+            !is_fresh_install(true, Some("C:\\Users\\a\\Library")),
+            "上次库路径还在时，重选库不能被当成新装"
+        );
+    }
+
+    #[test]
+    fn focus_mode_reveal_restores_sidebar() {
+        let plan = reveal_plan(true, true);
+        assert!(!plan.clip_focus_mode, "专注阅读必须退出，否则侧栏宽度为 0");
+        assert!(!plan.sidebar_collapsed, "收起状态必须展开");
+        assert_eq!(reveal_plan(false, false), plan);
+    }
+
+    #[test]
+    fn fade_only_while_content_overflows_and_not_at_bottom() {
+        assert!(!fade_visible(0.0, 0.0), "不溢出时没有渐隐");
+        assert!(!fade_visible(1.0, 0.0), "1px 抖动不算溢出");
+        assert!(fade_visible(120.0, 0.0), "溢出且停在顶部时显示渐隐");
+        assert!(fade_visible(120.0, -60.0), "滚到中间仍有渐隐");
+        assert!(!fade_visible(120.0, -120.0), "滚到底渐隐必须消失");
+        assert!(!fade_visible(120.0, -119.0), "距底部 1px 内视为到底");
+    }
 
     #[test]
     fn parses_plain_and_v_prefixed_versions() {

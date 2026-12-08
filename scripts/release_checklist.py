@@ -679,6 +679,37 @@ def self_test() -> int:
         "空亮点被拦下",
         whats_new_audit("1.2.3", empty_whats_new) != [],
     )
+    blank_title_whats_new = '''pub const RELEASES: &[Release] = &[Release {
+    version: "1.2.3",
+    highlights: &[Highlight { title: "  ", detail: "说明" }],
+}];'''
+    expect(
+        "空标题被拦下",
+        whats_new_audit("1.2.3", blank_title_whats_new) != [],
+    )
+    blank_detail_whats_new = '''pub const RELEASES: &[Release] = &[Release {
+    version: "1.2.3",
+    highlights: &[Highlight { title: "标题", detail: "" }],
+}];'''
+    expect(
+        "空说明被拦下",
+        whats_new_audit("1.2.3", blank_detail_whats_new) != [],
+    )
+    polluted_whats_new = '''pub const RELEASES: &[Release] = &[Release {
+    version: "1.2.3",
+    highlights: &[Highlight { title: "标题", detail: "说明" }],
+}];
+
+#[cfg(test)]
+mod tests {
+    fn sample() -> Release {
+        Release { version: "1.2.3", highlights: &[Highlight { title: "", detail: "" }] }
+    }
+}'''
+    expect(
+        "测试段示例条目不污染发版核对",
+        whats_new_audit("1.2.3", polluted_whats_new) == [],
+    )
     expect("真实仓库当前版本已登记亮点", whats_new_audit_repo() == [], "; ".join(whats_new_audit_repo()))
 
     # 路径匹配
@@ -716,18 +747,39 @@ def workspace_version(source: str) -> str | None:
 
 
 def whats_new_audit(version: str, source: str) -> list[str]:
-    """核对 `whats_new.rs` 是否登记了该版本，且亮点标题/说明均非空。"""
-    for block in source.split("Release {")[1:]:
+    """核对 `whats_new.rs` 是否登记了该版本，且亮点标题/说明均非空。
+
+    只在 `RELEASES` 定义切片里查找，避免文件后半段的 `#[cfg(test)]`
+    示例条目被误当成真实发版数据（或者反过来掩盖漏登记）。
+    """
+    start = source.find("pub const RELEASES")
+    if start == -1:
+        return ["whats_new.rs 里找不到 RELEASES 定义"]
+    end = source.find("];", start)
+    if end == -1:
+        return ["whats_new.rs 的 RELEASES 定义不完整（缺少 `];` 收尾）"]
+    section = source[start:end]
+    for block in section.split("Release {")[1:]:
         match = re.search(r'version:\s*"([^"]+)"', block)
         if not match or match.group(1) != version:
             continue
-        titles = [t for t in re.findall(r'title:\s*"([^"]*)"', block) if t.strip()]
-        details = [d for d in re.findall(r'detail:\s*"([^"]*)"', block) if d.strip()]
+        titles = [
+            title.strip()
+            for title in re.findall(r'title:\s*"((?:[^"\\]|\\.)*)"', block)
+        ]
+        details = [
+            detail.strip()
+            for detail in re.findall(r'detail:\s*"((?:[^"\\]|\\.)*)"', block)
+        ]
         errors: list[str] = []
         if not titles:
             errors.append(f"whats_new.rs 里 v{version} 没有填写任何亮点标题")
+        if any(not title for title in titles):
+            errors.append(f"whats_new.rs 里 v{version} 存在空亮点标题")
         if len(details) != len(titles):
             errors.append(f"whats_new.rs 里 v{version} 的 title/detail 数量不一致")
+        if any(not detail for detail in details):
+            errors.append(f"whats_new.rs 里 v{version} 存在空亮点说明")
         return errors
     return [f"whats_new.rs 尚未登记当前版本 v{version} 的更新亮点"]
 

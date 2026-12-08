@@ -843,7 +843,7 @@ impl AppView {
 
         // —— 侧栏底部更新卡片（Quiet 式，一次性、不遮挡正文） ——
         if self.whats_new_open {
-            inner = inner.child(self.render_whats_new_card(cx));
+            inner = inner.child(self.render_whats_new_card(window, cx));
         }
 
         // —— 底部极简栏：库切换 + 主题切钮 + 设置入口 ——
@@ -962,16 +962,27 @@ impl AppView {
     }
 
     /// 侧栏底部「新版本亮点」卡片：内嵌、可滚动、带底部渐隐，绝不遮挡正文。
-    fn render_whats_new_card(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_whats_new_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let Some(release) = crate::whats_new::current_release() else {
-            return div();
-        };
+        let release = crate::whats_new::current_release();
+        let version = release
+            .map(|release| release.version)
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
         let close_hover = self.hover_value("whatsnew:close");
         let link_hover = self.hover_value("whatsnew:link");
         // 最高占侧栏 46%，长清单在卡内滚动，导航区自动让出高度。
         let max_h = (self.viewport_h * 0.46).clamp(190.0, 340.0);
-        let long_list = release.highlights.len() >= 5;
+        let scroll = self.whats_new_scroll.clone();
+        // 首次渲染时 max_offset 还没测量到，延后一帧通知，按真实高度决定是否渐变。
+        if release.is_some() && !self.whats_new_measured {
+            self.whats_new_measured = true;
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
+        let fade = release.is_some()
+            && crate::whats_new::fade_visible(
+                f32::from(scroll.max_offset().y),
+                f32::from(scroll.offset().y),
+            );
 
         let mut list = v_flex()
             .id("whatsnew-scroll")
@@ -979,57 +990,76 @@ impl AppView {
             .min_h(px(0.))
             .gap(px(8.))
             .pr(px(4.))
-            .overflow_y_scrollbar();
-        for highlight in release.highlights {
-            list = list.child(
-                v_flex()
-                    .gap(px(1.))
-                    .child(
-                        h_flex()
-                            .items_start()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(11.5))
-                                    .line_height(relative(1.45))
-                                    .text_color(p.text_tertiary)
-                                    .child("·"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .line_height(relative(1.45))
-                                    .text_color(p.text_secondary)
-                                    .child(highlight.title),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pl(px(12.))
-                            .text_size(px(11.))
-                            .line_height(relative(1.5))
-                            .text_color(p.text_tertiary)
-                            .child(highlight.detail),
-                    ),
-            );
+            .overflow_y_scroll()
+            .track_scroll(&scroll);
+        if let Some(release) = release {
+            for highlight in release.highlights {
+                list = list.child(
+                    v_flex()
+                        .gap(px(1.))
+                        .child(
+                            h_flex()
+                                .items_start()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.5))
+                                        .line_height(relative(1.45))
+                                        .text_color(p.text_tertiary)
+                                        .child("·"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .line_height(relative(1.45))
+                                        .text_color(p.text_secondary)
+                                        .child(highlight.title),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pl(px(12.))
+                                .text_size(px(11.))
+                                .line_height(relative(1.5))
+                                .text_color(p.text_tertiary)
+                                .child(highlight.detail),
+                        ),
+                );
+            }
         }
 
-        let mut body = div().relative().flex_1().min_h(px(0.)).child(list);
-        if long_list {
+        let mut body = v_flex()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_hidden();
+        if release.is_some() {
+            body = body.child(list).vertical_scrollbar(&scroll);
+            if fade {
+                body = body.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right(px(8.))
+                        .bottom_0()
+                        .h(px(24.))
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(alpha_mul(p.raised, 0.0), 0.0),
+                            linear_color_stop(p.raised, 1.0),
+                        )),
+                );
+            }
+        } else {
+            // 手动唤出但当前版本还没登记亮点：给一句轻提示，不能点完毫无反馈。
             body = body.child(
                 div()
-                    .absolute()
-                    .left_0()
-                    .right(px(4.))
-                    .bottom_0()
-                    .h(px(24.))
-                    .bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(alpha_mul(p.raised, 0.0), 0.0),
-                        linear_color_stop(p.raised, 1.0),
-                    )),
+                    .text_size(px(11.))
+                    .line_height(relative(1.5))
+                    .text_color(p.text_tertiary)
+                    .child("这一版还没有整理更新亮点，可以去完整历史里看看。"),
             );
         }
 
@@ -1061,7 +1091,11 @@ impl AppView {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child(format!("新版本 v{}", release.version)),
+                            .child(if release.is_some() {
+                                format!("新版本 v{}", version)
+                            } else {
+                                "版本更新".to_string()
+                            }),
                     )
                     .child(
                         div()
