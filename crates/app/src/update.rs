@@ -248,7 +248,9 @@ impl Target {
                         || n.contains("macos-intel"))
             }
             Target::WindowsX64 => {
-                (n.ends_with(".exe") || n.ends_with(".zip"))
+                let is_setup_exe =
+                    n.ends_with(".exe") && (n.contains("setup") || n.contains("installer"));
+                (is_setup_exe || n.ends_with(".zip"))
                     && n.contains("windows")
                     && (n.contains("x64") || n.contains("x86_64"))
             }
@@ -813,6 +815,7 @@ mod tests {
     #[test]
     fn asset_names_must_be_single_safe_file_names() {
         for good in [
+            "Fullfold-v0.2.0-windows-x64-setup.exe",
             "Fullfold-v0.2.0-windows-x64.zip",
             "Fullfold-v0.2.0-macos-arm64.dmg",
             "Fullfold-v0.2.0-linux-x86_64.tar.gz",
@@ -874,8 +877,10 @@ mod tests {
         assert!(!Target::MacosX86_64.matches(names[0]));
         assert!(Target::MacosX86_64.matches(names[1]));
         assert!(Target::WindowsX64.matches(names[2]));
+        assert!(Target::WindowsX64.matches("Fullfold-v0.2.0-windows-x64-SETUP.EXE"));
         assert!(Target::WindowsX64.matches(names[3]));
         assert!(!Target::WindowsX64.matches("Fullfold-v0.2.0-windows-arm64-setup.exe"));
+        assert!(!Target::WindowsX64.matches("fullfold-cli-v0.2.0-windows-x64.exe"));
         assert!(!Target::WindowsX64.matches("fullfold-extension-chromium-v0.2.0.zip"));
         assert!(Target::LinuxX86_64.matches(names[4]));
         assert!(!Target::LinuxX86_64.matches(names[2]));
@@ -902,10 +907,15 @@ mod tests {
             url: "https://example.invalid/setup".to_string(),
             size: Some(90),
         };
-        // 即使便携 zip 排在前面，也必须优先选中一键安装向导 .exe。
-        let both = [zip.clone(), setup.clone()];
+        // 无论便携 zip 在前还是安装向导在前，都必须优先选中一键安装向导 .exe。
+        let zip_first = [zip.clone(), setup.clone()];
         assert_eq!(
-            Target::WindowsX64.select_asset(&both).map(|a| a.name.as_str()),
+            Target::WindowsX64.select_asset(&zip_first).map(|a| a.name.as_str()),
+            Some("Fullfold-v0.3.0-windows-x64-setup.exe")
+        );
+        let setup_first = [setup, zip.clone()];
+        assert_eq!(
+            Target::WindowsX64.select_asset(&setup_first).map(|a| a.name.as_str()),
             Some("Fullfold-v0.3.0-windows-x64-setup.exe")
         );
         // 仅提供旧版便携 zip 时自动回退，不破坏兼容。

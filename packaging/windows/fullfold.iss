@@ -74,7 +74,7 @@ Source: "{#AppSource}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AppSource}\THIRD_PARTY.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
-Name: "{userprograms}\Fullfold"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\Fullfold"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Check: ShouldCreateStartMenuIcon
 Name: "{userdesktop}\Fullfold"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
@@ -84,9 +84,16 @@ Filename: "{app}\Fullfold.exe"; Description: "{cm:LaunchFullfold}"; Flags: nowai
 const
   EnvKey = 'Environment';
 
+function ShouldCreateStartMenuIcon: Boolean;
+begin
+  Result := (ExpandConstant('{param:NOICONS|0}') <> '1') and (not WizardNoIcons);
+end;
+
 function NormalizeDir(Dir: String): String;
 begin
   Result := Trim(Dir);
+  if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
+    Result := Trim(Copy(Result, 2, Length(Result) - 2));
   while (Length(Result) > 3) and (Result[Length(Result)] = '\') do
     Delete(Result, Length(Result), 1);
 end;

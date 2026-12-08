@@ -9,11 +9,17 @@ param(
     [Parameter(Mandatory)]
     [string]$Installer,
     [string]$Output,
-    [switch]$SkipGuiLaunch
+    [switch]$SkipGuiLaunch,
+    [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
+
+$uninstallRegKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{16F176D4-D85F-42EF-990C-BC9937219A84}_is1'
+if ((Test-Path -LiteralPath $uninstallRegKey) -and !$Force) {
+    throw "Detected an existing formal Fullfold installation ($uninstallRegKey). Refusing to run installer self-test so it will not overwrite or remove the existing installation's uninstall registration. Pass -Force only in a disposable environment."
+}
 if (!$Output) {
     $Output = Join-Path ([IO.Path]::GetTempPath()) ("fullfold-installer-test-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 }
@@ -49,11 +55,16 @@ $dirDefault = Join-Path ([IO.Path]::GetTempPath()) "Fullfold $cjk default-$rand"
 $dirPath = Join-Path ([IO.Path]::GetTempPath()) "Fullfold $cjk path-$rand"
 
 $requiredFiles = @('Fullfold.exe', 'fullfold-cli.exe', 'vcruntime140.dll', 'vcruntime140_1.dll', 'LICENSE', 'unins000.exe')
+$desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Fullfold.lnk'
+$startMenuShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Fullfold.lnk'
+$hadDesktopShortcut = Test-Path -LiteralPath $desktopShortcut
+$hadStartMenuShortcut = Test-Path -LiteralPath $startMenuShortcut
 
-Write-Output "=== Pass 1: Default tasks (addtopath unchecked) ==="
+Write-Output "=== Pass 1: Default tasks (addtopath unchecked, skip creating real shortcuts) ==="
 try {
     $p1 = Start-Process -FilePath $Installer -Wait -PassThru -ArgumentList @(
-        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
+        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS=1',
+        '/MERGETASKS="!desktopicon"',
         "/DIR=`"$dirDefault`"",
         "/LOG=`"$Output\install-default.log`""
     )
@@ -66,7 +77,13 @@ try {
     if (Test-UserPathContains $dirDefault) {
         throw "Default install unexpectedly added $dirDefault to user PATH (addtopath should be unchecked by default)"
     }
-    Write-Output "Pass 1 install verified: files present, user PATH untouched."
+    if (!$hadDesktopShortcut -and (Test-Path -LiteralPath $desktopShortcut)) {
+        throw "Pass 1 unexpectedly created desktop shortcut: $desktopShortcut"
+    }
+    if (!$hadStartMenuShortcut -and (Test-Path -LiteralPath $startMenuShortcut)) {
+        throw "Pass 1 unexpectedly created Start Menu shortcut: $startMenuShortcut"
+    }
+    Write-Output "Pass 1 install verified: files present, user PATH untouched, real shortcuts untouched."
 } finally {
     Invoke-SilentUninstall $dirDefault
     if (Test-Path -LiteralPath $dirDefault) {
@@ -82,7 +99,7 @@ Write-Output "=== Pass 2: With addtopath enabled + CLI & optional GUI launch ===
 $isolatedProfile = Join-Path $Output 'isolated-appdata'
 try {
     $p2 = Start-Process -FilePath $Installer -Wait -PassThru -ArgumentList @(
-        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
+        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS=1',
         '/TASKS=addtopath',
         "/DIR=`"$dirPath`"",
         "/LOG=`"$Output\install-addtopath.log`""

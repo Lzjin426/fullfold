@@ -54,7 +54,13 @@ function Resolve-VcRedistDir {
         if ($vs) {
             $redistRoot = Join-Path $vs 'VC\Redist\MSVC'
             if (Test-Path -LiteralPath $redistRoot) {
-                $verDir = Get-ChildItem -LiteralPath $redistRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
+                $verDir = Get-ChildItem -LiteralPath $redistRoot -Directory |
+                    Where-Object {
+                        $_.Name -match '^\d+(\.\d+)+$' -and
+                        (Get-ChildItem -Path (Join-Path $_.FullName 'x64\Microsoft.VC*.CRT\vcruntime140.dll') -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+                    } |
+                    Sort-Object { [version]$_.Name } -Descending |
+                    Select-Object -First 1
                 if ($verDir) { return $verDir.FullName }
             }
         }

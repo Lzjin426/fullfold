@@ -151,7 +151,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
 
           # 同时产出正式一键安装向导 (.exe) 与绿色便携压缩包 (.zip)，并随包携带 VC++ 运行库 DLL。
-          & scripts/package_windows.ps1 -Tag $env:TAG -Profile dist -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          & scripts/package_windows.ps1 -Tag $env:TAG -Profile dist
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
 
           # 无头 CI 端到端验证静默安装、PATH 写入与清理、CLI 版本和彻底卸载。
