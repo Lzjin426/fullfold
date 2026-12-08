@@ -1,6 +1,7 @@
 import { extractArticleFromTab, extractSelectionFromTab, isCapturablePage } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
 import type { ExtractedArticle } from './lib/article';
+import { hasUsableSelectionText } from './lib/selection';
 import { probeBridge, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from './lib/imageFetch';
 import {
@@ -313,6 +314,8 @@ async function handleSaveSelection(
   frameId: number | undefined,
 ): Promise<void> {
   const tabId = tab.id ?? null;
+  // 空白选区（如右键空白处）不走任何保存流程，避免留下转圈徽标
+  if (!hasUsableSelectionText(selectionText)) return;
   try {
     // 选区在子 frame 内：顶层提取只能拿到残留旧选区，直接走纯文本
     const isSubframeSelection = frameId !== undefined && frameId !== 0;

@@ -34,3 +34,18 @@ export function detectPageSelection(
   const chars = selection.toString().replace(/\s+/g, '').length;
   return { hasSelection: chars > 0, chars };
 }
+
+
+/** 选区模式下收起 X 面板：X 识别可能先于选区检测完成，必须由状态统一判定。 */
+export function shouldShowXPanel(state: {
+  xKind: string | null;
+  tabView: 'article' | 'images';
+  mode: 'selection' | 'page';
+}): boolean {
+  return Boolean(state.xKind) && state.tabView === 'article' && state.mode !== 'selection';
+}
+
+/** 只有空白字符的「选区」不算选区，保存流程应直接跳过（右键空白处常出现）。 */
+export function hasUsableSelectionText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && text.trim().length > 0;
+}

@@ -7,7 +7,7 @@ import {
   parseSrcset,
 } from '../src/lib/article';
 import { collectPageImages } from '../src/lib/collect';
-import { detectPageSelection } from '../src/lib/selection';
+import { detectPageSelection, hasUsableSelectionText, shouldShowXPanel } from '../src/lib/selection';
 
 const BASE = 'https://example.com/posts/';
 
@@ -479,5 +479,28 @@ describe('划选剪藏与 X 专项优化共存', () => {
     expect(page.article.xMeta?.count).toBe(2);
     expect(page.article.markdown).toContain('第一条推文正文');
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('X 面板与选区模式的状态同步', () => {
+  it('X 识别先完成、选区检测后到时，面板必须收起', () => {
+    // detectXPage() 先写入 xKind，detectCaptureMode() 之后才把 mode 设为 selection
+    expect(shouldShowXPanel({ xKind: 'thread', tabView: 'article', mode: 'page' })).toBe(true);
+    expect(shouldShowXPanel({ xKind: 'thread', tabView: 'article', mode: 'selection' })).toBe(false);
+  });
+
+  it('非 X 页面、图片页或长文章详情都不显示 X 面板', () => {
+    expect(shouldShowXPanel({ xKind: null, tabView: 'article', mode: 'page' })).toBe(false);
+    expect(shouldShowXPanel({ xKind: 'post', tabView: 'images', mode: 'page' })).toBe(false);
+    expect(shouldShowXPanel({ xKind: 'article', tabView: 'article', mode: 'selection' })).toBe(false);
+    expect(shouldShowXPanel({ xKind: 'article', tabView: 'article', mode: 'page' })).toBe(true);
+  });
+
+  it('空白选区右键不进入保存流程，不会留下加载徽标', () => {
+    expect(hasUsableSelectionText('   \n\t ')).toBe(false);
+    expect(hasUsableSelectionText('')).toBe(false);
+    expect(hasUsableSelectionText(null)).toBe(false);
+    expect(hasUsableSelectionText('  有内容  ')).toBe(true);
   });
 });

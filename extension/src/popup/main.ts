@@ -12,16 +12,18 @@ import {
 import type { CaptureOptions } from '../lib/payload';
 import { collectPageImages } from '../lib/collect';
 import type { CollectedPageImage, CollectPageImagesResult } from '../lib/collect';
-import { extractArticleFromTab, probeXPage } from '../lib/tabExtract';
 import {
   detectSelectionInTab,
+  extractArticleFromTab,
   extractSelectionFromTab,
   isCapturablePage,
+  probeXPage,
 } from '../lib/tabExtract';
 import type { ExtractedArticle } from '../lib/article';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
+import { shouldShowXPanel } from '../lib/selection';
 import { isXUrl, X_KIND_LABELS, X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
@@ -442,7 +444,7 @@ function xProgressWidth(progress: XProgress | null): number {
 
 function renderXPanel(): void {
   // 选区模式不走 X 整页提取，面板与开关一起收起，避免误导
-  const show = Boolean(state.xKind) && state.tabView === 'article' && state.mode !== 'selection';
+  const show = shouldShowXPanel({ xKind: state.xKind, tabView: state.tabView, mode: state.mode });
   els.xPanel.classList.toggle('hidden', !show);
   els.xToggle.classList.toggle('on', state.xExpand);
   els.xToggle.setAttribute('aria-checked', String(state.xExpand));
@@ -1283,12 +1285,20 @@ async function handleSaveSelection(): Promise<void> {
   } catch (error) {
     failWith(error);
   } finally {
+    if (selectionLost) {
+      // 先恢复整页模式，再放开 busy：否则 setBusy(false) 触发的 pendingScan 仍按选区扫图
+      state.mode = 'page';
+      resetFullPageState();
+    }
     setBusy(false);
   }
 
   // 选区已失效：退回整页模式，让用户确认后再保存整页
   if (!selectionLost) return;
-  switchToFullPage();
+  renderGrid();
+  renderXPanel();
+  renderBanners();
+  if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
   setOp({
     type: 'warn',
     title: '页面上已没有选中内容',
@@ -1296,18 +1306,26 @@ async function handleSaveSelection(): Promise<void> {
   });
 }
 
-/** 选区模式 → 整页模式（本次弹窗会话内单向切换）；图片列表作废，回到图片页时按整页重扫 */
-function switchToFullPage(): void {
-  if (state.mode === 'page') return;
-  state.mode = 'page';
+/** 切回整页时作废旧选区态与失败重试，避免「立即重试」误跑选区保存 */
+function resetFullPageState(): void {
   state.images = [];
   state.selected.clear();
   state.scanned = false;
   state.scanError = false;
+  state.retry = null;
+  if (state.op?.type === 'failed') state.op = null;
+}
+
+/** 选区模式 → 整页模式（本次弹窗会话内单向切换）；图片列表作废，回到图片页时按整页重扫 */
+function switchToFullPage(): void {
+  if (state.mode === 'page') return;
+  state.mode = 'page';
+  resetFullPageState();
   renderGrid();
   // 回到整页模式后 X 面板重新可见
   renderXPanel();
-  if (state.tabView === 'images') void scanImages({ scroll: false });
+  renderBanners();
+  if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
 }
 
 async function detectCaptureMode(): Promise<void> {
@@ -1318,6 +1336,8 @@ async function detectCaptureMode(): Promise<void> {
   state.mode = 'selection';
   els.saveSelectionLabel.textContent = `保存选中部分（约 ${info.chars} 字）`;
   updateControls();
+  // X 识别可能先完成并显示面板，这里必须同步收起，否则选区模式下会残留
+  renderXPanel();
 }
 
 function handleToggleAll(): void {
