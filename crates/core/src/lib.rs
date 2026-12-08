@@ -1,6 +1,6 @@
 //! Fullfold核心库。
 //!
-//! 不依赖任何界面代码，接口以 `docs/CORE-API.md` 与 `docs/CONTRACT-v4.md` 为准。
+//! 不依赖任何界面代码，接口以 `docs/CORE-API.md` 为准。
 //! 真相源只有图库目录里的 `item.json` 与原始图片；索引与缩略图随时可删可重建。
 
 #![deny(missing_docs)]

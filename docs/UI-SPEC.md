@@ -1,7 +1,7 @@
 # 图匣 P1 界面规范
 
-总规范是 `docs/reference/momento-DESIGN.md`（Momento 官方设计文档，MIT，见 `NOTICE.md`）。
-第一批只取其中这些部分，其余（动效、图标库、缩放档位、密码锁、日文排版）不做。
+本规范按 Fullfold 自有设计语言维护；历史上的参考设计稿已移出公开仓库（见 `docs/ATTRIBUTION.md`）。
+动效、图标库、缩放档位、密码锁、日文排版等暂不做。
 
 ## 1. 布局
 

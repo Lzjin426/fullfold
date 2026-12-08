@@ -393,7 +393,7 @@ fn is_quiet_unsafe_path_char(ch: char) -> bool {
 }
 
 /// Quiet 解析图片路径时遇到空格会截断，暂存目录必须整条路径无空格：
-/// `%TEMP%` 是 `C:\\Users\\Full stop\\…` 时要回退到无空格目录。
+/// `%TEMP%` 是 `C:\\Users\\<用户名>\\…` 时要回退到无空格目录。
 fn create_clean_stage_dir() -> Option<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -403,20 +403,31 @@ fn create_clean_stage_dir() -> Option<PathBuf> {
 }
 
 /// 候选暂存根目录，按优先级排列；含空格/括号的一律不可用。
+///
+/// 不写死任何本机路径：先看 `FULLFOLD_STAGE_DIR` 显式覆盖，再试系统临时目录，
+/// 最后退回各平台通用的无空格系统目录（Windows 用 ProgramData / SystemRoot\Temp /
+/// LOCALAPPDATA，Unix 用 /tmp 与 `$HOME/.cache`）。候选是否真的可用由
+/// `create_stage_dir_in` 逐个过滤（不可写或含空格就跳过）。
 fn stage_dir_bases() -> Vec<PathBuf> {
     let mut bases: Vec<PathBuf> = Vec::new();
+    if let Some(custom) = std::env::var_os("FULLFOLD_STAGE_DIR") {
+        bases.push(PathBuf::from(custom));
+    }
     let env_temp = std::env::temp_dir();
     if !has_unsafe_chars(&env_temp) {
         bases.push(env_temp);
     }
     #[cfg(target_os = "windows")]
     {
-        bases.push(PathBuf::from(r"C:\temp"));
-        bases.push(PathBuf::from(r"C:\ProgramData\fullfold-stage"));
+        if let Some(program_data) = std::env::var_os("ProgramData") {
+            bases.push(PathBuf::from(program_data).join("fullfold-stage"));
+        }
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            bases.push(PathBuf::from(system_root).join("Temp").join("fullfold-stage"));
+        }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             bases.push(PathBuf::from(local).join("fullfold").join("stage"));
         }
-        bases.push(PathBuf::from(r"C:\Windows\Temp"));
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -858,22 +869,15 @@ mod tests {
         assert!(dir.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
 
-        // %TEMP% 含空格（如 C:\\Users\\Full stop\\AppData\\Local\\Temp）时必须回退
+        // %TEMP% 含空格（如 C:\\Users\\Alice Smith\\AppData\\Local\\Temp）时必须回退
         let spaced = std::env::temp_dir()
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
-            .join("Full stop");
-        let clean_base = if cfg!(windows) {
-            PathBuf::from(r"C:\temp")
-        } else {
-            PathBuf::from("/tmp")
-        };
+            .join("Alice Smith");
+        let clean_base = clean_test_base().expect("需要一个可写的无空格目录做基准");
         let clean = clean_base.join("fullfold_stage_probe");
-        let picked = create_stage_dir_in(
-            vec![spaced.clone(), clean.clone()],
-            987_654_321,
-        )
-        .expect("应回退到无空格目录");
+        let picked = create_stage_dir_in(vec![spaced.clone(), clean.clone()], 987_654_321)
+            .expect("应回退到无空格目录");
         let picked_text = picked.to_string_lossy().replace('\\', "/");
         let clean_text = clean.to_string_lossy().replace('\\', "/");
         assert!(
@@ -886,6 +890,33 @@ mod tests {
 
         // 只有含空格的候选目录时宁可不暂存，也不能把坏路径交给 Quiet
         assert!(create_stage_dir_in(vec![spaced], 42).is_none());
+    }
+
+    /// 单测用：找一个可写的无空格基准目录，不依赖具体盘符或用户名。
+    fn clean_test_base() -> Option<PathBuf> {
+        let mut candidates = vec![std::env::temp_dir()];
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(program_data) = std::env::var_os("ProgramData") {
+                candidates.push(PathBuf::from(program_data));
+            }
+            if let Some(system_root) = std::env::var_os("SystemRoot") {
+                candidates.push(PathBuf::from(system_root).join("Temp"));
+            }
+            if let Ok(drive) = std::env::var("SystemDrive") {
+                candidates.push(PathBuf::from(format!("{drive}\\fullfold-stage-test")));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            candidates.push(PathBuf::from("/tmp"));
+        }
+        candidates.into_iter().find(|base| {
+            if base.to_string_lossy().chars().any(is_quiet_unsafe_path_char) {
+                return false;
+            }
+            std::fs::create_dir_all(base).is_ok()
+        })
     }
 
     #[test]

@@ -292,8 +292,8 @@ mod tests {
 
     #[test]
     fn explicit_override_wins() {
-        let dir = super::resolve_dir(Some(OsString::from("C:/temp/custom-logs")));
-        assert_eq!(dir, PathBuf::from("C:/temp/custom-logs"));
+        let dir = super::resolve_dir(Some(OsString::from("C:/Users/x/custom-logs")));
+        assert_eq!(dir, PathBuf::from("C:/Users/x/custom-logs"));
         // 空值视为未设置，退回平台默认。
         let dir = super::resolve_dir(Some(std::ffi::OsString::new()));
         assert!(!dir.as_os_str().is_empty());

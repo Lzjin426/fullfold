@@ -1,4 +1,4 @@
-//! `docs/CORE-API.md` 与 `docs/CONTRACT-v4.md` 第 2 节的冻结接口。
+//! `docs/CORE-API.md` 描述的冻结接口。
 //!
 //! 本文件只声明契约，不含实现；签名与文档保持一致，改动需主控同意。
 

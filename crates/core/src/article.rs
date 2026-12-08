@@ -1331,9 +1331,9 @@ mod tests {
 
     #[test]
     fn unwraps_linked_images_and_strips_titles_and_angles() {
-        let md = "[![Logo](</Users/my lib/a.png> \"标题\")](https://example.com/path_(1)) [![B](/tmp/b.jpg 't')](https://b.com)";
+        let md = "[![Logo](</Users/alice/my lib/a.png> \"标题\")](https://example.com/path_(1)) [![B](/tmp/b.jpg 't')](https://b.com)";
         let got = normalize_markdown_images_for_quiet(md);
-        assert_eq!(got, "![Logo](/Users/my lib/a.png)\n\n![B](/tmp/b.jpg)");
+        assert_eq!(got, "![Logo](/Users/alice/my lib/a.png)\n\n![B](/tmp/b.jpg)");
     }
 
     #[test]
@@ -1361,11 +1361,11 @@ mod tests {
 
     #[test]
     fn handles_spaces_and_parens_in_local_paths() {
-        let md = "![图1](/Users/fullstop/My Library/pic (1).jpg) ![图2](/Users/fullstop/My Library/pic (2).png \"caption\")";
+        let md = "![图1](/Users/alice/My Library/pic (1).jpg) ![图2](/Users/alice/My Library/pic (2).png \"caption\")";
         let got = normalize_markdown_images_for_quiet(md);
         assert_eq!(
             got,
-            "![图1](/Users/fullstop/My Library/pic (1).jpg)\n\n![图2](/Users/fullstop/My Library/pic (2).png)"
+            "![图1](/Users/alice/My Library/pic (1).jpg)\n\n![图2](/Users/alice/My Library/pic (2).png)"
         );
     }
 }

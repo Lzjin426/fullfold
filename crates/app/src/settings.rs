@@ -349,8 +349,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fullfold_settings_test_{}", std::process::id()));
         let file = dir.join("settings.json");
         let mut s = Settings::default();
-        s.remember("/Users/fullstop/Pictures/灵感 图库");
-        s.remember("/Users/fullstop/Desktop/last");
+        s.remember("/Users/alice/Pictures/灵感 图库");
+        s.remember("/Users/alice/Desktop/last");
         s.theme = "dark".into();
         s.view_mode = "rows".into();
         s.tile_scale = 260;
