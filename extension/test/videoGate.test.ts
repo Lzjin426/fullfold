@@ -75,7 +75,7 @@ describe('轻量视频 MV3 门控', () => {
     service.registerVideoSniffing();
     expect(ctx.onBeforeRequest.addListener).toHaveBeenCalledTimes(2);
     await service.applyVideoGate(false);
-    expect(ctx.onBeforeRequest.removeListener).toHaveBeenCalledTimes(1);
+    expect(ctx.onBeforeRequest.removeListener).toHaveBeenCalledTimes(2);
     expect(ctx.onBeforeRequest.listeners.size).toBe(0);
     expect(ctx.sessionStore['Fullfold.sniff.7']).toBeUndefined();
     expect(ctx.menusRemove).toHaveBeenCalledWith('fullfold-save-video', expect.any(Function));

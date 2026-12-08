@@ -60,6 +60,14 @@ const gateReady = new Promise<void>((resolve) => {
 });
 const pendingSniff: Array<{ tabId: number; item: { url: string; type: string; at: number } }> = [];
 
+function onMediaRequest(details: chrome.webRequest.OnBeforeRequestDetails): undefined {
+  return onSniffRequest(details);
+}
+
+function onXhrRequest(details: chrome.webRequest.OnBeforeRequestDetails): undefined {
+  return onSniffRequest(details);
+}
+
 function onSniffRequest(details: chrome.webRequest.OnBeforeRequestDetails): undefined {
   const info = { type: details.type, url: details.url, tabId: details.tabId };
   if (!isSniffCandidate(info)) return undefined;
@@ -87,8 +95,8 @@ function onTabUpdated(tabId: number, changeInfo: { url?: string }): void {
 
 function attachSniffListeners(): void {
   if (sniffAttached || !chrome.webRequest?.onBeforeRequest) return;
-  chrome.webRequest.onBeforeRequest.addListener(onSniffRequest, { urls: ['<all_urls>'], types: ['media'] });
-  chrome.webRequest.onBeforeRequest.addListener(onSniffRequest, {
+  chrome.webRequest.onBeforeRequest.addListener(onMediaRequest, { urls: ['<all_urls>'], types: ['media'] });
+  chrome.webRequest.onBeforeRequest.addListener(onXhrRequest, {
     urls: XHR_VIDEO_PATTERNS,
     types: ['xmlhttprequest'],
   });
@@ -99,7 +107,8 @@ function attachSniffListeners(): void {
 
 function detachSniffListeners(): void {
   if (!sniffAttached) return;
-  chrome.webRequest.onBeforeRequest.removeListener(onSniffRequest);
+  chrome.webRequest.onBeforeRequest.removeListener(onMediaRequest);
+  chrome.webRequest.onBeforeRequest.removeListener(onXhrRequest);
   chrome.tabs.onRemoved.removeListener(onTabRemoved);
   chrome.tabs.onUpdated.removeListener(onTabUpdated);
   sniffAttached = false;
@@ -294,7 +303,6 @@ function reject(message: string, details: Record<string, unknown> = {}): VideoSa
 function dispatchVideoJobs(requests: VideoSaveRequest[], hold: boolean): Promise<VideoSaveResponse> {
   return serialize(async () => {
     await Promise.race([gateReady, new Promise((resolve) => setTimeout(resolve, 1000))]);
-    if (gate !== 'on') return reject('桌面端已关闭视频收集，请在 Fullfold 设置里开启后再试。');
     const saveable = requests.filter((req) => classifyVideoUrl(req.videoUrl) === 'ok');
     if (saveable.length === 0) return reject('没有可保存的视频地址（blob:/HLS 流暂不支持）。', { count: requests.length });
 
@@ -307,6 +315,11 @@ function dispatchVideoJobs(requests: VideoSaveRequest[], hold: boolean): Promise
       await applyVideoGate(false).catch(() => {});
       await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: false }).catch(() => {});
       return reject('桌面端已关闭视频收集，请在 Fullfold 设置里开启后再试。');
+    }
+    // 本地镜像可能还没同步（快捷键/右键先于弹窗），以桥的实时开关为准挂回监听。
+    if (gate !== 'on') {
+      await applyVideoGate(true).catch(() => {});
+      await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: true }).catch(() => {});
     }
     if (!protocolSupportsVideo(probe.health.protocol)) {
       backgroundDiag.warn(DIAG_EVENTS.protocolTooLow, { protocol: probe.health.protocol, port: probe.port });

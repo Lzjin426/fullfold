@@ -131,7 +131,7 @@ export async function startMockBridge(options = {}) {
       return sendJson(res, 401, { error: 'bad_code' });
     }
 
-    if (pathname === '/v1/status' || pathname === '/v1/capture') {
+    if (pathname === '/v1/status' || pathname === '/v1/capture' || pathname === '/v1/capture/video') {
       const token = tokenFrom(req);
       if (!token || !tokens.has(token)) {
         return sendJson(res, 401, { error: 'unauthorized' });

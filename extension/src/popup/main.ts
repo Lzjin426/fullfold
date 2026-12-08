@@ -922,9 +922,9 @@ function showEmptyGrid(text: string): void {
 
 function videoTile(video: VideoCandidate): HTMLElement {
   const selected = state.selectedVideos.has(video.url);
-  const item = document.createElement('button');
-  item.type = 'button';
+  const item = document.createElement('div');
   item.className = `media-tile video-card${selected ? ' selected' : ''}`;
+  item.tabIndex = 0;
   item.dataset.kind = 'video';
   item.setAttribute('role', 'checkbox');
   item.setAttribute('aria-checked', String(selected));
@@ -992,7 +992,7 @@ function videoTile(video: VideoCandidate): HTMLElement {
   }
 
   item.append(thumb, foot);
-  item.addEventListener('click', () => {
+  const toggle = (): void => {
     const nowSelected = !state.selectedVideos.has(video.url);
     if (nowSelected) state.selectedVideos.add(video.url);
     else state.selectedVideos.delete(video.url);
@@ -1000,6 +1000,12 @@ function videoTile(video: VideoCandidate): HTMLElement {
     item.setAttribute('aria-checked', String(nowSelected));
     check.textContent = nowSelected ? '✓' : '';
     updateControls();
+  };
+  item.addEventListener('click', toggle);
+  item.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    toggle();
   });
   return item;
 }
@@ -2030,6 +2036,10 @@ function bindEvents(): void {
       const enabled = changes[VIDEO_CAPTURE_KEY].newValue === true;
       if (!enabled && state.videoEnabled) {
         void applyVideoEnabled(false, state.videoProtocol);
+      } else if (enabled && !state.videoEnabled) {
+        void applyVideoEnabled(true, state.videoProtocol).then(() => {
+          if (!state.videosDiscovered) void discoverVideos();
+        });
       }
     }
   });

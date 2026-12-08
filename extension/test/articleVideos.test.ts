@@ -73,7 +73,11 @@ describe('文章内嵌视频', () => {
     expect(articleResultDetail({ ...summary, videos: null })).toBe('新增 1，图片 3');
     expect(articleResultMessage('已保存文章', summary)).toBe('已保存文章：新增 1，图片 3，视频 1');
     expect(
-      articleResultDetail({ ...summary, report: { ...report, accepted: 0, duplicates: 1 } }),
+      articleResultDetail({
+        ...summary,
+        report: { ...report, accepted: 0, duplicates: 1 },
+        videos: { articleExists: true, dispatched: 0, unsaved: 0 },
+      }),
     ).toBe('文章已存在');
   });
 

@@ -381,9 +381,7 @@ export function articleResultMessage(label: string, summary: ArticleSaveSummary,
 
 /** `articleResultMessage` 去掉「label：」前缀的部分，供标题与说明分开显示的提示卡使用 */
 export function articleResultDetail(summary: ArticleSaveSummary, joiner = '，'): string {
-  if (summary.videos?.articleExists || (summary.report.accepted === 0 && summary.report.duplicates > 0)) {
-    return '文章已存在';
-  }
+  if (summary.videos?.articleExists) return '文章已存在';
   const counts = articleCounts(summary).join(joiner);
   const probeNote = summary.probeFailed ? '，未附带视频（没探测到桌面端版本，可重试）' : '';
   return `${counts}${probeNote}`;
@@ -448,7 +446,13 @@ export async function captureArticleWithVideos(deps: ArticleFlowDeps): Promise<A
   if (!enabled) {
     const sent = await deps.sendArticle(article, page);
     if (!sent) return { kind: 'not_saved' };
-    return { kind: 'saved', ...sent, videos: null, probeFailed: protocol === null };
+    const articleExists = sent.report.accepted === 0 && sent.report.duplicates > 0;
+    return {
+      kind: 'saved',
+      ...sent,
+      videos: articleExists ? { articleExists: true, dispatched: 0, unsaved: 0 } : null,
+      probeFailed: protocol === null,
+    };
   }
 
   const prefetched = await prefetchArticleVideos(
