@@ -1267,7 +1267,7 @@ impl Fullfold {
             let raw_html = if has_source_html {
                 article_for_closure.html.clone()
             } else {
-                article::markdown_to_html(&rewritten)
+                String::new()
             };
             let snapshot = if !has_source_html {
                 String::new()

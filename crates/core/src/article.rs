@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ammonia::Builder;
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use url::Url;
 
 use crate::quiet_md;
@@ -226,12 +226,6 @@ pub(crate) fn sanitize_html(
     builder.clean(source_html).to_string()
 }
 
-/// Markdown 转 HTML，用于扩展没给 HTML 时的兜底。
-pub(crate) fn markdown_to_html(markdown: &str) -> String {
-    let mut out = String::new();
-    html::push_html(&mut out, Parser::new_ext(markdown, Options::all()));
-    out
-}
 
 /// 生成 Quiet DocxXML 片段与需要复制的资源文件。
 ///

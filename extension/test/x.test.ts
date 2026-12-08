@@ -7,6 +7,7 @@ import {
   expandXShowMore,
   extractXFromDocument,
   isXArticleDocument,
+  isXArticleUrl,
   isXDetailUrl,
   isXUrl,
   mergeXThread,
@@ -709,5 +710,187 @@ describe('B8 与其余收紧项', () => {
     expect(tweet.text).toContain('伪链接');
     expect(tweet.text).not.toContain('javascript:');
     expect(tweet.text).not.toContain('mailto:');
+  });
+});
+
+/* ================================================================== */
+/* 二轮：真实虚拟滚动（会卸载旧节点）与卡片域名                           */
+/* ================================================================== */
+
+describe('R2 虚拟滚动下的长串采集', () => {
+  const articleHtml = (opts: { id: string; handle?: string; text: string; fold?: boolean; extra?: string }): string => `
+    <article data-testid="tweet">
+      <div data-testid="User-Name"><span>${opts.handle ?? 'alice'}</span><span>@${(opts.handle ?? 'alice').replace(/^@/, '')}</span></div>
+      <a href="/${(opts.handle ?? 'alice').replace(/^@/, '')}/status/${opts.id}"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
+      <div data-testid="tweetText"><span id="t-${opts.id}">${opts.text}</span></div>
+      ${opts.fold ? `<a data-testid="tweet-text-show-more-link" href="/alice/status/${opts.id}">显示更多</a>` : ''}
+      ${opts.extra ?? ''}
+    </article>`;
+
+  function scrollEnv(doc: Document, onScroll: (round: number) => void, startY = 100) {
+    let y = startY;
+    let round = 0;
+    return {
+      scrollY: () => y,
+      scrollTo: (next: number) => {
+        y = next;
+        if (next !== startY) {
+          round += 1;
+          onScroll(round);
+        }
+      },
+      viewportHeight: () => 800,
+      sleep: async () => undefined,
+      get y() {
+        return y;
+      },
+      get round() {
+        return round;
+      },
+      doc,
+    };
+  }
+
+  it('主帖被卸载、只剩评论区时绝不偷换作者', async () => {
+    const doc = parse(
+      `<main id="tl">${articleHtml({ id: '1', text: '主帖' })}${articleHtml({ id: '2', text: '续帖' })}</main>`,
+    );
+    const tl = doc.querySelector('#tl')!;
+    const env = scrollEnv(doc, (round) => {
+      if (round === 1) tl.innerHTML = articleHtml({ id: '2', text: '续帖' });
+      if (round === 2) {
+        tl.innerHTML = articleHtml({ id: '9', handle: 'bob', text: '网友评论' }) + articleHtml({ id: '10', handle: 'bob', text: '另一条评论' });
+      }
+    });
+    const collected = await collectXThreadLive(doc, 'https://x.com/alice/status/1', env, { expandThread: true });
+    expect(collected.tweets.map((tweet) => tweet.id)).toEqual(['1', '2']);
+    expect(collected.meta.handle).toBe('@alice');
+    expect(collected.meta.count).toBe(2);
+    expect(collected.tweets.some((tweet) => tweet.text.includes('网友评论'))).toBe(false);
+  });
+
+  it('滚动末屏出现的折叠长帖当轮就地展开并写回完整正文', async () => {
+    const doc = parse(`<main id="tl">${articleHtml({ id: '1', text: '第一条' })}</main>`);
+    const tl = doc.querySelector('#tl')!;
+    const env = scrollEnv(doc, (round) => {
+      if (round !== 1) return;
+      tl.innerHTML = articleHtml({ id: '2', text: '第二条开头…', fold: true });
+      tl.querySelector('[data-testid="tweet-text-show-more-link"]')!.addEventListener('click', () => {
+        tl.querySelector('#t-2')!.textContent = '第二条开头…展开后完整的正文，长到足以被判定为真的展开成功。';
+      });
+    });
+    const collected = await collectXThreadLive(doc, 'https://x.com/alice/status/1', env, { expandThread: true });
+    expect(collected.expanded).toBe(1);
+    expect(collected.tweets).toHaveLength(2);
+    expect(collected.tweets[1].text).toContain('展开后完整的正文');
+  });
+
+  it('单屏只有 8 条、实际 31 条时仍准确报截断', async () => {
+    const all = Array.from({ length: 31 }, (_, index) =>
+      articleHtml({ id: String(index + 1), text: `第 ${index + 1} 条` }),
+    );
+    const doc = parse(`<main id="tl">${all.slice(0, 8).join('')}</main>`);
+    const tl = doc.querySelector('#tl')!;
+    let start = 0;
+    const env = scrollEnv(doc, () => {
+      start = Math.min(start + 6, all.length - 8);
+      tl.innerHTML = all.slice(start, start + 8).join('');
+    });
+    const collected = await collectXThreadLive(doc, 'https://x.com/alice/status/1', env, {
+      expandThread: true,
+      maxThread: 30,
+    });
+    expect(collected.tweets).toHaveLength(30);
+    expect(collected.truncated).toBe(true);
+    expect(collected.meta.notice).toContain('30 条上限');
+    expect(collected.tweets[29].text).toBe('第 30 条');
+    expect(collected.tweets.some((tweet) => tweet.text === '第 31 条')).toBe(false);
+  });
+
+  it('恰好 30 条、单屏 8 条时不误报截断', async () => {
+    const all = Array.from({ length: 30 }, (_, index) =>
+      articleHtml({ id: String(index + 1), text: `第 ${index + 1} 条` }),
+    );
+    const doc = parse(`<main id="tl">${all.slice(0, 8).join('')}</main>`);
+    const tl = doc.querySelector('#tl')!;
+    let start = 0;
+    const env = scrollEnv(doc, () => {
+      start = Math.min(start + 6, all.length - 8);
+      tl.innerHTML = all.slice(start, start + 8).join('');
+    });
+    const collected = await collectXThreadLive(doc, 'https://x.com/alice/status/1', env, {
+      expandThread: true,
+      maxThread: 30,
+    });
+    expect(collected.tweets).toHaveLength(30);
+    expect(collected.truncated).toBe(false);
+  });
+});
+
+describe('R2 卡片域名与引用内卡片', () => {
+  it('layoutLarge.media 卡片从 aria-label 取真实域名', () => {
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="User-Name"><span>Lonely</span><span>@Lonely__MH</span></div>
+        <a href="/Lonely__MH/status/2129102074310955359"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
+        <div data-testid="tweetText">2/6 本地跑起来很省显存。</div>
+        <div data-testid="card.wrapper">
+          <div data-testid="card.layoutLarge.media">
+            <a href="https://t.co/junHnI1xgS" aria-label="huggingface.co AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF · Hugging Face">
+              <img src="https://pbs.twimg.com/card_img/1/abc?format=jpg&amp;name=small" alt="">
+            </a>
+          </div>
+          <div data-testid="card.layoutLarge.detail">
+            <div><div><span>AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF · Hugging Face</span></div></div>
+            <div><div><span>本地就能跑的量化版本。</span></div></div>
+          </div>
+        </div>
+      </article>`);
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/Lonely__MH/status/2129102074310955359')!;
+    expect(tweet.card).toMatchObject({
+      domain: 'huggingface.co',
+      title: 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF · Hugging Face',
+      description: '本地就能跑的量化版本。',
+    });
+    const article = extractXFromDocument('https://x.com/Lonely__MH/status/2129102074310955359', 'Lonely / X', doc)!;
+    expect(article.markdown).not.toContain('> **t.co**');
+    expect(article.markdown).toContain('> **huggingface.co**');
+  });
+
+  it('引用推内的外链卡片留在引用块里，且封面不重复', () => {
+    const cover = 'https://pbs.twimg.com/card_img/2/quote?format=jpg&name=small';
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="User-Name"><span>Alex</span><span>@alex_notes</span></div>
+        <a href="/alex_notes/status/9"><time datetime="2026-12-08T02:00:00Z">12月8日</time></a>
+        <div data-testid="tweetText">主帖正文。</div>
+        <div role="link" tabindex="0">
+          <div data-testid="User-Name"><span>Design Weekly</span><span>@design_weekly</span></div>
+          <a href="/design_weekly/status/31"><time datetime="2026-12-07T01:00:00Z">12月7日</time></a>
+          <div data-testid="tweetText">引用正文。</div>
+          <a href="https://github.com/x/y" data-testid="card.wrapper">
+            <div><div><span>github.com</span></div></div>
+            <div><div><span>引用里的卡片</span></div></div>
+            <img src="${cover}" alt="">
+          </a>
+        </div>
+      </article>`);
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alex_notes/status/9')!;
+    expect(tweet.card).toBeNull();
+    expect(tweet.quote?.card).toMatchObject({ domain: 'github.com', title: '引用里的卡片' });
+    expect(tweet.quote?.images.some((image) => image.url.includes('card_img/2/quote'))).toBe(false);
+
+    const article = extractXFromDocument('https://x.com/alex_notes/status/9', 'Alex / X', doc)!;
+    const lines = article.markdown.split('\n');
+    const quoteStart = lines.findIndex((line) => line.startsWith('> **引用 Design Weekly'));
+    expect(quoteStart).toBeGreaterThanOrEqual(0);
+    expect(lines.slice(quoteStart).join('\n')).toContain('> **github.com**');
+    expect(lines.slice(quoteStart).join('\n')).toContain('引用里的卡片');
+  });
+
+  it('长文章地址判定不再被 query 误伤', () => {
+    expect(isXArticleUrl('https://x.com/alice/article/1')).toBe(true);
+    expect(isXArticleUrl('https://x.com/i/article/1')).toBe(true);
+    expect(isXArticleUrl('https://x.com/alice/status/1?ref=/article/2')).toBe(false);
   });
 });

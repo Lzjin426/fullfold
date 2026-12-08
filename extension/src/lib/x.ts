@@ -49,6 +49,8 @@ export interface XQuotedTweet {
   author: string | null;
   text: string;
   images: XImage[];
+  /** 引用推自带的链接卡片，必须留在引用块里，不能混成主帖卡片。 */
+  card?: XLinkCard | null;
 }
 
 export interface XTweet {
@@ -130,7 +132,11 @@ export function xHandleFromUrl(url: string): string | null {
 }
 
 export function isXArticleUrl(url: string): boolean {
-  return /\/(?:i\/)?articles?\//.test(url);
+  try {
+    return /\/(?:i\/)?articles?\//.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
 }
 
 /** 页面本体是不是 X 长文章（X Articles）。 */
@@ -287,6 +293,14 @@ function firstOutside(root: Element, selector: string, exclude: Element | null):
   return null;
 }
 
+/** 引用块之外的 status 链接：定位主帖时用，避免把引用里的帖子当成主帖。 */
+function statusLinksOutsideQuote(article: Element): string[] {
+  const quoteRoot = findQuoteRoot(article);
+  return Array.from(article.querySelectorAll('a[href*="/status/"]'))
+    .filter((anchor) => !quoteRoot || !quoteRoot.contains(anchor))
+    .map((anchor) => anchor.getAttribute('href') ?? '');
+}
+
 function parseAuthor(scope: Element | null): { displayName: string | null; handle: string | null } {
   if (!scope) return { displayName: null, handle: null };
   const raw = text(scope).replace(/\s+/g, ' ');
@@ -325,7 +339,8 @@ function findQuoteRoot(article: Element): Element | null {
     if (candidate.querySelectorAll('[data-testid="User-Name"]').length > 1) continue;
     const hasText = Boolean(candidate.querySelector('[data-testid="tweetText"]'));
     const hasMedia = Boolean(candidate.querySelector('img[src*="pbs.twimg.com/media/"]'));
-    if (!hasText && !hasMedia) continue;
+    const hasCard = Boolean(candidate.querySelector('[data-testid="card.wrapper"]'));
+    if (!hasText && !hasMedia && !hasCard) continue;
     return candidate;
   }
   return null;
@@ -336,7 +351,10 @@ function parseQuotedTweet(quoteRoot: Element, baseUrl: string): XQuotedTweet {
   const author = displayName && handle ? `${displayName} (${handle})` : handle ?? displayName;
   const textNodes = Array.from(quoteRoot.querySelectorAll('[data-testid="tweetText"]'));
   const body = collapse(textNodes.map((node) => inlineMarkdown(node, baseUrl)).join('\n\n'));
-  return { author, text: body, images: collectImages(quoteRoot, baseUrl) };
+  const card = parseLinkCard(quoteRoot, null, baseUrl);
+  // 卡片封面已经由卡片自己渲染，别再当普通配图重复塞一遍
+  const images = collectImages(quoteRoot, baseUrl).filter((image) => image.url !== card?.image);
+  return { author, text: body, images, card };
 }
 
 /** 按「块」而不是源码换行取文本：React 渲染的真实卡片里经常全是 span，没有 \n。 */
@@ -359,10 +377,25 @@ function cardTextLines(root: Element): string[] {
     .filter(Boolean);
 }
 
+/** 从卡片链接的 `aria-label`（如「huggingface.co Repo · Hugging Face」）里取真实展示域名。 */
+function domainFromAriaLabel(root: Element): string | null {
+  const anchor = root.closest('a[aria-label]') ?? root.querySelector('a[aria-label]');
+  const label = anchor?.getAttribute('aria-label') ?? '';
+  for (const token of label.split(/\s+/)) {
+    const host = token
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '')
+      .replace(/^www\./i, '')
+      .toLowerCase();
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host) && host !== 't.co') return host;
+  }
+  return null;
+}
+
 function parseLinkCard(article: Element, quoteRoot: Element | null, baseUrl: string): XLinkCard | null {
   const root =
-    article.querySelector('[data-testid="card.wrapper"]') ??
-    article.querySelector('[data-testid="card.layoutLarge.media"]')?.closest('[data-testid="card.wrapper"]') ??
+    firstOutside(article, '[data-testid="card.wrapper"]', quoteRoot) ??
+    firstOutside(article, '[data-testid="card.layoutLarge.media"]', quoteRoot)?.closest('[data-testid="card.wrapper"]') ??
     null;
   if (!root) return null;
   // 引用推文自己的卡片归引用块，绝不混进主帖
@@ -378,9 +411,10 @@ function parseLinkCard(article: Element, quoteRoot: Element | null, baseUrl: str
   }
   const lines = cardTextLines(root);
   const looksLikeHost = (line: string): boolean => /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(line);
-  // 真实卡片链接常被包成 t.co，展示出来的站点域名才是用户想看的
-  if (domain === 't.co') {
-    domain = lines.find(looksLikeHost) ?? domain;
+  // 真实卡片链接常被包成 t.co，展示出来的站点域名才是用户想看的。
+  // layoutLarge.media 卡片连域名节点都没有，只能从链接的 aria-label 里取第一个域名。
+  if (!domain || domain === 't.co') {
+    domain = lines.find(looksLikeHost) ?? domainFromAriaLabel(root) ?? domain;
   }
   if (lines.length > 0 && looksLikeHost(lines[0])) lines.shift();
   if (domain && lines[0] === domain) lines.shift();
@@ -467,11 +501,11 @@ export function orderXThread(
   if (articles.length === 0) return { mainIndex: -1, entries: [] };
   let mainIndex = 0;
   if (statusId) {
+    // 只认引用块之外的 status 链接：否则引用别人的帖子可能被误当成主帖
     const found = articles.findIndex((article) =>
-      Array.from(article.querySelectorAll('a[href*="/status/"]')).some((a) => {
-        const href = a.getAttribute('href') ?? '';
-        return new RegExp(`/status/${statusId}(?:[?#/]|$)`).test(href);
-      }),
+      statusLinksOutsideQuote(article).some((href) =>
+        new RegExp(`/status/${statusId}(?:[?#/]|$)`).test(href),
+      ),
     );
     if (found >= 0) mainIndex = found;
   }
@@ -498,11 +532,12 @@ export function mergeXThread(
   collected: XTweet[],
   batch: XTweet[],
   max = X_MAX_THREAD,
-): { list: XTweet[]; added: number; updated: number } {
+): { list: XTweet[]; added: number; updated: number; overflow: boolean } {
   const list = collected.slice();
   const indexByKey = new Map(list.map((tweet, index) => [xTweetKey(tweet), index]));
   let added = 0;
   let updated = 0;
+  let overflow = false;
   for (const tweet of batch) {
     const key = xTweetKey(tweet);
     const at = indexByKey.get(key);
@@ -518,12 +553,16 @@ export function mergeXThread(
       }
       continue;
     }
-    if (list.length >= max) break;
+    if (list.length >= max) {
+      // 还有没收录的新推文放不下：这就是真正的截断，不能只看单屏 DOM 条数
+      overflow = true;
+      break;
+    }
     indexByKey.set(key, list.length);
     list.push(tweet);
     added += 1;
   }
-  return { list, added, updated };
+  return { list, added, updated, overflow };
 }
 
 /** 轻滚采集的停止条件：到上限，或连续两轮没有新增同作者推文。 */
@@ -551,6 +590,12 @@ function renderQuote(quote: XQuotedTweet): string {
   if (quote.text) {
     lines.push('>');
     for (const line of quote.text.split('\n')) lines.push(`> ${line}`.trimEnd());
+  }
+  if (quote.card) {
+    lines.push('>');
+    for (const line of renderCard(quote.card).split('\n')) {
+      lines.push(`> ${line.replace(/^> ?/, '')}`.trimEnd());
+    }
   }
   for (const image of quote.images) {
     lines.push('>');
@@ -639,7 +684,9 @@ function isSemanticBlock(el: Element): boolean {
   if (SEMANTIC_BLOCK_TAGS.has(el.tagName)) return true;
   if (/^H[1-6]$/.test(el.tagName)) return true;
   if (el.matches('article[data-testid="tweet"]')) return true;
-  return el.matches('[data-testid="quoteTweet"]');
+  if (el.matches('[data-testid="quoteTweet"]')) return true;
+  if (el.matches('[role="link"]') && el.querySelector('[data-testid="tweetText"]')) return true;
+  return el.tagName === 'P';
 }
 
 /**
@@ -821,13 +868,18 @@ function toExtracted(input: {
 /* 静态入口（屏幕里已有的内容）                                          */
 /* ------------------------------------------------------------------ */
 
-function threadMeta(tweets: XTweet[], kind: XPageKind, truncated: boolean): XMeta {
+function threadMeta(
+  tweets: XTweet[],
+  kind: XPageKind,
+  truncated: boolean,
+  max = X_MAX_THREAD,
+): XMeta {
   return {
     kind,
     count: tweets.length,
     truncated,
     notice: truncated
-      ? `该长串超过 ${X_MAX_THREAD} 条上限，已保存前 ${X_MAX_THREAD} 条同作者推文，其余可在原帖继续查看。`
+      ? `该长串超过 ${max} 条上限，已保存前 ${max} 条同作者推文，其余可在原帖继续查看。`
       : undefined,
     handle: tweets[0]?.handle ?? null,
   };
@@ -850,10 +902,11 @@ export function buildXThreadArticle(
       seen.add(image.url);
       images.push(image);
     }
-    const cardImage = tweet.card?.image;
-    if (cardImage && !seen.has(cardImage)) {
+    for (const card of [tweet.card, tweet.quote?.card]) {
+      const cardImage = card?.image;
+      if (!cardImage || seen.has(cardImage)) continue;
       seen.add(cardImage);
-      images.push({ url: cardImage, alt: tweet.card?.title ?? '' });
+      images.push({ url: cardImage, alt: card?.title ?? '' });
     }
   }
 
@@ -910,7 +963,7 @@ export function extractXFromDocument(
 
   const truncated = total > max;
   const kind: XPageKind = total > 1 ? 'thread' : 'post';
-  return buildXThreadArticle(pageUrl, pageTitle, tweets, threadMeta(tweets, kind, truncated));
+  return buildXThreadArticle(pageUrl, pageTitle, tweets, threadMeta(tweets, kind, truncated, max));
 }
 
 /** X 页面找不到正文时的中文兜底提示（未登录 / 登录墙 / 列表页 / 还没渲染出来）。 */
@@ -958,11 +1011,15 @@ function showMoreLinks(article: Element): HTMLElement[] {
     if (quoteRoot && quoteRoot.contains(el)) continue;
     if (out.some((parent) => parent.contains(el))) continue;
     const html = el as HTMLElement;
+    // 自身或后代带链接的按钮一律不点，避免把页面导航走
+    if (html.querySelector('a[href]')) continue;
     if (html.matches('[data-testid="tweet-text-show-more-link"]')) {
-      // 展开链接自身常常指向本推文（相对路径），允许；指向站外或非推文路径就跳过。
+      // 展开链接自身常常指向本推文（相对路径），允许；站外（含 //evil.com）或非 X 域名就跳过。
       const anchor = html.closest('a[href]');
-      const href = anchor?.getAttribute('href') ?? '';
-      if (href && !/^(?:\/|https?:\/\/(?:www\.)?(?:x|twitter)\.com\/)/i.test(href)) continue;
+      if (anchor) {
+        const href = absolutize(anchor.getAttribute('href'), 'https://x.com');
+        if (!href || !isXUrl(href)) continue;
+      }
       out.push(html);
       continue;
     }
@@ -999,26 +1056,60 @@ export async function expandXShowMore(
   return opened;
 }
 
-/** 主帖下方第一条非同作者推文即长串边界。 */
+/** 从当前 DOM 取出「锁定作者」的连续长串节点：主帖上方同作者父推文 + 主帖 + 下方连续同作者。 */
+function threadSlice(
+  doc: Document,
+  statusId: string | null,
+  expectedHandle: string | null,
+): { elements: Element[]; boundary: boolean } {
+  const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
+  if (articles.length === 0 || !expectedHandle) return { elements: [], boundary: true };
+
+  let mainIndex = -1;
+  if (statusId) {
+    mainIndex = articles.findIndex((article) =>
+      statusLinksOutsideQuote(article).some((href) =>
+        new RegExp(`/status/${statusId}(?:[?#/]|$)`).test(href),
+      ),
+    );
+  }
+  if (mainIndex < 0) {
+    // 主帖已被虚拟滚动卸载：只信外层锁定的作者，绝不按 articles[0] 重新推断。
+    // 如果连当前首条都不是同作者，说明已经滑进评论区，立刻收束。
+    if (!sameAuthor(authorOfArticle(articles[0]), expectedHandle)) {
+      return { elements: [], boundary: true };
+    }
+    mainIndex = 0;
+  }
+
+  const elements: Element[] = [articles[mainIndex]];
+  for (let i = mainIndex - 1; i >= 0; i -= 1) {
+    if (!sameAuthor(authorOfArticle(articles[i]), expectedHandle)) break;
+    elements.unshift(articles[i]);
+  }
+  for (let i = mainIndex + 1; i < articles.length; i += 1) {
+    if (!sameAuthor(authorOfArticle(articles[i]), expectedHandle)) {
+      return { elements, boundary: true };
+    }
+    elements.push(articles[i]);
+  }
+  return { elements, boundary: false };
+}
+
+/** 主帖下方第一条非同作者推文即长串边界；作者句柄由调用方锁定。 */
 function contiguousThread(
   doc: Document,
   baseUrl: string,
   statusId: string | null,
-): { tweets: XTweet[]; boundary: boolean; handle: string | null } {
-  const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
-  if (articles.length === 0) return { tweets: [], boundary: true, handle: null };
-  const { mainIndex } = orderXThread(articles, statusId, Number.MAX_SAFE_INTEGER);
-  if (mainIndex < 0) return { tweets: [], boundary: true, handle: null };
-  const handle = authorOfArticle(articles[mainIndex]);
+  expectedHandle: string | null,
+): { tweets: XTweet[]; boundary: boolean } {
+  const slice = threadSlice(doc, statusId, expectedHandle);
   const tweets: XTweet[] = [];
-  for (let i = mainIndex; i < articles.length; i += 1) {
-    if (!sameAuthor(authorOfArticle(articles[i]), handle)) {
-      return { tweets, boundary: true, handle };
-    }
-    const parsed = parseXTweet(articles[i], baseUrl);
+  for (const element of slice.elements) {
+    const parsed = parseXTweet(element, baseUrl);
     if (parsed) tweets.push(parsed);
   }
-  return { tweets, boundary: false, handle };
+  return { tweets, boundary: slice.boundary };
 }
 
 /**
@@ -1044,22 +1135,24 @@ export async function collectXThreadLive(
 
   const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
   const ordered = orderXThread(articles, statusId, Number.MAX_SAFE_INTEGER);
+  // 外层锁定一次作者：之后无论 DOM 怎么回收，都不再重新推断
   const handle = ordered.entries.length > 0 ? authorOfArticle(ordered.entries[0]) : null;
 
   let list: XTweet[] = [];
   let expanded = 0;
   let scrolled = false;
   let truncated = false;
+  let boundary = false;
 
   const seedFromDom = (): { tweets: XTweet[]; boundary: boolean } => {
     if (!handle) return { tweets: [], boundary: true };
-    return contiguousThread(doc, baseUrl, statusId);
+    return contiguousThread(doc, baseUrl, statusId, handle);
   };
 
-  const applyBatch = (batch: XTweet[]): { added: number; updated: number } => {
+  const applyBatch = (batch: XTweet[]): { added: number; updated: number; overflow: boolean } => {
     const merged = mergeXThread(list, batch, max);
     list = merged.list;
-    return { added: merged.added, updated: merged.updated };
+    return { added: merged.added, updated: merged.updated, overflow: merged.overflow };
   };
 
   try {
@@ -1070,7 +1163,7 @@ export async function collectXThreadLive(
       onProgress?.({ stage: 'done', count: list.length, truncated: false });
       return {
         tweets: list,
-        meta: threadMeta(list, 'post', false),
+        meta: threadMeta(list, 'post', false, max),
         expanded: 0,
         scrolled: false,
         truncated: false,
@@ -1080,61 +1173,72 @@ export async function collectXThreadLive(
     // 先展开屏幕里已有的同作者推文，再建 seed，避免「展开后正文被去重丢弃」
     if (canExpand && handle) {
       onProgress?.({ stage: 'expand', count: ordered.entries.length, truncated: false });
-      const entries = ordered.entries.filter((entry) => sameAuthor(authorOfArticle(entry), handle));
-      expanded = await expandXShowMore(entries, env);
+      expanded = await expandXShowMore(
+        ordered.entries.filter((entry) => sameAuthor(authorOfArticle(entry), handle)),
+        env,
+      );
     }
 
     const seed = seedFromDom();
-    applyBatch(seed.tweets);
+    const first = applyBatch(seed.tweets);
+    truncated = first.overflow || seed.tweets.length > max;
+    boundary = seed.boundary;
     let idleRounds = 0;
-    let boundary = seed.boundary;
-
-    if (seed.tweets.length > max) truncated = true;
+    // 已经收满 30 条时再给一次探查机会，用来区分「恰好 30 条」和「超过 30 条」
+    let probeUsed = false;
 
     for (let round = 0; round < 18 && canExpand; round += 1) {
-      if (!detail) break;
       if (boundary) break;
       if (list.length >= max) {
-        truncated = seedFromDom().tweets.length > max || truncated;
+        if (truncated || probeUsed) break;
+        probeUsed = true;
+      } else if (shouldStopXScroll({ count: list.length, max, idleRounds })) {
         break;
       }
-      if (shouldStopXScroll({ count: list.length, max, idleRounds })) break;
 
       const step = Math.max(240, Math.round(env.viewportHeight() * 0.85));
       env.scrollTo(env.scrollY() + step);
       scrolled = true;
       await env.sleep(420);
 
-      const next = seedFromDom();
-      boundary = next.boundary;
-      if (next.tweets.length > max) truncated = true;
-      const merged = applyBatch(next.tweets);
-      // 新一轮滚动出来的折叠长帖也要顺手展开，下轮再把完整正文替换进来
-      if (canExpand && next.tweets.length < max) {
-        const freshArticles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]')).filter(
-          (article) => sameAuthor(authorOfArticle(article), handle),
-        );
-        await expandXShowMore(freshArticles, env);
+      // 先按锁定作者取出当前连续长串范围内的节点，只在这批节点里展开，绝不点评论区
+      const fresh = threadSlice(doc, statusId, handle);
+      boundary = fresh.boundary;
+      let roundExpanded = 0;
+      if (fresh.elements.length > 0 && fresh.elements.length <= max) {
+        roundExpanded = await expandXShowMore(fresh.elements, env);
       }
-      idleRounds = merged.added === 0 && merged.updated === 0 ? idleRounds + 1 : 0;
+      if (roundExpanded > 0) {
+        expanded += roundExpanded;
+        // 展开后重新解析，完整正文这一轮就写回，而不是等下一轮甚至丢掉
+        const reseeded = seedFromDom();
+        boundary = reseeded.boundary;
+        const merged = applyBatch(reseeded.tweets);
+        truncated = truncated || merged.overflow || reseeded.tweets.length > max;
+        idleRounds = merged.added === 0 && merged.updated === 0 ? idleRounds + 1 : 0;
+      } else {
+        const merged = applyBatch(seedFromDom().tweets);
+        truncated = truncated || merged.overflow;
+        idleRounds = merged.added === 0 && merged.updated === 0 ? idleRounds + 1 : 0;
+      }
+      const current = seedFromDom();
+      if (current.tweets.length > max) truncated = true;
       onProgress?.({ stage: 'collect', count: list.length, truncated });
     }
-
   } finally {
     // 即时滚动恢复，smooth 会在回程半路被打断
     env.scrollTo(startY);
   }
 
-  if (detail && seedFromDom().tweets.length > max) truncated = true;
+  if (detail && threadSlice(doc, statusId, handle).elements.length > max) truncated = true;
   const visible = list.slice(0, max);
-  const truncatedFinal = truncated;
-  onProgress?.({ stage: 'done', count: visible.length, truncated: truncatedFinal });
+  onProgress?.({ stage: 'done', count: visible.length, truncated });
   return {
     tweets: visible,
-    meta: threadMeta(visible, visible.length > 1 ? 'thread' : 'post', truncatedFinal),
+    meta: threadMeta(visible, visible.length > 1 ? 'thread' : 'post', truncated, max),
     expanded,
     scrolled,
-    truncated: truncatedFinal,
+    truncated,
   };
 }
 

@@ -443,7 +443,9 @@ function renderXPanel(): void {
   const stage = xStageText(state.xProgress, state.xKind);
   els.xDesc.textContent = stage ?? X_DESC[state.xKind];
   const count = state.xProgress?.count ?? 0;
-  els.xCount.textContent = stage && count > 0 ? `${count} 条` : '';
+  // 长文章只有一篇，不显示生硬的「1 条」
+  const showCount = stage !== null && count > 0 && state.xKind !== 'article';
+  els.xCount.textContent = showCount ? `${count} 条` : '';
   els.xProgress.classList.toggle('hidden', !state.xProgress);
   els.xProgressFill.style.width = `${xProgressWidth(state.xProgress)}%`;
 }
@@ -1217,12 +1219,14 @@ async function handleSaveArticle(): Promise<void> {
         truncated: article.xMeta.truncated,
       };
       renderXPanel();
-    } else if (outcome === 'failed') {
-      // 发送失败不留下 100% 假完成
+    } else if (outcome !== 'saved') {
+      // 发送失败或进了离线队列，都不把面板卡在中间进度条上
       state.xProgress = null;
       renderXPanel();
     }
   } catch (error) {
+    state.xProgress = null;
+    renderXPanel();
     failWith(error);
   } finally {
     setBusy(false);
