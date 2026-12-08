@@ -578,7 +578,7 @@ impl AppView {
                     div()
                         .text_size(px(11.5))
                         .text_color(hsla(38. / 360., 0.85, 0.42, 1.))
-                        .child("全局捕获快捷键 Ctrl+Alt+V 被其他应用占用，网页剪藏快捷键暂不可用；关闭占用它的应用后重启 Fullfold 即可恢复。"),
+                        .child("全局捕获快捷键暂不可用：Ctrl+Alt+V 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。"),
                 )
             });
 

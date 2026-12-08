@@ -81,6 +81,18 @@ impl InspectorState {
     }
 }
 
+/// 剪藏里「阅读栏在展示某篇文章、选中态却为空」时，是否要把选中补回那篇文章。
+///
+/// 只描述规则；真正写 `selection` 与触发 `load_selection` 由 `AppView` 完成。
+/// 触发场景：列表刷新（clear-on-apply）后选中被刷掉、`Esc` 清过选区。
+pub(crate) fn needs_reader_selection(
+    space: AppSpace,
+    selection_empty: bool,
+    has_reader_article: bool,
+) -> bool {
+    space == AppSpace::Clips && selection_empty && has_reader_article
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,5 +198,25 @@ mod tests {
         assert!(!state.gallery_open(), "截图摆位不应改写用户偏好");
         state.force_open(false);
         assert!(state.collapsed());
+    }
+
+    #[test]
+    fn clips_reader_selects_when_selection_was_lost() {
+        assert!(needs_reader_selection(AppSpace::Clips, true, true));
+    }
+
+    #[test]
+    fn reader_selection_not_needed_when_already_selected() {
+        assert!(!needs_reader_selection(AppSpace::Clips, false, true));
+    }
+
+    #[test]
+    fn reader_selection_not_needed_without_reader_article() {
+        assert!(!needs_reader_selection(AppSpace::Clips, true, false));
+    }
+
+    #[test]
+    fn gallery_never_falls_back_to_clip_reader() {
+        assert!(!needs_reader_selection(AppSpace::Gallery, true, true));
     }
 }

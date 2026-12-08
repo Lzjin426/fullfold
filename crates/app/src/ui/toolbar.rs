@@ -240,7 +240,9 @@ impl AppView {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.list_handle.scroll_to_item(0, ScrollStrategy::Top);
                         cx.notify();
-                    })),
+                    }))
+                    // 同排胶囊一并挡住下层：点标题只滚回顶部，不清选中。
+                    .occlude(),
             );
         }
 
@@ -248,6 +250,8 @@ impl AppView {
             div()
                 .flex_1()
                 .h_full()
+                // 中间空白：拖拽与滚轮照旧，但点击不穿透到画廊清选中。
+                .block_mouse_except_scroll()
                 .window_control_area(WindowControlArea::Drag),
         );
 
