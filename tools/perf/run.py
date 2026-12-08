@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""Fullfold 性能基准一键复现入口（Windows）。
+"""Fullfold 性能基准一键复现入口（Windows / macOS）。
 
 用法：
-    python tools/perf/run.py --mode smoke          # 千级快速验证
-    python tools/perf/run.py --mode full           # 万级完整基准
+    python3 tools/perf/run.py --mode smoke          # 千级快速验证
+    python3 tools/perf/run.py --mode full           # 万级完整基准
 
-脚本只写仓库外的证据目录（默认 C:/temp/fullfold-evidence/perf-bench），
-启动 GUI 时把 APPDATA / LOCALAPPDATA 指向隔离目录，并用 FULLFOLD_DEMO_LIB
-打开合成库，绝不触碰用户正式库与 %APPDATA%\\fullfold / %APPDATA%\\tuxia 设置。
+脚本只写仓库外的证据目录（Windows 默认 C:/temp/fullfold-evidence/perf-bench，
+macOS 默认 /tmp/fullfold-evidence/perf-bench），启动 GUI 时把配置目录指向隔离目录，
+并用 FULLFOLD_DEMO_LIB 打开合成库，绝不触碰用户正式库与真实应用设置。
 """
 
 from __future__ import annotations
 
 import argparse
 import ctypes
-import ctypes.wintypes as wt
 import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -26,94 +26,255 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+if not (IS_WIN or IS_MAC):
+    raise SystemExit(f"暂不支持当前平台：{sys.platform}（仅支持 Windows / macOS）")
+
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUT = Path("C:/temp/fullfold-evidence/perf-bench")
-BIN = ROOT / "target" / "release" / "fullfold.exe"
+DEFAULT_OUT = (
+    Path("C:/temp/fullfold-evidence/perf-bench")
+    if IS_WIN
+    else Path("/tmp/fullfold-evidence/perf-bench")
+)
+BIN = ROOT / "target" / "release" / ("fullfold.exe" if IS_WIN else "fullfold")
+PERF_BENCH_BIN = (
+    ROOT / "target" / "release" / "examples" / ("perf_bench.exe" if IS_WIN else "perf_bench")
+)
 
 MODES = {
     "smoke": {"items": 1000, "reps": 10, "ingest_images": 10, "scroll_steps": 240},
     "full": {"items": 10000, "reps": 20, "ingest_images": 50, "scroll_steps": 600},
 }
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
-psapi = ctypes.windll.psapi
-gdi32 = ctypes.windll.gdi32
+if IS_WIN:
+    import ctypes.wintypes as wt
 
-# 声明 per-monitor DPI 感知：否则 user32 返回逻辑坐标，而 GPUI 窗口按物理像素
-# 接收 WM_MOUSEWHEEL，滚轮会落到错误的位置。
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except Exception:
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    psapi = ctypes.windll.psapi
+    gdi32 = ctypes.windll.gdi32
+
+    # 声明 per-monitor DPI 感知：否则 user32 返回逻辑坐标，而 GPUI 窗口按物理像素
+    # 接收 WM_MOUSEWHEEL，滚轮会落到错误的位置。
     try:
-        user32.SetProcessDPIAware()
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
-        pass
+        try:
+            user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
-SIZE_T = ctypes.c_size_t
-DWORD = wt.DWORD
-HWND = wt.HWND
+    SIZE_T = ctypes.c_size_t
+    DWORD = wt.DWORD
+    HWND = wt.HWND
 
+    class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+        _fields_ = [
+            ("cb", DWORD),
+            ("PageFaultCount", DWORD),
+            ("PeakWorkingSetSize", SIZE_T),
+            ("WorkingSetSize", SIZE_T),
+            ("QuotaPeakPagedPoolUsage", SIZE_T),
+            ("QuotaPagedPoolUsage", SIZE_T),
+            ("QuotaPeakNonPagedPoolUsage", SIZE_T),
+            ("QuotaNonPagedPoolUsage", SIZE_T),
+            ("PagefileUsage", SIZE_T),
+            ("PeakPagefileUsage", SIZE_T),
+            ("PrivateUsage", SIZE_T),
+        ]
 
-class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
-    _fields_ = [
-        ("cb", DWORD),
-        ("PageFaultCount", DWORD),
-        ("PeakWorkingSetSize", SIZE_T),
-        ("WorkingSetSize", SIZE_T),
-        ("QuotaPeakPagedPoolUsage", SIZE_T),
-        ("QuotaPagedPoolUsage", SIZE_T),
-        ("QuotaPeakNonPagedPoolUsage", SIZE_T),
-        ("QuotaNonPagedPoolUsage", SIZE_T),
-        ("PagefileUsage", SIZE_T),
-        ("PeakPagefileUsage", SIZE_T),
-        ("PrivateUsage", SIZE_T),
+    kernel32.OpenProcess.argtypes = [DWORD, wt.BOOL, DWORD]
+    kernel32.OpenProcess.restype = wt.HANDLE
+    kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+    kernel32.TerminateProcess.restype = wt.BOOL
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+    kernel32.CloseHandle.restype = wt.BOOL
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wt.HANDLE,
+        ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),
+        DWORD,
     ]
+    psapi.GetProcessMemoryInfo.restype = wt.BOOL
+    user32.PostMessageW.argtypes = [HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    user32.PostMessageW.restype = wt.BOOL
+    user32.GetClientRect.argtypes = [HWND, ctypes.POINTER(wt.RECT)]
+    user32.GetClientRect.restype = wt.BOOL
+    user32.ClientToScreen.argtypes = [HWND, ctypes.POINTER(wt.POINT)]
+    user32.ClientToScreen.restype = wt.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [HWND, ctypes.POINTER(DWORD)]
+    user32.GetWindowThreadProcessId.restype = DWORD
+    user32.GetWindowTextW.argtypes = [HWND, wt.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.EnumWindows.restype = wt.BOOL
+    user32.GetDC.argtypes = [HWND]
+    user32.GetDC.restype = wt.HDC
+    user32.ReleaseDC.argtypes = [HWND, wt.HDC]
+    gdi32.GetDeviceCaps.argtypes = [wt.HDC, ctypes.c_int]
+    gdi32.GetDeviceCaps.restype = ctypes.c_int
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+    user32.GetCursorPos.restype = wt.BOOL
+    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    user32.SetCursorPos.restype = wt.BOOL
+    user32.SetForegroundWindow.argtypes = [HWND]
+    user32.SetForegroundWindow.restype = wt.BOOL
+    user32.GetForegroundWindow.restype = HWND
+    user32.ShowWindow.argtypes = [HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wt.BOOL
+    user32.SetWindowPos.argtypes = [HWND, HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+    user32.SetWindowPos.restype = wt.BOOL
+    user32.AttachThreadInput.argtypes = [DWORD, DWORD, wt.BOOL]
+    user32.AttachThreadInput.restype = wt.BOOL
+    kernel32.GetCurrentThreadId.restype = DWORD
+    user32.mouse_event.argtypes = [DWORD, DWORD, DWORD, DWORD, ctypes.c_size_t]
+else:
+    _libsystem = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    _libsystem.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    _libsystem.proc_pid_rusage.restype = ctypes.c_int
+    _MAC_RUSAGE_INFO_V4 = 4
+    _MAC_RUSAGE_BUF_LEN = 384
+    _MAC_RESIDENT_OFFSET = 64
+    _MAC_PHYS_FOOTPRINT_OFFSET = 72
+    _MAC_HELPER_BIN: Path | None = None
 
+    MAC_HELPER_SWIFT = r"""
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
 
-kernel32.OpenProcess.argtypes = [DWORD, wt.BOOL, DWORD]
-kernel32.OpenProcess.restype = wt.HANDLE
-kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
-kernel32.TerminateProcess.restype = wt.BOOL
-kernel32.CloseHandle.argtypes = [wt.HANDLE]
-kernel32.CloseHandle.restype = wt.BOOL
-psapi.GetProcessMemoryInfo.argtypes = [
-    wt.HANDLE,
-    ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),
-    DWORD,
-]
-psapi.GetProcessMemoryInfo.restype = wt.BOOL
-user32.PostMessageW.argtypes = [HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-user32.PostMessageW.restype = wt.BOOL
-user32.GetClientRect.argtypes = [HWND, ctypes.POINTER(wt.RECT)]
-user32.GetClientRect.restype = wt.BOOL
-user32.ClientToScreen.argtypes = [HWND, ctypes.POINTER(wt.POINT)]
-user32.ClientToScreen.restype = wt.BOOL
-user32.GetWindowThreadProcessId.argtypes = [HWND, ctypes.POINTER(DWORD)]
-user32.GetWindowThreadProcessId.restype = DWORD
-user32.GetWindowTextW.argtypes = [HWND, wt.LPWSTR, ctypes.c_int]
-user32.GetWindowTextW.restype = ctypes.c_int
-user32.EnumWindows.restype = wt.BOOL
-user32.GetDC.argtypes = [HWND]
-user32.GetDC.restype = wt.HDC
-user32.ReleaseDC.argtypes = [HWND, wt.HDC]
-gdi32.GetDeviceCaps.argtypes = [wt.HDC, ctypes.c_int]
-gdi32.GetDeviceCaps.restype = ctypes.c_int
-user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
-user32.GetCursorPos.restype = wt.BOOL
-user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-user32.SetCursorPos.restype = wt.BOOL
-user32.SetForegroundWindow.argtypes = [HWND]
-user32.SetForegroundWindow.restype = wt.BOOL
-user32.GetForegroundWindow.restype = HWND
-user32.ShowWindow.argtypes = [HWND, ctypes.c_int]
-user32.ShowWindow.restype = wt.BOOL
-user32.SetWindowPos.argtypes = [HWND, HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
-user32.SetWindowPos.restype = wt.BOOL
-user32.AttachThreadInput.argtypes = [DWORD, DWORD, wt.BOOL]
-user32.AttachThreadInput.restype = wt.BOOL
-kernel32.GetCurrentThreadId.restype = DWORD
-user32.mouse_event.argtypes = [DWORD, DWORD, DWORD, DWORD, ctypes.c_size_t]
+let args = CommandLine.arguments
+guard args.count >= 2 else { exit(2) }
+let cmd = args[1]
+
+func findWindow(pid targetPid: Int32) -> (Int, Double, Double, Double, Double, Int)? {
+    guard let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    let primaryH = NSScreen.screens.first?.frame.height ?? 982.0
+    var best: (Int, Double, Double, Double, Double, Int)? = nil
+    var bestArea: Double = 0
+    for info in list {
+        guard let pid = info[kCGWindowOwnerPID as String] as? Int32, pid == targetPid else { continue }
+        guard let bounds = info[kCGWindowBounds as String] as? [String: Any] else { continue }
+        let w = (bounds["Width"] as? Double) ?? 0
+        let h = (bounds["Height"] as? Double) ?? 0
+        if w < 800 || h < 500 { continue }
+        let area = w * h
+        if area <= bestArea { continue }
+        let x = (bounds["X"] as? Double) ?? 0
+        let y = (bounds["Y"] as? Double) ?? 0
+        let wid = (info[kCGWindowNumber as String] as? Int) ?? 0
+        let cx = x + w / 2.0
+        let cy = y + h / 2.0
+        var hz = 60
+        for scr in NSScreen.screens {
+            let f = scr.frame
+            let vx = Double(f.origin.x)
+            let vy = Double(primaryH - (f.origin.y + f.height))
+            if cx >= vx && cx <= vx + Double(f.width) && cy >= vy && cy <= vy + Double(f.height) {
+                let maxFps = scr.maximumFramesPerSecond
+                if maxFps > 1 { hz = maxFps }
+                break
+            }
+        }
+        bestArea = area
+        best = (wid, x, y, w, h, hz)
+    }
+    return best
+}
+
+switch cmd {
+case "win":
+    guard args.count >= 3, let pid = Int32(args[2]) else { exit(2) }
+    if let (wid, x, y, w, h, hz) = findWindow(pid: pid) {
+        print("\(wid) \(Int(round(x))) \(Int(round(y))) \(Int(round(w))) \(Int(round(h))) \(hz)")
+        exit(0)
+    }
+    exit(1)
+
+case "focus":
+    guard args.count >= 3, let pid = Int32(args[2]) else { exit(2) }
+    let axApp = AXUIElementCreateApplication(pid)
+    AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    var winsRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+       let wins = winsRef as? [AXUIElement], let firstWin = wins.first {
+        AXUIElementPerformAction(firstWin, kAXRaiseAction as CFString)
+    }
+    if let app = NSRunningApplication(processIdentifier: pid) {
+        _ = app.activate(options: [.activateAllWindows])
+    }
+    let script = Process()
+    script.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    script.arguments = ["-e", "tell application \"System Events\" to set frontmost of (first process whose unix id is \(pid)) to true"]
+    try? script.run()
+    script.waitUntilExit()
+    for _ in 0..<15 {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+            print("OK")
+            exit(0)
+        }
+        Thread.sleep(forTimeInterval: 0.08)
+    }
+    exit(1)
+
+case "scroll":
+    guard args.count >= 7,
+          let x = Double(args[2]),
+          let y = Double(args[3]),
+          let count = Int(args[4]),
+          let intervalMs = Double(args[5]),
+          let clickFirst = Int(args[6]) else { exit(2) }
+    let saved = CGEvent(source: nil)?.location ?? CGPoint(x: x, y: y)
+    let pt = CGPoint(x: x, y: y)
+    CGWarpMouseCursorPosition(pt)
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.15)
+    if clickFirst != 0 {
+        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.03)
+        CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.35)
+    }
+    let sleepSec = max(0.001, intervalMs / 1000.0)
+    for _ in 0..<count {
+        if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -3, wheel2: 0, wheel3: 0) {
+            ev.location = pt
+            ev.post(tap: .cghidEventTap)
+        }
+        Thread.sleep(forTimeInterval: sleepSec)
+    }
+    CGWarpMouseCursorPosition(saved)
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: saved, mouseButton: .left)?.post(tap: .cghidEventTap)
+    print("OK")
+    exit(0)
+
+default:
+    exit(2)
+}
+"""
+
+    def ensure_mac_helper(out_dir: Path) -> Path:
+        global _MAC_HELPER_BIN
+        if _MAC_HELPER_BIN and _MAC_HELPER_BIN.is_file():
+            return _MAC_HELPER_BIN
+        out_dir.mkdir(parents=True, exist_ok=True)
+        src = out_dir / "mac_perf_helper.swift"
+        dst = out_dir / "mac_perf_helper"
+        src.write_text(MAC_HELPER_SWIFT, encoding="utf-8")
+        subprocess.run(["swiftc", "-O", str(src), "-o", str(dst)], check=True)
+        _MAC_HELPER_BIN = dst
+        return dst
+
+    def mac_sample_memory(pid: int) -> tuple[float, float] | None:
+        buf = ctypes.create_string_buffer(_MAC_RUSAGE_BUF_LEN)
+        rc = _libsystem.proc_pid_rusage(pid, _MAC_RUSAGE_INFO_V4, ctypes.byref(buf))
+        if rc != 0:
+            return None
+        res_bytes = struct.unpack_from("<Q", buf.raw, _MAC_RESIDENT_OFFSET)[0]
+        phys_bytes = struct.unpack_from("<Q", buf.raw, _MAC_PHYS_FOOTPRINT_OFFSET)[0]
+        return (phys_bytes / (1024 * 1024), res_bytes / (1024 * 1024))
 
 
 def log(msg: str) -> None:
@@ -132,16 +293,20 @@ def sha256_file(path: Path) -> str | None:
 
 def guard_snapshot() -> dict:
     """记录用户真实设置目录的状态，结束时对比。"""
-    appdata = Path(os.environ.get("APPDATA", ""))
+    base_dir = (
+        Path(os.environ.get("APPDATA", ""))
+        if IS_WIN
+        else Path.home() / "Library" / "Application Support"
+    )
     out = {}
     for sub in ("fullfold", "tuxia"):
-        d = appdata / sub
+        d = base_dir / sub
         files = {}
         if d.is_dir():
             for p in sorted(d.rglob("*")):
                 if p.is_file():
                     st = p.stat()
-                    files[str(p.relative_to(appdata))] = {
+                    files[str(p.relative_to(base_dir))] = {
                         "mtime_ns": st.st_mtime_ns,
                         "size": st.st_size,
                         "sha256": sha256_file(p),
@@ -196,7 +361,7 @@ def build_release(log_path: Path) -> None:
 def perf_bench(args: list[str], log_path: Path) -> None:
     run_logged(
         [
-            str(ROOT / "target" / "release" / "examples" / "perf_bench.exe"),
+            str(PERF_BENCH_BIN),
             *args,
         ],
         log_path,
@@ -280,7 +445,7 @@ def refresh_hz(hwnd: int) -> int:
 class ProcSampler(threading.Thread):
     """按 50ms 采样进程内存。"""
 
-    def __init__(self, pid: int, handle: int):
+    def __init__(self, pid: int, handle: int | None):
         super().__init__(daemon=True)
         self.pid = pid
         self.handle = handle
@@ -290,20 +455,33 @@ class ProcSampler(threading.Thread):
 
     def run(self) -> None:
         while not self.stop.is_set():
-            pmc = PROCESS_MEMORY_COUNTERS_EX()
-            pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX)
-            ok = psapi.GetProcessMemoryInfo(
-                self.handle, ctypes.byref(pmc), ctypes.sizeof(pmc)
-            )
-            if ok:
-                with self.lock:
-                    self.samples.append(
-                        {
-                            "t": time.monotonic(),
-                            "ws_mb": pmc.WorkingSetSize / (1024 * 1024),
-                            "private_mb": pmc.PrivateUsage / (1024 * 1024),
-                        }
-                    )
+            if IS_WIN:
+                pmc = PROCESS_MEMORY_COUNTERS_EX()
+                pmc.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX)
+                ok = psapi.GetProcessMemoryInfo(
+                    self.handle, ctypes.byref(pmc), ctypes.sizeof(pmc)
+                )
+                if ok:
+                    with self.lock:
+                        self.samples.append(
+                            {
+                                "t": time.monotonic(),
+                                "ws_mb": pmc.WorkingSetSize / (1024 * 1024),
+                                "private_mb": pmc.PrivateUsage / (1024 * 1024),
+                            }
+                        )
+            else:
+                mem = mac_sample_memory(self.pid)
+                if mem is not None:
+                    phys_mb, res_mb = mem
+                    with self.lock:
+                        self.samples.append(
+                            {
+                                "t": time.monotonic(),
+                                "ws_mb": res_mb,
+                                "private_mb": phys_mb,
+                            }
+                        )
             time.sleep(0.05)
 
     def snapshot(self) -> list[dict]:
@@ -395,8 +573,12 @@ def frame_stats(values: list[float], budget_ms: float) -> dict:
 
 def start_app(bin_path: Path, lib: Path, appdata: Path, localappdata: Path, log_path: Path, theme: str = "light"):
     env = os.environ.copy()
-    env["APPDATA"] = str(appdata)
-    env["LOCALAPPDATA"] = str(localappdata)
+    if IS_WIN:
+        env["APPDATA"] = str(appdata)
+        env["LOCALAPPDATA"] = str(localappdata)
+    else:
+        env["HOME"] = str(appdata)
+        env["FULLFOLD_LOG_DIR"] = str(localappdata / "logs")
     env["FULLFOLD_DEMO_LIB"] = str(lib)
     env["FULLFOLD_PERF"] = "1"
     env["FULLFOLD_THEME"] = theme
@@ -418,7 +600,11 @@ def start_app(bin_path: Path, lib: Path, appdata: Path, localappdata: Path, log_
 
 
 def write_settings(appdata: Path, space: str) -> None:
-    d = appdata / "fullfold"
+    d = (
+        appdata / "fullfold"
+        if IS_WIN
+        else appdata / "Library" / "Application Support" / "fullfold"
+    )
     d.mkdir(parents=True, exist_ok=True)
     (d / "settings.json").write_text(
         json.dumps(
@@ -443,10 +629,13 @@ def write_settings(appdata: Path, space: str) -> None:
 def terminate_pid(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
         return
-    handle = kernel32.OpenProcess(0x0001, False, proc.pid)  # PROCESS_TERMINATE
-    if handle:
-        kernel32.TerminateProcess(handle, 1)
-        kernel32.CloseHandle(handle)
+    if IS_WIN:
+        handle = kernel32.OpenProcess(0x0001, False, proc.pid)  # PROCESS_TERMINATE
+        if handle:
+            kernel32.TerminateProcess(handle, 1)
+            kernel32.CloseHandle(handle)
+    else:
+        proc.terminate()
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
@@ -488,16 +677,31 @@ def run_scene(
     proc, collector, _env = start_app(bin_path, lib, appdata, localappdata, log_path)
     result: dict = {"scene": name, "cold_index": cold}
     handle = None
-    for _ in range(20):
-        handle = kernel32.OpenProcess(0x1000, False, proc.pid)  # QUERY_LIMITED_INFORMATION
-        if handle:
-            break
-        time.sleep(0.1)
-    result["memory_handle"] = bool(handle)
-    sampler = ProcSampler(proc.pid, handle) if handle else None
+    if IS_WIN:
+        for _ in range(20):
+            handle = kernel32.OpenProcess(0x1000, False, proc.pid)  # QUERY_LIMITED_INFORMATION
+            if handle:
+                break
+            time.sleep(0.1)
+        result["memory_handle"] = bool(handle)
+        sampler = ProcSampler(proc.pid, handle) if handle else None
+    else:
+        mac_ok = False
+        for _ in range(20):
+            if mac_sample_memory(proc.pid) is not None:
+                mac_ok = True
+                break
+            time.sleep(0.1)
+        result["memory_handle"] = mac_ok
+        sampler = ProcSampler(proc.pid, None) if mac_ok else None
     if sampler:
         sampler.start()
     try:
+        if IS_MAC:
+            helper = ensure_mac_helper(base)
+            # 窗口创建后尽早置前，避免 macOS 后台窗口节流拖慢首屏加载与 READY。
+            collector.wait_for("BOOT first_frame", timeout=30.0)
+            subprocess.run([str(helper), "focus", str(proc.pid)], capture_output=True, text=True)
         ready = collector.wait_for("READY ", timeout=300.0)
         wall_ready_ms = (time.monotonic() - t0) * 1000.0
         result["wall_launch_ms"] = round(wall_ready_ms, 1)
@@ -550,11 +754,33 @@ def run_scene(
                     )
                 # 长文首次布局会占住 UI 线程，等它结束再滚。
                 time.sleep(8.0)
-        hwnd = window_for_pid(proc.pid, timeout=30.0)
-        if not hwnd:
-            result["error"] = "未找到属于本进程的 Fullfold 窗口"
-            return result
-        result["refresh_hz"] = refresh_hz(hwnd)
+        if IS_WIN:
+            hwnd = window_for_pid(proc.pid, timeout=30.0)
+            if not hwnd:
+                result["error"] = "未找到属于本进程的 Fullfold 窗口"
+                return result
+            result["refresh_hz"] = refresh_hz(hwnd)
+        else:
+            helper = ensure_mac_helper(base)
+            mac_win = None
+            end_w = time.monotonic() + 30.0
+            while time.monotonic() < end_w:
+                res = subprocess.run(
+                    [str(helper), "win", str(proc.pid)],
+                    capture_output=True,
+                    text=True,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    parts_w = [int(v) for v in res.stdout.strip().split()]
+                    if len(parts_w) == 6:
+                        mac_win = tuple(parts_w)
+                        break
+                time.sleep(0.15)
+            if not mac_win:
+                result["error"] = "未找到属于本进程的 Fullfold 窗口"
+                return result
+            hwnd = mac_win[0]
+            result["refresh_hz"] = mac_win[5]
         budget = 1000.0 / result["refresh_hz"]
 
         if scroll_steps > 0:
@@ -562,25 +788,53 @@ def run_scene(
             time.sleep(2.0)
             fx = 0.72 if scroll_space == "clips" else 0.45
             fy = 0.55
-            sx, sy, cw, ch = client_screen_point(hwnd, fx, fy)
-            saved = wt.POINT()
-            user32.GetCursorPos(ctypes.byref(saved))
-            saved_cursor = (saved.x, saved.y)
-            result["window"] = {"client_w": cw, "client_h": ch, "wheel_at": [sx, sy]}
-            log(f"[scene] {name} 滚动 {scroll_steps} 格，窗口 {cw}x{ch}，刷新率 {result['refresh_hz']} Hz")
-            focused = ensure_foreground(hwnd)
-            result["foreground"] = focused
-            if not focused:
-                result["error"] = "窗口未获得前台，系统节流会导致帧数据无效"
-            user32.SetCursorPos(sx, sy)
-            time.sleep(0.2)
-            if click_before_scroll:
-                click_left()
-                time.sleep(0.4)
-            before = len(collector.snapshot())
-            scroll_start = time.monotonic()
-            wheel_notches(scroll_steps)
-            scroll_end = time.monotonic()
+            if IS_WIN:
+                sx, sy, cw, ch = client_screen_point(hwnd, fx, fy)
+                saved = wt.POINT()
+                user32.GetCursorPos(ctypes.byref(saved))
+                saved_cursor = (saved.x, saved.y)
+                result["window"] = {"client_w": cw, "client_h": ch, "wheel_at": [sx, sy]}
+                log(f"[scene] {name} 滚动 {scroll_steps} 格，窗口 {cw}x{ch}，刷新率 {result['refresh_hz']} Hz")
+                focused = ensure_foreground(hwnd)
+                result["foreground"] = focused
+                if not focused:
+                    result["error"] = "窗口未获得前台，系统节流会导致帧数据无效"
+                user32.SetCursorPos(sx, sy)
+                time.sleep(0.2)
+                if click_before_scroll:
+                    click_left()
+                    time.sleep(0.4)
+                before = len(collector.snapshot())
+                scroll_start = time.monotonic()
+                wheel_notches(scroll_steps)
+                scroll_end = time.monotonic()
+                user32.SetCursorPos(saved_cursor[0], saved_cursor[1])
+            else:
+                _, wx, wy, cw, ch, _ = mac_win
+                sx, sy = int(wx + cw * fx), int(wy + ch * fy)
+                result["window"] = {"client_w": cw, "client_h": ch, "wheel_at": [sx, sy]}
+                log(f"[scene] {name} 滚动 {scroll_steps} 格，窗口 {cw}x{ch}，刷新率 {result['refresh_hz']} Hz")
+                f_res = subprocess.run([str(helper), "focus", str(proc.pid)], capture_output=True, text=True)
+                focused = f_res.returncode == 0
+                result["foreground"] = focused
+                if not focused:
+                    result["error"] = "窗口未获得前台，系统节流会导致帧数据无效"
+                before = len(collector.snapshot())
+                scroll_start = time.monotonic()
+                subprocess.run(
+                    [
+                        str(helper),
+                        "scroll",
+                        str(sx),
+                        str(sy),
+                        str(scroll_steps),
+                        "8",
+                        "1" if click_before_scroll else "0",
+                    ],
+                    check=False,
+                    capture_output=True,
+                )
+                scroll_end = time.monotonic()
             time.sleep(0.6)
             lines = collector.snapshot()[before:]
             frames = []
@@ -597,7 +851,6 @@ def run_scene(
             phase_samples = [
                 s for s in (sampler.snapshot() if sampler else []) if scroll_start - 1.0 <= s["t"] <= scroll_end + 0.6
             ]
-            user32.SetCursorPos(saved_cursor[0], saved_cursor[1])
             idle_samples = [s for s in (sampler.snapshot() if sampler else []) if s["t"] < scroll_start - 0.5][-100:]
         else:
             time.sleep(10.0)
@@ -626,7 +879,7 @@ def run_scene(
         if sampler:
             sampler.stop.set()
             sampler.join(timeout=2)
-        if handle:
+        if IS_WIN and handle:
             kernel32.CloseHandle(handle)
         terminate_pid(proc)
         collector.join(timeout=5)
@@ -750,7 +1003,7 @@ def main() -> None:
     guard_ok = guard_before == guard_after
     failures: list[str] = []
     if not guard_ok:
-        failures.append("用户 %APPDATA% 设置文件被改写")
+        failures.append("用户真实设置目录文件被改写")
     for scene in scenes:
         name = scene["scene"]
         if "error" in scene:

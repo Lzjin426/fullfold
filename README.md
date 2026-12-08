@@ -19,6 +19,7 @@
 <p align="center">
   <a href="#why-fullfold"><b>Why Fullfold</b></a> ·
   <a href="#features">Features</a> ·
+  <a href="#performance"><b>Performance</b></a> ·
   <a href="#inspirations--credits">Inspirations</a> ·
   <a href="#quick-start"><b>Quick Start</b></a>
 </p>
@@ -48,9 +49,10 @@
 
 ### Read
 
-- **Three-pane resizable workspace**: Sunken Liquid Glass sidebar, compact full-bleed cover-card feed, and persistent Markdown reader with draggable splitters that remember your widths.
+- **Three-pane resizable workspace**: Sunken Liquid Glass sidebar (and native Windows 11 Acrylic), compact full-bleed cover-card feed, and persistent Markdown reader with draggable splitters that remember your widths.
+- **Clean Reading & embedded Web Snapshot**: Toggle seamlessly between distraction-free Markdown (with built-in KaTeX inline/block math typesetting) and a native embedded offline web snapshot (`WKWebView` on macOS, `WebView2` on Windows) that lazy-loads on demand and reclaims memory automatically when idle.
 - **Zero-jump floating highlights & annotations**: Select text anywhere in an article to pop up a compact two-tier floating pill (5 highlight colors, note editor, copy) without shifting a single pixel of text. Review and jump to annotations from the right-hand drawer, or search across highlight quotes and notes.
-- **Focused typography**: Tune font size (`⌘+` / `⌘-` / `⌘0`), line height, and column width in the reader or **Settings → Reader**, jump back to the original URL (`O`), inspect offline `snapshot.html`, or copy dual-format Markdown + HTML.
+- **Focused typography**: Tune font size (`⌘+` / `⌘-` / `⌘0`), line height, and column width in the reader or **Settings → Reader**, jump back to the original URL (`O`), or copy dual-format Markdown + HTML.
 
 ### Collect
 
@@ -64,7 +66,30 @@
 ### Connect
 
 - **One-click export to Quiet.md**: Detects your local `quiet` CLI, lets you search or create target folders across Quiet libraries, optionally prepends your highlights & notes, normalizes inline/linked/spaced image paths automatically, and imports native Quiet rich documents (`.xml` + `.assets/`).
-- **Unified Settings (`⌘,`)**: Manage browser extension pairing, Light / Dark / System appearance, reader typography with live preview, Quiet CLI defaults, and local library switching from one clean dialog.
+- **Bundled `fullfold-cli` & AI Skill**: Ships a standalone CLI inside the app bundle for headless search, read, import, tagging, and Quiet export — ready for AI agents without opening the GUI.
+- **Unified Settings (`⌘,`) & Verified Updates**: Manage browser extension pairing, translucent glass toggle, Light / Dark / System appearance, reader typography with live preview, CLI toggle, and SHA-256 verified in-app updates from one clean dialog.
+
+## Performance
+
+Measured on a reproducible **10,000-item mixed library** (5,000 real JPEGs + 5,000 clipped articles with highlights, including a 200 KB long article) with live foreground scrolling:
+
+| Operation (10,000-item library) | macOS (Apple M5, 120 Hz) | Windows 11 (i5-14600KF, 144 Hz) |
+|---|---:|---:|
+| ⚡ Warm launch to interactive (`READY`) | **232 ms** (first frame 156 ms) | **602 ms** (first frame 166 ms) |
+| 🔍 Filter / Tag / Folder query (P50) | **1.6 – 5.2 ms** | **3.5 – 8.2 ms** |
+| 📄 Deep pagination (92% offset, P50) | **6.0 ms** (gallery **2.9 ms**) | **10.6 ms** (gallery **5.6 ms**) |
+| 🔎 Full-text search (FTS5, P50) | **15.7 ms** (5,426 hits) | **27.1 ms** (5,426 hits) |
+| 📖 200 KB article scrolling (P50 / P95) | **8.33 ms / 8.56 ms** | **7.06 ms / 14.04 ms** |
+| 🖼️ 4,884-image waterfall scroll (P50 / peak RAM) | **8.33 ms / 221 MB** | **7.00 ms / 449 MB** |
+| 📥 Ingest 1 MB Markdown article + index | **48 ms** | **38 ms** |
+
+| | |
+|---|---|
+| macOS download (`.dmg`, ULMO) | ~14 MB |
+| Windows package (`.zip`) | ~14 MB |
+| Runtime | Native Rust + GPUI; zero Electron; snapshot WebView lazy-loaded & auto-reclaimed |
+
+<sub>macOS: Apple M5 / 24 GiB, macOS 27.3, 120 Hz Liquid Retina XDR (`ri_phys_footprint`). Windows: i5-14600KF / 34.2 GB / RTX 4060, 144 Hz (`PrivateUsage`). Full methodology, raw metrics, and one-command script (`python3 tools/perf/run.py --mode full`): [docs/PERFORMANCE-BENCH.md](docs/PERFORMANCE-BENCH.md).</sub>
 
 ## Inspirations & Credits
 
@@ -119,6 +144,8 @@ crates/
   core/       # fullfold-core: plain-file storage, SQLite FTS5 index, thumbnails, Quiet export
   bridge/     # fullfold-bridge: 127.0.0.1 local HTTP bridge with 6-digit pairing & token auth
   app/        # fullfold-app: native Rust + GPUI desktop UI (binary: fullfold)
+  cli/        # fullfold-cli: bundled command-line tool for scripts and AI agents
 extension/    # Chrome / Edge / Arc MV3 extension (live-DOM defuddle/full + anti-hotlink fetch)
-scripts/      # Automated showcase capture & framing (build_showcase.py)
+tools/perf/   # Reproducible 10k-library benchmark suite (macOS & Windows)
+scripts/      # Automated showcase capture & release packaging (build_showcase.py, package_release.sh)
 ```
