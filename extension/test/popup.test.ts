@@ -38,6 +38,9 @@ interface Control {
   pageUrl?: string;
   hasSelection?: boolean;
   siteProbe?: Record<string, unknown> | null;
+  videoEnabled?: boolean;
+  videoFrames?: Array<{ frameId: number; frameUrl: string; videos: unknown[]; xSpots?: unknown[] }>;
+  xTweetBody?: unknown;
 }
 
 const articleOutput = {
@@ -112,6 +115,14 @@ function installChrome(control: Control): void {
         if (source.includes('probeSitePage')) {
           return [{ result: control.siteProbe ?? null }];
         }
+        if (source.includes('collectPageVideos')) {
+          return (control.videoFrames ?? []).map((frame) => ({ frameId: frame.frameId, result: {
+            frameUrl: frame.frameUrl,
+            pageTitle: '示例文章',
+            videos: frame.videos,
+            xSpots: frame.xSpots ?? [],
+          } }));
+        }
         if (source.includes('collectCurrentPageImages')) {
           control.scanCalls += 1;
           if (control.scanFails > 0) {
@@ -143,17 +154,25 @@ function installChrome(control: Control): void {
       control.healthCalls += 1;
       if (control.healthDelay > 0) await sleep(control.healthDelay);
       if (control.healthOffline) throw new TypeError('Failed to fetch');
-      return json({ app: 'fullfold', protocol: 1, library: '灵感剪藏库', inbox: 2 });
+      return json({
+        app: 'fullfold',
+        protocol: 3,
+        library: '灵感剪藏库',
+        inbox: 2,
+        video_capture_enabled: Boolean(control.videoEnabled),
+      });
     }
     if (url.includes('/v1/status')) {
       return json({
         library: '灵感剪藏库',
         inbox: 2,
         version: '0.2.0',
+        video_capture_enabled: Boolean(control.videoEnabled),
         folders: [{ id: 'inbox', name: '收件箱', parent: null }],
         tags: ['设计系统'],
       });
     }
+    if (url.includes('syndication') && control.xTweetBody) return json(control.xTweetBody);
     if (url.includes('/v1/check')) return json({ saved: false, id: null });
     if (url.includes('/v1/capture')) {
       control.captureCalls += 1;
@@ -178,6 +197,9 @@ function newControl(overrides: Partial<Control> = {}): Control {
     healthCalls: 0,
     healthOffline: false,
     healthDelay: 0,
+    videoEnabled: false,
+    videoFrames: [],
+    xTweetBody: null,
     ...overrides,
   };
 }
@@ -427,5 +449,95 @@ describe('弹窗：三站点主动适配', () => {
     click('tab-images');
     await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), { timeout: 4000 });
     expect(document.getElementById('save-article-label')?.textContent).toBe('保存小红书笔记');
+  });
+});
+
+describe('弹窗：轻量视频混排', () => {
+  it('总开关关闭时零视频元素、页签仍是「页面图片」', async () => {
+    const control = newControl({
+      pageUrl: 'https://example.com/post',
+      videoFrames: [{ frameId: 0, frameUrl: 'https://example.com/post', videos: [{ url: 'https://cdn.example.com/a.mp4', poster: '', duration: 42, width: 1280, height: 720 }] }],
+    });
+    await loadPopup(control);
+    expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('tab-images-label')?.textContent).toBe('页面图片');
+    expect(document.querySelector('.video-card')).toBeNull();
+  });
+
+  it('开启态 X 多清晰度：默认最高，切 720 后视频卡与文章条同步', async () => {
+    const control = newControl({
+      pageUrl: 'https://x.com/a/status/1',
+      videoEnabled: true,
+      videoFrames: [{
+        frameId: 0,
+        frameUrl: 'https://x.com/a/status/1',
+        videos: [],
+        xSpots: [{ tweetId: '1', poster: '', src: 'blob:x' }],
+      }],
+    });
+    control.xTweetBody = {
+      __typename: 'Tweet',
+      user: { screen_name: 'author' },
+      text: '视频',
+      mediaDetails: [{
+        media_url_https: 'https://pbs.twimg.com/thumb.jpg',
+        video_info: {
+          duration_millis: 42000,
+          variants: [
+            { content_type: 'video/mp4', bitrate: 5000000, url: 'https://video.twimg.com/vid/1920x1080/abc.mp4' },
+            { content_type: 'video/mp4', bitrate: 2000000, url: 'https://video.twimg.com/vid/1280x720/abc.mp4' },
+          ],
+        },
+      }],
+    };
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
+    const select = document.getElementById('article-res-select') as HTMLSelectElement;
+    expect(select.value).toBe('1080');
+    expect(select.options).toHaveLength(2);
+    select.value = '720';
+    select.dispatchEvent(new Event('change'));
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.video-card').length).toBe(1), { timeout: 4000 });
+    const cardSelect = document.querySelector('.video-card .res-select') as HTMLSelectElement;
+    expect(cardSelect).toBeTruthy();
+    expect(cardSelect.value).toBe('720');
+    expect(document.getElementById('save-images-btn')?.textContent).toContain('保存所选到图库');
+  });
+});
+
+describe('弹窗：无视频与流媒体边界', () => {
+  it('普通网页单清晰度视频不渲染下拉，副标题显示 MP4 与体积', async () => {
+    const control = newControl({
+      pageUrl: 'https://example.com/post',
+      videoEnabled: true,
+      videoFrames: [{ frameId: 0, frameUrl: 'https://example.com/post', videos: [{ url: 'https://cdn.example.com/only.mp4', poster: '', duration: 10, width: 1280, height: 720, bitrate: 4000000 }] }],
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
+    expect(document.getElementById('article-res-select')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('av-sub')?.textContent).toContain('MP4');
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.video-card').length).toBe(1), { timeout: 4000 });
+    expect(document.querySelector('.video-card .res-select')).toBeNull();
+  });
+
+  it('YouTube / B 站显示温和提示，不阻塞 B 站视频卡片按钮', async () => {
+    const control = newControl({
+      pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      videoEnabled: true,
+      siteProbe: {
+        siteId: 'bilibili',
+        siteLabel: '哔哩哔哩',
+        pageKind: 'video',
+        badgeText: '已识别：哔哩哔哩视频',
+        description: '保存高清封面、简介、分 P/章节与回跳链接。',
+        preferredTab: 'article',
+      },
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('unsupported-note')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
+    expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存视频卡片');
   });
 });
