@@ -100,7 +100,13 @@ async function readBody(
   onData: () => void,
   onProgress: (received: number) => void,
 ): Promise<Blob> {
-  if (!res.body) return new Blob([await res.arrayBuffer()], { type: mime });
+  if (!res.body) {
+    const buffer = await res.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      throw new VideoDownloadError({ kind: 'too_large', bytes: buffer.byteLength });
+    }
+    return new Blob([buffer], { type: mime });
+  }
 
   const reader = res.body.getReader();
   const parts: Blob[] = [];

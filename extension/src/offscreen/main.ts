@@ -27,7 +27,7 @@ const TERMINAL_REPORT_ATTEMPTS = 5;
 
 /** 中间进度丢了无妨；终态（完成/失败）必须送达，失败时重试几次 */
 async function report(state: VideoJobState): Promise<void> {
-  const attempts = isTerminalPhase(state.phase) ? TERMINAL_REPORT_ATTEMPTS : 1;
+  const attempts = isTerminalPhase(state.phase) || state.phase === 'held' ? TERMINAL_REPORT_ATTEMPTS : 1;
   for (let i = 0; i < attempts; i += 1) {
     try {
       await chrome.runtime.sendMessage({ target: 'background', type: VIDEO_MSG.update, state });

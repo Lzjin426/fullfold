@@ -24,11 +24,11 @@ import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch'
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
 import { shouldShowSitePanel, shouldShowSiteToggle } from '../lib/selection';
-import { discoverTabVideos } from '../lib/videoDiscover';
+import { discoverArticleVideos, discoverTabVideos } from '../lib/videoDiscover';
+import { scopeXCandidatesToPage } from '../lib/xVideo';
 import {
   articleFullySaved,
   articleResultDetail,
-  articleResultMessage,
   captureArticleWithVideos,
   type ArticleFlowDeps,
   type SentArticle,
@@ -121,6 +121,8 @@ interface State {
   videoChoices: Map<string, string>;
   /** 文章页单行条的目标高度；null = 最高画质。 */
   articleTargetHeight: number | null;
+  /** 打开弹窗时选区字符数；切页/重绘后仍保留「约 N 字」 */
+  selectionChars: number;
   /** 混排网格中选中的视频 URL。 */
   selectedVideos: Set<string>;
   /** 后台视频任务（用于顶部进度条）。 */
@@ -165,11 +167,14 @@ const state: State = {
   videoUnsupported: false,
   videoChoices: new Map(),
   articleTargetHeight: null,
+  selectionChars: 0,
   selectedVideos: new Set(),
   videoJobs: [],
 };
 
 const MAX_SHOWN = 80;
+/** 弹窗打开期间的视频任务快照，用来识别独立视频向终态的跃迁 */
+let videoJobsSnapshot: VideoJobState[] = [];
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -277,7 +282,7 @@ function alertCard(
   desc: string,
   actions: CardAction[] = [],
   closable = false,
-  progress: number | null = null,
+  progress: number | 'indeterminate' | null = null,
 ): HTMLElement {
   const card = document.createElement('div');
   card.className = `alert-card ${kind}`;
@@ -307,8 +312,8 @@ function alertCard(
     const track = document.createElement('div');
     track.className = 'progress-bar';
     const fill = document.createElement('div');
-    fill.className = 'progress-fill';
-    fill.style.width = `${Math.max(6, Math.round(progress * 100))}%`;
+    fill.className = progress === 'indeterminate' ? 'progress-fill indeterminate' : 'progress-fill';
+    if (progress !== 'indeterminate') fill.style.width = `${Math.max(6, Math.round(progress * 100))}%`;
     track.append(fill);
     body.append(track);
   }
@@ -419,6 +424,16 @@ function opCard(op: OpState): HTMLElement {
     if (state.offlineCount > 0) {
       actions.push({ label: `立即同步（${state.offlineCount}）`, onClick: () => void handleFlushOffline() });
     }
+    if (state.retry) {
+      actions.push({
+        label: '重试',
+        onClick: () => {
+          const retry = state.retry;
+          setOp(null);
+          if (retry) void retry();
+        },
+      });
+    }
     return alertCard('warn', op.title, op.detail, actions);
   }
   return alertCard('ok', op.title, op.detail, [], true);
@@ -432,20 +447,69 @@ function videoJobProgressPercent(job: VideoJobState): number | null {
 function videoJobCard(): HTMLElement | null {
   const active = state.videoJobs.filter((job) => !isTerminalPhase(job.phase));
   if (active.length === 0) return null;
-  const job = active[0]!;
+  // 有下载/上传就先展示它们，避免被排队任务挡住真实进度
+  const job =
+    active.find((item) => item.phase === 'downloading') ??
+    active.find((item) => item.phase === 'uploading') ??
+    active.find((item) => item.phase === 'held') ??
+    active.find((item) => item.phase === 'queued') ??
+    active[0]!;
+  const position = active.indexOf(job) + 1;
+  const total = active.length;
   const percent = videoJobProgressPercent(job);
+  const where = total > 1 ? ` ${position}/${total}` : '';
   if (job.phase === 'downloading') {
     const pct = percent !== null ? Math.round(percent * 100) : null;
+    const bytes =
+      job.total > 0
+        ? `${formatBytes(job.received)} / ${formatBytes(job.total)}`
+        : `已下载 ${formatBytes(job.received)}（总大小未知）`;
     return alertCard(
       'info',
-      `正在下载视频并写入图库…${pct !== null ? ` ${pct}%` : ''}`,
-      '关闭弹窗也会在后台继续完成',
+      `正在下载视频${where}${pct !== null ? ` ${pct}%` : ''}`,
+      `${bytes} · 关闭弹窗也会在后台继续完成`,
+      [],
+      false,
+      percent === null ? 'indeterminate' : percent,
+    );
+  }
+  if (job.phase === 'uploading') {
+    return alertCard(
+      'info',
+      `正在写入本地图库${where}`,
+      '视频已下载完，正在附加到文章；关闭弹窗也会继续完成',
       [],
       false,
       percent,
     );
   }
-  return alertCard('info', '正在写入本地图库…', '关闭弹窗也会在后台继续完成', [], false, percent);
+  if (job.phase === 'held') {
+    return alertCard('info', `视频已下载${where}`, '等待文章保存后写入图库', [], false, percent);
+  }
+  return alertCard(
+    'info',
+    `视频排队中${where}`,
+    '关闭弹窗也会在后台继续完成',
+    [],
+    false,
+    percent,
+  );
+}
+
+/** 独立视频任务从排队/下载/上传跃迁到 done/error 时给一次终态反馈 */
+function announceVideoTransitions(next: VideoJobState[]): void {
+  for (const job of next) {
+    if (!isTerminalPhase(job.phase) || job.hold) continue;
+    const previous = videoJobsSnapshot.find((item) => item.id === job.id);
+    if (!previous || isTerminalPhase(previous.phase)) continue;
+    const title = job.phase === 'done' ? '视频已保存' : '视频未保存';
+    if (job.phase === 'done') {
+      setOp({ type: 'success', title, detail: job.message || '已写入 Fullfold。' }, 5500);
+    } else if (job.phase === 'error') {
+      setOp({ type: 'warn', title, detail: job.message || '后台下载没有完成。' });
+    }
+  }
+  videoJobsSnapshot = next;
 }
 
 function renderBanners(): void {
@@ -582,6 +646,20 @@ function visibleVideos(): VideoCandidate[] {
   return state.videoEnabled ? state.videos.filter((video) => video.status === 'ok') : [];
 }
 
+/** 文章页只计本帖/本页的视频；媒体网格仍展示全页候选，避免评论区视频混进文章计数。 */
+function articleScopedVideos(): VideoCandidate[] {
+  const videos = visibleVideos();
+  if (!state.pageUrl) return videos;
+  return scopeXCandidatesToPage({ candidates: videos }, state.pageUrl, []).candidates;
+}
+
+/** 媒体网格与全选共用同一份「前 MAX_SHOWN 项」，视频优先、图片补足。 */
+function shownMedia(): { videos: VideoCandidate[]; images: CollectedPageImage[] } {
+  const videos = visibleVideos().slice(0, MAX_SHOWN);
+  const images = state.images.slice(0, Math.max(0, MAX_SHOWN - videos.length));
+  return { videos, images };
+}
+
 function variantOptionsFor(video: VideoCandidate): HTMLOptionElement[] {
   const variants = video.variants ?? [];
   return variants.map((variant) => {
@@ -607,7 +685,7 @@ function setArticleTarget(height: number | null): void {
 }
 
 function renderArticleVideoRow(): void {
-  const videos = visibleVideos();
+  const videos = articleScopedVideos();
   const showRow = state.videoEnabled && state.tabView === 'article' && videos.length > 0;
   const showUnsupported =
     state.videoEnabled && state.tabView === 'article' && !showRow && state.videoUnsupported;
@@ -637,21 +715,38 @@ function renderArticleVideoRow(): void {
 }
 
 async function discoverVideos(): Promise<void> {
-  if (!state.videoEnabled || !state.tab?.id || !isCapturablePage(state.pageUrl || state.tab.url)) {
+  const pageUrl = state.pageUrl || state.tab?.url || '';
+  if (!state.videoEnabled || !state.tab?.id || !isCapturablePage(pageUrl)) {
     state.videos = [];
     state.videoUnsupported = false;
     state.videosDiscovered = false;
+    renderVideoUi();
+    return;
+  }
+  // 流媒体站点直接短路：不扫帧、不读嗅探，B 站档位 A 卡片/文章永远不被视频阻塞。
+  if (isStreamingSite(pageUrl)) {
+    state.videos = [];
+    state.videoChoices = new Map();
+    state.selectedVideos.clear();
+    state.videoUnsupported = true;
+    state.videosDiscovered = true;
+    renderVideoUi();
     return;
   }
   state.videosDiscovered = true;
   try {
+    const selectionOnly = state.mode === 'selection';
     const result = await discoverTabVideos(
       state.tab.id,
       state.tab.url || state.pageUrl,
       silentDiag,
-      { selectionOnly: state.mode === 'selection' },
+      selectionOnly ? { selectionOnly: true } : {},
     );
-    const saveable = result.candidates.filter((video) => video.status === 'ok');
+    // 选区模式只保留扫描到选区 DOM 的候选；嗅探是全页共享的，不能把整页视频算进选区。
+    const candidates = selectionOnly
+      ? result.candidates.filter((video) => video.sources.includes('scan'))
+      : result.candidates;
+    const saveable = candidates.filter((video) => video.status === 'ok');
     state.videos = saveable;
     state.videoChoices = new Map(
       saveable.map((video) => {
@@ -659,16 +754,14 @@ async function discoverVideos(): Promise<void> {
         return [video.url, variant?.url ?? video.url];
       }),
     );
-    state.selectedVideos = new Set(saveable.map((video) => video.url));
+    // 网格只展示前 MAX_SHOWN 项，默认选择也只覆盖这些，保存不会被看不见的候选撑爆
+    state.selectedVideos = new Set(saveable.slice(0, MAX_SHOWN).map((video) => video.url));
     state.videoUnsupported =
       saveable.length === 0 &&
-      (isStreamingSite(state.pageUrl || state.tab.url || '') ||
-        result.hls.length > 0 ||
-        result.blobs.length > 0 ||
-        (result.xUnavailable ?? 0) > 0);
+      (result.hls.length > 0 || result.blobs.length > 0 || (result.xUnavailable ?? 0) > 0);
   } catch {
     state.videos = [];
-    state.videoUnsupported = isStreamingSite(state.pageUrl || state.tab?.url || '');
+    state.videoUnsupported = isStreamingSite(pageUrl);
   }
   renderVideoUi();
 }
@@ -786,20 +879,23 @@ function updateControls(): void {
     els.saveImagesBtn.textContent = selectedCount > 0 ? `${imagesLabel}（${selectedCount}）` : imagesLabel;
   }
 
-  const videoArticle = videos.length > 0;
+  const videoArticle = articleScopedVideos().length > 0;
+  const selectionSuffix = inSelectionMode && state.selectionChars > 0 ? `（约 ${state.selectionChars} 字）` : '';
   if (videoArticle) {
-    els.saveArticleLabel.textContent = inSelectionMode ? '保存选中部分与视频' : '保存文章与视频';
-    if (els.saveSelectionLabel) els.saveSelectionLabel.textContent = '保存选中部分与视频';
+    els.saveArticleLabel.textContent = inSelectionMode ? `保存选中部分与视频${selectionSuffix}` : '保存文章与视频';
+    if (els.saveSelectionLabel) els.saveSelectionLabel.textContent = `保存选中部分与视频${selectionSuffix}`;
   } else {
     els.saveArticleLabel.textContent = articleLabel();
-    if (els.saveSelectionLabel) els.saveSelectionLabel.textContent = '保存选中部分';
+    if (els.saveSelectionLabel) els.saveSelectionLabel.textContent = `保存选中部分${selectionSuffix}`;
   }
 
-  const shown = state.images.slice(0, MAX_SHOWN);
-  const allImagesSelected = shown.length > 0 && shown.every((img) => state.selected.has(img.url));
-  const allVideosSelected = videos.length > 0 && videos.every((v) => state.selectedVideos.has(v.url));
-  els.toggleAllBtn.textContent =
-    (allImagesSelected || shown.length === 0) && allVideosSelected ? '全不选' : '全选';
+  const { videos: shownVideos, images: shownImages } = shownMedia();
+  const hasAny = shownImages.length > 0 || shownVideos.length > 0;
+  const allImagesSelected =
+    shownImages.length === 0 || shownImages.every((img) => state.selected.has(img.url));
+  const allVideosSelected =
+    shownVideos.length === 0 || shownVideos.every((v) => state.selectedVideos.has(v.url));
+  els.toggleAllBtn.textContent = hasAny && allImagesSelected && allVideosSelected ? '全不选' : '全选';
 
   renderImageSummary();
 }
@@ -963,13 +1059,14 @@ function videoTile(video: VideoCandidate): HTMLElement {
     const select = document.createElement('select');
     select.className = 'res-select';
     select.setAttribute('aria-label', '选择清晰度');
-    for (const option of variantOptionsFor(video)) {
-      if (option.value === String(highestVariant(video)?.height ?? '')) option.selected = true;
-      select.append(option);
-    }
+    const options = variantOptionsFor(video);
     const chosenIndex = variants.findIndex((v) => v.url === selectedVideoVariant(video));
-    select.selectedIndex = chosenIndex >= 0 ? chosenIndex : 0;
+    options.forEach((option, index) => {
+      option.selected = index === (chosenIndex >= 0 ? chosenIndex : 0);
+      select.append(option);
+    });
     select.addEventListener('click', (event) => event.stopPropagation());
+    select.addEventListener('keydown', (event) => event.stopPropagation());
     select.addEventListener('change', (event) => {
       event.stopPropagation();
       const chosen = variants[select.selectedIndex] ?? variants[0];
@@ -978,7 +1075,10 @@ function videoTile(video: VideoCandidate): HTMLElement {
         // 卡片上的选择同步成文章页的目标清晰度（同页多视频按高度就近匹配）
         state.articleTargetHeight = chosen.height > 0 ? chosen.height : state.articleTargetHeight;
       }
-      renderVideoUi();
+      // 只刷新文章条、计数与按钮，不重建网格，避免下拉失焦/闪一下
+      renderArticleVideoRow();
+      renderTabs();
+      updateControls();
     });
     foot.append(select);
   } else {
@@ -987,8 +1087,16 @@ function videoTile(video: VideoCandidate): HTMLElement {
     const meta = document.createElement('span');
     const variant = highestVariant(video);
     const bytes = estimatedVariantBytes(variant, video.duration);
-    meta.textContent = bytes > 0 ? formatBytes(bytes) : variantResolution(variant);
-    foot.append(label, meta);
+    // 没有多档时右侧只在有真实尺寸时显示，避免「MP4 视频  MP4 视频」
+    const resolution =
+      video.height > 0
+        ? `${video.height}p`
+        : variant && (variant.height > 0 || variant.width > 0)
+          ? variantResolution(variant)
+          : '';
+    meta.textContent = bytes > 0 ? formatBytes(bytes) : resolution;
+    foot.append(label);
+    if (meta.textContent) foot.append(meta);
   }
 
   item.append(thumb, foot);
@@ -1057,14 +1165,16 @@ function imageTile(img: CollectedPageImage): HTMLElement {
 
 function renderGrid(): void {
   const videos = visibleVideos();
+  const { videos: shownVideos, images: shownImages } = shownMedia();
   if (state.images.length === 0 && videos.length === 0) {
+    const noun = state.videoEnabled ? '图片或视频' : '图片';
     showEmptyGrid(
       state.scanError
         ? '没能读取这个页面的图片，点提示里的「立即重试」再试一次。'
         : state.scanned
           ? state.mode === 'selection'
-            ? '选区内没有可保存的图片或视频（在「剪藏文章」里点「切换至整页保存」可扫描整页）。'
-            : '没有发现可保存的图片或视频（data:/blob: 媒体与跟踪像素已忽略）。'
+            ? `选区内没有可保存的${noun}（在「剪藏文章」里点「切换至整页保存」可扫描整页）。`
+            : `没有发现可保存的${noun}（data:/blob: 媒体与跟踪像素已忽略）。`
           : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
     );
     updateControls();
@@ -1072,8 +1182,8 @@ function renderGrid(): void {
   }
 
   const fragment = document.createDocumentFragment();
-  for (const video of videos.slice(0, MAX_SHOWN)) fragment.append(videoTile(video));
-  for (const img of state.images.slice(0, MAX_SHOWN)) fragment.append(imageTile(img));
+  for (const video of shownVideos) fragment.append(videoTile(video));
+  for (const img of shownImages) fragment.append(imageTile(img));
 
   if (state.images.length + videos.length > MAX_SHOWN) {
     const note = document.createElement('p');
@@ -1120,6 +1230,7 @@ async function applyVideoEnabled(enabled: boolean, protocol: number | null): Pro
   state.videoEnabled = enabled;
   state.videoProtocol = protocol;
   if (!enabled) {
+    videoJobsSnapshot = [];
     state.videos = [];
     state.videosDiscovered = false;
     state.videoUnsupported = false;
@@ -1324,8 +1435,12 @@ async function switchTab(tab: TabView): Promise<void> {
   if (state.tabView === tab) return;
   state.tabView = tab;
   renderTabs();
+  renderArticleVideoRow();
   renderSitePanel();
   renderBanners();
+  if (tab === 'article' && state.videoEnabled && !state.videosDiscovered && !state.busy) {
+    await discoverVideos();
+  }
   if (tab === 'images' && !state.scanned && !state.scanning) {
     if (state.busy) state.pendingScan = true;
     else await scanImages({ scroll: false });
@@ -1401,6 +1516,7 @@ type CaptureOutcome = 'saved' | 'queued' | 'failed';
 async function doCapture(
   payload: CapturePayload,
   label: string,
+  options: { deferSuccess?: boolean } = {},
 ): Promise<{ outcome: CaptureOutcome; report?: CaptureReport }> {
   const token = state.token ?? (await loadToken());
   if (!token) {
@@ -1462,10 +1578,12 @@ async function doCapture(
   }
 
   const report = result.report;
-  const parts = [`新增 ${report.accepted}`];
-  if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
-  if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
-  setOp({ type: 'success', title: label, detail: `${parts.join(' · ')}，已写入 Fullfold。` }, 6500);
+  if (!options.deferSuccess) {
+    const parts = [`新增 ${report.accepted}`];
+    if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
+    if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
+    setOp({ type: 'success', title: label, detail: `${parts.join(' · ')}，已写入 Fullfold。` }, 6500);
+  }
   state.saved = true;
   els.savedBadge.classList.remove('hidden');
   await refreshBridgeState();
@@ -1523,7 +1641,9 @@ async function refreshVideoJobs(): Promise<void> {
       return;
     }
     const data = await chrome.storage.session.get(VIDEO_JOBS_KEY);
-    state.videoJobs = parseJobStates(data[VIDEO_JOBS_KEY]);
+    const next = parseJobStates(data[VIDEO_JOBS_KEY]);
+    announceVideoTransitions(next);
+    state.videoJobs = next;
   } catch {
     state.videoJobs = [];
   }
@@ -1578,19 +1698,43 @@ async function handleSaveImages(): Promise<void> {
       });
     });
     const { outcome } = await doCapture(payload, `已保存 ${list.length} 张图片`);
-    if (outcome !== 'failed' && selectedVideos.length > 0) {
+    const limitNote = truncated ? `单次最多 ${MAX_IMAGES_PER_CAPTURE} 张，超出的图片未发送。` : '';
+    if (outcome === 'saved' && selectedVideos.length > 0) {
       const started = await dispatchVideoSaves(selectedVideos);
       if (started) {
         setOp({
           type: 'info',
           title: `已保存：图片 ${list.length}，视频下载中`,
-          detail: '视频会在后台继续下载，进度显示在顶部。',
+          detail: `视频会在后台继续下载，进度显示在顶部。${limitNote}`,
+        });
+      } else {
+        const videoError = state.op?.type === 'warn' ? state.op.detail : '后台下载没有响应。';
+        // 图片已经落盘，重试只能重试视频，绝不再发一遍图片
+        const retryVideos = async (): Promise<void> => {
+          setBusy(true);
+          try {
+            await dispatchVideoSaves(selectedVideos);
+          } finally {
+            setBusy(false);
+          }
+        };
+        state.retry = retryVideos;
+        setOp({
+          type: 'warn',
+          title: `已保存 ${list.length} 张图片，但视频未能开始下载`,
+          detail: `${videoError}${limitNote ? ` ${limitNote}` : ''}`,
         });
       }
-    }
-    if (truncated) {
-      const limitNote = `单次最多 ${MAX_IMAGES_PER_CAPTURE} 张，超出的图片未发送。`;
-      if (outcome === 'saved' && selectedVideos.length === 0) {
+    } else if (outcome === 'queued' && selectedVideos.length > 0) {
+      // 离线队列只含图片；视频体积大且需要桌面端实时能力，不能假装已入队
+      if (state.op?.type === 'warn') {
+        setOp({
+          ...state.op,
+          detail: `${state.op.detail} 图片已暂存；视频需等桌面端运行后重新选择保存。${limitNote ? ` ${limitNote}` : ''}`,
+        });
+      }
+    } else if (truncated) {
+      if (outcome === 'saved') {
         setOp({ type: 'success', title: `已保存 ${list.length} 张图片`, detail: limitNote }, 6500);
       } else if (outcome === 'queued' && state.op?.type === 'warn') {
         setOp({ ...state.op, detail: `${state.op.detail} ${limitNote}` });
@@ -1611,6 +1755,7 @@ async function sendExtractedArticle(
   page: { url: string; title: string },
   tab: chrome.tabs.Tab,
   label: string,
+  options: { deferSuccess?: boolean } = {},
 ): Promise<SentArticle | null> {
   const rawPayload = buildExtractedArticlePayload(article, page, tab, currentCaptureOptions());
 
@@ -1633,7 +1778,7 @@ async function sendExtractedArticle(
     });
     finalPayload = enriched.payload;
   }
-  const sent = await doCapture(finalPayload, label);
+  const sent = await doCapture(finalPayload, label, options);
   return sent.report ? { report: sent.report, imagesSent: rawPayload.images.length } : null;
 }
 
@@ -1696,7 +1841,10 @@ async function prefetchPopupVideos(
       waitForChange: waitForVideoJobsChange,
       discard: discardPopupVideos,
       onProgress: (jobs) => {
-        state.videoJobs = jobs;
+        // 只合并这批任务，不能用单批 prefetch 状态覆盖页面上其他独立视频任务
+        const merged = new Map(state.videoJobs.map((job) => [job.id, job]));
+        for (const job of jobs) merged.set(job.id, job);
+        state.videoJobs = [...merged.values()];
         renderBanners();
       },
     });
@@ -1734,7 +1882,11 @@ function withChosenVariants<T extends { candidates: VideoCandidate[] }>(merged: 
   return {
     ...merged,
     candidates: merged.candidates.map((candidate) => {
-      const variant = nearestVariant(candidate.variants ?? [], target);
+      // 卡片下拉明确选过的 URL 优先；没选过才用高度/码率最近邻
+      const chosenUrl = state.videoChoices.get(candidate.url);
+      const variant =
+        (candidate.variants ?? []).find((item) => item.url === chosenUrl) ??
+        nearestVariant(candidate.variants ?? [], target);
       return variant ? { ...candidate, url: variant.url } : candidate;
     }),
   };
@@ -1750,29 +1902,29 @@ async function saveArticleFlow(
   return captureArticleWithVideos({
     probeProtocol: async () => {
       const probe = await probeBridge();
-      if (!probe.ok) return null;
+      if (!probe.ok) {
+        if (state.videoEnabled) await applyVideoEnabled(false, null);
+        return null;
+      }
       state.videoProtocol = probe.health.protocol;
-      return probe.health.video_capture_enabled ? probe.health.protocol : 2;
+      const enabled = videoEnabledFromHealth(probe.health);
+      if (enabled !== state.videoEnabled) await applyVideoEnabled(enabled, probe.health.protocol);
+      // B 站 / YouTube 等流媒体站点按无视频保存，绝不让广告或分片嗅探阻塞卡片
+      return enabled && !isStreamingSite(tab.url || state.pageUrl || '') ? probe.health.protocol : 2;
     },
     extract,
     appendUnplacedVideos: scope === 'page',
-    sendArticle: (article, page) => sendExtractedArticle(article, page, tab, label),
-    discover: async (pageUrl) =>
-      withChosenVariants(
-        await discoverTabVideos(tabId, pageUrl, silentDiag, {
-          selectionOnly: scope === 'selection',
-        }),
-      ),
-    prefetchVideos: prefetchPopupVideos,
-    commitVideos: async (jobIds, articleId) => {
-      const committed = await commitPopupVideos(jobIds, articleId);
-      if (!committed.ok) return committed;
-      const settled = await awaitCommittedVideos(committed.jobIds, {
-        loadJobs: loadVideoJobStates,
-        waitForChange: waitForVideoJobsChange,
-      });
-      return { ...committed, settled } as never;
+    onVideoDownloadStart: () => {
+      // 顶部已有视频任务卡，拿掉文章的「正在提取」进度卡，避免两个进度条并存
+      setOp(null);
+      renderBanners();
     },
+    sendArticle: (article, page) =>
+      sendExtractedArticle(article, page, tab, label, { deferSuccess: true }),
+    discover: async (pageUrl, slots) =>
+      withChosenVariants(await discoverArticleVideos(tabId, pageUrl, silentDiag, slots)),
+    prefetchVideos: prefetchPopupVideos,
+    commitVideos: (jobIds, articleId) => commitPopupVideos(jobIds, articleId),
     awaitVideosWritten: (jobIds) =>
       awaitCommittedVideos(jobIds, {
         loadJobs: loadVideoJobStates,
@@ -1851,22 +2003,33 @@ async function handleSaveArticle(): Promise<void> {
       return;
     }
     if (result.kind === 'video_failed') {
+      state.xProgress = null;
+      renderSitePanel();
       setOp({ type: 'failed', title: '视频没有下载完，文章未保存', detail: result.message, suggestImages: false });
       return;
     }
-    if (result.kind === 'not_saved') return;
+    if (result.kind === 'not_saved') {
+      state.xProgress = null;
+      renderSitePanel();
+      return;
+    }
     const fullySaved = articleFullySaved(result.videos);
     const detail = articleResultDetail(result);
-    if (fullySaved) {
-      setOp(
-        { type: 'success', title: articleResultMessage(siteSavedLabel(), result), detail: `${detail}，已写入 Fullfold。` },
-        6500,
-      );
+    const duplicate = result.videos?.articleExists === true;
+    if (fullySaved && !duplicate) {
+      setOp({ type: 'success', title: siteSavedLabel(), detail: `${detail}，已写入 Fullfold。` }, 6500);
+    } else if (duplicate) {
+      setOp({ type: 'info', title: siteSavedLabel(), detail: '文章已存在，未重复写入。' });
     } else {
       setOp({ type: 'info', title: siteSavedLabel(), detail: `${detail}。` });
     }
     if (state.xKind) {
-      state.xProgress = { stage: 'done', count: (state.xProgress as XProgress | null)?.count ?? 1, truncated: false };
+      const previous = state.xProgress as XProgress | null;
+      state.xProgress = {
+        stage: 'done',
+        count: previous?.count ?? 1,
+        truncated: previous?.truncated ?? false,
+      };
       renderSitePanel();
     }
   } catch (error) {
@@ -1914,11 +2077,11 @@ async function handleSaveSelection(): Promise<void> {
     }
     if (result.kind === 'not_saved') return;
     const detail = articleResultDetail(result);
-    if (articleFullySaved(result.videos)) {
-      setOp(
-        { type: 'success', title: articleResultMessage('已保存选中部分', result), detail: `${detail}，已写入 Fullfold。` },
-        6500,
-      );
+    const duplicate = result.videos?.articleExists === true;
+    if (articleFullySaved(result.videos) && !duplicate) {
+      setOp({ type: 'success', title: '已保存选中部分', detail: `${detail}，已写入 Fullfold。` }, 6500);
+    } else if (duplicate) {
+      setOp({ type: 'info', title: '已保存选中部分', detail: '文章已存在，未重复写入。' });
     } else {
       setOp({ type: 'info', title: '已保存选中部分', detail: `${detail}。` });
     }
@@ -1936,6 +2099,7 @@ async function handleSaveSelection(): Promise<void> {
   renderGrid();
   renderSitePanel();
   renderBanners();
+  if (state.videoEnabled) void discoverVideos();
   if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
   setOp({
     type: 'warn',
@@ -1951,6 +2115,13 @@ function resetFullPageState(): void {
   state.scanned = false;
   state.scanError = false;
   state.retry = null;
+  state.selectionChars = 0;
+  state.videos = [];
+  state.videosDiscovered = false;
+  state.videoUnsupported = false;
+  state.videoChoices = new Map();
+  state.selectedVideos.clear();
+  state.articleTargetHeight = null;
   if (state.op?.type === 'failed') state.op = null;
 }
 
@@ -1963,6 +2134,7 @@ function switchToFullPage(): void {
   // 回到整页模式后 X 面板重新可见
   renderSitePanel();
   renderBanners();
+  if (state.videoEnabled) void discoverVideos();
   if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
 }
 
@@ -1972,24 +2144,24 @@ async function detectCaptureMode(): Promise<void> {
   const info = await detectSelectionInTab(tabId);
   if (!info.hasSelection) return;
   state.mode = 'selection';
-  els.saveSelectionLabel.textContent = `保存选中部分（约 ${info.chars} 字）`;
+  state.selectionChars = info.chars;
   updateControls();
   // X 识别可能先完成并显示面板，这里必须同步收起，否则选区模式下会残留
   renderSitePanel();
 }
 
 function handleToggleAll(): void {
-  const shown = state.images.slice(0, MAX_SHOWN);
-  const videos = visibleVideos();
+  const { videos, images } = shownMedia();
+  const hasAny = videos.length > 0 || images.length > 0;
   const allSelected =
-    (shown.length === 0 || shown.every((img) => state.selected.has(img.url))) &&
-    videos.length > 0 &&
+    hasAny &&
+    images.every((img) => state.selected.has(img.url)) &&
     videos.every((video) => state.selectedVideos.has(video.url));
   if (allSelected) {
-    for (const img of shown) state.selected.delete(img.url);
+    for (const img of images) state.selected.delete(img.url);
     for (const video of videos) state.selectedVideos.delete(video.url);
   } else {
-    for (const img of shown) state.selected.add(img.url);
+    for (const img of images) state.selected.add(img.url);
     for (const video of videos) state.selectedVideos.add(video.url);
   }
   renderGrid();
@@ -2029,7 +2201,9 @@ function bindEvents(): void {
   });
   chrome.storage.onChanged?.addListener((changes, area) => {
     if (area === 'session' && changes[VIDEO_JOBS_KEY]) {
-      state.videoJobs = parseJobStates(changes[VIDEO_JOBS_KEY].newValue);
+      const next = parseJobStates(changes[VIDEO_JOBS_KEY].newValue);
+      announceVideoTransitions(next);
+      state.videoJobs = next;
       renderBanners();
     }
     if (area === 'local' && changes[VIDEO_CAPTURE_KEY]) {

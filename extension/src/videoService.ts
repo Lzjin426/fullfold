@@ -59,6 +59,15 @@ const gateReady = new Promise<void>((resolve) => {
   resolveGateReady = resolve;
 });
 const pendingSniff: Array<{ tabId: number; item: { url: string; type: string; at: number } }> = [];
+/** 门控更新的单调代际号：慢的旧探测回来时不能覆盖新状态 */
+let gateSeq = 0;
+let gateChain: Promise<void> = Promise.resolve();
+/** background 注册整组菜单重建；设置后门控只发信号，不再与 removeAll 抢菜单 */
+let menuRebuilder: (() => void | Promise<void>) | null = null;
+
+export function setVideoMenuRebuilder(rebuilder: () => void | Promise<void>): void {
+  menuRebuilder = rebuilder;
+}
 
 function onMediaRequest(details: chrome.webRequest.OnBeforeRequestDetails): undefined {
   return onSniffRequest(details);
@@ -118,26 +127,34 @@ function detachSniffListeners(): void {
  * MV3 自注销门控：关闭态必须移除持久化 webRequest 监听，Service Worker 休眠后
  * 网页播放视频不会再唤醒扩展；开启态恢复监听并注册右键菜单。
  */
-export async function applyVideoGate(enabled: boolean): Promise<void> {
-  gate = enabled ? 'on' : 'off';
-  resolveGateReady?.();
-  resolveGateReady = null;
-  if (enabled) {
-    attachSniffListeners();
-    ensureVideoMenu();
-    const buffered = pendingSniff.splice(0);
-    for (const entry of buffered) {
-      void sniffWriter.record(entry.tabId, entry.item);
+export function applyVideoGate(enabled: boolean): Promise<void> {
+  const seq = ++gateSeq;
+  const task = async (): Promise<void> => {
+    // 更新的代际已经排队：这次旧状态直接丢弃
+    if (seq !== gateSeq) return;
+    gate = enabled ? 'on' : 'off';
+    resolveGateReady?.();
+    resolveGateReady = null;
+    if (enabled) {
+      attachSniffListeners();
+      const buffered = pendingSniff.splice(0);
+      for (const entry of buffered) {
+        void sniffWriter.record(entry.tabId, entry.item);
+      }
+      await refreshVideoMenus();
+      return;
     }
-    return;
-  }
 
-  detachSniffListeners();
-  pendingSniff.length = 0;
-  await clearSniffSession().catch(() => {});
-  removeVideoMenu();
-  const jobs = await loadJobs().catch(() => [] as VideoJobState[]);
-  if (!jobs.some((job) => !isTerminalPhase(job.phase))) await closeOffscreenDocument().catch(() => {});
+    detachSniffListeners();
+    pendingSniff.length = 0;
+    await sniffWriter.clearAll().catch(() => {});
+    await refreshVideoMenus();
+    await clearVideoRefererRules().catch(() => {});
+    const jobs = await loadJobs().catch(() => [] as VideoJobState[]);
+    if (!jobs.some((job) => !isTerminalPhase(job.phase))) await closeOffscreenDocument().catch(() => {});
+  };
+  gateChain = gateChain.then(task, task);
+  return gateChain;
 }
 
 export function videoGateEnabled(): boolean {
@@ -156,7 +173,10 @@ export async function loadVideoCaptureFlag(): Promise<boolean> {
 
 /** 冷启动：先读镜像再决定监听是否保留；顶层 registerVideoSniffing 已先缓冲 8 条。 */
 export async function initializeVideoGate(): Promise<void> {
+  if (gate !== 'pending') return;
   const enabled = await loadVideoCaptureFlag();
+  // 读 storage 期间可能已经有实时探测/配对同步生效，迟到的冷启动结果不能覆盖它
+  if (gate !== 'pending') return;
   await applyVideoGate(enabled);
 }
 
@@ -165,11 +185,13 @@ export function registerVideoSniffing(): void {
   attachSniffListeners();
 }
 
-async function clearSniffSession(): Promise<void> {
-  if (!chrome.storage.session) return;
-  const all = await chrome.storage.session.get(null);
-  const keys = Object.keys(all).filter((key) => key.startsWith('Fullfold.sniff.'));
-  if (keys.length > 0) await chrome.storage.session.remove(keys);
+async function refreshVideoMenus(): Promise<void> {
+  if (menuRebuilder) {
+    await menuRebuilder();
+    return;
+  }
+  if (gate === 'on') ensureVideoMenu();
+  else removeVideoMenu();
 }
 
 function ensureVideoMenu(): void {
@@ -184,6 +206,17 @@ function ensureVideoMenu(): void {
 function removeVideoMenu(): void {
   if (!chrome.contextMenus?.remove) return;
   chrome.contextMenus.remove(MENU_SAVE_VIDEO, () => void chrome.runtime.lastError);
+}
+
+/** 关闭视频线时清掉可能残留的 47950–47999 会话规则（旧版本异常退出时会留下） */
+async function clearVideoRefererRules(): Promise<void> {
+  const rules = await chrome.declarativeNetRequest.getSessionRules();
+  const ids = rules
+    .map((rule) => rule.id)
+    .filter((id) => id >= VIDEO_RULE_MIN_ID && id <= VIDEO_RULE_MAX_ID);
+  if (ids.length > 0) {
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: ids });
+  }
 }
 
 // ───────────────────────── 任务状态 ─────────────────────────
@@ -316,14 +349,14 @@ function dispatchVideoJobs(requests: VideoSaveRequest[], hold: boolean): Promise
       await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: false }).catch(() => {});
       return reject('桌面端已关闭视频收集，请在 Fullfold 设置里开启后再试。');
     }
+    if (!protocolSupportsVideo(probe.health.protocol)) {
+      backgroundDiag.warn(DIAG_EVENTS.protocolTooLow, { protocol: probe.health.protocol, port: probe.port });
+      return { ok: false, message: PROTOCOL_TOO_LOW_MESSAGE };
+    }
     // 本地镜像可能还没同步（快捷键/右键先于弹窗），以桥的实时开关为准挂回监听。
     if (gate !== 'on') {
       await applyVideoGate(true).catch(() => {});
       await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: true }).catch(() => {});
-    }
-    if (!protocolSupportsVideo(probe.health.protocol)) {
-      backgroundDiag.warn(DIAG_EVENTS.protocolTooLow, { protocol: probe.health.protocol, port: probe.port });
-      return { ok: false, message: PROTOCOL_TOO_LOW_MESSAGE };
     }
 
     let createdNew = false;
@@ -348,6 +381,8 @@ function dispatchVideoJobs(requests: VideoSaveRequest[], hold: boolean): Promise
         await removeRule(ruleId);
         jobs = upsertJobState(jobs, { ...initialJobState(job), phase: 'error', message });
         await saveJobs(jobs);
+        // 先下载后提交的批次里，已暂存的 Blob 不能因后续任务启动失败而泄漏
+        if (hold && jobIds.length > 0) await discardVideos(jobIds).catch(() => {});
         return reject(message, { url: job.videoUrl });
       }
       backgroundDiag.info(DIAG_EVENTS.jobDispatched, { jobId: job.id, url: job.videoUrl, ruleId: ruleId ?? null, hold });
@@ -455,7 +490,7 @@ async function announceFinishedJob(state: VideoJobState, hooks: VideoStatusHooks
 
 function handleJobUpdate(state: VideoJobState, hooks: VideoStatusHooks): Promise<void> {
   return serialize(async () => {
-    if (state.message.includes('video_capture_disabled') || state.message.includes('已关闭视频收集')) {
+    if (state.errorCode === 'video_capture_disabled' || state.message.includes('已关闭视频收集')) {
       await applyVideoGate(false).catch(() => {});
       await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: false }).catch(() => {});
     }
@@ -491,6 +526,25 @@ export async function handleSaveVideoMenu(
   const pageTitle = tab.title || '';
   const srcUrl = info.srcUrl || '';
   const srcKind = classifyVideoUrl(srcUrl);
+
+  // 先核验实时总开关：关闭态绝不扫描帧、绝不请求 X syndication，也不留旧监听。
+  const probe = await probeBridge().catch(() => null);
+  if (!probe?.ok) {
+    await applyVideoGate(false).catch(() => {});
+    await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: false }).catch(() => {});
+    await hooks.fail(probe?.message ?? '未检测到 Fullfold 桌面端，视频没有保存。');
+    return;
+  }
+  if (!probe.health.video_capture_enabled) {
+    await applyVideoGate(false).catch(() => {});
+    await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: false }).catch(() => {});
+    await hooks.fail('桌面端已关闭视频收集，请在 Fullfold 设置里开启后再试。');
+    return;
+  }
+  if (!protocolSupportsVideo(probe.health.protocol)) {
+    await hooks.fail(PROTOCOL_TOO_LOW_MESSAGE);
+    return;
+  }
 
   if (srcKind === 'hls') {
     backgroundDiag.warn(DIAG_EVENTS.filtered, { tabId, hls: [srcUrl], via: 'context-menu' });

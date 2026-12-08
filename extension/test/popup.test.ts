@@ -41,6 +41,14 @@ interface Control {
   videoEnabled?: boolean;
   videoFrames?: Array<{ frameId: number; frameUrl: string; videos: unknown[]; xSpots?: unknown[] }>;
   xTweetBody?: unknown;
+  /** 按推文 ID 返回不同的 syndication 响应 */
+  xTweetBodies?: Record<string, unknown>;
+  /** 记录弹窗发出的 runtime 消息，用来断言视频是否真的派发 */
+  runtimeMessages: Array<Record<string, unknown>>;
+  videoSaveResponse?: { ok?: boolean; message?: string };
+  /** 预置后台任务状态，测试顶部进度横幅 */
+  sessionJobs?: unknown[];
+  videoScanCalls: number;
 }
 
 const articleOutput = {
@@ -96,10 +104,31 @@ function installChrome(control: Control): void {
           delete store[key];
         },
       },
+      session: {
+        get: async (key: string | null) => {
+          if (key === null) return { 'Fullfold.videoJobs': control.sessionJobs ?? [] };
+          return { [key]: key === 'Fullfold.videoJobs' ? control.sessionJobs ?? [] : store[key] };
+        },
+        set: async (items: Record<string, unknown>) => {
+          if (items['Fullfold.videoJobs'] !== undefined) control.sessionJobs = items['Fullfold.videoJobs'] as unknown[];
+          Object.assign(store, items);
+        },
+        remove: async (key: string | string[]) => {
+          for (const k of Array.isArray(key) ? key : [key]) delete store[k];
+        },
+      },
     },
     runtime: {
       getURL: (path: string) => path,
-      sendMessage: async () => ({ synced: 0, remaining: 0 }),
+      sendMessage: async (message: Record<string, unknown>) => {
+        control.runtimeMessages.push(message);
+        if (message.type === 'video-save') {
+          return control.videoSaveResponse ?? { ok: true, jobIds: ['v1'] };
+        }
+        if (message.type === 'video-prefetch') return { ok: true, jobIds: [] };
+        if (message.type === 'video-discard') return { ok: true };
+        return { synced: 0, remaining: 0 };
+      },
     },
     scripting: {
       executeScript: async (opts: {
@@ -116,6 +145,7 @@ function installChrome(control: Control): void {
           return [{ result: control.siteProbe ?? null }];
         }
         if (source.includes('collectPageVideos')) {
+          control.videoScanCalls += 1;
           return (control.videoFrames ?? []).map((frame) => ({ frameId: frame.frameId, result: {
             frameUrl: frame.frameUrl,
             pageTitle: '示例文章',
@@ -172,7 +202,11 @@ function installChrome(control: Control): void {
         tags: ['设计系统'],
       });
     }
-    if (url.includes('syndication') && control.xTweetBody) return json(control.xTweetBody);
+    if (url.includes('syndication')) {
+      const id = new URL(url).searchParams.get('id') ?? '';
+      const body = control.xTweetBodies?.[id] ?? control.xTweetBody;
+      if (body) return json(body);
+    }
     if (url.includes('/v1/check')) return json({ saved: false, id: null });
     if (url.includes('/v1/capture')) {
       control.captureCalls += 1;
@@ -200,6 +234,11 @@ function newControl(overrides: Partial<Control> = {}): Control {
     videoEnabled: false,
     videoFrames: [],
     xTweetBody: null,
+    xTweetBodies: undefined,
+    runtimeMessages: [],
+    sessionJobs: undefined,
+    videoSaveResponse: undefined,
+    videoScanCalls: 0,
     ...overrides,
   };
 }
@@ -539,5 +578,259 @@ describe('弹窗：无视频与流媒体边界', () => {
     await vi.waitFor(() => expect(document.getElementById('unsupported-note')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
     expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('save-article-label')?.textContent).toBe('保存视频卡片');
+  });
+});
+
+describe('弹窗：审查回归（视频线）', () => {
+  function xVideoBody(url: string, poster = 'https://pbs.twimg.com/thumb.jpg') {
+    return {
+      __typename: 'Tweet',
+      user: { screen_name: 'author' },
+      text: '视频',
+      mediaDetails: [{
+        media_url_https: poster,
+        video_info: {
+          duration_millis: 42000,
+          variants: [
+            { content_type: 'video/mp4', bitrate: 5000000, url: url.replace('720', '1080') },
+            { content_type: 'video/mp4', bitrate: 2000000, url },
+          ],
+        },
+      }],
+    };
+  }
+
+  it('B 站流媒体站点短路：不扫视频帧、不预下载，文章照常保存', async () => {
+    const control = newControl({
+      pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      videoEnabled: true,
+      siteProbe: {
+        siteId: 'bilibili',
+        siteLabel: '哔哩哔哩',
+        pageKind: 'video',
+        badgeText: '已识别：哔哩哔哩视频',
+        description: '保存高清封面、简介、分 P/章节与回跳链接。',
+        preferredTab: 'article',
+      },
+      videoFrames: [{ frameId: 0, frameUrl: 'https://www.bilibili.com/video/BV1xx411c7mD', videos: [{ url: 'https://cdn.example.com/preview.mp4', poster: '', duration: 3, width: 320, height: 180 }] }],
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('unsupported-note')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
+    expect(control.videoScanCalls).toBe(0);
+    expect(document.querySelector('.video-card')).toBeNull();
+    click('save-article-btn');
+    await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
+    expect(control.runtimeMessages.filter((m) => m.type === 'video-save' || m.type === 'video-prefetch')).toHaveLength(0);
+  });
+
+  it('X 详情页媒体网格显示全页候选，文章条只计本帖视频', async () => {
+    const control = newControl({
+      pageUrl: 'https://x.com/main/status/1',
+      videoEnabled: true,
+      videoFrames: [{
+        frameId: 0,
+        frameUrl: 'https://x.com/main/status/1',
+        videos: [],
+        xSpots: [
+          { tweetId: '1', poster: '', src: 'blob:main' },
+          { tweetId: '2', poster: '', src: 'blob:comment' },
+        ],
+      }],
+      xTweetBodies: {
+        '1': xVideoBody('https://video.twimg.com/vid/1280x720/main.mp4'),
+        '2': xVideoBody('https://video.twimg.com/vid/1280x720/comment.mp4'),
+      },
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(control.videoScanCalls).toBeGreaterThan(0), { timeout: 4000 });
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.video-card')).toHaveLength(2), { timeout: 5000 });
+    click('tab-article');
+    await vi.waitFor(() => expect(document.getElementById('av-title')?.textContent).toBe('含 1 个视频'), { timeout: 4000 });
+    expect(document.getElementById('article-video-row')?.closest('#article-pane')).not.toBeNull();
+  });
+
+  it('切到图片页签隐藏文章视频条与流媒体提示，切回文章页恢复', async () => {
+    const control = newControl({
+      pageUrl: 'https://example.com/post',
+      videoEnabled: true,
+      videoFrames: [{ frameId: 0, frameUrl: 'https://example.com/post', videos: [{ url: 'https://cdn.example.com/a.mp4', poster: '', duration: 10, width: 1280, height: 720 }] }],
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
+    click('tab-images');
+    await vi.waitFor(() => expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(true), { timeout: 4000 });
+    expect(document.getElementById('unsupported-note')?.classList.contains('hidden')).toBe(true);
+    click('tab-article');
+    await vi.waitFor(() => expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
+  });
+
+  it('纯图片页全选可以取消、再全选；关闭态也不失效', async () => {
+    const control = newControl({ images: pageImages(2), videoEnabled: false });
+    await loadPopup(control);
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), { timeout: 4000 });
+    expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
+    click('toggle-all');
+    expect(document.querySelectorAll('.img-card.selected')).toHaveLength(0);
+    expect(document.getElementById('toggle-all')?.textContent).toBe('全选');
+    click('toggle-all');
+    expect(document.querySelectorAll('.img-card.selected')).toHaveLength(2);
+    expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
+  });
+
+  it('选区字数在切页后保留', async () => {
+    const control = newControl({ hasSelection: true });
+    await loadPopup(control);
+    expect(document.getElementById('save-selection-label')?.textContent).toBe('保存选中部分（约 12 字）');
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(6), { timeout: 4000 });
+    click('tab-article');
+    expect(document.getElementById('save-selection-label')?.textContent).toBe('保存选中部分（约 12 字）');
+  });
+
+  it('切到整页后清空选区态并重新扫描整页视频', async () => {
+    const control = newControl({
+      pageUrl: 'https://example.com/post',
+      hasSelection: true,
+      videoEnabled: true,
+      videoFrames: [{ frameId: 0, frameUrl: 'https://example.com/post', videos: [{ url: 'https://cdn.example.com/a.mp4', poster: '', duration: 10, width: 1280, height: 720 }] }],
+    });
+    await loadPopup(control);
+    expect(document.getElementById('save-selection-label')?.textContent).toContain('约 12 字');
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(6), { timeout: 4000 });
+    click('tab-article');
+    click('full-page-btn');
+    await vi.waitFor(() => expect(document.getElementById('save-selection-btn')?.classList.contains('hidden')).toBe(true), { timeout: 4000 });
+    await vi.waitFor(() => expect(document.getElementById('article-video-row')?.classList.contains('hidden')).toBe(false), { timeout: 5000 });
+    await vi.waitFor(() => expect(control.videoScanCalls).toBeGreaterThanOrEqual(2), { timeout: 5000 });
+  }, 12000);
+
+  it('视频卡下拉键盘/点击不误选，且提交使用用户选择的 720p URL', async () => {
+    const control = newControl({
+      pageUrl: 'https://example.com/post',
+      videoEnabled: true,
+      images: pageImages(1),
+      videoFrames: [{
+        frameId: 0,
+        frameUrl: 'https://example.com/post',
+        videos: [{
+          url: 'https://cdn.example.com/v-1080.mp4',
+          poster: '',
+          duration: 10,
+          width: 1920,
+          height: 1080,
+          variants: [
+            { url: 'https://cdn.example.com/v-1080.mp4', width: 1920, height: 1080, bitrate: 5000000 },
+            { url: 'https://cdn.example.com/v-720.mp4', width: 1280, height: 720, bitrate: 2000000 },
+          ],
+        }],
+      }],
+    });
+    await loadPopup(control);
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelector('.video-card .res-select')).not.toBeNull(), { timeout: 4000 });
+    const select = document.querySelector('.video-card .res-select') as HTMLSelectElement;
+    select.value = '720';
+    select.dispatchEvent(new Event('change'));
+    expect(select.value).toBe('720');
+    select.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await vi.waitFor(
+      () => expect((document.getElementById('save-images-btn') as HTMLButtonElement).disabled).toBe(false),
+      { timeout: 4000 },
+    );
+    click('save-images-btn');
+    await vi.waitFor(() => expect(control.runtimeMessages.some((m) => m.type === 'video-save')).toBe(true), { timeout: 5000 });
+    const message = control.runtimeMessages.find((m) => m.type === 'video-save') as { requests?: Array<{ videoUrl?: string }> };
+    expect(message.requests?.[0]?.videoUrl).toBe('https://cdn.example.com/v-720.mp4');
+  }, 12000);
+
+  it('文章页多清晰度选 720p 后，预下载请求使用 720p URL', async () => {
+    const control = newControl({
+      pageUrl: 'https://example.com/post',
+      videoEnabled: true,
+      videoFrames: [{
+        frameId: 0,
+        frameUrl: 'https://example.com/post',
+        videos: [{
+          url: 'https://cdn.example.com/v-1080.mp4',
+          poster: '',
+          duration: 10,
+          width: 1920,
+          height: 1080,
+          variants: [
+            { url: 'https://cdn.example.com/v-1080.mp4', width: 1920, height: 1080, bitrate: 5000000 },
+            { url: 'https://cdn.example.com/v-720.mp4', width: 1280, height: 720, bitrate: 2000000 },
+          ],
+        }],
+      }],
+    });
+    await loadPopup(control);
+    const select = document.getElementById('article-res-select') as HTMLSelectElement;
+    select.value = '720';
+    select.dispatchEvent(new Event('change'));
+    click('save-article-btn');
+    await vi.waitFor(() => expect(control.runtimeMessages.some((m) => m.type === 'video-prefetch')).toBe(true), { timeout: 5000 });
+    const message = control.runtimeMessages.find((m) => m.type === 'video-prefetch') as { requests?: Array<{ videoUrl?: string }> };
+    expect(message.requests?.[0]?.videoUrl).toBe('https://cdn.example.com/v-720.mp4');
+  }, 12000);
+
+  it('混排离线暂存时只保留图片离线卡，不派发视频', async () => {
+    const control = newControl({
+      pageUrl: 'https://example.com/post',
+      videoEnabled: true,
+      images: pageImages(1),
+      videoFrames: [{ frameId: 0, frameUrl: 'https://example.com/post', videos: [{ url: 'https://cdn.example.com/a.mp4', poster: '', duration: 10, width: 1280, height: 720 }] }],
+    });
+    await loadPopup(control);
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(1), { timeout: 4000 });
+    await vi.waitFor(
+      () => expect((document.getElementById('save-images-btn') as HTMLButtonElement).disabled).toBe(false),
+      { timeout: 4000 },
+    );
+    // 弹窗保持在线时的视频状态，但保存瞬间桌面端不可达：图片进离线队列，视频不能假装已派发
+    control.healthOffline = true;
+    click('save-images-btn');
+    await vi.waitFor(() => expect(document.querySelector('.alert-card.warn')).not.toBeNull(), { timeout: 8000 });
+    expect(document.querySelector('.alert-card.warn')?.textContent).toContain('视频需等桌面端运行');
+    expect(control.runtimeMessages.some((m) => m.type === 'video-save')).toBe(false);
+  }, 12000);
+
+  it('图片已保存但视频派发失败时给专门文案，并保留视频重试', async () => {
+    const control = newControl({
+      pageUrl: 'https://example.com/post',
+      videoEnabled: true,
+      images: pageImages(1),
+      videoFrames: [{ frameId: 0, frameUrl: 'https://example.com/post', videos: [{ url: 'https://cdn.example.com/a.mp4', poster: '', duration: 10, width: 1280, height: 720 }] }],
+      videoSaveResponse: { ok: false, message: '桌面端拒绝' },
+    });
+    await loadPopup(control);
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(1), { timeout: 4000 });
+    click('save-images-btn');
+    await vi.waitFor(() => expect(document.querySelector('.alert-card.warn')).not.toBeNull(), { timeout: 8000 });
+    expect(document.querySelector('.alert-title')?.textContent).toContain('已保存 1 张图片，但视频未能开始下载');
+    expect(control.runtimeMessages.filter((m) => m.type === 'video-save')).toHaveLength(1);
+    expect(control.captureCalls).toBe(1);
+  });
+
+  it('顶部进度条区分下载总量未知与上传阶段', async () => {
+    const control = newControl({
+      sessionJobs: [{
+        id: 'v1',
+        videoUrl: 'https://cdn.example.com/a.mp4',
+        pageTitle: '示例',
+        phase: 'downloading',
+        received: 5 * 1024 * 1024,
+        total: 0,
+        message: '下载中…',
+        updatedAt: 1,
+      }],
+    });
+    await loadPopup(control);
+    await vi.waitFor(() => expect(document.querySelector('.alert-card.info')?.textContent).toContain('已下载 5.0 MB'), { timeout: 4000 });
+    expect(document.querySelector('.alert-card.info')?.textContent).toContain('正在下载视频');
   });
 });

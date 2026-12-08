@@ -5,7 +5,7 @@
  * 3. 视频都下到了再 POST /v1/capture 保存文章，拿到文章 ID（report.items[0]）；
  * 4. 最后把暂存的视频 POST /v1/capture/video，meta 带 attach_to / slot / name，
  *    桌面端把视频存进文章目录并替换对应占位。
- * 下不了的视频（HLS、配不上地址的 blob:、体积超限）不算失败，保留占位并计入「视频未保存 N」。
+ * 下不了的视频（HLS、配不上地址的 blob:、体积超限）不算失败，保留占位并计入「N 个加密/流媒体视频已跳过」。
  */
 
 import type { ArticleVideoSlot, ExtractedArticle } from './article';
@@ -342,7 +342,7 @@ export interface ArticleSaveSummary extends SentArticle {
   probeFailed: boolean;
 }
 
-/** 视频的数量项：「视频 N」「视频写入中 N」「视频失败 N」「视频未保存 N」，为 0 的不列 */
+/** 视频的数量项：「视频 N」「视频写入中 N」「视频失败 N」「N 个加密/流媒体视频已跳过」，为 0 的不列 */
 function articleVideoCounts(outcome: ArticleVideoOutcome): string[] {
   const settled = outcome.settled;
   // 不等上传结果（后台保存）时，交出去的视频都还在写入
@@ -353,7 +353,7 @@ function articleVideoCounts(outcome: ArticleVideoOutcome): string[] {
   if (written > 0) parts.push(`视频 ${written}`);
   if (writing > 0) parts.push(`视频写入中 ${writing}`);
   if (failed > 0) parts.push(`视频失败 ${failed}`);
-  if (outcome.unsaved > 0) parts.push(`视频未保存 ${outcome.unsaved}`);
+  if (outcome.unsaved > 0) parts.push(`（${outcome.unsaved} 个加密/流媒体视频已跳过）`);
   return parts;
 }
 
@@ -374,8 +374,9 @@ function articleCounts(summary: ArticleSaveSummary): string[] {
   return parts;
 }
 
-/** 文章保存结果文案：「label：新增 1，图片 3，视频 2」；去重命中时为「label：文章已存在」 */
+/** 文章保存结果文案：「label：新增 1，图片 3，视频 2」；去重命中时只返回 label，避免「已保存文章：文章已存在」 */
 export function articleResultMessage(label: string, summary: ArticleSaveSummary, joiner = '，'): string {
+  if (summary.videos?.articleExists) return label;
   return `${label}：${articleResultDetail(summary, joiner)}`;
 }
 

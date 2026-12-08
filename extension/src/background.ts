@@ -24,7 +24,9 @@ import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture,
 import type { Notice } from './lib/notify';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
-import { videoEnabledFromHealth } from './lib/videoGate';
+import { VIDEO_CAPTURE_KEY, videoEnabledFromHealth } from './lib/videoGate';
+import { isStreamingSite } from './lib/videoUi';
+import { hasUsableSelectionText } from './lib/selection';
 import {
   articleFullySaved,
   articleResultDetail,
@@ -34,7 +36,7 @@ import {
   type SentArticle,
   type ArticleFlowResult,
 } from './lib/articleVideos';
-import { discoverTabVideos } from './lib/videoDiscover';
+import { discoverArticleVideos } from './lib/videoDiscover';
 import {
   applyVideoGate,
   backgroundDiag,
@@ -46,6 +48,7 @@ import {
   handleVideoMessage,
   initializeVideoGate,
   registerVideoSniffing,
+  setVideoMenuRebuilder,
   videoGateEnabled,
   type VideoStatusHooks,
 } from './videoService';
@@ -56,40 +59,58 @@ const MENU_SAVE_SELECTION = 'fullfold-save-selection';
 const OFFLINE_ALARM = 'fullfold-flush-offline';
 const UNSUPPORTED_PAGE_ERROR = '当前页面不支持保存文章（仅支持 http/https 网页）。';
 
-function ensureMenus(): void {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: MENU_SAVE_IMAGE,
-      title: '存入 Fullfold（保存图片）',
-      contexts: ['image'],
-    });
-    chrome.contextMenus.create({
-      id: MENU_SAVE_ARTICLE,
-      title: '存入 Fullfold（保存整页文章）',
-      contexts: ['page'],
-    });
-    chrome.contextMenus.create({
-      id: MENU_SAVE_SELECTION,
-      title: '存入 Fullfold（保存选中片段）',
-      contexts: ['selection'],
-    });
-    if (videoGateEnabled()) {
-      chrome.contextMenus.create({
-        id: MENU_SAVE_VIDEO,
-        title: '存入 Fullfold（保存视频）',
-        contexts: ['video'],
-      });
-    }
-  });
+let menuChain: Promise<void> = Promise.resolve();
+
+/** 所有菜单重建都走同一条串行链，避免 removeAll 与门控的视频菜单创建/删除交错。 */
+function ensureMenus(): Promise<void> {
+  menuChain = menuChain
+    .then(
+      () =>
+        new Promise<void>((resolve) => {
+          chrome.contextMenus.removeAll(() => {
+            chrome.contextMenus.create({
+              id: MENU_SAVE_IMAGE,
+              title: '存入 Fullfold（保存图片）',
+              contexts: ['image'],
+            });
+            chrome.contextMenus.create({
+              id: MENU_SAVE_ARTICLE,
+              title: '存入 Fullfold（保存整页文章）',
+              contexts: ['page'],
+            });
+            chrome.contextMenus.create({
+              id: MENU_SAVE_SELECTION,
+              title: '存入 Fullfold（保存选中片段）',
+              contexts: ['selection'],
+            });
+            if (videoGateEnabled()) {
+              chrome.contextMenus.create({
+                id: MENU_SAVE_VIDEO,
+                title: '存入 Fullfold（保存视频）',
+                contexts: ['video'],
+              });
+            }
+            resolve();
+          });
+        }),
+    )
+    .catch(() => undefined);
+  return menuChain;
 }
 
+let gateSyncSeq = 0;
+
 async function syncVideoGateFromBridge(): Promise<void> {
+  const seq = ++gateSyncSeq;
   const probe = await probeBridge().catch(() => null);
+  // 迟到的旧探测不能覆盖更新的一次（例如用户刚在桌面端打开视频开关）
+  if (seq !== gateSyncSeq) return;
   const enabled = probe?.ok ? videoEnabledFromHealth(probe.health) : false;
-  await chrome.storage.local.set({ 'Fullfold.videoCaptureEnabled': enabled }).catch(() => undefined);
+  await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: enabled }).catch(() => undefined);
   await applyVideoGate(enabled).catch(() => undefined);
 }
 
+setVideoMenuRebuilder(ensureMenus);
 registerVideoSniffing();
 void initializeVideoGate().then(() => {
   ensureMenus();
@@ -328,18 +349,25 @@ async function saveArticleWithVideos(
   extract: ArticleFlowDeps['extract'],
   scope: 'page' | 'selection' = 'page',
 ): Promise<ArticleFlowResult> {
+  const streaming = isStreamingSite(tab.url || '');
   const result = await captureArticleWithVideos({
     probeProtocol: async () => {
       const probe = await probeBridge();
       if (!probe.ok) return null;
       // 实时读取门控，绝不信过期缓存；关闭时按“不支持视频”处理（不插占位）。
       // 门控关闭时返回一个已知但低于视频门槛的版本，避免被误判成“没探测到版本”。
-      return probe.health.video_capture_enabled ? probe.health.protocol : 2;
+      const enabled = videoEnabledFromHealth(probe.health);
+      if (enabled !== videoGateEnabled()) {
+        await chrome.storage.local.set({ [VIDEO_CAPTURE_KEY]: enabled }).catch(() => undefined);
+        await applyVideoGate(enabled).catch(() => undefined);
+      }
+      // 流媒体站点（B 站、YouTube 等）按无视频保存，避免广告/分片嗅探阻塞卡片或文章。
+      return enabled && !streaming ? probe.health.protocol : 2;
     },
     extract,
     appendUnplacedVideos: scope === 'page',
     sendArticle: (article, page) => sendExtractedArticle(article, page, tab, label, { deferSuccess: true }),
-    discover: (pageUrl) => discoverTabVideos(tabId, pageUrl, backgroundDiag),
+    discover: (pageUrl, slots) => discoverArticleVideos(tabId, pageUrl, backgroundDiag, slots),
     prefetchVideos,
     commitVideos: (jobIds, articleId) => commitVideos(jobIds, articleId, videoHooks),
     discardVideos,
@@ -353,7 +381,8 @@ async function saveArticleWithVideos(
 
   const message = articleResultMessage(label, result);
   const detail = articleResultDetail(result);
-  const fullySaved = articleFullySaved(result.videos);
+  const duplicate = result.videos?.articleExists === true;
+  const fullySaved = articleFullySaved(result.videos) && !duplicate;
   const notice: Notice = fullySaved
     ? captureSuccessNotice(label, `${detail}，可在桌面端收件箱查看。`)
     : { kind: 'info', title: label, sub: `${detail}。` };
@@ -430,6 +459,7 @@ async function handleSaveSelection(
   tab: chrome.tabs.Tab,
   frameId: number | undefined,
 ): Promise<void> {
+  if (!hasUsableSelectionText(selectionText)) return;
   const tabId = tab.id ?? null;
   try {
     const isSubframeSelection = frameId !== undefined && frameId !== 0;

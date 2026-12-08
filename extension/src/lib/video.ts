@@ -316,7 +316,7 @@ export function uploadErrorMessage(status: number | undefined, bridgeError: stri
     case 'not_video':
       return '桌面端检测到下载内容不是视频（可能签名已过期，下载到了错误页），请刷新页面后重试。';
     case 'unsupported_platform':
-      return '当前桌面端平台暂不支持保存视频（目前仅支持 macOS）。';
+      return '当前桌面端平台暂不支持保存视频。';
     case 'article_not_found':
       return '要附加视频的文章已不存在（可能已被删除）。';
     default:

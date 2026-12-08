@@ -19,6 +19,7 @@ import {
   xTweetKey,
   type XTweet,
 } from '../src/lib/x';
+import { scopeXCandidatesToPage } from '../src/lib/xVideo';
 
 function parse(html: string): Document {
   return new DOMParser().parseFromString(`<!doctype html><html><body>${html}</body></html>`, 'text/html');
@@ -892,5 +893,37 @@ describe('R2 卡片域名与引用内卡片', () => {
     expect(isXArticleUrl('https://x.com/alice/article/1')).toBe(true);
     expect(isXArticleUrl('https://x.com/i/article/1')).toBe(true);
     expect(isXArticleUrl('https://x.com/alice/status/1?ref=/article/2')).toBe(false);
+  });
+});
+
+
+describe('X 文章视频范围', () => {
+  it('详情页只保留本帖与正文槽位所属推文的视频，评论区视频被排除', () => {
+    const candidate = (url: string, tweetId: string, blobSrcs: string[] = []) => ({
+      url,
+      poster: '',
+      duration: 0,
+      width: 0,
+      height: 0,
+      sources: ['scan'] as Array<'scan' | 'sniff'>,
+      status: 'ok' as const,
+      tweetId,
+      ...(blobSrcs.length > 0 ? { blobSrcs } : {}),
+    });
+    const scoped = scopeXCandidatesToPage(
+      {
+        candidates: [
+          candidate('https://video.twimg.com/main.mp4', '1', ['blob:main']),
+          candidate('https://video.twimg.com/comment.mp4', '2', ['blob:comment']),
+          candidate('https://video.twimg.com/selected.mp4', '3', ['blob:selected']),
+        ],
+      },
+      'https://x.com/a/status/1',
+      [{ src: 'blob:selected' }],
+    );
+    expect(scoped.candidates.map((item) => item.url)).toEqual([
+      'https://video.twimg.com/main.mp4',
+      'https://video.twimg.com/selected.mp4',
+    ]);
   });
 });

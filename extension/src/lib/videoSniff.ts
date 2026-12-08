@@ -66,5 +66,13 @@ export function createSniffWriter() {
     clear(tabId: number): Promise<void> {
       return enqueue(() => chrome.storage.session.remove(keyFor(tabId)));
     },
+    /** 关闭总开关时清掉本扩展所有嗅探记录；与 record 共用同一条队列，避免清理后又被迟到的写入补回。 */
+    clearAll(): Promise<void> {
+      return enqueue(async () => {
+        const all = await chrome.storage.session.get(null);
+        const keys = Object.keys(all).filter((key) => key.startsWith(KEY_PREFIX));
+        if (keys.length > 0) await chrome.storage.session.remove(keys);
+      });
+    },
   };
 }

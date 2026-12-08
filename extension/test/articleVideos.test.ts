@@ -128,3 +128,33 @@ describe('文章内嵌视频', () => {
     expect(prefetch).not.toHaveBeenCalled();
   });
 });
+
+
+describe('文章完成态：审查回归文案', () => {
+  const report = { accepted: 1, duplicates: 0, failed: [], items: ['a1'] };
+  const base = {
+    report,
+    imagesSent: 0,
+    probeFailed: false,
+    videos: null,
+  };
+
+  it('去重命中时标题不拼成「已保存文章：文章已存在」', () => {
+    const summary = {
+      ...base,
+      report: { ...report, accepted: 0, duplicates: 1, items: [] },
+      videos: { articleExists: true, dispatched: 0, unsaved: 0 },
+    };
+    expect(articleResultMessage('已保存文章', summary)).toBe('已保存文章');
+    expect(articleResultDetail(summary)).toBe('文章已存在');
+  });
+
+  it('跳过的加密/流媒体视频使用专门文案', () => {
+    const detail = articleResultDetail({
+      ...base,
+      videos: { articleExists: false, dispatched: 0, unsaved: 2 },
+    });
+    expect(detail).toContain('（2 个加密/流媒体视频已跳过）');
+    expect(detail).not.toContain('视频未保存');
+  });
+});

@@ -131,3 +131,75 @@ describe('轻量视频 MV3 门控', () => {
     expect(rule.condition.tabIds).toEqual([-1]);
   });
 });
+
+describe('轻量视频门控：审查回归', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it('冷启动读镜像期间实时关闭生效后，迟到的 initialize 不再覆盖', async () => {
+    const ctx = installChrome();
+    ctx.localStore['Fullfold.videoCaptureEnabled'] = true;
+    let release: (() => void) | undefined;
+    const get = ctx.chromeMock.storage.local.get;
+    ctx.chromeMock.storage.local.get = vi.fn(async (keys: string | string[]) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return get(keys);
+    });
+    const service = await import('../src/videoService');
+    const initializing = service.initializeVideoGate();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await service.applyVideoGate(false);
+    expect(service.videoGateEnabled()).toBe(false);
+    release?.();
+    await initializing;
+    expect(service.videoGateEnabled()).toBe(false);
+  });
+
+  it('批量预下载第二个任务启动失败时丢弃已暂存任务，避免 held Blob 泄漏', async () => {
+    const ctx = installChrome();
+    ctx.localStore['Fullfold.bridgeToken'] = 'token';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ app: 'fullfold', protocol: 3, library: 'lib', inbox: 0, video_capture_enabled: true }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )));
+    let runCount = 0;
+    const messages: Array<Record<string, unknown>> = [];
+    (ctx.chromeMock.runtime as unknown as { sendMessage: unknown }).sendMessage = vi.fn(async (message: Record<string, unknown>) => {
+      messages.push(message);
+      if (message.type === 'video-run') {
+        runCount += 1;
+        if (runCount === 1) return { accepted: true };
+        throw new Error('offscreen unavailable');
+      }
+      if (message.type === 'video-discard') return { accepted: true };
+      return { accepted: true };
+    });
+    const service = await import('../src/videoService');
+    const result = await service.startVideoPrefetch([
+      { videoUrl: 'https://cdn.example.com/a.mp4', pageUrl: 'https://example.com/a', pageTitle: 'A' },
+      { videoUrl: 'https://cdn.example.com/b.mp4', pageUrl: 'https://example.com/a', pageTitle: 'A' },
+    ]);
+    expect(result.ok).toBe(false);
+    const discard = messages.find((message) => message.type === 'video-discard');
+    expect(discard?.jobIds).toHaveLength(1);
+  }, 10000);
+
+  it('关闭右键菜单前先核验总开关，关闭态不扫帧、不请求 X syndication', async () => {
+    installChrome();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ app: 'fullfold', protocol: 3, library: 'lib', inbox: 0, video_capture_enabled: false }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )));
+    const service = await import('../src/videoService');
+    const fail = vi.fn(async () => {});
+    await service.handleSaveVideoMenu(
+      { menuItemId: 'fullfold-save-video', editable: false, srcUrl: 'https://video.twimg.com/vid/1280x720/a.mp4', pageUrl: 'https://x.com/a/status/1' },
+      { id: 4, url: 'https://x.com/a/status/1', title: 'X' } as chrome.tabs.Tab,
+      { busy: () => {}, succeed: async () => {}, fail },
+    );
+    expect(fail).toHaveBeenCalled();
+    expect(service.videoGateEnabled()).toBe(false);
+  });
+});

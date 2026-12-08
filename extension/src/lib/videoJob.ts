@@ -61,6 +61,8 @@ export interface VideoJobState {
   /** 0 表示未知 */
   total: number;
   message: string;
+  /** 桥返回的结构化错误码（如 video_capture_disabled），避免靠中文文案判断门控 */
+  errorCode?: string;
   updatedAt: number;
   report?: CaptureReport;
   /** 附加进文章的视频任务：文章条目 ID（失败提示据此改为「1 个视频未保存」） */
@@ -239,7 +241,11 @@ async function uploadPhase(
       error: result.bridgeError ?? result.code,
       message: result.message,
     });
-    return tracker.update({ phase: 'error', message: result.message });
+    return tracker.update({
+      phase: 'error',
+      message: result.message,
+      ...(result.code === 'video_capture_disabled' ? { errorCode: 'video_capture_disabled' } : {}),
+    });
   }
 
   const summary = describeReport(result.report);
