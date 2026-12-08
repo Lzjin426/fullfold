@@ -2158,8 +2158,8 @@ mod tests {
         assert_eq!(escape_link_dest("https://e.com/a b"), "https://e.com/a%20b");
         // 本地文件路径的空格留给导出前的暂存处理
         assert_eq!(
-            escape_link_dest("C:\\Users\\Full stop\\pic (1).png"),
-            "C:\\Users\\Full stop\\pic %281%29.png"
+            escape_link_dest("C:\\Users\\Alice Smith\\pic (1).png"),
+            "C:\\Users\\Alice Smith\\pic %281%29.png"
         );
     }
 

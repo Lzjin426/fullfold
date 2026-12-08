@@ -17,7 +17,7 @@ Fullfold 一键宣发图生成脚本（macOS 多显示器安全 + 真机原生�
 
 用法：
   python3 scripts/build_showcase.py [--theme light|dark] [--scenes clips,gallery,settings,onboarding] [--skip-build]
-  python3 scripts/build_showcase.py --png-dir C:/temp/preview --scenes clips,gallery
+  python3 scripts/build_showcase.py --png-dir <temp>/preview --scenes clips,gallery
 
 Windows 11 22H2+ 会使用隔离配置默认开启真实 DWM Acrylic 毛玻璃；macOS 仍走原有原生液态玻璃路径。
 """
@@ -36,7 +36,7 @@ from pathlib import Path
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-WALLPAPER = REPO_ROOT / "docs" / "images" / "showcase-wallpaper.png"
+WALLPAPER = REPO_ROOT / "docs" / "images" / "showcase-wallpaper.webp"
 DEMO_LIB = REPO_ROOT / "target" / "showcase-lib"
 OUT_DIR = REPO_ROOT / "docs" / "images"
 

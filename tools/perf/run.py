@@ -5,8 +5,8 @@
     python3 tools/perf/run.py --mode smoke          # 千级快速验证
     python3 tools/perf/run.py --mode full           # 万级完整基准
 
-脚本只写仓库外的证据目录（Windows 默认 C:/temp/fullfold-evidence/perf-bench，
-macOS 默认 /tmp/fullfold-evidence/perf-bench），启动 GUI 时把配置目录指向隔离目录，
+脚本只写仓库外的证据目录（默认 `<系统临时目录>/fullfold-evidence/perf-bench`，
+可用 `--out` 或 `FULLFOLD_PERF_OUT` 覆盖），启动 GUI 时把配置目录指向隔离目录，
 并用 FULLFOLD_DEMO_LIB 打开合成库，绝不触碰用户正式库与真实应用设置。
 """
 
@@ -21,6 +21,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -32,10 +33,9 @@ if not (IS_WIN or IS_MAC):
     raise SystemExit(f"暂不支持当前平台：{sys.platform}（仅支持 Windows / macOS）")
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUT = (
-    Path("C:/temp/fullfold-evidence/perf-bench")
-    if IS_WIN
-    else Path("/tmp/fullfold-evidence/perf-bench")
+DEFAULT_OUT = Path(
+    os.environ.get("FULLFOLD_PERF_OUT")
+    or (Path(tempfile.gettempdir()) / "fullfold-evidence" / "perf-bench")
 )
 BIN = ROOT / "target" / "release" / ("fullfold.exe" if IS_WIN else "fullfold")
 PERF_BENCH_BIN = (

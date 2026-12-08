@@ -26,18 +26,37 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
       - id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${TAG}"
 
+  hygiene:
+    name: Hygiene & third-party licences
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Repository hygiene
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: python3 scripts/hygiene.py --tag "$TAG"
+
+      - name: Third-party licences
+        run: python3 scripts/licences.py --check
+
   extension:
     name: Browser Extension (Chromium MV3)
-    needs: meta
+    needs: [meta, hygiene]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -57,8 +76,9 @@ jobs:
           npm run build
 
       - name: Package Chromium extension zip
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
-          TAG="${{ needs.meta.outputs.tag }}"
           ./scripts/package_release.sh "${TAG}" --only-ext --skip-build
 
       - uses: actions/upload-artifact@v4
@@ -69,7 +89,7 @@ jobs:
 
   macos:
     name: macOS (arm64 + x86_64)
-    needs: meta
+    needs: [meta, hygiene]
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -91,19 +111,22 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Build & package macOS Apple Silicon (arm64)
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
-          TAG="${{ needs.meta.outputs.tag }}"
           ./scripts/package_release.sh "${TAG}" --only-app --profile dist
 
       - name: Build & package macOS Intel (x86_64)
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
-          TAG="${{ needs.meta.outputs.tag }}"
           ./scripts/package_release.sh "${TAG}" --only-app --profile dist --target x86_64-apple-darwin
 
       - name: Verify macOS bundles ship fullfold-cli
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.meta.outputs.tag }}"
           mount="${RUNNER_TEMP}/fullfold-mnt"
           trap 'hdiutil detach "$mount" -quiet 2>/dev/null || true' EXIT
           for dmg in dist/"${TAG}"/Fullfold-*-macos-*.dmg; do
@@ -122,7 +145,7 @@ jobs:
 
   windows:
     name: Windows (x64)
-    needs: meta
+    needs: [meta, hygiene]
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -137,9 +160,11 @@ jobs:
 
       - name: Test, build, and package Windows x64 zip
         shell: pwsh
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = "${{ needs.meta.outputs.tag }}"
+          $tag = $env:TAG
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'Visual Studio C++ tools were not found' }
@@ -175,7 +200,7 @@ jobs:
 
   linux:
     name: Linux (x86_64)
-    needs: meta
+    needs: [meta, hygiene]
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -203,8 +228,9 @@ jobs:
           cache-on-failure: true
 
       - name: Test, build, and package Linux x86_64 tar.gz
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
-          TAG="${{ needs.meta.outputs.tag }}"
           cargo test --workspace --locked
           cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
 
@@ -227,8 +253,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [meta, extension, macos, windows, linux]
-    if: always() && needs.extension.result == 'success' && (needs.macos.result == 'success' || needs.windows.result == 'success' || needs.linux.result == 'success')
+    # 任一端失败或卫生检查未通过都不发布，杜绝缺包半成品。
+    needs: [meta, hygiene, extension, macos, windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

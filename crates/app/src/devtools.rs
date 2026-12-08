@@ -5,7 +5,7 @@
 //! 默认构建不启用 `devtools` feature，本模块完全不编入二进制。
 //!
 //! 示例：
-//! `FULLFOLD_DEVTOOLS="space=clips;theme=dark;open=first;popup=more;state=C:\temp\state.json"`
+//! `FULLFOLD_DEVTOOLS="space=clips;theme=dark;open=first;popup=more;state=<temp>/fullfold-state.json"`
 
 use std::path::Path;
 use std::time::Duration;

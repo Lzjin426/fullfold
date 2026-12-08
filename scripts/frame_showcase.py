@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 Compose Quiet-style promotional screenshots for Fullfold:
-centers a captured Fullfold macOS window over `docs/images/showcase-wallpaper.png`
+centers a captured Fullfold macOS window over `docs/images/showcase-wallpaper.webp`
 with breathing margins, macOS rounded window corners, and a realistic soft drop shadow,
 then exports a crisp Retina `.webp` image.
 
 Usage:
-  python3 scripts/frame_showcase.py <window-screenshot.png> <output.webp> [--wallpaper docs/images/showcase-wallpaper.png]
+  python3 scripts/frame_showcase.py <window-screenshot.png> <output.webp> [--wallpaper docs/images/showcase-wallpaper.webp]
 """
 
 import argparse
@@ -93,7 +93,7 @@ def main() -> None:
     parser.add_argument(
         "--wallpaper",
         type=Path,
-        default=Path("docs/images/showcase-wallpaper.png"),
+        default=Path("docs/images/showcase-wallpaper.webp"),
         help="Background wallpaper image",
     )
     args = parser.parse_args()

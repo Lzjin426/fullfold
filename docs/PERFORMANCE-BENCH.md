@@ -123,7 +123,7 @@ GUI 场景通过 `FULLFOLD_DEMO_LIB` 打开合成库，并把 `APPDATA` / `LOCAL
 - 预算再低会开始牺牲回滚时的重解码命中率；112 MB 是「约 160 张 512 px 缩略图」与
   一屏可视区之间的折中，GPU 图集常驻另占一份同量级像素。
 - 动图（GIF/WebP/APNG）在列表、文章卡与灯箱统一走静态首帧；灯箱关闭/切图会显式释放上一张。
-- 证据：`C:\temp\fullfold-evidence\mem-snapshot\perf-after-112\full\summary.md`（仓库外）。
+- 证据：`<temp>/fullfold-evidence/mem-snapshot/perf-after-112/full/summary.md`（仓库外）。
 
 ## Apple M5 / macOS 实测基线（2026-12-08）
 
@@ -201,7 +201,7 @@ cargo test --workspace --locked
 cargo build --release --locked -p fullfold-app
 ```
 
-本次证据全部在仓库外 `C:\temp\fullfold-evidence\perf-bench\`：
+本次证据全部在仓库外 `<temp>/fullfold-evidence/perf-bench/`（`<temp>` 为系统临时目录）：
 
 | 内容 | 路径 |
 |---|---|

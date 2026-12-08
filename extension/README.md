@@ -1,7 +1,7 @@
 # Fullfold浏览器捕获扩展
 
 Manifest V3 + TypeScript + Vite 的 Chrome/Edge 扩展，配合 Fullfold 桌面端的本地桥
-（协议见 `docs/CONTRACT-v4.md` 第 1 节，扩展范围见第 3 节）。
+（同源协议常量见 `crates/bridge/src/lib.rs`，载荷限额三处同步）。
 
 - 右键图片「存入 Fullfold」：带页面标题、URL、alt、figure 图注、宽高。
 - 弹窗列出当前页图片：`currentSrc`、`srcset` 最大候选（含 `<picture><source>`）、
