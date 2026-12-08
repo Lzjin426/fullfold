@@ -1,0 +1,361 @@
+// @vitest-environment jsdom
+import { describe, expect, it } from 'vitest';
+import {
+  collectXThreadLive,
+  detectXPageKind,
+  expandXShowMore,
+  extractXFromDocument,
+  isXArticleDocument,
+  isXUrl,
+  mergeXThread,
+  orderXThread,
+  parseXTweet,
+  renderXThread,
+  shouldStopXScroll,
+  xEmptyStateMessage,
+  xTweetKey,
+  type XTweet,
+} from '../src/lib/x';
+
+function parse(html: string): Document {
+  return new DOMParser().parseFromString(`<!doctype html><html><body>${html}</body></html>`, 'text/html');
+}
+
+function tweetHtml(options: {
+  id: string;
+  handle: string;
+  display?: string;
+  text: string;
+  datetime?: string;
+  extra?: string;
+}): string {
+  const display = options.display ?? options.handle.replace('@', '');
+  return `<article data-testid="tweet">
+    <div data-testid="User-Name"><span>${display}</span><span>${options.handle}</span></div>
+    <a href="/${options.handle.replace('@', '')}/status/${options.id}"><time datetime="${options.datetime ?? '2026-12-06T09:12:33.000Z'}">12月6日</time></a>
+    <div data-testid="tweetText">${options.text}</div>
+    ${options.extra ?? ''}
+  </article>`;
+}
+
+describe('X 页面识别', () => {
+  it('识别 x.com / twitter.com 与其移动端子域', () => {
+    expect(isXUrl('https://x.com/a/status/1')).toBe(true);
+    expect(isXUrl('https://mobile.twitter.com/a/status/1')).toBe(true);
+    expect(isXUrl('https://example.com/a')).toBe(false);
+  });
+
+  it('区分长文章、长串与单帖', () => {
+    const articleDoc = parse('<div data-testid="twitterArticleReadView"><h1>标题</h1></div>');
+    expect(isXArticleDocument(articleDoc)).toBe(true);
+    expect(detectXPageKind(articleDoc, 'https://x.com/a/article/1')).toBe('article');
+
+    const threadDoc = parse(
+      tweetHtml({ id: '1', handle: '@a', text: '一' }) + tweetHtml({ id: '2', handle: '@a', text: '二' }),
+    );
+    expect(detectXPageKind(threadDoc, 'https://x.com/a/status/1')).toBe('thread');
+  });
+});
+
+describe('单条图文推文', () => {
+  const doc = parse(`
+    <article data-testid="tweet">
+      <div data-testid="User-Name"><span>Leyang</span><span>@leyang</span></div>
+      <a href="/leyang/status/12345"><time datetime="2026-11-22T10:00:00Z">Nov 22</time></a>
+      <div data-testid="tweetText">我照着 <strong>Vibe Design</strong> 做了 74 项改进：<a href="https://vibedesign.tips">https://vibedesign.tips</a></div>
+      <img src="https://pbs.twimg.com/profile_images/1/avatar.jpg" alt="avatar">
+      <img src="https://abs.twimg.com/emoji/v2/svg/1f600.svg" alt="😀">
+      <img src="https://pbs.twimg.com/media/Abc123?format=jpg&amp;name=small" alt="对比图">
+      <img src="https://pbs.twimg.com/media/Def456?format=png" alt="细节图">
+    </article>`);
+
+  const article = extractXFromDocument('https://x.com/leyang/status/12345', 'Leyang on X', doc)!;
+
+  it('只保留正文原图并升级成 orig，头像与表情不混进图集', () => {
+    expect(article.inlineImages).toEqual([
+      'https://pbs.twimg.com/media/Abc123?format=jpg&name=orig',
+      'https://pbs.twimg.com/media/Def456?format=png&name=orig',
+    ]);
+    expect(article.markdown).not.toContain('profile_images');
+    expect(article.markdown).not.toContain('emoji');
+  });
+
+  it('保留加粗与可读链接，单帖不加序号', () => {
+    expect(article.markdown).toContain('**Vibe Design**');
+    expect(article.markdown).toContain('[https://vibedesign.tips](https://vibedesign.tips/)');
+    expect(article.markdown).not.toContain('1 / 1');
+    expect(article.markdown).not.toContain('---');
+    expect(article.author).toBe('Leyang (@leyang)');
+    expect(article.published_at).toBe('2026-11-22T10:00:00Z');
+    expect(article.xMeta).toMatchObject({ kind: 'post', count: 1, truncated: false });
+  });
+});
+
+describe('同作者连续长串', () => {
+  const doc = parse(
+    [
+      tweetHtml({ id: '1', handle: '@alice', text: '第一条：起因' }),
+      tweetHtml({ id: '2', handle: '@alice', text: '第二条：主帖' }),
+      tweetHtml({ id: '3', handle: '@alice', text: '第三条：展开' }),
+      tweetHtml({ id: '4', handle: '@alice', text: '第四条：收尾' }),
+      tweetHtml({ id: '9', handle: '@bob', text: '别人的回复不该混进来' }),
+    ].join(''),
+  );
+
+  it('向上回溯 + 向下收集，遇到他人回复即止', () => {
+    const { entries } = orderXThread(Array.from(doc.querySelectorAll('article[data-testid="tweet"]')), '2');
+    expect(entries).toHaveLength(4);
+  });
+
+  it('多条之间用 --- 分隔并带克制序号', () => {
+    const article = extractXFromDocument('https://x.com/alice/status/2', 'alice on X', doc)!;
+    expect(article.markdown).toContain('**1 / 4**');
+    expect(article.markdown).toContain('**4 / 4**');
+    expect(article.markdown.split('\n---\n')).toHaveLength(4);
+    expect(article.markdown).not.toContain('别人的回复');
+    expect(article.xMeta).toMatchObject({ kind: 'thread', count: 4 });
+  });
+});
+
+describe('虚拟滚动累积与上限', () => {
+  const tweet = (id: number): XTweet => ({
+    id: String(id),
+    displayName: 'Alice',
+    handle: '@alice',
+    publishedAt: null,
+    text: `第 ${id} 条`,
+    images: [],
+    quote: null,
+    card: null,
+  });
+
+  it('按 statusId 去重，重复出现不会重复累计', () => {
+    const first = mergeXThread([], [tweet(1), tweet(2)]);
+    expect(first.added).toBe(2);
+    const second = mergeXThread(first.list, [tweet(2), tweet(3)]);
+    expect(second.added).toBe(1);
+    expect(second.list.map((item) => item.id)).toEqual(['1', '2', '3']);
+  });
+
+  it('指纹兜底：拿不到 statusId 时按作者 + 正文去重', () => {
+    const a: XTweet = { ...tweet(0), id: null, text: '同一段话' };
+    const b: XTweet = { ...tweet(0), id: null, text: '同一段话' };
+    expect(xTweetKey(a)).toBe(xTweetKey(b));
+    expect(mergeXThread([a], [b]).added).toBe(0);
+  });
+
+  it('到上限或连续两轮无新增就停止轻滚', () => {
+    expect(shouldStopXScroll({ count: 30, max: 30, idleRounds: 0 })).toBe(true);
+    expect(shouldStopXScroll({ count: 3, max: 30, idleRounds: 2 })).toBe(true);
+    expect(shouldStopXScroll({ count: 3, max: 30, idleRounds: 1 })).toBe(false);
+  });
+
+  it('活页面边滚边累积，去重后截断到 30 条并给出温和提示', async () => {
+    const doc = parse(tweetHtml({ id: '1', handle: '@alice', text: '第 1 条' }));
+    let appended = 1;
+    const env = {
+      y: 0,
+      scrollY() {
+        return this.y;
+      },
+      scrollTo(next: number) {
+        this.y = next;
+      },
+      viewportHeight: () => 800,
+      sleep: async () => {
+        // 每轮模拟 X 懒加载出一批新推文，并重复带上已经出现过的旧推文
+        if (appended >= 40) return;
+        const fresh: string[] = [];
+        for (let i = 0; i < 3 && appended < 40; i += 1) {
+          appended += 1;
+          fresh.push(tweetHtml({ id: String(appended), handle: '@alice', text: `第 ${appended} 条` }));
+        }
+        doc.body.insertAdjacentHTML(
+          'beforeend',
+          fresh.join('') + tweetHtml({ id: '1', handle: '@alice', text: '第 1 条' }),
+        );
+      },
+    };
+
+    const result = await collectXThreadLive(doc, 'https://x.com/alice/status/1', env, {
+      expandThread: false,
+      maxThread: 30,
+    });
+    expect(result.tweets).toHaveLength(30);
+    expect(result.meta.truncated).toBe(true);
+    expect(result.meta.notice).toContain('30 条上限');
+    // 采集完必须把用户送回原来的滚动位置
+    expect(env.y).toBe(0);
+    expect(result.tweets[0].text).toBe('第 1 条');
+  });
+
+  it('不足上限时不报截断，长串序号总数与实际条数一致', async () => {
+    const doc = parse(
+      tweetHtml({ id: '1', handle: '@alice', text: '一' }) + tweetHtml({ id: '2', handle: '@alice', text: '二' }),
+    );
+    const env = { y: 120, scrollY() { return this.y; }, scrollTo(next: number) { this.y = next; }, viewportHeight: () => 800, sleep: async () => undefined };
+    const result = await collectXThreadLive(doc, 'https://x.com/alice/status/1', env, { expandThread: false });
+    expect(result.meta.truncated).toBe(false);
+    expect(renderXThread(result.tweets)).toContain('**1 / 2**');
+    expect(env.y).toBe(120);
+  });
+});
+
+describe('引用推文与主帖彻底分离', () => {
+  const doc = parse(`
+    <article data-testid="tweet">
+      <div data-testid="User-Name"><span>Alex</span><span>@alex_notes</span></div>
+      <a href="/alex_notes/status/7"><time datetime="2026-12-08T02:00:00Z">12月8日</time></a>
+      <div data-testid="tweetText">非常同意这个判断，离线快照太省心了。</div>
+      <div role="link" tabindex="0" data-testid="quoteTweet">
+        <div data-testid="User-Name"><span>Design Weekly</span><span>@design_weekly</span></div>
+        <div data-testid="tweetText">很多书签工具过半年打开全是 404 和裂图。</div>
+        <img src="https://pbs.twimg.com/media/QuotePic?format=jpg&amp;name=small" alt="引用配图">
+      </div>
+      <img src="https://pbs.twimg.com/media/MainPic?format=jpg&amp;name=small" alt="主帖配图">
+    </article>`);
+
+  it('引用文字收进独立引用块，配图各归各家', () => {
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alex_notes/status/7')!;
+    expect(tweet.text).toBe('非常同意这个判断，离线快照太省心了。');
+    expect(tweet.quote?.author).toBe('Design Weekly (@design_weekly)');
+    expect(tweet.quote?.text).toContain('404');
+    expect(tweet.quote?.images.map((image) => image.url)).toEqual([
+      'https://pbs.twimg.com/media/QuotePic?format=jpg&name=orig',
+    ]);
+    expect(tweet.images.map((image) => image.url)).toEqual([
+      'https://pbs.twimg.com/media/MainPic?format=jpg&name=orig',
+    ]);
+
+    const article = extractXFromDocument('https://x.com/alex_notes/status/7', 'Alex on X', doc)!;
+    expect(article.markdown).toContain('> **引用 Design Weekly (@design_weekly)**');
+    expect(article.markdown).toContain('> 很多书签工具过半年打开全是 404 和裂图。');
+    expect(article.markdown.indexOf('非常同意这个判断')).toBeLessThan(article.markdown.indexOf('引用 Design Weekly'));
+  });
+});
+
+describe('外链卡片', () => {
+  const doc = parse(`
+    <article data-testid="tweet">
+      <div data-testid="User-Name"><span>Alex</span><span>@alex_notes</span></div>
+      <a href="/alex_notes/status/8"><time datetime="2026-12-08T03:00:00Z">12月8日</time></a>
+      <div data-testid="tweetText">整理了一下这个工具。</div>
+      <a href="https://github.com/fullfold/app" data-testid="card.wrapper">
+        <div data-testid="card.layoutLarge.media">
+          <img src="https://pbs.twimg.com/card_img/123/cover?format=jpg&amp;name=small" alt="">
+        </div>
+        <div>github.com</div>
+        <div>Fullfold — 本地优先的网页剪藏与视觉图库</div>
+        <div>外链卡片现在会完整保留标题、站点与简介。</div>
+      </a>
+    </article>`);
+
+  it('域名、标题、简介、链接与封面都留在干净的引用块里', () => {
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alex_notes/status/8')!;
+    expect(tweet.card).toMatchObject({
+      url: 'https://github.com/fullfold/app',
+      domain: 'github.com',
+      title: 'Fullfold — 本地优先的网页剪藏与视觉图库',
+      description: '外链卡片现在会完整保留标题、站点与简介。',
+    });
+    const article = extractXFromDocument('https://x.com/alex_notes/status/8', 'Alex on X', doc)!;
+    expect(article.markdown).toContain('> **github.com**');
+    expect(article.markdown).toContain('> **[Fullfold — 本地优先的网页剪藏与视觉图库](https://github.com/fullfold/app)**');
+    expect(article.markdown).toContain('> 外链卡片现在会完整保留标题、站点与简介。');
+    // 卡片封面算卡片自己的，不重复挤进正文图集
+    expect(article.inlineImages).toEqual([
+      'https://pbs.twimg.com/card_img/123/cover?format=jpg&name=orig',
+    ]);
+  });
+});
+
+describe('X 长文章', () => {
+  const doc = parse(`
+    <div data-testid="twitterArticleReadView">
+      <div data-testid="User-Name"><span>sida</span><span>@s1dashu</span></div>
+      <time datetime="2026-12-06T09:12:33.000Z">12月6日</time>
+      <h1 data-testid="twitter-article-title">本地优先桌面软件的 6 条克制原则</h1>
+      <img src="https://pbs.twimg.com/media/Cover?format=jpg&amp;name=small" alt="封面">
+      <div data-testid="longformRichTextComponent">
+        <div data-block="true"><span>以前把 X 长文章剪藏下来，标题与代码块全会丢失。</span></div>
+        <h2>1. 文件归用户，不绑云端账号</h2>
+        <ul><li>正文直接落盘为标准 Markdown</li><li>所有配图升级为原图存进本地目录</li></ul>
+        <pre><code class="language-bash">fullfold search "液态玻璃" --limit 10</code></pre>
+        <div data-block="true"><img src="https://pbs.twimg.com/media/Inline?format=jpg&amp;name=small" alt="行内图"></div>
+        <div role="link" data-testid="quoteTweet">
+          <div data-testid="User-Name"><span>Fullfold</span><span>@fullfold_dev</span></div>
+          <div data-testid="tweetText">文内嵌入的其他推文也会收成干净的引用块。</div>
+        </div>
+      </div>
+    </div>`);
+
+  const article = extractXFromDocument('https://x.com/s1dashu/article/99', '长文章 / X', doc)!;
+
+  it('标题、作者、日期与封面原图', () => {
+    expect(article.title).toBe('本地优先桌面软件的 6 条克制原则');
+    expect(article.author).toBe('sida (@s1dashu)');
+    expect(article.published_at).toBe('2026-12-06T09:12:33.000Z');
+    expect(article.cover).toBe('https://pbs.twimg.com/media/Cover?format=jpg&name=orig');
+    expect(article.markdown.startsWith('![封面](https://pbs.twimg.com/media/Cover?format=jpg&name=orig)')).toBe(true);
+  });
+
+  it('小标题、列表、代码块、行内图与文内嵌推按原位置还原', () => {
+    const md = article.markdown;
+    expect(md).toContain('## 1. 文件归用户，不绑云端账号');
+    expect(md).toContain('- 正文直接落盘为标准 Markdown');
+    expect(md).toContain('- 所有配图升级为原图存进本地目录');
+    expect(md).toContain('```bash\nfullfold search "液态玻璃" --limit 10\n```');
+    expect(md).toContain('![行内图](https://pbs.twimg.com/media/Inline?format=jpg&name=orig)');
+    expect(md).toContain('> **引用 Fullfold (@fullfold_dev)**');
+    expect(md).toContain('> 文内嵌入的其他推文也会收成干净的引用块。');
+    expect(md.indexOf('## 1. 文件归用户')).toBeLessThan(md.indexOf('```bash'));
+    expect(md.indexOf('```bash')).toBeLessThan(md.indexOf('![行内图]'));
+  });
+
+  it('识别为长文章，不按推文编号', () => {
+    expect(article.xMeta).toMatchObject({ kind: 'article', count: 1 });
+    expect(article.markdown).not.toContain('1 / 1');
+  });
+});
+
+describe('折叠长帖展开', () => {
+  it('点开「显示更多」并跳过会跳走的外链', async () => {
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="tweetText"><span id="body">很长很长的长帖开头…</span></div>
+        <button data-testid="tweet-text-show-more-link">显示更多</button>
+        <a href="https://example.com/paywall"><button id="external">显示更多</button></a>
+      </article>`);
+    doc.querySelector('[data-testid="tweet-text-show-more-link"]')!.addEventListener('click', () => {
+      doc.querySelector('#body')!.textContent = '很长很长的长帖开头…这里是展开后的完整正文。';
+    });
+    let externalClicked = false;
+    doc.querySelector('#external')!.addEventListener('click', () => {
+      externalClicked = true;
+    });
+
+    const env = { scrollY: () => 0, scrollTo: () => undefined, viewportHeight: () => 800, sleep: async () => undefined };
+    const opened = await expandXShowMore(doc, env);
+    expect(opened).toBe(1);
+    expect(doc.querySelector('#body')!.textContent).toContain('展开后的完整正文');
+    expect(externalClicked).toBe(false);
+  });
+});
+
+describe('未登录 / 空页面兜底', () => {
+  it('没有推文时静态解析返回 null，并给出中文提示', () => {
+    const doc = parse('<main><div>正在加载…</div></main>');
+    expect(extractXFromDocument('https://x.com/alice/status/1', 'X', doc)).toBeNull();
+    expect(xEmptyStateMessage(doc, 'https://x.com/alice/status/1')).toContain('未加载完整推文');
+  });
+
+  it('命中登录墙时提示先登录', () => {
+    const doc = parse('<div data-testid="loginButton">登录</div>');
+    expect(xEmptyStateMessage(doc, 'https://x.com/alice/status/1')).toContain('登录 X');
+  });
+
+  it('长文章页空态给出对应提示', () => {
+    const doc = parse('<div>加载中</div>');
+    expect(xEmptyStateMessage(doc, 'https://x.com/s1dashu/article/99')).toContain('X 长文章');
+  });
+});

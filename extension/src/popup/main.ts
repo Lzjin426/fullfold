@@ -12,10 +12,11 @@ import {
 import type { CaptureOptions } from '../lib/payload';
 import { collectPageImages } from '../lib/collect';
 import type { CollectedPageImage, CollectPageImagesResult } from '../lib/collect';
-import { extractArticleFromTab } from '../lib/tabExtract';
+import { extractArticleFromTab, probeXPage } from '../lib/tabExtract';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
+import { isXUrl, X_KIND_LABELS, X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
 type TabView = 'article' | 'images';
@@ -52,6 +53,14 @@ interface State {
   offlineCount: number;
   op: OpState | null;
   retry: (() => Promise<void>) | null;
+  /** X 页面识别结果（非 X 页面为 null）。 */
+  xKind: XPageKind | null;
+  /** 「自动展开长帖并补全长串」开关，默认开启。 */
+  xExpand: boolean;
+  /** X 提取过程状态，用于面板进度条。 */
+  xProgress: XProgress | null;
+  /** X 提取完成后的温和提示（如超过 30 条上限）。 */
+  xNotice: string | null;
 }
 
 const state: State = {
@@ -79,6 +88,10 @@ const state: State = {
   offlineCount: 0,
   op: null,
   retry: null,
+  xKind: null,
+  xExpand: true,
+  xProgress: null,
+  xNotice: null,
 };
 
 const MAX_SHOWN = 80;
@@ -117,6 +130,13 @@ const els = {
   grid: el<HTMLDivElement>('image-grid'),
   saveImagesBtn: el<HTMLButtonElement>('save-images-btn'),
   saveArticleBtn: el<HTMLButtonElement>('save-article-btn'),
+  xPanel: el<HTMLElement>('x-panel'),
+  xBadge: el<HTMLSpanElement>('x-badge'),
+  xCount: el<HTMLSpanElement>('x-count'),
+  xDesc: el<HTMLDivElement>('x-desc'),
+  xProgress: el<HTMLDivElement>('x-progress'),
+  xProgressFill: el<HTMLDivElement>('x-progress-fill'),
+  xToggle: el<HTMLButtonElement>('x-toggle'),
   footerLib: el<HTMLSpanElement>('footer-lib'),
   unpairBtn: el<HTMLButtonElement>('unpair-btn'),
 };
@@ -389,6 +409,66 @@ function renderPageCard(): void {
   els.savedBadge.classList.toggle('hidden', !state.saved);
 }
 
+const X_DESC: Record<XPageKind, string> = {
+  article: '按长文章结构完整解析，标题、列表、代码块与行内原图都会保留。',
+  thread: '已检测到同作者长串，保存时会自动补齐屏幕外的后续推文。',
+  post: '单条推文：引用、外链卡片与高清原图会分别成块保留。',
+};
+
+function xStageText(progress: XProgress | null): string | null {
+  if (!progress) return null;
+  if (progress.stage === 'expand') return '正在展开折叠的长帖…';
+  if (progress.stage === 'collect') return `正在补齐同作者长串…已收 ${progress.count} 条`;
+  if (progress.stage === 'save') return '正在保存原图与离线快照…';
+  return progress.truncated
+    ? `已收齐前 ${progress.count} 条（达到 30 条上限）`
+    : `已收齐 ${progress.count} 条推文`;
+}
+
+function xProgressWidth(progress: XProgress | null): number {
+  if (!progress) return 0;
+  if (progress.stage === 'expand') return 18;
+  if (progress.stage === 'collect') return Math.min(75, 25 + progress.count * 2);
+  if (progress.stage === 'save') return 88;
+  return 100;
+}
+
+function renderXPanel(): void {
+  const show = Boolean(state.xKind) && state.tabView === 'article';
+  els.xPanel.classList.toggle('hidden', !show);
+  els.xToggle.classList.toggle('on', state.xExpand);
+  els.xToggle.setAttribute('aria-checked', String(state.xExpand));
+  els.xToggle.disabled = state.busy;
+  if (!show || !state.xKind) return;
+
+  els.xBadge.textContent = `已识别：${X_KIND_LABELS[state.xKind]}`;
+  const stage = xStageText(state.xProgress);
+  els.xDesc.textContent = stage ?? state.xNotice ?? X_DESC[state.xKind];
+  const count = state.xProgress?.count ?? 0;
+  els.xCount.textContent = stage && count > 0 ? `${count} 条` : '';
+  els.xProgress.classList.toggle('hidden', !state.xProgress);
+  els.xProgressFill.style.width = `${xProgressWidth(state.xProgress)}%`;
+}
+
+async function loadXPreference(): Promise<boolean> {
+  try {
+    const stored = await chrome.storage.local.get(X_THREAD_PREF_KEY);
+    return stored[X_THREAD_PREF_KEY] !== false;
+  } catch {
+    return true;
+  }
+}
+
+async function detectXPage(): Promise<void> {
+  if (!state.tab?.id || !isXUrl(state.pageUrl)) {
+    state.xKind = null;
+    renderXPanel();
+    return;
+  }
+  state.xKind = await probeXPage(state.tab.id);
+  renderXPanel();
+}
+
 function renderTabs(): void {
   const showTabs = state.conn !== 'unpaired' && state.conn !== 'unsupported';
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
@@ -451,6 +531,7 @@ function renderAll(): void {
   els.footerLib.title = els.footerLib.textContent ?? '';
   renderTabs();
   renderPageCard();
+  renderXPanel();
   renderBanners();
   updateControls();
 }
@@ -1060,13 +1141,36 @@ async function handleSaveArticle(): Promise<void> {
       detail: '整页内容会先在本机解析，不会上传到任何服务器。',
       progress: null,
     });
-    const page = await extractArticleFromTab(tab.id);
+    const page = await extractArticleFromTab(tab.id, { expandThread: state.xExpand }, (progress) => {
+      state.xProgress = progress;
+      renderXPanel();
+      if (progress.stage === 'expand' || progress.stage === 'collect') {
+        setOp({
+          type: 'saving',
+          title: progress.stage === 'expand' ? '正在展开折叠的长帖…' : `正在补齐同作者长串…已收 ${progress.count} 条`,
+          detail: '只在本机解析页面，滚完会自动回到你原来的阅读位置。',
+          progress: null,
+        });
+      }
+    });
     if (!page.extraction.ok) {
+      state.xProgress = null;
+      renderXPanel();
       failWith(page.extraction.error, '没能提取这篇文章');
       return;
     }
 
     const article = page.extraction.article;
+    if (article.xMeta) {
+      state.xKind = article.xMeta.kind;
+      state.xNotice = article.xMeta.notice ?? null;
+      state.xProgress = {
+        stage: 'save',
+        count: article.xMeta.count,
+        truncated: article.xMeta.truncated,
+      };
+      renderXPanel();
+    }
     const pageUrl = page.url || tab.url || '';
     const pageTitle = page.title || tab.title || '';
     const source = sourceFromPage(pageUrl, pageTitle);
@@ -1106,6 +1210,14 @@ async function handleSaveArticle(): Promise<void> {
       });
       finalPayload = enriched.payload;
     }
+    if (article.xMeta) {
+      state.xProgress = {
+        stage: 'done',
+        count: article.xMeta.count,
+        truncated: article.xMeta.truncated,
+      };
+      renderXPanel();
+    }
     await doCapture(finalPayload, '已保存文章');
   } catch (error) {
     failWith(error);
@@ -1138,6 +1250,11 @@ function bindEvents(): void {
   els.toggleAllBtn.addEventListener('click', handleToggleAll);
   els.saveImagesBtn.addEventListener('click', () => void handleSaveImages());
   els.saveArticleBtn.addEventListener('click', () => void handleSaveArticle());
+  els.xToggle.addEventListener('click', () => {
+    state.xExpand = !state.xExpand;
+    renderXPanel();
+    void chrome.storage.local.set({ [X_THREAD_PREF_KEY]: state.xExpand }).catch(() => undefined);
+  });
 }
 
 async function init(): Promise<void> {
@@ -1159,6 +1276,8 @@ async function init(): Promise<void> {
   }
 
   renderAll();
+  state.xExpand = await loadXPreference();
+  void detectXPage();
   await refreshBridgeState();
 }
 

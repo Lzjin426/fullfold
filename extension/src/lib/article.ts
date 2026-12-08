@@ -13,6 +13,16 @@
 import Defuddle from 'defuddle/full';
 import { upgradeImageUrl } from './imageFetch';
 import { buildSnapshotDocument } from './snapshot';
+import {
+  buildXThreadArticle,
+  collectXThreadLive,
+  extractXFromDocument,
+  isXUrl,
+  xEmptyStateMessage,
+  type XMeta,
+  type XProgress,
+  type XScrollEnv,
+} from './x';
 
 export interface ExtractedArticle {
   title: string;
@@ -28,6 +38,8 @@ export interface ExtractedArticle {
   wordCount: number;
   /** 高保真离线快照（完整文档，保留 head/style/类名）。 */
   snapshotHtml?: string;
+  /** X 专项提取的识别结果（长文章 / 长串 / 单帖与截断提示）。 */
+  xMeta?: XMeta;
 }
 
 export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
@@ -229,7 +241,8 @@ function isCjkChar(ch: string): boolean {
 }
 
 /**
- * 专门针对 x.com / twitter.com 推文页提取主推文（及同作者连续长推）、链接与高清配图。
+ * X 推文页的静态提取入口（只解析屏幕里已经有的 DOM，不做任何滚动或点击）。
+ * 具体解析全部在 `x.ts`，这里保留原有函数名以兼容既有调用与测试。
  */
 export function extractXPostFromHtml(
   pageUrl: string,
@@ -237,12 +250,9 @@ export function extractXPostFromHtml(
   pageHtml: string,
 ): ExtractedArticle | null {
   if (typeof DOMParser === 'undefined') return null;
-  const host = hostnameOf(pageUrl).toLowerCase();
-  if (host !== 'x.com' && host !== 'twitter.com' && !host.endsWith('.x.com')) {
-    return null;
-  }
+  if (!isXUrl(pageUrl)) return null;
   const doc = new DOMParser().parseFromString(pageHtml, 'text/html');
-  return extractXPostFromDocument(pageUrl, pageTitle, doc);
+  return extractXFromDocument(pageUrl, pageTitle, doc);
 }
 
 export function extractXPostFromDocument(
@@ -250,155 +260,65 @@ export function extractXPostFromDocument(
   pageTitle: string,
   doc: Document,
 ): ExtractedArticle | null {
-  const host = hostnameOf(pageUrl).toLowerCase();
-  if (host !== 'x.com' && host !== 'twitter.com' && !host.endsWith('.x.com')) {
-    return null;
-  }
+  return extractXFromDocument(pageUrl, pageTitle, doc);
+}
 
-  const articles = Array.from(doc.querySelectorAll('article[data-testid="tweet"]'));
-  if (articles.length === 0) return null;
+/** 活页面里做 X 专项提取时可选的行为（默认开启长帖展开与轻滚补全）。 */
+export interface LiveXOptions {
+  expandThread?: boolean;
+  maxThread?: number;
+}
 
-  const statusIdMatch = pageUrl.match(/\/status\/(\d+)/);
-  const statusId = statusIdMatch?.[1] ?? null;
+/**
+ * 活页面提取：X 页面先尝试展开长帖、轻滚补全长串，再统一按标准 Markdown 输出。
+ * 非 X 页面完全走原来的 Defuddle 路径，行为不变。
+ */
+export async function extractArticleFromLiveDocumentAsync(
+  liveDoc: Document,
+  win: Window,
+  options: LiveXOptions = {},
+  onProgress?: (progress: XProgress) => void,
+): Promise<ArticleExtraction> {
+  const pageUrl = win.location?.href || liveDoc.URL || '';
+  if (!isXUrl(pageUrl)) return extractArticleFromLiveDocument(liveDoc, win);
 
-  let mainIndex = 0;
-  if (statusId) {
-    const found = articles.findIndex((art) =>
-      Array.from(art.querySelectorAll('a[href]')).some((a) =>
-        (a.getAttribute('href') ?? '').includes(`/status/${statusId}`),
-      ),
-    );
-    if (found >= 0) mainIndex = found;
-  }
-
-  const mainArt = articles[mainIndex];
-  const mainAuthor = parseXAuthor(mainArt);
-
-  const thread: Element[] = [mainArt];
-  if (mainAuthor.handle) {
-    for (let i = mainIndex + 1; i < articles.length; i += 1) {
-      const nextAuthor = parseXAuthor(articles[i]);
-      if (nextAuthor.handle && nextAuthor.handle.toLowerCase() === mainAuthor.handle.toLowerCase()) {
-        thread.push(articles[i]);
-      } else {
-        break;
-      }
-    }
-  }
-
-  const mdBlocks: string[] = [];
-  const htmlBlocks: string[] = [];
-  const allImages: string[] = [];
-  const seenImages = new Set<string>();
-  let publishedAt: string | null = null;
-
-  for (const node of thread) {
-    if (!publishedAt) {
-      const timeEl = node.querySelector('time[datetime]');
-      publishedAt = clean(timeEl?.getAttribute('datetime'));
-    }
-
-    const textNodes = Array.from(node.querySelectorAll('[data-testid="tweetText"]'));
-    for (const tn of textNodes) {
-      const { md, html } = serializeXTextNode(tn, pageUrl);
-      if (md) mdBlocks.push(md);
-      if (html) htmlBlocks.push(`<p>${html}</p>`);
-    }
-
-    for (const img of Array.from(node.querySelectorAll('img[src]'))) {
-      const raw = absolutize(img.getAttribute('src'), pageUrl);
-      if (!raw) continue;
-      if (!raw.includes('pbs.twimg.com/media/') && !raw.includes('pbs.twimg.com/card_img/')) {
-        continue;
-      }
-      const upgraded = upgradeImageUrl(raw);
-      if (seenImages.has(upgraded)) continue;
-      seenImages.add(upgraded);
-      allImages.push(upgraded);
-      const alt = (img.getAttribute('alt') ?? '').replace(/[\r\n]+/g, ' ').trim();
-      mdBlocks.push(`![${alt}](${upgraded})`);
-      htmlBlocks.push(`<p><img src="${escapeHtml(upgraded)}" alt="${escapeHtml(alt)}"></p>`);
-    }
-  }
-
-  if (mdBlocks.length === 0 && allImages.length === 0) {
-    return null;
-  }
-
-  const firstText = mdBlocks.find((b) => !b.startsWith('![')) ?? '';
-  const cleanFirstLine = firstText.split('\n')[0].replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
-  const title =
-    (cleanFirstLine.length > 0 ? cleanFirstLine.slice(0, 80) : '') ||
-    pageTitle.replace(/\s*\/\s*X$/, '').trim() ||
-    'X 推文';
-  const markdown = mdBlocks.join('\n\n');
-  const html = `<article>${htmlBlocks.join('\n')}</article>`;
-  const text = htmlToText(html);
-  const author = mainAuthor.display || mainAuthor.handle || null;
-
-  return {
-    title,
-    author,
-    published_at: publishedAt,
-    excerpt: clean(text.slice(0, 200)),
-    site: 'x.com',
-    cover: allImages[0] ?? null,
-    markdown,
-    html,
-    text,
-    inlineImages: allImages,
-    wordCount: text.length,
+  const pageTitle = liveDoc.title || '';
+  const staticResult = (): ArticleExtraction => {
+    const extracted = extractXFromDocument(pageUrl, pageTitle, liveDoc);
+    return extracted
+      ? { ok: true, article: extracted }
+      : { ok: false, error: xEmptyStateMessage(liveDoc, pageUrl) };
   };
-}
 
-function parseXAuthor(article: Element): { display: string | null; handle: string | null } {
-  const userEl = article.querySelector('[data-testid="User-Name"]');
-  if (!userEl) return { display: null, handle: null };
-  const text = (userEl.textContent ?? '').replace(/\s+/g, ' ').trim();
-  const handleMatch = text.match(/@([A-Za-z0-9_]+)/);
-  const handle = handleMatch ? `@${handleMatch[1]}` : null;
-  const firstSpan = userEl.querySelector('span')?.textContent?.trim() ?? '';
-  const display = firstSpan && firstSpan !== handle ? `${firstSpan}${handle ? ` (${handle})` : ''}` : handle;
-  return { display: clean(display), handle };
-}
-
-function serializeXTextNode(node: Element, baseUrl: string): { md: string; html: string } {
-  let md = '';
-  let html = '';
-  for (const child of Array.from(node.childNodes)) {
-    if (child.nodeType === 3 /* TEXT_NODE */) {
-      const value = child.textContent ?? '';
-      md += value;
-      html += escapeHtml(value);
-    } else if (child.nodeType === 1 /* ELEMENT_NODE */) {
-      const el = child as Element;
-      const tag = el.tagName.toLowerCase();
-      if (tag === 'br') {
-        md += '\n';
-        html += '<br/>';
-      } else if (tag === 'a') {
-        const rawHref = el.getAttribute('href') ?? '';
-        const href = absolutize(rawHref, baseUrl) ?? rawHref;
-        const label = (el.textContent ?? '').trim() || href;
-        if (href && /^https?:\/\//i.test(href)) {
-          md += `[${label}](${href})`;
-          html += `<a href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
-        } else {
-          md += label;
-          html += escapeHtml(label);
-        }
-      } else if (tag === 'img') {
-        const alt = el.getAttribute('alt') ?? '';
-        md += alt;
-        html += escapeHtml(alt);
-      } else {
-        const nested = serializeXTextNode(el, baseUrl);
-        md += nested.md;
-        html += nested.html;
-      }
-    }
+  // 长文章页、以及用户关掉「自动展开」时，只做静态解析
+  if (!liveDoc.querySelector('article[data-testid="tweet"]') || options.expandThread === false) {
+    return staticResult();
   }
-  return { md: md.trim(), html: html.trim() };
+
+  try {
+    const env: XScrollEnv = {
+      scrollY: () => win.scrollY,
+      scrollTo: (y) => win.scrollTo({ top: y, behavior: 'smooth' }),
+      viewportHeight: () => win.innerHeight || 800,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    };
+    const collected = await collectXThreadLive(
+      liveDoc,
+      pageUrl,
+      env,
+      { expandThread: true, maxThread: options.maxThread },
+      onProgress,
+    );
+    const article = buildXThreadArticle(pageUrl, pageTitle, collected.tweets, collected.meta);
+    if (article) {
+      onProgress?.({ stage: 'save', count: collected.tweets.length, truncated: collected.meta.truncated });
+      return { ok: true, article };
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(`[fullfold] X 长串增强提取失败，回退静态解析：${detail}`);
+  }
+  return staticResult();
 }
 
 function escapeHtml(value: string): string {
@@ -461,10 +381,12 @@ export function extractArticleFromLiveDocument(liveDoc: Document, win: Window): 
     const pageUrl = win.location?.href || liveDoc.URL || '';
     const pageTitle = liveDoc.title || '';
 
-    // X / Twitter 优先走专用提取器，完整捕获推文流与高清配图
-    const xPost = extractXPostFromDocument(pageUrl, pageTitle, liveDoc);
-    if (xPost) {
-      return { ok: true, article: attachSnapshot(xPost, liveDoc, pageUrl) };
+    // X / Twitter 走专用提取器：拿得到就返回完整 Markdown，拿不到直接给中文兜底提示，
+    // 不再退到 Defuddle 生成半截残缺空文。
+    if (isXUrl(pageUrl)) {
+      const xPost = extractXFromDocument(pageUrl, pageTitle, liveDoc);
+      if (xPost) return { ok: true, article: xPost };
+      return { ok: false, error: xEmptyStateMessage(liveDoc, pageUrl) };
     }
 
     const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl);
@@ -488,9 +410,11 @@ export async function extractArticleFromHtml(
   try {
     const normalizedHtml = hydrateLazyImagesInHtml(pageHtml, pageUrl);
 
-    const xPost = extractXPostFromHtml(pageUrl, pageTitle, normalizedHtml);
-    if (xPost) {
-      return { ok: true, article: xPost };
+    if (isXUrl(pageUrl)) {
+      const xPost = extractXPostFromHtml(pageUrl, pageTitle, normalizedHtml);
+      if (xPost) return { ok: true, article: xPost };
+      const xDoc = new DOMParser().parseFromString(normalizedHtml, 'text/html');
+      return { ok: false, error: xEmptyStateMessage(xDoc, pageUrl) };
     }
 
     const doc = new DOMParser().parseFromString(normalizedHtml, 'text/html');
