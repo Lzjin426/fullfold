@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Fullfold 本地桥的假实现，用于扩展联调与自动化测试。
- * 协议见 docs/CONTRACT-v4.md §1：
+ * 协议见 extension/README.md（本地桥 /v1/*）与 crates/bridge/src/http.rs：
  *   GET  /v1/health  （无需鉴权）
  *   POST /v1/pair    {"code":"123456"} -> {"token":"<hex>"}
  *   GET  /v1/status  （Bearer）

@@ -86,7 +86,7 @@ fn main() {
     let gal_arch = assets_dir.join("gallery_vertical_arch.jpg");
     let gal_bot = assets_dir.join("gallery_botanical.jpg");
     let gal_light = assets_dir.join("gallery_pixel_lighthouse.jpg");
-    let gal_beach = PathBuf::from("docs/images/showcase-wallpaper.png");
+    let gal_beach = PathBuf::from("docs/images/showcase-wallpaper.webp");
 
     // ---------- 3. 写入 4 篇高质量剪藏文章（最后写入的排在 AddedDesc 最前） ----------
 

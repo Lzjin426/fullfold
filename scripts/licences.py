@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """生成 / 校验 `THIRD_PARTY.md`（第三方组件与许可清单）。
 
-数据来源（都是仓库内的确定性锁文件，不联网）：
-  - `cargo metadata --locked --format-version 1`（Rust 依赖图）
+数据来源全部是本地已解析的结果，不调用远端服务、不重新解析版本：
+  - `cargo metadata --locked --format-version 1`（Rust 依赖图；要求本机 Cargo.lock 完整，
+    依赖已解析过，`--locked` 不允许改锁文件）
   - `extension/package-lock.json`（浏览器扩展的运行时依赖）
+首次运行前请确保 `cargo metadata --locked` 能成功（依赖已下载或本地有缓存）。
 
 用法：
   python3 scripts/licences.py           # 重新生成 THIRD_PARTY.md
@@ -49,7 +51,9 @@ def cargo_dependencies() -> list[dict[str, str]]:
         if pkg["id"] in workspace:
             continue
         license_name = pkg.get("license") or (
-            f"见 {pkg['license_file']}" if pkg.get("license_file") else "未声明"
+            f"见 {pkg['license_file'].replace(chr(92), '/')}"
+            if pkg.get("license_file")
+            else "未声明"
         )
         rows.append(
             {

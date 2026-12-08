@@ -29,6 +29,9 @@ Thumbs.db
 # 本地资料库与内部过程目录
 .fullfold/
 .tuxia/
+docs/reference/
+docs/CONTRACT-*
+docs/PLAN-*
 opti_result_*
 reports/
 .local/

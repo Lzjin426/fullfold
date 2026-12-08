@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fullfold opt-in pre-commit：只跑秒级的仓库卫生门禁。
+# Fullfold opt-in pre-commit：只跑仓库卫生门禁，且扫描的是本次要提交的暂存区内容。
 # 启用：git config core.hooksPath scripts/hooks
 # 关闭：git config --unset core.hooksPath
 set -e
@@ -16,4 +16,4 @@ else
     exit 0
 fi
 
-exec $PY scripts/hygiene.py
+exec $PY scripts/hygiene.py --staged

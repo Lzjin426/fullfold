@@ -887,36 +887,61 @@ mod tests {
         let _ = std::fs::remove_file(picked.join("probe"));
         let _ = std::fs::remove_dir_all(&picked);
         let _ = std::fs::remove_dir_all(&clean);
+        let _ = std::fs::remove_dir_all(&clean_base);
+        assert!(
+            !clean_base.exists(),
+            "单测不应遗留临时目录：{}",
+            clean_base.display()
+        );
 
         // 只有含空格的候选目录时宁可不暂存，也不能把坏路径交给 Quiet
         assert!(create_stage_dir_in(vec![spaced], 42).is_none());
     }
 
-    /// 单测用：找一个可写的无空格基准目录，不依赖具体盘符或用户名。
+    /// 单测用：在可写的无空格父目录下新建一个唯一工作目录；调用方负责删除。
+    ///
+    /// 不依赖具体盘符或用户名，也不只看目录是否存在：会真的写入一个探针文件确认可写。
     fn clean_test_base() -> Option<PathBuf> {
-        let mut candidates = vec![std::env::temp_dir()];
+        let mut parents = vec![std::env::temp_dir()];
         #[cfg(target_os = "windows")]
         {
             if let Some(program_data) = std::env::var_os("ProgramData") {
-                candidates.push(PathBuf::from(program_data));
+                parents.push(PathBuf::from(program_data));
             }
             if let Some(system_root) = std::env::var_os("SystemRoot") {
-                candidates.push(PathBuf::from(system_root).join("Temp"));
+                parents.push(PathBuf::from(system_root).join("Temp"));
             }
             if let Ok(drive) = std::env::var("SystemDrive") {
-                candidates.push(PathBuf::from(format!("{drive}\\fullfold-stage-test")));
+                parents.push(PathBuf::from(format!("{drive}\\")));
             }
         }
         #[cfg(not(target_os = "windows"))]
         {
-            candidates.push(PathBuf::from("/tmp"));
+            parents.push(PathBuf::from("/tmp"));
         }
-        candidates.into_iter().find(|base| {
-            if base.to_string_lossy().chars().any(is_quiet_unsafe_path_char) {
-                return false;
+        for parent in parents {
+            if parent.to_string_lossy().chars().any(is_quiet_unsafe_path_char) {
+                continue;
             }
-            std::fs::create_dir_all(base).is_ok()
-        })
+            if std::fs::create_dir_all(&parent).is_err() {
+                continue;
+            }
+            let base = parent.join(format!("fullfold-stage-test-{}", std::process::id()));
+            // 清掉上次异常退出可能留下的同名目录，保证本次从干净状态开始。
+            let _ = std::fs::remove_dir_all(&base);
+            if std::fs::create_dir(&base).is_err() {
+                continue;
+            }
+            // 真正写一个探针文件确认可写，而不是只看目录是否存在。
+            let probe = base.join("writable-probe");
+            if std::fs::write(&probe, b"ok").is_err() {
+                let _ = std::fs::remove_dir_all(&base);
+                continue;
+            }
+            let _ = std::fs::remove_file(&probe);
+            return Some(base);
+        }
+        None
     }
 
     #[test]

@@ -54,10 +54,10 @@ python scripts/check.py --install  # 缺 node_modules 时先 npm ci
 
 | 脚本 | 作用 |
 |---|---|
-| `scripts/hygiene.py` | 扫描全部 git 跟踪文件：本机路径/用户名、密钥与私钥、私人协作链接、禁入目录、>1 MB 大文件、`AGENTS.md` 与 `CLAUDE.md` 是否逐字节一致、版本号是否合法 semver 与 tag 匹配 |
+| `scripts/hygiene.py` | 扫描全部 git 跟踪文件：本机路径/用户名、密钥与私钥、私人协作链接、禁入目录（含任意层级 `node_modules/`、`.env*`）、>1 MB 大文件、`AGENTS.md` 与 `CLAUDE.md` 是否存在且逐字节一致、版本号是否合法 semver 与 tag 匹配；`--staged` 改为直接扫描 Git 暂存区内容 |
 | `scripts/licences.py` | 依据 `Cargo.lock` 与 `extension/package-lock.json` 生成或校验 `THIRD_PARTY.md` |
 | `scripts/check.py` | 顺序执行上面两个脚本 + Rust 测试 + 扩展测试与构建 |
-| `scripts/hooks/pre-commit` | opt-in 钩子，提交前秒级跑一遍卫生门禁 |
+| `scripts/hooks/pre-commit` | opt-in 钩子，提交前用 `hygiene.py --staged` 秒级扫描暂存区 |
 
 启用（推荐）：
 
@@ -111,7 +111,7 @@ python scripts/licences.py --check  # CI 校验是否最新
 
 发版由 `.github/workflows/release.yml` 驱动，**卫生检查与三端构建必须全部成功才会发布 Release**。
 
-1. 版本号四处对齐：`Cargo.toml` 的 `workspace.package.version`、`extension/public/manifest.json`、`extension/package.json`、`skills/fullfold/version.json`。
+1. 版本号：`Cargo.toml` 的 `workspace.package.version` **必须与 tag 完全一致**（`scripts/hygiene.py --tag v<版本>` 强校验，不一致直接失败）；浏览器扩展（`extension/public/manifest.json`、`extension/package.json`）与技能包（`skills/fullfold/version.json`）各自按自身变更决定是否跟着 bump，门禁只校验它们是否为合法 semver。
 2. 本地自检：
    ```sh
    python scripts/hygiene.py --tag v<版本>
