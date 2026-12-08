@@ -86,7 +86,7 @@
 | | |
 |---|---|
 | macOS 安装包（`.dmg`，ULMO 压缩） | ~14 MB |
-| Windows 便携包（`.zip`） | ~14 MB |
+| Windows 安装程序（`.exe`）/ 便携包（`.zip`） | ~14 MB |
 | 运行时 | Rust + GPUI 原生绘制，零 Electron；网页快照按需懒加载、空闲自动回收 |
 
 <sub>macOS：Apple M5 / 24 GiB，macOS 27.3，120 Hz Liquid Retina XDR（`ri_phys_footprint`）。Windows：i5-14600KF / 34.2 GB / RTX 4060，144 Hz（`PrivateUsage`）。完整口径、全部 16 项查询数据与一键复现脚本（`python3 tools/perf/run.py --mode full`）见 [docs/PERFORMANCE-BENCH.md](docs/PERFORMANCE-BENCH.md)。</sub>
@@ -107,11 +107,13 @@ Fullfold 的产品形态与交互细节参考并致敬了以下优秀软件与�
 
 前往 [GitHub Releases](https://github.com/Lzjin426/fullfold/releases) 下载对应安装包：
 
-1. **桌面应用（macOS Apple Silicon）**：打开 `Fullfold-v*.dmg`，将 **Fullfold** 拖入「应用程序（Applications）」。
-   > 早期版本使用本地 ad-hoc 签名（暂未走 Apple 公证），如果首次打开被 macOS 拦截，在终端执行一次：
-   > ```bash
-   > xattr -cr /Applications/Fullfold.app
-   > ```
+1. **桌面应用**：
+   - **Windows（x64）**：运行 `Fullfold-v*-windows-x64-setup.exe` 一键安装（免管理员权限，自动创建开始菜单与桌面快捷方式，卸载绝不删除本地资料库）；如需免安装也可下载 `Fullfold-v*-windows-x64.zip`。
+   - **macOS（Apple Silicon / Intel）**：打开 `Fullfold-v*.dmg`，将 **Fullfold** 拖入「应用程序（Applications）」。
+     > 早期版本使用本地 ad-hoc 签名（暂未走 Apple 公证），如果首次打开被 macOS 拦截，在终端执行一次：
+     > ```bash
+     > xattr -cr /Applications/Fullfold.app
+     > ```
 2. **浏览器扩展（Chrome / Arc / Edge / Brave / Dia / Vivaldi 全系 Chromium 通用）**：
    - 下载并解压 `fullfold-extension-chromium-v*.zip`（无需安装 Node.js）。
    - 打开 `chrome://extensions`（Edge 为 `edge://extensions`，Brave 为 `brave://extensions`），开启右上角「开发者模式」。

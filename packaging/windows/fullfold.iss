@@ -1,0 +1,191 @@
+﻿#ifndef AppVersion
+  #define AppVersion "0.0.2"
+#endif
+#ifndef AppTag
+  #define AppTag "v0.0.2"
+#endif
+#ifndef AppSource
+  #define AppSource "..\..\dist\win-stage"
+#endif
+
+[Setup]
+AppId={{16F176D4-D85F-42EF-990C-BC9937219A84}
+AppName=Fullfold
+AppVersion={#AppVersion}
+AppPublisher=Fullfold
+AppPublisherURL=https://github.com/Lzjin426/fullfold
+AppSupportURL=https://github.com/Lzjin426/fullfold/issues
+DefaultDirName={localappdata}\Programs\Fullfold
+DisableDirPage=no
+DisableProgramGroupPage=yes
+DisableWelcomePage=yes
+DisableReadyPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+ShowLanguageDialog=no
+LanguageDetectionMethod=uilanguage
+OutputDir=..\..\dist\windows
+OutputBaseFilename=Fullfold-{#AppTag}-windows-x64-setup
+SetupIconFile=..\..\assets\icons\fullfold.ico
+UninstallDisplayIcon={app}\Fullfold.exe
+UninstallDisplayName=Fullfold
+WizardStyle=modern
+WizardSmallImageFile=wizard-logo.bmp
+WizardSmallImageBackColor=$FFFFFF
+WizardImageStretch=no
+WizardSizePercent=105,105
+Compression=lzma2
+SolidCompression=yes
+CloseApplications=yes
+CloseApplicationsFilter=Fullfold.exe,fullfold-cli.exe
+RestartApplications=no
+ChangesEnvironment=yes
+SetupLogging=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl,ChineseSimplified.isl"
+
+[Messages]
+english.SelectDirLabel3=Choose an install folder. Your local library and settings are stored separately and will not be touched on upgrade or uninstall.
+english.SelectTasksLabel2=Choose optional shortcuts and command-line integration.
+english.FinishedLabel=Fullfold is ready. Your web clips and visual library stay on your own computer.
+
+[CustomMessages]
+english.CreateDesktopIcon=Create a desktop shortcut
+chinesesimplified.CreateDesktopIcon=创建桌面快捷方式
+english.AddCliToPath=Add fullfold-cli to user PATH (for terminal and AI agents)
+chinesesimplified.AddCliToPath=将 fullfold-cli 加入用户 PATH（便于终端与 AI 工具调用）
+english.LaunchFullfold=Launch Fullfold
+chinesesimplified.LaunchFullfold=立即启动 Fullfold
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
+Name: "addtopath"; Description: "{cm:AddCliToPath}"; Flags: unchecked
+
+[Files]
+Source: "{#AppSource}\Fullfold.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppSource}\fullfold-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppSource}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppSource}\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppSource}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppSource}\THIRD_PARTY.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
+[Icons]
+Name: "{userprograms}\Fullfold"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Check: ShouldCreateStartMenuIcon
+Name: "{userdesktop}\Fullfold"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\Fullfold.exe"; Description: "{cm:LaunchFullfold}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  EnvKey = 'Environment';
+
+function ShouldCreateStartMenuIcon: Boolean;
+begin
+  Result := (ExpandConstant('{param:NOICONS|0}') <> '1') and (not WizardNoIcons);
+end;
+
+function NormalizeDir(Dir: String): String;
+begin
+  Result := Trim(Dir);
+  if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
+    Result := Trim(Copy(Result, 2, Length(Result) - 2));
+  while (Length(Result) > 3) and (Result[Length(Result)] = '\') do
+    Delete(Result, Length(Result), 1);
+end;
+
+function SplitAndFilterPath(const RawPaths, TargetDir: String; var Found: Boolean): String;
+var
+  Remaining, Segment, NormTarget, NormSeg: String;
+  SepPos: Integer;
+begin
+  Found := False;
+  Result := '';
+  NormTarget := Uppercase(NormalizeDir(TargetDir));
+  Remaining := RawPaths;
+  while Remaining <> '' do
+  begin
+    SepPos := Pos(';', Remaining);
+    if SepPos > 0 then
+    begin
+      Segment := Copy(Remaining, 1, SepPos - 1);
+      Delete(Remaining, 1, SepPos);
+    end
+    else
+    begin
+      Segment := Remaining;
+      Remaining := '';
+    end;
+
+    NormSeg := Uppercase(NormalizeDir(Segment));
+    if NormSeg = '' then
+      Continue;
+    if NormSeg = NormTarget then
+    begin
+      Found := True;
+      Continue;
+    end;
+
+    if Result <> '' then
+      Result := Result + ';';
+    Result := Result + Segment;
+  end;
+end;
+
+procedure AddToPath(Dir: String);
+var
+  Paths, Filtered, CleanDir: String;
+  Found: Boolean;
+begin
+  CleanDir := NormalizeDir(Dir);
+  if CleanDir = '' then Exit;
+  if not RegQueryStringValue(HKCU, EnvKey, 'Path', Paths) then
+    Paths := '';
+  Filtered := SplitAndFilterPath(Paths, CleanDir, Found);
+  if Found then Exit;
+  if Filtered <> '' then
+    Filtered := Filtered + ';' + CleanDir
+  else
+    Filtered := CleanDir;
+  RegWriteExpandStringValue(HKCU, EnvKey, 'Path', Filtered);
+end;
+
+procedure RemoveFromPath(Dir: String);
+var
+  Paths, Filtered, CleanDir: String;
+  Found: Boolean;
+begin
+  CleanDir := NormalizeDir(Dir);
+  if CleanDir = '' then Exit;
+  if not RegQueryStringValue(HKCU, EnvKey, 'Path', Paths) then
+    Exit;
+  Filtered := SplitAndFilterPath(Paths, CleanDir, Found);
+  if not Found then Exit;
+  RegWriteExpandStringValue(HKCU, EnvKey, 'Path', Filtered);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if WizardIsTaskSelected('addtopath') then
+      AddToPath(ExpandConstant('{app}'))
+    else
+      RemoveFromPath(ExpandConstant('{app}'));
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RemoveFromPath(ExpandConstant('{app}'));
+end;
+
+procedure InitializeWizard;
+begin
+  WizardForm.Caption := 'Fullfold';
+end;
