@@ -218,6 +218,12 @@ fn reserved_target_card(
 
 impl AppView {
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        // 设置是模态：先拆掉内嵌视频 WebView / AVPlayer，否则原生子窗会盖在弹窗上。
+        self.video_webview.destroy();
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_video = None;
+        }
         self.context_menu = None;
         self.popup = None;
         let entering_ext = tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);

@@ -140,8 +140,11 @@ impl AppView {
             );
         }
         if !fallback && !has_path {
+            // 封面/帧是满高块级子元素，叠层必须绝对定位，否则会被推到视野之外裁掉。
             stage = stage.child(
                 v_flex()
+                    .absolute()
+                    .inset_0()
                     .size_full()
                     .items_center()
                     .justify_center()
@@ -157,6 +160,8 @@ impl AppView {
         if fallback {
             stage = stage.child(
                 v_flex()
+                    .absolute()
+                    .inset_0()
                     .size_full()
                     .items_center()
                     .justify_center()

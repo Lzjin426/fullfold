@@ -274,6 +274,9 @@ pub(crate) struct VideoActions {
 }
 
 /// 逻辑坐标 → wry Rect；Windows 用物理像素，macOS 用逻辑点。
+/// Linux 不装 webkit2gtk、也不链接 wry，相关函数整体不参与编译。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[allow(dead_code)]
 pub(crate) fn wry_rect(origin: (f64, f64), size: (f64, f64), scale: f32) -> wry::Rect {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     #[cfg(target_os = "windows")]
@@ -302,6 +305,7 @@ pub(crate) fn wry_rect(origin: (f64, f64), size: (f64, f64), scale: f32) -> wry:
 }
 
 /// 协议应答：`player.html` 或分段媒体流。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[allow(dead_code)]
 pub(crate) fn respond(
     mount: &VideoMount,
@@ -378,6 +382,7 @@ pub(crate) fn respond(
 }
 
 /// 严格解析自定义协议地址：只认本协议的两个等价 host，其余（含 `..`）一律拒绝。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn request_path(uri: &str) -> Option<&str> {
     let uri = uri.split(['?', '#']).next().unwrap_or(uri);
     let (scheme, rest) = uri.split_once("://")?;
@@ -390,6 +395,7 @@ fn request_path(uri: &str) -> Option<&str> {
     host_ok.then_some(path)
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn plain(status: u16, message: &'static str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
     use std::borrow::Cow;
     wry::http::Response::builder()
@@ -416,6 +422,8 @@ pub(crate) fn trace(message: impl AsRef<str>) {
 }
 
 /// 视频 WebView 数据目录：必须可写（与网页快照的 `webview2` 隔离）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[allow(dead_code)]
 pub(crate) fn user_data_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
@@ -562,7 +570,6 @@ pub(crate) fn create(_raw: (), _job: &CreateJob) -> Result<Live, String> {
 }
 
 /// 宿主状态：懒创建、代际裁决、遮挡隐藏与空闲回收。
-#[derive(Default)]
 pub(crate) struct VideoHost {
     live: Option<platform::Live>,
     generation: u64,
@@ -578,6 +585,25 @@ pub(crate) struct VideoHost {
     reap_wakeup_sent: bool,
     /// 被遮挡前是否在播（遮挡解除后据此决定续播还是保持暂停）。
     resume_on_show: bool,
+}
+
+impl Default for VideoHost {
+    /// 与 `destroy()` 结束态一致：刚建好的宿主默认可续播（还没被遮挡过）。
+    fn default() -> Self {
+        Self {
+            live: None,
+            generation: 0,
+            creating: false,
+            visible: false,
+            applied_rect: (0.0, 0.0, 0.0, 0.0),
+            applied_scale: 0.0,
+            geometry_dirty: false,
+            idle_since: None,
+            error: None,
+            reap_wakeup_sent: false,
+            resume_on_show: true,
+        }
+    }
 }
 
 impl VideoHost {
@@ -821,6 +847,7 @@ mod tests {
         assert!(parse_event(r#"{"type":"other"}"#).is_none());
     }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
     fn mount_with(bytes: &[u8], ext: &str) -> (tempfile::TempDir, VideoMount) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(format!("clip.{ext}"));
@@ -831,10 +858,12 @@ mod tests {
         )
     }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
     fn token_uri(mount: &VideoMount, rel: &str) -> String {
         format!("fullfoldvideo://localhost/{}/{rel}", mount.token)
     }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
     fn get(uri: &str, range: Option<&str>) -> wry::http::Request<Vec<u8>> {
         let mut builder = wry::http::Request::builder().uri(uri);
         if let Some(range) = range {
@@ -843,6 +872,7 @@ mod tests {
         builder.body(Vec::new()).unwrap()
     }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
     fn player_page_is_served_over_custom_protocol() {
         let (_dir, mount) = mount_with(&[0u8; 16], "mp4");
@@ -866,6 +896,7 @@ mod tests {
         }
     }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
     fn small_media_honours_non_zero_range_start() {
         let bytes: Vec<u8> = (0..=255u8).cycle().take(3000).collect();
@@ -882,6 +913,7 @@ mod tests {
         assert_eq!(response.body().as_ref(), &bytes[1000..2000]);
     }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
     fn large_media_is_truncated_with_honest_206() {
         let bytes = vec![7u8; (CHUNK_BYTES + 10) as usize];
@@ -899,6 +931,7 @@ mod tests {
         assert_eq!(response.body().as_ref().len() as u64, CHUNK_BYTES);
     }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
     fn unsatisfiable_range_reports_total() {
         let (_dir, mount) = mount_with(&[0u8; 8], "mp4");
@@ -913,6 +946,7 @@ mod tests {
         );
     }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
     fn foreign_hosts_and_missing_token_are_rejected() {
         let (_dir, mount) = mount_with(&[0u8; 8], "mp4");
@@ -936,6 +970,16 @@ mod tests {
             .status(),
             404
         );
+    }
+
+    #[test]
+    fn fresh_host_resumes_like_destroyed_one() {
+        // 新建与 destroy 后应一致：还没被遮挡过，解除遮挡时按原本在播续播。
+        let fresh = VideoHost::default();
+        let mut destroyed = VideoHost::default();
+        destroyed.destroy();
+        assert_eq!(fresh.resume_on_show, destroyed.resume_on_show);
+        assert!(fresh.resume_on_show);
     }
 
     #[test]
