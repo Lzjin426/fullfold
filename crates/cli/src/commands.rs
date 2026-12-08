@@ -504,7 +504,8 @@ fn read(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
     } else {
         None
     };
-    let original_path = if item.kind == ItemKind::Image {
+    // 视频也要给出真实原件路径，方便 `--json` 调用方直接播放。
+    let original_path = if matches!(item.kind, ItemKind::Image | ItemKind::Video) {
         backend.original_path(&id).ok()
     } else {
         None
@@ -562,6 +563,7 @@ fn read(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
                 "total_chars": total,
             })),
             "original_path": original_path.as_ref().map(|path| path.display().to_string()),
+            "duration_ms": item.duration_ms,
         });
         return output::print_json(&payload);
     }
@@ -598,10 +600,18 @@ fn read(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
         println!("预计阅读：{} 分钟", item.reading_min);
     }
     if let Some(path) = &original_path {
-        println!("原图：{}", path.display());
+        let label = if item.kind == ItemKind::Video {
+            "视频"
+        } else {
+            "原图"
+        };
+        println!("{label}：{}", path.display());
     }
-    if item.kind == ItemKind::Image {
+    if matches!(item.kind, ItemKind::Image | ItemKind::Video) {
         println!("大小：{} · {}×{}", output::bytes(item.bytes), item.width, item.height);
+    }
+    if item.kind == ItemKind::Video {
+        println!("时长：{}", output::duration(item.duration_ms));
     }
     if !item.note.trim().is_empty() {
         println!("备注：{}", item.note.trim());
@@ -723,7 +733,12 @@ fn import(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
                 .item(&id)
                 .map(|item| item.title)
                 .unwrap_or_else(|_| id.clone());
-            imported.push((id.clone(), title, ItemKind::Image));
+            // 视频导入也要回报真实类型，别让 CLI 调用方以为收到的是图片。
+            let kind = backend
+                .item(&id)
+                .map(|item| item.kind)
+                .unwrap_or(ItemKind::Image);
+            imported.push((id.clone(), title, kind));
             image_ids.push(id);
         }
     }

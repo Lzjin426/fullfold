@@ -44,8 +44,9 @@ pub struct VideoPlayer {
 }
 
 impl VideoPlayer {
-    /// 打开本地视频并立即带声音自动播放；不在主线程或路径非法时返回 `None`。
-    pub fn new(path: &Path) -> Option<Self> {
+    /// 打开本地视频并按 `muted` 起播（先设静音再 `play`，避免开头漏出一帧声音）；
+    /// 不在主线程或路径非法时返回 `None`。
+    pub fn new(path: &Path, muted: bool) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let path_str = path.to_str()?;
         let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
@@ -70,6 +71,8 @@ impl VideoPlayer {
         unsafe { item.addOutput(&output) };
 
         let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item), mtm) };
+        // 必须在 play() 之前应用静音，否则第一帧音频会漏出来。
+        unsafe { player.setMuted(muted) };
         unsafe { player.play() };
 
         Some(Self {

@@ -102,7 +102,11 @@ pub(crate) fn rename_or_copy_file(from: &Path, to: &Path) -> Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    std::fs::copy(from, to)?;
+    if let Err(error) = std::fs::copy(from, to) {
+        // 跨卷复制中途失败会留下半截目标文件，必须清掉，避免下次被当成完整原件。
+        let _ = std::fs::remove_file(to);
+        return Err(error.into());
+    }
     Ok(())
 }
 

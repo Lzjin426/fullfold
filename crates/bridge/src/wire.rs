@@ -214,3 +214,71 @@ pub(crate) fn parse_video_meta(encoded: &str) -> Option<CaptureVideoMeta> {
         name: wire.name,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_video_meta, ATTACH_ID_MAX_LEN};
+    use base64::Engine;
+
+    fn encoded(json: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(json.as_bytes())
+    }
+
+    fn meta(value: serde_json::Value) -> Option<super::CaptureVideoMeta> {
+        parse_video_meta(&encoded(&value.to_string()))
+    }
+
+    #[test]
+    fn attach_to_with_slot_is_parsed() {
+        let parsed = meta(serde_json::json!({
+            "page_url": "https://x.com/a/status/1",
+            "video_url": "https://video.twimg.com/a.mp4",
+            "attach_to": "cap_01m9bav8ntxgj0rjz2vdxqxp2e",
+            "slot": 2,
+            "name": "clip.mp4",
+        }))
+        .expect("合法 attach_to 应通过");
+        assert_eq!(
+            parsed.attach_to.as_deref(),
+            Some("cap_01m9bav8ntxgj0rjz2vdxqxp2e")
+        );
+        assert_eq!(parsed.slot, Some(2));
+    }
+
+    #[test]
+    fn invalid_attach_ids_are_rejected() {
+        for bad in ["", "cap/../x", "cap id", "cap:1"] {
+            let parsed = meta(serde_json::json!({
+                "page_url": "https://x.com/a/status/1",
+                "video_url": "https://video.twimg.com/a.mp4",
+                "attach_to": bad,
+            }));
+            assert!(parsed.is_none(), "非法 attach_to 应被拒绝：{bad:?}");
+        }
+        let too_long = "a".repeat(ATTACH_ID_MAX_LEN + 1);
+        assert!(meta(serde_json::json!({
+            "page_url": "https://x.com/a/status/1",
+            "video_url": "https://video.twimg.com/a.mp4",
+            "attach_to": too_long,
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn orphan_slot_without_attach_to_is_rejected() {
+        assert!(meta(serde_json::json!({
+            "page_url": "https://x.com/a/status/1",
+            "video_url": "https://video.twimg.com/a.mp4",
+            "slot": 1,
+        }))
+        .is_none());
+        // 两者都给才是「挂到文章某一格」。
+        assert!(meta(serde_json::json!({
+            "page_url": "https://x.com/a/status/1",
+            "video_url": "https://video.twimg.com/a.mp4",
+            "attach_to": "cap_1",
+            "slot": 1,
+        }))
+        .is_some());
+    }
+}

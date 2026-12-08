@@ -17,8 +17,6 @@ pub(crate) const CUSTOM_PROTOCOL: &str = "fullfoldvideo";
 pub(crate) const CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 /// 隐藏满 30 秒回收 WebView2 子进程。
 pub(crate) const IDLE_REAP_AFTER: Duration = Duration::from_secs(30);
-/// 自定义协议下 `player.html` 的固定地址（wry 会把协议映射成 `http://<scheme>.localhost/`）。
-pub(crate) const PLAYER_URL: &str = "http://fullfoldvideo.localhost/player.html";
 
 /// 一张正在播放的视频：本地文件与扩展名。
 #[derive(Debug, Clone)]
@@ -28,6 +26,45 @@ pub(crate) struct VideoMount {
     pub ext: String,
     /// 文件总字节数。
     pub total: u64,
+    /// 每次挂载随机生成的路径段：页面、媒体与导航白名单都必须带它，
+    /// 防止同协议下其它页面/子资源拼出 `../` 之类的越权读取。
+    pub token: String,
+    /// 起播时是否静音（写进播放器页面，避免 build 后补脚本的加载竞态）。
+    pub muted: bool,
+}
+
+impl VideoMount {
+    pub(crate) fn new(path: PathBuf, ext: String, total: u64, muted: bool) -> Self {
+        Self {
+            path,
+            ext,
+            total,
+            token: fresh_token(),
+            muted,
+        }
+    }
+
+    /// 播放器页面地址：带挂载 token，禁止直接访问根路径。
+    pub(crate) fn player_url(&self) -> String {
+        format!("http://fullfoldvideo.localhost/{}/player.html", self.token)
+    }
+
+    /// 播放器页面 HTML：把静音初始态直接写进页面。
+    fn player_html(&self) -> String {
+        PLAYER_HTML.replace("__MUTED__", if self.muted { "true" } else { "false" })
+    }
+}
+
+/// 挂载 token：纳秒级时间 + 进程内自增，够随机且不引入新依赖。
+fn fresh_token() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    format!("{:016x}{:08x}", nanos, n as u32)
 }
 
 /// 遮挡矩阵：只有全部「无遮挡」条件成立，才允许显示视频 WebView。
@@ -47,6 +84,8 @@ pub(crate) struct VideoOcclusionInput {
     pub popup: bool,
     pub drag: bool,
     pub notices: bool,
+    /// 阅读页（文章叠层）打开时视频预览不可能同时存在，但远端触发也要遮挡。
+    pub reader: bool,
 }
 
 /// 纯函数版本的「是否显示内嵌视频」：任一遮挡成立立即 false。
@@ -67,7 +106,8 @@ pub(crate) fn should_show_video_webview(input: &VideoOcclusionInput) -> bool {
         || input.context_menu
         || input.popup
         || input.drag
-        || input.notices)
+        || input.notices
+        || input.reader)
 }
 
 /// 视频播放器页面的内联 HTML：暗底、无原生控制条、默认静音自动播放、IPC 上报。
@@ -81,6 +121,9 @@ html,body{margin:0;height:100%;background:#09090b;overflow:hidden}
 <script>
 (function(){
   var v=document.getElementById('v');
+  // 初始静音态随页面一起下发（`VideoMount::player_html` 替换占位符），
+  // 不再依赖 build_as_child 之后立刻 evaluate_script，避免页面还没加载完就丢命令。
+  v.muted = __MUTED__;
   function send(o){try{window.ipc.postMessage(JSON.stringify(o));}catch(e){}}
   function state(){send({type:'state',playing:!v.paused,muted:v.muted,position:v.currentTime||0,duration:isFinite(v.duration)?v.duration:0});}
   var last=0;
@@ -100,8 +143,14 @@ html,body{margin:0;height:100%;background:#09090b;overflow:hidden}
       state();
     }catch(e){send({type:'error',message:String(e)});}
   };
+  // 点画面本身切换播放/暂停（与控制条、空格一致）。
+  v.addEventListener('click',function(){window.__ffCmd('toggle');});
   var keys={Escape:'Escape',Space:'Space',ArrowLeft:'ArrowLeft',ArrowRight:'ArrowRight',KeyF:'KeyF',Delete:'Delete',Backspace:'Backspace'};
   document.addEventListener('keydown',function(e){
+    // 有 Ctrl/Meta/Alt 时不抢键（否则 Ctrl+F 会被当成静音），只单独转发设置/速查卡。
+    if((e.ctrlKey||e.metaKey)&&(e.code==='Comma'||e.key===',')){send({type:'key',key:'Settings'});e.preventDefault();return;}
+    if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key==='?'){send({type:'key',key:'Shortcuts'});e.preventDefault();return;}
+    if(e.ctrlKey||e.metaKey||e.altKey){return;}
     if(keys[e.code]){send({type:'key',key:keys[e.code]});e.preventDefault();}
   },{capture:true});
   document.addEventListener('contextmenu',function(e){e.preventDefault();});
@@ -214,8 +263,7 @@ pub(crate) struct CreateJob {
     pub mount: Arc<VideoMount>,
     pub rect: (f64, f64, f64, f64),
     pub scale: f32,
-    pub muted: bool,
-    pub events: async_channel::Sender<VideoEvent>,
+    pub events: async_channel::Sender<(u64, VideoEvent)>,
 }
 
 /// 宿主要求本帧执行的动作。
@@ -264,24 +312,23 @@ pub(crate) fn respond(
 
     let uri = request.uri().to_string();
     trace(format!("req {uri}"));
-    let path = uri
-        .split('?')
-        .next()
-        .unwrap_or(&uri)
-        .trim_start_matches("http://fullfoldvideo.localhost")
-        .trim_start_matches("https://fullfoldvideo.localhost")
-        // wry 在 Windows 上把自定义协议请求还原成 `fullfoldvideo://localhost/...`。
-        .trim_start_matches("fullfoldvideo://localhost")
-        .to_string();
-    if path.ends_with("player.html") {
+    let Some(path) = request_path(&uri) else {
+        return plain(404, "not found");
+    };
+    let Some(rel) = path.strip_prefix(&format!("{}/", mount.token)) else {
+        return plain(404, "not found");
+    };
+    let player = rel == "player.html";
+    let media = rel == "media" || rel.starts_with("media.");
+    if player {
         return wry::http::Response::builder()
             .status(200)
             .header("Content-Type", "text/html; charset=utf-8")
             .header("Cache-Control", "no-store")
-            .body(Cow::Borrowed(PLAYER_HTML.as_bytes()))
+            .body(Cow::Owned(mount.player_html().into_bytes()))
             .unwrap();
     }
-    if path != "/media" && !path.starts_with("/media.") {
+    if !media {
         return plain(404, "not found");
     }
     let range_header = request
@@ -289,16 +336,17 @@ pub(crate) fn respond(
         .get("range")
         .and_then(|v| v.to_str().ok());
     let Some((start, end)) = parse_range(range_header, mount.total) else {
-        return plain(416, "range not satisfiable");
+        // 416 必须带上总长度，Chromium 据此判断是可 seek 的容器。
+        return wry::http::Response::builder()
+            .status(416)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .header("Content-Range", format!("bytes */{}", mount.total))
+            .body(Cow::Borrowed(&b"range not satisfiable"[..]))
+            .unwrap();
     };
-    // 小文件（≤ 2 MiB）一次给全：Chromium 的 mp4 解析器对「开放式 Range 只回一小段」
-    // 容易判成格式错误，短视频整段返回最稳。
-    let (start, end) = if mount.total <= CHUNK_BYTES {
-        (0, mount.total - 1)
-    } else {
-        chunk_range(start, end)
-    };
+    let (start, end) = chunk_range(start, end);
     let len = end - start + 1;
+    let last = mount.total.saturating_sub(1);
     trace(format!(
         "media range={range_header:?} -> {start}-{end} len={len} total={}",
         mount.total
@@ -313,7 +361,9 @@ pub(crate) fn respond(
     if file.read_exact(&mut body).is_err() {
         return plain(500, "read failed");
     }
-    let status = if range_header.is_some() { 206 } else { 200 };
+    // 无 Range 但只返回了一段（大文件）时也必须回 206 + Content-Range，
+    // 不能拿截断的 body 冒充 200 全量。
+    let status = if range_header.is_some() || end < last { 206 } else { 200 };
     let content_range = format!("bytes {start}-{end}/{}", mount.total);
     let mut builder = wry::http::Response::builder()
         .status(status)
@@ -325,6 +375,19 @@ pub(crate) fn respond(
         builder = builder.header("Content-Range", content_range);
     }
     builder.body(Cow::Owned(body)).unwrap()
+}
+
+/// 严格解析自定义协议地址：只认本协议的两个等价 host，其余（含 `..`）一律拒绝。
+fn request_path(uri: &str) -> Option<&str> {
+    let uri = uri.split(['?', '#']).next().unwrap_or(uri);
+    let (scheme, rest) = uri.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let host_ok = match scheme {
+        "http" | "https" => host == "fullfoldvideo.localhost",
+        "fullfoldvideo" => host == "localhost",
+        _ => false,
+    };
+    host_ok.then_some(path)
 }
 
 fn plain(status: u16, message: &'static str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
@@ -393,20 +456,19 @@ mod platform {
         let mut context = wry::WebContext::new(Some(data_dir));
         let mount = job.mount.clone();
         let events = job.events.clone();
-        let muted = job.muted;
-        // 只允许播放器自己的页面：其余一律拦下（页面里没有外链，但保持与快照一致的口径）。
-        let nav = |url: String| {
-            url.starts_with("http://fullfoldvideo.localhost")
-                || url.starts_with("fullfoldvideo://")
-                || url.starts_with("about:")
-                || url.starts_with("data:")
-        };
+        let generation = job.generation;
+        // 只允许本挂载的播放器页：前缀带 token 和尾斜杠，`fullfoldvideo.localhost.evil.com` 绕不过去。
+        let allowed = [
+            format!("http://fullfoldvideo.localhost/{}/", mount.token),
+            format!("fullfoldvideo://localhost/{}/", mount.token),
+        ];
+        let nav = move |url: String| allowed.iter().any(|prefix| url.starts_with(prefix));
         let new_window = |_url: String, _features: wry::NewWindowFeatures| NewWindowResponse::Deny;
 
         let html_events = events.clone();
         let builder = wry::WebViewBuilder::new_with_web_context(&mut context)
             // 播放器页面走自定义协议（与媒体同源，相对路径 `media` 可直接解析）。
-            .with_url(format!("{}?v=3", super::PLAYER_URL))
+            .with_url(mount.player_url())
             .with_bounds(super::wry_rect(
                 (job.rect.0, job.rect.1),
                 (job.rect.2, job.rect.3),
@@ -421,8 +483,10 @@ mod platform {
             .with_navigation_handler(nav)
             .with_new_window_req_handler(new_window)
             .with_ipc_handler(move |message| {
+                super::trace(format!("ipc {}", message.body()));
                 if let Some(event) = super::parse_event(message.body()) {
-                    let _ = html_events.try_send(event);
+                    // 带上代际：切视频后旧页面晚到的事件由宿主丢弃。
+                    let _ = html_events.try_send((generation, event));
                 }
             });
 
@@ -431,11 +495,6 @@ mod platform {
         let webview = builder
             .build_as_child(&window)
             .map_err(|err| format!("创建内嵌视频播放器失败：{err}"))?;
-        // 立即写入默认静音，再起播。
-        let _ = webview.evaluate_script(&format!(
-            "__ffCmd('mute',{});__ffCmd('play');",
-            if muted { "true" } else { "false" }
-        ));
         let _ = Arc::strong_count(&job.mount);
         Ok(Live {
             webview,
@@ -445,6 +504,10 @@ mod platform {
 
     pub(crate) fn set_visible(live: &Live, visible: bool) {
         let _ = live.webview.set_visible(visible);
+    }
+
+    pub(crate) fn focus(live: &Live) {
+        let _ = live.webview.focus();
     }
 
     pub(crate) fn set_bounds(live: &Live, rect: (f64, f64, f64, f64), scale: f32) {
@@ -460,7 +523,13 @@ mod platform {
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
+    /// 非 Windows 平台不创建 WebView；保留同名 API 让宿主状态机两端共用一份代码。
     pub(crate) struct Live;
+
+    pub(crate) fn set_visible(_live: &Live, _visible: bool) {}
+    pub(crate) fn focus(_live: &Live) {}
+    pub(crate) fn set_bounds(_live: &Live, _rect: (f64, f64, f64, f64), _scale: f32) {}
+    pub(crate) fn eval(_live: &Live, _script: &str) {}
 }
 
 /// 本帧请求：要不要显示、在哪、播放哪种视频。
@@ -469,8 +538,9 @@ pub(crate) struct HostRequest {
     pub mount: Arc<VideoMount>,
     pub rect: (f64, f64, f64, f64),
     pub scale: f32,
-    pub muted: bool,
     pub show: bool,
+    /// 当前是否在播：被遮挡时记住，解除遮挡后只恢复原本在播的视频。
+    pub playing: bool,
 }
 
 /// Windows 下是真实 WebView2；其他平台是空类型（预览走各自的原生方案）。
@@ -499,10 +569,15 @@ pub(crate) struct VideoHost {
     creating: bool,
     visible: bool,
     applied_rect: (f64, f64, f64, f64),
+    applied_scale: f32,
+    /// 尺寸/缩放刚变过：主循环据此再排一帧，避免子窗口停在上一个尺寸。
+    geometry_dirty: bool,
     idle_since: Option<Instant>,
     error: Option<String>,
     /// 30 秒回收的唤醒是否已安排（避免重复起任务）。
     reap_wakeup_sent: bool,
+    /// 被遮挡前是否在播（遮挡解除后据此决定续播还是保持暂停）。
+    resume_on_show: bool,
 }
 
 impl VideoHost {
@@ -530,8 +605,22 @@ impl VideoHost {
         self.live = None;
         self.creating = false;
         self.visible = false;
+        self.applied_rect = (0.0, 0.0, 0.0, 0.0);
+        self.applied_scale = 0.0;
+        self.geometry_dirty = false;
+        self.resume_on_show = true;
         self.idle_since = None;
         self.error = None;
+    }
+
+    /// 本帧几何是否变化（消费一次）：变化后主循环要再排一帧。
+    pub(crate) fn take_geometry_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.geometry_dirty)
+    }
+
+    /// 当前代际：IPC 事件带上它，切视频后旧页面的事件直接丢弃。
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// 晚到的创建结果是否仍属于当前代际。
@@ -562,7 +651,7 @@ impl VideoHost {
     pub(crate) fn sync(
         &mut self,
         request: Option<HostRequest>,
-        events: async_channel::Sender<VideoEvent>,
+        events: async_channel::Sender<(u64, VideoEvent)>,
         now: Instant,
     ) -> VideoActions {
         let mut actions = VideoActions::default();
@@ -583,7 +672,6 @@ impl VideoHost {
                         mount: req.mount.clone(),
                         rect: req.rect,
                         scale: req.scale,
-                        muted: req.muted,
                         events,
                     };
                     self.creating = true;
@@ -591,19 +679,27 @@ impl VideoHost {
                 }
                 if let Some(live) = &self.live {
                     if req.show && bounds_valid {
-                        if self.applied_rect != req.rect {
+                        if self.applied_rect != req.rect || self.applied_scale != req.scale {
                             self.applied_rect = req.rect;
+                            self.applied_scale = req.scale;
+                            self.geometry_dirty = true;
                             platform::set_bounds(live, req.rect, req.scale);
                         }
                         if !self.visible {
                             platform::set_visible(live, true);
-                            platform::eval(live, "__ffCmd('play');");
+                            // 让画面层接住键盘：播放器页面会转发 Esc/空格/方向键/F 与 Ctrl+,、?。
+                            platform::focus(live);
+                            // 只恢复遮挡前在播的视频；用户主动暂停的不要被「续播」。
+                            if self.resume_on_show {
+                                platform::eval(live, "__ffCmd('play');");
+                            }
                             self.visible = true;
                         }
                         self.idle_since = None;
                         self.reap_wakeup_sent = false;
                     } else {
                         if self.visible {
+                            self.resume_on_show = req.playing;
                             platform::set_visible(live, false);
                             platform::eval(live, "__ffCmd('pause');");
                             self.visible = false;
@@ -675,6 +771,7 @@ mod tests {
             "popup",
             "drag",
             "notices",
+            "reader",
         ] {
             let mut hit = input.clone();
             match flag {
@@ -687,6 +784,7 @@ mod tests {
                 "popup" => hit.popup = true,
                 "drag" => hit.drag = true,
                 "notices" => hit.notices = true,
+                "reader" => hit.reader = true,
                 _ => unreachable!(),
             }
             assert!(!should_show_video_webview(&hit), "{flag} 应遮挡视频");
@@ -729,12 +827,12 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         (
             dir,
-            VideoMount {
-                path,
-                ext: ext.to_string(),
-                total: bytes.len() as u64,
-            },
+            VideoMount::new(path, ext.to_string(), bytes.len() as u64, true),
         )
+    }
+
+    fn token_uri(mount: &VideoMount, rel: &str) -> String {
+        format!("fullfoldvideo://localhost/{}/{rel}", mount.token)
     }
 
     fn get(uri: &str, range: Option<&str>) -> wry::http::Request<Vec<u8>> {
@@ -749,10 +847,10 @@ mod tests {
     fn player_page_is_served_over_custom_protocol() {
         let (_dir, mount) = mount_with(&[0u8; 16], "mp4");
         for uri in [
-            "fullfoldvideo://localhost/player.html?v=3",
-            "http://fullfoldvideo.localhost/player.html",
+            token_uri(&mount, "player.html"),
+            format!("http://fullfoldvideo.localhost/{}/player.html", mount.token),
         ] {
-            let response = respond(&mount, get(uri, None));
+            let response = respond(&mount, get(&uri, None));
             assert_eq!(response.status(), 200, "{uri}");
             assert!(response
                 .headers()
@@ -761,34 +859,81 @@ mod tests {
                 .to_str()
                 .unwrap()
                 .starts_with("text/html"));
-            assert!(String::from_utf8_lossy(response.body()).contains("video"));
+            let body = String::from_utf8_lossy(response.body());
+            assert!(body.contains("video"));
+            // 静音初始态随页面下发，不再依赖 build 后补脚本。
+            assert!(body.contains("v.muted = true"));
         }
     }
 
     #[test]
-    fn small_media_is_returned_in_one_range_response() {
-        // 短视频整段返回：Chromium 对「开放式 Range 只回一小段」会判格式错误。
+    fn small_media_honours_non_zero_range_start() {
         let bytes: Vec<u8> = (0..=255u8).cycle().take(3000).collect();
-        let (dir, mount) = mount_with(&bytes, "mp4");
-        let response = respond(&mount, get("fullfoldvideo://localhost/media", Some("bytes=0-")));
+        let (_dir, mount) = mount_with(&bytes, "mp4");
+        let response = respond(
+            &mount,
+            get(&token_uri(&mount, "media"), Some("bytes=1000-1999")),
+        );
         assert_eq!(response.status(), 206);
         assert_eq!(
             response.headers().get("content-range").unwrap(),
-            "bytes 0-2999/3000"
+            "bytes 1000-1999/3000"
         );
-        assert_eq!(response.body().as_ref(), bytes.as_slice());
-        let _ = dir;
+        assert_eq!(response.body().as_ref(), &bytes[1000..2000]);
     }
 
     #[test]
-    fn unsupported_paths_are_rejected() {
-        let (_dir, mount) = mount_with(&[0u8; 8], "mp4");
+    fn large_media_is_truncated_with_honest_206() {
+        let bytes = vec![7u8; (CHUNK_BYTES + 10) as usize];
+        let (_dir, mount) = mount_with(&bytes, "mp4");
+        // 开放式 Range：只回 2 MiB，但必须声明 206 + Content-Range，不能冒充 200 全量。
+        let response = respond(&mount, get(&token_uri(&mount, "media"), Some("bytes=0-")));
+        assert_eq!(response.status(), 206);
         assert_eq!(
-            respond(&mount, get("fullfoldvideo://localhost/../secret", None)).status(),
-            404
+            response.headers().get("content-range").unwrap().to_str().unwrap(),
+            format!("bytes 0-{}/{}", CHUNK_BYTES - 1, mount.total)
         );
+        // 完全没有 Range 的大文件同样只回第一段，并带 206。
+        let response = respond(&mount, get(&token_uri(&mount, "media"), None));
+        assert_eq!(response.status(), 206);
+        assert_eq!(response.body().as_ref().len() as u64, CHUNK_BYTES);
+    }
+
+    #[test]
+    fn unsatisfiable_range_reports_total() {
+        let (_dir, mount) = mount_with(&[0u8; 8], "mp4");
+        let response = respond(
+            &mount,
+            get(&token_uri(&mount, "media"), Some("bytes=99-100")),
+        );
+        assert_eq!(response.status(), 416);
         assert_eq!(
-            respond(&mount, get("fullfoldvideo://localhost/favicon.ico", None)).status(),
+            response.headers().get("content-range").unwrap(),
+            "bytes */8"
+        );
+    }
+
+    #[test]
+    fn foreign_hosts_and_missing_token_are_rejected() {
+        let (_dir, mount) = mount_with(&[0u8; 8], "mp4");
+        for uri in [
+            "fullfoldvideo://localhost/player.html".to_string(),
+            "fullfoldvideo://localhost/../secret".to_string(),
+            "http://fullfoldvideo.localhost.evil.com/player.html".to_string(),
+            "http://evil.com/player.html".to_string(),
+            token_uri(&mount, "favicon.ico"),
+            token_uri(&mount, "../player.html"),
+        ] {
+            assert_eq!(respond(&mount, get(&uri, None)).status(), 404, "{uri}");
+        }
+        // 严格前缀：别的 token 也不行。
+        let other = mount.token.clone() + "0";
+        assert_eq!(
+            respond(
+                &mount,
+                get(&format!("fullfoldvideo://localhost/{other}/player.html"), None)
+            )
+            .status(),
             404
         );
     }

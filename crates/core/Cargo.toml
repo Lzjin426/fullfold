@@ -32,6 +32,25 @@ walkdir = "2"
 quick-xml = "0.37"
 tempfile = "3"
 
+# macOS 视频探测：AVFoundation 取轨道变换、时长与封面帧。
+# 与 app 侧共用同一批 objc2 版本，避免同一符号出现两份定义。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "AVAsset",
+    "AVAssetImageGenerator",
+    "AVAssetTrack",
+    "AVMediaFormat",
+    "objc2-core-foundation",
+    "objc2-core-media",
+    "objc2-core-video",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", default-features = false, features = [
     "Win32_Foundation",

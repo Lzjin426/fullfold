@@ -488,6 +488,11 @@ impl Backend for Fullfold {
                 &item.highlights,
                 include_highlights,
             )
+        } else if item.kind == ItemKind::Video {
+            // 视频没有可导出的图片正文：宁可明确拒绝，也不要把封面或原片当图片发出去。
+            return Err(CoreError::Unsupported(
+                "视频暂不支持导出到 Quiet".to_string(),
+            ));
         } else {
             let orig = original_file(&located.dir)
                 .ok_or_else(|| CoreError::Corrupt(format!("条目 {id} 缺少原图")))?;
@@ -1102,7 +1107,8 @@ impl Fullfold {
             atomic_write(&markdown_path, new_markdown.as_bytes())?;
             // 没有快照的文章（X / 专栏）只改正文，绝不创建或改动 snapshot.html。
             if html_path.is_file() {
-                let html = fs::read_to_string(&html_path).unwrap_or_default();
+                // 读失败必须报错：绝不能拿空串覆盖用户已有的快照。
+                let html = fs::read_to_string(&html_path)?;
                 let new_html = article::attach_video_html(&html, &page_url, slot, &name, &rel);
                 atomic_write(&html_path, new_html.as_bytes())?;
             }
@@ -1898,21 +1904,24 @@ fn file_ext(path: &Path) -> String {
 
 fn original_file(item_dir: &Path) -> Option<PathBuf> {
     let mut first_file = None;
+    let mut first_video = None;
     for entry in fs::read_dir(item_dir.join("files")).ok()?.flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
-        let is_named_original = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .is_some_and(|stem| stem == "original");
-        if is_named_original {
+        let stem = path.file_stem().and_then(|stem| stem.to_str());
+        if stem.is_some_and(|stem| stem == "original") {
             return Some(path);
         }
-        first_file.get_or_insert(path);
+        // 视频条目里 `poster.jpg` 只是封面：原件优先视频扩展名，绝不把封面当原片。
+        if matches!(file_ext(&path).as_str(), "mp4" | "mov" | "m4v") {
+            first_video.get_or_insert(path);
+        } else if !stem.is_some_and(|stem| stem == "poster") {
+            first_file.get_or_insert(path);
+        }
     }
-    first_file
+    first_video.or(first_file)
 }
 
 /// 视频封面帧在条目目录 `files/` 下的文件名。

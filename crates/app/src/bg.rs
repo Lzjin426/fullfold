@@ -844,6 +844,7 @@ impl Worker {
             } => match &self.backend {
                 Some(b) => {
                     let backend = b.clone();
+                    let tx = self.tx.clone();
                     let _ = thread::Builder::new()
                         .name("fullfold-video".into())
                         .spawn(move || {
@@ -851,6 +852,15 @@ impl Worker {
                                 backend.save_captured_video(&meta, &temp_path).map_err(|error| {
                                     video_capture_error(error)
                                 });
+                            // 扩展上传与图库导入一样实时刷新列表/收件箱，不必等下次启动。
+                            if let Ok(report) = &result {
+                                if report.accepted > 0 {
+                                    let _ = tx.send(Msg::CaptureSaved {
+                                        accepted: report.accepted,
+                                        duplicates: report.duplicates,
+                                    });
+                                }
+                            }
                             let _ = reply.send(result);
                         });
                 }
@@ -1068,8 +1078,9 @@ impl Bg {
 /// 核心库错误 → 桥可映射的失败类别（422 非视频 / 500 其他）。
 fn video_capture_error(error: CoreError) -> fullfold_bridge::VideoCaptureError {
     match error {
+        // 目标文章不在了：协议 v3 要求 404 article_not_found，扩展据此提示并丢弃该次上传。
         CoreError::NotFound(detail) => {
-            fullfold_bridge::VideoCaptureError::Internal(format!("找不到：{detail}"))
+            fullfold_bridge::VideoCaptureError::ArticleNotFound(detail)
         }
         CoreError::Unsupported(detail) => {
             fullfold_bridge::VideoCaptureError::NotVideo(detail)

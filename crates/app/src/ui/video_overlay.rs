@@ -101,10 +101,10 @@ impl AppView {
             let id = self.items.get(index).map(|item| item.id.clone());
             id.and_then(|id| self.thumb_for(&id, 1024))
         };
-        let fallback = error.is_some() || !has_path;
-        let fallback_text = error
-            .clone()
-            .unwrap_or_else(|| "正在准备视频…".to_string());
+        // 只有真错误才显示降级卡（含「用系统播放器打开」）；路径未就绪时只是轻提示，
+        // 否则正常加载阶段会误闪「不支持编码」。
+        let fallback = error.is_some();
+        let fallback_text = error.clone().unwrap_or_default();
         let mut stage = div()
             .absolute()
             .left(px(stage_x))
@@ -137,6 +137,21 @@ impl AppView {
                     .object_fit(ObjectFit::Contain)
                     .opacity(0.55)
                     .image_cache(&self.image_cache),
+            );
+        }
+        if !fallback && !has_path {
+            stage = stage.child(
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .bg(hsla(0., 0., 0.02, 0.55))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(hsla(0., 0., 1., 0.78))
+                            .child("正在准备视频…"),
+                    ),
             );
         }
         if fallback {
@@ -345,10 +360,9 @@ impl AppView {
                         .inset_0()
                         .bg(hsla(0., 0., 0.04, 0.94 * frame.alpha))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if !this.video_has_error() {
-                                this.close_preview();
-                                cx.notify();
-                            }
+                            // 兜底卡也允许点背景关闭，别把用户困在错误态里。
+                            this.close_preview();
+                            cx.notify();
                         })),
                 )
                 .child(

@@ -394,8 +394,10 @@ impl AppView {
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> Div {
-        let filter_count =
-            self.filter_colors.len() + self.filter_exts.len() + self.filter_tags.len();
+        let filter_count = self.filter_colors.len()
+            + self.filter_exts.len()
+            + self.filter_tags.len()
+            + usize::from(self.space == AppSpace::Gallery && self.media_kind_filter.is_some());
         let ctx = EmptyContext {
             space: self.space,
             nav: &self.nav,
@@ -653,6 +655,34 @@ impl AppView {
                             this.clear_search(window, cx);
                         })),
                 );
+            }
+
+            if self.space == AppSpace::Gallery {
+                if let Some(kind) = self.media_kind_filter {
+                    let label = if kind == ItemKind::Video { "仅视频" } else { "仅图片" };
+                    bar = bar.child(
+                        h_flex()
+                            .id("chip:media")
+                            .h(px(22.))
+                            .px(px(8.))
+                            .gap(px(4.))
+                            .rounded(px(11.))
+                            .bg(p.accent_soft)
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(p.accent)
+                            .child(label)
+                            .child(icon_el(IconName::X, 11., p.accent))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.media_kind_filter = None;
+                                this.request_query(true);
+                                this.hist_push();
+                                this.restart_view_fade();
+                                cx.notify();
+                            })),
+                    );
+                }
             }
 
             for tag in &self.filter_tags {
@@ -1475,7 +1505,13 @@ impl AppView {
                 _ => "文章".to_string(),
             }
         } else if item.kind == ItemKind::Video {
-            format!("视频 · {}", fmt_duration(item.duration_ms))
+            // 不足 1 秒 / 容器没给时长时不要留下悬空的「视频 · 」。
+            let duration = fmt_duration(item.duration_ms);
+            if duration.is_empty() {
+                "视频".to_string()
+            } else {
+                format!("视频 · {duration}")
+            }
         } else {
             format!("{} × {}", item.width, item.height)
         };
@@ -2004,7 +2040,8 @@ impl AppView {
 
                 let has_any = !self.filter_colors.is_empty()
                     || !self.filter_exts.is_empty()
-                    || !self.filter_tags.is_empty();
+                    || !self.filter_tags.is_empty()
+                    || (self.space == AppSpace::Gallery && self.media_kind_filter.is_some());
                 if has_any {
                     let clear_hover = self.hover_value("pop:clear");
                     panel = panel
@@ -2031,6 +2068,7 @@ impl AppView {
                                     this.filter_colors.clear();
                                     this.filter_exts.clear();
                                     this.filter_tags.clear();
+                                    this.media_kind_filter = None;
                                     this.request_query(true);
                                     this.hist_push();
                                     cx.notify();

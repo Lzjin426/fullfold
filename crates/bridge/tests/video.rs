@@ -391,6 +391,11 @@ fn app_errors_map_to_http_status() {
             "unsupported_platform",
         ),
         (
+            VideoCaptureError::ArticleNotFound("cap_123".to_string()),
+            404,
+            "article_not_found",
+        ),
+        (
             VideoCaptureError::Internal("磁盘满".to_string()),
             500,
             "internal",

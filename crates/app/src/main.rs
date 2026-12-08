@@ -3589,7 +3589,6 @@ impl AppView {
             mount,
             rect: (x as f64, y as f64, w as f64, h as f64),
             scale,
-            muted,
             show,
             playing,
         };
@@ -4997,18 +4996,7 @@ impl AppView {
             }
         }
 
-        // 0.3 阅读页叠层快捷键
-        if self.reader.is_some() {
-            match key {
-                "escape" => self.close_reader(),
-                "c" if cmd => self.reader_copy(cx),
-                _ => {}
-            }
-            cx.notify();
-            return;
-        }
-
-        // 1. 空格大图预览内快捷键
+        // 0.3 大图/视频预览内快捷键（必须在阅读页之前：预览叠在阅读页之上）
         if self.overlay.is_some() {
             let video_open = self
                 .overlay
@@ -5030,6 +5018,20 @@ impl AppView {
             }
             match key {
                 "escape" => self.close_preview(),
+                // 播放中按 Ctrl/⌘+, 或 ?：先拆掉 WebView，再开设置/速查卡（真正遮挡，不穿帮）。
+                "," if cmd => {
+                    self.video_webview.destroy();
+                    self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+                }
+                "?" => {
+                    self.video_webview.destroy();
+                    self.shortcuts_open = true;
+                    self.shortcut_query.clear();
+                    self.popup = None;
+                    self.context_menu = None;
+                    self.tag_picker_open = false;
+                    self.folder_picker_open = false;
+                }
                 "space" if video_open => self.toggle_video_playback(cx),
                 "space" => self.close_preview(),
                 "left" => self.preview_step(-1, cx),
@@ -5108,6 +5110,17 @@ impl AppView {
                         }
                     }
                 }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        // 0.4 阅读页叠层快捷键
+        if self.reader.is_some() {
+            match key {
+                "escape" => self.close_reader(),
+                "c" if cmd => self.reader_copy(cx),
                 _ => {}
             }
             cx.notify();

@@ -121,6 +121,8 @@ pub enum VideoCaptureError {
     NotVideo(String),
     /// 当前平台不支持视频（保留给旧后端）→ 422。
     UnsupportedPlatform(String),
+    /// `attach_to` 指向的文章不存在或已删除 → 404 `article_not_found`。
+    ArticleNotFound(String),
     /// 其他内部错误 → 500。
     Internal(String),
 }

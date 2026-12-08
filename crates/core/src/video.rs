@@ -400,8 +400,8 @@ mod windows_mf {
             })
         }
 
-        /// 切到 RGB32 输出；返回解码后的实际宽高。
-        fn configure_rgb32(&self) -> Result<(u32, u32)> {
+        /// 切到 RGB32 输出；解码尺寸在 `read_frame` 里按实际媒体类型刷新。
+        fn configure_rgb32(&self) -> Result<()> {
             let media_type = unsafe { MFCreateMediaType() }.map_err(win_err)?;
             unsafe {
                 media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -413,9 +413,7 @@ mod windows_mf {
             .map_err(win_err)?;
             unsafe { self.inner.SetCurrentMediaType(stream(), None, &media_type) }
                 .map_err(win_err)?;
-            let current = unsafe { self.inner.GetCurrentMediaType(stream()) }.map_err(win_err)?;
-            let (width, height) = frame_size(&current).unwrap_or((self.native_width, self.native_height));
-            Ok((width, height))
+            Ok(())
         }
 
         /// 跳到指定时间点；失败不致命（短片/容器不支持 seek 时读第 1 帧即可）。
@@ -426,14 +424,13 @@ mod windows_mf {
         }
 
         /// 读一帧 RGB32；EOF 但没有样本时返回 `Ok(None)`。
-        fn read_frame(
-            &self,
-            width: u32,
-            height: u32,
-        ) -> Result<Option<RgbaImage>> {
+        ///
+        /// 解码器可能在任意一次 `ReadSample` 上切像素格式（`CURRENTMEDIATYPECHANGED`）：
+        /// 此时刷新解码尺寸，但**不丢**同一次调用已经返回的样本，否则会白读一帧甚至误判 EOF。
+        fn read_frame(&self) -> Result<Option<RgbaImage>> {
+            let mut width = self.native_width;
+            let mut height = self.native_height;
             let mut sample = None;
-            // 首帧常带 MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED（解码器切换像素格式），
-            // 跳过这轮再读；EOF 才返回 None。
             for _ in 0..32 {
                 let mut flags = 0u32;
                 let mut actual_stream = 0u32;
@@ -449,10 +446,25 @@ mod windows_mf {
                     )
                 }
                 .map_err(win_err)?;
+                let type_changed =
+                    flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0;
+                if type_changed {
+                    if let Ok(media_type) = unsafe { self.inner.GetCurrentMediaType(stream()) } {
+                        if let Ok((w, h)) = frame_size(&media_type) {
+                            // RGB32 转换器会把高度补齐到 16 的倍数（36 → 48）：
+                            // 只有真正变小的解码尺寸才采纳，否则封面会多出黑边。
+                            if w > 0 && h > 0 && w <= self.native_width && h <= self.native_height {
+                                width = w;
+                                height = h;
+                            }
+                        }
+                    }
+                }
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 && current.is_none() {
                     return Ok(None);
                 }
-                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                // 类型变更且本次没给样本，才需要再读一次。
+                if type_changed && current.is_none() {
                     continue;
                 }
                 if let Some(found) = current {
@@ -466,19 +478,16 @@ mod windows_mf {
 
             let buffer: IMFMediaBuffer = unsafe { sample.ConvertToContiguousBuffer() }
                 .map_err(win_err)?;
-            let mut bytes: *mut u8 = std::ptr::null_mut();
-            let mut len = 0u32;
-            let mut max_len = 0u32;
-            unsafe { buffer.Lock(&mut bytes, Some(&mut max_len), Some(&mut len)) }
-                .map_err(win_err)?;
-
+            // Lock 必须成对释放：用 guard 保证中途 `?` 返回也不会遗漏 Unlock。
+            let locked = BufferLock::new(&buffer)?;
             let stride = self
                 .read_stride()
-                .unwrap_or((width as i32) * 4);
-            let rgba = copy_rgb32_to_rgba(bytes, len, width, height, stride);
-            unsafe {
-                let _ = buffer.Unlock();
-            }
+                .or_else(|| i32::try_from(width).ok()?.checked_mul(4))
+                .filter(|v| *v != 0)
+                .ok_or_else(|| {
+                    CoreError::Unsupported("无法读取视频：像素步长无效".to_string())
+                })?;
+            let rgba = copy_rgb32_to_rgba(locked.bytes, locked.len, width, height, stride);
             match rgba {
                 Some(image) => Ok(Some(image)),
                 None => Err(CoreError::Unsupported(
@@ -497,6 +506,33 @@ mod windows_mf {
         }
     }
 
+    /// `IMFMediaBuffer::Lock` 的 RAII 守卫：任何路径退出都会 `Unlock`。
+    struct BufferLock<'a> {
+        buffer: &'a IMFMediaBuffer,
+        bytes: *mut u8,
+        len: u32,
+    }
+
+    impl<'a> BufferLock<'a> {
+        fn new(buffer: &'a IMFMediaBuffer) -> Result<Self> {
+            let mut bytes: *mut u8 = std::ptr::null_mut();
+            let mut len = 0u32;
+            let mut max_len = 0u32;
+            unsafe { buffer.Lock(&mut bytes, Some(&mut max_len), Some(&mut len)) }
+                .map_err(win_err)?;
+            Ok(Self { buffer, bytes, len })
+        }
+    }
+
+    impl Drop for BufferLock<'_> {
+        fn drop(&mut self) {
+            // 解锁失败没有补救手段，也不能在 Drop 里 panic。
+            unsafe {
+                let _ = self.buffer.Unlock();
+            }
+        }
+    }
+
     /// 把 RGB32（`[B,G,R,X]`，步长可负）转成 RGBA。
     fn copy_rgb32_to_rgba(
         base: *const u8,
@@ -505,21 +541,23 @@ mod windows_mf {
         height: u32,
         stride: i32,
     ) -> Option<RgbaImage> {
-        if width == 0 || height == 0 || base.is_null() {
+        if width == 0 || height == 0 || base.is_null() || stride == 0 {
             return None;
         }
         let w = width as usize;
         let h = height as usize;
         let abs_stride = stride.unsigned_abs() as usize;
-        let needed = if stride >= 0 {
-            abs_stride * (h - 1) + w * 4
-        } else {
-            abs_stride * (h - 1) + w * 4
-        };
+        let row_bytes = w.checked_mul(4)?;
+        // 步长必须至少放得下一行像素，否则逐行读取会越界。
+        if abs_stride < row_bytes {
+            return None;
+        }
+        let needed = abs_stride.checked_mul(h - 1)?.checked_add(row_bytes)?;
         if (len as usize) < needed {
             return None;
         }
-        let mut pixels = vec![0u8; w * h * 4];
+        let total = w.checked_mul(h)?.checked_mul(4)?;
+        let mut pixels = vec![0u8; total];
         for row in 0..h {
             // 负 stride 是 bottom-up DIB：内存第一行是图像最后一行。
             let src_row = if stride >= 0 { row } else { h - 1 - row };
@@ -538,6 +576,49 @@ mod windows_mf {
         RgbaImage::from_raw(width, height, pixels)
     }
 
+    #[cfg(test)]
+    mod copy_tests {
+        use super::copy_rgb32_to_rgba;
+
+        /// 2×1 的白黑两像素，BGRX 排列。
+        fn two_pixels() -> Vec<u8> {
+            vec![255, 255, 255, 0, 0, 0, 0, 0]
+        }
+
+        #[test]
+        fn top_down_stride_is_respected() {
+            let bytes = two_pixels();
+            let image = copy_rgb32_to_rgba(bytes.as_ptr(), bytes.len() as u32, 2, 1, 8).unwrap();
+            assert_eq!(image.get_pixel(0, 0).0, [255, 255, 255, 255]);
+            assert_eq!(image.get_pixel(1, 0).0, [0, 0, 0, 255]);
+        }
+
+        #[test]
+        fn negative_stride_reads_bottom_up() {
+            // 内存行序与图像相反：第一行是图像的最后一行（黑），第二行是白；每行 8 字节对齐。
+            let bytes = [0u8, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 0];
+            let image = copy_rgb32_to_rgba(bytes.as_ptr(), bytes.len() as u32, 1, 2, -8).unwrap();
+            assert_eq!(image.get_pixel(0, 0).0, [255, 255, 255, 255]);
+            assert_eq!(image.get_pixel(0, 1).0, [0, 0, 0, 255]);
+        }
+
+        #[test]
+        fn stride_smaller_than_row_is_rejected() {
+            let bytes = two_pixels();
+            assert!(copy_rgb32_to_rgba(bytes.as_ptr(), bytes.len() as u32, 2, 1, 4).is_none());
+            assert!(copy_rgb32_to_rgba(bytes.as_ptr(), bytes.len() as u32, 2, 1, 0).is_none());
+        }
+
+        #[test]
+        fn short_buffer_and_overflow_do_not_panic() {
+            let bytes = two_pixels();
+            assert!(copy_rgb32_to_rgba(bytes.as_ptr(), 4, 2, 1, 8).is_none());
+            // 宽高乘以 4 超出 usize：用 checked 运算直接判 None，而不是 panic。
+            assert!(copy_rgb32_to_rgba(bytes.as_ptr(), u32::MAX, u32::MAX, 2, i32::MAX).is_none());
+            assert!(copy_rgb32_to_rgba(std::ptr::null(), 8, 2, 1, 8).is_none());
+        }
+    }
+
     /// 按容器旋转角旋转封面帧（90 / 180 / 270，其他角度不转）。
     fn apply_rotation(image: DynamicImage, rotation: u32) -> DynamicImage {
         match rotation % 360 {
@@ -552,7 +633,7 @@ mod windows_mf {
         let _com = ensure_com();
         ensure_mf()?;
         let reader = Reader::open(path)?;
-        let (decoded_w, decoded_h) = reader.configure_rgb32()?;
+        reader.configure_rgb32()?;
 
         let poster_at = if reader.duration_ms > 0 {
             POSTER_AT_SECONDS.min(reader.duration_ms as f64 / 2000.0)
@@ -564,12 +645,12 @@ mod windows_mf {
             let hns = (poster_at * 1e7).round() as i64;
             // 短片 seek 到片尾会直接 EOF：失败或没样本时回退第 1 帧。
             if reader.seek(hns) {
-                frame = reader.read_frame(decoded_w, decoded_h)?;
+                frame = reader.read_frame()?;
             }
         }
         if frame.is_none() {
             let _ = reader.seek(0);
-            frame = reader.read_frame(decoded_w, decoded_h)?;
+            frame = reader.read_frame()?;
         }
         let Some(frame) = frame else {
             return Err(CoreError::Unsupported(

@@ -210,12 +210,18 @@ pub(crate) fn preferred_reader_image(
 }
 
 /// 文章内嵌视频链接：只接受 `files/video/<文件名>`，拒绝任何路径穿越。
+///
+/// 返回**完整**相对路径（含 `files/video/`）：拼到条目目录时少了这段前缀会永远找不到文件。
 fn video_link_path(href: &str) -> Option<&str> {
     let href = href.trim();
     let href = href.split(['?', '#']).next()?;
     let rest = href.strip_prefix("files/video/")?;
-    let valid = !rest.is_empty() && !rest.contains('/') && !rest.contains('\\') && !rest.contains("..");
-    valid.then_some(rest)
+    let valid = !rest.is_empty()
+        && rest != "."
+        && !rest.contains('/')
+        && !rest.contains('\\')
+        && !rest.contains("..");
+    valid.then_some(href)
 }
 
 fn resolve_link_url(href: &str, base: Option<&str>) -> Option<String> {
@@ -2003,7 +2009,9 @@ impl AppView {
                             // 文章内嵌视频（`files/video/`）：优先拉起软件内默认静音预览。
                             if let (Some(rel), Some(dir)) = (video_link_path(url.as_ref()), &video_dir)
                             {
-                                if let Some(path) = crate::reader_frames::safe_local_join(dir, rel) {
+                                if let Some(path) =
+                                    crate::reader_frames::safe_local_asset_path(dir, rel)
+                                {
                                     if path.is_file() {
                                         let title = path
                                             .file_name()
@@ -3042,6 +3050,25 @@ pub(crate) fn clip_source_line(item: &Item) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn video_links_keep_the_files_prefix_and_reject_traversal() {
+        // 保留完整相对路径，才能拼到条目目录后真实命中文件。
+        assert_eq!(
+            video_link_path("files/video/clip.mp4"),
+            Some("files/video/clip.mp4")
+        );
+        assert_eq!(
+            video_link_path("files/video/竖拍 浪花.mp4?t=1#x"),
+            Some("files/video/竖拍 浪花.mp4")
+        );
+        assert_eq!(video_link_path("files/video/../secret.mp4"), None);
+        assert_eq!(video_link_path("files/video/sub/clip.mp4"), None);
+        assert_eq!(video_link_path("files/video/"), None);
+        assert_eq!(video_link_path("files/video/."), None);
+        assert_eq!(video_link_path("files/image/poster.jpg"), None);
+        assert_eq!(video_link_path("clip.mp4"), None);
+    }
 
     #[::core::prelude::v1::test]
     fn x_sites_show_a_single_letter_source_label() {

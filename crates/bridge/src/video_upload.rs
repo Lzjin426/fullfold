@@ -1,4 +1,4 @@
-//! `POST /v1/capture/video`：网页视频原始字节上传（契约 v6）。
+//! `POST /v1/capture/video`：网页视频原始字节上传（协议 v3）。
 //!
 //! 与其他路由不同，这里在读 body 之前就完成鉴权与全部 header 校验；
 //! 通过后把 body 分块流式写入库 staging 目录下的临时文件，不整体读进内存，
@@ -95,10 +95,12 @@ pub(crate) fn handle(
         }
         Err(UploadError::Write(error)) => {
             eprintln!("BRIDGE video upload failed writing temp file: {error}");
-            return write_json(
+            // 走 reject：先回 500 再把剩余 body 丢掉，浏览器才不会看到 RST。
+            return reject(
                 stream,
+                reader,
                 500,
-                &json!({"error": "internal", "detail": error.to_string()}),
+                json!({"error": "internal", "detail": error.to_string()}),
             );
         }
     };
@@ -151,6 +153,10 @@ fn reply_response(
                 422,
                 json!({"error": "unsupported_platform", "detail": detail}),
             )
+        }
+        Ok(Err(VideoCaptureError::ArticleNotFound(detail))) => {
+            eprintln!("BRIDGE video capture rejected: article not found ({detail})");
+            (404, json!({"error": "article_not_found", "detail": detail}))
         }
         Ok(Err(VideoCaptureError::Internal(detail))) => {
             eprintln!("BRIDGE video capture failed: {detail}");

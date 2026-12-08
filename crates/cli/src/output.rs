@@ -56,6 +56,15 @@ pub fn date(ms: i64) -> String {
         .unwrap_or_else(|| ms.to_string())
 }
 
+/// 毫秒 → `m:ss`；0 表示容器没给时长。
+pub fn duration(ms: u64) -> String {
+    if ms == 0 {
+        return "未知".to_string();
+    }
+    let total = (ms + 500) / 1000;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
 pub fn bytes(value: u64) -> String {
     const KB: f64 = 1024.0;
     let value = value as f64;
