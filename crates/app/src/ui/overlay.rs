@@ -927,6 +927,28 @@ impl AppView {
                     })),
                 );
 
+                if let Some(url) = copyable_source_url(
+                    n,
+                    primary_summary.as_ref().and_then(|i| i.source_url.as_deref()),
+                ) {
+                    panel = panel.child(
+                        self.menu_item(
+                            "ctx:copy-url",
+                            IconName::Link,
+                            "复制原网页链接",
+                            None,
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                            this.show_notice("已复制链接".into());
+                            cx.notify();
+                        })),
+                    );
+                }
+
                 if n == 1 {
                     let pid1 = primary_id.clone();
                     let pid2 = primary_id.clone();
@@ -1667,24 +1689,41 @@ impl AppView {
 }
 
 
-/// 右键菜单的实际渲染项高度估算：顶部 6 行动作、可选文件夹区、底部分隔与动作。
-/// 仅用于贴边定位，不用于限制真实高度。
+/// 右键菜单的实际渲染项高度估算：顶部 7 行动作（含「复制原网页链接」）、
+/// 可选文件夹区、底部分隔与动作。仅用于贴边定位，不用于限制真实高度。
 fn context_menu_est_h(folder_count: usize, has_folder_section: bool, trash: bool) -> f32 {
-    let mut h = 240.0;
+    let mut h = 272.0;
     if has_folder_section {
         h += 24.0 + folder_count.min(5) as f32 * 26.0;
     }
     h + if trash { 64.0 } else { 32.0 }
 }
 
+/// 右键菜单「复制原网页链接」可用的来源网址：仅单选、且去空白后非空时才显示。
+pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<String> {
+    if n != 1 {
+        return None;
+    }
+    let url = source_url?.trim();
+    if url.is_empty() {
+        None
+    } else {
+        Some(url.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::context_menu_est_h;
+    use super::{context_menu_est_h, copyable_source_url};
 
     #[::core::prelude::v1::test]
     fn empty_folder_menu_estimate_never_caps_large_window() {
         let est = context_menu_est_h(0, false, false);
         assert!(est < 400.0, "0 文件夹时估算不应异常膨胀：{est}");
+        assert!(
+            est >= 272.0,
+            "单选且有来源链接时菜单有 7 行（含复制原网页链接），估算不能少算：{est}"
+        );
         // 900 高窗口、光标 y=100：可用高度 784，绝不能被 220/估算值截断。
         let available = crate::overlay_pos::height_from(
             crate::overlay_pos::Rect::new(0.0, 0.0, 900.0, 900.0),
@@ -1692,6 +1731,21 @@ mod tests {
         );
         assert_eq!(available, 784.0);
         assert!(available > est);
+    }
+
+    #[::core::prelude::v1::test]
+    fn copy_url_only_for_single_selection_with_real_source() {
+        assert_eq!(
+            copyable_source_url(1, Some(" https://x.com/alice/status/1 \n")),
+            Some("https://x.com/alice/status/1".to_string())
+        );
+        assert_eq!(copyable_source_url(1, None), None, "本地素材无来源网址");
+        assert_eq!(copyable_source_url(1, Some("   ")), None, "空白网址不显示");
+        assert_eq!(
+            copyable_source_url(2, Some("https://example.com/a")),
+            None,
+            "多选不显示复制链接"
+        );
     }
 
     #[::core::prelude::v1::test]

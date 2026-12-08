@@ -62,6 +62,36 @@ pub(crate) fn pill_shadow(is_dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
+/// 列表卡片贴地微阴影：1–2px 极小模糊、极低不透明度，绝不溢出填满卡片夹缝。
+pub(crate) fn card_shadow(is_dark: bool) -> Vec<BoxShadow> {
+    if is_dark {
+        vec![BoxShadow {
+            color: hsla(0., 0., 0., 0.30),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        }]
+    } else {
+        vec![
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.030),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(1.5),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.018),
+                offset: point(px(0.), px(1.)),
+                blur_radius: px(2.),
+                spread_radius: px(0.),
+                inset: false,
+            },
+        ]
+    }
+}
+
 /// 空间切换槽选中滑块的细腻投影（冻结方案 1）。
 pub(crate) fn seg_thumb_shadow(is_dark: bool) -> Vec<BoxShadow> {
     if is_dark {
