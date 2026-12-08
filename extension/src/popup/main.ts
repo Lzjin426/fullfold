@@ -3,7 +3,7 @@ import './popup.css';
 import { checkUrl, fetchStatus, pairBridge, probeBridge, sendCapture } from '../lib/bridge';
 import type { BridgeFolder, CapturePayload } from '../lib/types';
 import {
-  buildArticlePayload,
+  buildExtractedArticlePayload,
   buildImagesPayload,
   checkPayloadLimits,
   MAX_IMAGES_PER_CAPTURE,
@@ -12,15 +12,25 @@ import {
 import type { CaptureOptions } from '../lib/payload';
 import { collectPageImages } from '../lib/collect';
 import type { CollectedPageImage, CollectPageImagesResult } from '../lib/collect';
-import { extractArticleFromTab, probeXPage } from '../lib/tabExtract';
+import {
+  detectSelectionInTab,
+  extractArticleFromTab,
+  extractSelectionFromTab,
+  isCapturablePage,
+  probeXPage,
+} from '../lib/tabExtract';
+import type { ExtractedArticle } from '../lib/article';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
+import { shouldShowXPanel } from '../lib/selection';
 import { isXUrl, X_KIND_LABELS, X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
 type TabView = 'article' | 'images';
 type CardKind = 'ok' | 'warn' | 'err' | 'info';
+/** selection：打开弹窗时页面有选区，只保存选中部分；page：整页（可从 selection 单向切到 page） */
+type CaptureMode = 'selection' | 'page';
 
 type OpState =
   | { type: 'saving'; title: string; detail: string; progress: number | null }
@@ -46,6 +56,7 @@ interface State {
   tags: string[];
   busy: boolean;
   tabView: TabView;
+  mode: CaptureMode;
   conn: ConnState;
   connNote: string;
   library: string | null;
@@ -79,6 +90,7 @@ const state: State = {
   tags: [],
   busy: false,
   tabView: 'article',
+  mode: 'page',
   conn: 'checking',
   connNote: '',
   library: null,
@@ -134,15 +146,14 @@ const els = {
   xProgress: el<HTMLDivElement>('x-progress'),
   xProgressFill: el<HTMLDivElement>('x-progress-fill'),
   xToggle: el<HTMLButtonElement>('x-toggle'),
+  saveSelectionBtn: el<HTMLButtonElement>('save-selection-btn'),
+  saveSelectionLabel: el<HTMLSpanElement>('save-selection-label'),
+  fullPageBtn: el<HTMLButtonElement>('full-page-btn'),
   footerLib: el<HTMLSpanElement>('footer-lib'),
   unpairBtn: el<HTMLButtonElement>('unpair-btn'),
 };
 
 let opTimer: ReturnType<typeof setTimeout> | undefined;
-
-function isCapturablePage(url: string | undefined): boolean {
-  return typeof url === 'string' && /^https?:\/\//i.test(url);
-}
 
 function capturable(): boolean {
   return Boolean(state.tab?.id && isCapturablePage(state.tab?.url));
@@ -432,7 +443,8 @@ function xProgressWidth(progress: XProgress | null): number {
 }
 
 function renderXPanel(): void {
-  const show = Boolean(state.xKind) && state.tabView === 'article';
+  // 选区模式不走 X 整页提取，面板与开关一起收起，避免误导
+  const show = shouldShowXPanel({ xKind: state.xKind, tabView: state.tabView, mode: state.mode });
   els.xPanel.classList.toggle('hidden', !show);
   els.xToggle.classList.toggle('on', state.xExpand);
   els.xToggle.setAttribute('aria-checked', String(state.xExpand));
@@ -509,9 +521,16 @@ function updateControls(): void {
   els.recheckBtn.disabled = state.busy || state.checking;
   els.unpairBtn.classList.toggle('hidden', !state.token);
   els.unpairBtn.disabled = state.busy;
-  els.scanMoreBtn.disabled = blocked;
+  const inSelectionMode = state.mode === 'selection';
+  // 选区模式只收集选区内的图片，滚动整页扫图没有意义。
+  els.scanMoreBtn.disabled = blocked || inSelectionMode;
   els.toggleAllBtn.disabled = blocked || state.images.length === 0;
   els.saveArticleBtn.disabled = blocked;
+  els.saveSelectionBtn.disabled = blocked;
+  els.fullPageBtn.disabled = state.busy;
+  els.saveSelectionBtn.classList.toggle('hidden', !inSelectionMode);
+  els.fullPageBtn.classList.toggle('hidden', !inSelectionMode);
+  els.saveArticleBtn.classList.toggle('hidden', inSelectionMode);
   els.saveImagesBtn.disabled = blocked || state.selected.size === 0;
 
   const selectedCount = state.selected.size;
@@ -645,7 +664,9 @@ function renderGrid(): void {
       state.scanError
         ? '没能读取这个页面的图片，点提示里的「立即重试」再试一次。'
         : state.scanned
-          ? '没有发现可保存的图片（data:/blob: 图片与跟踪像素已忽略）。'
+          ? state.mode === 'selection'
+            ? '选区内没有可保存的图片（在「剪藏文章」里点「切换至整页保存」可扫描整页图片）。'
+            : '没有发现可保存的图片（data:/blob: 图片与跟踪像素已忽略）。'
           : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
     );
     updateControls();
@@ -955,7 +976,8 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
     const [injection] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: collectPageImages,
-      args: [{ scroll: options.scroll }],
+      // 选区模式只收集选区内的图片，collectPageImages 会自行跳过滚动。
+      args: [{ scroll: options.scroll, selectionOnly: state.mode === 'selection' }],
     });
     const result = injection?.result as CollectPageImagesResult | undefined;
     state.images = result?.images ?? [];
@@ -1124,11 +1146,48 @@ async function handleSaveImages(): Promise<void> {
   }
 }
 
+/**
+ * 把提取好的文章（整页或选区）构建为载荷、本地化配图并发送。
+ */
+async function sendExtractedArticle(
+  article: ExtractedArticle,
+  page: { url: string; title: string },
+  tab: chrome.tabs.Tab,
+  label: string,
+): Promise<CaptureOutcome> {
+  const rawPayload = buildExtractedArticlePayload(article, page, tab, currentCaptureOptions());
+
+  let finalPayload = rawPayload;
+  if (rawPayload.images.length > 0) {
+    const detail = '配图会和文章一起存进本地图库。';
+    setOp({
+      type: 'saving',
+      title: `正在本地化配图 0 / ${rawPayload.images.length}…`,
+      detail,
+      progress: 0,
+    });
+    const enriched = await enrichPayloadWithImageBytes(rawPayload, rawPayload.source.url, (done, total) => {
+      setOp({
+        type: 'saving',
+        title: `正在本地化配图 ${done} / ${total}…`,
+        detail,
+        progress: total > 0 ? done / total : null,
+      });
+    });
+    finalPayload = enriched.payload;
+  }
+  return doCapture(finalPayload, label);
+}
+
+function warnUnsupportedPage(): void {
+  setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
+}
+
 async function handleSaveArticle(): Promise<void> {
   if (state.busy) return;
   const tab = state.tab;
   if (!tab?.id || !isCapturablePage(tab.url)) {
-    setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
+    warnUnsupportedPage();
     return;
   }
 
@@ -1172,46 +1231,7 @@ async function handleSaveArticle(): Promise<void> {
       };
       renderXPanel();
     }
-    const pageUrl = page.url || tab.url || '';
-    const pageTitle = page.title || tab.title || '';
-    const source = sourceFromPage(pageUrl, pageTitle);
-    source.title = article.title || source.title;
-    source.site = article.site || source.site;
-    source.author = article.author;
-    source.published_at = article.published_at;
-    source.excerpt = article.excerpt;
-
-    const rawPayload = buildArticlePayload(
-      source,
-      {
-        markdown: article.markdown,
-        html: article.snapshotHtml || article.html,
-        text: article.text,
-        cover: article.cover,
-        inlineImages: article.inlineImages,
-      },
-      currentCaptureOptions(),
-    );
-
-    let finalPayload = rawPayload;
-    if (rawPayload.images.length > 0) {
-      setOp({
-        type: 'saving',
-        title: `正在本地化配图 0 / ${rawPayload.images.length}…`,
-        detail: '配图会和文章一起存进本地图库。',
-        progress: 0,
-      });
-      const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl, (done, total) => {
-        setOp({
-          type: 'saving',
-          title: `正在本地化配图 ${done} / ${total}…`,
-          detail: '配图会和文章一起存进本地图库。',
-          progress: total > 0 ? done / total : null,
-        });
-      });
-      finalPayload = enriched.payload;
-    }
-    const outcome = await doCapture(finalPayload, '已保存文章');
+    const outcome = await sendExtractedArticle(article, page, tab, '已保存文章');
     if (outcome === 'saved' && article.xMeta) {
       state.xProgress = {
         stage: 'done',
@@ -1231,6 +1251,93 @@ async function handleSaveArticle(): Promise<void> {
   } finally {
     setBusy(false);
   }
+}
+
+async function handleSaveSelection(): Promise<void> {
+  if (state.busy) return;
+  const tab = state.tab;
+  if (!tab?.id || !isCapturablePage(tab.url)) {
+    warnUnsupportedPage();
+    return;
+  }
+
+  state.retry = handleSaveSelection;
+  setBusy(true);
+  let selectionLost = false;
+  try {
+    setOp({
+      type: 'saving',
+      title: '正在提取选中部分…',
+      detail: '只保存你在页面上选中的内容。',
+      progress: null,
+    });
+    const page = await extractSelectionFromTab(tab.id);
+    const extraction = page.extraction;
+    if (extraction.ok) {
+      await sendExtractedArticle(extraction.article, page, tab, '已保存选中部分');
+      return;
+    }
+    if (!extraction.noSelection) {
+      failWith(extraction.error, '没能提取选中部分');
+      return;
+    }
+    selectionLost = true;
+  } catch (error) {
+    failWith(error);
+  } finally {
+    if (selectionLost) {
+      // 先恢复整页模式，再放开 busy：否则 setBusy(false) 触发的 pendingScan 仍按选区扫图
+      state.mode = 'page';
+      resetFullPageState();
+    }
+    setBusy(false);
+  }
+
+  // 选区已失效：退回整页模式，让用户确认后再保存整页
+  if (!selectionLost) return;
+  renderGrid();
+  renderXPanel();
+  renderBanners();
+  if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
+  setOp({
+    type: 'warn',
+    title: '页面上已没有选中内容',
+    detail: '已切换为整页模式，确认后可保存整页文章。',
+  });
+}
+
+/** 切回整页时作废旧选区态与失败重试，避免「立即重试」误跑选区保存 */
+function resetFullPageState(): void {
+  state.images = [];
+  state.selected.clear();
+  state.scanned = false;
+  state.scanError = false;
+  state.retry = null;
+  if (state.op?.type === 'failed') state.op = null;
+}
+
+/** 选区模式 → 整页模式（本次弹窗会话内单向切换）；图片列表作废，回到图片页时按整页重扫 */
+function switchToFullPage(): void {
+  if (state.mode === 'page') return;
+  state.mode = 'page';
+  resetFullPageState();
+  renderGrid();
+  // 回到整页模式后 X 面板重新可见
+  renderXPanel();
+  renderBanners();
+  if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
+}
+
+async function detectCaptureMode(): Promise<void> {
+  const tabId = state.tab?.id;
+  if (!tabId || !capturable()) return;
+  const info = await detectSelectionInTab(tabId);
+  if (!info.hasSelection) return;
+  state.mode = 'selection';
+  els.saveSelectionLabel.textContent = `保存选中部分（约 ${info.chars} 字）`;
+  updateControls();
+  // X 识别可能先完成并显示面板，这里必须同步收起，否则选区模式下会残留
+  renderXPanel();
 }
 
 function handleToggleAll(): void {
@@ -1262,6 +1369,11 @@ function bindEvents(): void {
     renderXPanel();
     void chrome.storage.local.set({ [X_THREAD_PREF_KEY]: state.xExpand }).catch(() => undefined);
   });
+  els.saveSelectionBtn.addEventListener('click', () => void handleSaveSelection());
+  els.fullPageBtn.addEventListener('click', () => {
+    if (state.busy) return;
+    switchToFullPage();
+  });
 }
 
 async function init(): Promise<void> {
@@ -1284,8 +1396,9 @@ async function init(): Promise<void> {
 
   renderAll();
   state.xExpand = await loadXPreference();
-  void detectXPage();
-  await refreshBridgeState();
+  renderAll();
+  // X 识别与选区检测互不依赖，并行执行；选区模式下不会触发 X 长串滚动
+  await Promise.all([detectXPage(), detectCaptureMode(), refreshBridgeState()]);
 }
 
 void init();

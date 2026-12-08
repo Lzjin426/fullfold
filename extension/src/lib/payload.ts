@@ -7,6 +7,7 @@ import type {
   ImagesCapturePayload,
 } from './types';
 import type { CollectedPageImage } from './collect';
+import type { ExtractedArticle as PageArticle } from './article';
 
 export const MAX_IMAGES_PER_CAPTURE = 50;
 export const MAX_BODY_BYTES = 64 * 1024 * 1024;
@@ -105,6 +106,27 @@ export function buildArticlePayload(
   };
   applyOptions(payload, options);
   return payload;
+}
+
+/**
+ * 把提取好的文章（整页或选区）构建为文章载荷：页面地址 / 标题优先取提取结果，缺失时退回标签页信息；
+ * 标题、站点、作者、发布时间、摘要用文章元数据覆盖。载荷的 `source.url` 即本地化配图时的页面地址。
+ */
+export function buildExtractedArticlePayload(
+  article: PageArticle,
+  page: { url: string; title: string },
+  tab: { url?: string; title?: string },
+  options?: CaptureOptions,
+): ArticleCapturePayload {
+  const source = sourceFromPage(page.url || tab.url || '', page.title || tab.title || '');
+  source.title = article.title || source.title;
+  source.site = article.site || source.site;
+  source.author = article.author;
+  source.published_at = article.published_at;
+  source.excerpt = article.excerpt;
+  // 优先使用整页高保真快照；选区剪藏、旧页面或快照失败时退回正文片段。
+  const html = article.snapshotHtml || article.html;
+  return buildArticlePayload(source, { ...article, html }, options);
 }
 
 function applyOptions(payload: CapturePayload, options?: CaptureOptions): void {

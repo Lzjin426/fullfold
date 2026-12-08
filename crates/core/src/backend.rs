@@ -27,8 +27,8 @@ use crate::model::{
 use crate::palette;
 use crate::thumb;
 use crate::util::{
-    atomic_write, hex_lower, item_dir, meta_dir, ms_to_rfc3339, mtime_ms, new_id, normalize_tags,
-    now_ms,
+    LEGACY_TMP_DIR, STAGING_DIR, atomic_write, hex_lower, item_dir, meta_dir, move_dir,
+    ms_to_rfc3339, mtime_ms, new_id, normalize_tags, now_ms,
 };
 
 /// Fullfold 核心库实例。
@@ -56,10 +56,12 @@ impl Fullfold {
         let meta = meta_dir(&root);
         fs::create_dir_all(meta.join("cache").join("thumbs"))?;
         fs::create_dir_all(meta.join("trash"))?;
-        let tmp_dir = meta.join("tmp");
-        fs::create_dir_all(&tmp_dir)?;
+        // 旧版暂存目录 `tmp` 会被 iCloud 排除出同步并导致 rename 失败，直接移除。
+        let _ = fs::remove_dir_all(meta.join(LEGACY_TMP_DIR));
+        let staging_dir = meta.join(STAGING_DIR);
+        fs::create_dir_all(&staging_dir)?;
         // 清理上次意外崩溃遗留的孤儿暂存目录。
-        if let Ok(entries) = fs::read_dir(&tmp_dir) {
+        if let Ok(entries) = fs::read_dir(&staging_dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_dir() {
@@ -947,7 +949,7 @@ impl Fullfold {
         let title = title_from(&filename, "未命名");
         let added_at = now_ms();
         let id = new_id("cap");
-        let staging = self.meta_dir.join("tmp").join(&id);
+        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
         let final_dir = item_dir(&self.root, added_at, &id);
         let item = ItemJson {
             schema_version: crate::model::ITEM_SCHEMA_VERSION,
@@ -997,7 +999,7 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
-            fs::rename(&staging, &final_dir)?;
+            move_dir(&staging, &final_dir)?;
             moved = true;
             self.db()?.upsert(&item, false, None)?;
             Ok(())
@@ -1103,7 +1105,7 @@ impl Fullfold {
             url_filename(&image.url).unwrap_or_else(|| format!("image.{}", downloaded.ext));
         let added_at = now_ms();
         let id = new_id("cap");
-        let staging = self.meta_dir.join("tmp").join(&id);
+        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
         let final_dir = item_dir(&self.root, added_at, &id);
         let item = ItemJson {
             schema_version: crate::model::ITEM_SCHEMA_VERSION,
@@ -1154,7 +1156,7 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
-            fs::rename(&staging, &final_dir)?;
+            move_dir(&staging, &final_dir)?;
             moved = true;
             self.db()?.upsert(&item, false, None)?;
             Ok(())
@@ -1218,7 +1220,7 @@ impl Fullfold {
 
         let id = new_id("cap");
         let added_at = now_ms();
-        let staging = self.meta_dir.join("tmp").join(&id);
+        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
         let final_dir = item_dir(&self.root, added_at, &id);
         let mut report = CaptureReport::default();
         let mut mapping: HashMap<String, String> = HashMap::new();
@@ -1357,7 +1359,7 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
-            fs::rename(&staging, &final_dir)?;
+            move_dir(&staging, &final_dir)?;
             moved = true;
             let index_text = article::index_text(&rewritten);
             self.db()?.upsert(&item, false, Some(&index_text))?;
