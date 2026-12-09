@@ -198,7 +198,7 @@ pub(crate) fn sanitize(
             };
             push_open_tag_with(&mut out, &tag, &lower, &ctx);
             if lower == "style" {
-                out.push_str(&sanitize_css(content));
+                out.push_str(&sanitize_css(content, &ctx));
             } else {
                 out.push_str(content);
             }
@@ -227,10 +227,13 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn local_image(&self, value: &str) -> Option<String> {
-        // 序列化 HTML 里的 `&amp;` 必须按浏览器规则先解码，否则带多个查询参数的
-        // 图床地址（微信/X/CDN 签名）永远匹配不上 mapping 里的原始 URL。
+        // 序列化 HTML 里的 `&amp;` / `&quot;` 必须按浏览器规则先解码：
+        // 内联 style 经 outerHTML 序列化后是 `url(&quot;https://…&quot;)`，
+        // 若不还原引号，key 会多出一对字面引号而全部 miss。CSS `url()` 里的
+        // 引号本身不属于地址，解码后还要再剥一层。
         let decoded = decode_entities(value);
-        for candidate in [decoded.as_str(), value] {
+        let unquoted = strip_css_quotes(&decoded);
+        for candidate in [unquoted.as_str(), decoded.as_str(), value] {
             let resolved = resolve_url(self.base, candidate);
             let normalized = normalize_url(Some(candidate));
             let hit = self
@@ -244,6 +247,79 @@ impl Ctx<'_> {
         }
         None
     }
+
+    /// 把 CSS `url(...)` 中已经下载的图片换成本地相对路径。
+    fn rewrite_css_urls(&self, css: &str) -> Option<String> {
+        let lower = css.to_ascii_lowercase();
+        let mut out = String::with_capacity(css.len());
+        let mut changed = false;
+        let mut cursor = 0usize;
+        while let Some(rel) = lower[cursor..].find("url(") {
+            let at = cursor + rel;
+            out.push_str(&css[cursor..at]);
+            let value_start = at + 4;
+            let bytes = css.as_bytes();
+            let mut i = value_start;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let quote = match bytes.get(i) {
+                Some(b'"') => Some(b'"'),
+                Some(b'\'') => Some(b'\''),
+                _ => None,
+            };
+            if quote.is_some() {
+                i += 1;
+            }
+            let raw_start = i;
+            while i < bytes.len() {
+                if let Some(q) = quote {
+                    if bytes[i] == q {
+                        break;
+                    }
+                } else if bytes[i] == b')' {
+                    break;
+                }
+                i += 1;
+            }
+            let raw = css[raw_start..i].trim();
+            let close = if quote.is_some() { i + 1 } else { i };
+            let mut end = close;
+            while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            if bytes.get(end) != Some(&b')') {
+                out.push_str(&css[at..at + 4]);
+                cursor = value_start;
+                continue;
+            }
+            end += 1;
+            match self.local_image(raw) {
+                Some(local) => {
+                    out.push_str(&format!("url(\"{}\")", local.replace('"', "%22")));
+                    changed = true;
+                }
+                None => out.push_str(&css[at..end]),
+            }
+            cursor = end;
+        }
+        out.push_str(&css[cursor..]);
+        changed.then_some(out)
+    }
+}
+
+/// 去掉 CSS `url()` 值两端可能残留的引号（含实体解码后的引号）。
+fn strip_css_quotes(value: &str) -> String {
+    let trimmed = value.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 {
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            return trimmed[1..trimmed.len() - 1].trim().to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 /// HTML 实体解码：命名实体、十进制与十六进制数字实体。
@@ -559,9 +635,18 @@ fn push_open_tag_with(out: &mut String, tag: &Tag<'_>, lower: &str, ctx: &Ctx<'_
         if is_url_attr(&lname) && is_dangerous_url(&normalized) {
             continue;
         }
-        if lower == "img" && lname == "src" {
+        if (lower == "img" && lname == "src")
+            || (lower == "video" && lname == "poster")
+            || lname == "background"
+        {
             if let Some(local) = ctx.local_image(value) {
                 push_attr(out, name, Some(&local));
+                continue;
+            }
+        }
+        if lname == "style" {
+            if let Some(rewritten) = ctx.rewrite_css_urls(value) {
+                push_attr(out, name, Some(&rewritten));
                 continue;
             }
         }
@@ -622,7 +707,7 @@ fn push_attr(out: &mut String, name: &str, value: Option<&str>) {
 }
 
 /// 清洗 `<style>` 内容：去掉 @import、`expression()`、`javascript:` 等主动/远程构造。
-fn sanitize_css(css: &str) -> String {
+fn sanitize_css(css: &str, ctx: &Ctx<'_>) -> String {
     let mut out = String::with_capacity(css.len());
     let lower = css.to_ascii_lowercase();
     let bytes = css.as_bytes();
@@ -655,7 +740,7 @@ fn sanitize_css(css: &str) -> String {
         out.push(ch);
         i += ch.len_utf8();
     }
-    out
+    ctx.rewrite_css_urls(&out).unwrap_or(out)
 }
 
 #[cfg(test)]
@@ -747,6 +832,48 @@ body { margin: 0; font-family: "Noto Serif SC", serif; }
         assert!(out.contains("say \"hi\"") || out.contains("say &quot;hi&quot;"));
         assert!(out.contains("保留 &amp; 实体"));
         assert!(out.ends_with("</div>"));
+    }
+
+    #[test]
+    fn decodes_entity_quotes_and_ampersands_in_serialized_inline_styles() {
+        // 浏览器 `outerHTML` 对属性里的双引号会序列化成 `&quot;`，查询参数里的
+        // `&` 会变成 `&amp;`；这正是扩展上传的真实形态。
+        let html = r#"<!doctype html><html><body>
+<div style="background-image: url(&quot;https://cdn.example/bg.jpg?x=1&amp;y=2&quot;);width:20px;height:20px"></div>
+</body></html>"#;
+        let out = sanitize(
+            html,
+            "https://example.com/post",
+            &map(&[(
+                "https://cdn.example/bg.jpg?x=1&y=2",
+                "files/inline/bg.jpg",
+            )]),
+        );
+        assert!(out.contains(r#"url("inline/bg.jpg")"#), "{out}");
+        assert!(!out.contains("cdn.example/bg.jpg"), "{out}");
+    }
+
+    #[test]
+    fn rewrites_css_backgrounds_and_video_posters_to_local_files() {
+        let html = r#"<!doctype html><html><head><style>
+.hero { background-image: url("https://cdn.example/bg.jpg"); }
+</style></head><body>
+<div class="hero" style="background-image:url('/inline.jpg');width:20px;height:20px"></div>
+<video poster="/poster.jpg"></video>
+</body></html>"#;
+        let out = sanitize(
+            html,
+            "https://example.com/post",
+            &map(&[
+                ("https://cdn.example/bg.jpg", "files/inline/bg.jpg"),
+                ("https://example.com/inline.jpg", "files/inline/inline.jpg"),
+                ("https://example.com/poster.jpg", "files/inline/poster.jpg"),
+            ]),
+        );
+        assert!(out.contains("url(\"inline/bg.jpg\")"), "{out}");
+        assert!(out.contains("url(\"inline/inline.jpg\")"), "{out}");
+        assert!(out.contains(r#"poster="inline/poster.jpg""#), "{out}");
+        assert!(!out.contains("cdn.example/bg.jpg"), "{out}");
     }
 
     #[test]

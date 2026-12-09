@@ -10,6 +10,7 @@
  */
 
 import { upgradeImageUrl } from './imageFetch';
+import { SWEEP_OVERLAY_ATTR } from './snapshotSweep';
 import { sanitizeWechatSnapshot } from './sites/wechatSnapshot';
 import { isWechatUrl } from './sites/wechatUrl';
 
@@ -71,22 +72,105 @@ function lazySource(img: Element): string {
   return current;
 }
 
-/** 把 CSS 里的相对 url() 解析成绝对地址；data:/http(s)/片段保持原样。 */
+/** 把 CSS 里的相对 url() 解析成绝对地址，并和下载清单共用同一升级结果。 */
 function rewriteCssUrls(css: string, base: string): string {
   return css.replace(
     /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)/gi,
     (match, dq: string | undefined, sq: string | undefined, bare: string | undefined) => {
       const raw = dq ?? sq ?? bare ?? '';
-      if (!raw || /^(data:|https?:|blob:|#|\/\/)/i.test(raw)) {
-        return /^\/\//.test(raw) ? `url("https:${raw}")` : match;
-      }
+      if (!raw || /^(data:|blob:|about:|#)/i.test(raw)) return match;
       try {
-        return `url("${new URL(raw, base).href}")`;
+        const absolute = new URL(raw.startsWith('//') ? `https:${raw}` : raw, base).href;
+        // 快照 HTML/CSS 必须写入升级后的地址，否则与 images[] 下载清单失配。
+        return `url("${upgradeImageUrl(absolute)}")`;
       } catch {
         return match;
       }
     },
   );
+}
+
+/**
+ * 只取 CSS 背景声明里的 url()，不把字体等无关资源塞进图片下载。
+ *
+ * 按「声明」扫描而不是按分号正则截断，data:image/svg+xml;base64,…
+ * 里的分号不会把同一 `background` 后面的真实 https URL 一起截掉。
+ */
+function backgroundUrls(css: string, base: string): string[] {
+  const out: string[] = [];
+  const lower = css.toLowerCase();
+  let cursor = 0;
+  while (cursor < css.length) {
+    const match = /background(?:-image)?\s*:/i.exec(css.slice(cursor));
+    if (!match || match.index === undefined) break;
+    const start = cursor + match.index + match[0].length;
+    let i = start;
+    let quote: string | null = null;
+    let depth = 0;
+    while (i < css.length) {
+      const ch = css[i];
+      if (quote) {
+        if (ch === '\\') i += 1;
+        else if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth = Math.max(0, depth - 1);
+      } else if ((ch === ';' || ch === '}') && depth === 0) {
+        break;
+      }
+      i += 1;
+    }
+    const value = css.slice(start, i);
+    for (const url of value.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)/gi)) {
+      const raw = (url[1] ?? url[2] ?? url[3] ?? '').trim();
+      if (!raw || /^(data:|blob:|about:|#)/i.test(raw)) continue;
+      try {
+        const absolute = new URL(raw.startsWith('//') ? `https:${raw}` : raw, base).href;
+        out.push(upgradeImageUrl(absolute));
+      } catch {
+        // 畸形 url() 不阻断快照。
+      }
+    }
+    cursor = Math.max(i + 1, start);
+    if (lower.slice(cursor).length === 0) break;
+  }
+  return out;
+}
+
+/** 1×1 / 2×2 的追踪像素，背景图与 poster 都不能进下载清单。 */
+function isTinyElement(el: Element): boolean {
+  try {
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.width <= 2 && rect.height <= 2) return true;
+    const html = el as HTMLElement;
+    const width = Number.parseFloat(html.style?.width ?? '');
+    const height = Number.parseFloat(html.style?.height ?? '');
+    if (width > 0 && height > 0 && width <= 2 && height <= 2) return true;
+    const attrW = Number.parseInt(el.getAttribute('width') ?? '', 10);
+    const attrH = Number.parseInt(el.getAttribute('height') ?? '', 10);
+    return attrW > 0 && attrH > 0 && attrW <= 2 && attrH <= 2;
+  } catch {
+    return false;
+  }
+}
+
+/** 元素内联/计算样式的背景图绝对地址。 */
+function elementBackgroundUrls(el: Element, base: string): string[] {
+  if (isTinyElement(el)) return [];
+  const inline = (el as HTMLElement).getAttribute?.('style') ?? '';
+  const urls = backgroundUrls(inline, base);
+  const view = el.ownerDocument?.defaultView;
+  if (!view) return urls;
+  try {
+    const computed = view.getComputedStyle(el).backgroundImage;
+    if (computed && computed !== 'none') urls.push(...backgroundUrls(`background-image:${computed}`, base));
+  } catch {
+    // jsdom/已销毁文档没有计算样式，保留内联结果即可。
+  }
+  return urls;
 }
 
 function rulesOf(sheet: CSSStyleSheet, base: string, depth: number): string | null {
@@ -216,10 +300,18 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
   const base = doc.baseURI || pageUrl;
   const clone = doc.cloneNode(true) as Document;
   const blockedStylesheets: string[] = [];
+  // 扫页定格遮罩绝不能进入快照；即使调用方忘了撤罩，也在克隆后立刻剔除。
+  for (const node of Array.from(clone.querySelectorAll(`[${SWEEP_OVERLAY_ATTR}]`))) {
+    node.remove();
+  }
 
   // ---------- 样式：CSSOM 打包 ----------
   const cssParts: string[] = [];
+  const extraImages: string[] = [];
   const cssSeen = new Set<string>();
+  // 样式表里的背景图只作为最低优先级补充；活页面可见元素/内联样式/poster 优先，
+  // 避免未使用的图标雪碧图挤占 200 张名额。
+  const cssBackgroundImages: string[] = [];
   const bundledHrefs = new Set<string>();
   let readableInlineSheets = 0;
   const pushCss = (text: string): void => {
@@ -227,6 +319,7 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     if (!trimmed || cssSeen.has(trimmed)) return;
     cssSeen.add(trimmed);
     cssParts.push(text);
+    for (const url of backgroundUrls(text, base)) cssBackgroundImages.push(url);
   };
   for (const sheet of Array.from(doc.styleSheets)) {
     const text = rulesOf(sheet, sheet.href || base, 0);
@@ -287,8 +380,39 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
   // 先删再按下标对齐会让后续正文配图整体错位。危险节点在图片处理之后再清理。
   const imageCandidates: Array<{ el: Element; url: string }> = [];
 
+  // CSS background-image：先把克隆里的内联样式改写成绝对地址并收集，
+  // 再补活页面可见元素的计算样式。
+  for (const el of Array.from(clone.querySelectorAll('[style]'))) {
+    const style = el.getAttribute('style') ?? '';
+    const rewritten = rewriteCssUrls(style, base);
+    if (rewritten !== style) el.setAttribute('style', rewritten);
+    for (const url of elementBackgroundUrls(el, base)) extraImages.push(url);
+  }
+  const view = doc.defaultView;
+  if (view) {
+    const liveAll = Array.from(doc.querySelectorAll('*')).slice(0, 20000);
+    for (const live of liveAll) {
+      try {
+        if (live.closest(`[${SWEEP_OVERLAY_ATTR}]`)) continue;
+        if (isTinyElement(live)) continue;
+        const rect = live.getBoundingClientRect();
+        if (rect.width <= 2 || rect.height <= 2) continue;
+        const computed = view.getComputedStyle(live);
+        if (computed.display === 'none' || computed.visibility === 'hidden') continue;
+        const bg = computed.backgroundImage;
+        if (!bg || bg === 'none') continue;
+        for (const url of backgroundUrls(`background-image:${bg}`, base)) extraImages.push(url);
+      } catch {
+        // 页面中途销毁节点时跳过，不让快照生成失败。
+      }
+    }
+  }
+
   // ---------- 图片：绝对地址 + 去 srcset ----------
-  const liveImages = Array.from(doc.images);
+  // 定格遮罩被移除后，活页面里的截图 img 不能再参与配对，否则后续正文图会整体错位。
+  const liveImages = Array.from(doc.images).filter(
+    (img) => !img.closest(`[${SWEEP_OVERLAY_ATTR}]`),
+  );
   const cloneImages = Array.from(clone.querySelectorAll('img'));
   for (let i = 0; i < cloneImages.length; i += 1) {
     const el = cloneImages[i];
@@ -340,9 +464,13 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
 
   for (const video of Array.from(clone.querySelectorAll('video'))) {
     const poster = video.getAttribute('poster');
-    if (poster) {
+    if (poster && !isTinyElement(video)) {
       const resolved = absoluteUrl(poster, base);
-      if (resolved) video.setAttribute('poster', resolved);
+      if (resolved && !/^(data:|blob:)/i.test(resolved)) {
+        const upgraded = upgradeImageUrl(resolved);
+        video.setAttribute('poster', upgraded);
+        extraImages.push(upgraded);
+      }
     }
   }
 
@@ -370,6 +498,12 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     if (!item.el.isConnected || seenImages.has(item.url)) continue;
     seenImages.add(item.url);
     images.push(item.url);
+  }
+  for (const url of [...extraImages, ...cssBackgroundImages]) {
+    const resolved = upgradeImageUrl(url);
+    if (!resolved || /^(data:|blob:)/i.test(resolved) || seenImages.has(resolved)) continue;
+    seenImages.add(resolved);
+    images.push(resolved);
   }
 
   // ---------- 属性清洗：事件 / 协议 / 行内表达式 ----------

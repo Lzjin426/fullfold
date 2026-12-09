@@ -326,10 +326,15 @@ impl Backend for Fullfold {
         payload: &CapturePayload,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport> {
-        if payload.images.len() > capture::MAX_IMAGES {
+        let max_images = if payload.kind == CaptureKind::Article {
+            capture::MAX_ARTICLE_IMAGES
+        } else {
+            capture::MAX_PAGE_IMAGES
+        };
+        if payload.images.len() > max_images {
             return Err(CoreError::Unsupported(format!(
                 "图片数量超过上限 {}",
-                capture::MAX_IMAGES
+                max_images
             )));
         }
         if payload.kind == CaptureKind::Article {

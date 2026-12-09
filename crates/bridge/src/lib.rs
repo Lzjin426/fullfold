@@ -37,8 +37,12 @@ pub const PORT_RANGE_END: u16 = 47809;
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// 视频上传上限：1GB（流式落盘，不整体读进内存）。
 pub const MAX_VIDEO_BODY_BYTES: u64 = 1024 * 1024 * 1024;
-/// 单次捕获图片数量上限。
-pub const MAX_IMAGES: usize = 50;
+/// 页面批量存图数量上限（既有契约，不能随文章快照放宽）。
+pub const MAX_PAGE_IMAGES: usize = 50;
+/// 文章/整页快照图片数量上限。
+pub const MAX_ARTICLE_IMAGES: usize = 200;
+/// 兼容旧调用：文章图片数量上限。
+pub const MAX_IMAGES: usize = MAX_ARTICLE_IMAGES;
 /// 文章 Markdown 上限：1MB。
 pub const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 /// 文章 HTML 上限：16MB（高保真整页快照会内联样式表，体积远大于正文片段）。

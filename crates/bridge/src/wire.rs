@@ -5,7 +5,7 @@ use fullfold_core::{
     CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, CaptureVideoMeta,
 };
 
-use crate::{MAX_HTML_BYTES, MAX_IMAGES, MAX_MARKDOWN_BYTES};
+use crate::{MAX_ARTICLE_IMAGES, MAX_HTML_BYTES, MAX_MARKDOWN_BYTES, MAX_PAGE_IMAGES};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct CaptureBody {
@@ -88,14 +88,18 @@ pub(crate) enum WireError {
 pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
     let body: CaptureBody =
         serde_json::from_slice(bytes).map_err(|_| WireError::BadRequest("bad_request"))?;
-    if body.images.len() > MAX_IMAGES {
-        return Err(WireError::TooLarge("too_many_images"));
-    }
     let kind = match body.kind.as_str() {
         "images" => CaptureKind::Images,
         "article" => CaptureKind::Article,
         _ => return Err(WireError::Unsupported),
     };
+    let max_images = match kind {
+        CaptureKind::Images => MAX_PAGE_IMAGES,
+        CaptureKind::Article => MAX_ARTICLE_IMAGES,
+    };
+    if body.images.len() > max_images {
+        return Err(WireError::TooLarge("too_many_images"));
+    }
     let article = match kind {
         CaptureKind::Images => None,
         CaptureKind::Article => {
