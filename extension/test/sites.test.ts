@@ -6,6 +6,7 @@ import {
   refererForImage,
   unsplashFallbackUrls,
   upgradeImageUrl,
+  wechatFallbackUrls,
 } from '../src/lib/imageFetch';
 import { shouldShowSitePanel, shouldShowSiteToggle } from '../src/lib/selection';
 
@@ -67,6 +68,16 @@ describe('站点注册表与图床工具', () => {
     );
     expect(unsplashFallbackUrls(signed)).toEqual([]);
     expect(unsplashFallbackUrls(clean)[0]).toContain('w=3840');
+  });
+
+  it('微信图床升级失败可回退带 webp 的原始压缩地址', () => {
+    expect(
+      wechatFallbackUrls('https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&wxfrom=5'),
+    ).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&wxfrom=5&tp=webp']);
+    // 没有 wx_fmt 的签名链接不擅自加参数
+    expect(wechatFallbackUrls('https://mmbiz.qpic.cn/a/640?wxfrom=5')).toEqual([]);
+    expect(wechatFallbackUrls('https://mmbiz.qpic.cn/a/640?wx_fmt=jpeg&tp=webp')).toEqual([]);
+    expect(wechatFallbackUrls('https://cdn.example.com/a.jpg')).toEqual([]);
   });
 
   it('选区模式一律收起站点面板，Unsplash 图页仍可见识别条', () => {

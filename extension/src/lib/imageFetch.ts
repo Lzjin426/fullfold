@@ -89,6 +89,25 @@ export function upgradeImageUrl(rawUrl: string): string {
   return rawUrl;
 }
 
+/**
+ * 微信图床：升级时只去掉了强制 webp；若原图 404，退回带 `tp=webp` 的地址。
+ * 反过来不加参数，避免给签名链接引入新参数。
+ */
+export function wechatFallbackUrls(rawUrl: string): string[] {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    if (host !== 'mmbiz.qpic.cn' && !host.endsWith('.qpic.cn')) return [];
+    const format = (u.searchParams.get('wx_fmt') ?? '').toLowerCase();
+    if (!format || u.searchParams.has('tp')) return [];
+    const next = new URL(u.href);
+    next.searchParams.set('tp', 'webp');
+    return [next.href];
+  } catch {
+    return [];
+  }
+}
+
 /** Unsplash 普通图（无签名）超 12MB / 403 / 413 时的无裁切 4K 重试候选。 */
 export function unsplashFallbackUrls(rawUrl: string): string[] {
   try {
@@ -264,7 +283,7 @@ async function fetchOneImageDataUrlOnce(url: string): Promise<string | null> {
 async function fetchOneImageDataUrl(url: string): Promise<string | null> {
   const first = await fetchOneImageDataUrlOnce(url);
   if (first) return first;
-  for (const fallback of unsplashFallbackUrls(url)) {
+  for (const fallback of [...wechatFallbackUrls(url), ...unsplashFallbackUrls(url)]) {
     const retry = await fetchOneImageDataUrlOnce(fallback);
     if (retry) return retry;
   }
