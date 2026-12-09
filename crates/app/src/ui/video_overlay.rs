@@ -51,7 +51,7 @@ impl AppView {
         scale_factor: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (index, standalone, error, has_path) = {
+        let (index, standalone, error, has_path, playing, muted, position, duration) = {
             let ov = self.overlay.as_ref()?;
             let video = ov.video.as_ref()?;
             (
@@ -59,6 +59,10 @@ impl AppView {
                 video.standalone,
                 video.error.clone(),
                 video.path.is_some(),
+                video.playing,
+                video.muted,
+                video.position,
+                video.duration.max(video.duration_ms as f64 / 1000.0),
             )
         };
         let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -66,8 +70,16 @@ impl AppView {
         } else {
             1.0
         };
-        self.video_viewport
-            .set((viewport_x, viewport_y, block_w, block_h, scale));
+        // 舞台有 1px 边框，原生子 WebView 只铺内部内容区；底部再让出 34px 播控条，
+        // 否则 WebView2 子窗口会盖住 GPUI 画的播放/静音/进度按钮。
+        let controls_h = if error.is_some() { 0.0 } else { 34.0 };
+        self.video_viewport.set((
+            viewport_x + 1.0,
+            viewport_y + 1.0,
+            (block_w - 2.0).max(1.0),
+            (block_h - 2.0 - controls_h).max(1.0),
+            scale,
+        ));
         let poster = if standalone {
             None
         } else {
@@ -83,6 +95,8 @@ impl AppView {
             .w(px(block_w))
             .h(px(block_h))
             .rounded(px(10.))
+            .border_1()
+            .border_color(hsla(0., 0., 1., 0.12))
             .bg(hsla(240. / 360., 0.10, 0.04, 1.))
             .overflow_hidden()
             .shadow(vec![BoxShadow {
@@ -179,6 +193,110 @@ impl AppView {
                     ),
             );
         }
+        // 图库视频的最小播控浮条：鼠标用户至少有播放/暂停、静音、时间与系统播放器入口。
+        if !fallback {
+            let play = div()
+                .id("video:gallery-play")
+                .w(px(26.))
+                .h(px(26.))
+                .rounded(px(13.))
+                .bg(hsla(0., 0., 1., 0.14))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon_el(
+                    if playing { IconName::Pause } else { IconName::Play },
+                    12.,
+                    hsla(0., 0., 1., 0.94),
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_video_playback(cx);
+                }));
+            let mute = div()
+                .id("video:gallery-mute")
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon_el(
+                    if muted { IconName::VolumeX } else { IconName::Volume2 },
+                    12.,
+                    hsla(0., 0., 1., 0.78),
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_video_muted(cx);
+                }));
+            let system = div()
+                .id("video:gallery-system")
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon_el(IconName::ExternalLink, 12., hsla(0., 0., 1., 0.78)))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                    if let Some(video) = this.overlay.as_ref().and_then(|ov| ov.video.as_ref()) {
+                        if let Some(path) = video.path.clone() {
+                            this.bg.send(crate::bg::Job::OpenPath(path));
+                        }
+                    }
+                }));
+            let mut track = h_flex().flex_1().min_w(px(24.)).items_center().gap(px(2.));
+            for i in 0..10u32 {
+                let filled = duration > 0.0 && position / duration >= (i as f64 + 1.0) / 10.0;
+                let target = duration * (i as f64 + 0.05) / 10.0;
+                track = track.child(
+                    div()
+                        .id(format!("video:gallery-seg:{i}"))
+                        .flex_1()
+                        .h(px(3.))
+                        .rounded(px(2.))
+                        .bg(if filled {
+                            hsla(0., 0., 1., 0.92)
+                        } else {
+                            hsla(0., 0., 1., 0.24)
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.seek_video(target, cx);
+                        })),
+                );
+            }
+            let controls = h_flex()
+                .id("video:gallery-controls")
+                .absolute()
+                .left(px(0.))
+                .right(px(0.))
+                .bottom(px(0.))
+                .h(px(34.))
+                .px(px(8.))
+                .gap(px(7.))
+                .items_center()
+                .bg(hsla(0., 0., 0., 0.58))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(play)
+                .child(
+                    div()
+                        .w(px(62.))
+                        .text_size(px(10.5))
+                        .text_color(hsla(0., 0., 1., 0.72))
+                        .child(format!("{} / {}", clock(position), clock(duration))),
+                )
+                .child(track)
+                .child(mute)
+                .child(system);
+            stage = stage.child(controls);
+        }
         Some(
             stage
                 .id("video:stage")
@@ -266,6 +384,8 @@ impl AppView {
             .w(px(block_w))
             .h(px(block_h))
             .rounded(px(10.))
+            .border_1()
+            .border_color(hsla(0., 0., 1., 0.12))
             .bg(hsla(240. / 360., 0.10, 0.04, 1.))
             .overflow_hidden()
             .shadow(vec![BoxShadow {

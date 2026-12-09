@@ -75,13 +75,10 @@ impl AppView {
         let card_x = (self.viewport_w - card_w) * 0.5;
         let card_y = (self.viewport_h - card_h) * 0.5;
 
-        let image_path = if is_video {
-            None
-        } else if crate::is_animated_ext(&item.ext) {
-            self.thumb_for(&item.id, 1024)
+        let asset = if is_video {
+            crate::PreviewAssetState::Placeholder
         } else {
-            self.original_for_preview(&item.id)
-                .or_else(|| self.thumb_for(&item.id, 1024))
+            self.preview_asset_state(index)
         };
         let fit_label = if actual {
             "适应窗口 (Ctrl+0)"
@@ -93,11 +90,7 @@ impl AppView {
         } else {
             fit_label.to_string()
         };
-        let zoom_pct = if actual {
-            100
-        } else {
-            (zoom * 100.0).round().max(1.0) as u32
-        };
+        let zoom_pct = (zoom * 100.0).round().max(1.0) as u32;
         let close_key = "ql:close";
         let expand_key = "ql:expand";
         let prev_key = "ql:prev";
@@ -113,24 +106,29 @@ impl AppView {
             .px(px(12.))
             .gap(px(6.))
             .items_center()
-            .justify_between()
             .bg(p.raised)
             .border_b_1()
             .border_color(p.divider)
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(title.clone()),
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title.clone()),
+                    ),
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap(px(3.))
                     .items_center()
                     .child(
@@ -143,7 +141,6 @@ impl AppView {
                     .when(!is_video, |d| {
                         d.child(self.quicklook_icon_button("ql:zoom-out", IconName::ZoomOut, self.hover_value("ql:zoom-out"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(ov) = &mut this.overlay {
-                                ov.actual = false;
                                 ov.zoom = (ov.zoom * 0.9).clamp(0.25, 4.0);
                             }
                             cx.notify();
@@ -171,32 +168,34 @@ impl AppView {
                         )
                         .child(self.quicklook_icon_button("ql:zoom-in", IconName::ZoomIn, self.hover_value("ql:zoom-in"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(ov) = &mut this.overlay {
-                                ov.actual = false;
                                 ov.zoom = (ov.zoom * 1.1).clamp(0.25, 4.0);
                             }
                             cx.notify();
                         })))
-                    })
-                    .child(
-                        div()
-                            .id("ql:fit")
-                            .h(px(24.))
-                            .px(px(6.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(p.text_secondary)
-                            .child(fit_label)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_preview_actual();
-                                cx.notify();
-                            })),
-                    ),
+                        .child(
+                            div()
+                                .id("ql:fit")
+                                .h(px(24.))
+                                .px(px(6.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .text_color(p.text_secondary)
+                                .child(fit_label)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_preview_actual();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .child(
                 h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .justify_end()
                     .gap(px(2.))
                     .items_center()
                     .child(
@@ -221,26 +220,43 @@ impl AppView {
         } else {
             p.canvas
         };
+        // 只有图片放大溢出时才允许拖拽；视频不接滚轮/拖拽，交给原生播放器。
+        let can_pan = if is_video {
+            false
+        } else {
+            let max_w = (card_w - 24.0).max(120.0);
+            let max_h = (body_h - 24.0).max(100.0);
+            let img_w = item.width.max(1) as f32;
+            let img_h = item.height.max(1) as f32;
+            let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
+            let scale = if actual { zoom } else { fit * zoom };
+            img_w * scale > card_w + 0.5 || img_h * scale > body_h + 0.5
+        };
         let mut body = div()
             .relative()
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
             .bg(body_bg)
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                if is_video {
+                    return;
+                }
                 if let Some(ov) = &mut this.overlay {
                     let dy = match ev.delta {
                         ScrollDelta::Lines(d) => d.y,
                         ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
                     };
-                    ov.actual = false;
                     ov.zoom = (ov.zoom * (1.0 + dy * 0.08)).clamp(0.25, 4.0);
                 }
                 cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    if is_video || !can_pan {
+                        return;
+                    }
                     if let Some(ov) = &mut this.overlay {
                         ov.drag = Some(ev.position);
                         ov.dragged = false;
@@ -248,7 +264,10 @@ impl AppView {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                if is_video || !can_pan {
+                    return;
+                }
                 if let Some(ov) = &mut this.overlay {
                     if let Some(last) = ov.drag {
                         let dx = ev.position.x - last.x;
@@ -305,7 +324,7 @@ impl AppView {
             let img_w = item.width.max(1) as f32;
             let img_h = item.height.max(1) as f32;
             let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
-            let scale = if actual { 1.0 } else { fit * zoom };
+            let scale = if actual { zoom } else { fit * zoom };
             let block_w = (img_w * scale).max(40.0);
             let block_h = (img_h * scale).max(40.0);
             let mut image_box = div()
@@ -313,8 +332,9 @@ impl AppView {
                 .relative()
                 .w(px(block_w))
                 .h(px(block_h))
-                .ml(pan.x)
-                .mt(pan.y)
+                .relative()
+                .left(pan.x)
+                .top(pan.y)
                 .rounded(px(8.))
                 .bg(mix(c0, c1, 0.25))
                 .overflow_hidden()
@@ -334,28 +354,7 @@ impl AppView {
                         cx.notify();
                     }
                 }));
-            if let Some(path) = image_path {
-                image_box = image_box.child(
-                    img(path.as_path())
-                        .size_full()
-                        .rounded(px(8.))
-                        .object_fit(ObjectFit::Contain)
-                        .image_cache(&self.image_cache),
-                );
-            } else {
-                image_box = image_box.child(
-                    v_flex()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.text_tertiary)
-                                .child("正在加载原图…"),
-                        ),
-                );
-            }
+            image_box = image_box.child(self.preview_asset_card(&item, asset, cx));
             body = body.child(
                 div()
                     .absolute()
@@ -425,6 +424,12 @@ impl AppView {
                 .absolute()
                 .inset_0()
                 .occlude()
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if let Some(ov) = &mut this.overlay {
+                        ov.drag = None;
+                    }
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .id("ql:scrim")
@@ -439,8 +444,28 @@ impl AppView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            // 新一次点遮罩开始：清掉上一次拖拽标记，下一次点击即可正常关闭。
+                            if let Some(ov) = &mut this.overlay {
+                                ov.drag = None;
+                                ov.dragged = false;
+                            }
+                            cx.notify();
+                        }))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.close_preview();
+                            // 从图片拖出到遮罩松手时不要误关快看。
+                            let dragged = this
+                                .overlay
+                                .as_ref()
+                                .map(|ov| ov.dragged)
+                                .unwrap_or(false);
+                            if let Some(ov) = &mut this.overlay {
+                                ov.drag = None;
+                                ov.dragged = false;
+                            }
+                            if !dragged {
+                                this.close_preview();
+                            }
                             cx.notify();
                         }))
                         .child(card),

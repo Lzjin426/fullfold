@@ -424,9 +424,20 @@ pub(crate) enum PreviewMode {
     StandaloneVideo,
 }
 
+/// 预览原图的加载态：真实文件缺失时给兜底卡，示范库直接给色卡，绝不无限等待。
+#[derive(Clone, Debug)]
+pub(crate) enum PreviewAssetState {
+    Ready(PathBuf),
+    Loading,
+    Missing(String),
+    Placeholder,
+}
+
 pub(crate) struct PreviewState {
     pub mode: PreviewMode,
     pub index: usize,
+    /// 当前预览条目的稳定 ID；列表刷新后按 ID 找回新下标。
+    pub item_id: Option<ItemId>,
     pub zoom: f32,
     pub pan: Point<Pixels>,
     pub drag: Option<Point<Pixels>>,
@@ -491,6 +502,42 @@ fn preview_target_after_removal(removed: usize, previewable: &[bool]) -> Option<
         return Some(next - 1);
     }
     (0..removed).rev().find(|i| previewable[*i])
+}
+
+/// 原图请求闸门：已缓存/正在取/已失败都不再发后台任务。
+fn original_needs_request(cached: bool, pending: bool, failed: bool) -> bool {
+    !cached && !pending && !failed
+}
+
+/// 列表刷新后找回预览项：优先按稳定 ID；原项被移除时按删除顺延规则落到相邻可预览项。
+fn preview_index_after_refresh(
+    old_index: usize,
+    old_id: Option<&str>,
+    old_previewable: &[bool],
+    new_ids: &[ItemId],
+    new_previewable: &[bool],
+) -> Option<usize> {
+    if let Some(id) = old_id {
+        if let Some(ix) = new_ids.iter().position(|new_id| new_id == id) {
+            return Some(ix);
+        }
+    } else if old_index < new_ids.len() && new_previewable.get(old_index).copied().unwrap_or(false) {
+        return Some(old_index);
+    }
+    let target = preview_target_after_removal(old_index, old_previewable)?;
+    if target >= new_ids.len() {
+        return None;
+    }
+    if new_previewable.get(target).copied().unwrap_or(false) {
+        return Some(target);
+    }
+    (target..new_ids.len())
+        .find(|ix| new_previewable.get(*ix).copied().unwrap_or(false))
+        .or_else(|| {
+            (0..target)
+                .rev()
+                .find(|ix| new_previewable.get(*ix).copied().unwrap_or(false))
+        })
 }
 
 impl VideoPreview {
@@ -613,6 +660,10 @@ impl ThumbCache {
         self.pending.remove(&(id.to_string(), px));
         self.failed.insert((id.to_string(), px));
     }
+
+    fn failed(&self, id: &str, px: u32) -> bool {
+        self.failed.contains(&(id.to_string(), px))
+    }
 }
 
 // ---------- 应用主状态 ----------
@@ -623,6 +674,8 @@ pub(crate) struct AppView {
 
     pub bg: Bg,
     pub is_fake: bool,
+    /// 仅 `FULLFOLD_FAKE=1` 的 FakeBackend；`FULLFOLD_DEMO_LIB` 打开真实库时仍为 false。
+    pub fake_backend: bool,
     /// 自动化宣发场景（由 `FULLFOLD_SHOWCASE_SCENE` 指定），触发一次后清空。
     pub showcase_scene: Option<String>,
     pub lib: Option<LibraryInfo>,
@@ -634,6 +687,8 @@ pub(crate) struct AppView {
     pub pending_image_releases: Vec<PathBuf>,
     pub orig_cache: HashMap<ItemId, PathBuf>,
     pub orig_pending: HashSet<ItemId>,
+    /// 原图取回失败的条目与原因；命中后不再每帧重发后台任务。
+    pub orig_failed: HashMap<ItemId, String>,
 
     pub space: AppSpace,
     pub clip_kind_filter: Option<ItemKind>,
@@ -920,6 +975,7 @@ impl AppView {
             theme_pref,
             bg,
             is_fake: is_demo,
+            fake_backend: fake,
             showcase_scene: showcase_scene.clone(),
             lib: None,
             welcome: None,
@@ -930,6 +986,7 @@ impl AppView {
             pending_image_releases: Vec::new(),
             orig_cache: HashMap::new(),
             orig_pending: HashSet::new(),
+            orig_failed: HashMap::new(),
             space,
             clip_kind_filter: None,
             media_kind_filter: None,
@@ -1497,6 +1554,7 @@ impl AppView {
         self.pending_image_releases.clear();
         self.orig_cache.clear();
         self.orig_pending.clear();
+        self.orig_failed.clear();
         self.items = Rc::new(Vec::new());
         self.total = 0;
         self.selection.clear();
@@ -1504,6 +1562,8 @@ impl AppView {
         self.sel_item = None;
         self.sel_items.clear();
         self.overlay = None;
+        self.hovered_gallery_item = None;
+        self.space_hold_opened_at = None;
         self.reader = None;
         self.clip_reader = None;
         self.quiet_dialog = None;
@@ -1847,7 +1907,18 @@ impl AppView {
                                     boot_perf::ms()
                                 );
                             }
+                            let prev_preview = self.overlay.as_ref().map(|ov| {
+                                (ov.index, ov.item_id.clone(), ov.mode)
+                            });
+                            let old_previewable: Vec<bool> = self
+                                .items
+                                .iter()
+                                .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
+                                .collect();
                             self.items = Rc::new(page.items);
+                            // 列表换血后悬停/长按目标都可能失效，先清掉避免误开旧下标。
+                            self.hovered_gallery_item = None;
+                            self.space_hold_opened_at = None;
                             // 新列表已到达：仍在列表里的离场条目继续隐藏等待下次刷新，
                             // 已被移除的条目立即释放，避免淡出结束后满透明度复活。
                             let present: HashSet<&str> =
@@ -1893,6 +1964,61 @@ impl AppView {
                                     // 阅读栏文章仍有效、选中却被刷掉了（Esc/清选区刷新）：
                                     // 把选中补回该文章，避免右侧检查器空态。
                                     self.sync_clip_selection_with_reader();
+                                }
+                            }
+                            // 列表刷新后按 ID 对齐预览：换位置更新下标，被移除则顺延；
+                            // 找不到可预览项时立即关闭，避免 overlay 悬空吞按键、视频窗口残留。
+                            if let Some((old_index, old_id, mode)) = prev_preview {
+                                if mode != PreviewMode::StandaloneVideo {
+                                    let new_ids: Vec<ItemId> =
+                                        self.items.iter().map(|item| item.id.clone()).collect();
+                                    let new_previewable: Vec<bool> = self
+                                        .items
+                                        .iter()
+                                        .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
+                                        .collect();
+                                    match preview_index_after_refresh(
+                                        old_index,
+                                        old_id.as_deref(),
+                                        &old_previewable,
+                                        &new_ids,
+                                        &new_previewable,
+                                    ) {
+                                        Some(ix) => {
+                                            let id = self.items[ix].id.clone();
+                                            let same = old_id.as_deref() == Some(id.as_str());
+                                            if same {
+                                                if let Some(ov) = &mut self.overlay {
+                                                    ov.index = ix;
+                                                    ov.item_id = Some(id.clone());
+                                                }
+                                            } else {
+                                                // 换到另一条素材前先拆旧原生视频，避免子窗口残留。
+                                                self.video_webview.destroy();
+                                                #[cfg(target_os = "macos")]
+                                                {
+                                                    self.mac_video = None;
+                                                }
+                                                self.open_preview(ix);
+                                                if let Some(ov) = &mut self.overlay {
+                                                    ov.mode = mode;
+                                                    ov.item_id = Some(id.clone());
+                                                }
+                                            }
+                                            if !self.selection.iter().any(|selected| selected == &id) {
+                                                self.selection = vec![id];
+                                                self.anchor_ix = Some(ix);
+                                                self.load_selection();
+                                            }
+                                        }
+                                        None => {
+                                            self.dismiss_preview_immediately();
+                                            self.selection.clear();
+                                            self.anchor_ix = None;
+                                            self.sel_item = None;
+                                            self.sel_items.clear();
+                                        }
+                                    }
                                 }
                             }
                             if let Some(scene) = self.showcase_scene.take() {
@@ -2274,14 +2400,21 @@ impl AppView {
                     }
                 }
             }
-            Msg::Thumb { id, px, path } => match path {
-                Ok(p) => self.thumbs.insert(id, px, p),
-                Err(_) => self.thumbs.mark_failed(&id, px),
-            },
+            Msg::Thumb { id, px, path } => {
+                match path {
+                    Ok(p) => self.thumbs.insert(id, px, p),
+                    Err(_) => self.thumbs.mark_failed(&id, px),
+                }
+                // 动图首帧/大图缩略图到达后要立刻重绘，否则 Detail 会停在加载提示。
+                cx.notify();
+            }
             Msg::OriginalPath { id, path } => {
                 self.orig_pending.remove(&id);
                 if let Ok(p) = path {
+                    self.orig_failed.remove(&id);
                     self.orig_cache.insert(id.clone(), p.clone());
+                    // 图片预览也要立刻从「正在加载原图」切到 Ready；不能只靠视频分支通知。
+                    cx.notify();
                     // 视频预览打开时可能还没等到路径：回填后下一帧就能建 WebView。
                     // 按条目 ID 匹配而不是列表下标——删除后下标会前移，下标匹配会认错视频。
                     let current = self
@@ -2310,6 +2443,10 @@ impl AppView {
                         self.prepare_mac_video();
                         cx.notify();
                     }
+                } else if let Err(reason) = path {
+                    // 记下失败，渲染层据此显示「原图丢失」兜底卡，且不再重发请求。
+                    self.orig_failed.insert(id, reason);
+                    cx.notify();
                 }
             }
             Msg::CopyReady {
@@ -2886,10 +3023,20 @@ impl AppView {
     }
 
     pub fn original_for_preview(&mut self, id: &str) -> Option<PathBuf> {
-        if let Some(p) = self.orig_cache.get(id) {
-            return Some(p.clone());
+        let cached = self.orig_cache.get(id).cloned();
+        if let Some(path) = cached {
+            return Some(path);
         }
-        if !self.orig_pending.contains(id) {
+        // 示范库没有真实本地原图：直接交给 Placeholder 色卡，不排后台任务。
+        if self.fake_backend {
+            return None;
+        }
+        // 失败条目绝不重发：否则 QuickLook/Detail 每帧都会打一次后台任务。
+        if original_needs_request(
+            false,
+            self.orig_pending.contains(id),
+            self.orig_failed.contains_key(id),
+        ) {
             self.orig_pending.insert(id.to_string());
             self.bg.send(Job::OriginalForPreview(id.to_string()));
         }
@@ -3213,6 +3360,7 @@ impl AppView {
         let mut st = PreviewState {
             mode: PreviewMode::QuickLook,
             index: idx,
+            item_id: None,
             zoom: 1.0,
             pan: point(px(0.), px(0.)),
             drag: None,
@@ -3224,6 +3372,7 @@ impl AppView {
         };
         let mut video = None;
         if let Some(it) = self.items.get(idx) {
+            st.item_id = Some(it.id.clone());
             if it.kind == ItemKind::Video {
                 let mut preview = VideoPreview::new(
                     it.title.clone(),
@@ -3293,6 +3442,12 @@ impl AppView {
             return;
         }
         let idx = ix.min(self.items.len() - 1);
+        let Some(kind) = self.items.get(idx).map(|item| item.kind) else {
+            return;
+        };
+        if !matches!(kind, ItemKind::Image | ItemKind::Video) {
+            return;
+        }
         self.open_preview(idx);
         // 快看与详情共用同一个当前项：空格从悬停卡片进入时，右侧检查器一起跟上。
         self.select_index(idx, false, cx);
@@ -3302,6 +3457,15 @@ impl AppView {
     /// 立即关闭任何预览层级（切空间/切导航用，不走关闭动画）。
     pub(crate) fn dismiss_preview_immediately(&mut self) {
         self.space_hold_opened_at = None;
+        // 立即关闭也必须归还当前图片资源；QuickLook 的动画关闭在 tick 里单独释放。
+        let release = self
+            .overlay
+            .as_ref()
+            .filter(|ov| ov.video.is_none())
+            .map(|ov| ov.index);
+        if let Some(idx) = release {
+            self.release_preview_image(idx);
+        }
         self.video_webview.destroy();
         #[cfg(target_os = "macos")]
         {
@@ -3323,6 +3487,45 @@ impl AppView {
             .get(&id)
             .cloned()
             .or_else(|| self.thumbs.get(&id, 1024))
+    }
+
+    /// QuickLook/Detail 共用的原图加载入口：动图走 1024 静态首帧，静态图优先原图。
+    /// 失败会落到 `Missing`，示范库直接 `Placeholder`，不会每帧重发后台任务。
+    pub(crate) fn preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
+        let Some((id, ext)) = self.items.get(idx).map(|item| (item.id.clone(), item.ext.clone()))
+        else {
+            return PreviewAssetState::Placeholder;
+        };
+        if is_animated_ext(&ext) {
+            if self.fake_backend {
+                return PreviewAssetState::Placeholder;
+            }
+            if let Some(path) = self.thumb_for(&id, 1024) {
+                return PreviewAssetState::Ready(path);
+            }
+            if self.thumbs.failed(&id, 1024) {
+                return PreviewAssetState::Missing("动图首帧缩略图生成失败".into());
+            }
+            return PreviewAssetState::Loading;
+        }
+        if let Some(reason) = self.orig_failed.get(&id) {
+            return PreviewAssetState::Missing(reason.clone());
+        }
+        if let Some(path) = self.orig_cache.get(&id) {
+            return PreviewAssetState::Ready(path.clone());
+        }
+        if self.fake_backend {
+            return PreviewAssetState::Placeholder;
+        }
+        // 原图未就绪时先展示已有 1024 缩略图，同时只发一次原图请求。
+        let thumb = self.thumb_for(&id, 1024);
+        if !self.orig_pending.contains(&id) && !self.orig_failed.contains_key(&id) {
+            let _ = self.original_for_preview(&id);
+        }
+        match thumb {
+            Some(path) => PreviewAssetState::Ready(path),
+            None => PreviewAssetState::Loading,
+        }
     }
 
     fn release_preview_image(&mut self, idx: usize) {
@@ -3387,6 +3590,10 @@ impl AppView {
         } else {
             return;
         };
+        let new_id = self.items.get(new_idx).map(|item| item.id.clone());
+        if let Some(ov) = &mut self.overlay {
+            ov.item_id = new_id;
+        }
         if let Some(old) = old_idx.filter(|old| *old != new_idx) {
             self.release_preview_image(old);
         }
@@ -3462,12 +3669,23 @@ impl AppView {
                 let source = if target >= ov_idx { target + 1 } else { target };
                 self.open_preview(source);
                 // 预扣：`Msg::Query` 刷新后目标项正好落在 `target`，不会二次偏移。
+                // 目标项此刻还在删除前的列表里（source）；选中它的稳定 ID，
+                // 等 Msg::Query 回来后按 ID 对齐，绝不能先选中待删的 A。
+                let target_id = self.items.get(source).map(|item| item.id.clone());
                 if let Some(ov) = self.overlay.as_mut() {
                     ov.mode = mode;
-                    ov.index = target;
+                    // 查询回来前 source 仍是列表里真实存在的那一项；预扣 target 会
+                    // 让这一帧渲染到待删的 A 上。等 Query 按 ID 对齐后再更新下标。
+                    ov.index = source;
+                    ov.item_id = target_id.clone();
                 }
-                let selected = target.min(self.items.len().saturating_sub(1));
-                self.select_index(selected, false, cx);
+                if let Some(id) = target_id {
+                    self.selection = vec![id];
+                    self.anchor_ix = Some(target);
+                    self.load_selection();
+                }
+                self.scroll_index_into_view(target);
+                cx.notify();
             }
             None => self.close_preview(),
         }
@@ -3483,6 +3701,10 @@ impl AppView {
             .unwrap_or(false);
         if detail {
             // 详情是内嵌工作区，没有浮层动画；立刻恢复图库，避免中间区闪一帧。
+            if let Some(ov) = self.overlay.as_ref().filter(|ov| ov.video.is_none()) {
+                let idx = ov.index;
+                self.release_preview_image(idx);
+            }
             self.overlay = None;
         } else if let Some(ov) = &mut self.overlay {
             ov.closing = true;
@@ -3579,6 +3801,7 @@ impl AppView {
         let mut st = PreviewState {
             mode: PreviewMode::StandaloneVideo,
             index: 0,
+            item_id: None,
             zoom: 1.0,
             pan: point(px(0.), px(0.)),
             drag: None,
@@ -3664,6 +3887,8 @@ impl AppView {
             return;
         }
         match normalized.as_str() {
+            // 播放器页面转发 Space 的 keyup：长按期间必须让 GPUI 收到松手收口。
+            "spaceup" => self.finish_space_hold(cx),
             "escape" => self.close_preview(),
             "space" => self.toggle_video_playback(cx),
             "left" => self.preview_step(-1, cx),
@@ -5158,15 +5383,12 @@ impl AppView {
 
     // ---------- 键盘快捷键 ----------
 
-    fn handle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
-        if ev.keystroke.key != "space" {
-            return;
-        }
+    /// GPUI 与 WebView2 的 Space 松开共用：短按保留快看，长按松手关闭。
+    fn finish_space_hold(&mut self, cx: &mut Context<Self>) {
         let action = crate::ui::detail_view::space_release_action(
             self.space_hold_opened_at.take(),
             Instant::now(),
         );
-        // 短按 (<300ms)：清标记，快看留在屏幕上；长按 (>=300ms)：松手立刻回图库。
         if action == crate::ui::detail_view::SpaceRelease::Close
             && self
                 .overlay
@@ -5176,6 +5398,12 @@ impl AppView {
         {
             self.close_preview();
             cx.notify();
+        }
+    }
+
+    fn handle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            self.finish_space_hold(cx);
         }
     }
 
@@ -5232,7 +5460,101 @@ impl AppView {
             }
         }
 
-        // 0.3 预览层级快捷键：QuickLook / Detail / StandaloneVideo 分流。
+        // 0.3 欢迎页
+        if self.welcome.is_some() {
+            if key == "escape" {
+                self.close_welcome();
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.4 对话框（含确认弹窗与输入弹窗）
+        if self.dialog.is_some() {
+            if let Some(d) = &self.dialog {
+                if d.closing || d.ime_key_consumed.replace(false) {
+                    return;
+                }
+                if d.input
+                    .as_ref()
+                    .map(|input| input.read(cx).is_composing())
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+            // 只接受无修饰键的单击 Enter/Esc；带修饰键交给输入组件或系统。
+            let dialog_key = matches!(key, "escape" | "enter" | "return");
+            if dialog_key
+                && (ev.is_held
+                    || mods.shift
+                    || mods.control
+                    || mods.platform
+                    || mods.alt)
+            {
+                return;
+            }
+            match key {
+                "escape" => {
+                    self.cancel_dialog(cx);
+                }
+                "enter" | "return" => {
+                    self.confirm_dialog(cx);
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // 0.5 搜索输入框聚焦态
+        if self.search_focused {
+            if key == "escape" {
+                if self.search_text.trim().is_empty() {
+                    self.dismiss_search_bar(window, cx);
+                } else {
+                    self.clear_search(window, cx);
+                }
+            }
+            return;
+        }
+
+        // 0.6 检查器原地编辑态
+        if self.editing.is_some() {
+            if key == "escape" {
+                self.editing = None;
+                cx.notify();
+            } else if cmd && matches!(key, "enter" | "return") {
+                self.commit_edit(window, cx);
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.7 弹出菜单 / 右键菜单打开时，未带修饰键的单键不穿透到底层列表；
+        // Esc 只负责收起菜单，⌘/Ctrl 组合键仍照常生效。
+        if (self.popup.is_some() || self.context_menu.is_some()) && (!cmd || key == "escape") {
+            if key == "escape" {
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
+                } else {
+                    self.close_popup();
+                }
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.8 标签/文件夹选择器：详情内打开时先由选择器收 Esc，不能被详情快捷键吞掉。
+        if self.tag_picker_open || self.folder_picker_open {
+            if key == "escape" {
+                self.tag_picker_open = false;
+                self.folder_picker_open = false;
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.9 预览层级快捷键：QuickLook / Detail / StandaloneVideo 分流。
         if self.overlay.is_some() {
             let mode = self.overlay.as_ref().map(|ov| ov.mode);
             let video_open = self
@@ -5246,6 +5568,27 @@ impl AppView {
                 .and_then(|ov| ov.video.as_ref())
                 .map(|v| v.standalone)
                 .unwrap_or(false);
+            // 空格统一走纯状态机：按住/长按连发吞掉；快看图片再按关闭，视频播放暂停。
+            if key == "space" && matches!(mode, Some(PreviewMode::Detail | PreviewMode::QuickLook)) {
+                let action = crate::ui::detail_view::space_press_action(
+                    mode,
+                    None,
+                    None,
+                    self.items.len(),
+                    ev.is_held,
+                    self.space_hold_opened_at.is_some(),
+                    video_open,
+                );
+                match action {
+                    crate::ui::detail_view::SpacePress::ToggleVideo => {
+                        self.toggle_video_playback(cx)
+                    }
+                    crate::ui::detail_view::SpacePress::CloseQuickLook => self.close_preview(),
+                    _ => {}
+                }
+                cx.notify();
+                return;
+            }
             if standalone_blocks_key(standalone, key, cmd) {
                 // 只拦这些键，Esc/空格/F 等仍可正常用。
                 if !matches!(key, "escape" | "space" | "f") {
@@ -5259,7 +5602,6 @@ impl AppView {
                         "escape" => self.close_preview(),
                         "left" => self.preview_step(-1, cx),
                         "right" => self.preview_step(1, cx),
-                        "space" if video_open => self.toggle_video_playback(cx),
                         "f" if !cmd => {
                             if video_open {
                                 self.toggle_video_muted(cx);
@@ -5284,6 +5626,12 @@ impl AppView {
                         }
                         "delete" | "backspace" => self.delete_current_preview_item(cx),
                         "0" if cmd => self.toggle_preview_actual(),
+                        "i" if cmd => self.toggle_inspector(),
+                        "?" if !cmd => {
+                            // 速查卡是模态：先拆原生视频，避免 WebView 盖住卡片。
+                            self.video_webview.destroy();
+                            self.open_shortcuts(window, cx);
+                        }
                         _ => {}
                     }
                     cx.notify();
@@ -5292,8 +5640,6 @@ impl AppView {
                 Some(PreviewMode::QuickLook) => {
                     match key {
                         "escape" => self.close_preview(),
-                        "space" if video_open => self.toggle_video_playback(cx),
-                        "space" => self.close_preview(),
                         "left" => self.preview_step(-1, cx),
                         "right" => self.preview_step(1, cx),
                         "enter" | "return" => {
@@ -5339,6 +5685,11 @@ impl AppView {
                             }
                         }
                         "delete" | "backspace" => self.delete_current_preview_item(cx),
+                        "i" if cmd => self.toggle_inspector(),
+                        "?" if !cmd => {
+                            self.video_webview.destroy();
+                            self.open_shortcuts(window, cx);
+                        }
                         _ => {}
                     }
                     cx.notify();
@@ -5382,76 +5733,6 @@ impl AppView {
                 _ => {}
             }
             cx.notify();
-            return;
-        }
-
-        // 2. 欢迎页
-        if self.welcome.is_some() {
-            if key == "escape" {
-                self.close_welcome();
-                cx.notify();
-            }
-            return;
-        }
-
-        // 3. 对话框（含确认弹窗与输入弹窗）
-        if self.dialog.is_some() {
-            if let Some(d) = &self.dialog {
-                if d.closing || d.ime_key_consumed.replace(false) {
-                    return;
-                }
-                if d.input
-                    .as_ref()
-                    .map(|input| input.read(cx).is_composing())
-                    .unwrap_or(false)
-                {
-                    return;
-                }
-            }
-            // 只接受无修饰键的单击 Enter/Esc；带修饰键交给输入组件或系统。
-            let dialog_key = matches!(key, "escape" | "enter" | "return");
-            if dialog_key
-                && (ev.is_held
-                    || mods.shift
-                    || mods.control
-                    || mods.platform
-                    || mods.alt)
-            {
-                return;
-            }
-            match key {
-                "escape" => {
-                    self.cancel_dialog(cx);
-                }
-                "enter" | "return" => {
-                    self.confirm_dialog(cx);
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        // 4. 搜索输入框聚焦态
-        if self.search_focused {
-            if key == "escape" {
-                if self.search_text.trim().is_empty() {
-                    self.dismiss_search_bar(window, cx);
-                } else {
-                    self.clear_search(window, cx);
-                }
-            }
-            return;
-        }
-
-        // 5. 检查器原地编辑态
-        if self.editing.is_some() {
-            if key == "escape" {
-                self.editing = None;
-                cx.notify();
-            } else if cmd && matches!(key, "enter" | "return") {
-                self.commit_edit(window, cx);
-                cx.notify();
-            }
             return;
         }
 
@@ -5522,20 +5803,6 @@ impl AppView {
             }
         }
 
-        // 5.6 弹出菜单 / 右键菜单打开时，未带修饰键的单键不穿透到底层列表；
-        // Esc 只负责收起菜单，⌘/Ctrl 组合键仍照常生效。
-        if (self.popup.is_some() || self.context_menu.is_some()) && (!cmd || key == "escape") {
-            if key == "escape" {
-                if self.context_menu.is_some() {
-                    self.context_menu = None;
-                } else {
-                    self.close_popup();
-                }
-                cx.notify();
-            }
-            return;
-        }
-
         // 5.7 图库空格：优先已选，其次当前悬停卡片；短按/长按由 key_up 收尾。
         if self.space == AppSpace::Gallery
             && key == "space"
@@ -5555,6 +5822,9 @@ impl AppView {
                     selected,
                     self.hovered_gallery_item,
                     self.items.len(),
+                    ev.is_held,
+                    self.space_hold_opened_at.is_some(),
+                    false,
                 )
             {
                 self.open_quicklook_from_gallery(ix, cx);
@@ -6372,8 +6642,9 @@ fn main() {
 mod selection_tests {
     // 不能 `use super::*`：会把 `gpui_kit::*` 里的测试宏带进来遮住 `#[test]`。
     use super::{
-        normalize_player_key, preview_target_after_removal, selection_all_archived,
-        standalone_blocks_key, ItemId, ItemStatus,
+        normalize_player_key, original_needs_request, preview_index_after_refresh,
+        preview_target_after_removal, selection_all_archived, standalone_blocks_key, ItemId,
+        ItemStatus,
     };
 
     fn ids(list: &[&str]) -> Vec<ItemId> {
@@ -6426,6 +6697,67 @@ mod selection_tests {
         // 越界不 panic。
         assert_eq!(preview_target_after_removal(9, &all_video), None);
         assert_eq!(preview_target_after_removal(0, &[]), None);
+    }
+
+
+    #[test]
+    fn preview_refresh_finds_by_id_then_advances() {
+        // 原项仍在：按稳定 ID 找回新下标，即使列表顺序变了。
+        assert_eq!(
+            preview_index_after_refresh(
+                1,
+                Some("b"),
+                &[true, true],
+                &ids(&["b", "c"]),
+                &[true, true],
+            ),
+            Some(0)
+        );
+        // 原项被移除：落到删除顺延后的相邻项，而不是越界/悬空。
+        assert_eq!(
+            preview_index_after_refresh(
+                0,
+                Some("a"),
+                &[true, true],
+                &ids(&["b", "c"]),
+                &[true, true],
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            preview_index_after_refresh(
+                1,
+                Some("b"),
+                &[true, true],
+                &ids(&["a"]),
+                &[true],
+            ),
+            Some(0)
+        );
+        // 没有可预览项：返回 None，调用方必须立即关闭预览。
+        assert_eq!(
+            preview_index_after_refresh(
+                0,
+                Some("a"),
+                &[true],
+                &ids(&["article"]),
+                &[false],
+            ),
+            None
+        );
+        // 旧状态没有 item_id 时仍按下标兜底。
+        assert_eq!(
+            preview_index_after_refresh(0, None, &[true], &ids(&["a"]), &[true]),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn original_request_is_not_retried_after_failure() {
+        assert!(original_needs_request(false, false, false));
+        assert!(!original_needs_request(true, false, false));
+        assert!(!original_needs_request(false, true, false));
+        assert!(!original_needs_request(false, false, true));
     }
 
     #[test]
