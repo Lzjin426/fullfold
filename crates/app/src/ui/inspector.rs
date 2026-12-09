@@ -399,9 +399,9 @@ impl AppView {
                         .object_fit(ObjectFit::Contain)
                         .image_cache(&self.image_cache)
                 }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     if let Some(ix) = this.items.iter().position(|i| i.id == preview_id) {
-                        this.open_any(ix, cx);
+                        this.open_any(ix, window, cx);
                         cx.notify();
                     }
                 })),

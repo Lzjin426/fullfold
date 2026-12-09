@@ -25,6 +25,15 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// 遮罩只允许一层：有定格图时外层透明、内层 tint；无图时外层 scrim、内层透明。
+fn scrim_alphas(has_backdrop: bool, is_dark: bool, alpha: f32) -> (f32, f32) {
+    if has_backdrop {
+        (0.0, (if is_dark { 0.38 } else { 0.08 }) * alpha)
+    } else {
+        ((if is_dark { 0.50 } else { 0.16 }) * alpha, 0.0)
+    }
+}
+
 impl AppView {
     // ---------- 高清空格大图预览 ----------
 
@@ -425,6 +434,61 @@ impl AppView {
             .child(body);
 
         let alpha = crate::motion::overlay_frame(prog).alpha;
+        let backdrop = self.quicklook_backdrop.as_ref().and_then(|b| {
+            let same = (b.viewport_w - self.viewport_w).abs() < 1.0
+                && (b.viewport_h - self.viewport_h).abs() < 1.0;
+            same.then(|| b.image.clone())
+        });
+        // 中性遮罩，且只允许一层背景：有定格图 → 图 + 中性 tint；
+        // 无定格图（macOS/抓取失败/尺寸变化）→ 只铺单层 scrim_bg，绝不双叠。
+        let has_backdrop = backdrop.is_some();
+        let (scrim_alpha, tint_alpha) = scrim_alphas(has_backdrop, p.is_dark, alpha);
+        let scrim_bg = hsla(0., 0., 0.02, scrim_alpha);
+        let tint = hsla(0., 0., 0.02, tint_alpha);
+        let mut scrim = div()
+            .id("ql:scrim")
+            .absolute()
+            .inset_0()
+            .bg(scrim_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                // 新一次点遮罩开始：清掉上一次拖拽标记，下一次点击即可正常关闭。
+                if let Some(ov) = &mut this.overlay {
+                    ov.drag = None;
+                    ov.dragged = false;
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                // 从图片拖出到遮罩松手时不要误关快看。
+                let dragged = this
+                    .overlay
+                    .as_ref()
+                    .map(|ov| ov.dragged)
+                    .unwrap_or(false);
+                if let Some(ov) = &mut this.overlay {
+                    ov.drag = None;
+                    ov.dragged = false;
+                }
+                if !dragged {
+                    this.close_preview();
+                }
+                cx.notify();
+            }));
+        if let Some(image) = backdrop {
+            // 定格画面只作背景；窗口尺寸变化时直接丢弃，回到纯色遮罩，避免拉伸错位。
+            scrim = scrim.child(
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(alpha),
+            );
+        }
+        scrim = scrim.child(div().absolute().inset_0().bg(tint)).child(card);
         Some(
             div()
                 .absolute()
@@ -436,46 +500,7 @@ impl AppView {
                     }
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .id("ql:scrim")
-                        .absolute()
-                        .inset_0()
-                        .bg(hsla(
-                            240. / 360.,
-                            0.10,
-                            0.06,
-                            if p.is_dark { 0.56 } else { 0.28 } * alpha,
-                        ))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            // 新一次点遮罩开始：清掉上一次拖拽标记，下一次点击即可正常关闭。
-                            if let Some(ov) = &mut this.overlay {
-                                ov.drag = None;
-                                ov.dragged = false;
-                            }
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            // 从图片拖出到遮罩松手时不要误关快看。
-                            let dragged = this
-                                .overlay
-                                .as_ref()
-                                .map(|ov| ov.dragged)
-                                .unwrap_or(false);
-                            if let Some(ov) = &mut this.overlay {
-                                ov.drag = None;
-                                ov.dragged = false;
-                            }
-                            if !dragged {
-                                this.close_preview();
-                            }
-                            cx.notify();
-                        }))
-                        .child(card),
-                ),
+                .child(scrim),
         )
     }
 
@@ -923,10 +948,10 @@ impl AppView {
                             false,
                             cx,
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.context_menu = None;
                             if let Some(ix) = this.items.iter().position(|i| i.id == pid) {
-                                this.open_any(ix, cx);
+                                this.open_any(ix, window, cx);
                             }
                             cx.notify();
                         })),
@@ -2093,7 +2118,7 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{context_menu_est_h, copyable_source_url};
+    use super::{context_menu_est_h, copyable_source_url, scrim_alphas};
 
     #[::core::prelude::v1::test]
     fn empty_folder_menu_estimate_never_caps_large_window() {
@@ -2135,5 +2160,15 @@ mod tests {
             context_menu_est_h(50, true, false),
             "文件夹列表封顶 5 行估算"
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn scrim_never_double_layers() {
+        let (outer, inner) = scrim_alphas(true, true, 1.0);
+        assert_eq!(outer, 0.0);
+        assert_eq!(inner, 0.38);
+        let (outer, inner) = scrim_alphas(false, true, 1.0);
+        assert_eq!(outer, 0.50);
+        assert_eq!(inner, 0.0);
     }
 }
