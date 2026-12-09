@@ -369,6 +369,7 @@ pub(crate) enum DialogKind {
     },
     RenameFolder {
         id: FolderId,
+        old_name: String,
     },
     ConfirmDeleteFolder {
         id: FolderId,
@@ -382,6 +383,13 @@ pub(crate) struct DialogState {
     pub kind: DialogKind,
     pub input: Option<Entity<InputState>>,
     pub _sub: Option<Subscription>,
+    /// 观察 InputState 实体本身：逐键、IME、程序化 set_value 都会通知，
+    /// 用于实时刷新清空按钮、禁用态与内联报错。
+    pub _observe: Option<Subscription>,
+    pub input_focused: bool,
+    /// IME 组合态下按下的 Esc/Enter 已由 InputState 消费；键事件层只清标记，
+    /// 不再关窗或提交，避免选词时误关弹窗/误建文件夹。
+    pub ime_key_consumed: Rc<Cell<bool>>,
     pub anim: Spring,
     pub closing: bool,
 }
@@ -763,6 +771,8 @@ pub(crate) struct AppView {
     pub pending_deleted_folder: Option<FolderId>,
 
     pub grid_focus: FocusHandle,
+    /// 确认类弹窗没有输入框，需要把焦点放到弹窗壳上，Esc/Enter 才能稳定到达。
+    pub dialog_focus: FocusHandle,
     focused_once: bool,
 
     pub perf_on: bool,
@@ -1017,6 +1027,7 @@ impl AppView {
             query_clear_on_apply: true,
             pending_deleted_folder: None,
             grid_focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
             focused_once: false,
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
             frame_dts: VecDeque::with_capacity(240),
@@ -4872,11 +4883,17 @@ impl AppView {
             }
         }
 
+        let mut dialog_closed = false;
         if let Some(d) = &mut self.dialog {
             active |= d.anim.step(dt);
             if d.closing && d.anim.value < 0.02 {
                 self.dialog = None;
+                dialog_closed = true;
             }
+        }
+        // 确认弹窗的焦点在弹窗壳上；关掉后把键盘焦点还给网格，避免后续快捷键失灵。
+        if dialog_closed {
+            self.grid_focus.focus(window, cx);
         }
         if let Some(w) = &mut self.welcome {
             active |= w.anim.step(dt);
@@ -5194,6 +5211,29 @@ impl AppView {
 
         // 3. 对话框（含确认弹窗与输入弹窗）
         if self.dialog.is_some() {
+            if let Some(d) = &self.dialog {
+                if d.closing || d.ime_key_consumed.replace(false) {
+                    return;
+                }
+                if d.input
+                    .as_ref()
+                    .map(|input| input.read(cx).is_composing())
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+            // 只接受无修饰键的单击 Enter/Esc；带修饰键交给输入组件或系统。
+            let dialog_key = matches!(key, "escape" | "enter" | "return");
+            if dialog_key
+                && (ev.is_held
+                    || mods.shift
+                    || mods.control
+                    || mods.platform
+                    || mods.alt)
+            {
+                return;
+            }
             match key {
                 "escape" => {
                     self.cancel_dialog(cx);

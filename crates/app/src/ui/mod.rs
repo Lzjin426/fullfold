@@ -1,5 +1,6 @@
 pub mod card_exit;
 pub mod content;
+pub mod dialog;
 pub mod empty_state;
 pub mod skeleton;
 pub mod inspector;
