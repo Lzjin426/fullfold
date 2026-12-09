@@ -1424,6 +1424,22 @@ fn attach_quiet_comments(
         ) {
             Ok(()) => {}
             Err(e) => {
+                // CLI 明确说明该目标是引用块根：仅对这一条换不带 --quote 重试，
+                // 绝不把它误判成旧版 CLI 而影响文档内其他普通段落。
+                if quiet_cli::quote_block_rejects_inline_quote(&e) {
+                    if quiet_cli::add_block_comment(
+                        bin,
+                        library,
+                        doc,
+                        &reference,
+                        note,
+                        "Fullfold",
+                    )
+                    .is_ok()
+                    {
+                        continue;
+                    }
+                }
                 failed.push(ix);
                 if quiet_cli::comment_unsupported(&e) {
                     unsupported = true;

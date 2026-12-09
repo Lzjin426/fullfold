@@ -236,6 +236,10 @@ pub struct QuietBlock {
     pub root: String,
     /// 缩进深度，0 为顶层块。
     pub depth: usize,
+    /// Quiet 块类型（`text` / `quote` / `h1` / …）；旧输出缺省为空。
+    pub kind: String,
+    /// 引用块根节点：只能整块批注，不能带 `--quote`。
+    pub is_quote_root: bool,
 }
 
 pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<QuietBlock>, String> {
@@ -259,6 +263,11 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
                 continue;
             };
             let depth = b.get("depth").and_then(|d| d.as_u64()).unwrap_or(0) as usize;
+            let kind = b
+                .get("kind")
+                .and_then(|k| k.as_str())
+                .unwrap_or("")
+                .to_string();
             if depth == 0 || root.is_empty() {
                 root = reference.to_string();
             }
@@ -267,6 +276,8 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
                 text: text.to_string(),
                 root: root.clone(),
                 depth,
+                is_quote_root: depth == 0 && kind == "quote",
+                kind,
             });
             if let Some(children) = b.get("children").and_then(|c| c.as_array()) {
                 // 兼容带 children 的旧/新输出：子块沿用当前顶层 root。
@@ -280,6 +291,12 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
                             text: text.to_string(),
                             root: root.clone(),
                             depth: 1,
+                            kind: child
+                                .get("kind")
+                                .and_then(|k| k.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            is_quote_root: false,
                         });
                     }
                 }
@@ -321,6 +338,33 @@ pub fn add_comment(
     run_quiet(bin, &refs, None).map(|_| ())
 }
 
+/// 在引用块根节点上挂整块批注（不带 `--quote` / `--occurrence`）。
+///
+/// Quiet 0.2.5 起，引用块根只能整块批注；带 `--quote` 会返回 `bad_args`。
+pub fn add_block_comment(
+    bin: &Path,
+    library: Option<&Path>,
+    doc: &str,
+    block_ref: &str,
+    note: &str,
+    author: &str,
+) -> Result<(), String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(lib) = library {
+        args.push("--library".to_string());
+        args.push(lib.to_string_lossy().into_owned());
+    }
+    args.extend([
+        "comment".to_string(),
+        format!("{doc}#{}", block_ref.trim_start_matches('#')),
+        note.to_string(),
+        "--author".to_string(),
+        author.to_string(),
+    ]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_quiet(bin, &refs, None).map(|_| ())
+}
+
 /// 把兜底汇总插到元信息之后（`--before`）；没有锚点时放在文末，绝不抢正文标题。
 pub fn insert_summary(
     bin: &Path,
@@ -350,12 +394,17 @@ pub fn insert_summary(
 /// 是否旧版 Quiet（没有 comment 命令）。
 pub fn comment_unsupported(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    lower.contains("unknown command")
-        || lower.contains("no command")
-        || lower.contains("不是有效")
-        // 0.2.5 起引用块批注要求整块处理，带 --quote 会被 bad_args 拒绝。
-        || lower.contains("leave out --quote")
-        || lower.contains("takes comments as a whole")
+    lower.contains("unknown command") || lower.contains("no command") || lower.contains("不是有效")
+}
+
+/// 是否「引用块根节点拒绝 `--quote`」的块级错误（Quiet 0.2.5+）。
+///
+/// 只能对该条引用块根改用不带 `--quote` 的整块批注重试；
+/// 绝不能把它当成旧版 CLI 不支持 comment，否则整篇后续批注都会被降级。
+pub fn quote_block_rejects_inline_quote(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("bad_args")
+        && (lower.contains("takes comments as a whole") || lower.contains("leave out --quote"))
 }
 
 struct StagedImageDir(PathBuf);
@@ -980,11 +1029,26 @@ mod tests {
     }
 
     #[test]
-    fn comment_unsupported_recognizes_025_quote_rejection() {
+    fn comment_unsupported_only_matches_missing_command() {
         assert!(comment_unsupported(
+            "Quiet CLI 报错：error[usage]: unknown command \"comment\""
+        ));
+        assert!(comment_unsupported("不是有效命令"));
+        assert!(comment_unsupported("no command: comment"));
+        assert!(!comment_unsupported(
             "Quiet CLI 执行失败：error[bad_args]: a quote block takes comments as a whole: leave out --quote"
         ));
         assert!(!comment_unsupported("Quiet CLI 执行失败：permission denied"));
+    }
+
+    #[test]
+    fn quote_root_inline_quote_rejection_is_classified_separately() {
+        let err = "Quiet CLI 执行失败：error[bad_args]: a quote block takes comments as a whole: leave out --quote";
+        assert!(quote_block_rejects_inline_quote(err));
+        assert!(!quote_block_rejects_inline_quote(
+            "Quiet CLI 报错：error[usage]: unknown command \"comment\""
+        ));
+        assert!(!quote_block_rejects_inline_quote("Quiet CLI 执行失败：permission denied"));
     }
 
     #[test]
@@ -1537,7 +1601,7 @@ mod tests {
             })
             .unwrap_or(0)
     }
-    /// 真实 quiet 0.2.3：DocxXML 原位 4 色 + 图片资产 + 旧版批注兜底。
+    /// 真实 quiet 0.2.3 / 0.2.5：DocxXML 原位 4 色 + 图片资产 + 旧版批注兜底。
     #[test]
     fn end_to_end_docxml_highlights_with_local_quiet_if_installed() {
         use fullfold_core::{
@@ -1609,9 +1673,63 @@ mod tests {
         assert!(imported.contains("<img src=\".assets/"), "{imported}");
 
         let blocks = list_blocks(&bin, &doc, Some(&lib_dir)).unwrap();
-        assert!(blocks.iter().any(|b| b.text.contains("黄色")), "{blocks:?}");
-        let err = add_comment(&bin, Some(&lib_dir), &doc, &blocks[0].reference, "旧版也应优雅降级", "黄色", 1, "Fullfold").unwrap_err();
-        assert!(comment_unsupported(&err), "0.2.3 应被识别为不支持 comment：{err}");
+        let paragraph = blocks
+            .iter()
+            .find(|b| !b.is_quote_root && b.kind != "quote" && b.text.contains("黄色"))
+            .expect("应有包含“黄色”的普通正文块");
+        match add_comment(
+            &bin,
+            Some(&lib_dir),
+            &doc,
+            &paragraph.reference,
+            "普通段落原位批注",
+            "黄色",
+            1,
+            "Fullfold",
+        ) {
+            Ok(()) => {
+                // 0.2.5+：引用块根带 --quote 会被 bad_args 拒绝，只能整块批注。
+                let quote_root = blocks
+                    .iter()
+                    .find(|b| b.is_quote_root)
+                    .expect("元信息引用块根应存在");
+                let err = add_comment(
+                    &bin,
+                    Some(&lib_dir),
+                    &doc,
+                    &quote_root.reference,
+                    "引用块根整块批注",
+                    "黄色",
+                    1,
+                    "Fullfold",
+                )
+                .unwrap_err();
+                assert!(
+                    quote_block_rejects_inline_quote(&err),
+                    "引用块根带 --quote 应被识别为块级拒绝：{err}"
+                );
+                assert!(
+                    !comment_unsupported(&err),
+                    "bad_args 不得误判为旧版不支持 comment：{err}"
+                );
+                add_block_comment(
+                    &bin,
+                    Some(&lib_dir),
+                    &doc,
+                    &quote_root.reference,
+                    "引用块根不带 --quote 应整块落上",
+                    "Fullfold",
+                )
+                .expect("引用块根应支持不带 --quote 的整块批注");
+            }
+            Err(err) => {
+                // 0.2.3 等旧版没有 comment 命令：保留原有的版本级降级断言。
+                assert!(
+                    comment_unsupported(&err),
+                    "普通段落批注失败，但既非旧版不支持也非可识别错误：{err}"
+                );
+            }
+        }
 
         insert_summary(&bin, Some(&lib_dir), &doc, None, "## 划词高亮与批注（未能原位标注）\n\n> 黄色\n\n批注：旧版也应优雅降级\n").unwrap();
         let blocks = list_blocks(&bin, &doc, Some(&lib_dir)).unwrap();
