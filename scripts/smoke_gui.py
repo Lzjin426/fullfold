@@ -205,7 +205,9 @@ def run_logged(cmd: list[str], log_path: Path, cwd: Path = ROOT) -> None:
 # ---------------------------------------------------------------------------
 
 
-def isolated_env(work: Path, lib: Path, spec: str, state_path: Path) -> dict:
+def isolated_env(
+    work: Path, scene: str, lib: Path, spec: str, state_path: Path
+) -> dict:
     env = os.environ.copy()
     for key in (
         "FULLFOLD_FAKE",
@@ -220,15 +222,17 @@ def isolated_env(work: Path, lib: Path, spec: str, state_path: Path) -> dict:
     ):
         env.pop(key, None)
 
-    home = work / "home"
-    tmp = work / "tmp"
-    logs = work / "logs"
+    # 每个场景独立配置目录：前一个场景改过的主题/检查器/窗口状态不会串到下一个。
+    base = work / "scenes" / scene
+    home = base / "home"
+    tmp = base / "tmp"
+    logs = base / "logs"
     for d in (home, tmp, logs):
         d.mkdir(parents=True, exist_ok=True)
 
     if IS_WIN:
-        appdata = work / "appdata"
-        localappdata = work / "localappdata"
+        appdata = base / "appdata"
+        localappdata = base / "localappdata"
         appdata.mkdir(parents=True, exist_ok=True)
         localappdata.mkdir(parents=True, exist_ok=True)
         env["APPDATA"] = str(appdata)
@@ -398,6 +402,30 @@ def mac_window(helper: Path, pid: int, timeout: float = 15.0) -> dict | None:
     return None
 
 
+def mac_screen_locked() -> bool:
+    """当前 GUI 会话是否锁屏。
+
+    锁屏时 macOS 会暂停窗口合成，GPUI 随之停掉 display link：真窗口不再出新帧，
+    状态文件永远等不到 settled。这里只读取会话状态，不改任何系统设置。
+    """
+    try:
+        res = subprocess.run(
+            ["ioreg", "-n", "Root", "-d1"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return '"CGSSessionScreenIsLocked"=Yes' in res.stdout
+
+
+def mac_screen_ready() -> bool:
+    """唤醒显示器（若只是休眠），并确认会话没有锁屏。"""
+    subprocess.run(["caffeinate", "-u", "-t", "1"], capture_output=True)
+    return not mac_screen_locked()
+
+
 def mac_focus(helper: Path, pid: int) -> bool:
     try:
         res = subprocess.run(
@@ -559,12 +587,21 @@ def read_state(path: Path) -> dict | None:
 
 def wait_settled(path: Path, proc: subprocess.Popen, timeout: float) -> dict:
     deadline = time.monotonic() + timeout
+    next_lock_check = 0.0
     while time.monotonic() < deadline:
         data = read_state(path)
         if data and data.get("phase") == "settled":
             return data
         if proc.poll() is not None:
             raise RuntimeError(f"应用提前退出（exit={proc.returncode}），状态文件未就绪")
+        now = time.monotonic()
+        if IS_MAC and now >= next_lock_check:
+            next_lock_check = now + 2.0
+            if mac_screen_locked():
+                raise RuntimeError(
+                    "macOS 在等待状态期间进入锁屏：系统暂停窗口合成，真窗口无法继续渲染；"
+                    "请解锁屏幕后重跑"
+                )
         time.sleep(0.1)
     raise TimeoutError(f"等待状态文件 settled 超时（{timeout}s）：{path}")
 
@@ -712,7 +749,7 @@ def run_scene(
     png.unlink(missing_ok=True)
 
     spec = f"{scene['spec']};state_delay_ms={scene['delay_ms']}"
-    env = isolated_env(work, lib, spec, state_path)
+    env = isolated_env(work, name, lib, spec, state_path)
     log(f"\n▶ {name} · {scene['title']}")
     log(f"  spec: {spec}")
 
@@ -736,7 +773,8 @@ def run_scene(
                 win = mac_window(helper, proc.pid, timeout=20.0)
                 if not win:
                     raise RuntimeError("未找到属于本进程的 Fullfold 窗口")
-                mac_focus(helper, proc.pid)
+                if not mac_focus(helper, proc.pid):
+                    log("  ! 窗口置前失败（锁屏或缺少辅助功能权限）；继续按状态与窗口截图核验")
             else:
                 win = windows_window(proc.pid, timeout=20.0)
                 if not win:
@@ -847,6 +885,15 @@ def main(argv: list[str]) -> int:
     try:
         log(f"Fullfold GUI 冒烟 · {len(scenes)} 个场景 · 证据目录 {out}")
         log(f"隔离工作目录：{work}")
+
+        # 锁屏会暂停窗口合成，应用不会继续渲染，状态永远等不到 settled；
+        # 在构建前明确拦截，避免每个场景空等 60s 才报超时。
+        if IS_MAC and not mac_screen_ready():
+            log(
+                "✗ macOS 屏幕已锁定：锁屏时系统暂停窗口合成，真窗口无法继续渲染；"
+                "请解锁屏幕后重跑。"
+            )
+            return 2
 
         if args.skip_build:
             lib = args.lib
