@@ -5,6 +5,8 @@
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
+import { attachSiteSnapshot } from './socialSnapshot';
+import { buildBiliSnapshotDocument } from './biliSnapshot';
 
 export type BiliPageKind = 'video' | 'bangumi' | 'column' | 'opus';
 export const BILI_TIMESTAMP_PREF_KEY = 'biliSaveTimestamp';
@@ -491,17 +493,26 @@ export function renderBiliArticle(
   mainWorld: Record<string, unknown> | null | undefined,
   saveTimestamp: boolean,
 ): ArticleExtraction {
+  // 快照失败只影响「网页快照」视图，纯净阅读与封面图照旧保存。
+  const attachSnapshot = (article: ExtractedArticle, meta: BiliMeta | null): ExtractedArticle => {
+    try {
+      attachSiteSnapshot(article, buildBiliSnapshotDocument(doc, url, kind, meta));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`[fullfold] B 站快照生成失败，仅保留纯净阅读：${detail}`);
+    }
+    return article;
+  };
   if (kind === 'column' || kind === 'opus') {
     const article = renderArticlePage(doc, url, kind);
-    return article
-      ? { ok: true, article }
-      : { ok: false, error: '没有找到正文，请等待页面加载完成后再保存。' };
+    if (!article) return { ok: false, error: '没有找到正文，请等待页面加载完成后再保存。' };
+    return { ok: true, article: attachSnapshot(article, null) };
   }
   const meta = parseBiliMeta(doc, url, kind, mainWorld);
   if (!meta || !meta.title) {
     return { ok: false, error: '没有读取到视频信息，请等待页面加载完成后再保存。' };
   }
-  return { ok: true, article: renderVideoCard(meta, url, saveTimestamp) };
+  return { ok: true, article: attachSnapshot(renderVideoCard(meta, url, saveTimestamp), meta) };
 }
 
 export const bilibiliSiteAdapter: SiteAdapter = {

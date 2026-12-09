@@ -1,0 +1,257 @@
+/**
+ * 小红书（xiaohongshu.com）离线网页快照。
+ *
+ * 小红书笔记是弹层结构：真正的内容在 `.note-container` 里，外层是推荐流、侧边导航和
+ * 登录弹窗。这个地方只取笔记主体，剔除弹层外的所有噪音；轮播在离线无脚本时只会
+ * 停在第 1 张，所以用主世界 `__INITIAL_STATE__`（或 DOM）里已提取的完整高清图列表
+ * 把图片区改写成竖排全图，配齐标题、正文、话题与作者。
+ *
+ * 视频笔记保留高清封面帧 + 文案，不留坏掉的黑框播放器。
+ */
+
+import type { SnapshotDocument } from '../snapshot';
+import { buildSnapshotDocument } from '../snapshot';
+import type { XhsNote } from './xiaohongshu';
+import {
+  SOCIAL_SNAPSHOT_FALLBACK_CSS,
+  buildSnapshotShell,
+  escapeSnapshotHtml,
+  posterFromMedia,
+  removeSnapshotNodes,
+  videoPosterFigure,
+} from './socialSnapshot';
+
+/** 笔记主体之外的噪音：登录弹窗、侧栏、推荐流、评论、底部互动条。 */
+export const XHS_SNAPSHOT_NOISE = [
+  '.login-container',
+  '.login-modal',
+  '.login-popup',
+  '#loginModal',
+  '.reds-mask',
+  '.side-bar',
+  '.sidebar',
+  '.header-container',
+  '.top-bar',
+  '.feeds-container',
+  '.recommend-container',
+  '.recommend-list',
+  '.note-recommend',
+  '#note-comments',
+  '.comments-container',
+  '.comment-item',
+  '.comment-list',
+  '.note-comments',
+  '.interact-container',
+  '.engage-bar',
+  '.like-wrapper',
+  '.collect-wrapper',
+  '.chat-wrapper',
+  '.share-wrapper',
+  '#noteContainer .bottom-container .buttons',
+  '.ad-container',
+  '.advertise',
+  '.swiper-slide-duplicate',
+  '.player-container',
+  '.video-player',
+  '.xg-video-container',
+  'video',
+];
+
+/** 轮播容器：优先整个媒体区替换，找不到时退回 swiper 本体。 */
+const XHS_CAROUSEL_SELECTORS = [
+  '.media-container',
+  '.swiper-container',
+  '.swiper',
+  '.note-slider',
+  '.note-slide',
+];
+
+function firstCarousel(root: ParentNode): Element | null {
+  for (const selector of XHS_CAROUSEL_SELECTORS) {
+    const found = root.querySelector(selector);
+    if (found) return found;
+  }
+  return null;
+}
+
+function galleryHtml(images: string[]): string {
+  const figures = images
+    .map(
+      (url, index) =>
+        `<img src="${escapeSnapshotHtml(url)}" alt="图片 ${index + 1} / ${images.length}" loading="eager">`,
+    )
+    .join('');
+  return `<div class="media-container fullfold-xhs-gallery" data-fullfold-gallery="1">${figures}</div>`;
+}
+
+/** 标题 / 正文 / 作者 / 话题：笔记主体里缺哪块就补哪块，绝不丢内容。 */
+function noteTextHtml(note: XhsNote): string {
+  const title = note.title
+    ? `<h1 id="detail-title" class="title">${escapeSnapshotHtml(note.title)}</h1>`
+    : '';
+  const author = note.author
+    ? `<div class="author-wrapper"><span class="username">${escapeSnapshotHtml(note.author)}</span></div>`
+    : '';
+  const desc = note.desc
+    ? `<div id="detail-desc"><span class="note-text">${escapeSnapshotHtml(note.desc).replace(
+        /\n/g,
+        '<br>',
+      )}</span></div>`
+    : '';
+  const tags = note.tags.length
+    ? `<div class="note-tags">${note.tags
+        .map((tag) => `<a id="hash-tag" class="tag" href="#">#${escapeSnapshotHtml(tag)}</a>`)
+        .join(' ')}</div>`
+    : '';
+  return `${title}${author}${desc}${tags}`;
+}
+
+/** 标题 / 作者 / 正文 / 话题缺哪块补哪块：站点改版把某块搬到容器外时也不丢内容。 */
+function ensureNoteText(clone: Element, note: XhsNote): void {
+  const hasTitle = Boolean(clone.querySelector('#detail-title, .title'));
+  if (!hasTitle && note.title) {
+    clone.insertAdjacentHTML(
+      'afterbegin',
+      `<h1 id="detail-title" class="title">${escapeSnapshotHtml(note.title)}</h1>`,
+    );
+  }
+  const hasAuthor = Boolean(clone.querySelector('.username, .author-wrapper, .author-name'));
+  if (!hasAuthor && note.author) {
+    const anchor = clone.querySelector('#detail-title, .title') ?? clone.firstElementChild;
+    const html = `<div class="author-wrapper"><span class="username">${escapeSnapshotHtml(
+      note.author,
+    )}</span></div>`;
+    if (anchor) anchor.insertAdjacentHTML('afterend', html);
+    else clone.insertAdjacentHTML('afterbegin', html);
+  }
+  const hasDesc = Boolean(clone.querySelector('#detail-desc, .note-text, .desc'));
+  if (!hasDesc && note.desc) {
+    const html = `<div id="detail-desc"><span class="note-text">${escapeSnapshotHtml(
+      note.desc,
+    ).replace(/\n/g, '<br>')}</span></div>`;
+    const gallery = clone.querySelector('[data-fullfold-gallery="1"]');
+    if (gallery) gallery.insertAdjacentHTML('afterend', html);
+    else clone.insertAdjacentHTML('beforeend', html);
+  }
+  const hasTags = Boolean(clone.querySelector('#hash-tag, .tag'));
+  if (!hasTags && note.tags.length > 0) {
+    clone.insertAdjacentHTML(
+      'beforeend',
+      `<div class="note-tags">${note.tags
+        .map((tag) => `<a id="hash-tag" class="tag" href="#">#${escapeSnapshotHtml(tag)}</a>`)
+        .join(' ')}</div>`,
+    );
+  }
+}
+
+const XHS_SNAPSHOT_EXTRA_CSS = `
+.fullfold-snapshot .note-container{max-width:100%;margin:0 auto;padding:0}
+.fullfold-snapshot #detail-title{font-size:21px;line-height:1.4;font-weight:700;margin:0 0 10px}
+.fullfold-snapshot #detail-desc{font-size:16px;line-height:1.75;margin:12px 0}
+.fullfold-snapshot .author-wrapper{display:flex;align-items:center;gap:10px;margin:14px 0}
+.fullfold-snapshot .author-wrapper img{width:40px;height:40px;border-radius:50%}
+.fullfold-snapshot .username{font-weight:600}
+.fullfold-snapshot .note-tags{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+.fullfold-snapshot .note-tags .tag{display:inline-block;padding:4px 10px;border:1px solid var(--ff-border);border-radius:999px;font-size:13px;text-decoration:none}
+.fullfold-snapshot .fullfold-xhs-gallery{margin:0 0 16px}
+.fullfold-snapshot .fullfold-video-poster img{max-height:none}
+`;
+
+/**
+ * 生成小红书笔记快照。
+ *
+ * `note.images` 必须来自主世界状态或已排序的 DOM（`parseXhsNote` 已去重升级），
+ * 这里只负责把它们竖排展开，不再二次猜测顺序。
+ */
+export function buildXhsSnapshotDocument(
+  doc: Document,
+  pageUrl: string,
+  note: XhsNote,
+): SnapshotDocument | null {
+  if (!note.title && !note.desc && note.images.length === 0) return null;
+  // 详情页的笔记主体优先；列表页的 .note-container 卡片绝不能拿来冒充当前笔记。
+  const scope =
+    doc.querySelector(
+      '.note-detail-mask .note-container, #noteContainer .note-container, .note-detail .note-container',
+    ) ??
+    doc.querySelector('#noteContainer') ??
+    doc.querySelector('.note-container, .note-detail, .note-detail-mask');
+  let bodyInner = '';
+  const images = note.images.slice();
+
+  if (scope) {
+    // 播放器在净化阶段会被整段删掉，封面必须在删除前先取出来。
+    const playerRoot =
+      scope.querySelector('.player-container, .video-player, .xg-video-container') ??
+      scope.querySelector('video');
+    const videoPoster = note.isVideo
+      ? images[0] ?? (playerRoot ? posterFromMedia(playerRoot, pageUrl, (url) => url) : null)
+      : null;
+    const clone = scope.cloneNode(true) as Element;
+    removeSnapshotNodes(clone, XHS_SNAPSHOT_NOISE);
+    const carousel = firstCarousel(clone);
+    const gallery = images.length > 0 ? galleryHtml(images) : '';
+    if (carousel) {
+      carousel.outerHTML = note.isVideo
+        ? videoPosterFigure(videoPoster, {
+            caption: '视频笔记为在线播放，离线快照保留封面与文案',
+            href: pageUrl,
+          })
+        : gallery;
+    } else if (note.isVideo) {
+      clone.insertAdjacentHTML(
+        'afterbegin',
+        videoPosterFigure(videoPoster, {
+          caption: '视频笔记为在线播放，离线快照保留封面与文案',
+          href: pageUrl,
+        }),
+      );
+    } else if (gallery) {
+      // 没有轮播容器（老版页面 / 已渲染成单图）时把全图插在正文之前。
+      const host = clone.querySelector('#detail-title, #detail-desc, .author-wrapper') ?? clone;
+      host.insertAdjacentHTML('afterbegin', gallery);
+    }
+    // 小红书会把点赞/收藏数留在 bottom-container；数字离线无意义，但日期要留。
+    for (const counts of Array.from(clone.querySelectorAll('.count, .like-count, .collect-count'))) {
+      counts.remove();
+    }
+    bodyInner = clone.outerHTML;
+  }
+
+  if (!bodyInner.trim()) {
+    bodyInner = `<div class="note-container">${noteTextHtml(note)}${
+      note.isVideo
+        ? videoPosterFigure(images[0] ?? null, {
+            caption: '视频笔记为在线播放，离线快照保留封面与文案',
+            href: pageUrl,
+          })
+        : images.length > 0
+          ? galleryHtml(images)
+          : ''
+    }</div>`;
+  } else {
+    // 笔记主体可能被站点拆走某一块（标题在容器外、话题在别处），逐块补齐而不是整段重写。
+    const holder = doc.createElement('div');
+    holder.innerHTML = bodyInner;
+    ensureNoteText(holder, note);
+    bodyInner = holder.innerHTML;
+  }
+
+  const bodyHtml = buildSnapshotShell({
+    site: '小红书',
+    title: note.title || '小红书笔记',
+    author: note.author,
+    publishedAt: note.publishedAt,
+    sourceUrl: pageUrl,
+    bodyHtml: bodyInner,
+    footNote: '由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有',
+    minimal: true,
+  });
+
+  return buildSnapshotDocument(doc, pageUrl, {
+    bodyHtml,
+    fallbackCss: `${SOCIAL_SNAPSHOT_FALLBACK_CSS}\n${XHS_SNAPSHOT_EXTRA_CSS}`,
+    includeCssBackgrounds: false,
+    includeLiveBackgrounds: false,
+  });
+}

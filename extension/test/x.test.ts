@@ -415,7 +415,7 @@ describe('B1 长文章不被评论区带走', () => {
     expect(scroll.calls).toBe(0);
   });
 
-  it('X 长文章不再产出替身 HTML 快照', () => {
+  it('静态解析不产出替身 HTML（快照只由活页面链路生成）', () => {
     const doc = parse(`
       <div data-testid="twitterArticleReadView">
         <h1 data-testid="twitter-article-title">标题</h1>
@@ -423,6 +423,8 @@ describe('B1 长文章不被评论区带走', () => {
       </div>`);
     const article = extractXFromDocument('https://x.com/s1dashu/article/99', '标题 / X', doc)!;
     expect(article.html).toBe('');
+    // 纯解析不生成快照：快照由活页面链路用真实 DOM 切片生成，避免半截替身页。
+    expect(article.snapshotHtml).toBeUndefined();
     expect(article.markdown).toContain('正文');
   });
 });

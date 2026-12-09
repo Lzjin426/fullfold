@@ -22,6 +22,24 @@ export interface SnapshotDocument {
   blockedStylesheets: string[];
 }
 
+/** 社交平台快照：只保留主栏，用平台自己的净化规则替代整页克隆。 */
+export interface SnapshotOptions {
+  /** 自定义正文 HTML。传入后整页 `<body>` 被替换，不再做活页面元素配对（X 长串拼接走这里）。 */
+  bodyHtml?: string;
+  /** 离线兜底样式，追加在打包样式之后，保证外链样式表全部失败时排版不散架。 */
+  fallbackCss?: string;
+  /** 是否收录样式表里的 background-image，默认 true；社交平台关闭以守住 200 张图片上限。 */
+  includeCssBackgrounds?: boolean;
+  /** 是否补收活页面元素的计算背景图，默认 true；社交平台关闭。 */
+  includeLiveBackgrounds?: boolean;
+  /** 图片配对之后的平台净化钩子：可删除导航/评论/浮层，或就地替换播放器。 */
+  sanitize?: (clone: Document, base: string) => void;
+  /** 打包样式文本的总字节上限（默认 8MB）。超出后跳过后续样式表，绝不截断半条规则。 */
+  maxCssBytes?: number;
+}
+
+const DEFAULT_MAX_CSS_BYTES = 8 * 1024 * 1024;
+
 const LAZY_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-lazy-src', 'data-url'];
 const URL_ATTRIBUTES = new Set([
   'href',
@@ -296,10 +314,17 @@ function isWechatSnapshotPage(pageUrl: string): boolean {
 }
 
 /** 生成高保真离线快照。 */
-export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotDocument {
+export function buildSnapshotDocument(
+  doc: Document,
+  pageUrl: string,
+  options: SnapshotOptions = {},
+): SnapshotDocument {
   const base = doc.baseURI || pageUrl;
   const clone = doc.cloneNode(true) as Document;
   const blockedStylesheets: string[] = [];
+  const composed = typeof options.bodyHtml === 'string';
+  const maxCssBytes = options.maxCssBytes ?? DEFAULT_MAX_CSS_BYTES;
+  let cssBytes = 0;
   // 扫页定格遮罩绝不能进入快照；即使调用方忘了撤罩，也在克隆后立刻剔除。
   for (const node of Array.from(clone.querySelectorAll(`[${SWEEP_OVERLAY_ATTR}]`))) {
     node.remove();
@@ -317,9 +342,14 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
   const pushCss = (text: string): void => {
     const trimmed = text.trim();
     if (!trimmed || cssSeen.has(trimmed)) return;
+    // 超过预算就整张跳过：截断半条规则会让整段样式失效。
+    if (cssBytes + text.length > maxCssBytes) return;
     cssSeen.add(trimmed);
+    cssBytes += text.length;
     cssParts.push(text);
-    for (const url of backgroundUrls(text, base)) cssBackgroundImages.push(url);
+    if (options.includeCssBackgrounds !== false) {
+      for (const url of backgroundUrls(text, base)) cssBackgroundImages.push(url);
+    }
   };
   for (const sheet of Array.from(doc.styleSheets)) {
     const text = rulesOf(sheet, sheet.href || base, 0);
@@ -327,15 +357,21 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
       if (sheet.href) blockedStylesheets.push(sheet.href);
       continue;
     }
+    const readable = text.trim().length > 0;
     if (sheet.href) {
-      bundledHrefs.add(sheet.href);
+      // 空规则表可能只是「还没加载完」：留在 <link> 里当在线回退，
+      // 否则离线快照会连带丢失整张样式表。
+      if (readable) bundledHrefs.add(sheet.href);
     } else {
       readableInlineSheets += 1;
     }
     pushCss(text);
   }
-  const fallback = baseStyleFallback(doc);
-  if (fallback.trim()) pushCss(fallback);
+  // 组合式快照由平台兜底样式统一控制浅/深色排版，不再掺入活页面的 body 计算色。
+  if (!composed) {
+    const fallback = baseStyleFallback(doc);
+    if (fallback.trim()) pushCss(fallback);
+  }
 
   const cloneHead = clone.head ?? clone.querySelector('head');
   // 已打包的内联样式从克隆里移除，避免重复；jsdom 等环境下无法按节点身份匹配，
@@ -363,11 +399,25 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     }
   }
 
+  // 组合式正文（X 长串）：整页 body 换成已捕获的主栏切片，后续图片直接从切片里取，
+  // 不再和活页面对下标，避免虚拟滚动卸载后配图错位。
+  const cloneBody = clone.body ?? clone.querySelector('body');
+  if (composed && cloneBody) {
+    cloneBody.innerHTML = options.bodyHtml as string;
+  }
+
   if (cloneHead) {
     const style = clone.createElement('style');
     style.setAttribute('data-fullfold-snapshot', '1');
     style.textContent = cssParts.join('\n');
     cloneHead.appendChild(style);
+    // 离线兜底排版：外链样式表跨域读不到时也不能散架。
+    if (options.fallbackCss && options.fallbackCss.trim()) {
+      const fallbackStyle = clone.createElement('style');
+      fallbackStyle.setAttribute('data-fullfold-fallback', '1');
+      fallbackStyle.textContent = options.fallbackCss;
+      cloneHead.appendChild(fallbackStyle);
+    }
     // charset 必须尽早出现，保证离线打开时中文不乱码。
     if (!cloneHead.querySelector('meta[charset]')) {
       const meta = clone.createElement('meta');
@@ -389,7 +439,7 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     for (const url of elementBackgroundUrls(el, base)) extraImages.push(url);
   }
   const view = doc.defaultView;
-  if (view) {
+  if (view && !composed && options.includeLiveBackgrounds !== false) {
     const liveAll = Array.from(doc.querySelectorAll('*')).slice(0, 20000);
     for (const live of liveAll) {
       try {
@@ -409,58 +459,99 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
   }
 
   // ---------- 图片：绝对地址 + 去 srcset ----------
-  // 定格遮罩被移除后，活页面里的截图 img 不能再参与配对，否则后续正文图会整体错位。
-  const liveImages = Array.from(doc.images).filter(
-    (img) => !img.closest(`[${SWEEP_OVERLAY_ATTR}]`),
-  );
-  const cloneImages = Array.from(clone.querySelectorAll('img'));
-  for (let i = 0; i < cloneImages.length; i += 1) {
-    const el = cloneImages[i];
-    const live = liveImages[i];
-    // 关键修复：未滚到视口的微信图片 `currentSrc` 是 data: 占位图，
-    // 优先级必须让给真实 `data-src`，否则快照里全是灰块/占位。
-    const liveSrc = (live?.currentSrc ?? '').trim();
-    // 未滚入视口时 currentSrc 是 1×1 data: 占位，不能当成「已加载的真实图」。
-    const usingLive = !!liveSrc && !PLACEHOLDER_SRC_RE.test(liveSrc);
-    const preferred = usingLive ? liveSrc : lazySource(live ?? el);
-    const raw = absoluteUrl(preferred, base);
-    const resolved = raw ? upgradeImageUrl(raw) : null;
-    if (!resolved || resolved.startsWith('data:')) {
-      if (resolved?.startsWith('data:image/')) {
-        el.setAttribute('src', resolved);
+  if (composed) {
+    // 组合式正文里的图片已经是切片/平台模块写入的绝对地址，直接收进下载清单。
+    for (const el of Array.from(clone.querySelectorAll('img'))) {
+      const raw = absoluteUrl(lazySource(el), base);
+      const resolved = raw ? upgradeImageUrl(raw) : null;
+      if (!resolved) continue;
+      if (resolved.startsWith('data:')) {
+        if (resolved.startsWith('data:image/')) el.setAttribute('src', resolved);
+        el.removeAttribute('srcset');
+        el.removeAttribute('sizes');
+        continue;
       }
+      el.setAttribute('src', resolved);
       el.removeAttribute('srcset');
       el.removeAttribute('sizes');
-      continue;
+      el.removeAttribute('loading');
+      for (const attr of LAZY_ATTRS) el.removeAttribute(attr);
+      if (!el.getAttribute('alt')) el.setAttribute('alt', '');
+      imageCandidates.push({ el, url: resolved });
     }
-    // 1×1 追踪像素：直接丢弃，避免离线打开时也发请求。
-    const declaredW = Number.parseInt(el.getAttribute('width') ?? live?.getAttribute('width') ?? '', 10);
-    const declaredH = Number.parseInt(el.getAttribute('height') ?? live?.getAttribute('height') ?? '', 10);
-    // 只有最终选用的就是已加载的真实图时才信 naturalWidth：占位回退到 data-src 的
-    // 图片在真实浏览器里 naturalWidth 仍是 1×1，按它判追踪像素会误删正文图。
-    const naturalTiny =
-      usingLive &&
-      !!live &&
-      live.naturalWidth > 0 &&
-      live.naturalWidth <= 2 &&
-      live.naturalHeight > 0 &&
-      live.naturalHeight <= 2;
-    const declaredTiny = declaredW > 0 && declaredW <= 2 && declaredH > 0 && declaredH <= 2;
-    if ((naturalTiny || declaredTiny) && !el.closest('figure') && !el.closest('picture')) {
-      el.remove();
-      continue;
+  } else {
+    // 定格遮罩被移除后，活页面里的截图 img 不能再参与配对，否则后续正文图会整体错位。
+    const liveImages = Array.from(doc.images).filter(
+      (img) => !img.closest(`[${SWEEP_OVERLAY_ATTR}]`),
+    );
+    const cloneImages = Array.from(clone.querySelectorAll('img'));
+    for (let i = 0; i < cloneImages.length; i += 1) {
+      const el = cloneImages[i];
+      const live = liveImages[i];
+      // 关键修复：未滚到视口的微信图片 `currentSrc` 是 data: 占位图，
+      // 优先级必须让给真实 `data-src`，否则快照里全是灰块/占位。
+      const liveSrc = (live?.currentSrc ?? '').trim();
+      // 未滚入视口时 currentSrc 是 1×1 data: 占位，不能当成「已加载的真实图」。
+      const usingLive = !!liveSrc && !PLACEHOLDER_SRC_RE.test(liveSrc);
+      const preferred = usingLive ? liveSrc : lazySource(live ?? el);
+      const raw = absoluteUrl(preferred, base);
+      const resolved = raw ? upgradeImageUrl(raw) : null;
+      if (!resolved || resolved.startsWith('data:')) {
+        if (resolved?.startsWith('data:image/')) {
+          el.setAttribute('src', resolved);
+        }
+        el.removeAttribute('srcset');
+        el.removeAttribute('sizes');
+        continue;
+      }
+      // 1×1 追踪像素：直接丢弃，避免离线打开时也发请求。
+      const declaredW = Number.parseInt(el.getAttribute('width') ?? live?.getAttribute('width') ?? '', 10);
+      const declaredH = Number.parseInt(el.getAttribute('height') ?? live?.getAttribute('height') ?? '', 10);
+      // 只有最终选用的就是已加载的真实图时才信 naturalWidth：占位回退到 data-src 的
+      // 图片在真实浏览器里 naturalWidth 仍是 1×1，按它判追踪像素会误删正文图。
+      const naturalTiny =
+        usingLive &&
+        !!live &&
+        live.naturalWidth > 0 &&
+        live.naturalWidth <= 2 &&
+        live.naturalHeight > 0 &&
+        live.naturalHeight <= 2;
+      const declaredTiny = declaredW > 0 && declaredW <= 2 && declaredH > 0 && declaredH <= 2;
+      if ((naturalTiny || declaredTiny) && !el.closest('figure') && !el.closest('picture')) {
+        el.remove();
+        continue;
+      }
+      el.setAttribute('src', resolved);
+      el.removeAttribute('srcset');
+      el.removeAttribute('sizes');
+      el.removeAttribute('loading');
+      // 懒加载壳对离线展示没有意义，留着只会在换图时干扰。
+      for (const attr of LAZY_ATTRS) el.removeAttribute(attr);
+      if (!el.getAttribute('alt')) el.setAttribute('alt', '');
+      imageCandidates.push({ el, url: resolved });
     }
+  }
+  // 微信：解除脚本显隐、剔除底部推广/评论/二维码（放在图片配对之后，避免下标错位）。
+  if (isWechatSnapshotPage(pageUrl)) sanitizeWechatSnapshot(clone);
+
+  // 平台净化（X / 小红书 / B 站）：在图片配对之后剔除导航、侧栏、评论、登录浮层，
+  // 或把 MSE 播放器换成封面卡；删掉的节点里的图会因 !isConnected 自动退出下载清单。
+  options.sanitize?.(clone, base);
+  // 净化钩子可能插入新图（小红书轮播展开、B 站封面卡），补进下载清单。
+  const knownImageNodes = new Set(imageCandidates.map((item) => item.el));
+  for (const el of Array.from(clone.querySelectorAll('img'))) {
+    if (knownImageNodes.has(el)) continue;
+    const raw = absoluteUrl(lazySource(el), base);
+    const resolved = raw ? upgradeImageUrl(raw) : null;
+    if (!resolved || resolved.startsWith('data:')) continue;
     el.setAttribute('src', resolved);
     el.removeAttribute('srcset');
     el.removeAttribute('sizes');
     el.removeAttribute('loading');
-    // 懒加载壳对离线展示没有意义，留着只会在换图时干扰。
     for (const attr of LAZY_ATTRS) el.removeAttribute(attr);
     if (!el.getAttribute('alt')) el.setAttribute('alt', '');
     imageCandidates.push({ el, url: resolved });
   }
-  // 微信：解除脚本显隐、剔除底部推广/评论/二维码（放在图片配对之后，避免下标错位）。
-  if (isWechatSnapshotPage(pageUrl)) sanitizeWechatSnapshot(clone);
 
   for (const video of Array.from(clone.querySelectorAll('video'))) {
     const poster = video.getAttribute('poster');

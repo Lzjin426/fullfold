@@ -24,11 +24,24 @@ import {
   isXArticleUrl,
   isXDetailUrl,
   isXUrl,
+  orderXThread,
+  parseXTweet,
   xEmptyStateMessage,
+  xStatusIdFromUrl,
+  xTweetKey,
   type XMeta,
+  type XPageKind,
   type XProgress,
   type XScrollEnv,
+  type XTweet,
 } from './x';
+import {
+  buildXSnapshotDocument,
+  captureXArticleSlice,
+  captureXTweetSlice,
+  orderXSnapshots,
+  type XTweetSlice,
+} from './sites/xSnapshot';
 
 export interface ExtractedArticle {
   title: string;
@@ -307,6 +320,82 @@ export function extractXPostFromDocument(
   return extractXFromDocument(pageUrl, pageTitle, doc);
 }
 
+/**
+ * 静态路径的快照切片：长文章取读视图主栏，帖子取主帖（长串取当前屏内同作者连续段）。
+ * 滚动卸载前的切片由 `collectXThreadLive` 的 captureSlice 负责，这里只服务「不滚动」的路径。
+ */
+function xStaticSnapshotSlices(
+  liveDoc: Document,
+  pageUrl: string,
+  articlePage: boolean,
+): { slices: string[]; kind: XPageKind } {
+  if (articlePage) {
+    const html = captureXArticleSlice(liveDoc, pageUrl);
+    return { slices: html ? [html] : [], kind: 'article' };
+  }
+  const articles = Array.from(liveDoc.querySelectorAll('article[data-testid="tweet"]'));
+  if (articles.length === 0) return { slices: [], kind: 'post' };
+  const { entries, mainIndex } = orderXThread(
+    articles,
+    xStatusIdFromUrl(pageUrl),
+    Number.MAX_SAFE_INTEGER,
+  );
+  const ordered = isXDetailUrl(pageUrl) ? entries : [articles[Math.max(mainIndex, 0)]];
+  const keyOrder = ordered
+    .map((entry) => parseXTweet(entry, pageUrl))
+    .filter((tweet): tweet is XTweet => tweet !== null)
+    .map((tweet) => xTweetKey(tweet));
+  const captured = ordered
+    .map((entry) => captureXTweetSlice(entry, pageUrl))
+    .filter((slice): slice is XTweetSlice => slice !== null);
+  return {
+    slices: orderXSnapshots(keyOrder, captured),
+    kind: ordered.length > 1 ? 'thread' : 'post',
+  };
+}
+
+/** 把 X 主栏切片组装成离线快照；失败只影响「网页快照」视图。 */
+function attachXSnapshot(
+  article: ExtractedArticle,
+  liveDoc: Document,
+  pageUrl: string,
+  slices: string[],
+  kind: XPageKind,
+): void {
+  if (slices.length === 0) return;
+  try {
+    const snapshot = buildXSnapshotDocument(liveDoc, pageUrl, {
+      kind,
+      slices,
+      title: article.title,
+      author: article.author,
+      publishedAt: article.published_at,
+      sourceUrl: article.sourceUrl || pageUrl,
+      notice: article.xMeta?.notice ?? null,
+      truncated: article.xMeta?.truncated ?? false,
+    });
+    if (snapshot) attachSnapshotDocument(article, snapshot.html, snapshot.images);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(`[fullfold] X 离线快照生成失败，仅保留纯净阅读：${detail}`);
+  }
+}
+
+/** 静态 X 提取的快捷入口：切片 + 快照一次做完。 */
+function attachStaticXSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: string): void {
+  try {
+    const { slices, kind } = xStaticSnapshotSlices(
+      liveDoc,
+      pageUrl,
+      isXArticleDocument(liveDoc) || isXArticleUrl(pageUrl),
+    );
+    attachXSnapshot(article, liveDoc, pageUrl, slices, kind);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(`[fullfold] X 静态快照生成失败，仅保留纯净阅读：${detail}`);
+  }
+}
+
 /** 活页面里做 X 专项提取时可选的行为（默认开启长帖展开与轻滚补全）。 */
 export interface LiveXOptions {
   expandThread?: boolean;
@@ -337,6 +426,14 @@ export async function extractArticleFromLiveDocumentAsync(
     if (siteAdapter.id === 'wechat' && probe?.pageKind === 'article') {
       await warmPageForSnapshot(liveDoc, win);
     }
+    // B 站专栏与图文动态靠懒加载出图，快照前静默扫一遍才能拍到全部配图；
+    // 视频/番剧的快照只用封面卡，不扫页。
+    if (
+      siteAdapter.id === 'bilibili' &&
+      (probe?.pageKind === 'column' || probe?.pageKind === 'opus')
+    ) {
+      await warmPageForSnapshot(liveDoc, win);
+    }
     return siteAdapter.extractArticle(
       liveDoc,
       win,
@@ -353,11 +450,17 @@ export async function extractArticleFromLiveDocumentAsync(
   }
 
   const pageTitle = liveDoc.title || '';
+
+  const staticSnapshotSlices = (): { slices: string[]; kind: XPageKind } =>
+    xStaticSnapshotSlices(liveDoc, pageUrl, articlePage);
+  const attachXSnapshotNow = (article: ExtractedArticle, slices: string[], kind: XPageKind): void =>
+    attachXSnapshot(article, liveDoc, pageUrl, slices, kind);
   const staticResult = (): ArticleExtraction => {
     const extracted = extractXFromDocument(pageUrl, pageTitle, liveDoc);
-    return extracted
-      ? { ok: true, article: extracted }
-      : { ok: false, error: xEmptyStateMessage(liveDoc, pageUrl) };
+    if (!extracted) return { ok: false, error: xEmptyStateMessage(liveDoc, pageUrl) };
+    const { slices, kind } = staticSnapshotSlices();
+    attachXSnapshotNow(extracted, slices, kind);
+    return { ok: true, article: extracted };
   };
 
   // 长文章页必须先走长文解析：它的外层同样是一个 `article[data-testid="tweet"]`，
@@ -382,15 +485,32 @@ export async function extractArticleFromLiveDocumentAsync(
       viewportHeight: () => win.innerHeight || 800,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     };
+    const capturedSlices = new Map<string, XTweetSlice>();
     const collected = await collectXThreadLive(
       liveDoc,
       pageUrl,
       env,
-      { expandThread: true, maxThread: options.maxThread },
+      {
+        expandThread: true,
+        maxThread: options.maxThread,
+        // 虚拟列表卸载前来不及回头：每轮把当屏同作者推文同步切片。
+        captureSlice: (element) => {
+          const slice = captureXTweetSlice(element, pageUrl);
+          if (!slice) return null;
+          const existing = capturedSlices.get(slice.key);
+          if (!existing || slice.chars > existing.chars) capturedSlices.set(slice.key, slice);
+          return { key: slice.key, chars: slice.chars };
+        },
+      },
       onProgress,
     );
     const article = buildXThreadArticle(pageUrl, pageTitle, collected.tweets, collected.meta);
     if (article) {
+      const ordered = orderXSnapshots(
+        collected.tweets.map((tweet) => xTweetKey(tweet)),
+        [...capturedSlices.values()],
+      );
+      attachXSnapshotNow(article, ordered, collected.tweets.length > 1 ? 'thread' : 'post');
       onProgress?.({ stage: 'save', count: collected.tweets.length, truncated: collected.meta.truncated });
       return { ok: true, article };
     }
@@ -469,7 +589,10 @@ export function extractArticleFromLiveDocument(
     // 不再退到 Defuddle 生成半截残缺空文。
     if (isXUrl(pageUrl)) {
       const xPost = extractXFromDocument(pageUrl, pageTitle, liveDoc);
-      if (xPost) return { ok: true, article: xPost };
+      if (xPost) {
+        attachStaticXSnapshot(xPost, liveDoc, pageUrl);
+        return { ok: true, article: xPost };
+      }
       return { ok: false, error: xEmptyStateMessage(liveDoc, pageUrl) };
     }
 
@@ -737,17 +860,30 @@ export async function extractArticleFromHtml(
 function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: string): ExtractedArticle {
   try {
     const snapshot = buildSnapshotDocument(liveDoc, pageUrl);
-    article.snapshotHtml = snapshot.html;
-    const merged: string[] = [];
-    // 正文配图优先占用 200 张文章图片名额，导航/头像图不能把正文图挤掉。
-    for (const url of [...article.inlineImages, ...snapshot.images]) {
-      if (url && !merged.includes(url)) merged.push(url);
-    }
-    article.inlineImages = merged;
+    attachSnapshotDocument(article, snapshot.html, snapshot.images);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.warn(`[fullfold] 离线快照生成失败，回退正文 HTML：${detail}`);
   }
+  return article;
+}
+
+/**
+ * 把已生成的快照挂到文章上，并把快照图片并入 `inlineImages`。
+ * 正文配图 / 主帖配图优先占用 200 张名额，头像与导航图排在后面。
+ */
+export function attachSnapshotDocument(
+  article: ExtractedArticle,
+  html: string,
+  images: string[],
+): ExtractedArticle {
+  if (!html || !html.trim()) return article;
+  article.snapshotHtml = html;
+  const merged: string[] = [];
+  for (const url of [...article.inlineImages, ...images]) {
+    if (url && !merged.includes(url)) merged.push(url);
+  }
+  article.inlineImages = merged;
   return article;
 }
 
