@@ -44,6 +44,16 @@ const POPUP_EXTS: [&str; 7] = ["jpg", "png", "webp", "gif", "bmp", "tiff", "ico"
 impl AppView {
     pub fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        // 图库详情只替换中间工作区；左侧栏/右侧检查器由根层保持原样。
+        if self.space == AppSpace::Gallery
+            && self
+                .overlay
+                .as_ref()
+                .map(|ov| ov.mode == crate::PreviewMode::Detail)
+                .unwrap_or(false)
+        {
+            return self.render_detail_view(window, cx);
+        }
         let toolbar = self.render_toolbar(window, cx);
 
         let this = cx.entity();
@@ -1448,6 +1458,13 @@ impl AppView {
             .on_hover(cx.listener({
                 let key = key.clone();
                 move |this, h: &bool, _, cx| {
+                    if this.space == AppSpace::Gallery {
+                        if *h {
+                            this.hovered_gallery_item = Some(ix);
+                        } else if this.hovered_gallery_item == Some(ix) {
+                            this.hovered_gallery_item = None;
+                        }
+                    }
                     this.set_hover_target(&key, if *h { 1. } else { 0. });
                     cx.notify();
                 }
@@ -1604,6 +1621,13 @@ impl AppView {
             .on_hover(cx.listener({
                 let key = key.clone();
                 move |this, h: &bool, _, cx| {
+                    if this.space == AppSpace::Gallery {
+                        if *h {
+                            this.hovered_gallery_item = Some(ix);
+                        } else if this.hovered_gallery_item == Some(ix) {
+                            this.hovered_gallery_item = None;
+                        }
+                    }
                     this.set_hover_target(&key, if *h { 1. } else { 0. });
                     cx.notify();
                 }

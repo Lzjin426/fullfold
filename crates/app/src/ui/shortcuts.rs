@@ -164,12 +164,37 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
         space: SpaceTag::Gallery,
         items: &[
             ShortcutItem {
-                label: "空格大图预览 / 关闭",
+                label: "空格快看（短按定住 / 长按松手关闭）",
                 keys: &[k("Space")],
                 alt: &[],
             },
             ShortcutItem {
-                label: "调整卡片缩放 / 重置",
+                label: "进入详情（也可双击卡片）",
+                keys: &[k("Enter")],
+                alt: &[],
+            },
+            ShortcutItem {
+                label: "详情内返回图库",
+                keys: &[k("Esc")],
+                alt: &[],
+            },
+            ShortcutItem {
+                label: "详情内切换上一张 / 下一张",
+                keys: &[k("←"), k("→")],
+                alt: &[],
+            },
+            ShortcutItem {
+                label: "详情内适应窗口 / 实际大小",
+                keys: &[Key::Mod, k("0")],
+                alt: &[],
+            },
+            ShortcutItem {
+                label: "详情内开关右侧检查器",
+                keys: &[Key::Mod, k("I")],
+                alt: &[],
+            },
+            ShortcutItem {
+                label: "图库卡片缩放 / 重置",
                 keys: &[Key::Mod, k("+")],
                 alt: &[Key::Mod, k("0")],
             },

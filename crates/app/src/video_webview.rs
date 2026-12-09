@@ -147,11 +147,19 @@ html,body{margin:0;height:100%;background:#09090b;overflow:hidden}
   v.addEventListener('click',function(){window.__ffCmd('toggle');});
   var keys={Escape:'Escape',Space:'Space',ArrowLeft:'ArrowLeft',ArrowRight:'ArrowRight',KeyF:'KeyF',Delete:'Delete',Backspace:'Backspace'};
   document.addEventListener('keydown',function(e){
+    // 系统长按连发不重复派发：否则空格会把播放/暂停打成高频抖动。
+    if(e.repeat)return;
     // 有 Ctrl/Meta/Alt 时不抢键（否则 Ctrl+F 会被当成静音），只单独转发设置/速查卡。
     if((e.ctrlKey||e.metaKey)&&(e.code==='Comma'||e.key===',')){send({type:'key',key:'Settings'});e.preventDefault();return;}
     if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.key==='?'){send({type:'key',key:'Shortcuts'});e.preventDefault();return;}
     if(e.ctrlKey||e.metaKey||e.altKey){return;}
     if(keys[e.code]){send({type:'key',key:keys[e.code]});e.preventDefault();}
+  },{capture:true});
+  // Space 的 keyup 必须转发：快看长按松手要靠它收口，不能把事件留在 WebView 里。
+  document.addEventListener('keyup',function(e){
+    if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&e.code==='Space'){
+      send({type:'key',key:'SpaceUp'});e.preventDefault();
+    }
   },{capture:true});
   document.addEventListener('contextmenu',function(e){e.preventDefault();});
 })();
@@ -991,5 +999,8 @@ mod tests {
         assert!(PLAYER_HTML.contains("playsinline"));
         assert!(PLAYER_HTML.contains("__ffCmd"));
         assert!(PLAYER_HTML.contains("Escape"));
+        // 长按空格连发不重复派发，keyup 必须回传 SpaceUp 给 GPUI 收口。
+        assert!(PLAYER_HTML.contains("e.repeat"));
+        assert!(PLAYER_HTML.contains("SpaceUp"));
     }
 }
