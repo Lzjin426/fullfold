@@ -6,6 +6,7 @@
  */
 
 import type { CapturePayload, CaptureReport } from './types';
+import { captureReportCounts, captureReportMessage } from './articleVideos';
 import { describeFailure } from './errors';
 import {
   captureFailureNotice,
@@ -107,13 +108,10 @@ export async function deliverCaptureWithReport(
 
   const report = result.report;
   if (options.deferSuccess) return { outcome: 'saved', report };
-  const parts = [`新增 ${report.accepted}`];
-  if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
-  if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
-  const detail = `${label}：${parts.join('，')}。`;
+  const detail = `${captureReportMessage(label, report)}。`;
   // tabId 必须透传：否则原网页上 sticky 的「正在保存」提示不会被结果覆盖。
   await deps.announce(
-    captureSuccessNotice(label, `${parts.join(' · ')}，可在桌面端收件箱查看。`),
+    captureSuccessNotice(label, `${captureReportCounts(report, ' · ')}，可在桌面端收件箱查看。`),
     detail,
     true,
     tabId,

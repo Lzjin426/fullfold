@@ -30,6 +30,7 @@ import {
   articleFullySaved,
   articleResultDetail,
   captureArticleWithVideos,
+  captureReportCounts,
   type ArticleFlowDeps,
   type SentArticle,
 } from '../lib/articleVideos';
@@ -1603,10 +1604,7 @@ async function doCapture(
     // 文章视频还在提交时不要留着「正在发送」卡，让顶部任务卡接管进度
     if (state.op?.type === 'saving') setOp(null);
   } else {
-    const parts = [`新增 ${report.accepted}`];
-    if (report.duplicates > 0) parts.push(`重复 ${report.duplicates}`);
-    if (report.failed.length > 0) parts.push(`失败 ${report.failed.length}`);
-    setOp({ type: 'success', title: label, detail: `${parts.join(' · ')}，已写入 Fullfold。` }, 6500);
+    setOp({ type: 'success', title: label, detail: `${captureReportCounts(report, ' · ')}，已写入 Fullfold。` }, 6500);
   }
   state.saved = true;
   els.savedBadge.classList.remove('hidden');
@@ -1804,7 +1802,7 @@ async function sendExtractedArticle(
     finalPayload = enriched.payload;
   }
   const sent = await doCapture(finalPayload, label, options);
-  return sent.report ? { report: sent.report, imagesSent: rawPayload.images.length } : null;
+  return sent.report ? { report: sent.report, imagesSent: finalPayload.images.length } : null;
 }
 
 function siteSavedLabel(): string {

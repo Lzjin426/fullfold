@@ -367,7 +367,7 @@ async function sendExtractedArticle(
   await showSaving(`正在本地化 ${rawPayload.images.length} 张配图与快照…`, tabId);
   const { payload } = await enrichPayloadWithImageBytes(rawPayload, rawPayload.source.url);
   const report = await sendOrQueue(payload, label, tabId, options);
-  return report ? { report, imagesSent: rawPayload.images.length } : null;
+  return report ? { report, imagesSent: payload.images.length } : null;
 }
 
 /** 整页 / 选区共用的保存流程：桌面端支持时连同视频一起存进文章。 */
