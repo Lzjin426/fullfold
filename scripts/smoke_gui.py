@@ -379,9 +379,16 @@ def compile_mac_helper(work: Path) -> Path:
 def mac_window(helper: Path, pid: int, timeout: float = 15.0) -> dict | None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        res = subprocess.run(
-            [str(helper), "win", str(pid)], capture_output=True, text=True
-        )
+        try:
+            res = subprocess.run(
+                [str(helper), "win", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except subprocess.TimeoutExpired:
+            time.sleep(0.15)
+            continue
         if res.returncode == 0 and res.stdout.strip():
             parts = [int(v) for v in res.stdout.strip().split()]
             if len(parts) == 5:
@@ -392,9 +399,15 @@ def mac_window(helper: Path, pid: int, timeout: float = 15.0) -> dict | None:
 
 
 def mac_focus(helper: Path, pid: int) -> bool:
-    res = subprocess.run(
-        [str(helper), "focus", str(pid)], capture_output=True, text=True, timeout=15
-    )
+    try:
+        res = subprocess.run(
+            [str(helper), "focus", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return res.returncode == 0
 
 
