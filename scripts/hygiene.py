@@ -336,12 +336,16 @@ def _indent(text: str, pos: int) -> int:
 
 
 def _offsets(text: str) -> list[tuple[int, str]]:
-    """按行返回 (相对偏移, 行文本)，供缩进过滤使用。"""
+    """按行返回 (原始偏移, 去行尾文本)，供缩进过滤使用。
+
+    必须保留原始行长度：Windows 工作区读入的是 `\r\n`，固定 `+1` 会让
+    之后每一行的偏移逐渐漂移，缩进判定读到别的行。
+    """
     out: list[tuple[int, str]] = []
     pos = 0
-    for line in text.splitlines():
-        out.append((pos, line))
-        pos += len(line) + 1
+    for raw_line in text.splitlines(keepends=True):
+        out.append((pos, raw_line.rstrip("\r\n")))
+        pos += len(raw_line)
     return out
 
 
@@ -373,13 +377,36 @@ def _has_round(chain: str) -> bool:
 
 
 def _chain_head(expr: str) -> str:
-    """容器自身的顶层链：到第一个 `.child(` / `.children(` 为止。"""
-    cut = len(expr)
-    for token in (".child(", ".children("):
-        at = expr.find(token)
-        if 0 <= at < cut:
-            cut = at
-    return expr[:cut]
+    """容器自身的顶层链：到第一个顶层 `.child(` / `.children(` 为止。
+
+    闭包参数里的 `d.child(...)` 深度不为 0，不能算外层容器的子节点。
+    """
+    paren = bracket = brace = 0
+    i = 0
+    while i < len(expr):
+        for token in (".child(", ".children("):
+            if (
+                paren == 0
+                and bracket == 0
+                and brace == 0
+                and expr.startswith(token, i)
+            ):
+                return expr[:i]
+        c = expr[i]
+        if c == "(":
+            paren += 1
+        elif c == "[":
+            bracket += 1
+        elif c == "{":
+            brace += 1
+        elif c == ")":
+            paren = max(0, paren - 1)
+        elif c == "]":
+            bracket = max(0, bracket - 1)
+        elif c == "}":
+            brace = max(0, brace - 1)
+        i += 1
+    return expr
 
 
 def _receiver_before(masked: str, dot_pos: int) -> str:
@@ -486,23 +513,30 @@ def _top_level_containers(masked: str, start: int, end: int) -> list[int]:
 
 
 def _top_chain_before_child(masked: str, start: int, end: int) -> str:
-    """从构造起点取到顶层分号/闭合花括号，再截掉 child 嵌套。"""
-    paren = brace = 0
+    """从构造起点取到顶层分号/闭合花括号，再截掉 child 嵌套。
+
+    圆括号、方括号、花括号必须分别计数；`.when(ok, |d| { ... })` 或
+    `colors[0]` 若只增不减，后面的 `;` 会被误认为仍在嵌套里。
+    """
+    paren = bracket = brace = 0
     i = start
     while i < end:
         c = masked[i]
-        if c in "([{":
+        if c == "(":
             paren += 1
-            if c == "{":
-                brace += 1
-        elif c in ")]}":
-            if c == ")":
-                paren = max(0, paren - 1)
-            elif c == "}":
-                brace = max(0, brace - 1)
-                if brace == 0 and paren == 0:
-                    break
-        elif c == ";" and paren == 0 and brace == 0:
+        elif c == "[":
+            bracket += 1
+        elif c == "{":
+            brace += 1
+        elif c == ")":
+            paren = max(0, paren - 1)
+        elif c == "]":
+            bracket = max(0, bracket - 1)
+        elif c == "}":
+            brace = max(0, brace - 1)
+            if brace == 0 and paren == 0 and bracket == 0:
+                break
+        elif c == ";" and paren == 0 and bracket == 0 and brace == 0:
             break
         i += 1
     return _chain_head(masked[start:i])
@@ -640,13 +674,13 @@ def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
                     )
                 pos = input_at + 10
 
-    # 同一位置可能同时被同语句/跨语句命中，去重但保留行号。
-    seen: set[tuple[int, str]] = set()
+    # 同一行可能同时被同语句/跨语句命中，按行保留首条。
+    seen_lines: set[int] = set()
     unique: list[tuple[int, str]] = []
-    for item in problems:
-        if item not in seen:
-            seen.add(item)
-            unique.append(item)
+    for line, message in problems:
+        if line not in seen_lines:
+            seen_lines.add(line)
+            unique.append((line, message))
     return unique
 
 
@@ -678,13 +712,13 @@ def check_gpui_modal_edges(text: str) -> list[tuple[int, str]]:
                     for ctor in _top_level_containers(masked, fs, fe):
                         chain = _top_chain_before_child(masked, ctor, fe)
                         _report_modal_edge(problems, masked, ctor, chain)
-    # 去重
-    seen: set[tuple[int, str]] = set()
+    # 按行去重：同一贴边块可能被 local 与 fn 两条路径同时命中。
+    seen_lines: set[int] = set()
     unique: list[tuple[int, str]] = []
-    for item in problems:
-        if item not in seen:
-            seen.add(item)
-            unique.append(item)
+    for line, message in problems:
+        if line not in seen_lines:
+            seen_lines.add(line)
+            unique.append((line, message))
     return unique
 
 # ---------------------------------------------------------------- 内容来源
@@ -1233,6 +1267,60 @@ box_el = box_el.children(img(p));
         for name, rel, old, new, check in real_reverts
         if not real_revert(rel, old, new, check)
     ]
+    # CRLF：Windows 原始文本不能让后续行偏移漂移。
+    crlf_sibling = (
+        "let body = v_flex()\r\n"
+        "    .overflow_hidden()\r\n"
+        "    .child(\r\n"
+        "        div()\r\n"
+        "            .rounded(px(12.))\r\n"
+        "            .child(\"card\"),\r\n"
+        "    )\r\n"
+        "    .child(img(p));\r\n"
+    )
+    crlf_parent = (
+        "let card = div()\r\n"
+        "    .rounded_t(px(9.))\r\n"
+        "    .overflow_hidden()\r\n"
+        "    .child(img(p));\r\n"
+    )
+    expect("CRLF 深缩进兄弟块不误报", not check_gpui_rounding(crlf_sibling))
+    expect("CRLF 父容器圆角仍能命中漏检", bool(check_gpui_rounding(crlf_parent)))
+
+    # 顶层链括号计数：闭包花括号与索引方括号不能吞掉后续语句。
+    brace_chain = "h_flex().when(ok, |d| { d.child(div()) }).bg(p.subtle); let next = div();"
+    bracket_chain = "h_flex().w(px(colors[0])).bg(p.subtle); let next = div();"
+    brace_top = _top_chain_before_child(brace_chain, 0, len(brace_chain))
+    bracket_top = _top_chain_before_child(bracket_chain, 0, len(bracket_chain))
+    expect(
+        "花括号闭包后顶层链仍按分号截断",
+        ".bg(p.subtle)" in brace_top and "let next" not in brace_top,
+    )
+    expect(
+        "方括号索引后顶层链仍按分号截断",
+        ".bg(p.subtle)" in bracket_top and "let next" not in bracket_top,
+    )
+
+    # 同一行同语句/跨语句双命中只保留一条。
+    content_source = (ROOT / "crates/app/src/ui/content.rs").read_text(encoding="utf-8")
+    content_fallback = content_source.replace(
+        """                        img(path.as_path())
+                            .size_full()
+                            .rounded_t(px(inner_border_radius(10.0, 1.0)))
+                            .object_fit(ObjectFit::Cover)""",
+        """                        img(path.as_path())
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)""",
+        1,
+    )
+    dedup_problems = check_gpui_rounding(content_fallback)
+    dedup_lines = [line for line, _ in dedup_problems]
+    expect(
+        "同行重复告警按行去重",
+        bool(dedup_lines) and len(dedup_lines) == len(set(dedup_lines)),
+        str(dedup_lines),
+    )
+
     expect(
         "真实文件模拟回退 7 项全部拦截",
         not failed_reverts,
