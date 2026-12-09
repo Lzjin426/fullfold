@@ -350,7 +350,12 @@ pub fn insert_summary(
 /// 是否旧版 Quiet（没有 comment 命令）。
 pub fn comment_unsupported(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    lower.contains("unknown command") || lower.contains("no command") || lower.contains("不是有效")
+    lower.contains("unknown command")
+        || lower.contains("no command")
+        || lower.contains("不是有效")
+        // 0.2.5 起引用块批注要求整块处理，带 --quote 会被 bad_args 拒绝。
+        || lower.contains("leave out --quote")
+        || lower.contains("takes comments as a whole")
 }
 
 struct StagedImageDir(PathBuf);
