@@ -416,12 +416,23 @@ pub(crate) struct Editing {
     pub _sub: Subscription,
 }
 
+/// 预览层级：空格快看 / 内嵌详情 / 文章内嵌视频独立全屏。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewMode {
+    QuickLook,
+    Detail,
+    StandaloneVideo,
+}
+
 pub(crate) struct PreviewState {
+    pub mode: PreviewMode,
     pub index: usize,
     pub zoom: f32,
     pub pan: Point<Pixels>,
     pub drag: Option<Point<Pixels>>,
     pub dragged: bool,
+    /// Ctrl/Cmd+0 的「实际大小」状态；false = 适应窗口。
+    pub actual: bool,
     pub anim: Tween,
     pub closing: bool,
     /// 视频预览的播放状态；图片为 `None`。
@@ -678,6 +689,10 @@ pub(crate) struct AppView {
     pub anchor_ix: Option<usize>,
     pub sel_item: Option<(ItemId, Item, Option<Exif>)>,
     pub sel_items: Vec<Item>,
+    /// 图库卡片当前悬停下标；空格无选中时用它回退。
+    pub hovered_gallery_item: Option<usize>,
+    /// 本次空格按下打开快看的时刻；松手 >=300ms 关闭，短按清标记并保留。
+    pub space_hold_opened_at: Option<Instant>,
 
     pub list_handle: VirtualListScrollHandle,
     pub sidebar_w: f32,
@@ -959,6 +974,8 @@ impl AppView {
             anchor_ix: None,
             sel_item: None,
             sel_items: Vec::new(),
+            hovered_gallery_item: None,
+            space_hold_opened_at: None,
             list_handle: VirtualListScrollHandle::new(),
             sidebar_w,
             clip_feed_w,
@@ -1334,6 +1351,8 @@ impl AppView {
         if self.space == AppSpace::Clips && next == AppSpace::Gallery {
             self.queue_reader_image_releases();
         }
+        self.dismiss_preview_immediately();
+        self.hovered_gallery_item = None;
         self.break_view_motion();
         self.space = next;
         // 切空间立刻释放 WebView2 / AVPlayer，不等待空闲计时。
@@ -3124,7 +3143,7 @@ impl AppView {
                     }
                 }
             } else {
-                self.open_any(ix);
+                self.open_detail(ix, cx);
             }
             cx.notify();
             return;
@@ -3189,13 +3208,16 @@ impl AppView {
         if self.items.is_empty() {
             return;
         }
+        self.space_hold_opened_at = None;
         let idx = ix.min(self.items.len() - 1);
         let mut st = PreviewState {
+            mode: PreviewMode::QuickLook,
             index: idx,
             zoom: 1.0,
             pan: point(px(0.), px(0.)),
             drag: None,
             dragged: false,
+            actual: false,
             anim: Tween::new(0.0),
             closing: false,
             video: None,
@@ -3238,6 +3260,56 @@ impl AppView {
         }
     }
 
+    /// 图库双击/Enter/胶片切换进入第 2 层内嵌详情。
+    pub fn open_detail(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.space != AppSpace::Gallery || self.items.is_empty() {
+            return;
+        }
+        let idx = ix.min(self.items.len() - 1);
+        let Some(kind) = self.items.get(idx).map(|item| item.kind) else {
+            return;
+        };
+        if !matches!(kind, ItemKind::Image | ItemKind::Video) {
+            return;
+        }
+        // 从快看切详情时旧视频子窗口必须拆掉，避免两个舞台同时抢 WebView。
+        self.video_webview.destroy();
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_video = None;
+        }
+        self.open_preview(idx);
+        if let Some(ov) = &mut self.overlay {
+            ov.mode = PreviewMode::Detail;
+            ov.actual = false;
+        }
+        self.space_hold_opened_at = None;
+        self.select_index(idx, false, cx);
+    }
+
+    /// 空格快看入口：优先已选，其次悬停；短按保留，长按松手关闭。
+    fn open_quicklook_from_gallery(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.space != AppSpace::Gallery || self.items.is_empty() {
+            return;
+        }
+        let idx = ix.min(self.items.len() - 1);
+        self.open_preview(idx);
+        // 快看与详情共用同一个当前项：空格从悬停卡片进入时，右侧检查器一起跟上。
+        self.select_index(idx, false, cx);
+        self.space_hold_opened_at = Some(Instant::now());
+    }
+
+    /// 立即关闭任何预览层级（切空间/切导航用，不走关闭动画）。
+    pub(crate) fn dismiss_preview_immediately(&mut self) {
+        self.space_hold_opened_at = None;
+        self.video_webview.destroy();
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_video = None;
+        }
+        self.overlay = None;
+    }
+
     /// 灯箱当前展示的图片资源路径；动图永远走静态缩略图。
     fn preview_image_path(&mut self, idx: usize) -> Option<PathBuf> {
         let (id, ext) = {
@@ -3256,6 +3328,24 @@ impl AppView {
     fn release_preview_image(&mut self, idx: usize) {
         if let Some(path) = self.preview_image_path(idx) {
             self.pending_image_releases.push(path);
+        }
+    }
+
+    /// 图库空格/Enter 的目标：优先已选，其次悬停卡片。
+    fn gallery_target_index(&self) -> Option<usize> {
+        self.selection
+            .first()
+            .and_then(|id| self.items.iter().position(|item| &item.id == id))
+            .or(self.hovered_gallery_item)
+            .filter(|ix| *ix < self.items.len())
+    }
+
+    /// Ctrl/Cmd+0：在适应窗口与实际大小之间切换。
+    pub(crate) fn toggle_preview_actual(&mut self) {
+        if let Some(ov) = &mut self.overlay {
+            ov.actual = !ov.actual;
+            ov.zoom = 1.0;
+            ov.pan = point(px(0.), px(0.));
         }
     }
 
@@ -3291,6 +3381,7 @@ impl AppView {
             }
             ov.index = candidate;
             ov.zoom = 1.0;
+            ov.actual = false;
             ov.pan = point(px(0.), px(0.));
             candidate
         } else {
@@ -3339,10 +3430,12 @@ impl AppView {
         let Some(ov) = self.overlay.as_ref() else {
             return;
         };
+        self.space_hold_opened_at = None;
         if ov.video.as_ref().map(|v| v.standalone).unwrap_or(false) {
             return;
         }
         let ov_idx = ov.index;
+        let mode = ov.mode;
         let Some(id) = self.items.get(ov_idx).map(|i| i.id.clone()) else {
             return;
         };
@@ -3370,6 +3463,7 @@ impl AppView {
                 self.open_preview(source);
                 // 预扣：`Msg::Query` 刷新后目标项正好落在 `target`，不会二次偏移。
                 if let Some(ov) = self.overlay.as_mut() {
+                    ov.mode = mode;
                     ov.index = target;
                 }
                 let selected = target.min(self.items.len().saturating_sub(1));
@@ -3381,7 +3475,16 @@ impl AppView {
     }
 
     pub fn close_preview(&mut self) {
-        if let Some(ov) = &mut self.overlay {
+        self.space_hold_opened_at = None;
+        let detail = self
+            .overlay
+            .as_ref()
+            .map(|ov| ov.mode == PreviewMode::Detail)
+            .unwrap_or(false);
+        if detail {
+            // 详情是内嵌工作区，没有浮层动画；立刻恢复图库，避免中间区闪一帧。
+            self.overlay = None;
+        } else if let Some(ov) = &mut self.overlay {
             ov.closing = true;
             let now = Instant::now();
             ov.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
@@ -3474,11 +3577,13 @@ impl AppView {
     pub(crate) fn open_standalone_video(&mut self, path: PathBuf, title: String, cx: &mut Context<Self>) {
         let muted = self.settings.video_muted;
         let mut st = PreviewState {
+            mode: PreviewMode::StandaloneVideo,
             index: 0,
             zoom: 1.0,
             pan: point(px(0.), px(0.)),
             drag: None,
             dragged: false,
+            actual: false,
             anim: Tween::new(0.0),
             closing: false,
             video: Some(VideoPreview::new(title, 0, muted, true)),
@@ -4046,6 +4151,8 @@ impl AppView {
     }
 
     pub fn set_nav(&mut self, nav: NavSel, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_preview_immediately();
+        self.hovered_gallery_item = None;
         self.context_menu = None;
         self.break_view_motion();
         self.nav = nav;
@@ -5051,6 +5158,27 @@ impl AppView {
 
     // ---------- 键盘快捷键 ----------
 
+    fn handle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key != "space" {
+            return;
+        }
+        let action = crate::ui::detail_view::space_release_action(
+            self.space_hold_opened_at.take(),
+            Instant::now(),
+        );
+        // 短按 (<300ms)：清标记，快看留在屏幕上；长按 (>=300ms)：松手立刻回图库。
+        if action == crate::ui::detail_view::SpaceRelease::Close
+            && self
+                .overlay
+                .as_ref()
+                .map(|ov| ov.mode == PreviewMode::QuickLook)
+                .unwrap_or(false)
+        {
+            self.close_preview();
+            cx.notify();
+        }
+    }
+
     fn handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
@@ -5104,8 +5232,9 @@ impl AppView {
             }
         }
 
-        // 0.3 大图/视频预览内快捷键（必须在阅读页之前：预览叠在阅读页之上）
+        // 0.3 预览层级快捷键：QuickLook / Detail / StandaloneVideo 分流。
         if self.overlay.is_some() {
+            let mode = self.overlay.as_ref().map(|ov| ov.mode);
             let video_open = self
                 .overlay
                 .as_ref()
@@ -5124,69 +5253,125 @@ impl AppView {
                     return;
                 }
             }
-            match key {
-                "escape" => self.close_preview(),
-                // 播放中按 Ctrl/⌘+, 或 ?：先拆掉 WebView，再开设置/速查卡（真正遮挡，不穿帮）。
-                "," if cmd => {
-                    self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
-                }
-                "?" => {
-                    self.video_webview.destroy();
-                    self.shortcuts_open = true;
-                    self.shortcut_query.clear();
-                    self.popup = None;
-                    self.context_menu = None;
-                    self.tag_picker_open = false;
-                    self.folder_picker_open = false;
-                }
-                "space" if video_open => self.toggle_video_playback(cx),
-                "space" => self.close_preview(),
-                "left" => self.preview_step(-1, cx),
-                "right" => self.preview_step(1, cx),
-                "0" => {
-                    if let Some(ov) = &mut self.overlay {
-                        ov.zoom = 1.0;
-                        ov.pan = point(px(0.), px(0.));
+            match mode {
+                Some(PreviewMode::Detail) => {
+                    match key {
+                        "escape" => self.close_preview(),
+                        "left" => self.preview_step(-1, cx),
+                        "right" => self.preview_step(1, cx),
+                        "space" if video_open => self.toggle_video_playback(cx),
+                        "f" if !cmd => {
+                            if video_open {
+                                self.toggle_video_muted(cx);
+                            } else if let Some(id) = self
+                                .overlay
+                                .as_ref()
+                                .and_then(|ov| self.items.get(ov.index))
+                                .map(|i| i.id.clone())
+                            {
+                                self.toggle_favorite_for(vec![id], cx);
+                            }
+                        }
+                        "c" if cmd => {
+                            if let Some(id) = self
+                                .overlay
+                                .as_ref()
+                                .and_then(|ov| self.items.get(ov.index))
+                                .map(|i| i.id.clone())
+                            {
+                                self.bg.send(Job::CopyItems(vec![id]));
+                            }
+                        }
+                        "delete" | "backspace" => self.delete_current_preview_item(cx),
+                        "0" if cmd => self.toggle_preview_actual(),
+                        _ => {}
                     }
+                    cx.notify();
+                    return;
                 }
-                "1" => {
-                    if let Some(ov) = &mut self.overlay {
-                        ov.zoom = 2.0;
-                        ov.pan = point(px(0.), px(0.));
+                Some(PreviewMode::QuickLook) => {
+                    match key {
+                        "escape" => self.close_preview(),
+                        "space" if video_open => self.toggle_video_playback(cx),
+                        "space" => self.close_preview(),
+                        "left" => self.preview_step(-1, cx),
+                        "right" => self.preview_step(1, cx),
+                        "enter" | "return" => {
+                            if let Some(ix) = self.overlay.as_ref().map(|ov| ov.index) {
+                                self.open_detail(ix, cx);
+                            }
+                        }
+                        "0" if cmd => self.toggle_preview_actual(),
+                        "0" => {
+                            if let Some(ov) = &mut self.overlay {
+                                ov.zoom = 1.0;
+                                ov.actual = false;
+                                ov.pan = point(px(0.), px(0.));
+                            }
+                        }
+                        "1" => {
+                            if let Some(ov) = &mut self.overlay {
+                                ov.actual = true;
+                                ov.zoom = 1.0;
+                                ov.pan = point(px(0.), px(0.));
+                            }
+                        }
+                        "f" if !cmd => {
+                            if video_open {
+                                self.toggle_video_muted(cx);
+                            } else if let Some(id) = self
+                                .overlay
+                                .as_ref()
+                                .and_then(|ov| self.items.get(ov.index))
+                                .map(|i| i.id.clone())
+                            {
+                                self.toggle_favorite_for(vec![id], cx);
+                            }
+                        }
+                        "c" if cmd => {
+                            if let Some(id) = self
+                                .overlay
+                                .as_ref()
+                                .and_then(|ov| self.items.get(ov.index))
+                                .map(|i| i.id.clone())
+                            {
+                                self.bg.send(Job::CopyItems(vec![id]));
+                            }
+                        }
+                        "delete" | "backspace" => self.delete_current_preview_item(cx),
+                        _ => {}
                     }
+                    cx.notify();
+                    return;
                 }
-                "f" if !cmd => {
-                    if self
-                        .overlay
-                        .as_ref()
-                        .and_then(|ov| ov.video.as_ref())
-                        .is_some()
-                    {
-                        self.toggle_video_muted(cx);
-                    } else if let Some(id) = self
-                        .overlay
-                        .as_ref()
-                        .and_then(|ov| self.items.get(ov.index))
-                        .map(|i| i.id.clone())
-                    {
-                        self.toggle_favorite_for(vec![id], cx);
+                _ => {
+                    // StandaloneVideo：保持既有全屏视频快捷键零回归。
+                    match key {
+                        "escape" => self.close_preview(),
+                        "," if cmd => {
+                            self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+                        }
+                        "?" => {
+                            self.video_webview.destroy();
+                            self.shortcuts_open = true;
+                            self.shortcut_query.clear();
+                            self.popup = None;
+                            self.context_menu = None;
+                            self.tag_picker_open = false;
+                            self.folder_picker_open = false;
+                        }
+                        "space" if video_open => self.toggle_video_playback(cx),
+                        "left" => self.preview_step(-1, cx),
+                        "right" => self.preview_step(1, cx),
+                        "f" if !cmd => self.toggle_video_muted(cx),
+                        "c" if cmd => {}
+                        "delete" | "backspace" => self.delete_current_preview_item(cx),
+                        _ => {}
                     }
+                    cx.notify();
+                    return;
                 }
-                "c" if cmd => {
-                    if let Some(id) = self
-                        .overlay
-                        .as_ref()
-                        .and_then(|ov| self.items.get(ov.index))
-                        .map(|i| i.id.clone())
-                    {
-                        self.bg.send(Job::CopyItems(vec![id]));
-                    }
-                }
-                "delete" | "backspace" => self.delete_current_preview_item(cx),
-                _ => {}
             }
-            cx.notify();
-            return;
         }
 
         // 0.4 阅读页叠层快捷键
@@ -5351,6 +5536,33 @@ impl AppView {
             return;
         }
 
+        // 5.7 图库空格：优先已选，其次当前悬停卡片；短按/长按由 key_up 收尾。
+        if self.space == AppSpace::Gallery
+            && key == "space"
+            && self.overlay.is_none()
+            && !ev.is_held
+            && !cmd
+            && !mods.shift
+            && !mods.alt
+        {
+            let selected = self
+                .selection
+                .first()
+                .and_then(|id| self.items.iter().position(|item| &item.id == id));
+            if let crate::ui::detail_view::SpacePress::Open(ix) =
+                crate::ui::detail_view::space_press_action(
+                    None,
+                    selected,
+                    self.hovered_gallery_item,
+                    self.items.len(),
+                )
+            {
+                self.open_quicklook_from_gallery(ix, cx);
+                cx.notify();
+            }
+            return;
+        }
+
         // 6. 画廊主视图快捷键
         match key {
             "escape" => {
@@ -5385,8 +5597,26 @@ impl AppView {
                     self.clear_search(window, cx);
                 }
             }
-            "space" | "enter" | "return" => {
+            "space" if self.space == AppSpace::Clips => {
                 if let Some(ix) = self
+                    .selection
+                    .first()
+                    .and_then(|id| self.items.iter().position(|i| &i.id == id))
+                {
+                    self.open_any(ix);
+                } else if !self.items.is_empty() {
+                    self.select_index(0, false, cx);
+                    self.open_any(0);
+                }
+            }
+            "enter" | "return" => {
+                if self.space == AppSpace::Gallery {
+                    if let Some(ix) = self.gallery_target_index() {
+                        self.open_detail(ix, cx);
+                    } else if !self.items.is_empty() {
+                        self.open_detail(0, cx);
+                    }
+                } else if let Some(ix) = self
                     .selection
                     .first()
                     .and_then(|id| self.items.iter().position(|i| &i.id == id))
@@ -5799,6 +6029,9 @@ impl Render for AppView {
             )
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_key(ev, window, cx);
+            }))
+            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| {
+                this.handle_key_up(ev, cx);
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
                 let p = paths.paths().to_vec();

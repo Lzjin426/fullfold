@@ -29,30 +29,31 @@ impl AppView {
     // ---------- 高清空格大图预览 ----------
 
     pub fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        // 视频预览走独立叠层（同一套淡入淡出与关闭动画）。
-        if self
-            .overlay
-            .as_ref()
-            .and_then(|ov| ov.video.as_ref())
-            .is_some()
-        {
+        let mode = self.overlay.as_ref()?.mode;
+        if mode == crate::PreviewMode::Detail {
+            // 详情是内嵌工作区，由 content.rs 渲染，不是全窗浮层。
+            return None;
+        }
+        if mode == crate::PreviewMode::StandaloneVideo {
             return self.render_video_overlay(window.scale_factor(), cx);
         }
         let now = Instant::now();
-        let (prog, index, zoom, pan) = {
+        let (prog, index, zoom, pan, actual) = {
             let ov = self.overlay.as_ref()?;
             (
                 ov.anim.value(now).clamp(0.0, 1.0),
                 ov.index,
                 ov.zoom,
                 ov.pan,
+                ov.actual,
             )
         };
-        let frame = overlay_frame(prog);
         let p = self.palette;
         let item = self.items.get(index)?.clone();
         let total = self.items.len();
-
+        let is_video = item.kind == crate::api::ItemKind::Video;
+        let title = item.title.clone();
+        let counter = format!("{} / {}", index + 1, total);
         let c0 = item
             .palette
             .first()
@@ -60,368 +61,417 @@ impl AppView {
             .unwrap_or(p.subtle);
         let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
 
-        // 双边视口约束适配（绝不截断长图/超宽图，也不溢出上下顶底栏）
-        let max_w = (self.viewport_w - 132.0).max(240.0);
-        let max_h = (self.viewport_h - 136.0).max(200.0);
-        let img_w = item.width.max(1) as f32;
-        let img_h = item.height.max(1) as f32;
-        let fit_scale = (max_w / img_w).min(max_h / img_h);
-        let block_w = (img_w * fit_scale * zoom).clamp(80.0, 6000.0);
-        let block_h = (img_h * fit_scale * zoom).clamp(80.0, 6000.0);
+        // 先按视口取 76%×84%，再受 960px 上限和窗口安全边距约束；不用 clamp，
+        // 避免极窄/极矮窗口出现 min > max 的 panic。
+        let card_w = (self.viewport_w * 0.76)
+            .min(960.0)
+            .max(320.0)
+            .min((self.viewport_w - 24.0).max(240.0));
+        let card_h = (self.viewport_h * 0.84)
+            .max(200.0)
+            .min((self.viewport_h - 32.0).max(200.0));
+        let header_h = 44.0;
+        let body_h = (card_h - header_h).max(120.0);
+        let card_x = (self.viewport_w - card_w) * 0.5;
+        let card_y = (self.viewport_h - card_h) * 0.5;
 
-        // 静态图优先加载库内无损原图，未就绪时回退 1024px 缩略图；
-        // 动图（GIF/WebP/APNG）只用静态首帧缩略图，避免 GPUI 全帧解码吃掉数百 MB。
-        let display_path = if crate::is_animated_ext(&item.ext) {
+        let image_path = if is_video {
+            None
+        } else if crate::is_animated_ext(&item.ext) {
             self.thumb_for(&item.id, 1024)
         } else {
             self.original_for_preview(&item.id)
                 .or_else(|| self.thumb_for(&item.id, 1024))
         };
-
-        let counter = format!("{} / {}", index + 1, total);
-        let zoom_pct = format!("{}%", (zoom * 100.0).round() as u32);
-        let filename = item.title.clone();
-        let dims = format!("{} × {}", item.width, item.height);
-        let fav = item.favorite;
-        let item_id_fav = item.id.clone();
-        let item_id_copy = item.id.clone();
-        let item_id_finder = item.id.clone();
-        let item_id_del = item.id.clone();
-
-        let prev_key = "ov:prev";
+        let fit_label = if actual {
+            "适应窗口 (Ctrl+0)"
+        } else {
+            "实际大小 (Ctrl+0)"
+        };
+        let fit_label = if cfg!(target_os = "macos") {
+            fit_label.replace("Ctrl+0", "⌘0")
+        } else {
+            fit_label.to_string()
+        };
+        let zoom_pct = if actual {
+            100
+        } else {
+            (zoom * 100.0).round().max(1.0) as u32
+        };
+        let close_key = "ql:close";
+        let expand_key = "ql:expand";
+        let prev_key = "ql:prev";
+        let next_key = "ql:next";
+        let close_hover = self.hover_value(close_key);
+        let expand_hover = self.hover_value(expand_key);
         let prev_hover = self.hover_value(prev_key);
-        let next_key = "ov:next";
         let next_hover = self.hover_value(next_key);
 
+        let header = h_flex()
+            .flex_shrink_0()
+            .h(px(header_h))
+            .px(px(12.))
+            .gap(px(6.))
+            .items_center()
+            .justify_between()
+            .bg(p.raised)
+            .border_b_1()
+            .border_color(p.divider)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(title.clone()),
+            )
+            .child(
+                h_flex()
+                    .gap(px(3.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_tertiary)
+                            .mr(px(3.))
+                            .child(counter.clone()),
+                    )
+                    .when(!is_video, |d| {
+                        d.child(self.quicklook_icon_button("ql:zoom-out", IconName::ZoomOut, self.hover_value("ql:zoom-out"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(ov) = &mut this.overlay {
+                                ov.actual = false;
+                                ov.zoom = (ov.zoom * 0.9).clamp(0.25, 4.0);
+                            }
+                            cx.notify();
+                        })))
+                        .child(
+                            div()
+                                .id("ql:zoom-pill")
+                                .h(px(24.))
+                                .px(px(6.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(p.text_secondary)
+                                .child(format!("{zoom_pct}%"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(ov) = &mut this.overlay {
+                                        ov.actual = false;
+                                        ov.zoom = 1.0;
+                                        ov.pan = point(px(0.), px(0.));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(self.quicklook_icon_button("ql:zoom-in", IconName::ZoomIn, self.hover_value("ql:zoom-in"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(ov) = &mut this.overlay {
+                                ov.actual = false;
+                                ov.zoom = (ov.zoom * 1.1).clamp(0.25, 4.0);
+                            }
+                            cx.notify();
+                        })))
+                    })
+                    .child(
+                        div()
+                            .id("ql:fit")
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(p.text_secondary)
+                            .child(fit_label)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_preview_actual();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap(px(2.))
+                    .items_center()
+                    .child(
+                        self.quicklook_icon_button(expand_key, IconName::Expand, expand_hover, cx)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(ix) = this.overlay.as_ref().map(|ov| ov.index) {
+                                    this.open_detail(ix, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        self.quicklook_icon_button(close_key, IconName::X, close_hover, cx)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_preview();
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        let body_bg = if p.is_dark {
+            mix(p.canvas, p.raised, 0.55)
+        } else {
+            p.canvas
+        };
+        let mut body = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_hidden()
+            .bg(body_bg)
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                if let Some(ov) = &mut this.overlay {
+                    let dy = match ev.delta {
+                        ScrollDelta::Lines(d) => d.y,
+                        ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
+                    };
+                    ov.actual = false;
+                    ov.zoom = (ov.zoom * (1.0 + dy * 0.08)).clamp(0.25, 4.0);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    if let Some(ov) = &mut this.overlay {
+                        ov.drag = Some(ev.position);
+                        ov.dragged = false;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if let Some(ov) = &mut this.overlay {
+                    if let Some(last) = ov.drag {
+                        let dx = ev.position.x - last.x;
+                        let dy = ev.position.y - last.y;
+                        if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
+                            ov.dragged = true;
+                        }
+                        ov.pan = point(ov.pan.x + dx, ov.pan.y + dy);
+                        ov.drag = Some(ev.position);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if let Some(ov) = &mut this.overlay {
+                        ov.drag = None;
+                    }
+                    cx.notify();
+                }),
+            );
+
+        if is_video {
+            let pad = 12.0;
+            let stage_w = (card_w - pad * 2.0).max(120.0);
+            let stage_h = (body_h - pad * 2.0).max(100.0);
+            let aspect = (item.width.max(1) as f32 / item.height.max(1) as f32).clamp(0.2, 5.0);
+            let mut block_w = stage_w;
+            let mut block_h = block_w / aspect;
+            if block_h > stage_h {
+                block_h = stage_h;
+                block_w = block_h * aspect;
+            }
+            // 舞台在卡片 body 内按局部坐标摆放；原生子 WebView 需要整窗坐标。
+            let stage_x = pad + (stage_w - block_w) * 0.5;
+            let stage_y = pad + (stage_h - block_h) * 0.5;
+            body = body.child(
+                self.render_gallery_video_stage(
+                    stage_x,
+                    stage_y,
+                    card_x + stage_x,
+                    card_y + header_h + stage_y,
+                    block_w,
+                    block_h,
+                    window.scale_factor(),
+                    cx,
+                )
+                .unwrap_or_else(|| div().into_any_element()),
+            );
+        } else {
+            let max_w = (card_w - 24.0).max(120.0);
+            let max_h = (body_h - 24.0).max(100.0);
+            let img_w = item.width.max(1) as f32;
+            let img_h = item.height.max(1) as f32;
+            let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
+            let scale = if actual { 1.0 } else { fit * zoom };
+            let block_w = (img_w * scale).max(40.0);
+            let block_h = (img_h * scale).max(40.0);
+            let mut image_box = div()
+                .id("ql:img")
+                .relative()
+                .w(px(block_w))
+                .h(px(block_h))
+                .ml(pan.x)
+                .mt(pan.y)
+                .rounded(px(8.))
+                .bg(mix(c0, c1, 0.25))
+                .overflow_hidden()
+                .shadow(popup_shadow(p.is_dark))
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count() >= 2 {
+                        if let Some(ov) = &mut this.overlay {
+                            ov.zoom = if (ov.zoom - 1.0).abs() < 0.15 {
+                                2.0
+                            } else {
+                                1.0
+                            };
+                            ov.actual = false;
+                            ov.pan = point(px(0.), px(0.));
+                        }
+                        cx.notify();
+                    }
+                }));
+            if let Some(path) = image_path {
+                image_box = image_box.child(
+                    img(path.as_path())
+                        .size_full()
+                        .rounded(px(8.))
+                        .object_fit(ObjectFit::Contain)
+                        .image_cache(&self.image_cache),
+                );
+            } else {
+                image_box = image_box.child(
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_tertiary)
+                                .child("正在加载原图…"),
+                        ),
+                );
+            }
+            body = body.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(image_box),
+            );
+        }
+
+        body = body
+            .child(
+                div()
+                    .absolute()
+                    .left(px(12.))
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        self.quicklook_icon_button(prev_key, IconName::ChevronLeft, prev_hover, cx)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.preview_step(-1, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(px(12.))
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        self.quicklook_icon_button(next_key, IconName::ChevronRight, next_hover, cx)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.preview_step(1, cx);
+                            })),
+                    ),
+            );
+
+        let card = v_flex()
+            .id("ql:card")
+            .w(px(card_w))
+            .h(px(card_h))
+            .rounded(px(16.))
+            .overflow_hidden()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(body);
+
+        let alpha = crate::motion::overlay_frame(prog).alpha;
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .occlude()
-                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                    let dy = match ev.delta {
-                        ScrollDelta::Lines(d) => d.y,
-                        ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
-                    };
-                    if let Some(ov) = &mut this.overlay {
-                        ov.zoom = (ov.zoom * (1.0 + dy * 0.08)).clamp(0.25, 8.0);
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                        if let Some(ov) = &mut this.overlay {
-                            ov.drag = Some(ev.position);
-                            ov.dragged = false;
-                        }
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                    if let Some(ov) = &mut this.overlay {
-                        if let Some(last) = ov.drag {
-                            let dx = ev.position.x - last.x;
-                            let dy = ev.position.y - last.y;
-                            if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
-                                ov.dragged = true;
-                            }
-                            ov.pan = point(ov.pan.x + dx, ov.pan.y + dy);
-                            ov.drag = Some(ev.position);
-                            cx.notify();
-                        }
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        if let Some(ov) = &mut this.overlay {
-                            ov.drag = None;
-                        }
-                        cx.notify();
-                    }),
-                )
                 .child(
                     div()
+                        .id("ql:scrim")
                         .absolute()
                         .inset_0()
-                        .bg(hsla(0., 0., 0.04, 0.92 * frame.alpha)),
-                )
-                .child(
-                    v_flex()
-                        .relative()
-                        .size_full()
-                        .opacity(frame.alpha)
-                        .pt(px(frame.translate_y))
-                        // 顶栏（文件名/尺寸 + 快捷操作：缩放还原/收藏/复制/Finder/删除/关闭）
-                        .child(
-                            h_flex()
-                                .h(px(56.))
-                                // macOS 原生红绿灯在左上角（x=16，宽 52），顶栏内容让出安全区。
-                                .pl(px(if cfg!(target_os = "macos") {
-                                    crate::MAC_TRAFFIC_LIGHT_SAFE_W
-                                } else {
-                                    20.
-                                }))
-                                .pr(px(20.))
-                                .items_center()
-                                .justify_between()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(
-                                    h_flex()
-                                        .gap(px(10.))
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_size(px(13.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(hsla(0., 0., 0.94, 1.))
-                                                .child(filename),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(hsla(0., 0., 0.60, 1.))
-                                                .child(dims),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap(px(6.))
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .id("ov:zoom")
-                                                .h(px(28.))
-                                                .px(px(10.))
-                                                .rounded(px(14.))
-                                                .bg(hsla(0., 0., 1., 0.10))
-                                                .flex()
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .text_size(px(11.5))
-                                                .text_color(hsla(0., 0., 0.90, 1.))
-                                                .child(zoom_pct)
-                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                    if let Some(ov) = &mut this.overlay {
-                                                        ov.zoom = 1.0;
-                                                        ov.pan = point(px(0.), px(0.));
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            self.overlay_icon_button_tinted(
-                                                "ov:fav",
-                                                IconName::Star,
-                                                if fav {
-                                                    rgb(0xF59E0B).into()
-                                                } else {
-                                                    hsla(0., 0., 0.92, 1.)
-                                                },
-                                                cx,
-                                            )
-                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                                this.toggle_favorite_for(
-                                                    vec![item_id_fav.clone()],
-                                                    cx,
-                                                );
-                                            })),
-                                        )
-                                        .child(
-                                            self.overlay_icon_button("ov:copy", IconName::Copy, cx)
-                                                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                                                    this.bg.send(Job::CopyItems(vec![
-                                                        item_id_copy.clone(),
-                                                    ]));
-                                                })),
-                                        )
-                                        .child(
-                                            self.overlay_icon_button(
-                                                "ov:finder",
-                                                IconName::FolderOpen,
-                                                cx,
-                                            )
-                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                                                this.bg.send(Job::RevealInFinder(
-                                                    item_id_finder.clone(),
-                                                ));
-                                            })),
-                                        )
-                                        .child(
-                                            self.overlay_icon_button("ov:del", IconName::Trash, cx)
-                                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                                    if this.nav == NavSel::Trash {
-                                                        this.close_preview();
-                                                        this.open_confirm_purge_dialog(
-                                                            vec![item_id_del.clone()],
-                                                            cx,
-                                                        );
-                                                    } else {
-                                                        if this.items.len() <= 1 {
-                                                            this.close_preview();
-                                                        } else if let Some(ov) = &mut this.overlay {
-                                                            if ov.index + 1 >= this.items.len() {
-                                                                ov.index = ov.index.saturating_sub(1);
-                                                            }
-                                                            ov.zoom = 1.0;
-                                                            ov.pan = point(px(0.), px(0.));
-                                                        }
-                                                        this.trash_items(
-                                                            vec![item_id_del.clone()],
-                                                            cx,
-                                                        );
-                                                    }
-                                                })),
-                                        )
-                                        .child(
-                                            self.overlay_icon_button("ov:close", IconName::X, cx)
-                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                    this.close_preview();
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                ),
-                        )
-                        // 主图区（点击背景无拖动时关闭预览；双击图片 1x <-> 2x 缩放）
-                        .child(
-                            div()
-                                .id("ov:stage")
-                                .relative()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .overflow_hidden()
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    let dragged = this
-                                        .overlay
-                                        .as_ref()
-                                        .map(|ov| ov.dragged)
-                                        .unwrap_or(false);
-                                    if !dragged {
-                                        this.close_preview();
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(
-                                    div()
-                                        .id("ov:img")
-                                        .ml(pan.x)
-                                        .mt(pan.y)
-                                        .w(px(block_w))
-                                        .h(px(block_h))
-                                        .rounded(px(8.))
-                                        .bg(mix(c0, c1, 0.25))
-                                        .overflow_hidden()
-                                        .shadow(popup_shadow(true))
-                                        .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            if ev.click_count() >= 2 {
-                                                if let Some(ov) = &mut this.overlay {
-                                                    ov.zoom = if (ov.zoom - 1.0).abs() < 0.15 {
-                                                        2.0
-                                                    } else {
-                                                        1.0
-                                                    };
-                                                    ov.pan = point(px(0.), px(0.));
-                                                }
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .children(display_path.map(|path| {
-                                            img(path.as_path())
-                                                .size_full()
-                                                .rounded(px(8.))
-                                                .object_fit(ObjectFit::Contain)
-                                                .image_cache(&self.image_cache)
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(18.))
-                                        .top(px(0.))
-                                        .bottom(px(0.))
-                                        .flex()
-                                        .items_center()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .child(
-                                            self.overlay_nav_button(
-                                                prev_key,
-                                                prev_hover,
-                                                IconName::ChevronLeft,
-                                            )
-                                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                                this.set_hover_target(
-                                                    "ov:prev",
-                                                    if *h { 1. } else { 0. },
-                                                );
-                                                cx.notify();
-                                            }))
-                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.preview_step(-1, cx);
-                                            })),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .right(px(18.))
-                                        .top(px(0.))
-                                        .bottom(px(0.))
-                                        .flex()
-                                        .items_center()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .child(
-                                            self.overlay_nav_button(
-                                                next_key,
-                                                next_hover,
-                                                IconName::ChevronRight,
-                                            )
-                                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                                this.set_hover_target(
-                                                    "ov:next",
-                                                    if *h { 1. } else { 0. },
-                                                );
-                                                cx.notify();
-                                            }))
-                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.preview_step(1, cx);
-                                            })),
-                                        ),
-                                ),
-                        )
-                        // 底栏
-                        .child(
-                            v_flex()
-                                .h(px(56.))
-                                .items_center()
-                                .justify_center()
-                                .gap(px(2.))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(hsla(0., 0., 0.85, 1.))
-                                        .child(counter),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(hsla(0., 0., 0.55, 1.))
-                                        .child("← → 翻页 · F 收藏 · Cmd+C 复制 · Del 删除 · 双击/0 缩放 · 空格/点背景关闭"),
-                                ),
-                        ),
+                        .bg(hsla(
+                            240. / 360.,
+                            0.10,
+                            0.06,
+                            if p.is_dark { 0.56 } else { 0.28 } * alpha,
+                        ))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.close_preview();
+                            cx.notify();
+                        }))
+                        .child(card),
                 ),
         )
+    }
+
+    fn quicklook_icon_button(
+        &self,
+        key: &'static str,
+        icon: IconName,
+        hover: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        div()
+            .id(key)
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(7.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(alpha_mul(p.hover, hover))
+            .child(icon_el(icon, 14., p.text_secondary))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
     }
 
     pub(crate) fn overlay_icon_button(
@@ -459,20 +509,6 @@ impl AppView {
                     cx.notify();
                 }
             }))
-    }
-
-    fn overlay_nav_button(&self, key: &str, hover: f32, icon: IconName) -> Stateful<Div> {
-        div()
-            .id(key.to_string())
-            .w(px(38.))
-            .h(px(38.))
-            .rounded(px(19.))
-            .bg(hsla(0., 0., 1., 0.10 + 0.12 * hover))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon_el(icon, 19., hsla(0., 0., 0.94, 1.)))
     }
 
     // ---------- 文章阅读页（叠层） ----------

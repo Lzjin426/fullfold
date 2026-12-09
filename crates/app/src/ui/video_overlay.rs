@@ -38,6 +38,160 @@ impl AppView {
             .unwrap_or(false)
     }
 
+    /// 图库视频舞台：QuickLook / Detail 共用。坐标是窗口逻辑坐标，
+    /// 这里负责回填 `video_viewport`，原生子 WebView 由 `sync_video_webview` 跟随。
+    pub(crate) fn render_gallery_video_stage(
+        &mut self,
+        left: f32,
+        top: f32,
+        viewport_x: f32,
+        viewport_y: f32,
+        block_w: f32,
+        block_h: f32,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (index, standalone, error, has_path) = {
+            let ov = self.overlay.as_ref()?;
+            let video = ov.video.as_ref()?;
+            (
+                ov.index,
+                video.standalone,
+                video.error.clone(),
+                video.path.is_some(),
+            )
+        };
+        let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        };
+        self.video_viewport
+            .set((viewport_x, viewport_y, block_w, block_h, scale));
+        let poster = if standalone {
+            None
+        } else {
+            let id = self.items.get(index).map(|item| item.id.clone());
+            id.and_then(|id| self.thumb_for(&id, 1024))
+        };
+        let fallback = error.is_some();
+        let fallback_text = error.unwrap_or_default();
+        let mut stage = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(block_w))
+            .h(px(block_h))
+            .rounded(px(10.))
+            .bg(hsla(240. / 360., 0.10, 0.04, 1.))
+            .overflow_hidden()
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.45),
+                offset: point(px(0.), px(12.)),
+                blur_radius: px(36.),
+                spread_radius: px(0.),
+                inset: false,
+            }]);
+        #[cfg(target_os = "macos")]
+        if let Some(frame) = self.mac_video.as_mut().and_then(|player| player.current_frame()) {
+            stage = stage.child(
+                surface(frame)
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(path) = poster {
+            stage = stage.child(
+                img(path.as_path())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .opacity(0.55)
+                    .image_cache(&self.image_cache),
+            );
+        }
+        if !fallback && !has_path {
+            stage = stage.child(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .bg(hsla(0., 0., 0.02, 0.55))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(hsla(0., 0., 1., 0.78))
+                            .child("正在准备视频…"),
+                    ),
+            );
+        }
+        if fallback {
+            stage = stage.child(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .bg(hsla(0., 0., 0.02, 0.72))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(hsla(0., 0., 1., 0.92))
+                            .child("当前编码暂不支持软件内直接播放"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(hsla(0., 0., 1., 0.55))
+                            .child(fallback_text.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("video:system")
+                            .mt(px(2.))
+                            .h(px(30.))
+                            .px(px(12.))
+                            .rounded(px(8.))
+                            .bg(hsla(0., 0., 1., 0.12))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .text_color(hsla(0., 0., 1., 0.92))
+                            .child("用系统播放器打开")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                                if let Some(video) =
+                                    this.overlay.as_ref().and_then(|ov| ov.video.as_ref())
+                                {
+                                    if let Some(path) = video.path.clone() {
+                                        this.bg.send(crate::bg::Job::OpenPath(path));
+                                    }
+                                }
+                            })),
+                    ),
+            );
+        }
+        Some(
+            stage
+                .id("video:stage")
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if !this.video_has_error() {
+                        this.toggle_video_playback(cx);
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn render_video_overlay(
         &mut self,
         scale_factor: f32,
