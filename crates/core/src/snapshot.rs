@@ -825,6 +825,39 @@ body { margin: 0; font-family: "Noto Serif SC", serif; }
     }
 
     #[test]
+    fn wechat_snapshot_images_are_rewritten_to_local_files() {
+        // 公众号快照：正文图与封面都来自 mmbiz.qpic.cn，HTML 里查询参数是 &amp; 转义。
+        // 桌面端必须把它们全部改写成 files/ 下的本地相对路径，离线打开才不裂图。
+        let html = r#"<!doctype html><html><head><meta charset="utf-8"><title>公众号文章</title></head>
+<body><div id="img-content"><div id="js_content" style="visibility: hidden; opacity: 0;">
+<p>正文</p>
+<img src="https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&amp;tp=webp&amp;wxfrom=5">
+<img src="https://mmbiz.qpic.cn/mmbiz_png/def/0?wx_fmt=png&amp;from=appmsg" data-src="https://mmbiz.qpic.cn/mmbiz_png/def/0?wx_fmt=png&amp;from=appmsg">
+<img src="https://mmbiz.qpic.cn/mmbiz_jpg/notdownloaded/640?wx_fmt=jpeg">
+</div></div><script>window.__wx=1</script></body></html>"#;
+        let out = sanitize(
+            html,
+            "https://mp.weixin.qq.com/s/AbCdEf",
+            &map(&[
+                (
+                    "https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&tp=webp&wxfrom=5",
+                    "files/inline/aaaa1111.jpg",
+                ),
+                (
+                    "https://mmbiz.qpic.cn/mmbiz_png/def/0?wx_fmt=png&from=appmsg",
+                    "files/inline/bbbb2222.png",
+                ),
+            ]),
+        );
+        assert!(out.contains(r#"src="inline/aaaa1111.jpg""#), "{out}");
+        assert!(out.contains(r#"src="inline/bbbb2222.png""#), "{out}");
+        // 没下载成功的图保留原地址，绝不改写成空 src。
+        assert!(out.contains("mmbiz_jpg/notdownloaded/640"), "{out}");
+        assert!(!out.contains("&amp;wx_fmt"), "实体必须先解码再匹配：{out}");
+        assert!(!out.contains("<script"), "{out}");
+    }
+
+    #[test]
     fn script_text_with_fake_tags_does_not_eat_body() {
         let html = r#"<html><body><script>var s = "<script>"; var t = '<script>';</script><p>正文保留</p><iframe><iframe></iframe></iframe><p>尾部保留</p></body></html>"#;
         let out = sanitize(html, "https://e.test/", &HashMap::new());

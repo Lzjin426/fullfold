@@ -58,6 +58,20 @@ fn host_matches(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
+/// 微信图床/头像白名单：只认明确子域，`evil-mmbiz.qpic.cn` 之类冒名域名不借公众号 Referer。
+const WECHAT_IMAGE_HOSTS: &[&str] = &[
+    "mmbiz.qpic.cn",
+    "mmecoa.qpic.cn",
+    "mmsns.qpic.cn",
+    "mmbiz.qlogo.cn",
+    "wx.qlogo.cn",
+    "res.wx.qq.com",
+];
+
+fn is_wechat_image_host(host: &str) -> bool {
+    WECHAT_IMAGE_HOSTS.iter().any(|domain| host == *domain)
+}
+
 /// 防盗链图床的 Referer 兜底：来源页是 b23.tv / t.bilibili.com / 空值时，
 /// 仍给图床一个可用的主站 Referer，避免回退下载 403。
 pub(crate) fn effective_referer(image_url: &str, page_referer: Option<&str>) -> Option<String> {
@@ -72,7 +86,7 @@ pub(crate) fn effective_referer(image_url: &str, page_referer: Option<&str>) -> 
             Some("https://www.bilibili.com/")
         } else if host_matches(&host, "xhscdn.com") || host_matches(&host, "xiaohongshu.com") {
             Some("https://www.xiaohongshu.com/")
-        } else if host_matches(&host, "qpic.cn") || host_matches(&host, "qlogo.cn") {
+        } else if is_wechat_image_host(&host) {
             Some("https://mp.weixin.qq.com/")
         } else if host_matches(&host, "zhimg.com") {
             Some("https://www.zhihu.com/")
@@ -269,6 +283,31 @@ mod referer_tests {
             effective_referer("https://sns-img-qc.xhscdn.com/a.jpg", None).as_deref(),
             Some("https://www.xiaohongshu.com/")
         );
+    }
+
+    #[test]
+    fn wechat_image_hosts_use_the_public_account_referer() {
+        for url in [
+            "https://mmbiz.qpic.cn/mmbiz_jpg/a/0?wx_fmt=jpeg",
+            "https://mmecoa.qpic.cn/mmbiz_png/b/0",
+            "https://mmsns.qpic.cn/mmsns/c/0",
+            "https://mmbiz.qlogo.cn/mmbiz/d/0",
+            "https://wx.qlogo.cn/mmhead/e/0",
+            "https://res.wx.qq.com/zh_CN/htmledition/images/f.png",
+        ] {
+            assert_eq!(
+                effective_referer(url, None).as_deref(),
+                Some("https://mp.weixin.qq.com/"),
+                "{url}"
+            );
+        }
+        // 冒名子域不享受公众号 Referer
+        assert_eq!(
+            effective_referer("https://evil-mmbiz.qpic.cn/a.jpg", Some("https://example.com/post"))
+                .as_deref(),
+            Some("https://example.com/post")
+        );
+        assert_eq!(effective_referer("https://evil-qlogo.cn/a.jpg", None), None);
     }
 
     #[test]

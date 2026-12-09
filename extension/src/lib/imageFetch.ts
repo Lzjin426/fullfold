@@ -16,13 +16,28 @@ export function hostMatches(host: string, domain: string): boolean {
   return value === suffix || value.endsWith(`.${suffix}`);
 }
 
+/** 微信图床/头像白名单：只认明确子域，`evil-mmbiz.qpic.cn` 之类冒名域名一律不放行。 */
+export const WECHAT_IMAGE_HOSTS = [
+  'mmbiz.qpic.cn',
+  'mmecoa.qpic.cn',
+  'mmsns.qpic.cn',
+  'mmbiz.qlogo.cn',
+  'wx.qlogo.cn',
+  'res.wx.qq.com',
+] as const;
+
+export function isWechatImageHost(host: string): boolean {
+  const value = host.toLowerCase();
+  return WECHAT_IMAGE_HOSTS.some((domain) => value === domain);
+}
+
 /**
  * 为已知防盗链图床选择正确的 Referer，其余默认使用当前页面 URL。
  */
 export function refererForImage(imageUrl: string, pageUrl: string): string {
   try {
     const host = new URL(imageUrl).hostname.toLowerCase();
-    if (hostMatches(host, 'qpic.cn') || hostMatches(host, 'qlogo.cn')) {
+    if (isWechatImageHost(host)) {
       return 'https://mp.weixin.qq.com/';
     }
     if (hostMatches(host, 'twimg.com')) {
@@ -57,6 +72,16 @@ export function upgradeImageUrl(rawUrl: string): string {
   try {
     const normalized = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl;
     const u = new URL(normalized);
+    // 微信图床：只在有明确非 webp 的 wx_fmt 时去掉强制 webp；签名参数原样保留。
+    // 正文、快照与下载映射共用这一个入口，同一张图只下载一次。
+    if (isWechatImageHost(u.hostname)) {
+      u.protocol = 'https:';
+      const format = (u.searchParams.get('wx_fmt') ?? '').toLowerCase();
+      if (format === 'jpeg' || format === 'jpg' || format === 'png' || format === 'gif') {
+        u.searchParams.delete('tp');
+      }
+      return u.href;
+    }
     if (u.hostname.endsWith('twimg.com') && u.pathname.startsWith('/media/')) {
       const name = u.searchParams.get('name');
       if (!name || name !== 'orig') {
@@ -87,6 +112,25 @@ export function upgradeImageUrl(rawUrl: string): string {
     // ignore
   }
   return rawUrl;
+}
+
+/**
+ * 微信图床：升级时只去掉了强制 webp；若原图 404，退回带 `tp=webp` 的地址。
+ * 反过来不加参数，避免给签名链接引入新参数。
+ */
+export function wechatFallbackUrls(rawUrl: string): string[] {
+  try {
+    const u = new URL(rawUrl);
+    if (!isWechatImageHost(u.hostname)) return [];
+    const format = (u.searchParams.get('wx_fmt') ?? '').toLowerCase();
+    if (format !== 'jpeg' && format !== 'jpg' && format !== 'png' && format !== 'gif') return [];
+    if (u.searchParams.has('tp')) return [];
+    const next = new URL(u.href);
+    next.searchParams.set('tp', 'webp');
+    return [next.href];
+  } catch {
+    return [];
+  }
 }
 
 /** Unsplash 普通图（无签名）超 12MB / 403 / 413 时的无裁切 4K 重试候选。 */
@@ -264,7 +308,7 @@ async function fetchOneImageDataUrlOnce(url: string): Promise<string | null> {
 async function fetchOneImageDataUrl(url: string): Promise<string | null> {
   const first = await fetchOneImageDataUrlOnce(url);
   if (first) return first;
-  for (const fallback of unsplashFallbackUrls(url)) {
+  for (const fallback of [...wechatFallbackUrls(url), ...unsplashFallbackUrls(url)]) {
     const retry = await fetchOneImageDataUrlOnce(fallback);
     if (retry) return retry;
   }
@@ -279,7 +323,9 @@ export async function installPreviewRefererRules(): Promise<void> {
     ['biliimg.com', 'https://www.bilibili.com/'],
     ['xhscdn.com', 'https://www.xiaohongshu.com/'],
     ['xiaohongshu.com', 'https://www.xiaohongshu.com/'],
-    ['qpic.cn', 'https://mp.weixin.qq.com/'],
+    ...WECHAT_IMAGE_HOSTS.map(
+      (domain): [string, string] => [domain, 'https://mp.weixin.qq.com/'],
+    ),
   ];
   const removeRuleIds = Array.from(
     { length: PREVIEW_RULE_MAX_ID - PREVIEW_RULE_BASE_ID + 1 },

@@ -10,6 +10,8 @@
  */
 
 import { upgradeImageUrl } from './imageFetch';
+import { sanitizeWechatSnapshot } from './sites/wechatSnapshot';
+import { isWechatUrl } from './sites/wechatUrl';
 
 export interface SnapshotDocument {
   html: string;
@@ -56,9 +58,12 @@ function absoluteUrl(value: string | null | undefined, base: string): string | n
   }
 }
 
+/** 懒加载占位图：微信未进入视口时 `src/currentSrc` 就是这类 data: 占位，不能盖掉真实 `data-src`。 */
+const PLACEHOLDER_SRC_RE = /^(data:image\/(svg|gif)|about:blank)/i;
+
 function lazySource(img: Element): string {
   const current = (img.getAttribute('src') ?? '').trim();
-  if (current && !/^(data:image\/(svg|gif)|about:blank)/i.test(current)) return current;
+  if (current && !PLACEHOLDER_SRC_RE.test(current)) return current;
   for (const attr of LAZY_ATTRS) {
     const candidate = (img.getAttribute(attr) ?? '').trim();
     if (candidate) return candidate;
@@ -201,6 +206,11 @@ function baseStyleFallback(doc: Document): string {
   return css;
 }
 
+/** 与适配器共用同一内容页判定：`/cgi-bin`、`/mp` 等后台页面不做微信净化。 */
+function isWechatSnapshotPage(pageUrl: string): boolean {
+  return isWechatUrl(pageUrl);
+}
+
 /** 生成高保真离线快照。 */
 export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotDocument {
   const base = doc.baseURI || pageUrl;
@@ -283,7 +293,13 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
   for (let i = 0; i < cloneImages.length; i += 1) {
     const el = cloneImages[i];
     const live = liveImages[i];
-    const raw = absoluteUrl(live?.currentSrc || lazySource(live ?? el), base);
+    // 关键修复：未滚到视口的微信图片 `currentSrc` 是 data: 占位图，
+    // 优先级必须让给真实 `data-src`，否则快照里全是灰块/占位。
+    const liveSrc = (live?.currentSrc ?? '').trim();
+    // 未滚入视口时 currentSrc 是 1×1 data: 占位，不能当成「已加载的真实图」。
+    const usingLive = !!liveSrc && !PLACEHOLDER_SRC_RE.test(liveSrc);
+    const preferred = usingLive ? liveSrc : lazySource(live ?? el);
+    const raw = absoluteUrl(preferred, base);
     const resolved = raw ? upgradeImageUrl(raw) : null;
     if (!resolved || resolved.startsWith('data:')) {
       if (resolved?.startsWith('data:image/')) {
@@ -296,7 +312,10 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     // 1×1 追踪像素：直接丢弃，避免离线打开时也发请求。
     const declaredW = Number.parseInt(el.getAttribute('width') ?? live?.getAttribute('width') ?? '', 10);
     const declaredH = Number.parseInt(el.getAttribute('height') ?? live?.getAttribute('height') ?? '', 10);
+    // 只有最终选用的就是已加载的真实图时才信 naturalWidth：占位回退到 data-src 的
+    // 图片在真实浏览器里 naturalWidth 仍是 1×1，按它判追踪像素会误删正文图。
     const naturalTiny =
+      usingLive &&
       !!live &&
       live.naturalWidth > 0 &&
       live.naturalWidth <= 2 &&
@@ -311,9 +330,14 @@ export function buildSnapshotDocument(doc: Document, pageUrl: string): SnapshotD
     el.removeAttribute('srcset');
     el.removeAttribute('sizes');
     el.removeAttribute('loading');
+    // 懒加载壳对离线展示没有意义，留着只会在换图时干扰。
+    for (const attr of LAZY_ATTRS) el.removeAttribute(attr);
     if (!el.getAttribute('alt')) el.setAttribute('alt', '');
     imageCandidates.push({ el, url: resolved });
   }
+  // 微信：解除脚本显隐、剔除底部推广/评论/二维码（放在图片配对之后，避免下标错位）。
+  if (isWechatSnapshotPage(pageUrl)) sanitizeWechatSnapshot(clone);
+
   for (const video of Array.from(clone.querySelectorAll('video'))) {
     const poster = video.getAttribute('poster');
     if (poster) {

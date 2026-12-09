@@ -1,5 +1,6 @@
 /** 轻量视频 UI 的纯函数：流媒体边界、清晰度选项与混排摘要（无 chrome 依赖）。 */
 import { formatBytes, type VideoCandidate, type VideoVariant } from './video';
+import { isWechatUrl } from './sites/wechatUrl';
 
 const STREAMING_HOSTS = [
   'youtube.com',
@@ -15,6 +16,15 @@ const STREAMING_HOSTS = [
 
 function hostMatches(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
+}
+
+/**
+ * 保存文章时跳过视频发现与前置下载：
+ * DRM 流媒体站点拉不到 MP4；公众号内嵌的是视频号 blob/m3u8，同样拉不到，
+ * 强行走视频流程只会拖慢甚至阻断整篇保存。
+ */
+export function skipsArticleVideos(url: string): boolean {
+  return isStreamingSite(url) || isWechatUrl(url);
 }
 
 /** 已知需要 DRM/流媒体、不能直接拉取 MP4 的站点。 */

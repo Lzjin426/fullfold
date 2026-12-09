@@ -5,7 +5,7 @@
 import type { ArticleExtraction } from '../article';
 import type { CollectedPageImage, CollectOptions } from '../collect';
 
-export type SiteId = 'x' | 'unsplash' | 'xiaohongshu' | 'bilibili';
+export type SiteId = 'x' | 'unsplash' | 'xiaohongshu' | 'bilibili' | 'wechat';
 
 export interface SiteToggleSpec {
   prefKey: string;

@@ -33,6 +33,28 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
       }
       return clone({ noteId, entry: note }) as AnyRecord | null;
     }
+    if (siteId === 'wechat') {
+      // 公众号把元信息挂在 window 全局上（部分模板在 cgiData 里）。
+      // 只读取、只克隆纯字段：拿不到就返回 null，交给调用方降级 DOM。
+      // 旧模板挂 cgiData，新版小绿书挂 cgiDataNew：两个都读，拿不到再降级 DOM。
+      const cgi = (win.cgiData as AnyRecord | undefined) ?? (win.cgiDataNew as AnyRecord | undefined);
+      const pictures =
+        win.picture_page_info_list ??
+        cgi?.picture_page_info_list ??
+        null;
+      return clone({
+        msg_title: win.msg_title ?? null,
+        msg_desc: win.msg_desc ?? null,
+        msg_cdn_url: win.msg_cdn_url ?? null,
+        nickname: win.nickname ?? null,
+        author: win.author ?? null,
+        // 不同模板分别挂 ct / oriCreateTime / create_time，按秒级时间戳统一收口。
+        ct: win.ct ?? win.oriCreateTime ?? win.create_time ?? cgi?.ori_create_time ?? null,
+        msg_link: win.msg_link ?? null,
+        item_show_type: win.item_show_type ?? cgi?.item_show_type ?? null,
+        picture_page_info_list: pictures,
+      }) as AnyRecord | null;
+    }
     if (siteId === 'bilibili') {
       const state = win.__INITIAL_STATE__ as AnyRecord | undefined;
       const player = win.player as AnyRecord | undefined;

@@ -25,7 +25,7 @@ import type { Notice } from './lib/notify';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
 import { VIDEO_CAPTURE_KEY, videoEnabledFromHealth } from './lib/videoGate';
-import { isStreamingSite } from './lib/videoUi';
+import { skipsArticleVideos } from './lib/videoUi';
 import { hasUsableSelectionText } from './lib/selection';
 import {
   articleFullySaved,
@@ -349,7 +349,7 @@ async function saveArticleWithVideos(
   extract: ArticleFlowDeps['extract'],
   scope: 'page' | 'selection' = 'page',
 ): Promise<ArticleFlowResult> {
-  const streaming = isStreamingSite(tab.url || '');
+  const streaming = skipsArticleVideos(tab.url || '');
   const result = await captureArticleWithVideos({
     probeProtocol: async () => {
       const probe = await probeBridge();

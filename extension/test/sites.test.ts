@@ -6,6 +6,7 @@ import {
   refererForImage,
   unsplashFallbackUrls,
   upgradeImageUrl,
+  wechatFallbackUrls,
 } from '../src/lib/imageFetch';
 import { shouldShowSitePanel, shouldShowSiteToggle } from '../src/lib/selection';
 
@@ -29,6 +30,23 @@ describe('站点注册表与图床工具', () => {
     );
     expect(refererForImage('https://images.unsplash.com/photo-1', 'https://example.com')).toBe(
       'https://unsplash.com/',
+    );
+    // 微信图床与头像域都固定用公众号 Referer（含防伪域边界）
+    expect(refererForImage('https://mmbiz.qpic.cn/a.jpg', 'https://example.com')).toBe(
+      'https://mp.weixin.qq.com/',
+    );
+    expect(refererForImage('https://wx.qlogo.cn/mmhead/abc/0', 'https://example.com')).toBe(
+      'https://mp.weixin.qq.com/',
+    );
+    expect(refererForImage('https://evil-qpic.cn/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
+    );
+    // 冒名子域不能借到公众号 Referer
+    expect(refererForImage('https://evil-mmbiz.qpic.cn/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
+    );
+    expect(refererForImage('https://evil-qlogo.cn/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
     );
     expect(refererForImage('https://example.com/a.jpg', 'https://example.com/post')).toBe(
       'https://example.com/post',
@@ -57,6 +75,21 @@ describe('站点注册表与图床工具', () => {
     );
     expect(unsplashFallbackUrls(signed)).toEqual([]);
     expect(unsplashFallbackUrls(clean)[0]).toContain('w=3840');
+  });
+
+  it('微信图床升级失败可回退带 webp 的原始压缩地址', () => {
+    expect(
+      wechatFallbackUrls('https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&wxfrom=5'),
+    ).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&wxfrom=5&tp=webp']);
+    // 没有 wx_fmt 的签名链接不擅自加参数
+    expect(wechatFallbackUrls('https://mmbiz.qpic.cn/a/640?wxfrom=5')).toEqual([]);
+    expect(wechatFallbackUrls('https://mmbiz.qpic.cn/a/640?wx_fmt=jpeg&tp=webp')).toEqual([]);
+    expect(wechatFallbackUrls('https://cdn.example.com/a.jpg')).toEqual([]);
+    // 冒名域不享受升级/回退
+    expect(wechatFallbackUrls('https://evil-mmbiz.qpic.cn/a/640?wx_fmt=jpeg')).toEqual([]);
+    expect(
+      upgradeImageUrl('https://evil-mmbiz.qpic.cn/a/640?wx_fmt=jpeg&tp=webp'),
+    ).toBe('https://evil-mmbiz.qpic.cn/a/640?wx_fmt=jpeg&tp=webp');
   });
 
   it('选区模式一律收起站点面板，Unsplash 图页仍可见识别条', () => {
