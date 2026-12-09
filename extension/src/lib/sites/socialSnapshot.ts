@@ -18,7 +18,7 @@ import type { ExtractedArticle } from '../article';
 export const SOCIAL_SNAPSHOT_FALLBACK_CSS = `
 :root{color-scheme:light dark;--ff-bg:#ffffff;--ff-fg:#1f2328;--ff-muted:#667085;--ff-border:#e6e8eb}
 @media (prefers-color-scheme:dark){:root{--ff-bg:#161b22;--ff-fg:#e6edf3;--ff-muted:#8b949e;--ff-border:#30363d}}
-html,body{margin:0;padding:0}
+html,body{margin:0;padding:0;overflow:auto;height:auto;position:static;width:auto}
 body{background:var(--ff-bg);color:var(--ff-fg);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;font-size:16px;line-height:1.65;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 .fullfold-snapshot{max-width:680px;margin:0 auto;padding:28px 20px 72px;box-sizing:border-box}
 .fullfold-snapshot *{max-width:100%;box-sizing:border-box}
@@ -62,6 +62,26 @@ export function safeSnapshotUrl(raw: string | null | undefined, base: string): s
   }
 }
 
+/** 图片懒加载属性，按优先级从真实地址排到占位地址。 */
+const IMAGE_SOURCE_ATTRS = ['src', 'data-src', 'data-original', 'data-actualsrc', 'data-lazy-src'];
+
+/**
+ * 依次尝试 src 与常见懒加载属性，取第一个可用的 http(s) 地址。
+ * 站点常把 `src` 写成 1×1 `data:` 占位图，不能让它短路掉真正的 `data-src`。
+ */
+export function firstSnapshotImageUrl(
+  get: (attr: string) => string | null | undefined,
+  base: string,
+): string | null {
+  for (const attr of IMAGE_SOURCE_ATTRS) {
+    const raw = (get(attr) ?? '').trim();
+    if (!raw || /^(data|blob):/i.test(raw)) continue;
+    const resolved = safeSnapshotUrl(raw, base);
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
 /**
  * 把节点里的图片改成绝对地址并升级：
  * - 优先 `src`，占位 `data:` 时回退 `data-src` 一类的懒加载属性；
@@ -75,11 +95,7 @@ export function absolutizeSnapshotImages(
 ): string[] {
   const out: string[] = [];
   for (const img of Array.from(root.querySelectorAll('img'))) {
-    const raw =
-      (img.getAttribute('src') ?? '').trim() ||
-      (img.getAttribute('data-src') ?? '').trim() ||
-      (img.getAttribute('data-original') ?? '').trim();
-    const resolved = safeSnapshotUrl(raw, base);
+    const resolved = firstSnapshotImageUrl((attr) => img.getAttribute(attr), base);
     img.removeAttribute('srcset');
     img.removeAttribute('sizes');
     img.removeAttribute('loading');
@@ -87,7 +103,10 @@ export function absolutizeSnapshotImages(
       img.removeAttribute(attr);
     }
     if (!resolved) {
-      img.removeAttribute('src');
+      // 没有可下载的真实地址时，内联 data:image 仍可离线显示，保留它；其余占位图删掉。
+      const placeholder = (img.getAttribute('src') ?? '').trim();
+      if (/^data:image\//i.test(placeholder)) img.setAttribute('src', placeholder);
+      else img.removeAttribute('src');
       continue;
     }
     const upgraded = upgrade(resolved);
@@ -98,6 +117,17 @@ export function absolutizeSnapshotImages(
   return out;
 }
 
+/** 正文里的相对链接统一改成绝对地址；`#` 锚点保留，危险协议直接去掉 href。 */
+export function absolutizeSnapshotLinks(root: ParentNode, base: string): void {
+  for (const anchor of Array.from(root.querySelectorAll('a[href]'))) {
+    const raw = (anchor.getAttribute('href') ?? '').trim();
+    if (!raw || raw.startsWith('#')) continue;
+    const href = safeSnapshotUrl(raw, base);
+    if (href) anchor.setAttribute('href', href);
+    else anchor.removeAttribute('href');
+  }
+}
+
 /** 从播放器/视频元素里找一张可用封面：优先真实封面图，其次 `<video poster>`。 */
 export function posterFromMedia(
   root: Element,
@@ -106,23 +136,27 @@ export function posterFromMedia(
 ): string | null {
   const selfTag = root.tagName.toLowerCase();
   if (selfTag === 'video') {
-    const own = safeSnapshotUrl(root.getAttribute('poster'), base);
-    if (own && !/^data:/i.test(own)) return upgrade(own);
+    const ownPoster = safeSnapshotUrl(root.getAttribute('poster'), base);
+    if (ownPoster) return upgrade(ownPoster);
+    const own = firstSnapshotImageUrl((attr) => root.getAttribute(attr), base);
+    if (own) return upgrade(own);
   }
   if (selfTag === 'img') {
-    const own = safeSnapshotUrl(root.getAttribute('src'), base);
-    if (own && !/^data:/i.test(own)) return upgrade(own);
+    const own = firstSnapshotImageUrl((attr) => root.getAttribute(attr), base);
+    if (own) return upgrade(own);
   }
   const images = Array.from(root.querySelectorAll('img'))
-    .map((img) => safeSnapshotUrl(img.getAttribute('src') ?? img.getAttribute('data-src'), base))
-    .filter((url): url is string => Boolean(url) && !/^data:/i.test(url as string));
+    .map((img) => firstSnapshotImageUrl((attr) => img.getAttribute(attr), base))
+    .filter((url): url is string => Boolean(url));
   // 视频缩略图优先：X 的播放器里常先放一张模糊背景图，直接取第一张会拿到糊图。
   const thumb = images.find((url) => /(?:amplify|ext_tw)_video_thumb|hdslb\.com\/bfs\/(?:archive|bangumi)/i.test(url));
   if (thumb) return upgrade(thumb);
   if (images[0]) return upgrade(images[0]);
   for (const video of Array.from(root.querySelectorAll('video'))) {
-    const resolved = safeSnapshotUrl(video.getAttribute('poster'), base);
-    if (resolved && !/^data:/i.test(resolved)) return upgrade(resolved);
+    const resolved =
+      safeSnapshotUrl(video.getAttribute('poster'), base) ??
+      firstSnapshotImageUrl((attr) => video.getAttribute(attr), base);
+    if (resolved) return upgrade(resolved);
   }
   return null;
 }

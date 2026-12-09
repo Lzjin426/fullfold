@@ -14,6 +14,7 @@ import { buildSnapshotDocument } from '../snapshot';
 import type { XhsNote } from './xiaohongshu';
 import {
   SOCIAL_SNAPSHOT_FALLBACK_CSS,
+  absolutizeSnapshotLinks,
   buildSnapshotShell,
   escapeSnapshotHtml,
   posterFromMedia,
@@ -100,7 +101,7 @@ function noteTextHtml(note: XhsNote): string {
     : '';
   const tags = note.tags.length
     ? `<div class="note-tags">${note.tags
-        .map((tag) => `<a id="hash-tag" class="tag" href="#">#${escapeSnapshotHtml(tag)}</a>`)
+        .map((tag) => `<a class="tag" href="#">#${escapeSnapshotHtml(tag)}</a>`)
         .join(' ')}</div>`
     : '';
   return `${title}${author}${desc}${tags}`;
@@ -133,12 +134,12 @@ function ensureNoteText(clone: Element, note: XhsNote): void {
     if (gallery) gallery.insertAdjacentHTML('afterend', html);
     else clone.insertAdjacentHTML('beforeend', html);
   }
-  const hasTags = Boolean(clone.querySelector('#hash-tag, .tag'));
+  const hasTags = Boolean(clone.querySelector('.tag'));
   if (!hasTags && note.tags.length > 0) {
     clone.insertAdjacentHTML(
       'beforeend',
       `<div class="note-tags">${note.tags
-        .map((tag) => `<a id="hash-tag" class="tag" href="#">#${escapeSnapshotHtml(tag)}</a>`)
+        .map((tag) => `<a class="tag" href="#">#${escapeSnapshotHtml(tag)}</a>`)
         .join(' ')}</div>`,
     );
   }
@@ -208,13 +209,21 @@ export function buildXhsSnapshotDocument(
       );
     } else if (gallery) {
       // 没有轮播容器（老版页面 / 已渲染成单图）时把全图插在正文之前。
+      // 注意必须插在 host 之前而不是内部：塞进 .author-wrapper 会套用 40×40 圆头像样式，
+      // 塞进 <h1> 会得到非法结构，整组大图都会被压坏。
       const host = clone.querySelector('#detail-title, #detail-desc, .author-wrapper') ?? clone;
-      host.insertAdjacentHTML('afterbegin', gallery);
+      if (host === clone) host.insertAdjacentHTML('afterbegin', gallery);
+      else host.insertAdjacentHTML('beforebegin', gallery);
     }
+    // 站点原 DOM 可能给每个话题都写了同一个 id；id 只保留给 CSS 时用 class 就够。
+    for (const tag of Array.from(clone.querySelectorAll('a#hash-tag'))) tag.removeAttribute('id');
     // 小红书会把点赞/收藏数留在 bottom-container；数字离线无意义，但日期要留。
     for (const counts of Array.from(clone.querySelectorAll('.count, .like-count, .collect-count'))) {
       counts.remove();
     }
+    // 缺哪块补哪块，然后统一绝对化正文链接；不要拿活文档当临时容器。
+    ensureNoteText(clone, note);
+    absolutizeSnapshotLinks(clone, pageUrl);
     bodyInner = clone.outerHTML;
   }
 
@@ -229,12 +238,6 @@ export function buildXhsSnapshotDocument(
           ? galleryHtml(images)
           : ''
     }</div>`;
-  } else {
-    // 笔记主体可能被站点拆走某一块（标题在容器外、话题在别处），逐块补齐而不是整段重写。
-    const holder = doc.createElement('div');
-    holder.innerHTML = bodyInner;
-    ensureNoteText(holder, note);
-    bodyInner = holder.innerHTML;
   }
 
   const bodyHtml = buildSnapshotShell({
@@ -250,6 +253,7 @@ export function buildXhsSnapshotDocument(
 
   return buildSnapshotDocument(doc, pageUrl, {
     bodyHtml,
+    documentTitle: note.title || '小红书笔记',
     fallbackCss: `${SOCIAL_SNAPSHOT_FALLBACK_CSS}\n${XHS_SNAPSHOT_EXTRA_CSS}`,
     includeCssBackgrounds: false,
     includeLiveBackgrounds: false,

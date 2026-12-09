@@ -28,6 +28,8 @@ export interface SnapshotOptions {
   bodyHtml?: string;
   /** 离线兜底样式，追加在打包样式之后，保证外链样式表全部失败时排版不散架。 */
   fallbackCss?: string;
+  /** 覆盖离线快照的 <title>（组合式快照用文章标题，避免标签页仍是站点原题）。 */
+  documentTitle?: string;
   /** 是否收录样式表里的 background-image，默认 true；社交平台关闭以守住 200 张图片上限。 */
   includeCssBackgrounds?: boolean;
   /** 是否补收活页面元素的计算背景图，默认 true；社交平台关闭。 */
@@ -323,6 +325,21 @@ export function buildSnapshotDocument(
   const clone = doc.cloneNode(true) as Document;
   const blockedStylesheets: string[] = [];
   const composed = typeof options.bodyHtml === 'string';
+  // 克隆节点与活页面的对应关系：净化后只给仍保留的节点补算背景图。
+  const liveByClone = new Map<Element, Element>();
+  if (!composed) {
+    const walk = (live: Element, copy: Element): void => {
+      if (liveByClone.size >= 30000) return;
+      liveByClone.set(copy, live);
+      const liveChildren = live.children;
+      const copyChildren = copy.children;
+      const count = Math.min(liveChildren.length, copyChildren.length);
+      for (let i = 0; i < count; i += 1) walk(liveChildren[i], copyChildren[i]);
+    };
+    if (doc.documentElement && clone.documentElement) {
+      walk(doc.documentElement, clone.documentElement);
+    }
+  }
   const maxCssBytes = options.maxCssBytes ?? DEFAULT_MAX_CSS_BYTES;
   let cssBytes = 0;
   // 扫页定格遮罩绝不能进入快照；即使调用方忘了撤罩，也在克隆后立刻剔除。
@@ -367,8 +384,9 @@ export function buildSnapshotDocument(
     }
     pushCss(text);
   }
-  // 组合式快照由平台兜底样式统一控制浅/深色排版，不再掺入活页面的 body 计算色。
-  if (!composed) {
+  // 组合式快照由平台兜底样式统一控制浅/深色排版；整页快照若自带兜底样式，
+  // 也不再掺入活页面的 body 计算色，否则会把深浅色兜底顶掉。
+  if (!composed && !options.fallbackCss) {
     const fallback = baseStyleFallback(doc);
     if (fallback.trim()) pushCss(fallback);
   }
@@ -403,10 +421,36 @@ export function buildSnapshotDocument(
   // 不再和活页面对下标，避免虚拟滚动卸载后配图错位。
   const cloneBody = clone.body ?? clone.querySelector('body');
   if (composed && cloneBody) {
+    // 主栏重组不能继承原页的 html/body 主题：X 会把整页刷成纯黑或纯白、小红书用
+    // overflow:hidden + position:fixed 锁滚，B 站皮肤还会把背景图画到 body 上。
+    // 这里清掉样式属性，只保留 lang/dir 等语义属性，配色交给下方兜底样式。
+    for (const root of [clone.documentElement, cloneBody]) {
+      if (!root) continue;
+      for (const attr of [
+        'class',
+        'style',
+        'data-theme',
+        'data-color-mode',
+        'data-scheme',
+        'data-darkreader-mode',
+        'data-darkreader-scheme',
+      ]) {
+        root.removeAttribute(attr);
+      }
+    }
     cloneBody.innerHTML = options.bodyHtml as string;
   }
 
   if (cloneHead) {
+    if (options.documentTitle && options.documentTitle.trim()) {
+      const titleEl = cloneHead.querySelector('title');
+      if (titleEl) titleEl.textContent = options.documentTitle.trim();
+      else {
+        const title = clone.createElement('title');
+        title.textContent = options.documentTitle.trim();
+        cloneHead.insertBefore(title, cloneHead.firstChild);
+      }
+    }
     const style = clone.createElement('style');
     style.setAttribute('data-fullfold-snapshot', '1');
     style.textContent = cssParts.join('\n');
@@ -416,7 +460,16 @@ export function buildSnapshotDocument(
       const fallbackStyle = clone.createElement('style');
       fallbackStyle.setAttribute('data-fullfold-fallback', '1');
       fallbackStyle.textContent = options.fallbackCss;
-      cloneHead.appendChild(fallbackStyle);
+      if (composed) {
+        // 主栏重组没有可继承的站点排版，兜底放最后，保证可读性优先。
+        cloneHead.appendChild(fallbackStyle);
+      } else {
+        // 整页快照保留站点自身排版：兜底放在原页样式之前，原页规则优先，
+        // 避免深色系统下全局 body 规则把浅色专栏压成黑底黑字。
+        // 插到第一张样式表之前（而不是 meta 之前），保证 charset 仍尽早出现。
+        const firstSheet = cloneHead.querySelector('style, link[rel~="stylesheet"]');
+        cloneHead.insertBefore(fallbackStyle, firstSheet ?? cloneHead.firstChild);
+      }
     }
     // charset 必须尽早出现，保证离线打开时中文不乱码。
     if (!cloneHead.querySelector('meta[charset]')) {
@@ -430,33 +483,6 @@ export function buildSnapshotDocument(
   // 先删再按下标对齐会让后续正文配图整体错位。危险节点在图片处理之后再清理。
   const imageCandidates: Array<{ el: Element; url: string }> = [];
 
-  // CSS background-image：先把克隆里的内联样式改写成绝对地址并收集，
-  // 再补活页面可见元素的计算样式。
-  for (const el of Array.from(clone.querySelectorAll('[style]'))) {
-    const style = el.getAttribute('style') ?? '';
-    const rewritten = rewriteCssUrls(style, base);
-    if (rewritten !== style) el.setAttribute('style', rewritten);
-    for (const url of elementBackgroundUrls(el, base)) extraImages.push(url);
-  }
-  const view = doc.defaultView;
-  if (view && !composed && options.includeLiveBackgrounds !== false) {
-    const liveAll = Array.from(doc.querySelectorAll('*')).slice(0, 20000);
-    for (const live of liveAll) {
-      try {
-        if (live.closest(`[${SWEEP_OVERLAY_ATTR}]`)) continue;
-        if (isTinyElement(live)) continue;
-        const rect = live.getBoundingClientRect();
-        if (rect.width <= 2 || rect.height <= 2) continue;
-        const computed = view.getComputedStyle(live);
-        if (computed.display === 'none' || computed.visibility === 'hidden') continue;
-        const bg = computed.backgroundImage;
-        if (!bg || bg === 'none') continue;
-        for (const url of backgroundUrls(`background-image:${bg}`, base)) extraImages.push(url);
-      } catch {
-        // 页面中途销毁节点时跳过，不让快照生成失败。
-      }
-    }
-  }
 
   // ---------- 图片：绝对地址 + 去 srcset ----------
   if (composed) {
@@ -537,6 +563,39 @@ export function buildSnapshotDocument(
   // 平台净化（X / 小红书 / B 站）：在图片配对之后剔除导航、侧栏、评论、登录浮层，
   // 或把 MSE 播放器换成封面卡；删掉的节点里的图会因 !isConnected 自动退出下载清单。
   options.sanitize?.(clone, base);
+
+  // 背景图必须等平台净化之后再收集：被删掉的推荐/广告/评论节点里的背景图不能
+  // 混进下载清单，否则会白占 200 张名额。内联样式统一改成绝对地址。
+  for (const el of Array.from(clone.querySelectorAll('[style]'))) {
+    if (!el.isConnected) continue;
+    const style = el.getAttribute('style') ?? '';
+    const rewritten = rewriteCssUrls(style, base);
+    if (rewritten !== style) el.setAttribute('style', rewritten);
+    for (const url of elementBackgroundUrls(el, base)) extraImages.push(url);
+  }
+  // 活页面计算样式只补克隆里仍存在的节点（净化后已删的节点不再参与）。
+  const view = doc.defaultView;
+  if (view && !composed && options.includeLiveBackgrounds !== false) {
+    for (const copy of Array.from(clone.querySelectorAll('*')).slice(0, 20000)) {
+      if (!copy.isConnected) continue;
+      const live = liveByClone.get(copy);
+      if (!live) continue;
+      try {
+        if (live.closest(`[${SWEEP_OVERLAY_ATTR}]`)) continue;
+        if (isTinyElement(live)) continue;
+        const rect = live.getBoundingClientRect();
+        if (rect.width <= 2 || rect.height <= 2) continue;
+        const computed = view.getComputedStyle(live);
+        if (computed.display === 'none' || computed.visibility === 'hidden') continue;
+        const bg = computed.backgroundImage;
+        if (!bg || bg === 'none') continue;
+        for (const url of backgroundUrls(`background-image:${bg}`, base)) extraImages.push(url);
+      } catch {
+        // 页面中途销毁节点时跳过，不让快照生成失败。
+      }
+    }
+  }
+
   // 净化钩子可能插入新图（小红书轮播展开、B 站封面卡），补进下载清单。
   const knownImageNodes = new Set(imageCandidates.map((item) => item.el));
   for (const el of Array.from(clone.querySelectorAll('img'))) {

@@ -17,6 +17,7 @@ import { buildSnapshotDocument } from './snapshot';
 import { warmPageForSnapshot } from './snapshotSweep';
 import { findAdapter } from './sites/registry';
 import {
+  X_MAX_THREAD,
   buildXThreadArticle,
   collectXThreadLive,
   extractXFromDocument,
@@ -335,11 +336,7 @@ function xStaticSnapshotSlices(
   }
   const articles = Array.from(liveDoc.querySelectorAll('article[data-testid="tweet"]'));
   if (articles.length === 0) return { slices: [], kind: 'post' };
-  const { entries, mainIndex } = orderXThread(
-    articles,
-    xStatusIdFromUrl(pageUrl),
-    Number.MAX_SAFE_INTEGER,
-  );
+  const { entries, mainIndex } = orderXThread(articles, xStatusIdFromUrl(pageUrl), X_MAX_THREAD);
   const ordered = isXDetailUrl(pageUrl) ? entries : [articles[Math.max(mainIndex, 0)]];
   const keyOrder = ordered
     .map((entry) => parseXTweet(entry, pageUrl))
@@ -498,8 +495,16 @@ export async function extractArticleFromLiveDocumentAsync(
           const slice = captureXTweetSlice(element, pageUrl);
           if (!slice) return null;
           const existing = capturedSlices.get(slice.key);
-          if (!existing || slice.chars > existing.chars) capturedSlices.set(slice.key, slice);
-          return { key: slice.key, chars: slice.chars };
+          // 正文变长、配图补出或引用后加载时都用更完整的一份覆盖。
+          if (
+            !existing ||
+            slice.chars > existing.chars ||
+            (slice.chars === existing.chars && slice.images > existing.images) ||
+            (slice.chars === existing.chars && slice.images === existing.images && slice.quote && !existing.quote)
+          ) {
+            capturedSlices.set(slice.key, slice);
+          }
+          return { key: slice.key, chars: slice.chars, images: slice.images, quote: slice.quote };
         },
       },
       onProgress,

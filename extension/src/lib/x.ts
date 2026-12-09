@@ -84,9 +84,14 @@ export interface XExtractOptions {
   maxThread?: number;
   /**
    * 滚动采集时对被虚拟列表卸载前的推文节点做同步切片（离线快照用）。
-   * 只在正文变长或首次遇到时调用，避免每轮重复序列化同一批 DOM。
+   * 正文、配图或引用推任一变化时调用，避免每轮重复序列化同一批 DOM。
    */
-  captureSlice?: (article: Element) => { key: string; chars: number } | null;
+  captureSlice?: (article: Element) => {
+    key: string;
+    chars: number;
+    images?: number;
+    quote?: boolean;
+  } | null;
 }
 
 export interface XProgress {
@@ -1227,15 +1232,15 @@ export async function collectXThreadLive(
   let scrolled = false;
   let truncated = false;
   let boundary = false;
-  // 已切片的推文正文长度：只有首次遇到或「显示更多」后正文变长才重新序列化。
-  const capturedChars = new Map<string, number>();
+  // 已切片推文的签名（正文长度 + 配图数 + 引用有无）：任一变化都重新序列化。
+  const capturedSignatures = new Map<string, string>();
 
   const seedFromDom = (): { tweets: XTweet[]; elements: Element[]; boundary: boolean } => {
     if (!handle) return { tweets: [], elements: [], boundary: true };
     return contiguousThread(doc, baseUrl, statusId, handle);
   };
 
-  /** 在节点被虚拟列表卸载前同步切片；滚动线程只在正文增长时调用，避免重复开销。 */
+  /** 在节点被虚拟列表卸载前同步切片；签名不变时跳过，避免重复开销。 */
   const captureSlicesFrom = (tweets: XTweet[], elements: Element[]): void => {
     const capture = options.captureSlice;
     if (!capture) return;
@@ -1243,10 +1248,11 @@ export async function collectXThreadLive(
       const element = elements[i];
       if (!element) continue;
       const key = xTweetKey(tweets[i]);
-      const known = capturedChars.get(key);
-      if (known !== undefined && tweets[i].text.length <= known) continue;
+      const signature = `${tweets[i].text.length}|${tweets[i].images.length}|${tweets[i].quote ? 1 : 0}`;
+      if (capturedSignatures.get(key) === signature) continue;
       const result = capture(element);
-      if (result) capturedChars.set(result.key, result.chars);
+      // 以当前 DOM 的签名记账：外部回调哪怕不回报配图/引用，也不会每轮重复切片。
+      if (result) capturedSignatures.set(key, signature);
     }
   };
 

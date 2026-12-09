@@ -11,12 +11,13 @@
 
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
-import { parseXTweet, upgradeXImageUrl, xTweetKey, type XPageKind } from '../x';
+import { parseXTweet, upgradeXImageUrl, xTweetKey, type XPageKind, type XTweet } from '../x';
 import {
   SOCIAL_SNAPSHOT_FALLBACK_CSS,
   absolutizeSnapshotImages,
   buildSnapshotShell,
   escapeSnapshotHtml,
+  firstSnapshotImageUrl,
   posterFromMedia,
   removeSnapshotNodes,
   safeSnapshotUrl,
@@ -31,6 +32,10 @@ export interface XTweetSlice {
   html: string;
   /** 切片时正文长度，用来判断后一轮的「展开显示更多」是否值得覆盖。 */
   chars: number;
+  /** 切片时的配图数量；正文长度不变但补出配图时也值得重新切片。 */
+  images: number;
+  /** 切片时是否带引用推；引用是后加载的，正文长度不变也要重新切片。 */
+  quote: boolean;
 }
 
 export interface XSnapshotInput {
@@ -89,6 +94,33 @@ function topmost(elements: Element[]): Element[] {
   return elements.filter((el) => !elements.some((other) => other !== el && other.contains(el)));
 }
 
+/** 子推文里的视频回跳应指向该推文自身，而不是长串首条。 */
+function tweetStatusUrl(article: Element, tweet: XTweet, base: string): string {
+  const time = article.querySelector('time[datetime]');
+  const link = time?.closest('a[href*="/status/"]') ?? null;
+  const fromDom = safeSnapshotUrl(link?.getAttribute('href'), base);
+  if (fromDom) return fromDom;
+  if (tweet.handle && tweet.id) return `https://x.com/${tweet.handle}/status/${tweet.id}`;
+  return base;
+}
+
+/**
+ * X 的配图容器同时用 `<img>` 和 `background-image` 指向同一张图。
+ * 两处都升级成 orig，后面的清单去重才能只下载一份，不会把 200 张名额腰斩。
+ */
+function upgradeXBackgrounds(root: ParentNode, base: string): void {
+  for (const el of Array.from(root.querySelectorAll('[style]'))) {
+    const style = el.getAttribute('style') ?? '';
+    if (!/background/i.test(style)) continue;
+    const next = style.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (match, _quote, raw: string) => {
+      const resolved = safeSnapshotUrl(raw, base);
+      if (!resolved) return match;
+      return `url("${upgradeXImageUrl(resolved)}")`;
+    });
+    if (next !== style) el.setAttribute('style', next);
+  }
+}
+
 /** 播放器替换成封面帧；没有封面就只留一句提示，绝不留黑块。 */
 function replaceVideoPlayers(root: ParentNode, base: string, tweetUrl: string): void {
   const players = topmost(Array.from(root.querySelectorAll(X_VIDEO_SELECTORS)));
@@ -101,8 +133,10 @@ function replaceVideoPlayers(root: ParentNode, base: string, tweetUrl: string): 
   }
   // GIF / 文章内嵌视频不走 videoPlayer 容器：把残余 <video> 也换成封面帧。
   for (const video of Array.from(root.querySelectorAll('video'))) {
-    const poster = safeSnapshotUrl(video.getAttribute('poster'), base);
-    const figure = videoPosterFigure(poster, {
+    const poster =
+      safeSnapshotUrl(video.getAttribute('poster'), base) ??
+      firstSnapshotImageUrl((attr) => video.getAttribute(attr), base);
+    const figure = videoPosterFigure(poster ? upgradeXImageUrl(poster) : null, {
       caption: '原视频请打开原链接查看',
       href: tweetUrl,
     });
@@ -140,9 +174,10 @@ export function captureXTweetSlice(article: Element, baseUrl: string): XTweetSli
   if (!tweet) return null;
   const clone = article.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
-  replaceVideoPlayers(clone, baseUrl, baseUrl);
+  replaceVideoPlayers(clone, baseUrl, tweetStatusUrl(article, tweet, baseUrl));
   dropEmptyActionGroups(clone);
   dropEmojiImages(clone);
+  upgradeXBackgrounds(clone, baseUrl);
   absolutizeSnapshotImages(clone, baseUrl, upgradeXImageUrl);
   absolutizeAnchors(clone, baseUrl);
   for (const node of Array.from(clone.querySelectorAll('script, iframe, object, embed'))) node.remove();
@@ -151,6 +186,8 @@ export function captureXTweetSlice(article: Element, baseUrl: string): XTweetSli
     statusId: tweet.id,
     html: clone.outerHTML,
     chars: tweet.text.length,
+    images: tweet.images.length,
+    quote: tweet.quote !== null,
   };
 }
 
@@ -169,6 +206,7 @@ export function captureXArticleSlice(doc: Document, baseUrl: string): string | n
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
   replaceVideoPlayers(clone, baseUrl, baseUrl);
   dropEmojiImages(clone);
+  upgradeXBackgrounds(clone, baseUrl);
   absolutizeSnapshotImages(clone, baseUrl, upgradeXImageUrl);
   absolutizeAnchors(clone, baseUrl);
   for (const node of Array.from(clone.querySelectorAll('script, iframe, object, embed'))) node.remove();
@@ -246,6 +284,7 @@ export function buildXSnapshotDocument(
   });
   return buildSnapshotDocument(doc, pageUrl, {
     bodyHtml,
+    documentTitle: input.title || 'X 推文',
     fallbackCss: `${SOCIAL_SNAPSHOT_FALLBACK_CSS}\n${X_SNAPSHOT_EXTRA_CSS}`,
     includeCssBackgrounds: false,
     includeLiveBackgrounds: false,

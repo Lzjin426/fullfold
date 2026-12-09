@@ -84,11 +84,13 @@ export function cleanBiliImage(raw: string): string {
   if (!raw) return '';
   try {
     const u = new URL(raw, 'https://www.bilibili.com/');
+    // 只接受网页图片协议：data:/blob:/javascript: 都不能写进快照或下载清单。
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
     u.protocol = 'https:';
     u.pathname = u.pathname.replace(/@[^/]*$/, '');
     return u.href;
   } catch {
-    return raw;
+    return '';
   }
 }
 
@@ -196,8 +198,19 @@ function domMeta(doc: Document, url: string, kind: BiliPageKind): BiliMeta | nul
   const title =
     textOf(doc.querySelector('h1.video-title, .video-title, .opus-module-title, .title-container h1, h1')) ||
     doc.title;
+  // 联合投稿会在 UP 信息区列出多位作者；第一位作为主作者，其余进 coAuthors。
+  const authorNodes = Array.from(
+    doc.querySelectorAll(
+      '.video-info-container .up-name, .up-info .up-name, .up-info--name, .opus-module-author__name',
+    ),
+  );
+  const authorNames = Array.from(
+    new Set(authorNodes.map((node) => textOf(node)).filter(Boolean)),
+  );
   const author =
-    textOf(doc.querySelector('.up-name, .up-info--name, .opus-module-author__name, .bili-dyn-item__author')) || null;
+    authorNames[0] ||
+    textOf(doc.querySelector('.up-name, .up-info--name, .opus-module-author__name, .bili-dyn-item__author')) ||
+    null;
   const desc =
     textOf(doc.querySelector('.basic-desc-info, .desc-info-text, .opus-module-content, #read-article-holder')) || '';
   const cover =
@@ -211,7 +224,7 @@ function domMeta(doc: Document, url: string, kind: BiliPageKind): BiliMeta | nul
     title,
     cover: cover ? cleanBiliImage(cover) : null,
     author,
-    coAuthors: [],
+    coAuthors: authorNames.slice(1),
     duration: textOf(doc.querySelector('.bpx-player-ctrl-time-duration, .duration')) || '',
     publishedAt: dateMatch ? `${dateMatch[1]}-${dateMatch[2].padStart(2, '0')}-${dateMatch[3].padStart(2, '0')}` : null,
     desc,
