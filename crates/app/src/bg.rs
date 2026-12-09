@@ -1861,7 +1861,7 @@ else:
             .unwrap();
             path
         };
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         let cmd_path = {
             use std::os::unix::fs::PermissionsExt;
             let path = base.join("quiet.sh");
