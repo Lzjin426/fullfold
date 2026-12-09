@@ -30,6 +30,16 @@ describe('站点注册表与图床工具', () => {
     expect(refererForImage('https://images.unsplash.com/photo-1', 'https://example.com')).toBe(
       'https://unsplash.com/',
     );
+    // 微信图床与头像域都固定用公众号 Referer（含防伪域边界）
+    expect(refererForImage('https://mmbiz.qpic.cn/a.jpg', 'https://example.com')).toBe(
+      'https://mp.weixin.qq.com/',
+    );
+    expect(refererForImage('https://wx.qlogo.cn/mmhead/abc/0', 'https://example.com')).toBe(
+      'https://mp.weixin.qq.com/',
+    );
+    expect(refererForImage('https://evil-qpic.cn/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
+    );
     expect(refererForImage('https://example.com/a.jpg', 'https://example.com/post')).toBe(
       'https://example.com/post',
     );

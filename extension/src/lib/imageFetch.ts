@@ -280,6 +280,7 @@ export async function installPreviewRefererRules(): Promise<void> {
     ['xhscdn.com', 'https://www.xiaohongshu.com/'],
     ['xiaohongshu.com', 'https://www.xiaohongshu.com/'],
     ['qpic.cn', 'https://mp.weixin.qq.com/'],
+    ['qlogo.cn', 'https://mp.weixin.qq.com/'],
   ];
   const removeRuleIds = Array.from(
     { length: PREVIEW_RULE_MAX_ID - PREVIEW_RULE_BASE_ID + 1 },

@@ -852,6 +852,9 @@ function articleLabel(): string {
     return site.pageKind === 'video' || site.pageKind === 'bangumi' ? '保存视频卡片' : '保存整页文章';
   }
   if (site.siteId === 'unsplash') return '保存作品卡';
+  if (site.siteId === 'wechat') {
+    return site.pageKind === 'picture' ? '保存公众号图片帖' : '保存公众号文章';
+  }
   return '保存文章';
 }
 

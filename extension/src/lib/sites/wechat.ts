@@ -1,0 +1,834 @@
+/**
+ * 微信公众号专项适配（长文 + 小绿书图片帖）。
+ *
+ * - 只认 `mp.weixin.qq.com` 的 `/s/...` 与 `/s?...` 内容页；管理后台、登录页、
+ *   `open.weixin.qq.com` / `developers.weixin.qq.com` 一律不匹配；
+ * - 长文：`#js_content` 干净 Markdown + 全套高清正文图 + 高保真离线快照（html）；
+ * - 小绿书（`item_show_type === 8`）：主世界 `picture_page_info_list` 保序取全套高清图，
+ *   DOM 兜底，不生成空白快照；
+ * - 图片统一走 `upgradeWechatImageUrl`：只在有明确 `wx_fmt` 时去掉强制 webp，
+ *   其余签名参数原样保留，失败可回退原始地址。
+ */
+import Defuddle from 'defuddle/full';
+import type { ArticleExtraction, ExtractedArticle } from '../article';
+import type { CollectedPageImage } from '../collect';
+import { buildSnapshotDocument } from '../snapshot';
+import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
+
+type AnyRecord = Record<string, unknown>;
+
+const WECHAT_HOST = 'mp.weixin.qq.com';
+const WECHAT_ORIGIN = `https://${WECHAT_HOST}/`;
+const LAZY_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-backsrc', 'data-lazy-src'];
+const PLACEHOLDER_SRC_RE = /^(data:image\/(svg|gif)|about:blank)/i;
+
+/** 底部推广 / 评论 / 赞赏 / 二维码 / 推荐阅读等与正文无关的区块。 */
+const NOISE_SELECTORS = [
+  '#js_pc_qr_code',
+  '.qr_code_pc_outer',
+  '.qr_code_pc',
+  '#js_bottom_ad_area',
+  '#js_cmt_container',
+  '#js_comment_container',
+  '#content_bottom_area',
+  '#js_toobar3',
+  '.rich_media_tool',
+  '.more_read_box',
+  '.reward_area',
+  '.reward_qrcode_area',
+  '.wx_follow_context',
+  '#js_tags',
+  '#js_article_comment',
+  '.discuss_container',
+  '.js_ad_link',
+  '.rich_media_area_extra',
+  '.page_share',
+  '.share_notice',
+  '#js_article_bottom_bar',
+];
+
+/** 一次性追踪参数：清理掉不影响文章定位。 */
+const TRACKING_PARAMS = new Set([
+  'chksm',
+  'scene',
+  'mpshare',
+  'from',
+  'isappinstalled',
+  'exportkey',
+  'pass_ticket',
+  'ascene',
+  'devicetype',
+  'version',
+  'nettype',
+  'abtest_cookie',
+  'key',
+  'lang',
+  'sessionid',
+  'clicktime',
+  'enterid',
+  'subscene',
+  'session_us',
+  'wx_header',
+  'sharer_sharetime',
+  'sharer_shareid',
+  'share_source',
+  'share_medium',
+  'fontscale',
+  'color_scheme',
+  'realreporttime',
+  'poc_token',
+  'acctmode',
+  'platform',
+  'srcid',
+  'comment_id',
+  'clicktime',
+]);
+
+function asRecord(value: unknown): AnyRecord | null {
+  return value && typeof value === 'object' ? (value as AnyRecord) : null;
+}
+
+function textOf(el: Element | null): string {
+  return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function metaContent(doc: Document, selector: string): string {
+  return (doc.querySelector(selector)?.getAttribute('content') ?? '').trim();
+}
+
+function baseOf(doc: Document, pageUrl: string): string {
+  const base = (doc.baseURI ?? '').trim();
+  if (!base || base === 'about:blank') return pageUrl;
+  return base;
+}
+
+function absoluteUrl(raw: string, base: string): string {
+  const value = raw.trim();
+  if (!value) return value;
+  if (/^(data:|blob:|javascript:)/i.test(value)) return value;
+  try {
+    return new URL(value, base).href;
+  } catch {
+    return value;
+  }
+}
+
+function dedupe(values: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const value of values) {
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
+/** 只匹配公众号内容页：`/s/<slug>` 或 `/s?__biz=…`，绝不碰后台与其它子域。 */
+export function isWechatUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.hostname.toLowerCase() !== WECHAT_HOST) return false;
+    const path = u.pathname;
+    return path === '/s' || path.startsWith('/s/');
+  } catch {
+    return false;
+  }
+}
+
+/** 文章身份键：长参用 `__biz + mid + idx`，短链用 `/s/<slug>`。 */
+export function wechatArticleKey(url: string): string | null {
+  if (!isWechatUrl(url)) return null;
+  try {
+    const u = new URL(url);
+    const biz = u.searchParams.get('__biz');
+    const mid = u.searchParams.get('mid');
+    if (biz && mid) {
+      return `long:${biz}:${mid}:${u.searchParams.get('idx') ?? ''}`;
+    }
+    const slug = u.pathname.match(/^\/s\/([A-Za-z0-9_-]+)/);
+    if (slug?.[1]) return `short:${slug[1]}`;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 页面 URL 与主世界 `msg_link` 是否明显不是同一篇。
+ * 无法判定（一侧缺关键标识、或短链/长参混用）时返回 true，宁可降级 DOM 也不串篇。
+ */
+export function wechatIdentityMismatch(pageUrl: string, msgLink: string | null): boolean {
+  const link = (msgLink ?? '').trim();
+  if (!link) return false;
+  const pageKey = wechatArticleKey(pageUrl);
+  const linkKey = wechatArticleKey(link);
+  if (!pageKey || !linkKey) return false;
+  if (pageKey.split(':')[0] !== linkKey.split(':')[0]) return true;
+  return pageKey !== linkKey;
+}
+
+/** 清洗一次性追踪参数，保留 `__biz/mid/idx/sn` 或短路径。 */
+export function cleanWechatUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    for (const key of Array.from(u.searchParams.keys())) {
+      if (TRACKING_PARAMS.has(key.toLowerCase())) u.searchParams.delete(key);
+    }
+    u.hash = '';
+    return u.href;
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * 微信图床高清地址：保留核心路径与签名参数，只在有明确 `wx_fmt` 时去掉强制 webp。
+ * 升级失败时调用方可回退原始地址。
+ */
+export function upgradeWechatImageUrl(raw: string): string {
+  const value = (raw ?? '').trim();
+  if (!value) return value;
+  const normalized = value.startsWith('//') ? `https:${value}` : value;
+  try {
+    const u = new URL(normalized, WECHAT_ORIGIN);
+    const host = u.hostname.toLowerCase();
+    if (host !== 'mmbiz.qpic.cn' && !host.endsWith('.qpic.cn')) return normalized;
+    u.protocol = 'https:';
+    const format = (u.searchParams.get('wx_fmt') ?? '').toLowerCase();
+    if (format && ['jpeg', 'jpg', 'png', 'gif'].includes(format) && u.searchParams.has('tp')) {
+      u.searchParams.delete('tp');
+    }
+    return u.href;
+  } catch {
+    return normalized;
+  }
+}
+
+/** `#publish_time` 文本或 `ct` 秒级时间戳 → `YYYY-MM-DD`。 */
+export function wechatPublishedDate(publishText: string, ct: unknown): string | null {
+  const match = publishText.match(/(\d{4})\s*[-年/.]\s*(\d{1,2})\s*[-月/.]\s*(\d{1,2})/);
+  if (match) {
+    const [, year, month, day] = match;
+    return `${year}-${month!.padStart(2, '0')}-${day!.padStart(2, '0')}`;
+  }
+  // 部分模板直接给 `2020-04-11 18:00` 这样的字符串。
+  const ctText = typeof ct === 'string' ? ct : '';
+  const textMatch = ctText.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (textMatch) {
+    return `${textMatch[1]}-${textMatch[2]!.padStart(2, '0')}-${textMatch[3]!.padStart(2, '0')}`;
+  }
+  const seconds = Number(ct);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    const date = new Date(seconds * 1000);
+    if (!Number.isNaN(date.getTime())) return date.toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+export interface WechatMeta {
+  title: string;
+  account: string;
+  author: string | null;
+  publishedAt: string | null;
+  cover: string | null;
+  sourceUrl: string;
+}
+
+/** 标题 / 公众号 / 作者 / 发布时间 / 封面 / 规范链接，主世界优先、DOM 兜底。 */
+export function wechatArticleMeta(
+  doc: Document,
+  pageUrl: string,
+  mainWorld?: Record<string, unknown> | null,
+): WechatMeta {
+  const world = asRecord(mainWorld);
+  const title =
+    textOf(doc.querySelector('#activity-name')) ||
+    // 图片帖把标题放在图集头部，且常常没有 #activity-name。
+    textOf(doc.querySelector('#js_image_content .rich_media_title, #js_image_content h1')) ||
+    metaContent(doc, 'meta[property="og:title"]') ||
+    String(world?.msg_title ?? '').trim() ||
+    doc.title.replace(/[-_|]\s*微信公众平台\s*$/i, '').trim();
+  const account =
+    textOf(doc.querySelector('#js_name')) ||
+    String(world?.nickname ?? '').trim() ||
+    metaContent(doc, 'meta[property="og:site_name"]');
+  const authorName =
+    textOf(doc.querySelector('#js_author_name')) ||
+    metaContent(doc, 'meta[name="author"]') ||
+    String(world?.author ?? '').trim();
+  const author =
+    authorName && account && authorName !== account ? `${authorName} · ${account}` : authorName || account || null;
+  const publishedAt = wechatPublishedDate(textOf(doc.querySelector('#publish_time')), world?.ct);
+  const coverRaw =
+    String(world?.msg_cdn_url ?? '').trim() ||
+    metaContent(doc, 'meta[property="og:image"]') ||
+    (doc.querySelector('#js_content img[data-src], #js_content img')?.getAttribute('data-src') ?? '') ||
+    '';
+  const cover = coverRaw ? upgradeWechatImageUrl(absoluteUrl(coverRaw, baseOf(doc, pageUrl))) : null;
+  return {
+    title: title || '微信公众号文章',
+    account,
+    author,
+    publishedAt,
+    cover: cover && !cover.startsWith('data:') ? cover : null,
+    sourceUrl: cleanWechatUrl(pageUrl),
+  };
+}
+
+function pictureList(mainWorld?: Record<string, unknown> | null): string[] {
+  const world = asRecord(mainWorld);
+  const list = world?.picture_page_info_list;
+  if (!Array.isArray(list)) return [];
+  const out: string[] = [];
+  for (const raw of list) {
+    const item = asRecord(raw);
+    if (!item) continue;
+    const url = item.cdn_url ?? item.cdnUrl ?? item.url ?? item.src ?? item.thumb_url;
+    if (typeof url === 'string' && url.trim()) out.push(upgradeWechatImageUrl(url));
+  }
+  return dedupe(out);
+}
+
+/** 图片帖把轮播清单嵌在 `<script type="application/json" id="wechat-picture-state">` 里。 */
+function pictureStateFromDom(doc: Document): AnyRecord | null {
+  const el = doc.querySelector('script#wechat-picture-state, script[type="application/json"][id*="picture-state"]');
+  const raw = (el?.textContent ?? '').trim();
+  if (!raw) return null;
+  try {
+    return asRecord(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+function backgroundImageUrls(el: Element, base: string): string[] {
+  const style = el.getAttribute('style') ?? '';
+  const out: string[] = [];
+  for (const match of style.matchAll(/background(?:-image)?\s*:[^;]*url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)/gi)) {
+    const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (raw) out.push(upgradeWechatImageUrl(absoluteUrl(raw, base)));
+  }
+  return out;
+}
+
+const PICTURE_EXCLUDED =
+  '#js_cmt_container, #js_comment_container, .discuss_container, .more_read_box, .rich_media_area_extra, .interaction_bar, .qr_code_pc, #js_pc_qr_code';
+
+function domPictureImages(doc: Document, pageUrl: string): string[] {
+  const base = baseOf(doc, pageUrl);
+  // 真实图片帖的图集（.img_swiper_area > #img_list）在 #js_content 之前、与正文同级。
+  const scope = doc.querySelector('#js_article') ?? doc.querySelector('#img-content') ?? doc.body;
+  if (!scope) return [];
+  const out: string[] = [];
+  const ordered = Array.from(
+    scope.querySelectorAll('#img_list img, .img_swiper_area img, #js_image_content img, .swiper_item, .swiper-slide'),
+  );
+  const withIndex = ordered.map((el, order) => {
+    const slide = el.closest('[data-swiper-slide-index]');
+    const index = Number(slide?.getAttribute('data-swiper-slide-index') ?? NaN);
+    return { el, order, index: Number.isFinite(index) ? index : order };
+  });
+  withIndex.sort((a, b) => a.index - b.index || a.order - b.order);
+  for (const { el } of withIndex) {
+    if (el.closest(PICTURE_EXCLUDED)) continue;
+    const img = el.tagName.toLowerCase() === 'img' ? el : el.querySelector('img');
+    if (img) {
+      const raw =
+        img.getAttribute('data-src') ||
+        img.getAttribute('data-actualsrc') ||
+        img.getAttribute('data-original') ||
+        img.getAttribute('src') ||
+        '';
+      if (raw && !PLACEHOLDER_SRC_RE.test(raw)) out.push(upgradeWechatImageUrl(absoluteUrl(raw, base)));
+    }
+    for (const url of backgroundImageUrls(el, base)) out.push(url);
+  }
+  return dedupe(out);
+}
+
+/** 小绿书判定：`item_show_type === 8`、主世界轮播列表、`#js_image_content` 或纯图片 swiper。 */
+export function wechatPageKind(
+  doc: Document,
+  mainWorld?: Record<string, unknown> | null,
+): 'article' | 'picture' {
+  const world = asRecord(mainWorld);
+  const showType = String(world?.item_show_type ?? '').trim();
+  if (showType === '8') return 'picture';
+  if (pictureList(mainWorld).length > 0) return 'picture';
+  if (doc.querySelector('#js_image_content')) return 'picture';
+  const slides = doc.querySelectorAll('#js_content .swiper_item, #js_content .swiper-slide');
+  const bodyText = textOf(doc.querySelector('#js_content'));
+  if (slides.length >= 2 && bodyText.length < 200) return 'picture';
+  return 'article';
+}
+
+/** 去掉 `visibility:hidden` / `opacity:0` 这类靠脚本解除的隐藏样式。 */
+export function unhideWechatElement(root: Element): void {
+  const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
+  for (const el of nodes) {
+    if (el.hasAttribute('hidden')) el.removeAttribute('hidden');
+    const style = el.getAttribute('style');
+    if (!style) continue;
+    const cleaned = style
+      .replace(/visibility\s*:\s*hidden\s*;?/gi, '')
+      .replace(/opacity\s*:\s*0(?:\.0+)?\s*;?/gi, '')
+      .trim();
+    if (cleaned) el.setAttribute('style', cleaned);
+    else el.removeAttribute('style');
+  }
+}
+
+function removeNoise(root: Element): void {
+  for (const selector of NOISE_SELECTORS) {
+    for (const el of Array.from(root.querySelectorAll(selector))) el.remove();
+  }
+}
+
+/** 微信代码块左侧独立行号列：必须整列删掉，否则每行前面会多一串数字。 */
+function stripCodeLineNumbers(root: Element): void {
+  for (const el of Array.from(
+    root.querySelectorAll('.code-snippet__line-index, ul.code-snippet__line-index, .code-snippet__line-index.code-snippet__js'),
+  )) {
+    el.remove();
+  }
+}
+
+function isDecorativeImage(img: Element): boolean {
+  if (img.closest(NOISE_SELECTORS.join(','))) return true;
+  if (img.closest('#js_author_avatar, .rich_media_meta_list, .profile_container, .author_avatar')) return true;
+  const width = Number(img.getAttribute('data-w') ?? img.getAttribute('width') ?? 0);
+  const height = Number(img.getAttribute('data-h') ?? img.getAttribute('height') ?? 0);
+  if (width > 0 && width <= 2) return true;
+  if (height > 0 && height <= 2) return true;
+  const raw = `${img.getAttribute('src') ?? ''} ${img.getAttribute('data-src') ?? ''}`;
+  if (/emoji|icon/i.test(img.getAttribute('class') ?? '')) return true;
+  if (width > 0 && width < 48 && /wx_fmt=gif/i.test(raw)) return true;
+  return false;
+}
+
+function hydrateImages(root: Element, base: string): void {
+  for (const img of Array.from(root.querySelectorAll('img'))) {
+    if (isDecorativeImage(img)) {
+      img.remove();
+      continue;
+    }
+    let chosen = '';
+    for (const candidate of [
+      img.getAttribute('src') ?? '',
+      ...LAZY_ATTRS.map((attr) => img.getAttribute(attr) ?? ''),
+    ]) {
+      const value = candidate.trim();
+      if (!value || PLACEHOLDER_SRC_RE.test(value)) continue;
+      chosen = absoluteUrl(value, base);
+      break;
+    }
+    if (!chosen || chosen.startsWith('data:')) {
+      img.remove();
+      continue;
+    }
+    const width = Number(img.getAttribute('data-w') ?? 0);
+    const height = Number(img.getAttribute('data-h') ?? 0);
+    if (width > 0) img.setAttribute('width', String(width));
+    if (height > 0) img.setAttribute('height', String(height));
+    img.setAttribute('src', upgradeWechatImageUrl(chosen));
+    for (const attr of LAZY_ATTRS) img.removeAttribute(attr);
+    for (const attr of ['srcset', 'sizes', 'loading', 'data-ratio', 'data-w', 'data-h', 'data-type']) {
+      img.removeAttribute(attr);
+    }
+    if (!img.getAttribute('alt')) img.setAttribute('alt', '');
+  }
+}
+
+interface MediaKind {
+  label: string;
+  emoji: string;
+}
+
+function mediaKindOf(el: Element): MediaKind | null {
+  const tag = el.tagName.toLowerCase();
+  const classes = el.getAttribute('class') ?? '';
+  const src = `${el.getAttribute('data-src') ?? ''} ${el.getAttribute('src') ?? ''}`;
+  if (tag === 'mpvoice' || tag === 'mp-common-mpaudio' || /(^|\s)js_audio(\s|$)/.test(classes)) {
+    return { label: '微信音频', emoji: '🎧' };
+  }
+  if (tag === 'qqmusic' || /(^|\s)js_qqmusic(\s|$)/.test(classes)) {
+    return { label: 'QQ 音乐', emoji: '🎵' };
+  }
+  if (tag === 'weapp_card' || tag === 'mp-miniprogram' || /weapp_card|mp_card/.test(classes)) {
+    return { label: '小程序卡片', emoji: '🧩' };
+  }
+  if (/js_tx_video|tx_video/i.test(classes) || /v\.qq\.com/i.test(src)) {
+    return { label: '腾讯视频', emoji: '🎬' };
+  }
+  if (
+    tag === 'mp-common-videosnap' ||
+    tag === 'mpvideosnap' ||
+    /video_iframe/i.test(classes) ||
+    /videosnap|mpvideosnap/i.test(src)
+  ) {
+    return { label: '微信视频号', emoji: '🎬' };
+  }
+  return null;
+}
+
+function formatDuration(raw: string): string {
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.round(seconds);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return `${minutes}:${String(rest).padStart(2, '0')}`;
+}
+
+/** 内嵌视频号 / 腾讯视频 / 音频 / 小程序：转成带标题、时长与回跳链接的占位卡片。 */
+function replaceMediaCards(root: Element, pageUrl: string): void {
+  const candidates = Array.from(
+    root.querySelectorAll(
+      '.video_iframe, iframe.video_iframe, mp-common-videosnap, mpvideosnap, .js_tx_video_container, .js_tx_video, mpvoice, mp-common-mpaudio, .js_audio, qqmusic, .js_qqmusic, weapp_card, mp-miniprogram, .weapp_card, .mp_card',
+    ),
+  );
+  const doc = root.ownerDocument;
+  for (const el of candidates) {
+    if (!el.isConnected) continue;
+    const kind = mediaKindOf(el);
+    if (!kind) continue;
+    const title = (
+      el.getAttribute('data-title') ??
+      el.getAttribute('data-nickname') ??
+      el.getAttribute('data-desc') ??
+      el.getAttribute('aria-label') ??
+      ''
+    ).trim();
+    const duration = formatDuration(
+      el.getAttribute('data-duration') ?? el.getAttribute('data-time') ?? el.getAttribute('duration') ?? '',
+    );
+    const coverRaw =
+      el.getAttribute('data-cover') ??
+      el.getAttribute('data-coverurl') ??
+      el.getAttribute('data-thumb') ??
+      el.getAttribute('data-poster') ??
+      '';
+    const parts: string[] = [];
+    const card = doc.createElement('p');
+    card.setAttribute('data-fullfold-media', 'wechat');
+    const label = doc.createElement('strong');
+    label.textContent = `${kind.emoji} ${kind.label}`;
+    card.appendChild(label);
+    if (title) parts.push(`《${title}》`);
+    if (duration) parts.push(`时长 ${duration}`);
+    if (parts.length > 0) card.appendChild(doc.createTextNode(`（${parts.join(' · ')}）`));
+    card.appendChild(doc.createTextNode('：内嵌内容无法离线保存，'));
+    const link = doc.createElement('a');
+    link.setAttribute('href', pageUrl);
+    link.textContent = '在原网页查看';
+    card.appendChild(link);
+    const cover = coverRaw ? upgradeWechatImageUrl(absoluteUrl(coverRaw, pageUrl)) : '';
+    if (cover && !cover.startsWith('data:')) {
+      const figure = doc.createElement('p');
+      const img = doc.createElement('img');
+      img.setAttribute('src', cover);
+      img.setAttribute('alt', `${kind.label}封面`);
+      figure.appendChild(img);
+      el.replaceWith(figure);
+      figure.after(card);
+    } else {
+      el.replaceWith(card);
+    }
+  }
+  // 兜底：没识别出类型的嵌入框也不能留空白（快照里另有 iframe 清理）。
+  for (const frame of Array.from(root.querySelectorAll('iframe'))) {
+    const replacement = root.ownerDocument.createElement('p');
+    replacement.textContent = `内嵌内容无法离线保存，请前往原网页查看：${pageUrl}`;
+    frame.replaceWith(replacement);
+  }
+}
+
+function tidyMarkdown(markdown: string): string {
+  return markdown
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+$/gm, '')
+    .replace(/!\[\]\(data:[^)]*\)/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export interface WechatLongContent {
+  markdown: string;
+  html: string;
+  images: string[];
+}
+
+/** `#js_content` → 干净 Markdown + 正文 HTML + 高清正文图（文档顺序）。 */
+export function wechatLongContent(doc: Document, pageUrl: string): WechatLongContent {
+  const base = baseOf(doc, pageUrl);
+  const source = doc.querySelector('#js_content');
+  if (!source) return { markdown: '', html: '', images: [] };
+  const clone = doc.cloneNode(true) as Document;
+  const content = clone.querySelector('#js_content');
+  if (!content) return { markdown: '', html: '', images: [] };
+  unhideWechatElement(content);
+  removeNoise(content);
+  stripCodeLineNumbers(content);
+  hydrateImages(content, base);
+  replaceMediaCards(content, pageUrl);
+
+  const images = dedupe(
+    Array.from(content.querySelectorAll('img'))
+      .map((img) => (img.getAttribute('src') ?? '').trim())
+      .filter((url) => url && !url.startsWith('data:')),
+  );
+
+  const holder = clone.implementation.createHTMLDocument('微信公众号');
+  const baseEl = holder.createElement('base');
+  baseEl.setAttribute('href', base);
+  holder.head.appendChild(baseEl);
+  holder.body.appendChild(holder.adoptNode(content));
+
+  let markdown = '';
+  let html = '';
+  try {
+    const defuddle = new Defuddle(holder, {
+      url: pageUrl,
+      contentSelector: '#js_content',
+      separateMarkdown: true,
+      useAsync: false,
+      removeHiddenElements: false,
+      removeSmallImages: false,
+      removeContentPatterns: false,
+      standardize: true,
+    });
+    const result = defuddle.parse();
+    html = (result.content ?? '').trim();
+    markdown = tidyMarkdown((result.contentMarkdown ?? '').trim() || textOf(holder.querySelector('#js_content')));
+  } catch {
+    markdown = tidyMarkdown(textOf(holder.querySelector('#js_content')));
+    html = holder.body.innerHTML;
+  }
+  if (!markdown) markdown = tidyMarkdown(textOf(holder.querySelector('#js_content')));
+  if (!html) html = holder.body.innerHTML;
+  return { markdown, html, images };
+}
+
+export interface WechatPicturePost {
+  title: string;
+  author: string | null;
+  publishedAt: string | null;
+  desc: string;
+  tags: string[];
+  images: string[];
+}
+
+function pictureTags(doc: Document, desc: string): string[] {
+  const tags: string[] = [];
+  for (const el of Array.from(doc.querySelectorAll('#js_tags a, .js_tag, #js_content a.js_tag'))) {
+    const value = textOf(el).replace(/^#/, '').trim();
+    if (value) tags.push(value);
+  }
+  for (const match of desc.matchAll(/#([^#\s[\]()]{1,24})/g)) {
+    if (match[1]) tags.push(match[1]);
+  }
+  return dedupe(tags);
+}
+
+/** 小绿书：主世界高清轮播图保序优先，DOM 兜底；评论与推荐区永不进入。 */
+export function wechatPicturePost(
+  doc: Document,
+  pageUrl: string,
+  mainWorld?: Record<string, unknown> | null,
+): WechatPicturePost {
+  const meta = wechatArticleMeta(doc, pageUrl, mainWorld);
+  const fromWorld = pictureList(mainWorld);
+  const fromScript = pictureList(pictureStateFromDom(doc));
+  const images =
+    fromWorld.length > 0
+      ? fromWorld
+      : fromScript.length > 0
+        ? fromScript
+        : domPictureImages(doc, pageUrl);
+  const world = asRecord(mainWorld);
+  const desc = (
+    String(world?.msg_desc ?? '').trim() ||
+    textOf(doc.querySelector('#js_image_desc')) ||
+    textOf(doc.querySelector('#js_content')) ||
+    textOf(doc.querySelector('.rich_media_content'))
+  )
+    .replace(/\s*\n\s*/g, '\n')
+    .trim();
+  return {
+    title: meta.title,
+    author: meta.author,
+    publishedAt: meta.publishedAt,
+    desc,
+    tags: pictureTags(doc, desc),
+    images,
+  };
+}
+
+function renderPicturePost(post: WechatPicturePost, sourceUrl: string): ExtractedArticle {
+  const parts: string[] = [];
+  if (post.desc) parts.push(post.desc, '');
+  for (const url of post.images) parts.push(`![](${url})`, '');
+  if (post.tags.length > 0) parts.push(post.tags.map((tag) => `#${tag}`).join(' '));
+  const markdown = parts.join('\n').trim();
+  return {
+    title: post.title || post.desc.slice(0, 40) || '微信公众号图片帖',
+    author: post.author,
+    published_at: post.publishedAt,
+    excerpt: post.desc.slice(0, 120) || null,
+    site: 'mp.weixin.qq.com',
+    cover: post.images[0] ?? null,
+    markdown,
+    html: '',
+    text: markdown,
+    inlineImages: post.images,
+    wordCount: markdown.length,
+    sourceUrl,
+  };
+}
+
+function renderLongArticle(
+  meta: WechatMeta,
+  content: WechatLongContent,
+  snapshotHtml: string,
+  snapshotImages: string[],
+): ExtractedArticle {
+  const inlineImages = dedupe([...content.images, ...snapshotImages]);
+  return {
+    title: meta.title,
+    author: meta.author,
+    published_at: meta.publishedAt,
+    excerpt: content.markdown.replace(/[#>*!\[\]()]/g, '').slice(0, 120).trim() || null,
+    site: 'mp.weixin.qq.com',
+    cover: meta.cover ?? content.images[0] ?? null,
+    markdown: content.markdown,
+    html: content.html,
+    text: content.markdown,
+    inlineImages,
+    wordCount: content.markdown.length,
+    sourceUrl: meta.sourceUrl,
+    snapshotHtml,
+  };
+}
+
+/** 正文图收集：只认 `#js_content`，排除二维码、头像、赞赏与推荐区。 */
+function collectContentImages(doc: Document, pageUrl: string): string[] {
+  const content = doc.querySelector('#js_content');
+  if (!content) return [];
+  const base = baseOf(doc, pageUrl);
+  const out: string[] = [];
+  for (const img of Array.from(content.querySelectorAll('img'))) {
+    if (isDecorativeImage(img)) continue;
+    let chosen = '';
+    for (const candidate of [
+      img.getAttribute('data-src') ?? '',
+      img.getAttribute('data-actualsrc') ?? '',
+      img.getAttribute('data-original') ?? '',
+      img.getAttribute('src') ?? '',
+    ]) {
+      const value = candidate.trim();
+      if (!value || PLACEHOLDER_SRC_RE.test(value)) continue;
+      chosen = absoluteUrl(value, base);
+      break;
+    }
+    if (!chosen || chosen.startsWith('data:')) continue;
+    out.push(upgradeWechatImageUrl(chosen));
+  }
+  return dedupe(out);
+}
+
+export const wechatSiteAdapter: SiteAdapter = {
+  id: 'wechat',
+  siteLabel: '微信公众号',
+  matchUrl: isWechatUrl,
+  needsMainWorldState: (url) => isWechatUrl(url),
+  probe: (doc, url, mainWorld): SiteProbeResult | null => {
+    if (!isWechatUrl(url)) return null;
+    const kind = wechatPageKind(doc, mainWorld);
+    if (kind === 'picture') {
+      const post = wechatPicturePost(doc, url, mainWorld);
+      return {
+        siteId: 'wechat',
+        siteLabel: '微信公众号',
+        pageKind: 'picture',
+        badgeText: `已识别：微信公众号 · 图片帖（${post.images.length} 张）`,
+        description: '全套高清轮播图可一键收齐，标题、描述与话题一起保存。',
+        preferredTab: 'images',
+        imageCountHint: post.images.length,
+      };
+    }
+    return {
+      siteId: 'wechat',
+      siteLabel: '微信公众号',
+      pageKind: 'article',
+      badgeText: '已识别：微信公众号 · 长文',
+      description: '保存干净正文、高清配图与离线原排版快照；切到「页面图片」可单独收图。',
+      preferredTab: 'article',
+    };
+  },
+  extractArticle: async (doc, _win, url, options): Promise<ArticleExtraction> => {
+    if (!isWechatUrl(url)) {
+      return { ok: false, error: '请打开公众号文章或图片帖后再保存。' };
+    }
+    const world = options.mainWorld ?? null;
+    const safeWorld = wechatIdentityMismatch(url, String(asRecord(world)?.msg_link ?? ''))
+      ? null
+      : world;
+    const kind = wechatPageKind(doc, safeWorld);
+    const meta = wechatArticleMeta(doc, url, safeWorld);
+    if (kind === 'picture') {
+      const post = wechatPicturePost(doc, url, safeWorld);
+      if (post.images.length === 0 && !post.desc) {
+        return { ok: false, error: '没能读取到图片帖内容，请等页面加载完成后再试。' };
+      }
+      return { ok: true, article: renderPicturePost(post, meta.sourceUrl) };
+    }
+    if (!doc.querySelector('#js_content')) {
+      return { ok: false, error: '没能读取到公众号正文，请等页面加载完成后再试。' };
+    }
+    const content = wechatLongContent(doc, url);
+    if (!content.markdown && !content.images.length) {
+      return { ok: false, error: '没能读取到公众号正文，请等页面加载完成后再试。' };
+    }
+    let snapshotHtml = '';
+    let snapshotImages: string[] = [];
+    try {
+      const snapshot = buildSnapshotDocument(doc, url);
+      snapshotHtml = snapshot.html;
+      snapshotImages = snapshot.images;
+    } catch {
+      // 快照失败不影响正文剪藏（与通用路径一致）。
+    }
+    return { ok: true, article: renderLongArticle(meta, content, snapshotHtml, snapshotImages) };
+  },
+  collectImages: async (doc, _win, url, options): Promise<SiteCollectedImages | null> => {
+    if (!isWechatUrl(url)) return null;
+    const world = options.mainWorld ?? null;
+    const safeWorld = wechatIdentityMismatch(url, String(asRecord(world)?.msg_link ?? ''))
+      ? null
+      : world;
+    const kind = wechatPageKind(doc, safeWorld);
+    const meta = wechatArticleMeta(doc, url, safeWorld);
+    const images =
+      kind === 'picture' ? wechatPicturePost(doc, url, safeWorld).images : collectContentImages(doc, url);
+    if (images.length === 0) return null;
+    const collected: CollectedPageImage[] = images.map((imageUrl) => ({
+      url: imageUrl,
+      alt: meta.title,
+      caption: meta.account ? `公众号：${meta.account}` : '',
+      width: 0,
+      height: 0,
+      author: meta.account || undefined,
+      sourceUrl: meta.sourceUrl,
+      previewUrl: imageUrl,
+    }));
+    return {
+      pageUrl: url,
+      pageTitle: meta.title,
+      author: meta.author,
+      sourceUrl: meta.sourceUrl,
+      images: collected,
+    };
+  },
+};

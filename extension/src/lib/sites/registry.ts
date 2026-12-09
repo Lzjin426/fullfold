@@ -2,6 +2,7 @@
 import { bilibiliSiteAdapter } from './bilibili';
 import { unsplashSiteAdapter } from './unsplash';
 import { xSiteAdapter } from './x';
+import { wechatSiteAdapter } from './wechat';
 import { xiaohongshuSiteAdapter } from './xiaohongshu';
 import type { SiteAdapter } from './types';
 
@@ -10,6 +11,7 @@ export const SITE_ADAPTERS: SiteAdapter[] = [
   xiaohongshuSiteAdapter,
   bilibiliSiteAdapter,
   xSiteAdapter,
+  wechatSiteAdapter,
 ];
 
 export function findAdapter(url: string): SiteAdapter | null {
