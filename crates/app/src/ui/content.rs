@@ -1021,12 +1021,12 @@ impl AppView {
                     .flex_shrink_0()
                     // 仅占位色块需要底；缩略图就绪时去掉实底，避免圆角抗锯齿处渗出色边。
                     .when(!has_thumb, |d| d.bg(base))
-                    .rounded_t(px(9.))
+                    .rounded_t(px(inner_border_radius(10.0, 1.0)))
                     .overflow_hidden()
                     .children(thumb.map(|path| {
                         img(path.as_path())
                             .size_full()
-                            .rounded_t(px(9.))
+                            .rounded_t(px(inner_border_radius(10.0, 1.0)))
                             .object_fit(ObjectFit::Cover)
                     })),
             );
@@ -1561,7 +1561,7 @@ impl AppView {
                     .w(px(34.))
                     .h(px(34.))
                     .rounded(px(6.))
-                    .bg(thumb_color)
+                    .when(thumb.is_none(), |d| d.bg(thumb_color))
                     .border_1()
                     .border_color(p.card_border)
                     .overflow_hidden()

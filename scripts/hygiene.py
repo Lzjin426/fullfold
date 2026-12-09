@@ -221,8 +221,34 @@ ROUND_EDGE_NAMES = ("header", "footer", "body", "nav_col", "right_pane", "sc_foo
 ROUND_METHODS = (".rounded(", ".rounded_t(", ".rounded_b(", ".rounded_l(", ".rounded_r(")
 
 
+def _char_literal_end(text: str, i: int) -> int | None:
+    """识别合法 Rust 字符字面量并返回结束偏移；生命周期/标签返回 None。"""
+    n = len(text)
+    if i + 2 >= n or text[i] != "'":
+        return None
+    j = i + 1
+    if text[j] == "\\":
+        esc = text[j + 1] if j + 1 < n else ""
+        if esc == "x":
+            k = j + 4
+        elif esc == "u" and j + 2 < n and text[j + 2] == "{":
+            close = text.find("}", j + 3)
+            if close < 0:
+                return None
+            k = close + 1
+        else:
+            k = j + 2
+        if k < n and text[k] == "'":
+            return k + 1
+        return None
+    # 'c' / '中'：引号后恰好一个字符，且不是换行。
+    if text[i + 2] == "'" and text[i + 1] != "\n":
+        return i + 3
+    return None
+
+
 def _mask_rust_literals(text: str) -> str:
-    """把注释与字符串替换成空格，保留换行与偏移，避免误读文案里的方法名。"""
+    """把注释、字符串与字符字面量替换成空格，保留生命周期与偏移。"""
     out = list(text)
     i = 0
     n = len(text)
@@ -245,18 +271,14 @@ def _mask_rust_literals(text: str) -> str:
                     out[k] = " "
             i = j
             continue
-        if c in ('"', "'"):
-            quote = c
-            # Rust 的普通字符串/字符字面量；不支持 raw string，但已足够覆盖 UI 代码。
+        if c == '"':
             j = i + 1
             while j < n:
                 if text[j] == "\\":
                     j += 2
                     continue
-                if text[j] == quote:
+                if text[j] == '"':
                     j += 1
-                    break
-                if text[j] == "\n" and quote == "'":
                     break
                 j += 1
             for k in range(i, min(j, n)):
@@ -264,6 +286,14 @@ def _mask_rust_literals(text: str) -> str:
                     out[k] = " "
             i = j
             continue
+        if c == "'":
+            end = _char_literal_end(text, i)
+            if end is not None:
+                for k in range(i, end):
+                    if out[k] != "\n":
+                        out[k] = " "
+                i = end
+                continue
         i += 1
     return "".join(out)
 
@@ -291,8 +321,22 @@ def _statements(masked: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _line_start(text: str, pos: int) -> int:
+    return text.rfind("\n", 0, pos) + 1
+
+
+def _indent(text: str, pos: int) -> int:
+    """该行前导空白长度；pos 通常落在行首，不能只看 pos 之前的内容。"""
+    start = _line_start(text, pos)
+    end = text.find("\n", start)
+    if end < 0:
+        end = len(text)
+    line = text[start:end]
+    return len(line) - len(line.lstrip())
+
+
 def _offsets(text: str) -> list[tuple[int, str]]:
-    """按行返回 (相对偏移, 行文本)，偏移用于换算真实行号/缩进。"""
+    """按行返回 (相对偏移, 行文本)，供缩进过滤使用。"""
     out: list[tuple[int, str]] = []
     pos = 0
     for line in text.splitlines():
@@ -324,13 +368,18 @@ def _chain_text(masked: str, start: int) -> str:
     return masked[start:i]
 
 
-def _line_start(text: str, pos: int) -> int:
-    return text.rfind("\n", 0, pos) + 1
+def _has_round(chain: str) -> bool:
+    return any(method in chain for method in ROUND_METHODS)
 
 
-def _indent(text: str, pos: int) -> int:
-    start = _line_start(text, pos)
-    return len(text[start:pos]) - len(text[start:pos].lstrip())
+def _chain_head(expr: str) -> str:
+    """容器自身的顶层链：到第一个 `.child(` / `.children(` 为止。"""
+    cut = len(expr)
+    for token in (".child(", ".children("):
+        at = expr.find(token)
+        if 0 <= at < cut:
+            cut = at
+    return expr[:cut]
 
 
 def _receiver_before(masked: str, dot_pos: int) -> str:
@@ -371,20 +420,12 @@ def _receiver_before(masked: str, dot_pos: int) -> str:
 
 
 def _input_is_direct_child(masked: str, input_pos: int) -> bool:
-    """Input 是否直接挂在自定义圆角+边框壳的 `.child(...)` 上。
-
-    只检查最近一层 `.child` 的接收者，避免把“卡片里再嵌一层排版 div”的
-    Input 误当成裸输入壳；真正需要去外观的壳通常就是直接 `.child(Input)`。
-    """
+    """Input 是否直接挂在自定义圆角+边框壳的 `.child(...)` 上。"""
     child_at = masked.rfind(".child(", 0, input_pos)
     if child_at < 0:
         return False
     receiver = _receiver_before(masked, child_at)
     return ".rounded(" in receiver and ".border_" in receiver
-
-
-def _has_round(chain: str) -> bool:
-    return any(method in chain for method in ROUND_METHODS)
 
 
 def _has_marker(text: str, start: int, end: int) -> bool:
@@ -395,23 +436,128 @@ def _has_marker(text: str, start: int, end: int) -> bool:
     return ROUND_OK in text[start:line_end]
 
 
+def _function_spans(masked: str, name: str) -> list[tuple[int, int]]:
+    """返回 `fn <name>` 函数体（花括号内部）的起止偏移。"""
+    spans: list[tuple[int, int]] = []
+    for match in re.finditer(rf"\bfn\s+{re.escape(name)}\b", masked):
+        brace = masked.find("{", match.end())
+        if brace < 0:
+            continue
+        depth = 0
+        for i in range(brace, len(masked)):
+            if masked[i] == "{":
+                depth += 1
+            elif masked[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    spans.append((brace + 1, i))
+                    break
+    return spans
+
+
+def _top_level_containers(masked: str, start: int, end: int) -> list[int]:
+    """函数体顶层（括号/花括号深度 0）的 div/h_flex/v_flex 构造起点。"""
+    found: list[int] = []
+    paren = brace = 0
+    i = start
+    while i < end:
+        c = masked[i]
+        if c in "([{":
+            if c == "{" and brace == 0 and paren == 0:
+                # 顶层闭包/块不是容器，继续深入但不把内部构造当返回值。
+                pass
+            if c == "(":
+                paren += 1
+            elif c == "{":
+                brace += 1
+        elif c in ")]}":
+            if c == ")":
+                paren = max(0, paren - 1)
+            elif c == "}":
+                brace = max(0, brace - 1)
+        elif paren == 0 and brace == 0:
+            m = re.match(r"(?:div|h_flex|v_flex)\s*\(", masked[i:])
+            if m:
+                found.append(i)
+                i += len(m.group(0))
+                continue
+        i += 1
+    return found
+
+
+def _top_chain_before_child(masked: str, start: int, end: int) -> str:
+    """从构造起点取到顶层分号/闭合花括号，再截掉 child 嵌套。"""
+    paren = brace = 0
+    i = start
+    while i < end:
+        c = masked[i]
+        if c in "([{":
+            paren += 1
+            if c == "{":
+                brace += 1
+        elif c in ")]}":
+            if c == ")":
+                paren = max(0, paren - 1)
+            elif c == "}":
+                brace = max(0, brace - 1)
+                if brace == 0 and paren == 0:
+                    break
+        elif c == ";" and paren == 0 and brace == 0:
+            break
+        i += 1
+    return _chain_head(masked[start:i])
+
+
+def _report_modal_edge(
+    problems: list[tuple[int, str]], masked: str, start: int, chain: str
+) -> None:
+    if ".bg(" in chain and not _has_round(chain):
+        problems.append(
+            (
+                _line_of(masked, start),
+                "模态弹窗贴边块设置 .bg() 但没有 rounded_* 内圆角；"
+                "应补 rounded_t/b/l/r 或删除冗余底色",
+            )
+        )
+
+
 def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
     """低误报静态检查：GPUI 圆角容器内的直角贴边元素。
 
-    规则 1：同一条构建链同时有 `.rounded(` 与 `.overflow_hidden()` 时，链内
-    `img()` 自身必须有 rounded_*；自定义圆角+边框输入壳里的 `Input::new()`
-    必须有 `.appearance(false)`。
-    规则 2：模态弹窗文件里的贴边 header/footer/body/nav_col/right_pane/
-    sc_footer 若设 `.bg(` 必须同时有 rounded_*（或删掉冗余底色）。
+    规则 1：圆角 + overflow 容器里的 `img()` 自身必须有 rounded_*；
+    自定义圆角+边框输入壳里的 `Input::new()` 必须有 `.appearance(false)`。
+    支持同语句、函数返回链，以及 `let mut card = ...` 后 `card = card.child(img)`
+    的跨语句追加链。
 
-    行尾/同一语句内写 `// gpui-round-ok` 可豁免。
+    行尾/函数体内写 `// gpui-round-ok` 可豁免。
     """
     masked = _mask_rust_literals(text)
     problems: list[tuple[int, str]] = []
+    vars: dict[str, tuple[bool, bool]] = {}
     for start, end in _statements(masked):
-        if _has_marker(text, start, end):
-            continue
         chunk = masked[start:end]
+        exempt = _has_marker(text, start, end)
+
+        # 跟踪本地容器变量（含跨语句追加链）。
+        local = re.search(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=", chunk)
+        assignment = re.match(r"\s*([A-Za-z_]\w*)\s*=(?!=)", chunk)
+        if local:
+            head = _chain_head(chunk[local.end() :])
+            vars[local.group(1)] = (".rounded" in head, ".overflow_hidden()" in head)
+        elif assignment:
+            var = assignment.group(1)
+            rhs = chunk[assignment.end() :]
+            head = _chain_head(rhs)
+            old_round, old_clip = vars.get(var, (False, False))
+            if rhs.lstrip().startswith(var):
+                vars[var] = (
+                    old_round or ".rounded" in head,
+                    old_clip or ".overflow_hidden()" in head,
+                )
+            else:
+                vars[var] = (".rounded" in head, ".overflow_hidden()" in head)
+
+        # 同语句的圆角+overflow 容器，检查 img 自身内圆角。
         if ".overflow_hidden()" in chunk:
             pos = 0
             while True:
@@ -419,23 +565,20 @@ def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
                 if img_at < 0:
                     break
                 chain = _chain_text(masked, start + img_at)
-                if not _has_round(chain):
-                    # 只把「同一父链上同时有 rounded + overflow」视为裁剪容器。
-                    # 子层/兄弟层的 rounded 不能替父层兜底；缩进更深的 rounded
-                    # 说明它属于别的子块，避免把 onboarding 这类外侧直角大图误报。
+                if not _has_round(chain) and not exempt:
                     line_at = start + img_at
                     img_indent = _indent(masked, line_at)
                     prefix = masked[start:line_at]
-                    has_parent_rounded = any(
-                        ".rounded(" in line and _indent(masked, start + off) <= img_indent
+                    parent_rounded = any(
+                        _has_round(line) and _indent(masked, start + off) <= img_indent
                         for off, line in _offsets(prefix)
                     )
-                    has_parent_clip = any(
+                    parent_clip = any(
                         ".overflow_hidden()" in line
                         and _indent(masked, start + off) <= img_indent
                         for off, line in _offsets(prefix)
                     )
-                    if has_parent_rounded and has_parent_clip:
+                    if parent_rounded and parent_clip:
                         problems.append(
                             (
                                 _line_of(masked, line_at),
@@ -444,28 +587,71 @@ def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
                             )
                         )
                 pos = img_at + 4
-        pos = 0
-        while True:
-            input_at = chunk.find("Input::new(", pos)
-            if input_at < 0:
-                break
-            chain = _chain_text(masked, start + input_at)
-            if (
-                ".appearance(false)" not in chain
-                and _input_is_direct_child(masked, start + input_at)
-            ):
-                problems.append(
-                    (
-                        _line_of(masked, start + input_at),
-                        "自定义圆角+边框输入壳里的 Input::new() 缺少 .appearance(false)",
+
+        # 跨语句：var = var... 可能只补 overflow，也可能追加 img。
+        # 追加语句可能包在 `if let ... { }` 里，不能只在语句首找赋值。
+        has_child = ".child(" in chunk or ".children(" in chunk
+        for var in list(vars):
+            assign = re.search(
+                rf"\b{re.escape(var)}\s*=\s*{re.escape(var)}\b", chunk
+            )
+            if not assign:
+                continue
+            head = _chain_head(chunk[assign.end() :])
+            old_round, old_clip = vars[var]
+            vars[var] = (
+                old_round or ".rounded" in head,
+                old_clip or ".overflow_hidden()" in head,
+            )
+            rounded, clipped = vars[var]
+            if exempt or not has_child or not (rounded and clipped):
+                continue
+            pos = 0
+            while True:
+                img_at = chunk.find("img(", pos)
+                if img_at < 0:
+                    break
+                if not _has_round(_chain_text(masked, start + img_at)):
+                    problems.append(
+                        (
+                            _line_of(masked, start + img_at),
+                            "追加到圆角+overflow 容器的 img() 缺少 rounded_* 内圆角"
+                            "（确需直角请行尾写 // gpui-round-ok）",
+                        )
                     )
-                )
-            pos = input_at + 10
-    return problems
+                pos = img_at + 4
+
+        # 自定义圆角+边框输入壳：只认直接 child，避免卡片内排版 div 误报。
+        if not exempt:
+            pos = 0
+            while True:
+                input_at = chunk.find("Input::new(", pos)
+                if input_at < 0:
+                    break
+                if (
+                    ".appearance(false)" not in _chain_text(masked, start + input_at)
+                    and _input_is_direct_child(masked, start + input_at)
+                ):
+                    problems.append(
+                        (
+                            _line_of(masked, start + input_at),
+                            "自定义圆角+边框输入壳里的 Input::new() 缺少 .appearance(false)",
+                        )
+                    )
+                pos = input_at + 10
+
+    # 同一位置可能同时被同语句/跨语句命中，去重但保留行号。
+    seen: set[tuple[int, str]] = set()
+    unique: list[tuple[int, str]] = []
+    for item in problems:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
 
 
 def check_gpui_modal_edges(text: str) -> list[tuple[int, str]]:
-    """规则 2 单独成函数，便于自测与对非模态文件零误报。"""
+    """规则 2：模态弹窗贴边块只检查自身顶层链，不因子节点圆角而豁免。"""
     if "RADIUS_DIALOG" not in text:
         return []
     masked = _mask_rust_literals(text)
@@ -474,23 +660,32 @@ def check_gpui_modal_edges(text: str) -> list[tuple[int, str]]:
         if _has_marker(text, start, end):
             continue
         chunk = masked[start:end]
-        edge = any(
-            re.search(rf"\b(?:let\s+(?:mut\s+)?|fn\s+){name}\b", chunk)
-            for name in ROUND_EDGE_NAMES
-        )
-        if not edge or ".bg(" not in chunk:
-            continue
-        if not _has_round(chunk):
-            line = _line_of(masked, start + len(chunk) - len(chunk.lstrip()))
-            problems.append(
-                (
-                    line,
-                    "模态弹窗贴边块设置 .bg() 但没有 rounded_* 内圆角；"
-                    "应补 rounded_t/b/l/r 或删除冗余底色",
-                )
+        for name in ROUND_EDGE_NAMES:
+            local = re.search(
+                rf"\blet\s+(?:mut\s+)?{re.escape(name)}\b", chunk
             )
-    return problems
-
+            if local:
+                eq = chunk.find("=", local.end())
+                if eq >= 0:
+                    expr = chunk[eq + 1 :]
+                    _report_modal_edge(
+                        problems, masked, start + local.start(), _chain_head(expr)
+                    )
+            for fs, fe in _function_spans(masked, name):
+                if start <= fs < end:
+                    if _has_marker(text, fs, fe):
+                        continue
+                    for ctor in _top_level_containers(masked, fs, fe):
+                        chain = _top_chain_before_child(masked, ctor, fe)
+                        _report_modal_edge(problems, masked, ctor, chain)
+    # 去重
+    seen: set[tuple[int, str]] = set()
+    unique: list[tuple[int, str]] = []
+    for item in problems:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
 
 # ---------------------------------------------------------------- 内容来源
 
@@ -803,6 +998,247 @@ def self_test() -> int:
         "非模态文件的普通 footer 底色不误报",
         not check_gpui_modal_edges(modal_bad),
     )
+    # B1：生命周期不能被当成字符字面量吞掉；全 UI 文件掩码后括号仍平衡。
+    lifetime_src = (
+        "fn f<'a>(x: &'static str) -> &'a str { x } "
+        "let a = '\\n'; let b = '\\x41'; let c = '\\u{1F600}';"
+    )
+    lifetime_masked = _mask_rust_literals(lifetime_src)
+    expect(
+        "掩码保留生命周期 &'static / 'a",
+        "&'static str" in lifetime_masked and "&'a str" in lifetime_masked,
+    )
+    expect(
+        "掩码仍能去掉普通/转义/Unicode 字符字面量",
+        all(
+            lit not in lifetime_masked
+            for lit in ("'\\n'", "'\\x41'", "'\\u{1F600}'")
+        )
+        and "let a = " in lifetime_masked,
+    )
+    ui_files = sorted((ROOT / "crates/app/src/ui").glob("*.rs"))
+    balanced = True
+    detail = ""
+    for ui_file in ui_files:
+        try:
+            masked_ui = _mask_rust_literals(ui_file.read_text(encoding="utf-8"))
+        except OSError:
+            balanced = False
+            detail = str(ui_file)
+            break
+        for left, right in (("(", ")"), ("[", "]"), ("{", "}")):
+            if masked_ui.count(left) != masked_ui.count(right):
+                balanced = False
+                detail = f"{ui_file.name} {left}{right}"
+                break
+        if not balanced:
+            break
+    expect("全 UI 文件掩码后括号平衡", balanced, detail)
+    shortcuts_text = (ROOT / "crates/app/src/ui/shortcuts.rs").read_text(encoding="utf-8")
+    expect(
+        "shortcuts.rs 不再被合并成 1 条巨型语句",
+        len(_statements(_mask_rust_literals(shortcuts_text))) > 20,
+    )
+
+    # B2：贴边块只看自身顶层链，子节点圆角不能替外层兜底。
+    b2_right_pane = """// RADIUS_DIALOG
+let right_pane = v_flex()
+    .bg(p.raised)
+    .child(div().rounded(px(8.)).child("x"));
+"""
+    b2_header = """// RADIUS_DIALOG
+let header = h_flex()
+    .bg(p.raised)
+    .child(div().rounded(px(8.)).child("x"));
+"""
+    b2_sc_footer = """// RADIUS_DIALOG
+fn sc_footer(&self) -> Div {
+    let p = self.palette;
+    h_flex()
+        .bg(p.subtle)
+        .child(div().rounded(px(8.)))
+}
+"""
+    expect("B2a 设置右栏子节点圆角不豁免外层", bool(check_gpui_modal_edges(b2_right_pane)))
+    expect("B2a QuickLook 顶栏子节点圆角不豁免外层", bool(check_gpui_modal_edges(b2_header)))
+    expect("B2b sc_footer 先有 let 后返回容器仍被拦截", bool(check_gpui_modal_edges(b2_sc_footer)))
+    expect(
+        "B2b sc_footer 补圆角后放行",
+        not check_gpui_modal_edges(
+            b2_sc_footer.replace(".bg(p.subtle)", ".bg(p.subtle).rounded_b(px(15.))")
+        ),
+    )
+
+    # B3a：缩进过滤必须真实生效；B3b：父容器圆角支持 rounded_t/b/l/r。
+    indent_false_positive = """let body = v_flex()
+    .overflow_hidden()
+    .child(
+        div()
+            .rounded(px(12.))
+            .child("card"),
+    )
+    .child(img(p));
+"""
+    rounded_t_bad = """let card = div()
+    .rounded_t(px(9.))
+    .overflow_hidden()
+    .child(img(p));
+"""
+    expect("B3a 前序兄弟圆角不误报父级 img", not check_gpui_rounding(indent_false_positive))
+    expect("B3b rounded_t 父容器仍要求 img 内圆角", bool(check_gpui_rounding(rounded_t_bad)))
+
+    # B3c：跨语句 let mut -> var = var.child(img) 追加链。
+    cross_bad = """let mut cell = div()
+    .rounded(px(7.))
+    .overflow_hidden();
+if ok {
+    cell = cell.child(
+        img(p)
+            .size_full()
+            .object_fit(ObjectFit::Cover),
+    );
+}
+"""
+    cross_ok = cross_bad.replace(
+        ".object_fit(ObjectFit::Cover)",
+        ".rounded(px(5.)).object_fit(ObjectFit::Cover)",
+    )
+    expect("B3c 跨语句追加 img 未配圆角被拦截", bool(check_gpui_rounding(cross_bad)))
+    expect("B3c 跨语句追加 img 已配圆角放行", not check_gpui_rounding(cross_ok))
+    chained_bad = """let mut box_el = div().rounded(px(15.));
+if ok {
+    box_el = box_el.overflow_hidden();
+}
+box_el = box_el.children(img(p));
+"""
+    expect("B3c 分两步补 overflow 的追加链也被拦截", bool(check_gpui_rounding(chained_bad)))
+
+    # 验收清单的 7 个典型回退，逐一必须被门禁拦下。
+    fallback_cases = [
+        ("settings right_pane", b2_right_pane, check_gpui_modal_edges),
+        ("overlay QuickLook header", b2_header, check_gpui_modal_edges),
+        ("shortcuts fn sc_footer", b2_sc_footer, check_gpui_modal_edges),
+        ("content cover rounded_t", rounded_t_bad, check_gpui_rounding),
+        ("detail filmstrip append", cross_bad, check_gpui_rounding),
+        ("video poster append", cross_bad.replace("cell", "stage"), check_gpui_rounding),
+        ("drag ghost append", chained_bad, check_gpui_rounding),
+    ]
+    expect(
+        "7 个典型回退全部被拦截",
+        all(fn(sample) for _, sample, fn in fallback_cases),
+        ",".join(name for name, sample, fn in fallback_cases if not fn(sample)),
+    )
+
+    # 真实源文件逐点模拟回退：防止规则只对自造文本有效。
+    def real_revert(
+        rel: str, old: str, new: str, check: object, replace_all: bool = False
+    ) -> bool:
+        path = ROOT / rel
+        try:
+            source = path.read_text(encoding="utf-8")
+        except OSError:
+            return False
+        if old not in source:
+            return False
+        changed = source.replace(old, new) if replace_all else source.replace(old, new, 1)
+        return bool(check(changed))  # type: ignore[operator]
+
+    real_reverts = [
+        (
+            "settings right_pane",
+            "crates/app/src/ui/settings_modal.rs",
+            """        let right_pane = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .child(""",
+            """        let right_pane = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .bg(p.raised)
+            .child(""",
+            check_gpui_modal_edges,
+        ),
+        (
+            "overlay QuickLook header",
+            "crates/app/src/ui/overlay.rs",
+            """            .gap(px(6.))
+            .items_center()
+            .border_b_1()""",
+            """            .gap(px(6.))
+            .items_center()
+            .bg(p.raised)
+            .border_b_1()""",
+            check_gpui_modal_edges,
+        ),
+        (
+            "shortcuts fn sc_footer",
+            "crates/app/src/ui/shortcuts.rs",
+            "            .rounded_b(px(inner_border_radius(crate::palette::RADIUS_DIALOG, 1.0)))\n",
+            "",
+            check_gpui_modal_edges,
+        ),
+        (
+            "content cover",
+            "crates/app/src/ui/content.rs",
+            """                        img(path.as_path())
+                            .size_full()
+                            .rounded_t(px(inner_border_radius(10.0, 1.0)))
+                            .object_fit(ObjectFit::Cover)""",
+            """                        img(path.as_path())
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)""",
+            check_gpui_rounding,
+        ),
+        (
+            "detail filmstrip",
+            "crates/app/src/ui/detail_view.rs",
+            """                    img(path.as_path())
+                        .size_full()
+                        .rounded(px(inner_border_radius(7.0, 2.0)))
+                        .object_fit(ObjectFit::Cover)""",
+            """                    img(path.as_path())
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)""",
+            check_gpui_rounding,
+        ),
+        (
+            "video poster",
+            "crates/app/src/ui/video_overlay.rs",
+            """                img(path.as_path())
+                    .size_full()
+                    .rounded(px(inner_border_radius(10.0, 1.0)))
+                    .object_fit(ObjectFit::Contain)""",
+            """                img(path.as_path())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)""",
+            check_gpui_rounding,
+        ),
+        (
+            "drag ghost",
+            "crates/app/src/main.rs",
+            """                    img(p.as_path())
+                        .size_full()
+                        .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
+                        .object_fit(ObjectFit::Cover)""",
+            """                    img(p.as_path())
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)""",
+            check_gpui_rounding,
+        ),
+    ]
+    failed_reverts = [
+        name
+        for name, rel, old, new, check in real_reverts
+        if not real_revert(rel, old, new, check)
+    ]
+    expect(
+        "真实文件模拟回退 7 项全部拦截",
+        not failed_reverts,
+        ",".join(failed_reverts),
+    )
+
     expect(
         "大文件阈值",
         (2 * 1024 * 1024 > MAX_FILE_BYTES) and not (100 * 1024 > MAX_FILE_BYTES),
