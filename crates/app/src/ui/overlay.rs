@@ -1880,7 +1880,7 @@ impl AppView {
                             .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .child("Fullfold"),
+                            .child(crate::edition::current().app_name()),
                     )
                     .child(
                         div()

@@ -11,6 +11,7 @@ mod boot_perf;
 mod clipboard;
 #[cfg(feature = "devtools")]
 mod devtools;
+mod edition;
 mod fake;
 mod hover_intent;
 mod hotkey;
@@ -1747,8 +1748,10 @@ impl AppView {
                 status,
                 backend: shared_backend,
             });
+        let (port_start, port_end) = crate::edition::bridge_port_range();
         let config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
             .with_token_path(fullfold_bridge::token_path_for(root))
+            .with_port_range(port_start, port_end)
             .with_video(video_tx, staging);
         match fullfold_bridge::start(config) {
             Ok(handle) => {
@@ -4614,14 +4617,21 @@ impl AppView {
     }
 
     pub fn set_auto_check_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        // 开发版固定关闭自动更新：设置页已置灰，这里是防绕过兜底。
+        if on && crate::edition::current().is_dev() {
+            return;
+        }
         self.settings.auto_check_updates = on;
         self.save_preferences();
         cx.notify();
     }
 
-    /// 启动时自动检查：性能基准模式 / 关闭开关 / 12h 未到期都直接跳过。
+    /// 启动时自动检查：开发版永远跳过；性能基准模式 / 关闭开关 / 12h 未到期也跳过。
     pub fn schedule_auto_update_check(&mut self, cx: &mut Context<Self>) {
-        if self.perf_on || update::perf_mode() || !self.settings.auto_check_updates {
+        if self.perf_on
+            || update::perf_mode()
+            || !crate::edition::current().auto_update_enabled(self.settings.auto_check_updates)
+        {
             return;
         }
         if !update::auto_check_due(self.settings.update_checked_at) {
@@ -4632,6 +4642,14 @@ impl AppView {
 
     /// 后台检查更新。`manual` 为 true 时失败原因会显示在设置页，否则静默降级。
     pub fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        // 开发版不参与应用内更新：正式版安装包会覆盖本机开发版，也容易误报「有新版本」。
+        if crate::edition::current().is_dev() {
+            if manual {
+                self.show_notice(crate::edition::DEV_UPDATE_DISABLED.into());
+                cx.notify();
+            }
+            return;
+        }
         if matches!(
             self.update_state,
             update::State::Checking | update::State::Downloading(_)
@@ -6604,6 +6622,8 @@ fn main() {
     // 最早阶段落盘日志：Windows GUI 子系统没有控制台，闪退只能靠这里留痕。
     logging::install();
     boot_perf::start();
+    // 开发版 / 正式版身份：只影响名称、系统标识、端口段与自动更新，不隔离配置与图库。
+    let edition = edition::current();
     // 窗口创建前应用持久化的「透明玻璃效果」，决定初始 WindowBackgroundAppearance。
     let boot_settings = settings::load();
     palette::set_translucent_glass(boot_settings.translucent_glass);
@@ -6611,6 +6631,9 @@ fn main() {
 
     app.run(move |cx| {
         gpui_kit::init(cx);
+        // 进程级身份：Windows AppUserModelID（任务栏/通知）与系统通知显示名；
+        // macOS 走 Info.plist 的 Bundle ID，这里是无操作。
+        cx.set_app_identity(edition.bundle_id(), edition.app_name());
         // KaTeX 字体只注册一次；正文公式排版依赖它。
         math::load_fonts(cx);
         apply_theme(ThemePref::Light, cx);
@@ -6618,7 +6641,9 @@ fn main() {
         #[cfg(target_os = "macos")]
         let (titlebar, window_background, use_display_p3) = (
             Some(TitlebarOptions {
-                title: None,
+                // 透明标题栏不绘制文字，但原生窗口标题仍会出现在「窗口」菜单、
+                // 调度中心与辅助功能里：开发版必须带 [DEV]。
+                title: Some(edition.window_title().into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(16.), px(20.))),
             }),
@@ -6637,7 +6662,7 @@ fn main() {
         #[cfg(not(target_os = "macos"))]
         let (titlebar, window_background, use_display_p3) = (
             Some(TitlebarOptions {
-                title: Some("Fullfold".into()),
+                title: Some(edition.window_title().into()),
                 // Windows 自绘一体化顶栏：隐藏系统白色标题栏，保留 DWM 阴影与靠边分屏命中。
                 appears_transparent: cfg!(target_os = "windows"),
                 traffic_light_position: None,

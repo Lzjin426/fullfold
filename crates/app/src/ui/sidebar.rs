@@ -132,7 +132,7 @@ impl AppView {
                 .lib
                 .as_ref()
                 .map(|l| l.name.clone())
-                .unwrap_or_else(|| "Fullfold".to_string());
+                .unwrap_or_else(|| crate::edition::current().app_name().to_string());
 
             let header_pill = h_flex()
                 .h(px(28.))

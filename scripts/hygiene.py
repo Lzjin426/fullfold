@@ -33,7 +33,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SELF_REL = "scripts/hygiene.py"
 MAX_FILE_BYTES = 1024 * 1024
-BIG_FILE_ALLOW = {"assets/icons/fullfold.icns"}
+BIG_FILE_ALLOW = {
+    "assets/icons/fullfold.icns",
+    "assets/icons/fullfold-dev.icns",
+}
 
 # 允许出现在路径里的匿名占位用户名（小写比较）。
 ANON_USERS = {

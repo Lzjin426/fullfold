@@ -29,10 +29,17 @@ use token::TokenStore;
 
 /// 桥协议版本：v3 增加网页视频上传（`POST /v1/capture/video`）。
 pub const PROTOCOL_VERSION: u32 = 3;
-/// 端口探测范围起点。
+/// 正式版端口探测范围起点。
 pub const PORT_RANGE_START: u16 = 47800;
-/// 端口探测范围终点（含）。
+/// 正式版端口探测范围终点（含）。
 pub const PORT_RANGE_END: u16 = 47809;
+/// 开发版（Fullfold Dev）端口探测范围起点。
+///
+/// 与正式版端口段完全不相交：两个版本同时运行时各用各的端口段，扩展先探测正式版
+/// 端口段、再探测开发版端口段，不会把剪藏发到错误的进程。
+pub const DEV_PORT_RANGE_START: u16 = 47810;
+/// 开发版端口探测范围终点（含）。
+pub const DEV_PORT_RANGE_END: u16 = 47819;
 /// HTTP 请求体上限：64MB（兼容扩展内联上传多张高清图片字节）。
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// 视频上传上限：1GB（流式落盘，不整体读进内存）。
@@ -147,7 +154,9 @@ pub struct BridgeConfig {
     pub status: Arc<dyn StatusProvider>,
     /// token 持久化路径；无库时为 `None`（只在内存）。
     pub token_path: Option<PathBuf>,
-    /// 测试可覆盖绑定地址；`None` 时探测 47800–47809。
+    /// 端口探测范围（含两端）：正式版默认 47800–47809，开发版传 47810–47819。
+    pub port_range: (u16, u16),
+    /// 测试可覆盖绑定地址；`None` 时在 `port_range` 内探测。
     pub bind_addr: Option<SocketAddr>,
 }
 
@@ -166,6 +175,7 @@ impl BridgeConfig {
             video: None,
             status,
             token_path: None,
+            port_range: (PORT_RANGE_START, PORT_RANGE_END),
             bind_addr: None,
         }
     }
@@ -183,6 +193,12 @@ impl BridgeConfig {
     /// 设置 token 持久化路径。
     pub fn with_token_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.token_path = Some(path.into());
+        self
+    }
+
+    /// 覆盖端口探测范围（开发版传 47810–47819；闭区间，首尾写反时启动直接返回 `NoPort`）。
+    pub fn with_port_range(mut self, start: u16, end: u16) -> Self {
+        self.port_range = (start, end);
         self
     }
 
@@ -276,7 +292,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         return Err(BridgeError::InvalidPairCode);
     }
     let token_store = Arc::new(TokenStore::load(config.token_path)?);
-    let (listener, addr) = bind_listener(config.bind_addr)?;
+    let (listener, addr) = bind_listener(config.bind_addr, config.port_range)?;
     let pair = Arc::new(Mutex::new(PairState::new(
         &config.pair_code,
         config.pair_code_ttl,
@@ -308,6 +324,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
 
 fn bind_listener(
     override_addr: Option<SocketAddr>,
+    port_range: (u16, u16),
 ) -> Result<(std::net::TcpListener, SocketAddr), BridgeError> {
     if let Some(addr) = override_addr {
         let listener = std::net::TcpListener::bind(addr)?;
@@ -316,7 +333,7 @@ fn bind_listener(
         return Ok((listener, addr));
     }
     let host = Ipv4Addr::LOCALHOST;
-    for port in PORT_RANGE_START..=PORT_RANGE_END {
+    for port in port_candidates(port_range) {
         match std::net::TcpListener::bind((host, port)) {
             Ok(listener) => {
                 listener.set_nonblocking(true)?;
@@ -327,7 +344,15 @@ fn bind_listener(
             Err(error) => return Err(BridgeError::Io(error)),
         }
     }
-    Err(BridgeError::NoPort)
+    Err(BridgeError::NoPort {
+        start: port_range.0,
+        end: port_range.1,
+    })
+}
+
+/// 端口探测顺序：闭区间内从小到大；范围写反时为空（启动即报 `NoPort`）。
+fn port_candidates((start, end): (u16, u16)) -> impl Iterator<Item = u16> {
+    start..=end
 }
 
 /// 生成 6 位数字配对码。
@@ -360,13 +385,70 @@ pub enum BridgeError {
     /// 网络或文件 IO 失败。
     #[error("IO 失败：{0}")]
     Io(#[from] io::Error),
-    /// 47800–47809 全部被占用。
-    #[error("端口 47800–47809 全部被占用")]
-    NoPort,
+    /// 端口探测范围内全部被占用。
+    #[error("端口 {start}–{end} 全部被占用")]
+    NoPort {
+        /// 探测范围起点。
+        start: u16,
+        /// 探测范围终点（含）。
+        end: u16,
+    },
     /// 配对码不是 6 位数字。
     #[error("配对码必须是 6 位数字")]
     InvalidPairCode,
     /// token 文件读写失败。
     #[error("token 文件：{0}")]
     TokenStore(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+
+    fn status() -> Arc<dyn StatusProvider> {
+        Arc::new(|| BridgeStatus::default())
+    }
+
+    #[test]
+    fn dev_port_range_is_disjoint_from_release_range() {
+        assert_eq!((PORT_RANGE_START, PORT_RANGE_END), (47800, 47809));
+        assert_eq!((DEV_PORT_RANGE_START, DEV_PORT_RANGE_END), (47810, 47819));
+        assert!(
+            PORT_RANGE_END < DEV_PORT_RANGE_START,
+            "两个版本同时运行时不能抢同一批端口"
+        );
+    }
+
+    #[test]
+    fn port_candidates_stay_inside_the_configured_range() {
+        let ports: Vec<u16> =
+            port_candidates((DEV_PORT_RANGE_START, DEV_PORT_RANGE_END)).collect();
+        assert_eq!(ports.len(), 10);
+        assert_eq!(ports.first().copied(), Some(DEV_PORT_RANGE_START));
+        assert_eq!(ports.last().copied(), Some(DEV_PORT_RANGE_END));
+        assert!(port_candidates((50000, 49999)).next().is_none());
+    }
+
+    #[test]
+    fn config_defaults_to_release_range_and_accepts_dev_range() {
+        let (tx, _rx) = channel();
+        let config = BridgeConfig::new("123456", tx, status());
+        assert_eq!(config.port_range, (PORT_RANGE_START, PORT_RANGE_END));
+
+        let (tx, _rx) = channel();
+        let config = BridgeConfig::new("123456", tx, status())
+            .with_port_range(DEV_PORT_RANGE_START, DEV_PORT_RANGE_END);
+        assert_eq!(config.port_range, (DEV_PORT_RANGE_START, DEV_PORT_RANGE_END));
+    }
+
+    #[test]
+    fn no_port_error_reports_the_probed_range() {
+        let error = BridgeError::NoPort {
+            start: DEV_PORT_RANGE_START,
+            end: DEV_PORT_RANGE_END,
+        };
+        assert_eq!(error.to_string(), "端口 47810–47819 全部被占用");
+    }
 }

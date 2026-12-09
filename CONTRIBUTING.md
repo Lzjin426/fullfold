@@ -41,6 +41,11 @@ npm run build     # tsc --noEmit + 两次 vite 打包
 ```
 
 - 所有 Cargo 命令都带 `--locked`；需要升级依赖时单独提交 `Cargo.lock`。
+- 本地 debug 构建（`cargo run` / `cargo build`）默认是**开发版**身份：应用名 `Fullfold Dev`、
+  窗口标题带 `[DEV]`、本地桥用 47810–47819 端口段、且不参与应用内自动更新；macOS 本地打包用
+  `scripts/build_app.sh` 产出 `Fullfold Dev.app`（Bundle ID `com.lzjin.fullfold.dev`，绝不覆盖
+  `/Applications/Fullfold.app`）。正式发版脚本会把身份固定为 `Fullfold`。开发版与正式版**共用**
+  同一份设置与图库，只有身份、端口段和更新策略不同。
 - 平台相关代码必须用 `cfg(target_os = ...)` 收口：Windows 走 WebView2，macOS 走 WKWebView，Linux 编译成安全空桩。
 - Windows 上如果 `%TEMP%` 含空格，`scripts/check.py` 会自动给子进程换一个无空格临时目录；手动跑 cargo 时也可以自己把 `TEMP`/`TMP` 指到无空格目录。
 

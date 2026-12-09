@@ -24,6 +24,10 @@ RUST_TARGET=""
 # dist: Cargo.toml 的面向分发瘦身档；--profile release 退回普通 release，dev 仅用于本地验证。
 BUILD_PROFILE="${FULLFOLD_BUILD_PROFILE:-dist}"
 
+# 正式发包固定正式版身份：即使本机 shell 里留着 FULLFOLD_DEV_EDITION=1，
+# 打出来的 dmg/app 也必须是 Fullfold（不是 Fullfold Dev）。开发版走 scripts/build_app.sh。
+export FULLFOLD_DEV_EDITION=0
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1 ;;

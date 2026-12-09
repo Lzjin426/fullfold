@@ -1138,6 +1138,8 @@ impl AppView {
         let p = self.palette;
         let version = env!("CARGO_PKG_VERSION");
         let auto = self.settings.auto_check_updates;
+        // 开发版不参与应用内更新：正式版安装包会覆盖本机开发版。
+        let dev = crate::edition::current().is_dev();
         let state = self.update_state.clone();
         let check_hover = self.hover_value("set:upd:check");
         let dl_hover = self.hover_value("set:upd:download");
@@ -1152,6 +1154,9 @@ impl AppView {
         };
         let red = hsla(0., 0.72, 0.52, 1.);
         let (status_text, status_color) = match &state {
+            UpdateState::Idle if dev => {
+                (crate::edition::DEV_UPDATE_DISABLED.to_string(), p.text_tertiary)
+            }
             UpdateState::Idle => ("尚未检查更新".to_string(), p.text_tertiary),
             UpdateState::Checking => ("正在检查更新…".to_string(), p.text_secondary),
             UpdateState::Current => (format!("已是最新版本 v{version}"), green),
@@ -1242,9 +1247,15 @@ impl AppView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
-                                    .child(format!(
-                                        "当前版本 v{version} · 更新源 GitHub Releases · 下载后核对 SHA-256"
-                                    )),
+                                    .child(if dev {
+                                        format!(
+                                            "当前版本 v{version} · 开发版（Fullfold Dev）不参与自动更新"
+                                        )
+                                    } else {
+                                        format!(
+                                            "当前版本 v{version} · 更新源 GitHub Releases · 下载后核对 SHA-256"
+                                        )
+                                    }),
                             ),
                     )
                     .child(
@@ -1267,7 +1278,7 @@ impl AppView {
                     .id("set:upd:auto")
                     .items_center()
                     .justify_between()
-                    .cursor_pointer()
+                    .when(!dev, |d| d.cursor_pointer())
                     .child(
                         v_flex()
                             .gap(px(2.))
@@ -1282,14 +1293,20 @@ impl AppView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
-                                    .child("每 12 小时最多检查一次；离线或网络异常时静默跳过，不打扰阅读"),
+                                    .child(if dev {
+                                        "开发版固定关闭自动更新；正式版安装包不会被下载或覆盖本机".to_string()
+                                    } else {
+                                        "每 12 小时最多检查一次；离线或网络异常时静默跳过，不打扰阅读".to_string()
+                                    }),
                             ),
                     )
-                    .child(toggle_switch(&p, auto))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        let next = !this.settings.auto_check_updates;
-                        this.set_auto_check_updates(next, cx);
-                    })),
+                    .child(toggle_switch(&p, auto && !dev))
+                    .when(!dev, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let next = !this.settings.auto_check_updates;
+                            this.set_auto_check_updates(next, cx);
+                        }))
+                    }),
             )
             .child(sep(&p))
             .child(
@@ -1324,7 +1341,7 @@ impl AppView {
                         h_flex()
                             .flex_shrink_0()
                             .gap(px(8.))
-                            .when(!ready, |d| {
+                            .when(!ready && !dev, |d| {
                                 d.child(
                                     small_button(
                                         "set:upd:check",

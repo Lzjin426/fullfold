@@ -18,6 +18,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
+# 正式发包固定正式版身份：即使本机环境里留着 FULLFOLD_DEV_EDITION=1，
+# 打出来的安装包也必须是 Fullfold（不是 Fullfold Dev）。
+$env:FULLFOLD_DEV_EDITION = '0'
+
 function Resolve-CargoVersion {
     param([string]$CargoToml)
     $match = Select-String -Path $CargoToml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1

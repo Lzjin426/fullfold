@@ -11,7 +11,8 @@ Manifest V3 + TypeScript + Vite 的 Chrome/Edge 扩展，配合 Fullfold 桌面�
   提取正文，发送 markdown / html / text / 元数据与正文内联图片。
 - 配对：输入 6 位配对码换 token，存 `chrome.storage.local`；弹窗显示配对状态、图库名与
   收件箱数量；app 未启动、未配对、令牌失效均有明确提示，不静默失败。
-- 本地桥客户端：依次探测 `127.0.0.1` 的 47800–47809 端口，`GET /v1/health` 确认
+- 本地桥客户端：依次探测 `127.0.0.1` 的 47800–47809（正式版）与 47810–47819
+  （开发版 Fullfold Dev，正式版没开时才连），`GET /v1/health` 确认
   `app: "fullfold"`；其余请求带 `Authorization: Bearer <token>`，调 `/v1/status` 与
   `/v1/capture`，错误码按契约映射（400/401/409/413/422/500）。
 
@@ -53,7 +54,8 @@ npm run test:real-bridge  # 真 Rust 本地桥 + 真临时图库联调（需要 
 
 ### 配对
 
-1. 启动 Fullfold 桌面端（本地桥监听 47800–47809；生成配对码的设置界面由桌面端实现，
+1. 启动 Fullfold 桌面端（正式版本地桥监听 47800–47809；开发版 Fullfold Dev 监听
+   47810–47819，两者可同时运行，扩展优先连正式版；配对码生成界面由桌面端实现，
    见契约第 4 节）。
 2. 点工具栏的扩展图标，在弹窗输入 6 位配对码 → 配对成功。
 3. 状态行显示「图库：<名称> · 收件箱 N」。token 保存在 `chrome.storage.local`；

@@ -10,8 +10,19 @@ import { encodeVideoMeta, MAX_VIDEO_BYTES, uploadErrorMessage, type VideoMeta } 
 
 const HOST = '127.0.0.1';
 
-/** 契约 §1：端口 47800–47809 依次探测，取第一个可用的 Fullfold 桥。 */
-export const BRIDGE_PORTS: readonly number[] = Array.from({ length: 10 }, (_, i) => 47800 + i);
+/** 契约 §1：正式版端口 47800–47809。 */
+export const RELEASE_BRIDGE_PORTS: readonly number[] = Array.from({ length: 10 }, (_, i) => 47800 + i);
+
+/**
+ * 开发版（Fullfold Dev）端口 47810–47819。
+ *
+ * 正式版优先：两个版本同时运行时，剪藏仍然发给正式版；只有正式版没开时才连开发版。
+ * 这样不会改变正式版用户的既有行为，也避免两个进程抢同一批端口。
+ */
+export const DEV_BRIDGE_PORTS: readonly number[] = Array.from({ length: 10 }, (_, i) => 47810 + i);
+
+/** 依次探测：正式版端口段在前，开发版端口段在后。 */
+export const BRIDGE_PORTS: readonly number[] = [...RELEASE_BRIDGE_PORTS, ...DEV_BRIDGE_PORTS];
 
 export type BridgeErrorCode =
   | 'not_running'
@@ -37,7 +48,8 @@ export interface BridgeFailure {
 export type BridgeResult<T> = ({ ok: true } & T) | BridgeFailure;
 
 const MESSAGES: Record<BridgeErrorCode, string> = {
-  not_running: '未检测到 Fullfold 桌面端（已探测端口 47800–47809），请先启动 Fullfold。',
+  not_running:
+    '未检测到 Fullfold 桌面端（已探测端口 47800–47809 与开发版 47810–47819），请先启动 Fullfold。',
   network_error: '与 Fullfold 的连接中断，请确认桌面端仍在运行。',
   bad_code: '配对码错误或已过期，请在 Fullfold 设置里重新生成。',
   unauthorized: '扩展尚未配对或令牌已失效，请重新输入配对码。',

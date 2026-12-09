@@ -225,6 +225,8 @@ jobs:
       - name: Test, build, and package Linux x86_64 tar.gz
         env:
           TAG: ${{ needs.meta.outputs.tag }}
+          # 正式产物固定正式版身份（Fullfold），不因构建环境变量变成 Fullfold Dev。
+          FULLFOLD_DEV_EDITION: "0"
         run: |
           cargo test --workspace --locked
           cargo build --profile dist --locked -p fullfold-app -p fullfold-cli

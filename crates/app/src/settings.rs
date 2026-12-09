@@ -122,7 +122,8 @@ fn path_for(app_dir: &str) -> Option<PathBuf> {
 }
 
 fn path() -> Option<PathBuf> {
-    path_for("fullfold")
+    // 开发版与正式版共用同一份设置（用户明确要求）；身份只决定目录名之外的东西。
+    path_for(crate::edition::current().settings_dir())
 }
 
 pub fn load() -> Settings {
@@ -457,6 +458,16 @@ mod tests {
     fn config_path_is_resolved_on_current_platform() {
         let p = path().expect("当前平台应能解析出 settings.json 路径");
         assert!(p.ends_with("fullfold/settings.json") || p.ends_with("fullfold\\settings.json"));
+    }
+
+    #[test]
+    fn dev_and_release_resolve_the_same_settings_file() {
+        use crate::edition::Edition;
+        // 开发版不隔离配置：两种身份必须算出同一个 settings.json。
+        assert_eq!(
+            path_for(Edition::Dev.settings_dir()),
+            path_for(Edition::Release.settings_dir())
+        );
     }
 
     #[test]

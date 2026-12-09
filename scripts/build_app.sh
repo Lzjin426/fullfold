@@ -1,9 +1,9 @@
 #!/bin/bash
-# Builds Fullfold.app for local development and debugging (releases go through package_release.sh).
+# Builds Fullfold Dev.app for local development and debugging (releases go through package_release.sh).
 # Like the release bundle, it carries the fullfold-cli command line tool at Contents/MacOS/fullfold-cli.
 #
 #   scripts/build_app.sh                     this Mac's architecture, ad-hoc signed, into ./dist
-#   scripts/build_app.sh --install           …and copy it to /Applications
+#   scripts/build_app.sh --install           …and copy it to /Applications/Fullfold Dev.app
 #   ARCH=x86_64 scripts/build_app.sh         for Intel Macs only (ARCH=arm64: Apple Silicon only; unset: this Mac's)
 #   UNIVERSAL=1 scripts/build_app.sh         an arm64 + x86_64 binary
 #   STRIP=0 scripts/build_app.sh             keep the symbols in the binary
@@ -12,11 +12,14 @@
 #   SIGN_IDENTITY="Developer ID Application: …"   sign with that certificate, never with --deep (default: ad-hoc)
 #   HARDENED_RUNTIME=1                            hardened runtime and a secure timestamp (notarization needs both)
 #   ENTITLEMENTS=path                             the app's entitlements
-#   OUTPUT_DIR=path                               where Fullfold.app goes (default: ./dist)
+#   OUTPUT_DIR=path                               where Fullfold Dev.app goes (default: ./dist)
 #   VERSION / BUILD_NUMBER                        default: [workspace.package] version in Cargo.toml / 1
 #
-# The bundle identity (id, icon, plist keys) matches package_release.sh, so a local install and the release dmg are
-# the same app to macOS.
+# This script always builds the DEV edition: name "Fullfold Dev", bundle id com.lzjin.fullfold.dev,
+# a DEV-badged icon, and the dev bridge port range (47810–47819). It never writes
+# /Applications/Fullfold.app, so a local install cannot overwrite the release app. The app still
+# shares the same settings and libraries as the release build (as requested); only the identity,
+# system registration, bridge ports and auto-update behaviour differ.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,22 +33,30 @@ for arg in "$@"; do
     esac
 done
 
-NAME="Fullfold"
+NAME="Fullfold Dev"
 EXECUTABLE="fullfold"
 CLI_EXECUTABLE="fullfold-cli"
 # Every binary the bundle ships; the first is the app's main executable.
 BINARIES=("$EXECUTABLE" "$CLI_EXECUTABLE")
 PACKAGES=(-p fullfold-app -p fullfold-cli)
-BUNDLE_ID="com.lzjin.fullfold"
-ICNS_PATH="$ROOT/assets/icons/fullfold.icns"
+BUNDLE_ID="com.lzjin.fullfold.dev"
+ICNS_PATH="$ROOT/assets/icons/fullfold-dev.icns"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/dist}"
 APP="$OUTPUT_DIR/$NAME.app"
 BUILD="${BUILD_NUMBER:-1}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 HARDENED_RUNTIME="${HARDENED_RUNTIME:-0}"
 ENTITLEMENTS="${ENTITLEMENTS:-}"
+# 明确告诉 build.rs：这个包是开发版。正式发包脚本会显式设置为 0。
+export FULLFOLD_DEV_EDITION=1
 # Same floor as CI, so a local build does not link against symbols the release build would not have.
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+
+# 防手改：这个脚本只产开发版，正式包必须走 package_release.sh。
+if [ "$NAME" = "Fullfold" ] || [ "$BUNDLE_ID" = "com.lzjin.fullfold" ]; then
+    echo "error: build_app.sh only builds the dev edition (Fullfold Dev / com.lzjin.fullfold.dev)" >&2
+    exit 1
+fi
 
 # The first `version = "…"` inside [workspace.package]; the workspace is the single source of the app's version.
 workspace_version() {
@@ -120,9 +131,9 @@ for binary in "${BINARIES[@]}"; do
         strip -x "$APP/Contents/MacOS/$binary"
     fi
 done
-cp "$ICNS_PATH" "$APP/Contents/Resources/fullfold.icns"
+cp "$ICNS_PATH" "$APP/Contents/Resources/fullfold-dev.icns"
 
-# Keep the keys in step with package_release.sh.
+# Same plist keys as package_release.sh; only the dev name, bundle id and icon differ.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -135,7 +146,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
-  <key>CFBundleIconFile</key><string>fullfold.icns</string>
+  <key>CFBundleIconFile</key><string>fullfold-dev.icns</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
@@ -158,11 +169,17 @@ fi
 codesign "${SIGN_ARGS[@]}" "$APP"
 codesign --verify --strict "$APP"
 
-echo "Built $APP ($VERSION ($BUILD), $(du -sh "$APP" | awk '{ print $1 }'))"
+echo "Built $APP (dev edition: $NAME, $VERSION ($BUILD), $(du -sh "$APP" | awk '{ print $1 }'))"
 
 if [ "$INSTALL" = "0" ]; then
     exit 0
 fi
-rm -rf "/Applications/$NAME.app"
-cp -R "$APP" "/Applications/$NAME.app"
-echo "Installed /Applications/$NAME.app"
+INSTALL_PATH="/Applications/$NAME.app"
+# 双保险：开发版永远不碰正式版的安装位置。
+if [ "$INSTALL_PATH" = "/Applications/Fullfold.app" ]; then
+    echo "error: refusing to overwrite /Applications/Fullfold.app (release)" >&2
+    exit 1
+fi
+rm -rf "$INSTALL_PATH"
+cp -R "$APP" "$INSTALL_PATH"
+echo "Installed $INSTALL_PATH"
