@@ -579,8 +579,12 @@ pub struct QuietExport {
     pub xml: String,
     /// 需要复制到 Quiet 库 `.assets/` 的本地文件。
     pub assets: Vec<PathBuf>,
+    /// 与 `assets` 一一对应的 XML 文件名。
+    pub asset_names: Vec<String>,
     /// 未能在正文原位落色的划词下标（跨代码块等边界），供导出层兜底。
     pub unplaced: Vec<usize>,
+    /// 正文块及其源码范围，供导出层把批注精确挂到对应 Quiet 块。
+    pub blocks: Vec<crate::QuietXmlBlock>,
 }
 
 /// 面向 `quiet` CLI 导入的 Markdown 打包结果（支持文章与图片）。

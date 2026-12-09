@@ -742,6 +742,8 @@ impl AppView {
                     .find(|l| l.name == qd.selected_lib)
                     .map(|l| PathBuf::from(&l.path))
                     .filter(|p| !p.as_os_str().is_empty()),
+                // 生产路径不传 --library：target_in 自带顶层库名，单库模式会找不到目录。
+                cli_library: None,
             })
         });
         if let Some(j) = job {

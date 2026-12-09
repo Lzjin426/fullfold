@@ -302,8 +302,8 @@ fn article_capture_cleans_searches_and_exports_quiet() {
         "{}",
         quiet.xml
     );
-    assert!(quiet.xml.contains("<h1>"), "{}", quiet.xml);
-    assert!(quiet.xml.contains("<h2>"), "{}", quiet.xml);
+    assert!(!quiet.xml.contains("<h1>"), "与标题重复的 h1 应去掉：{}", quiet.xml);
+    assert!(quiet.xml.contains("<h2>小节</h2>"), "{}", quiet.xml);
     assert!(quiet.xml.contains("<ul>"), "{}", quiet.xml);
     assert!(quiet.xml.contains("<ol>"), "{}", quiet.xml);
     assert!(quiet.xml.contains("<blockquote>"), "{}", quiet.xml);
@@ -317,7 +317,7 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     );
     assert!(quiet.xml.contains("<img src=\".assets/"), "{}", quiet.xml);
     assert!(
-        quiet.xml.contains("<a href=\"https://example.com/post\">https://example.com/post</a>"),
+        quiet.xml.contains("<a href=\"https://example.com/post\">原文：https://example.com/post</a>"),
         "来源应是可点击链接：{}",
         quiet.xml
     );

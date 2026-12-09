@@ -1734,6 +1734,7 @@ fn neutralize_wiki_links(doc: &str) -> String {
 pub(crate) fn sanitize_quiet_annotation(text: &str) -> String {
     let text = normalize_newlines(text);
     let text = neutralize_wiki_links(&text);
+    let text = neutralize_wiki_links(&text);
     let text = text.trim();
     if text.is_empty() {
         return String::new();
@@ -1911,6 +1912,38 @@ pub(crate) fn fix_heading_levels(body: &str, doc_title: &str, demote: bool) -> S
         }
     }
     collapse_blank_lines(&lines.join("\n"))
+}
+
+/// 解码 `&name;` / `&#123;` / `&#x1F;`，返回字符与消耗的字节数。
+pub(crate) fn decode_entity_at(text: &str) -> Option<(char, usize)> {
+    if !text.starts_with('&') {
+        return None;
+    }
+    if let Some((ch, used)) = numeric_entity(text) {
+        return Some((ch, used));
+    }
+    let semi = text[1..].find(';').map(|pos| pos + 1)?;
+    if semi > 12 {
+        return None;
+    }
+    let name = &text[1..semi];
+    named_entity(name).map(|ch| (ch, semi + 1))
+}
+
+/// 把一段网页 HTML 展开成 Quiet 能读的纯文本/Markdown（详情块、上标、实体等）。
+pub(crate) fn prepare_html_fragment(html: &str) -> String {
+    let text = prepare_quiet_markdown(html);
+    text.lines()
+        .map(|line| {
+            let line = line.trim();
+            // `<summary>` 会被展开成 `**标题**`；DocxXML 里不该出现字面星号。
+            line.strip_prefix("**")
+                .and_then(|line| line.strip_suffix("**"))
+                .unwrap_or(line)
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]

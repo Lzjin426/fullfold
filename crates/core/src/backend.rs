@@ -456,6 +456,11 @@ impl Backend for Fullfold {
             &item.title,
             &markdown,
             item.source_url.as_deref(),
+            item.author.as_deref(),
+            item.published_at.as_deref(),
+            &item.tags,
+            Some(item.added_at.as_str()),
+            &item.note,
             item.cover.as_deref(),
             &item.highlights,
             item.excerpt.as_deref(),
@@ -463,7 +468,9 @@ impl Backend for Fullfold {
         Ok(QuietExport {
             xml: report.xml,
             assets: report.assets,
+            asset_names: report.asset_names,
             unplaced: report.unplaced,
+            blocks: report.blocks,
         })
     }
 
@@ -490,6 +497,11 @@ impl Backend for Fullfold {
             &item.title,
             &markdown,
             item.source_url.as_deref(),
+            item.author.as_deref(),
+            item.published_at.as_deref(),
+            &item.tags,
+            Some(item.added_at.as_str()),
+            &item.note,
             item.cover.as_deref(),
             highlights,
             item.excerpt.as_deref(),
@@ -497,7 +509,9 @@ impl Backend for Fullfold {
         Ok(QuietExport {
             xml: report.xml,
             assets: report.assets,
+            asset_names: report.asset_names,
             unplaced: report.unplaced,
+            blocks: report.blocks,
         })
     }
 

@@ -531,9 +531,11 @@ fn quiet_xml_never_opens_paragraph_outside_paragraphs() {
         ),
     ] {
         let xml = export_xml_for(md);
+        // 跳过文首元信息引用块，只看正文块。
+        let body = xml.split("</blockquote>").nth(1).unwrap_or(&xml);
         assert!(xml.contains("<img src=\"https://cdn.example.com/"), "{label}：{xml}");
-        assert!(!xml.contains("<p>"), "{label} 里不该出现 <p>：{xml}");
-        assert!(!xml.contains("<p "), "{label} 里不该出现 <p>：{xml}");
+        assert!(!body.contains("<p>"), "{label} 里不该出现 <p>：{xml}");
+        assert!(!body.contains("<p "), "{label} 里不该出现 <p>：{xml}");
     }
     // 行内图片后面还有文字，也要留在原来的块里
     let xml = export_xml_for("## 前 ![图](https://cdn.example.com/h2.png) 后\n");
@@ -654,4 +656,182 @@ fn quiet_xml_highlights_stay_inline_and_report_unplaced() {
         .unwrap();
     let only = backend.export_quiet_docxml(&id, true).unwrap();
     assert_eq!(only.unplaced, vec![0]);
+}
+
+fn export_xml_with(
+    markdown: &str,
+    title: &str,
+    note: &str,
+    source_url: &str,
+    author: Option<&str>,
+    highlights: Vec<Highlight>,
+) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: source_url.into(),
+            title: title.into(),
+            author: author.map(str::to_string),
+            published_at: Some("2026-12-01".into()),
+            excerpt: Some("摘要文字".into()),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: markdown.into(),
+            html: String::new(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                note: Some(note.into()),
+                tags: Some(vec!["标签甲".into(), "标签乙".into()]),
+                highlights: Some(highlights),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    backend.export_quiet(&id).unwrap().xml
+}
+
+#[test]
+fn quiet_xml_keeps_metadata_note_html_and_dedupes_title() {
+    let md = "# 元信息标题\n\n正文第一段。\n\n<details><summary>更多</summary>细节 &amp; 其他 E=mc<sup>2</sup></details>\n";
+    let xml = export_xml_with(md, "元信息标题", "备注第一行\n备注第二行", "https://example.com/a", Some("作者甲"), vec![]);
+    assert!(!xml.contains("<h1>元信息标题</h1>"), "重复标题应去掉：{xml}");
+    assert!(xml.contains("作者：作者甲"), "{xml}");
+    assert!(xml.contains("日期：2026-12-01"), "{xml}");
+    assert!(xml.contains("标签：标签乙、标签甲") || xml.contains("标签：标签甲、标签乙"), "{xml}");
+    assert!(xml.contains("<a href=\"https://example.com/a\">原文：https://example.com/a</a>"), "{xml}");
+    assert!(xml.contains("<h2>备注</h2>"), "{xml}");
+    assert!(xml.contains("备注第二行"), "{xml}");
+    assert!(xml.contains("更多"), "details 应展开：{xml}");
+    assert!(xml.contains("细节 &amp; 其他 E=mc2"), "HTML 标签应展开：{xml}");
+    assert!(!xml.contains("<details"), "{xml}");
+    assert!(!xml.contains("<sup>"), "{xml}");
+
+    // 标题行被等长遮掉后，后续划词偏移不能漂移。
+    let md = "# 同一个标题\n\n正文 黄色 结尾。\n";
+    let start = md.find("黄色").unwrap();
+    let xml = export_xml_with(md, "同一个标题", "", "", None, vec![Highlight {
+        id: "hl".into(), start, end: start + "黄色".len(), quote: "黄色".into(),
+        color: "blue".into(), note: String::new(), created_at: 1,
+    }]);
+    assert!(xml.contains("<span background-color=\"light-blue\">黄色</span>"), "{xml}");
+    assert!(xml.contains("正文 "), "{xml}");
+}
+
+#[test]
+fn quiet_xml_empty_article_gets_excerpt_fallback() {
+    let xml = export_xml_with("", "空文章", "", "", None, vec![]);
+    assert!(xml.contains("网页正文未提取到文字内容"), "{xml}");
+    assert!(xml.contains("摘要：摘要文字"), "{xml}");
+}
+
+#[test]
+fn quiet_xml_highlight_across_strong_and_link_stays_well_formed() {
+    let md = "开头 **粗体跨** 与 [链接跨](https://example.com/x) 结尾\n";
+    let start = md.find("开头").unwrap();
+    let end = md.find("结尾").unwrap() + "结尾".len();
+    let xml = export_xml_with(
+        md,
+        "交叉样式",
+        "",
+        "https://example.com",
+        None,
+        vec![Highlight {
+            id: "hl".into(),
+            start,
+            end,
+            quote: "开头 粗体跨 与 链接跨 结尾".into(),
+            color: "yellow".into(),
+            note: "批注".into(),
+            created_at: 1,
+        }],
+    );
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(error) => panic!("跨样式划词生成了非法 XML：{error}\n{xml}"),
+        }
+    }
+    assert!(xml.contains("<span background-color=\"light-yellow\">"), "{xml}");
+    assert!(xml.contains("<strong>"), "{xml}");
+    assert!(xml.contains("<a href=\"https://example.com/x\">"), "{xml}");
+    assert_eq!(xml.matches("<span ").count(), xml.matches("</span>").count(), "{xml}");
+}
+
+#[test]
+fn quiet_xml_keeps_quotes_dashes_entities_and_chinese_under_highlights() {
+    let md = "引号 \"hello\" 与 'x'，破折 -- 长破折 ---，实体 &copy; &mdash; 中文。\n";
+    // 只高亮末尾中文：前半段的引号/破折/实体不能被映射逻辑吞掉。
+    let start = md.find("中文").unwrap();
+    let end = start + "中文".len();
+    let xml = export_xml_with(
+        md,
+        "标点与实体",
+        "",
+        "",
+        None,
+        vec![Highlight {
+            id: "hl".into(),
+            start,
+            end,
+            quote: "中文".into(),
+            color: "green".into(),
+            note: String::new(),
+            created_at: 1,
+        }],
+    );
+    for needle in ["&quot;hello&quot;", "&apos;x&apos;", "--", "---", "©", "—", "中文"] {
+        assert!(xml.contains(needle), "高亮导出吞掉了 {needle:?}：{xml}");
+    }
+    assert!(xml.contains("background-color=\"light-green\""), "{xml}");
+
+    // 整段都在高亮内时，映射也不能吞掉引号/破折/实体。
+    let all_start = md.find("引号").unwrap();
+    let all_end = md.find("中文").unwrap() + "中文".len();
+    let xml = export_xml_with(md, "标点与实体", "", "", None, vec![Highlight {
+        id: "all".into(), start: all_start, end: all_end,
+        quote: "引号 \"hello\" 与 'x'，破折 -- 长破折 ---，实体 © — 中文".into(),
+        color: "yellow".into(), note: String::new(), created_at: 1,
+    }]);
+    for needle in ["&quot;hello&quot;", "&apos;x&apos;", "--", "---", "©", "—", "中文"] {
+        assert!(xml.contains(needle), "整段高亮吞掉了 {needle:?}：{xml}");
+    }
+}
+
+#[test]
+fn quiet_xml_highlight_across_emphasis_strike_and_code_stays_well_formed() {
+    for (md, marker) in [
+        ("前 *斜体跨* 后\n", "<em>"),
+        ("前 ~~删除跨~~ 后\n", "<s>"),
+        ("前 `代码跨` 后\n", "<code>"),
+    ] {
+        let start = md.find('前').unwrap();
+        let end = md.find('后').unwrap() + '后'.len_utf8();
+        let xml = export_xml_with(md, "样式边界", "", "", None, vec![Highlight {
+            id: "hl".into(), start, end, quote: md[start..end].into(),
+            color: "blue".into(), note: String::new(), created_at: 1,
+        }]);
+        let mut reader = quick_xml::Reader::from_str(&xml);
+        loop {
+            match reader.read_event() {
+                Ok(quick_xml::events::Event::Eof) => break,
+                Ok(_) => {}
+                Err(error) => panic!("{marker} 边界生成了非法 XML：{error}\n{xml}"),
+            }
+        }
+        assert!(xml.contains(marker), "{md}: {xml}");
+    }
 }

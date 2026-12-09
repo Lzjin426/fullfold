@@ -171,6 +171,24 @@ pub fn open_doc(bin: &Path, path: &str, library: Option<&Path>) -> Result<(), St
     run_quiet(bin, &arg_refs, None).map(|_| ())
 }
 
+/// 解析 Quiet 的 JSON 输出：兼容多行、前后夹日志/空行的情况。
+fn parse_quiet_json(out: &str) -> Option<serde_json::Value> {
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return Some(value);
+    }
+    // 逐行找 JSON 起始行，再把剩余部分整体解析（pretty-print 跨行）。
+    for (offset, _) in trimmed.match_indices('{') {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&trimmed[offset..]) {
+            return Some(value);
+        }
+    }
+    None
+}
+
 /// 导入 DocxXML 文档（`quiet import FILE.xml --in FOLDER`），返回 Quiet 路径。
 pub fn import_docxml(
     bin: &Path,
@@ -194,7 +212,7 @@ pub fn import_docxml(
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;
     let mut made = None;
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+    if let Some(v) = parse_quiet_json(&out) {
         if let Some(changes) = v.get("changes").and_then(|c| c.as_array()) {
             made = changes
                 .iter()
@@ -214,6 +232,10 @@ pub fn import_docxml(
 pub struct QuietBlock {
     pub reference: String,
     pub text: String,
+    /// 最外层块的 ref；嵌套在引用块里的元信息用它把汇总插到整块之后。
+    pub root: String,
+    /// 缩进深度，0 为顶层块。
+    pub depth: usize,
 }
 
 pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<QuietBlock>, String> {
@@ -225,9 +247,10 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
     args.extend(["blocks".to_string(), doc.to_string(), "--json".to_string()]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;
-    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("解析 Quiet blocks 失败：{e}"))?;
+    let v = parse_quiet_json(&out).ok_or_else(|| format!("解析 Quiet blocks 失败：{out}"))?;
     let mut blocks = Vec::new();
     if let Some(list) = v.get("blocks").and_then(|b| b.as_array()) {
+        let mut root = String::new();
         for b in list {
             let (Some(reference), Some(text)) = (
                 b.get("ref").and_then(|r| r.as_str()),
@@ -235,10 +258,32 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
             ) else {
                 continue;
             };
+            let depth = b.get("depth").and_then(|d| d.as_u64()).unwrap_or(0) as usize;
+            if depth == 0 || root.is_empty() {
+                root = reference.to_string();
+            }
             blocks.push(QuietBlock {
                 reference: reference.to_string(),
                 text: text.to_string(),
+                root: root.clone(),
+                depth,
             });
+            if let Some(children) = b.get("children").and_then(|c| c.as_array()) {
+                // 兼容带 children 的旧/新输出：子块沿用当前顶层 root。
+                for child in children {
+                    if let (Some(reference), Some(text)) = (
+                        child.get("ref").and_then(|r| r.as_str()),
+                        child.get("text").and_then(|t| t.as_str()),
+                    ) {
+                        blocks.push(QuietBlock {
+                            reference: reference.to_string(),
+                            text: text.to_string(),
+                            root: root.clone(),
+                            depth: 1,
+                        });
+                    }
+                }
+            }
         }
     }
     Ok(blocks)
@@ -263,7 +308,7 @@ pub fn add_comment(
     }
     args.extend([
         "comment".to_string(),
-        format!("{doc}#{block_ref}"),
+        format!("{doc}#{}", block_ref.trim_start_matches('#')),
         note.to_string(),
         "--quote".to_string(),
         quote.to_string(),
@@ -276,11 +321,12 @@ pub fn add_comment(
     run_quiet(bin, &refs, None).map(|_| ())
 }
 
-/// 在文首插入兜底汇总（新版 Quiet 的 `insert --start`）。
+/// 把兜底汇总插到元信息之后（`--before`）；没有锚点时放在文末，绝不抢正文标题。
 pub fn insert_summary(
     bin: &Path,
     library: Option<&Path>,
     doc: &str,
+    before: Option<&str>,
     markdown: &str,
 ) -> Result<(), String> {
     let mut args: Vec<String> = Vec::new();
@@ -288,13 +334,15 @@ pub fn insert_summary(
         args.push("--library".to_string());
         args.push(lib.to_string_lossy().into_owned());
     }
-    args.extend([
-        "insert".to_string(),
-        doc.to_string(),
-        "--start".to_string(),
-        "--md".to_string(),
-        "-".to_string(),
-    ]);
+    args.push("insert".to_string());
+    args.push(doc.to_string());
+    if let Some(reference) = before {
+        args.push("--before".to_string());
+        args.push(reference.to_string());
+    } else {
+        args.push("--end".to_string());
+    }
+    args.extend(["--md".to_string(), "-".to_string()]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, Some(markdown.as_bytes())).map(|_| ())
 }
@@ -488,7 +536,7 @@ fn needs_quiet_staging(dest: &str) -> bool {
 /// Quiet 只复制这些扩展名（`crates/cli/src/library.rs` 的 `picture_copy`）。
 const QUIET_IMAGE_EXTS: &[&str] = &["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 
-fn needs_png_conversion(path: &Path) -> bool {
+pub(crate) fn needs_png_conversion(path: &Path) -> bool {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -498,7 +546,7 @@ fn needs_png_conversion(path: &Path) -> bool {
 }
 
 /// 把 Quiet 不认的图片格式（.tiff/.ico/…）转成 PNG 放进暂存目录。
-fn transcode_to_png(src: &Path, stage: &Path, seq: usize) -> Option<PathBuf> {
+pub(crate) fn transcode_to_png(src: &Path, stage: &Path, seq: usize) -> Option<PathBuf> {
     let decoded = image::open(src).ok()?;
     let stem = src
         .file_stem()
@@ -519,6 +567,14 @@ fn transcode_to_png(src: &Path, stage: &Path, seq: usize) -> Option<PathBuf> {
     let target = stage.join(format!("{seq:03}_{stem}.png"));
     decoded.save_with_format(&target, image::ImageFormat::Png).ok()?;
     Some(target)
+}
+
+/// 把 Quiet 不认的图片格式转成指定路径的 PNG（导出资产用，失败返回 false）。
+pub(crate) fn transcode_to_png_named(src: &Path, dest: &Path) -> bool {
+    let Ok(decoded) = image::open(src) else {
+        return false;
+    };
+    decoded.save_with_format(dest, image::ImageFormat::Png).is_ok()
 }
 
 
@@ -908,6 +964,14 @@ mod tests {
             .write_to(&mut out, image::ImageFormat::Png)
             .unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn parses_quiet_json_with_leading_log_lines_and_pretty_print() {
+        let out = "log line\n{\n  \"changes\": [\n    {\"path\": \"doc/a.xml\"}\n  ]\n}\n";
+        let value = parse_quiet_json(out).expect("应跳过日志并解析多行 JSON");
+        assert_eq!(value["changes"][0]["path"], "doc/a.xml");
+        assert!(parse_quiet_json("not json").is_none());
     }
 
     #[test]
@@ -1536,7 +1600,7 @@ mod tests {
         let err = add_comment(&bin, Some(&lib_dir), &doc, &blocks[0].reference, "旧版也应优雅降级", "黄色", 1, "Fullfold").unwrap_err();
         assert!(comment_unsupported(&err), "0.2.3 应被识别为不支持 comment：{err}");
 
-        insert_summary(&bin, Some(&lib_dir), &doc, "## 划词高亮与批注（未能原位标注）\n\n> 黄色\n\n批注：旧版也应优雅降级\n").unwrap();
+        insert_summary(&bin, Some(&lib_dir), &doc, None, "## 划词高亮与批注（未能原位标注）\n\n> 黄色\n\n批注：旧版也应优雅降级\n").unwrap();
         let blocks = list_blocks(&bin, &doc, Some(&lib_dir)).unwrap();
         assert!(blocks.iter().any(|b| b.text.contains("未能原位标注")), "{blocks:?}");
 

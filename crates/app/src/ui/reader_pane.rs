@@ -273,7 +273,12 @@ fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std:
 }
 
 impl AppView {
-    pub fn open_clip_in_pane(&mut self, id: ItemId) {
+    pub fn open_clip_in_pane(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.flush_highlight_note(cx);
+        self.open_clip_in_pane_unflushed(id);
+    }
+
+    fn open_clip_in_pane_unflushed(&mut self, id: ItemId) {
         if let Some(cur) = &self.clip_reader {
             if cur.id == id {
                 return;
@@ -588,6 +593,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_highlight_note(cx);
         let input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("写下你的批注，Enter 保存…");
             if !initial.is_empty() {

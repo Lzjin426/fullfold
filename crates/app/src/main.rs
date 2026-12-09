@@ -1972,7 +1972,7 @@ impl AppView {
                                         self.selection = vec![first.id.clone()];
                                         self.anchor_ix = Some(0);
                                         self.load_selection();
-                                        self.open_clip_in_pane(first.id);
+                                        self.open_clip_in_pane(first.id, cx);
                                     } else {
                                         self.queue_reader_image_releases();
                                         self.clip_reader = None;
@@ -3170,7 +3170,7 @@ impl AppView {
         }
         self.load_selection();
         if self.space == AppSpace::Clips && self.selection.len() == 1 {
-            self.open_clip_in_pane(self.selection[0].clone());
+            self.open_clip_in_pane(self.selection[0].clone(), cx);
         }
         self.scroll_index_into_view(ix);
         cx.notify();
@@ -3339,7 +3339,7 @@ impl AppView {
         // 不再强行弹开已手动关闭的检查器，避免瀑布流抖动
         self.load_selection();
         if self.space == AppSpace::Clips && self.selection.len() == 1 {
-            self.open_clip_in_pane(id);
+            self.open_clip_in_pane(id, cx);
         }
         cx.notify();
     }
@@ -4114,11 +4114,11 @@ impl AppView {
     // ---------- 文章卡与阅读页 ----------
 
     /// 双击/回车入口：剪藏模式下打开右栏阅读（图片进全屏灯箱）；图库模式走大图预览。
-    pub fn open_any(&mut self, ix: usize) {
+    pub fn open_any(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.space == AppSpace::Clips {
             if let Some(it) = self.items.get(ix).cloned() {
                 if it.kind == ItemKind::Article {
-                    self.open_clip_in_pane(it.id);
+                    self.open_clip_in_pane(it.id, cx);
                 } else {
                     self.open_preview(ix);
                 }
@@ -5893,10 +5893,10 @@ impl AppView {
                     .first()
                     .and_then(|id| self.items.iter().position(|i| &i.id == id))
                 {
-                    self.open_any(ix);
+                    self.open_any(ix, cx);
                 } else if !self.items.is_empty() {
                     self.select_index(0, false, cx);
-                    self.open_any(0);
+                    self.open_any(0, cx);
                 }
             }
             "enter" | "return" => {
@@ -5911,10 +5911,10 @@ impl AppView {
                     .first()
                     .and_then(|id| self.items.iter().position(|i| &i.id == id))
                 {
-                    self.open_any(ix);
+                    self.open_any(ix, cx);
                 } else if !self.items.is_empty() {
                     self.select_index(0, false, cx);
-                    self.open_any(0);
+                    self.open_any(0, cx);
                 }
             }
             "left" | "right" | "up" | "down" => {
