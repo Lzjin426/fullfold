@@ -118,6 +118,7 @@ pub enum Job {
         title_override: Option<String>,
         include_highlights: bool,
         open_after: bool,
+        library_root: Option<PathBuf>,
     },
     /// 本地桥捕获：落库（去重 + status=inbox），结果回填桥的 reply 通道。
     SaveCapture {
@@ -793,6 +794,7 @@ impl Worker {
                 title_override,
                 include_highlights,
                 open_after,
+                library_root,
             } => {
                 match &self.backend {
                     Some(b) => {
@@ -810,6 +812,7 @@ impl Worker {
                                     title_override.as_deref(),
                                     include_highlights,
                                     open_after,
+                                    library_root.as_deref(),
                                 );
                                 let _ = tx.send(Msg::QuietCliDone(result));
                             });
@@ -961,7 +964,8 @@ impl Worker {
     }
 }
 
-/// 批量导出到 Quiet：先备好每篇的 Markdown，再逐篇导入，最后统计成功/失败明细。
+/// 批量导出到 Quiet：文章走 DocxXML（原位 4 色高亮 + 原生批注），图片仍走 Markdown。
+#[allow(clippy::too_many_arguments)]
 fn quiet_import(
     backend: &SharedBackend,
     bin: &std::path::Path,
@@ -970,52 +974,282 @@ fn quiet_import(
     title_override: Option<&str>,
     include_highlights: bool,
     open_after: bool,
+    library_root: Option<&std::path::Path>,
 ) -> std::result::Result<String, String> {
     let multi = ids.len() > 1;
-    // 先本地备好内容，把「读库失败」与「quiet 失败」一起算进失败明细。
-    let mut prepared: Vec<(String, String)> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     let mut ok = 0usize;
     let mut last_ok: Option<String> = None;
+    let mut opened = false;
+    let total = ids.len();
     for (idx, id) in ids.iter().enumerate() {
-        let title = |fallback: &str| -> String {
-            if !multi {
-                title_override
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| fallback.to_string())
-            } else {
-                fallback.to_string()
+        let item = match backend.item(id) {
+            Ok(item) => item,
+            Err(e) => {
+                failed.push((id.clone(), err(e)));
+                continue;
             }
         };
-        match backend.export_quiet_markdown(id, include_highlights) {
-            Ok(exp) => prepared.push((title(&exp.title), exp.markdown)),
-            Err(e) => failed.push((title(id), err(e))),
-        }
-        let _ = idx;
-    }
-    let total_prepared = prepared.len();
-    let mut opened = false;
-    for (idx, (doc_title, markdown)) in prepared.iter().enumerate() {
-        // 只在最后一篇传 `--open`，失败项不会误开。
-        let should_open = open_after && idx + 1 == total_prepared;
-        match quiet_cli::export_rich_doc(bin, doc_title, markdown, target_in, should_open) {
-            Ok(path) => {
-                ok += 1;
-                opened = should_open;
-                last_ok = Some(path);
+        let title = if !multi {
+            title_override
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| item.title.clone())
+        } else {
+            item.title.clone()
+        };
+        let should_open = open_after && idx + 1 == total;
+        if item.kind != ItemKind::Article {
+            // 图片条目没有正文 XML：沿用 Markdown 导入。
+            let result = backend
+                .export_quiet_markdown(id, include_highlights)
+                .map_err(err)
+                .and_then(|exp| {
+                    quiet_cli::export_rich_doc(bin, &title, &exp.markdown, target_in, should_open)
+                });
+            match result {
+                Ok(path) => {
+                    ok += 1;
+                    opened |= should_open;
+                    last_ok = Some(path);
+                }
+                Err(e) => failed.push((title, e)),
             }
-            Err(e) => failed.push((doc_title.clone(), e)),
+            continue;
+        }
+
+        let export = match backend.export_quiet_docxml(id, include_highlights) {
+            Ok(export) => export,
+            Err(e) => {
+                failed.push((title, err(e)));
+                continue;
+            }
+        };
+        let xml = replace_xml_title(&export.xml, &quiet_cli::sanitize_quiet_title(&title));
+        let (xml, _assets) = stage_xml_assets(&xml, &export.assets, id, library_root);
+        let xml_path = temp_xml_path(id);
+        if let Some(parent) = xml_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(&xml_path, xml.as_bytes()) {
+            failed.push((title, format!("写入临时 XML 失败：{e}")));
+            continue;
+        }
+        let import = quiet_cli::import_docxml(bin, library_root, &xml_path, target_in, should_open);
+        let _ = std::fs::remove_file(&xml_path);
+        let doc = match import {
+            Ok(doc) => doc,
+            Err(e) => {
+                failed.push((title, e));
+                continue;
+            }
+        };
+        opened |= should_open;
+        ok += 1;
+        last_ok = Some(doc.clone());
+
+        if include_highlights && !item.highlights.is_empty() {
+            let outcome = attach_quiet_comments(
+                bin,
+                library_root,
+                &doc,
+                &item.highlights,
+                &export.unplaced,
+            );
+            let mut fallback: Vec<usize> = outcome.failed;
+            for ix in export.unplaced {
+                if !fallback.contains(&ix) {
+                    fallback.push(ix);
+                }
+            }
+            if !fallback.is_empty() {
+                let summary = annotation_summary(&item.highlights, &fallback);
+                if !summary.trim().is_empty() {
+                    if let Err(e) = quiet_cli::insert_summary(bin, library_root, &doc, &summary) {
+                        failed.push((title, format!("批注兜底写入失败：{e}")));
+                        ok = ok.saturating_sub(1);
+                        continue;
+                    }
+                }
+            }
         }
     }
-    // 最后一篇失败时 Quiet 不会打开任何东西：回退打开前一篇成功的。
     if open_after && !opened {
         if let Some(path) = last_ok.as_deref() {
-            let _ = quiet_cli::open_doc(bin, path, None);
+            let _ = quiet_cli::open_doc(bin, path, library_root);
         }
     }
     summarize_quiet_import(ok, &failed, target_in, multi, last_ok.as_deref())
+}
+
+/// 把 `<title>` 换成用户在导出弹窗里确认的标题。
+fn replace_xml_title(xml: &str, title: &str) -> String {
+    if let (Some(start), Some(end)) = (xml.find("<title>"), xml.find("</title>")) {
+        if start < end {
+            let mut out = String::new();
+            out.push_str(&xml[..start]);
+            out.push_str("<title>");
+            out.push_str(&title.replace('&', "&amp;").replace('<', "&lt;"));
+            out.push_str("</title>");
+            out.push_str(&xml[end + "</title>".len()..]);
+            return out;
+        }
+    }
+    xml.to_string()
+}
+
+/// 把本地图片复制进 Quiet 库的 `.assets/`，并把 XML 里的 `.assets/<name>` 换成唯一名。
+fn stage_xml_assets(
+    xml: &str,
+    assets: &[std::path::PathBuf],
+    id: &str,
+    library_root: Option<&std::path::Path>,
+) -> (String, Vec<std::path::PathBuf>) {
+    let Some(root) = library_root else {
+        return (xml.to_string(), Vec::new());
+    };
+    let assets_dir = root.join(".assets");
+    if std::fs::create_dir_all(&assets_dir).is_err() {
+        return (xml.to_string(), Vec::new());
+    }
+    let mut out = xml.to_string();
+    let mut copied = Vec::new();
+    for path in assets {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(id, &mut hasher);
+        std::hash::Hash::hash(name, &mut hasher);
+        let unique = format!("ff-{:016x}-{}", std::hash::Hasher::finish(&hasher), name);
+        if std::fs::copy(path, assets_dir.join(&unique)).is_ok() {
+            out = out.replace(
+                &format!("src=\".assets/{name}\""),
+                &format!("src=\".assets/{unique}\""),
+            );
+            copied.push(path.clone());
+        }
+    }
+    (out, copied)
+}
+
+fn temp_xml_path(id: &str) -> std::path::PathBuf {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(id, &mut hasher);
+    std::env::temp_dir().join(format!(
+        "fullfold-quiet-{}-{:016x}.xml",
+        std::process::id(),
+        std::hash::Hasher::finish(&hasher)
+    ))
+}
+
+/// 把带文字的批注挂到 Quiet 原生评论；返回挂不上的 highlights 下标。
+struct CommentOutcome {
+    failed: Vec<usize>,
+}
+
+fn attach_quiet_comments(
+    bin: &std::path::Path,
+    library: Option<&std::path::Path>,
+    doc: &str,
+    highlights: &[crate::api::Highlight],
+    unplaced: &[usize],
+) -> CommentOutcome {
+    let mut failed: Vec<usize> = Vec::new();
+    let blocks = match quiet_cli::list_blocks(bin, doc, library) {
+        Ok(blocks) => blocks,
+        Err(_) => {
+            return CommentOutcome {
+                failed: (0..highlights.len())
+                    .filter(|i| {
+                        !highlights[*i].note.trim().is_empty() && !unplaced.contains(i)
+                    })
+                    .collect(),
+            };
+        }
+    };
+    let mut used: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+    let mut unsupported = false;
+    for (ix, hl) in highlights.iter().enumerate() {
+        let note = hl.note.trim();
+        if note.is_empty() || unplaced.contains(&ix) {
+            continue;
+        }
+        let quote = hl.quote.trim();
+        if quote.is_empty() {
+            failed.push(ix);
+            continue;
+        }
+        if unsupported {
+            failed.push(ix);
+            continue;
+        }
+        let mut target: Option<(String, usize)> = None;
+        for block in &blocks {
+            if !block.text.contains(quote) {
+                continue;
+            }
+            let key = (block.reference.clone(), quote.to_string());
+            let occurrence = used.get(&key).copied().unwrap_or(0) + 1;
+            target = Some((block.reference.clone(), occurrence));
+            break;
+        }
+        let Some((reference, occurrence)) = target else {
+            failed.push(ix);
+            continue;
+        };
+        match quiet_cli::add_comment(
+            bin,
+            library,
+            doc,
+            &reference,
+            note,
+            quote,
+            occurrence,
+            "Fullfold",
+        ) {
+            Ok(()) => {
+                let key = (reference, quote.to_string());
+                used.insert(key, occurrence);
+            }
+            Err(e) => {
+                failed.push(ix);
+                if quiet_cli::comment_unsupported(&e) {
+                    unsupported = true;
+                }
+            }
+        }
+    }
+    CommentOutcome { failed }
+}
+
+/// 兜底汇总（仅未原位落上/挂上的条目）：默认不写，只有需要时才放文首。
+fn annotation_summary(highlights: &[crate::api::Highlight], failed: &[usize]) -> String {
+    let mut body = String::new();
+    let mut indexes = failed.to_vec();
+    indexes.sort_unstable();
+    indexes.dedup();
+    for ix in indexes {
+        let Some(hl) = highlights.get(ix) else {
+            continue;
+        };
+        let quote = hl.quote.replace('\r', " ").replace('\n', " ").trim().to_string();
+        let note = hl.note.replace('\r', " ").replace('\n', " ").trim().to_string();
+        if quote.is_empty() && note.is_empty() {
+            continue;
+        }
+        if !quote.is_empty() {
+            body.push_str(&format!("> {quote}\n\n"));
+        }
+        if !note.is_empty() {
+            body.push_str(&format!("批注：{note}\n\n"));
+        }
+    }
+    if body.is_empty() {
+        return String::new();
+    }
+    format!("## 划词高亮与批注（未能原位标注）\n\n{body}---\n")
 }
 
 /// 批量导出结果：部分失败绝不静默当成功，必须给出成功数与首条失败明细。
@@ -1298,6 +1532,7 @@ mod tests {
             None,
             true,
             false,
+            None,
         )
         .unwrap_err();
         assert!(err.contains("item-does-not-exist"), "{err}");
@@ -1305,4 +1540,164 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         assert!(!base.exists(), "临时图库应被清掉：{}", base.display());
     }
+    fn write_mock_quiet(base: &std::path::Path, old: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+        let calls = base.join("calls.log");
+        let py = base.join("mock_quiet.py");
+        let blocks = r##"[{"ref":"#2~aa11","text":"第一段有 黄色 与 绿色 高亮。"},{"ref":"#3~bb22","text":"第二段有 蓝色 和 粉色，以及 黄色 重复。"}]"##;
+        let script = format!(
+            r#"import sys, os, json, re, pathlib
+state = pathlib.Path(r'{base}')
+args = sys.argv[1:]
+if '--library' in args:
+    i = args.index('--library'); args = args[:i] + args[i+2:]
+cmd = args[0]
+if cmd == 'import':
+    src = pathlib.Path(args[1]); target = args[args.index('--in') + 1]
+    xml = src.read_text(encoding='utf-8')
+    title = re.search(r'<title>(.*?)</title>', xml).group(1)
+    dest = state / 'docs' / target
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / (title + '.xml')).write_text(xml, encoding='utf-8')
+    print(json.dumps({{'changes': [{{'path': f'{{target}}/{{title}}.xml'}}]}}))
+elif cmd == 'blocks':
+    print(json.dumps({{'blocks': {blocks}}}))
+elif cmd == 'comment':
+    with open(state / 'calls.log', 'a', encoding='utf-8') as f:
+        f.write('\t'.join(args) + '\n')
+    {comment_fail}
+elif cmd == 'insert':
+    (state / 'summary.md').write_text(sys.stdin.read(), encoding='utf-8')
+else:
+    print('unexpected ' + cmd, file=sys.stderr); sys.exit(2)
+"#,
+            base = base.display().to_string().replace('\\', "\\\\"),
+            blocks = blocks,
+            comment_fail = if old { "print('error[usage]: unknown command \"comment\"', file=sys.stderr); sys.exit(1)" } else { "pass" },
+        );
+        std::fs::write(&py, script).unwrap();
+        let cmd_path = base.join("quiet.cmd");
+        std::fs::write(&cmd_path, format!("@echo off\r\npython \"{}\" %*\r\n", py.display())).unwrap();
+        (cmd_path, calls)
+    }
+
+    fn mock_article(backend: &SharedBackend, markdown: &str) -> ItemId {
+        use fullfold_core::{CaptureArticle, CaptureKind, CapturePayload, CaptureSource};
+        let payload = CapturePayload {
+            kind: CaptureKind::Article,
+            source: CaptureSource { url: "https://example.com/hl".into(), title: "高亮集成".into(), ..Default::default() },
+            article: Some(CaptureArticle { markdown: markdown.into(), html: "<p>x</p>".into(), ..Default::default() }),
+            ..Default::default()
+        };
+        backend.save_capture(&payload, &mut |_| {}).unwrap().items[0].clone()
+    }
+
+    #[test]
+    fn mock_new_quiet_gets_inline_highlights_and_native_comments() {
+        let base = std::env::temp_dir().join(format!("ff-mock-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let md = "第一段有 **黄色** 与 绿色 高亮。\n\n第二段有 蓝色 和 粉色，以及 黄色 重复。\n";
+        let id = mock_article(&backend, md);
+        let mut hls = Vec::new();
+        for (n, (quote, color, note)) in [
+            ("黄色", "yellow", "黄批注"),
+            ("绿色", "green", ""),
+            ("蓝色", "blue", "蓝批注"),
+            ("粉色", "pink", "粉批注"),
+        ].iter().enumerate() {
+            let start = md.find(quote).unwrap();
+            hls.push(crate::api::Highlight {
+                id: format!("hl{n}"), start, end: start + quote.len(),
+                quote: quote.to_string(), color: color.to_string(), note: note.to_string(), created_at: 1,
+            });
+        }
+        let start = md.rfind("黄色").unwrap();
+        hls.push(crate::api::Highlight { id: "hl5".into(), start, end: start + 6, quote: "黄色".into(), color: "yellow".into(), note: "黄二".into(), created_at: 2 });
+        backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
+
+        let (bin, calls) = write_mock_quiet(&base, false);
+        let msg = quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base)).unwrap();
+        assert!(msg.contains("已导出"), "{msg}");
+        let xml = std::fs::read_to_string(base.join("docs/inbox/高亮集成.xml")).unwrap();
+        assert!(xml.contains("background-color=\"light-yellow\""), "{xml}");
+        assert!(xml.contains("background-color=\"light-green\""), "{xml}");
+        assert!(xml.contains("background-color=\"light-blue\""), "{xml}");
+        assert!(xml.contains("background-color=\"light-red\""), "{xml}");
+        assert!(!xml.contains("划词高亮与批注"), "{xml}");
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 4, "纯高亮不应调用 comment：{log}");
+        assert!(log.contains("黄批注"), "{log}");
+        assert!(log.contains("--occurrence\t2"), "同词第二次要带 occurrence=2：{log}");
+        assert!(!base.join("summary.md").exists(), "全部挂上时不应写文首汇总");
+
+        // 关闭「包含高亮批注」：正文零 span、零 comment、零汇总。
+        let _ = std::fs::remove_file(&calls);
+        let _ = std::fs::remove_file(base.join("summary.md"));
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, false, false, Some(&base)).unwrap();
+        let xml = std::fs::read_to_string(base.join("docs/inbox/高亮集成.xml")).unwrap();
+        assert!(!xml.contains("background-color="), "关开关后不应有高亮：{xml}");
+        assert!(!calls.exists(), "关开关后不应调用 comment");
+        assert!(!base.join("summary.md").exists(), "关开关后不应写汇总");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mock_old_quiet_keeps_highlights_and_falls_back_summary() {
+        let base = std::env::temp_dir().join(format!("ff-mock-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let md = "第一段有 黄色 高亮。\n\n第二段有 粉色 高亮。\n";
+        let id = mock_article(&backend, md);
+        let mut hls = Vec::new();
+        for (n, (quote, color, note)) in [("黄色", "yellow", "旧版批注"), ("粉色", "pink", "")].iter().enumerate() {
+            let start = md.find(quote).unwrap();
+            hls.push(crate::api::Highlight { id: format!("hl{n}"), start, end: start + quote.len(), quote: (*quote).into(), color: (*color).into(), note: (*note).into(), created_at: 1 });
+        }
+        backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
+
+        let (bin, calls) = write_mock_quiet(&base, true);
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base)).unwrap();
+        let xml = std::fs::read_to_string(base.join("docs/inbox/高亮集成.xml")).unwrap();
+        assert!(xml.contains("background-color=\"light-yellow\""), "{xml}");
+        assert!(xml.contains("background-color=\"light-red\""), "{xml}");
+        assert!(std::fs::read_to_string(&calls).unwrap().contains("旧版批注"));
+        let summary = std::fs::read_to_string(base.join("summary.md")).unwrap();
+        assert!(summary.contains("黄色"), "{summary}");
+        assert!(summary.contains("旧版批注"), "{summary}");
+        assert!(!summary.contains("粉色"), "纯高亮已原位落色，不应再进汇总：{summary}");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mock_unplaceable_quote_only_falls_back_itself() {
+        let base = std::env::temp_dir().join(format!("ff-mock-cross-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let md = "第一段有 黄色 高亮。\n\n跨段落引文 在这里。\n";
+        let id = mock_article(&backend, md);
+        let mut hls = Vec::new();
+        for (n, (quote, color, note)) in [("黄色", "yellow", "能挂上"), ("跨段落引文", "blue", "挂不上")].iter().enumerate() {
+            let start = md.find(quote).unwrap();
+            hls.push(crate::api::Highlight { id: format!("hl{n}"), start, end: start + quote.len(), quote: (*quote).into(), color: (*color).into(), note: (*note).into(), created_at: 1 });
+        }
+        backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
+        let (bin, calls) = write_mock_quiet(&base, false);
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base)).unwrap();
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("能挂上"), "{log}");
+        assert!(!log.contains("挂不上"), "定位不到的词不应硬挂：{log}");
+        let summary = std::fs::read_to_string(base.join("summary.md")).unwrap();
+        assert!(summary.contains("跨段落引文"), "{summary}");
+        assert!(summary.contains("挂不上"), "{summary}");
+        assert!(!summary.contains("能挂上"), "已挂上的不应重复进汇总：{summary}");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }
+

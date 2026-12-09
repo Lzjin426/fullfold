@@ -171,6 +171,140 @@ pub fn open_doc(bin: &Path, path: &str, library: Option<&Path>) -> Result<(), St
     run_quiet(bin, &arg_refs, None).map(|_| ())
 }
 
+/// 导入 DocxXML 文档（`quiet import FILE.xml --in FOLDER`），返回 Quiet 路径。
+pub fn import_docxml(
+    bin: &Path,
+    library: Option<&Path>,
+    xml_path: &Path,
+    target_in: &str,
+    open_after: bool,
+) -> Result<String, String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(lib) = library {
+        args.push("--library".to_string());
+        args.push(lib.to_string_lossy().into_owned());
+    }
+    args.extend([
+        "import".to_string(),
+        xml_path.to_string_lossy().into_owned(),
+        "--in".to_string(),
+        target_in.to_string(),
+        "--json".to_string(),
+    ]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_quiet(bin, &refs, None)?;
+    let mut made = None;
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+        if let Some(changes) = v.get("changes").and_then(|c| c.as_array()) {
+            made = changes
+                .iter()
+                .find_map(|c| c.get("path").and_then(|p| p.as_str()))
+                .map(str::to_string);
+        }
+    }
+    let path = made.unwrap_or_else(|| format!("{target_in}/{}", xml_path.file_stem().and_then(|s| s.to_str()).unwrap_or("未命名")));
+    if open_after {
+        let _ = open_doc(bin, &path, library);
+    }
+    Ok(path)
+}
+
+/// Quiet 块（`blocks --json` 的 ref 与纯文本），用于把批注锚到精确词句。
+#[derive(Debug, Clone)]
+pub struct QuietBlock {
+    pub reference: String,
+    pub text: String,
+}
+
+pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<QuietBlock>, String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(lib) = library {
+        args.push("--library".to_string());
+        args.push(lib.to_string_lossy().into_owned());
+    }
+    args.extend(["blocks".to_string(), doc.to_string(), "--json".to_string()]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_quiet(bin, &refs, None)?;
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("解析 Quiet blocks 失败：{e}"))?;
+    let mut blocks = Vec::new();
+    if let Some(list) = v.get("blocks").and_then(|b| b.as_array()) {
+        for b in list {
+            let (Some(reference), Some(text)) = (
+                b.get("ref").and_then(|r| r.as_str()),
+                b.get("text").and_then(|t| t.as_str()),
+            ) else {
+                continue;
+            };
+            blocks.push(QuietBlock {
+                reference: reference.to_string(),
+                text: text.to_string(),
+            });
+        }
+    }
+    Ok(blocks)
+}
+
+/// 在原位词句上挂一条 Quiet 原生批注。
+#[allow(clippy::too_many_arguments)]
+pub fn add_comment(
+    bin: &Path,
+    library: Option<&Path>,
+    doc: &str,
+    block_ref: &str,
+    note: &str,
+    quote: &str,
+    occurrence: usize,
+    author: &str,
+) -> Result<(), String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(lib) = library {
+        args.push("--library".to_string());
+        args.push(lib.to_string_lossy().into_owned());
+    }
+    args.extend([
+        "comment".to_string(),
+        format!("{doc}#{block_ref}"),
+        note.to_string(),
+        "--quote".to_string(),
+        quote.to_string(),
+        "--occurrence".to_string(),
+        occurrence.to_string(),
+        "--author".to_string(),
+        author.to_string(),
+    ]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_quiet(bin, &refs, None).map(|_| ())
+}
+
+/// 在文首插入兜底汇总（新版 Quiet 的 `insert --start`）。
+pub fn insert_summary(
+    bin: &Path,
+    library: Option<&Path>,
+    doc: &str,
+    markdown: &str,
+) -> Result<(), String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(lib) = library {
+        args.push("--library".to_string());
+        args.push(lib.to_string_lossy().into_owned());
+    }
+    args.extend([
+        "insert".to_string(),
+        doc.to_string(),
+        "--start".to_string(),
+        "--md".to_string(),
+        "-".to_string(),
+    ]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_quiet(bin, &refs, Some(markdown.as_bytes())).map(|_| ())
+}
+
+/// 是否旧版 Quiet（没有 comment 命令）。
+pub fn comment_unsupported(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("unknown command") || lower.contains("no command") || lower.contains("不是有效")
+}
+
 struct StagedImageDir(PathBuf);
 
 impl Drop for StagedImageDir {
@@ -534,7 +668,7 @@ fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
 
 /// 只清理换行与控制字符：Quiet 自己会把 `/ : * ? " < > |` 映射成全角文件名，
 /// 提前抹掉可读标点只会让标题变难认。
-fn sanitize_quiet_title(raw: &str) -> String {
+pub(crate) fn sanitize_quiet_title(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -766,6 +900,15 @@ fn parse_folders_json(text: &str, library_name: &str) -> Result<Vec<QuietFolder>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn tiny_png() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 30, 30, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
 
     #[test]
     fn parses_libraries_and_folders_json() {
@@ -1277,9 +1420,8 @@ mod tests {
         assert!(xml.contains("细节 &amp; 其他"), "{xml}");
         assert!(!xml.contains("&lt;details&gt;"), "{xml}");
 
-        // 7) 高亮与批注
-        assert!(xml.contains("第一段引文"), "{xml}");
-        assert!(xml.contains("第二段引文"), "{xml}");
+        // 7) 高亮与批注（Markdown 文件导出仍保留文本汇总；Quiet 文档导出走 DocxXML）
+        assert!(xml.contains("划词高亮与批注"), "{xml}");
         assert!(xml.contains("批注：批注第二行"), "{xml}");
         assert!(!xml.contains("<callout"), "高亮引文被误读成 Callout：{xml}");
 
@@ -1318,4 +1460,90 @@ mod tests {
             })
             .unwrap_or(0)
     }
+    /// 真实 quiet 0.2.3：DocxXML 原位 4 色 + 图片资产 + 旧版批注兜底。
+    #[test]
+    fn end_to_end_docxml_highlights_with_local_quiet_if_installed() {
+        use fullfold_core::{
+            Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold, Highlight,
+            Patch,
+        };
+        let Some(bin) = find_quiet_bin() else {
+            return;
+        };
+        let base = temp_dir("docxml-hl");
+        let lib_dir = base.join("lib");
+        std::fs::create_dir_all(lib_dir.join(".quiet")).unwrap();
+        let md = "第一段有 黄色 与 绿色 高亮。\n\n第二段有 蓝色 和 粉色。\n\n![图](files/inline/pic.png)\n";
+        let backend = Fullfold::open(&base.join("clip")).unwrap();
+        let payload = CapturePayload {
+            kind: CaptureKind::Article,
+            source: CaptureSource { url: "https://example.com/hl".into(), title: "原位高亮".into(), ..Default::default() },
+            article: Some(CaptureArticle {
+                markdown: md.into(),
+                html: "<p>x</p>".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+        let id = report.items[0].clone();
+        let item_dir = {
+            let mut p = backend.original_path(&id).unwrap();
+            while let Some(parent) = p.parent() {
+                if parent.join("item.json").is_file() {
+                    break;
+                }
+                p = parent.to_path_buf();
+            }
+            p.parent().unwrap().to_path_buf()
+        };
+        std::fs::create_dir_all(item_dir.join("files/inline")).unwrap();
+        std::fs::write(item_dir.join("files/inline/pic.png"), tiny_png()).unwrap();
+        let mut hls = Vec::new();
+        for (n, (quote, color, note)) in [
+            ("黄色", "yellow", "黄批注"),
+            ("绿色", "green", ""),
+            ("蓝色", "blue", "蓝批注"),
+            ("粉色", "pink", "粉批注"),
+        ].iter().enumerate() {
+            let start = md.find(quote).unwrap();
+            hls.push(Highlight { id: format!("hl{n}"), start, end: start + quote.len(), quote: (*quote).into(), color: (*color).into(), note: (*note).into(), created_at: 1 });
+        }
+        backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
+        let export = backend.export_quiet_docxml(&id, true).unwrap();
+        assert!(export.unplaced.is_empty(), "{:?}", export.unplaced);
+        let mut xml = export.xml.clone();
+        std::fs::create_dir_all(lib_dir.join(".assets")).unwrap();
+        for (n, asset) in export.assets.iter().enumerate() {
+            let name = asset.file_name().unwrap().to_string_lossy().to_string();
+            let unique = format!("test-{n}-{name}");
+            std::fs::copy(asset, lib_dir.join(".assets").join(&unique)).unwrap();
+            xml = xml.replace(&format!("src=\".assets/{name}\""), &format!("src=\".assets/{unique}\""));
+            assert!(xml.contains(&unique), "{xml}");
+        }
+        let xml_path = base.join("doc.xml");
+        std::fs::write(&xml_path, &xml).unwrap();
+        let doc = import_docxml(&bin, Some(&lib_dir), &xml_path, "", false).unwrap();
+        let xml_file = lib_dir.join(&doc);
+        let imported = std::fs::read_to_string(&xml_file).unwrap();
+        for color in ["light-yellow", "light-green", "light-blue", "light-red"] {
+            assert!(imported.contains(&format!("background-color=\"{color}\"")), "{imported}");
+        }
+        assert!(imported.contains("<img src=\".assets/"), "{imported}");
+
+        let blocks = list_blocks(&bin, &doc, Some(&lib_dir)).unwrap();
+        assert!(blocks.iter().any(|b| b.text.contains("黄色")), "{blocks:?}");
+        let err = add_comment(&bin, Some(&lib_dir), &doc, &blocks[0].reference, "旧版也应优雅降级", "黄色", 1, "Fullfold").unwrap_err();
+        assert!(comment_unsupported(&err), "0.2.3 应被识别为不支持 comment：{err}");
+
+        insert_summary(&bin, Some(&lib_dir), &doc, "## 划词高亮与批注（未能原位标注）\n\n> 黄色\n\n批注：旧版也应优雅降级\n").unwrap();
+        let blocks = list_blocks(&bin, &doc, Some(&lib_dir)).unwrap();
+        assert!(blocks.iter().any(|b| b.text.contains("未能原位标注")), "{blocks:?}");
+
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+
+
 }

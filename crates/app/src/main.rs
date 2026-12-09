@@ -4252,6 +4252,7 @@ impl AppView {
 
     /// 导出本地 Quiet `.xml` + `.assets/` 文件（无 CLI 时的兜底方式）。
     pub fn export_quiet_xml_file(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.flush_highlight_note(cx);
         let title = self
             .clip_reader
             .as_ref()

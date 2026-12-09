@@ -330,6 +330,8 @@ impl AppView {
         if ids.is_empty() {
             return;
         }
+        // 导出前先把阅读器里未按回车的批注草稿落盘，后续读库才会带上它。
+        self.flush_highlight_note(cx);
         let default_title = if ids.len() == 1 {
             self.clip_reader
                 .as_ref()
@@ -705,6 +707,7 @@ impl AppView {
 
     /// 统一的导出提交入口（主按钮 / Enter / Cmd+Enter）。
     pub fn submit_quiet_export(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_highlight_note(cx);
         let kinds = self.quiet_selection_kinds();
         let all_images = selection_all_images(&kinds);
         let title_val = self
@@ -733,6 +736,12 @@ impl AppView {
                 title_override: if qd.ids.len() == 1 { title_val } else { None },
                 include_highlights: qd.include_highlights && !all_images,
                 open_after: qd.open_after,
+                library_root: qd
+                    .libraries
+                    .iter()
+                    .find(|l| l.name == qd.selected_lib)
+                    .map(|l| PathBuf::from(&l.path))
+                    .filter(|p| !p.as_os_str().is_empty()),
             })
         });
         if let Some(j) = job {

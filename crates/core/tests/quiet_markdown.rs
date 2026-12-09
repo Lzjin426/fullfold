@@ -248,6 +248,15 @@ fn quiet_xml_keeps_quiet_docxml_shapes() {
     let tmp = tempfile::tempdir().unwrap();
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
+    let source_markdown = concat!(
+        "# 标题\n\n",
+        "- [ ] 待办甲\n- [x] 待办乙\n\n",
+        "```rust\nfn main() {}\n```\n\n",
+        "行内 $a^2$ 公式\n\n",
+        "$$\nx=1\ny=2\n$$\n\n",
+        "![](https://cdn.example.com/a.png)\n\n",
+        "段落文字 ![图](https://cdn.example.com/b.png) 收尾\n"
+    );
     let payload = CapturePayload {
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -256,16 +265,7 @@ fn quiet_xml_keeps_quiet_docxml_shapes() {
             ..Default::default()
         },
         article: Some(CaptureArticle {
-            markdown: concat!(
-                "# 标题\n\n",
-                "- [ ] 待办甲\n- [x] 待办乙\n\n",
-                "```rust\nfn main() {}\n```\n\n",
-                "行内 $a^2$ 公式\n\n",
-                "$$\nx=1\ny=2\n$$\n\n",
-                "![](https://cdn.example.com/a.png)\n\n",
-                "段落文字 ![图](https://cdn.example.com/b.png) 收尾\n"
-            )
-            .into(),
+            markdown: source_markdown.into(),
             html: "<p>标题</p>".into(),
             ..Default::default()
         }),
@@ -277,14 +277,17 @@ fn quiet_xml_keeps_quiet_docxml_shapes() {
         .patch(
             &id,
             &Patch {
-                highlights: Some(vec![Highlight {
-                    id: "hl".into(),
-                    start: 0,
-                    end: 2,
-                    quote: "引文".into(),
-                    color: "yellow".into(),
-                    note: "批注".into(),
-                    created_at: 1,
+                highlights: Some(vec![{
+                    let start = source_markdown.find("待办甲").unwrap();
+                    Highlight {
+                        id: "hl".into(),
+                        start,
+                        end: start + "待办甲".len(),
+                        quote: "待办甲".into(),
+                        color: "yellow".into(),
+                        note: "批注".into(),
+                        created_at: 1,
+                    }
                 }]),
                 ..Default::default()
             },
@@ -301,8 +304,11 @@ fn quiet_xml_keeps_quiet_docxml_shapes() {
         xml.contains("<a href=\"https://example.com/xml\">"),
         "来源要用可点击链接：{xml}"
     );
-    assert!(xml.contains("划词高亮与批注"), "{xml}");
-    assert!(xml.contains("批注：批注"), "{xml}");
+    assert!(
+        xml.contains("<span background-color=\"light-yellow\">待办甲</span>"),
+        "划词应在原位落色：{xml}"
+    );
+    assert!(!xml.contains("划词高亮与批注"), "默认不再写文首汇总：{xml}");
     // 图片必须是块级元素，不能嵌在 <p> 里
     assert!(!xml.contains("<p><img"), "{xml}");
     // 结构与 Quiet 的 docxml 解析兼容
@@ -550,4 +556,102 @@ fn quiet_xml_breaks_inline_around_display_math_legally() {
     let xml = export_xml_for("[前缀 $$y-1$$ 后缀](https://example.com/m)\n");
     assert!(xml.contains("<latex>y-1</latex>"), "{xml}");
     assert_eq!(xml.matches("<a ").count(), xml.matches("</a>").count(), "{xml}");
+}
+
+#[test]
+fn quiet_xml_highlights_stay_inline_and_report_unplaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let markdown = "开头 黄色 与 **粗体绿** 和 [蓝链](https://example.com) 结尾。\n\n第二段 pink。\n\n```\ncode段\n```\n";
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/hl".into(),
+            title: "高亮".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: markdown.into(),
+            html: "<p>高亮</p>".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let hl = |quote: &str, color: &str, note: &str| {
+        let start = markdown.find(quote).unwrap();
+        Highlight {
+            id: format!("hl_{quote}"),
+            start,
+            end: start + quote.len(),
+            quote: quote.into(),
+            color: color.into(),
+            note: note.into(),
+            created_at: 1,
+        }
+    };
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(vec![
+                    hl("黄色", "yellow", "第一条"),
+                    hl("粗体绿", "green", ""),
+                    hl("蓝链", "blue", "链接批注"),
+                    hl("pink", "pink", "粉色"),
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let exp = backend.export_quiet_docxml(&id, true).unwrap();
+    assert!(exp.unplaced.is_empty(), "普通段落应全部原位：{:?}", exp.unplaced);
+    assert!(
+        exp.xml
+            .contains("开头 <span background-color=\"light-yellow\">黄色</span> 与"),
+        "{}",
+        exp.xml
+    );
+    assert!(
+        exp.xml
+            .contains("<strong><span background-color=\"light-green\">粗体绿</span></strong>"),
+        "粗体里的高亮必须合法嵌套：{}",
+        exp.xml
+    );
+    assert!(
+        exp.xml
+            .contains("<a href=\"https://example.com\"><span background-color=\"light-blue\">蓝链</span></a>"),
+        "链接里的高亮必须合法嵌套：{}",
+        exp.xml
+    );
+    assert!(exp.xml.contains("background-color=\"light-red\""), "{}", exp.xml);
+    assert!(!exp.xml.contains("划词高亮与批注"), "{}", exp.xml);
+
+    // 关闭开关：一个 color span 都不应出现。
+    let off = backend.export_quiet_docxml(&id, false).unwrap();
+    assert!(!off.xml.contains("background-color="), "{}", off.xml);
+
+    // 代码块里的划词无法落色：必须进 unplaced，交给导出层兜底。
+    let code_start = markdown.find("code段").unwrap();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(vec![Highlight {
+                    id: "hl_code".into(),
+                    start: code_start,
+                    end: code_start + "code段".len(),
+                    quote: "code段".into(),
+                    color: "yellow".into(),
+                    note: "代码兜底".into(),
+                    created_at: 2,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let only = backend.export_quiet_docxml(&id, true).unwrap();
+    assert_eq!(only.unplaced, vec![0]);
 }
