@@ -390,8 +390,6 @@ pub(crate) fn quiet_export_report(
             });
         }
     };
-    synthetic(title);
-
     // 元信息引用块：作者 / 日期 / 剪藏日期 / 标签 / 原文链接。
     let mut meta_parts: Vec<String> = Vec::new();
     if let Some(author) = author.map(str::trim).filter(|s| !s.is_empty()) {
@@ -435,6 +433,22 @@ pub(crate) fn quiet_export_report(
             out.push_str("<p>");
             out.push_str(&escape_xml(para.trim_end()));
             out.push_str("</p>");
+        }
+    }
+
+    // 与 Quiet blocks 对齐：跳过 <title>，把元信息与备注按 XML 产出顺序登记。
+    if !meta_parts.is_empty() {
+        synthetic(&meta_parts.join(" · "));
+    }
+    if let Some(url) = source_url {
+        synthetic(&format!("原文：{url}"));
+    }
+    if has_note {
+        synthetic("备注");
+        for para in note.split('\n') {
+            if !para.trim().is_empty() {
+                synthetic(para.trim_end());
+            }
         }
     }
 
@@ -2085,10 +2099,18 @@ mod tests {
 
     #[test]
     fn source_text_map_keeps_windows_backslashes_and_fast_path() {
-        let raw = r"C:\Users\alice\notes";
-        let map = SourceTextMap::new(raw, raw);
-        assert_eq!(map.index(r"C:\Users".len()), r"C:\Users".len());
+        let win = format!("C:{}Users", '\\');
+        let raw = format!("{win}{}alice{}notes", '\\', '\\');
+        let map = SourceTextMap::new(&raw, &raw);
+        assert_eq!(map.index(win.len()), win.len());
         assert_eq!(map.index(raw.len()), raw.len());
+
+        let raw = format!("{win}{}a {}& b", '\\', '\\');
+        let text = format!("{win}{}a & b", '\\');
+        let map = SourceTextMap::new(&raw, &text);
+        let slash = raw.find("\\&").unwrap();
+        assert_eq!(map.index(slash), text.find('&').unwrap());
+        assert_eq!(map.index(raw.len()), text.len());
     }
 
     #[test]

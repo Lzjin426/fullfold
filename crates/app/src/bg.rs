@@ -1020,7 +1020,7 @@ fn quiet_import(
             continue;
         }
 
-        let mut export = match backend.export_quiet_docxml(id, include_highlights) {
+        let export = match backend.export_quiet_docxml(id, include_highlights) {
             Ok(export) => export,
             Err(e) => {
                 failed.push((title, err(e)));
@@ -1028,14 +1028,6 @@ fn quiet_import(
             }
         };
         let clean_title = quiet_cli::sanitize_quiet_title(&title);
-        // 导出弹窗可改标题：同步块文本，避免批注定位把新标题误当正文。
-        if !clean_title.is_empty() {
-            if let Some(first) = export.blocks.first_mut() {
-                if !first.commentable {
-                    first.text = clean_title.clone();
-                }
-            }
-        }
         let xml = replace_xml_title(&export.xml, &clean_title);
         let (xml, created_assets) =
             match stage_xml_assets(&xml, &export.assets, &export.asset_names, id, library_root) {
@@ -1341,8 +1333,10 @@ fn attach_quiet_comments(
         for (ci, cli) in cli_blocks.iter().enumerate().skip(cursor) {
             let got = normalized_block_text(&cli.text);
             let exact = got == want;
-            // 只在长文本上用包含匹配；短中文绝不能靠 contains 抢到元信息/备注块。
-            let contains = want.chars().count() >= 8 && got.contains(&want);
+            // 非可批注块只认精确文本；可批注正文才允许长文本包含，短中文绝不靠 contains 拉飞游标。
+            let contains = block.commentable
+                && want.chars().count() >= 8
+                && got.contains(&want);
             if exact || contains {
                 found = Some(ci);
                 break;
@@ -1790,10 +1784,23 @@ if cmd == 'import':
     out.write_text(xml, encoding='utf-8')
     root = ET.fromstring('<root>' + xml + '</root>')
     blocks = []
+    top = 0
     for child in root:
+        if child.tag == 'title':
+            continue
+        if child.tag == 'blockquote':
+            top += 1
+            root_ref = '#%d~q%02d' % (top, top)
+            blocks.append({{'ref': root_ref, 'text': '', 'kind': 'quote', 'depth': 0}})
+            for j, para in enumerate(list(child), 1):
+                text = ''.join(para.itertext()).strip()
+                if text:
+                    blocks.append({{'ref': '%s.%d~c%02d' % (root_ref, j, j), 'text': text, 'kind': para.tag, 'depth': 1}})
+            continue
         text = ''.join(child.itertext()).strip()
         if text:
-            blocks.append({{'ref': '#%d~b%02d' % (len(blocks) + 1, len(blocks) + 1), 'text': text, 'kind': child.tag}})
+            top += 1
+            blocks.append({{'ref': '#%d~b%02d' % (top, top), 'text': text, 'kind': child.tag, 'depth': 0}})
     (state / 'blocks.json').write_text(json.dumps({{'blocks': blocks}}), encoding='utf-8')
     (state / 'doc.txt').write_text(str(out.relative_to(state)), encoding='utf-8')
     print(json.dumps({{'changes': [{{'path': str(out.relative_to(state))}}]}}))
@@ -1932,7 +1939,7 @@ else:
         let log = std::fs::read_to_string(&calls).unwrap();
         assert_eq!(log.lines().count(), 4, "纯高亮不应调用 comment：{log}");
         assert!(log.contains("黄批注"), "{log}");
-        assert!(log.contains("#4~b04\t黄二\t--quote\t黄色\t--occurrence\t1"), "跨块同词应各按块内 occurrence=1：{log}");
+        assert!(log.contains("#3~b03\t黄二\t--quote\t黄色\t--occurrence\t1"), "跨块同词应各按块内 occurrence=1：{log}");
         assert!(!base.join("summary.md").exists(), "全部挂上时不应写文首汇总");
 
         // 关闭「包含高亮批注」：正文零 span、零 comment、零汇总。
@@ -1970,9 +1977,9 @@ else:
         assert!(!args.contains("--library"), "生产导出不能传 --library：{args}");
         assert!(args.contains("--in\tdoc/00-inbox") || args.contains("--in doc/00-inbox"), "{args}");
         let log = std::fs::read_to_string(&calls).unwrap();
-        assert!(log.contains("第一段批注") && log.contains("#3~b03"), "第一段应挂 #3：{log}");
-        assert!(log.contains("第二段批注") && log.contains("#4~b04"), "第二段应挂 #4：{log}");
-        assert!(!log.contains("#1~b01"), "标题含同词也不能挂批注：{log}");
+        assert!(log.contains("第一段批注") && log.contains("#2~b02"), "第一段应挂首个正文块：{log}");
+        assert!(log.contains("第二段批注") && log.contains("#3~b03"), "第二段应挂第二个正文块：{log}");
+        assert!(!log.contains("#1~q01"), "元信息/标题块不能挂批注：{log}");
         assert_eq!(log.lines().filter(|l| l.contains("--occurrence\t1")).count(), 2, "每块内都是第 1 次：{log}");
 
         // 同一块内先纯高亮、后带批注：批注必须用 occurrence=2。
@@ -1991,6 +1998,72 @@ else:
         assert!(log.contains("--occurrence\t2"), "同块内第二次应 occurrence=2：{log}");
         assert_eq!(log.lines().count(), 1, "纯高亮不应建批注：{log}");
 
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn mock_block_ref(base: &std::path::Path, needle: &str) -> String {
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(base.join("blocks.json")).unwrap()).unwrap();
+        value["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|b| b["text"].as_str().unwrap_or("").contains(needle))
+            .unwrap()["ref"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn long_title_inside_later_body_does_not_skip_earlier_comments() {
+        let base = std::env::temp_dir().join(format!("ff-mock-title-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let title = "这是一个超过八个字的标题";
+        let md = "前段 批注甲。\n\n后段 这是一个超过八个字的标题 出现。\n\n尾段 批注乙。\n";
+        let id = mock_article(&backend, md);
+        let a = md.find("批注甲").unwrap();
+        let b = md.find("批注乙").unwrap();
+        backend.patch(&id, &Patch {
+            title: Some(title.into()),
+            highlights: Some(vec![
+                crate::api::Highlight { id: "a".into(), start: a, end: a + 9, quote: "批注甲".into(), color: "yellow".into(), note: "甲".into(), created_at: 1 },
+                crate::api::Highlight { id: "b".into(), start: b, end: b + 9, quote: "批注乙".into(), color: "blue".into(), note: "乙".into(), created_at: 2 },
+            ]),
+            ..Default::default()
+        }).unwrap();
+        let (bin, calls) = write_mock_quiet(&base, false);
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains(&mock_block_ref(&base, "前段 批注甲")), "前段批注被标题跳过：{log}");
+        assert!(log.contains(&mock_block_ref(&base, "尾段 批注乙")), "尾段批注缺失：{log}");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn note_exact_body_sentence_does_not_steal_comment() {
+        let base = std::env::temp_dir().join(format!("ff-mock-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let md = "正文 完全相同的短句\n";
+        let id = mock_article(&backend, md);
+        let start = md.find("完全相同的短句").unwrap();
+        backend.patch(&id, &Patch {
+            note: Some("正文 完全相同的短句".into()),
+            highlights: Some(vec![crate::api::Highlight { id: "h".into(), start, end: start + 21, quote: "完全相同的短句".into(), color: "green".into(), note: "应挂正文".into(), created_at: 1 }]),
+            ..Default::default()
+        }).unwrap();
+        let (bin, calls) = write_mock_quiet(&base, false);
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains(&mock_block_ref(&base, "正文 完全相同的短句")), "备注同句劫持了正文批注：{log}");
+        assert!(!base.join("summary.md").exists(), "{log}");
         drop(backend);
         let _ = std::fs::remove_dir_all(&base);
     }
