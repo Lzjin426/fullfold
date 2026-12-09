@@ -221,6 +221,12 @@ pub enum Msg {
     Rescanned(std::result::Result<(), String>),
 }
 
+/// 需要竖裁时返回 (top, height)；横向封面返回 None。
+fn cover_band(width: u32, height: u32, aspect: f32) -> Option<(u32, u32)> {
+    let band = ((width as f32 / aspect).round() as u32).clamp(1, height);
+    (height > band + 1).then_some(((height - band) / 2, band))
+}
+
 fn err(e: CoreError) -> String {
     e.to_string()
 }
@@ -511,7 +517,10 @@ impl Worker {
             },
             Job::Thumb { id, px } => {
                 let result = match &self.backend {
-                    Some(b) => b.thumbnail(&id, px).map_err(err),
+                    Some(b) => b
+                        .thumbnail(&id, px)
+                        .map(|path| article_card_cover(b, &id, px, &path))
+                        .map_err(err),
                     None => Err("尚未打开图库".into()),
                 };
                 let _ = self.tx.send(Msg::Thumb {
@@ -1038,6 +1047,47 @@ fn summarize_quiet_import(
     }
 }
 
+/// 剪藏卡封面是宽横幅，但列表只拿到原比例缩略图；GPUI 的 Cover 在小尺寸下
+/// 只画到图片顶部，竖版封面（顶部常是大段白底）就会看起来整块空白。
+/// 这里给文章卡 512 缩略图预裁一条居中横幅，原图与其它尺寸保持不动。
+fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &PathBuf) -> PathBuf {
+    if px != 512 {
+        return path.clone();
+    }
+    let is_article_cover = backend
+        .item(id)
+        .map(|item| item.kind == ItemKind::Article && item.cover.is_some())
+        .unwrap_or(false);
+    if !is_article_cover {
+        return path.clone();
+    }
+    const CARD_ASPECT: f32 = 2.5;
+    let out = path.with_file_name(format!(
+        "{}-card512.jpg",
+        path.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "cover".into())
+    ));
+    if out.is_file() {
+        return out;
+    }
+    let Ok(image) = image::open(path) else {
+        return path.clone();
+    };
+    let (w, h) = (image.width(), image.height());
+    let Some((top, band_h)) = cover_band(w, h, CARD_ASPECT) else {
+        return path.clone();
+    };
+    let cropped = image.crop_imm(0, top, w, band_h);
+    match cropped.save(&out) {
+        Ok(()) => out,
+        Err(err) => {
+            eprintln!("裁剪封面缩略图失败：{err}");
+            path.clone()
+        }
+    }
+}
+
 pub struct Bg {
     tx: Sender<Job>,
     pub rx: async_channel::Receiver<Msg>,
@@ -1195,6 +1245,17 @@ mod tests {
         // 单篇成功回显真实路径
         let ok = summarize_quiet_import(1, &[], "inbox", false, Some("inbox/标题.xml")).unwrap();
         assert_eq!(ok, "已导出到 Quiet：inbox/标题.xml");
+    }
+
+    #[test]
+    fn tall_covers_crop_to_a_center_band() {
+        // 1080×1440 竖版封面裁成 2.5:1 横幅：保留中间内容，不取顶部白边。
+        assert_eq!(cover_band(1080, 1440, 2.5), Some((504, 432)));
+        // 比卡片更宽的封面不需要裁；16:9 在 2.5:1 卡里仍要上下各裁一点。
+        assert_eq!(cover_band(1920, 700, 2.5), None);
+        assert_eq!(cover_band(1920, 1080, 2.5), Some((156, 768)));
+        // 极小图不能裁出 0 高度。
+        assert_eq!(cover_band(10, 4, 2.5), None);
     }
 
     #[test]
