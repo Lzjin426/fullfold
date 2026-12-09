@@ -1834,8 +1834,31 @@ else:
             comment_fail = if old { "print('error[usage]: unknown command \"comment\"', file=sys.stderr); sys.exit(1)" } else { "pass" },
         );
         std::fs::write(&py, script).unwrap();
-        let cmd_path = base.join("quiet.cmd");
-        std::fs::write(&cmd_path, format!("@echo off\r\npython \"{}\" %*\r\n", py.display())).unwrap();
+        // 测试跑在三端：Windows 用 .cmd，类 Unix 用带执行位的 .sh。
+        #[cfg(windows)]
+        let cmd_path = {
+            let path = base.join("quiet.cmd");
+            std::fs::write(
+                &path,
+                format!("@echo off\r\npython \"{}\" %*\r\n", py.display()),
+            )
+            .unwrap();
+            path
+        };
+        #[cfg(not(windows))]
+        let cmd_path = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = base.join("quiet.sh");
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\nexec python3 \"{}\" \"$@\"\n", py.display()),
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+            path
+        };
         (cmd_path, calls)
     }
 
