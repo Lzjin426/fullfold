@@ -250,6 +250,7 @@ impl AppView {
         let title_block = h_flex()
             .flex_1()
             .min_w(px(0.))
+            .h_full()
             .gap(px(8.))
             .items_center()
             // 标题与剩余空白可拖窗；返回/工具按钮各自独立，不再用全铺拖窗层盖住点击。
@@ -422,7 +423,16 @@ impl AppView {
             .bg(p.canvas)
             .border_b_1()
             .border_color(p.divider)
-            .child(h_flex().flex_1().min_w(px(0.)).gap(px(6.)).items_center().child(back).child(title_block))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(back)
+                    .child(title_block),
+            )
             .child(center_tools)
             .child(
                 h_flex()

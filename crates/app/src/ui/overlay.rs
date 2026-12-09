@@ -25,6 +25,15 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// 遮罩只允许一层：有定格图时外层透明、内层 tint；无图时外层 scrim、内层透明。
+fn scrim_alphas(has_backdrop: bool, is_dark: bool, alpha: f32) -> (f32, f32) {
+    if has_backdrop {
+        (0.0, (if is_dark { 0.38 } else { 0.08 }) * alpha)
+    } else {
+        ((if is_dark { 0.50 } else { 0.16 }) * alpha, 0.0)
+    }
+}
+
 impl AppView {
     // ---------- 高清空格大图预览 ----------
 
@@ -430,22 +439,12 @@ impl AppView {
                 && (b.viewport_h - self.viewport_h).abs() < 1.0;
             same.then(|| b.image.clone())
         });
-        // 中性遮罩：不用蓝色相，避免把浅灰白窗口压成深蓝。
-        let scrim_bg = if p.is_dark {
-            hsla(0., 0., 0.02, 0.50 * alpha)
-        } else {
-            hsla(0., 0., 0.02, 0.16 * alpha)
-        };
-        let tint = hsla(
-            0.,
-            0.,
-            0.02,
-            if backdrop.is_some() {
-                (if p.is_dark { 0.38 } else { 0.08 }) * alpha
-            } else {
-                (if p.is_dark { 0.50 } else { 0.16 }) * alpha
-            },
-        );
+        // 中性遮罩，且只允许一层背景：有定格图 → 图 + 中性 tint；
+        // 无定格图（macOS/抓取失败/尺寸变化）→ 只铺单层 scrim_bg，绝不双叠。
+        let has_backdrop = backdrop.is_some();
+        let (scrim_alpha, tint_alpha) = scrim_alphas(has_backdrop, p.is_dark, alpha);
+        let scrim_bg = hsla(0., 0., 0.02, scrim_alpha);
+        let tint = hsla(0., 0., 0.02, tint_alpha);
         let mut scrim = div()
             .id("ql:scrim")
             .absolute()
@@ -949,10 +948,10 @@ impl AppView {
                             false,
                             cx,
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.context_menu = None;
                             if let Some(ix) = this.items.iter().position(|i| i.id == pid) {
-                                this.open_any(ix, cx);
+                                this.open_any(ix, window, cx);
                             }
                             cx.notify();
                         })),
@@ -2119,7 +2118,7 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{context_menu_est_h, copyable_source_url};
+    use super::{context_menu_est_h, copyable_source_url, scrim_alphas};
 
     #[::core::prelude::v1::test]
     fn empty_folder_menu_estimate_never_caps_large_window() {
@@ -2161,5 +2160,15 @@ mod tests {
             context_menu_est_h(50, true, false),
             "文件夹列表封顶 5 行估算"
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn scrim_never_double_layers() {
+        let (outer, inner) = scrim_alphas(true, true, 1.0);
+        assert_eq!(outer, 0.0);
+        assert_eq!(inner, 0.38);
+        let (outer, inner) = scrim_alphas(false, true, 1.0);
+        assert_eq!(outer, 0.50);
+        assert_eq!(inner, 0.0);
     }
 }

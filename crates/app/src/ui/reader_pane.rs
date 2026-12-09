@@ -2385,9 +2385,9 @@ impl AppView {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(ix) = this.items.iter().position(|i| i.id == id) {
-                    this.open_preview(ix);
+                    this.open_preview_with_window(ix, window);
                     cx.notify();
                 }
             }))

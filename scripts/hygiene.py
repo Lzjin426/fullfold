@@ -815,30 +815,43 @@ def git_index_blobs() -> tuple[list[str], dict[str, bytes | None]]:
 
 
 DRAG_OVERLAY_OK = "gpui-drag-ok"
+DRAG_AREA_RE = re.compile(r"\.window_control_area\(\s*WindowControlArea::Drag\s*,?\s*\)")
 
 
 def check_full_drag_overlay(text: str) -> list[tuple[int, str]]:
-    """全铺 absolute+inset_0 层禁止放拖窗区：会盖住按钮的点击。"""
+    """全铺 absolute 层禁止放拖窗区：会盖住同层按钮的点击。
+
+    只看 `WindowControlArea::Drag` 所在元素的构建链；外层全铺容器里嵌
+    子元素拖窗区是合法的，不能因为同语句出现 `.absolute().inset_0()` 就误报。
+    """
     masked = _mask_rust_literals(text)
     problems: list[tuple[int, str]] = []
-    for start, end in _statements(masked):
-        chunk = masked[start:end]
-        if (
-            ".window_control_area(WindowControlArea::Drag)" in chunk
-            and ".absolute()" in chunk
-            and ".inset_0()" in chunk
-            and DRAG_OVERLAY_OK not in text[start : text.find("\n", end) if text.find("\n", end) >= 0 else len(text)]
-        ):
-            at = chunk.find(".window_control_area(WindowControlArea::Drag)")
-            problems.append(
-                (
-                    _line_of(masked, start + max(at, 0)),
-                    "全铺 absolute+inset_0 层不能放 WindowControlArea::Drag，"
-                    "会盖死按钮点击；请把拖窗区放到标题/空白子元素上",
-                )
+    seen: set[int] = set()
+    for match in DRAG_AREA_RE.finditer(masked):
+        receiver = re.sub(r"\s+", "", _receiver_before(masked, match.start()))
+        inset = ".inset_0()" in receiver
+        four_edges = all(
+            f".{edge}_0()" in receiver for edge in ("top", "bottom", "left", "right")
+        )
+        if ".absolute()" not in receiver or not (inset or four_edges):
+            continue
+        line_no = _line_of(masked, match.start())
+        if line_no in seen:
+            continue
+        line_start = _line_start(text, match.start())
+        line_end = text.find("\n", match.start())
+        line_end = len(text) if line_end < 0 else line_end
+        if DRAG_OVERLAY_OK in text[line_start:line_end]:
+            continue
+        seen.add(line_no)
+        problems.append(
+            (
+                line_no,
+                "全铺 absolute 层不能放 WindowControlArea::Drag，"
+                "会盖死按钮点击；请把拖窗区放到标题/空白子元素上",
             )
+        )
     return problems
-
 
 def scan(source: WorkTree | Index, report: Report) -> int:
     for rel_path in source.files:
@@ -1359,8 +1372,15 @@ box_el = box_el.children(img(p));
 
     drag_bad = "div().absolute().inset_0().window_control_area(WindowControlArea::Drag);"
     drag_good = "div().absolute().inset_0();\nbar.child(div().window_control_area(WindowControlArea::Drag));"
+    drag_nested = "div().absolute().inset_0().child(div().window_control_area(WindowControlArea::Drag));"
+    drag_four = (
+        "div().absolute()\n  .top_0()\n  .right_0()\n  .bottom_0()\n  .left_0()\n"
+        "  .window_control_area(\n      WindowControlArea::Drag,\n  );"
+    )
     expect("全铺拖窗层被拦截", bool(check_full_drag_overlay(drag_bad)))
     expect("独立标题拖窗区放行", not check_full_drag_overlay(drag_good))
+    expect("外层全铺容器内子元素拖窗放行", not check_full_drag_overlay(drag_nested))
+    expect("四边全铺拖窗层被拦截", bool(check_full_drag_overlay(drag_four)))
     expect(
         "拖窗层豁免标记放行",
         not check_full_drag_overlay(drag_bad + " // " + DRAG_OVERLAY_OK),

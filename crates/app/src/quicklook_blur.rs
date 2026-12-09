@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::RenderImage;
+#[cfg(any(target_os = "windows", test))]
 use image::{Frame, RgbaImage};
 
 /// 打开 QuickLook 时冻结的背景图与抓取时的逻辑视口尺寸。
@@ -11,6 +12,26 @@ pub struct Backdrop {
     pub image: Arc<RenderImage>,
     pub viewport_w: f32,
     pub viewport_h: f32,
+}
+
+/// 把当前背景移入待释放队列；GPUI 纹理必须在有 window 的 tick 里统一 drop。
+pub fn retire_backdrop(
+    current: &mut Option<Backdrop>,
+    retired: &mut Vec<Arc<RenderImage>>,
+) {
+    if let Some(backdrop) = current.take() {
+        retired.push(backdrop.image);
+    }
+}
+
+/// 替换背景：旧图先入队，新图接管；`None` 等价于清空。
+pub fn replace_backdrop(
+    current: &mut Option<Backdrop>,
+    retired: &mut Vec<Arc<RenderImage>>,
+    next: Option<Backdrop>,
+) {
+    retire_backdrop(current, retired);
+    *current = next;
 }
 
 #[cfg(target_os = "windows")]
@@ -61,6 +82,14 @@ pub fn capture(window: &gpui_kit::Window) -> Option<Backdrop> {
         return None;
     }
     let old = unsafe { SelectObject(mem, HGDIOBJ::from(bmp)) };
+    if old.is_invalid() {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ::from(bmp));
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+        }
+        return None;
+    }
     let blt = unsafe {
         BitBlt(
             mem,
@@ -75,6 +104,10 @@ pub fn capture(window: &gpui_kit::Window) -> Option<Backdrop> {
         )
     };
 
+    // MSDN：GetDIBits 的 HBITMAP 不得选入任何 DC；BitBlt 后立刻恢复旧对象。
+    unsafe {
+        let _ = SelectObject(mem, old);
+    }
     let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -105,7 +138,6 @@ pub fn capture(window: &gpui_kit::Window) -> Option<Backdrop> {
     };
 
     unsafe {
-        let _ = SelectObject(mem, old);
         let _ = DeleteObject(HGDIOBJ::from(bmp));
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
@@ -127,11 +159,16 @@ pub fn capture(window: &gpui_kit::Window) -> Option<Backdrop> {
     if std::env::var("FULLFOLD_QUICKLOOK_DEBUG").is_ok() {
         let out = crate::logging::resolve_dir(std::env::var_os("FULLFOLD_LOG_DIR"))
             .join("quicklook-backdrop.png");
+        // 内部缓冲按 GDI 的 BGRA 保存；调试图转成 RGBA 再落盘，避免红蓝互换。
+        let mut debug = rgba.clone();
+        for px in debug.pixels_mut() {
+            px.0.swap(0, 2);
+        }
         let _ = image::save_buffer(
             &out,
-            rgba.as_raw(),
-            rgba.width(),
-            rgba.height(),
+            debug.as_raw(),
+            debug.width(),
+            debug.height(),
             image::ColorType::Rgba8,
         );
     }
@@ -161,9 +198,17 @@ pub fn capture(_window: &gpui_kit::Window) -> Option<Backdrop> {
     None
 }
 
-/// BGRA 屏幕像素 → 1/6 降采样、三次盒式模糊的 RGBA；耗时留在个位数毫秒级。
+/// BGRA 屏幕像素 → 1/6 降采样、两次盒式模糊的 RGBA；实测约 30ms。
+#[cfg(any(target_os = "windows", test))]
 fn downsample_blur(bgra: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
     let factor = 6u32;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let need = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if bgra.len() < need {
+        return None;
+    }
     let sw = (width / factor).max(1);
     let sh = (height / factor).max(1);
     let mut small = vec![0f32; (sw as usize) * (sh as usize) * 3];
@@ -192,14 +237,15 @@ fn downsample_blur(bgra: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
 
     let mut out = vec![0u8; (sw as usize) * (sh as usize) * 4];
     for i in 0..(sw as usize) * (sh as usize) {
-        out[i * 4] = small[i * 3].clamp(0.0, 255.0) as u8;
-        out[i * 4 + 1] = small[i * 3 + 1].clamp(0.0, 255.0) as u8;
-        out[i * 4 + 2] = small[i * 3 + 2].clamp(0.0, 255.0) as u8;
+        out[i * 4] = small[i * 3].round().clamp(0.0, 255.0) as u8;
+        out[i * 4 + 1] = small[i * 3 + 1].round().clamp(0.0, 255.0) as u8;
+        out[i * 4 + 2] = small[i * 3 + 2].round().clamp(0.0, 255.0) as u8;
         out[i * 4 + 3] = 255;
     }
     RgbaImage::from_raw(sw, sh, out)
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn box_blur(buf: &mut [f32], w: usize, h: usize, radius: usize) {
     if w == 0 || h == 0 || radius == 0 {
         return;
@@ -244,6 +290,23 @@ fn box_blur(buf: &mut [f32], w: usize, h: usize, radius: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backdrop_queue_retires_on_replace_and_clear() {
+        let make = || Backdrop {
+            image: Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(1, 1))])),
+            viewport_w: 100.0,
+            viewport_h: 50.0,
+        };
+        let mut current = Some(make());
+        let mut retired = Vec::new();
+        replace_backdrop(&mut current, &mut retired, Some(make()));
+        assert_eq!(retired.len(), 1, "替换应退役旧图");
+        replace_backdrop(&mut current, &mut retired, None);
+        assert_eq!(retired.len(), 2, "清空应退役当前图");
+        retire_backdrop(&mut current, &mut retired);
+        assert_eq!(retired.len(), 2, "空槽不得重复入队");
+    }
 
     #[test]
     fn blur_keeps_white_and_channel_order() {

@@ -39,6 +39,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Local;
@@ -692,6 +693,8 @@ pub(crate) struct AppView {
     pub image_cache: Entity<image_cache::BudgetedImageCache>,
     /// 灯箱关闭/切图后待释放的图片资源，统一在 `tick_animations` 里用 window 释放。
     pub pending_image_releases: Vec<PathBuf>,
+    /// QuickLook 定格背景纹理：替换/清空时先入队，tick 中用 window 统一 drop。
+    pub pending_backdrop_releases: Vec<Arc<gpui_kit::RenderImage>>,
     pub orig_cache: HashMap<ItemId, PathBuf>,
     pub orig_pending: HashSet<ItemId>,
     /// 原图取回失败的条目与原因；命中后不再每帧重发后台任务。
@@ -993,6 +996,7 @@ impl AppView {
                 image_cache::BudgetedImageCache::new(image_cache::IMAGE_BUDGET_BYTES)
             }),
             pending_image_releases: Vec::new(),
+            pending_backdrop_releases: Vec::new(),
             orig_cache: HashMap::new(),
             orig_pending: HashSet::new(),
             orig_failed: HashMap::new(),
@@ -1588,7 +1592,7 @@ impl AppView {
         self.sel_item = None;
         self.sel_items.clear();
         self.overlay = None;
-        self.quicklook_backdrop = None;
+        self.clear_quicklook_backdrop();
         self.hovered_gallery_item = None;
         self.space_hold_opened_at = None;
         self.reader = None;
@@ -3307,7 +3311,7 @@ impl AppView {
             if self.space == AppSpace::Clips {
                 if let Some(item) = self.items.get(ix) {
                     if item.kind == ItemKind::Image {
-                        self.open_preview(ix);
+                        self.open_preview_with_window(ix, window);
                     } else {
                         self.clip_focus_mode = !self.clip_focus_mode;
                         self.layout_sig = (255, 0, 0, 0, false);
@@ -3375,8 +3379,32 @@ impl AppView {
         cx.notify();
     }
 
+    /// 清空 QuickLook 背景并把旧纹理入待释放队列。
+    pub fn clear_quicklook_backdrop(&mut self) {
+        quicklook_blur::retire_backdrop(
+            &mut self.quicklook_backdrop,
+            &mut self.pending_backdrop_releases,
+        );
+    }
+
+    /// 替换 QuickLook 背景；旧纹理先入队，避免 RenderImage 泄漏。
+    pub fn replace_quicklook_backdrop(&mut self, next: Option<quicklook_blur::Backdrop>) {
+        quicklook_blur::replace_backdrop(
+            &mut self.quicklook_backdrop,
+            &mut self.pending_backdrop_releases,
+            next,
+        );
+    }
+
+    /// 能拿到 window 的预览入口：先抓当前软件画面，再打开 QuickLook。
+    pub fn open_preview_with_window(&mut self, ix: usize, window: &mut Window) {
+        let backdrop = quicklook_blur::capture(window);
+        self.open_preview(ix);
+        self.replace_quicklook_backdrop(backdrop);
+    }
+
     pub fn open_preview(&mut self, ix: usize) {
-        self.quicklook_backdrop = None;
+        self.clear_quicklook_backdrop();
         if self.items.is_empty() {
             return;
         }
@@ -3476,7 +3504,7 @@ impl AppView {
         // 在浮层出现前抓当前屏幕：此时画面仍是完整图库，不是半透明浮层。
         let backdrop = quicklook_blur::capture(window);
         self.open_preview(idx);
-        self.quicklook_backdrop = backdrop;
+        self.replace_quicklook_backdrop(backdrop);
         // 快看与详情共用同一个当前项：空格从悬停卡片进入时，右侧检查器一起跟上。
         self.select_index(idx, false, cx);
         self.space_hold_opened_at = Some(Instant::now());
@@ -3500,7 +3528,7 @@ impl AppView {
             self.mac_video = None;
         }
         self.overlay = None;
-        self.quicklook_backdrop = None;
+        self.clear_quicklook_backdrop();
     }
 
     /// 灯箱当前展示的图片资源路径；动图永远走静态缩略图。
@@ -3619,7 +3647,7 @@ impl AppView {
         } else {
             return;
         };
-        self.quicklook_backdrop = None;
+        // 左右切图保留当前冻结背景，避免瞬间跳回纯色遮罩；只在关闭/尺寸变化时释放。
         let new_id = self.items.get(new_idx).map(|item| item.id.clone());
         if let Some(ov) = &mut self.overlay {
             ov.item_id = new_id;
@@ -3736,7 +3764,7 @@ impl AppView {
                 self.release_preview_image(idx);
             }
             self.overlay = None;
-            self.quicklook_backdrop = None;
+            self.clear_quicklook_backdrop();
         } else if let Some(ov) = &mut self.overlay {
             ov.closing = true;
             let now = Instant::now();
@@ -4128,20 +4156,20 @@ impl AppView {
     // ---------- 文章卡与阅读页 ----------
 
     /// 双击/回车入口：剪藏模式下打开右栏阅读（图片进全屏灯箱）；图库模式走大图预览。
-    pub fn open_any(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub fn open_any(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.space == AppSpace::Clips {
             if let Some(it) = self.items.get(ix).cloned() {
                 if it.kind == ItemKind::Article {
                     self.open_clip_in_pane(it.id, cx);
                 } else {
-                    self.open_preview(ix);
+                    self.open_preview_with_window(ix, window);
                 }
             }
             return;
         }
         match self.items.get(ix).map(|it| it.kind) {
             Some(ItemKind::Article) => self.open_reader(ix),
-            _ => self.open_preview(ix),
+            _ => self.open_preview_with_window(ix, window),
         }
     }
 
@@ -5213,6 +5241,16 @@ impl AppView {
         self.last_frame = now;
         let mut active = false;
 
+        // 窗口尺寸变化后冻结帧会拉伸错位：立即退役，改用单层降级遮罩。
+        if let Some(backdrop) = &self.quicklook_backdrop {
+            let stale = (backdrop.viewport_w - self.viewport_w).abs() >= 1.0
+                || (backdrop.viewport_h - self.viewport_h).abs() >= 1.0;
+            if stale {
+                self.clear_quicklook_backdrop();
+                active = true;
+            }
+        }
+
         if !cx.has_active_drag() {
             self.drag_count = 0;
         }
@@ -5315,7 +5353,7 @@ impl AppView {
         }
         if let Some(idx) = overlay_closed_at {
             self.overlay = None;
-            self.quicklook_backdrop = None;
+            self.clear_quicklook_backdrop();
             self.release_preview_image(idx);
         }
         if let Some(rd) = &mut self.reader {
@@ -5402,6 +5440,17 @@ impl AppView {
                     cache.release(&Resource::Path(path.into()), window, cx);
                 }
             });
+        }
+        if !self.pending_backdrop_releases.is_empty() {
+            let retired = std::mem::take(&mut self.pending_backdrop_releases);
+            let count = retired.len();
+            for image in retired {
+                cx.drop_image(image, Some(window));
+            }
+            logging::line(
+                "INFO",
+                &format!("quicklook backdrop retired {count} image(s)"),
+            );
         }
 
         // 必须在所有浮层/弹窗/菜单/气泡/通知/拖拽状态更新与清零之后再同步内嵌快照：
@@ -5909,10 +5958,10 @@ impl AppView {
                     .first()
                     .and_then(|id| self.items.iter().position(|i| &i.id == id))
                 {
-                    self.open_any(ix, cx);
+                    self.open_any(ix, window, cx);
                 } else if !self.items.is_empty() {
                     self.select_index(0, false, cx);
-                    self.open_any(0, cx);
+                    self.open_any(0, window, cx);
                 }
             }
             "enter" | "return" => {
@@ -5927,10 +5976,10 @@ impl AppView {
                     .first()
                     .and_then(|id| self.items.iter().position(|i| &i.id == id))
                 {
-                    self.open_any(ix, cx);
+                    self.open_any(ix, window, cx);
                 } else if !self.items.is_empty() {
                     self.select_index(0, false, cx);
-                    self.open_any(0, cx);
+                    self.open_any(0, window, cx);
                 }
             }
             "left" | "right" | "up" | "down" => {
