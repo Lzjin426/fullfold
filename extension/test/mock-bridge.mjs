@@ -16,7 +16,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_PORTS = [47800, 47801, 47802, 47803, 47804, 47805, 47806, 47807, 47808, 47809];
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
+// 必须与真桥 `crates/bridge/src/lib.rs` 的 MAX_BODY_BYTES 及扩展 `src/lib/payload.ts`
+// 的 MAX_BODY_BYTES 一致；`python3 scripts/payload_limits.py` 会拦截漏同步。
+const MAX_BODY_BYTES = 64 * 1024 * 1024;
+// 同样对齐真桥的 MAX_VIDEO_BODY_BYTES（扩展侧叫 MAX_VIDEO_BYTES）。
+const MAX_VIDEO_BODY_BYTES = 1024 * 1024 * 1024;
 const HANDLED = Symbol('handled');
 
 function randomCode() {
@@ -156,7 +160,7 @@ export async function startMockBridge(options = {}) {
       let size = 0;
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > MAX_BODY_BYTES) return sendJson(res, 413, { error: 'too_large' });
+        if (size > MAX_VIDEO_BODY_BYTES) return sendJson(res, 413, { error: 'too_large' });
         chunks.push(chunk);
       }
       const record = { at: Date.now(), meta, bytes: size };

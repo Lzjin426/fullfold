@@ -51,6 +51,9 @@ jobs:
           TAG: ${{ needs.meta.outputs.tag }}
         run: python3 scripts/hygiene.py --tag "$TAG"
 
+      - name: Shared payload limits
+        run: python3 scripts/payload_limits.py
+
       - name: Third-party licences
         run: python3 scripts/licences.py --check
 

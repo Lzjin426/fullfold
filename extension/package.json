@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build && vite build --config vite.extract.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:real-bridge": "vitest run --config vitest.real-bridge.config.ts",
     "mock-bridge": "node test/mock-bridge.mjs"
   },
   "dependencies": {

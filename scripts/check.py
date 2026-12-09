@@ -3,12 +3,13 @@
 
 默认依次运行：
   1. `scripts/hygiene.py`            仓库卫生门禁
-  2. `scripts/licences.py --check`   第三方许可清单是否与锁文件一致
-  3. `scripts/release_checklist.py --self-test`  发版清单风险规则自测
-  4. `cargo test --workspace --locked`
-  5. 浏览器扩展 `npm test` + `npm run build`
+  2. `scripts/payload_limits.py`     共享载荷限额防漂移（真桥 / 核心库 / 扩展 / 假桥）
+  3. `scripts/licences.py --check`   第三方许可清单是否与锁文件一致
+  4. `scripts/release_checklist.py --self-test`  发版清单风险规则自测
+  5. `cargo test --workspace --locked`
+  6. 浏览器扩展 `npm test` + `npm run build` + 扩展 ↔ 真桌面桥联调
 
-`--fast` 把第 4 步换成 `cargo check --workspace --locked`，适合提交前快速过一遍；
+`--fast` 把第 5 步换成 `cargo check --workspace --locked`，适合提交前快速过一遍；
 `--install` 会先跑 `npm ci` 补齐 `extension/node_modules`。
 
 Windows 上若 `%TEMP%` 含空格，脚本会自动为子进程挑一个无空格的临时目录
@@ -118,6 +119,7 @@ def main(argv: list[str]) -> int:
     started = time.time()
     try:
         runner.run("仓库卫生门禁", python_cmd() + ["scripts/hygiene.py"])
+        runner.run("共享载荷限额一致性", python_cmd() + ["scripts/payload_limits.py"])
         runner.run("第三方许可检查", python_cmd() + ["scripts/licences.py", "--check"])
         runner.run(
             "发版清单规则自测",
@@ -144,6 +146,7 @@ def main(argv: list[str]) -> int:
                     return 2
             runner.run("扩展测试", npm + ["test"], cwd=EXTENSION)
             runner.run("扩展构建", npm + ["run", "build"], cwd=EXTENSION)
+            runner.run("扩展 ↔ 真桌面桥联调", npm + ["run", "test:real-bridge"], cwd=EXTENSION)
     except StepFailed as exc:
         print(f"\n✗ {exc}", file=sys.stderr)
         return exc.code if exc.code != 0 else 1

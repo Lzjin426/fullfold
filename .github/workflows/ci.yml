@@ -25,6 +25,9 @@ jobs:
       - name: Repository hygiene
         run: python3 scripts/hygiene.py
 
+      - name: Shared payload limits
+        run: python3 scripts/payload_limits.py
+
       - name: Third-party licences
         run: python3 scripts/licences.py --check
 
@@ -99,3 +102,19 @@ jobs:
         run: |
           cargo test --workspace --locked
           cargo check --workspace --locked --all-targets
+
+      # 只在 Linux 跑一次：真实 fullfold-bridge + 真实临时图库 + 扩展真实发送逻辑。
+      # 视频探测在 Linux 走平台不支持分支，用例内已按平台断言。
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Extension ↔ real bridge integration
+        if: runner.os == 'Linux'
+        working-directory: extension
+        run: |
+          npm ci
+          npm run test:real-bridge

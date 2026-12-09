@@ -37,7 +37,8 @@ extension/
 cd extension
 npm ci
 npm run build        # tsc --noEmit + vite build → dist/
-npm test             # vitest
+npm test             # vitest（不需要 Rust）
+npm run test:real-bridge  # 真 Rust 本地桥 + 真临时图库联调（需要 cargo）
 ```
 
 ### 加载扩展（Chrome / Edge）
@@ -85,6 +86,9 @@ mock 桥会把收到的 JSON payload 打印在终端。
 - `test/article.test.ts`：Defuddle 提取产出 markdown/html/text/元数据/内联图片。
 - `test/integration.test.ts`：对 mock 桥跑配对、单图、批量、文章、错误码、收件箱计数，
   断言并打印请求体。
+- `test/realBridge.e2e.ts`：`npm run test:real-bridge` 拉起真 `fullfold-bridge` + 真 `fullfold-core`
+  临时图库（随机端口、系统临时目录），用扩展真实发送逻辑跑配对、单图/多图、文章内嵌图、
+  视频上传/附加、去重与错误码，并直接读磁盘 `item.json` 与原始文件校验。
 
 此外用真实 Chrome 158 做过一次端到端验收（脚本未随仓库提交）：`Extensions.loadUnpacked`
 加载 `dist` → 与 mock 桥配对 → 扫描本地测试页（4 种图片形态）→ 批量存图 → 保存整页文章，
@@ -95,7 +99,8 @@ mock 收到的 payload 全部符合契约。
 - 弹窗与右键/快捷键均优先在浏览器上下文内（继承用户代理、登录态与动态 `Referer`）直接拉取图片字节并转成 Base64 传给本地 Fullfold，AVIF/HEIC 自动经 `OffscreenCanvas` 转 PNG，避免桌面端直连防盗链或代理超时。
 - 支持 X / Twitter 推文与长推专用提取器、微信 `data-src` 与知乎 `data-actualsrc` 懒加载还原，其余站点走 `defuddle/node`。
 - 支持快捷键 `Alt+Shift+S` 一键剪藏、右键存图/存整页文章/存选中片段、弹窗内直接选收藏夹与打标签、桌面端未启动时暂存离线队列自动同步。
-- 本地预检：body ≤ 64MB、markdown ≤ 1MB、html ≤ 4MB、页面批量图片 ≤ 50 张、文章图片 ≤ 200 张。
+- 本地预检：body ≤ 64MB、markdown ≤ 1MB、html ≤ 16MB、页面批量图片 ≤ 50 张、文章图片 ≤ 200 张。
+  这些常量与真桥、核心库、测试假桥共享，`python3 scripts/payload_limits.py` 会拦住漏同步。
 
 ## 已知限制
 
