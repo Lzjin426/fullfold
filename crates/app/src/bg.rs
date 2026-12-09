@@ -832,7 +832,7 @@ impl Worker {
             Job::QuietExport { id, dest } => {
                 let result = match &self.backend {
                     Some(b) => match b.export_quiet(&id) {
-                        Ok(quiet) => {
+                        Ok(quiet) => (|| -> std::result::Result<PathBuf, String> {
                             let dst = unique_dest(
                                 dest.parent().unwrap_or(std::path::Path::new(".")),
                                 &dest
@@ -840,33 +840,30 @@ impl Worker {
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_else(|| "article.xml".into()),
                             );
-                            let mut out = Ok(());
-                            if let Some(parent) = dst.parent() {
-                                out = std::fs::create_dir_all(parent).map_err(|e| e.to_string());
-                                if out.is_ok() {
-                                    out = std::fs::write(&dst, quiet.xml.as_bytes())
-                                        .map_err(|e| e.to_string());
-                                }
+                            let Some(parent) = dst.parent() else {
+                                return Err("导出路径没有父目录".to_string());
+                            };
+                            if let Err(e) = std::fs::create_dir_all(parent) {
+                                return Err(format!("创建导出目录失败：{e}"));
                             }
-                            match out {
-                                Ok(()) => {
-                                    if let Some(parent) = dst.parent() {
-                                        let assets_dir = parent.join(".assets");
-                                        for asset in &quiet.assets {
-                                            let _ = std::fs::create_dir_all(&assets_dir);
-                                            if let Some(name) = asset.file_name() {
-                                                let _ = std::fs::copy(
-                                                    asset,
-                                                    assets_dir.join(name),
-                                                );
-                                            }
-                                        }
-                                    }
-                                    Ok(dst)
+                            let (xml, created) = match stage_xml_assets(
+                                &quiet.xml,
+                                &quiet.assets,
+                                &quiet.asset_names,
+                                &id,
+                                Some(parent),
+                            ) {
+                                Ok(staged) => staged,
+                                Err(e) => return Err(e),
+                            };
+                            if let Err(e) = std::fs::write(&dst, xml.as_bytes()) {
+                                for path in created {
+                                    let _ = std::fs::remove_file(path);
                                 }
-                                Err(e) => Err(format!("写入 XML 失败：{e}")),
+                                return Err(format!("写入 XML 失败：{e}"));
                             }
-                        }
+                            Ok(dst)
+                        })(),
                         Err(e) => Err(err(e)),
                     },
                     None => Err("尚未打开图库".into()),
