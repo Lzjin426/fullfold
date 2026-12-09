@@ -15,6 +15,7 @@ import {
   parseXTweet,
   renderXThread,
   shouldStopXScroll,
+  stripNakedXMediaUrls,
   xEmptyStateMessage,
   xTweetKey,
   type XTweet,
@@ -896,6 +897,29 @@ describe('R2 卡片域名与引用内卡片', () => {
   });
 });
 
+
+describe('X 长文章裸媒体链接', () => {
+  it('删掉裸图 URL 与重复媒体链接，保留外链和真实插图', () => {
+    const input = [
+      '## 01 现状',
+      '',
+      'https://pbs.twimg.com/media/cover.jpg',
+      '',
+      '正文 [外链](https://example.com/a) ![插图](https://pbs.twimg.com/media/pic.jpg)',
+      '',
+      '[https://pbs.twimg.com/media/dup.jpg](https://pbs.twimg.com/media/dup.jpg)',
+      '',
+      'pbs.twimg.com/media/dup2.jpg',
+    ].join('\n');
+    const cleaned = stripNakedXMediaUrls(input);
+    expect(cleaned).toContain('## 01 现状');
+    expect(cleaned).toContain('[外链](https://example.com/a)');
+    expect(cleaned).toContain('![插图](https://pbs.twimg.com/media/pic.jpg)');
+    expect(cleaned).not.toContain('cover.jpg');
+    expect(cleaned).not.toContain('dup.jpg');
+    expect(cleaned).not.toContain('dup2.jpg');
+  });
+});
 
 describe('X 文章视频范围', () => {
   it('详情页只保留本帖与正文槽位所属推文的视频，评论区视频被排除', () => {
