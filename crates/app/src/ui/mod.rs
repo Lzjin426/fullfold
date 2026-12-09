@@ -5,6 +5,8 @@ pub mod dialog;
 pub mod empty_state;
 pub mod skeleton;
 pub mod inspector;
+pub mod menu;
+pub mod metrics;
 pub mod notifications;
 pub mod onboarding;
 pub mod overlay;

@@ -16,6 +16,7 @@ use crate::api::{Highlight, Item, ItemId, ItemKind, ItemStatus, Patch};
 use crate::bg::Job;
 use crate::palette::{alpha_mul, folder_color, transparent};
 use crate::site_name;
+use crate::ui::menu::list_natural_height;
 use crate::ui::widgets::*;
 use crate::AppView;
 
@@ -2744,12 +2745,9 @@ impl AppView {
         if folder_open {
             let item_folders = item.folders.clone();
             let folders = self.folders.clone();
+            let folder_rows = folders.len();
             let mut pop = v_flex()
-                .absolute()
-                .right(px(12.))
-                .bottom(px(42.))
-                .w(px(220.))
-                .max_h(px(260.))
+                .w_full()
                 .p(px(6.))
                 .gap(px(2.))
                 .rounded(px(crate::palette::RADIUS_CARD))
@@ -2758,7 +2756,6 @@ impl AppView {
                 .border_color(p.border)
                 .shadow(popup_shadow(p.is_dark))
                 .occlude()
-                .overflow_y_scrollbar()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
@@ -2818,7 +2815,25 @@ impl AppView {
                     );
                 }
             }
-            bar = bar.child(pop);
+            // 绝对定位必须留在 Scrollable 外层：滚动层在文档流里，直接挂绝对定位会被裁掉。
+            // 短列表不挂滚动，只有内容超过 260px 才限高。
+            let natural = 12.0 + list_natural_height(folder_rows.max(1), 28.0, 2.0);
+            let body: AnyElement = if natural > 260.0 {
+                pop.max_h(px(260.))
+                    .overflow_y_scrollbar()
+                    .id(SharedString::from("rp:fpick-scroll"))
+                    .into_any_element()
+            } else {
+                pop.into_any_element()
+            };
+            bar = bar.child(
+                div()
+                    .absolute()
+                    .right(px(12.))
+                    .bottom(px(42.))
+                    .w(px(220.))
+                    .child(body),
+            );
         }
 
         bar

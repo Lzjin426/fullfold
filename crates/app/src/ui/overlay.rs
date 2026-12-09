@@ -5,13 +5,19 @@
 //! - 统一弹窗（新建根/子文件夹、重命名、删除确认、清空回收站、彻底删除）
 //! - 欢迎页与外部拖拽导入蒙层
 
-use crate::api::Folder;
+use crate::api::{Folder, ItemKind};
 use crate::bg::Job;
 use crate::motion::overlay_frame;
-use crate::palette::{alpha_mul, folder_color, hex_to_hsla, inner_border_radius, mix};
+use crate::palette::{alpha_mul, folder_color, hex_to_hsla, inner_border_radius, mix, RADIUS_DIALOG};
 use crate::ui::dialog::{
     dialog_meta, dialog_validate_for_state, primary_style, DialogValidation,
 };
+use crate::ui::menu::{
+    folder_menu_plan, item_menu_plan, list_natural_height, menu_folder_list, menu_item,
+    menu_panel, menu_section, open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry,
+    MenuPanel, SelectionSummary,
+};
+use crate::ui::metrics::{self, menu as menu_metrics};
 use crate::ui::onboarding::is_first_run_onboarding;
 use crate::ui::widgets::*;
 use crate::{AppView, ContextMenuKind, NavSel};
@@ -245,7 +251,7 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
-            .rounded_b(px(inner_border_radius(16.0, 1.0)))
+            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
             .bg(body_bg)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 if is_video {
@@ -419,7 +425,7 @@ impl AppView {
             .id("ql:card")
             .w(px(card_w))
             .h(px(card_h))
-            .rounded(px(16.))
+            .rounded(px(RADIUS_DIALOG))
             .overflow_hidden()
             .bg(p.raised)
             .border_1()
@@ -816,52 +822,492 @@ impl AppView {
         )
     }
 
-    fn menu_item(
-        &self,
-        key: &str,
-        icon: IconName,
-        label: impl Into<String>,
-        shortcut: Option<&str>,
-        danger: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let p = self.palette;
-        let hover = self.hover_value(key);
-        let fg = if danger { p.danger } else { p.text };
-        let icon_fg = if danger { p.danger } else { p.text_secondary };
-        let bg = if danger {
-            alpha_mul(p.danger, 0.12 * hover)
-        } else {
-            alpha_mul(p.hover, hover)
+    // ---------- 统一右键上下文菜单 ----------
+
+    /// 统计选中集合里各类型条目的数量（只算当前视图能匹配到的条目）。
+    fn selection_summary(&self, ids: &[crate::api::ItemId]) -> SelectionSummary {
+        let mut sel = SelectionSummary {
+            total: ids.len(),
+            ..Default::default()
         };
-        let key_s = key.to_string();
-        h_flex()
-            .id(key_s.clone())
-            .h(px(30.))
-            .px(px(9.))
-            .gap(px(8.))
-            .rounded(px(7.))
-            .bg(bg)
-            .items_center()
-            .cursor_pointer()
-            .child(icon_el(icon, 14., icon_fg))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(12.5))
-                    .text_color(fg)
-                    .child(label.into()),
-            )
-            .children(shortcut.map(|sc| {
-                div()
-                    .text_size(px(11.))
-                    .text_color(p.text_tertiary)
-                    .child(sc.to_string())
-            }))
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(&key_s, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
+        for it in self.items.iter() {
+            if !ids.iter().any(|id| id == &it.id) {
+                continue;
+            }
+            match it.kind {
+                ItemKind::Image => sel.images += 1,
+                ItemKind::Video => sel.videos += 1,
+                ItemKind::Article => sel.articles += 1,
+            }
+        }
+        sel
+    }
+
+    /// 条目右键菜单：顺序与分栏由 `item_menu_plan` 决定，这里只负责换成图标与点击行为。
+    fn build_item_context_menu(
+        &mut self,
+        panel: &mut MenuPanel,
+        primary_id: crate::api::ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        let p = self.palette;
+        let sel_ids = if self.selection.is_empty() {
+            vec![primary_id.clone()]
+        } else {
+            self.selection.clone()
+        };
+        let n = sel_ids.len();
+        let in_trash = self.nav == NavSel::Trash;
+        let primary = self.items.iter().find(|i| i.id == primary_id).cloned();
+        let primary_kind = primary.as_ref().map(|i| i.kind);
+        // 网址只对单选且非空时可用，跳转与复制链接两个入口共用同一份来源。
+        let primary_url = copyable_source_url(
+            n,
+            primary.as_ref().and_then(|i| i.source_url.as_deref()),
+        );
+        let sel = self.selection_summary(&sel_ids);
+        let plan = item_menu_plan(
+            &sel,
+            primary_kind,
+            primary_url.as_deref(),
+            in_trash,
+            !self.folders.is_empty(),
+        );
+
+        for block in plan {
+            panel.block();
+            for entry in block {
+                match entry {
+                    MenuEntry::Open(kind) => {
+                        let pid = primary_id.clone();
+                        let icon = match kind {
+                            ItemKind::Article => IconName::BookOpen,
+                            ItemKind::Video => IconName::Play,
+                            ItemKind::Image => IconName::Eye,
+                        };
+                        let key = "ctx:preview";
+                        let item = menu_item(
+                            key,
+                            icon,
+                            open_label(kind),
+                            Some("Space"),
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.context_menu = None;
+                            if let Some(ix) = this.items.iter().position(|i| i.id == pid) {
+                                this.open_any(ix, window, cx);
+                            }
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::OpenUrl => {
+                        let Some(url) = primary_url.clone() else {
+                            continue;
+                        };
+                        let key = "ctx:open-url";
+                        let item = menu_item(
+                            key,
+                            IconName::ExternalLink,
+                            "跳回原网页",
+                            Some("O"),
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.bg.send(Job::OpenUrl(url.clone()));
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::QuietExport(label) => {
+                        let ids = sel_ids.clone();
+                        let key = "ctx:quiet";
+                        let item = menu_item(
+                            key,
+                            IconName::Send,
+                            label,
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.context_menu = None;
+                                this.open_quiet_export_dialog(ids.clone(), window, cx);
+                            },
+                        ));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::MediaExport(label) => {
+                        let ids = sel_ids.clone();
+                        let key = "ctx:export";
+                        let item = menu_item(
+                            key,
+                            IconName::Download,
+                            label,
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.export_items(ids.clone(), cx);
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::Copy(label) => {
+                        let ids = sel_ids.clone();
+                        let copy_article = primary_kind == Some(ItemKind::Article) && n == 1;
+                        let key = "ctx:copy";
+                        let item = menu_item(
+                            key,
+                            IconName::Copy,
+                            label,
+                            Some("⌘C"),
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            if copy_article {
+                                this.clip_reader_copy(cx);
+                            } else {
+                                this.bg.send(Job::CopyItems(ids.clone()));
+                            }
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::CopyUrl => {
+                        let Some(url) = primary_url.clone() else {
+                            continue;
+                        };
+                        let key = "ctx:copy-url";
+                        let item = menu_item(
+                            key,
+                            IconName::Link,
+                            "复制原网页链接",
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                            this.show_notice("已复制链接".into());
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::Reveal => {
+                        let pid = primary_id.clone();
+                        let key = "ctx:finder";
+                        let item = menu_item(
+                            key,
+                            IconName::FolderOpen,
+                            if cfg!(target_os = "macos") {
+                                "在访达中显示"
+                            } else {
+                                "在资源管理器中显示"
+                            },
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.bg.send(Job::RevealInFinder(pid.clone()));
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::OpenExternal => {
+                        let pid = primary_id.clone();
+                        let key = "ctx:open";
+                        let item = menu_item(
+                            key,
+                            IconName::ExternalLink,
+                            "用默认应用打开",
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.bg.send(Job::OpenExternal(pid.clone()));
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::FolderPicker(label) => {
+                        panel.push(menu_section(label, &p), menu_metrics::SECTION_H);
+                        let folders = self.folders.clone();
+                        let mut tree: Vec<(String, String, usize)> = Vec::new();
+                        fn walk(
+                            folders: &[Folder],
+                            parent: Option<&str>,
+                            depth: usize,
+                            out: &mut Vec<(String, String, usize)>,
+                        ) {
+                            for f in folders.iter().filter(|f| f.parent.as_deref() == parent) {
+                                out.push((f.id.clone(), f.name.clone(), depth));
+                                walk(folders, Some(f.id.as_str()), depth + 1, out);
+                            }
+                        }
+                        walk(&folders, None, 0, &mut tree);
+                        let mut rows: Vec<AnyElement> = Vec::new();
+                        for (fid, fname, depth) in tree {
+                            let key = format!("ctx:mv:{fid}");
+                            let hover = self.hover_value(&key);
+                            let tint = folder_color(&fid);
+                            let ids_mv = sel_ids.clone();
+                            rows.push(
+                                h_flex()
+                                    .id(key.clone())
+                                    .flex_shrink_0()
+                                    .h(px(menu_metrics::FOLDER_ROW_H))
+                                    .pl(px(
+                                        menu_metrics::ROW_PAD_X + depth as f32 * metrics::SPACE_12
+                                    ))
+                                    .pr(px(menu_metrics::FOLDER_ROW_RADIUS))
+                                    .gap(px(metrics::SPACE_6))
+                                    .rounded(px(menu_metrics::FOLDER_ROW_RADIUS))
+                                    .bg(alpha_mul(p.hover, hover))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .child(icon_el(IconName::Folder, 13., tint))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_size(px(12.))
+                                            .text_color(p.text_secondary)
+                                            .text_ellipsis()
+                                            .child(fname),
+                                    )
+                                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.context_menu = None;
+                                        this.add_items_to_folder(ids_mv.clone(), fid.clone(), cx);
+                                    }))
+                                    .into_any_element(),
+                            );
+                        }
+                        let (list, h) = menu_folder_list("ctx:folders", rows);
+                        panel.push(list, h);
+                    }
+                    MenuEntry::Restore => {
+                        let ids = sel_ids.clone();
+                        let key = "ctx:restore";
+                        let item = menu_item(
+                            key,
+                            IconName::RotateCcw,
+                            "恢复到图库",
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.bg.send(Job::Restore(ids.clone()));
+                            this.show_notice("已恢复到图库".into());
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::Trash(label) => {
+                        let ids = sel_ids.clone();
+                        let key = "ctx:trash";
+                        let item = menu_item(
+                            key,
+                            IconName::Trash,
+                            label,
+                            Some("⌫"),
+                            true,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.trash_items(ids.clone(), cx);
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::Purge => {
+                        let ids = sel_ids.clone();
+                        let key = "ctx:purge";
+                        let item = menu_item(
+                            key,
+                            IconName::Trash,
+                            "彻底删除…",
+                            Some("⌫"),
+                            true,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_confirm_purge_dialog(ids.clone(), cx);
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    // 文件夹 / 标签 / 回收站导航的条目不会出现在条目菜单里。
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// 文件夹右键菜单：整理操作与危险删除分块。
+    fn build_folder_context_menu(
+        &mut self,
+        panel: &mut MenuPanel,
+        id: crate::api::FolderId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let p = self.palette;
+        let is_child = self
+            .folders
+            .iter()
+            .find(|f| f.id == id)
+            .and_then(|f| f.parent.as_ref())
+            .is_some();
+
+        for block in folder_menu_plan(is_child) {
+            panel.block();
+            for entry in block {
+                match entry {
+                    MenuEntry::NewSubfolder => {
+                        let id_sub = id.clone();
+                        let name_sub = name.clone();
+                        let key = "ctx:f:sub";
+                        let item = menu_item(
+                            key,
+                            IconName::FolderPlus,
+                            "新建子文件夹…",
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.open_new_folder_dialog(
+                                    Some(id_sub.clone()),
+                                    Some(name_sub.clone()),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::RenameFolder => {
+                        let id_ren = id.clone();
+                        let name_ren = name.clone();
+                        let key = "ctx:f:ren";
+                        let item = menu_item(
+                            key,
+                            IconName::Pencil,
+                            "重命名…",
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.open_rename_folder_dialog(
+                                    id_ren.clone(),
+                                    name_ren.clone(),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::MoveToRoot => {
+                        let id_root = id.clone();
+                        let name_root = name.clone();
+                        let key = "ctx:f:root";
+                        let item = menu_item(
+                            key,
+                            IconName::FolderInput,
+                            "移至根目录",
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.bg.send(Job::MoveFolder {
+                                id: id_root.clone(),
+                                new_parent: None,
+                            });
+                            this.show_notice(format!("已将「{name_root}」移至根目录"));
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::DeleteFolder => {
+                        let id_del = id.clone();
+                        let name_del = name.clone();
+                        let key = "ctx:f:del";
+                        let item = menu_item(
+                            key,
+                            IconName::Trash,
+                            "删除文件夹…",
+                            None,
+                            true,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_confirm_delete_folder_dialog(
+                                id_del.clone(),
+                                name_del.clone(),
+                                cx,
+                            );
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     pub fn render_context_menu(
@@ -871,450 +1317,78 @@ impl AppView {
     ) -> Option<Div> {
         let cm = self.context_menu.clone()?;
         let p = self.palette;
-        let menu_w = 224.0f32;
-        // 预估高度只用于「避开视窗底部」的定位；实际展示高度由可用空间决定，
-        // 不再用估算值反向截短菜单。标签区不在右键菜单里，因此只计文件夹。
-        let est_h = match &cm.kind {
-            ContextMenuKind::Item(_) => context_menu_est_h(
-                self.folders.len(),
-                self.nav != NavSel::Trash && !self.folders.is_empty(),
-                self.nav == NavSel::Trash,
-            ),
-            ContextMenuKind::Folder { .. } => 176.0,
-            ContextMenuKind::Tag(_) => 60.0,
-            ContextMenuKind::TrashNav => 60.0,
-        };
-        // 026：右键菜单也进四边 16px 安全区；内容超高时限高滚动。
-        let placed = crate::overlay_pos::clamp_into(
-            (cm.pos.x.as_f32(), cm.pos.y.as_f32()),
-            (menu_w, est_h),
-            crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h),
-        );
-        let x = placed.x;
-        let y = placed.y;
-        let max_h = placed.max_height.unwrap_or_else(|| {
-            crate::overlay_pos::height_from(
-                crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h),
-                y,
-            )
-            .max(80.0)
-        });
-
-        let mut panel = v_flex()
-            .id("ctx-menu")
-            .w(px(menu_w))
-            .max_h(px(max_h))
-            .overflow_y_scrollbar()
-            .p(px(6.))
-            .gap(px(2.))
-            .rounded(px(crate::palette::RADIUS_CARD))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
+        // 先按内容建菜单，再用真实预估高度定位；只有预估高度超过可用高度才限高滚动。
+        let mut menu = menu_panel("ctx-menu", menu_metrics::WIDTH);
         match cm.kind {
             ContextMenuKind::Item(primary_id) => {
-                let sel_ids = if self.selection.is_empty() {
-                    vec![primary_id.clone()]
-                } else {
-                    self.selection.clone()
-                };
-                let n = sel_ids.len();
-                let is_trash = self.nav == NavSel::Trash;
-                let primary_summary = self.items.iter().find(|i| i.id == primary_id).cloned();
-                let primary_is_article = primary_summary
-                    .as_ref()
-                    .map(|i| i.kind == crate::api::ItemKind::Article)
-                    .unwrap_or(false);
-
-                if n == 1 {
-                    let pid = primary_id.clone();
-                    let is_art = primary_summary
-                        .as_ref()
-                        .map(|i| i.kind == crate::api::ItemKind::Article)
-                        .unwrap_or(false);
-                    panel = panel.child(
-                        self.menu_item(
-                            "ctx:preview",
-                            if is_art {
-                                IconName::BookOpen
-                            } else {
-                                IconName::Eye
-                            },
-                            if is_art { "打开阅读" } else { "预览大图" },
-                            Some("Space"),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.context_menu = None;
-                            if let Some(ix) = this.items.iter().position(|i| i.id == pid) {
-                                this.open_any(ix, window, cx);
-                            }
-                            cx.notify();
-                        })),
-                    );
-                    if let Some(url) = primary_summary
-                        .as_ref()
-                        .and_then(|i| i.source_url.clone())
-                        .filter(|u| !u.trim().is_empty())
-                    {
-                        panel = panel.child(
-                            self.menu_item(
-                                "ctx:open-url",
-                                IconName::ExternalLink,
-                                "跳回原网页",
-                                Some("O"),
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.context_menu = None;
-                                this.bg.send(Job::OpenUrl(url.clone()));
-                                cx.notify();
-                            })),
-                        );
-                    }
-                }
-
-                if !is_trash {
-                    let ids_quiet = sel_ids.clone();
-                    panel = panel.child(
-                        self.menu_item(
-                            "ctx:quiet",
-                            IconName::Send,
-                            if n > 1 {
-                                format!("导出 {n} 项到 Quiet…")
-                            } else {
-                                "导出到 Quiet…".into()
-                            },
-                            None,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.context_menu = None;
-                            this.open_quiet_export_dialog(ids_quiet.clone(), window, cx);
-                        })),
-                    );
-                }
-
-                panel = panel.child(div().py(px(3.)).child(sep(&p)));
-
-                let ids_copy = sel_ids.clone();
-                let copy_label = if n > 1 {
-                    format!("复制 {n} 个文件路径")
-                } else if primary_is_article {
-                    "复制正文".into()
-                } else {
-                    "复制原图".into()
-                };
-                panel = panel.child(
-                    self.menu_item(
-                        "ctx:copy",
-                        IconName::Copy,
-                        copy_label,
-                        Some("⌘C"),
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.context_menu = None;
-                        if primary_is_article && ids_copy.len() == 1 {
-                            this.clip_reader_copy(cx);
-                        } else {
-                            this.bg.send(Job::CopyItems(ids_copy.clone()));
-                        }
-                        cx.notify();
-                    })),
-                );
-
-                if let Some(url) = copyable_source_url(
-                    n,
-                    primary_summary.as_ref().and_then(|i| i.source_url.as_deref()),
-                ) {
-                    panel = panel.child(
-                        self.menu_item(
-                            "ctx:copy-url",
-                            IconName::Link,
-                            "复制原网页链接",
-                            None,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.context_menu = None;
-                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                            this.show_notice("已复制链接".into());
-                            cx.notify();
-                        })),
-                    );
-                }
-
-                if n == 1 {
-                    let pid1 = primary_id.clone();
-                    let pid2 = primary_id.clone();
-                    panel = panel
-                        .child(
-                            self.menu_item(
-                                "ctx:finder",
-                                IconName::FolderOpen,
-                                if cfg!(target_os = "macos") {
-                                    "在访达中显示"
-                                } else {
-                                    "在资源管理器中显示"
-                                },
-                                None,
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.context_menu = None;
-                                this.bg.send(Job::RevealInFinder(pid1.clone()));
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            self.menu_item(
-                                "ctx:open",
-                                IconName::ExternalLink,
-                                "用默认应用打开",
-                                None,
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.context_menu = None;
-                                this.bg.send(Job::OpenExternal(pid2.clone()));
-                                cx.notify();
-                            })),
-                        );
-                }
-
-                if !primary_is_article {
-                    let ids_exp = sel_ids.clone();
-                    panel = panel.child(
-                        self.menu_item(
-                            "ctx:export",
-                            IconName::Download,
-                            if n > 1 {
-                                format!("导出 {n} 张原图…")
-                            } else {
-                                "导出原图…".into()
-                            },
-                            None,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.context_menu = None;
-                            this.export_items(ids_exp.clone(), cx);
-                        })),
-                    );
-                }
-
-                // 快速归入文件夹（非回收站且有文件夹时展示紧凑列表）
-                if !is_trash && !self.folders.is_empty() {
-                    panel = panel.child(div().py(px(3.)).child(sep(&p))).child(
-                        div()
-                            .px(px(9.))
-                            .py(px(2.))
-                            .child(section_label(
-                                if n > 1 {
-                                    "将选中项归入文件夹"
-                                } else {
-                                    "归入文件夹"
-                                },
-                                &p,
-                            )),
-                    );
-                    let folders = self.folders.clone();
-                    let mut flist = v_flex()
-                        .id("ctx:folders")
-                        .max_h(px(140.))
-                        .gap(px(1.))
-                        .overflow_y_scrollbar();
-                    let mut tree: Vec<(String, String, usize)> = Vec::new();
-                    fn walk(
-                        folders: &[Folder],
-                        parent: Option<&str>,
-                        depth: usize,
-                        out: &mut Vec<(String, String, usize)>,
-                    ) {
-                        for f in folders.iter().filter(|f| f.parent.as_deref() == parent) {
-                            out.push((f.id.clone(), f.name.clone(), depth));
-                            walk(folders, Some(f.id.as_str()), depth + 1, out);
-                        }
-                    }
-                    walk(&folders, None, 0, &mut tree);
-                    for (fid, fname, depth) in tree {
-                        let key = format!("ctx:mv:{fid}");
-                        let hover = self.hover_value(&key);
-                        let tint = folder_color(&fid);
-                        let ids_mv = sel_ids.clone();
-                        flist = flist.child(
-                            h_flex()
-                                .id(key.clone())
-                                .h(px(26.))
-                                .pl(px(9.0 + depth as f32 * 12.0))
-                                .pr(px(8.))
-                                .gap(px(6.))
-                                .rounded(px(6.))
-                                .bg(alpha_mul(p.hover, hover))
-                                .items_center()
-                                .cursor_pointer()
-                                .child(icon_el(IconName::Folder, 13., tint))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .text_size(px(12.))
-                                        .text_color(p.text_secondary)
-                                        .text_ellipsis()
-                                        .child(fname),
-                                )
-                                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                    this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.context_menu = None;
-                                    this.add_items_to_folder(ids_mv.clone(), fid.clone(), cx);
-                                })),
-                        );
-                    }
-                    panel = panel.child(flist);
-                }
-
-                panel = panel.child(div().py(px(3.)).child(sep(&p)));
-
-                if is_trash {
-                    let ids_res = sel_ids.clone();
-                    let ids_prg = sel_ids.clone();
-                    panel = panel
-                        .child(
-                            self.menu_item("ctx:restore", IconName::RotateCcw, "恢复到图库", None, false, cx)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.context_menu = None;
-                                    this.bg.send(Job::Restore(ids_res.clone()));
-                                    this.show_notice("已恢复到图库".into());
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            self.menu_item("ctx:purge", IconName::Trash, "彻底删除…", Some("⌫"), true, cx)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.open_confirm_purge_dialog(ids_prg.clone(), cx);
-                                })),
-                        );
-                } else {
-                    let ids_del = sel_ids.clone();
-                    panel = panel.child(
-                        self.menu_item(
-                            "ctx:trash",
-                            IconName::Trash,
-                            if n > 1 {
-                                format!("移入回收站 ({n})")
-                            } else {
-                                "移入回收站".into()
-                            },
-                            Some("⌫"),
-                            true,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.context_menu = None;
-                            this.trash_items(ids_del.clone(), cx);
-                        })),
-                    );
-                }
+                self.build_item_context_menu(&mut menu, primary_id, cx);
             }
             ContextMenuKind::Folder { id, name } => {
-                let is_child = self
-                    .folders
-                    .iter()
-                    .find(|f| f.id == id)
-                    .and_then(|f| f.parent.as_ref())
-                    .is_some();
-
-                let id_sub = id.clone();
-                let name_sub = name.clone();
-                let id_ren = id.clone();
-                let name_ren = name.clone();
-                let id_root = id.clone();
-                let name_root = name.clone();
-                let id_del = id.clone();
-                let name_del = name.clone();
-
-                panel = panel
-                    .child(
-                        self.menu_item("ctx:f:sub", IconName::FolderPlus, "新建子文件夹…", None, false, cx)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.open_new_folder_dialog(
-                                    Some(id_sub.clone()),
-                                    Some(name_sub.clone()),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        self.menu_item("ctx:f:ren", IconName::Pencil, "重命名…", None, false, cx)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.open_rename_folder_dialog(
-                                    id_ren.clone(),
-                                    name_ren.clone(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .when(is_child, |d| {
-                        d.child(
-                            self.menu_item("ctx:f:root", IconName::FolderInput, "移至根目录", None, false, cx)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.context_menu = None;
-                                    this.bg.send(Job::MoveFolder {
-                                        id: id_root.clone(),
-                                        new_parent: None,
-                                    });
-                                    this.show_notice(format!("已将「{name_root}」移至根目录"));
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(div().py(px(3.)).child(sep(&p)))
-                    .child(
-                        self.menu_item("ctx:f:del", IconName::Trash, "删除文件夹…", None, true, cx)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.open_confirm_delete_folder_dialog(
-                                    id_del.clone(),
-                                    name_del.clone(),
-                                    cx,
-                                );
-                            })),
-                    );
+                self.build_folder_context_menu(&mut menu, id, name, cx);
             }
             ContextMenuKind::Tag(name) => {
-                let tag_name = name.clone();
-                panel = panel.child(
-                    self.menu_item("ctx:t:del", IconName::Trash, "删除标签…", None, true, cx)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open_confirm_delete_tag_dialog(tag_name.clone(), cx);
-                        })),
-                );
+                for block in tag_menu_plan() {
+                    menu.block();
+                    for entry in block {
+                        if entry == MenuEntry::DeleteTag {
+                            let tag_name = name.clone();
+                            let key = "ctx:t:del";
+                            let item = menu_item(
+                                key,
+                                IconName::Trash,
+                                "删除标签…",
+                                None,
+                                true,
+                                &p,
+                                self.hover_value(key),
+                                cx,
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_confirm_delete_tag_dialog(tag_name.clone(), cx);
+                            }));
+                            menu.push(item, menu_metrics::ROW_H);
+                        }
+                    }
+                }
             }
             ContextMenuKind::TrashNav => {
-                panel = panel.child(
-                    self.menu_item("ctx:empty-trash", IconName::Trash, "清空回收站…", None, true, cx)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.open_confirm_empty_trash_dialog(cx);
-                        })),
-                );
+                for block in trash_nav_menu_plan() {
+                    menu.block();
+                    for entry in block {
+                        if entry == MenuEntry::EmptyTrash {
+                            let key = "ctx:empty-trash";
+                            let item = menu_item(
+                                key,
+                                IconName::Trash,
+                                "清空回收站…",
+                                None,
+                                true,
+                                &p,
+                                self.hover_value(key),
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_confirm_empty_trash_dialog(cx);
+                            }));
+                            menu.push(item, menu_metrics::ROW_H);
+                        }
+                    }
+                }
             }
         }
+
+        let est_h = menu.est_height();
+        let view = crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h);
+        let placed = crate::overlay_pos::clamp_into(
+            (cm.pos.x.as_f32(), cm.pos.y.as_f32()),
+            (menu_metrics::WIDTH, est_h),
+            view,
+        );
+        let max_h = placed.max_height.unwrap_or_else(|| {
+            crate::overlay_pos::height_from(view, placed.y).max(80.0)
+        });
+        menu.set_max_height(Some(max_h));
+        let panel = menu.render(&p);
 
         Some(
             div()
@@ -1336,7 +1410,7 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().left(px(x)).top(px(y)).child(panel)),
+                .child(div().absolute().left(px(placed.x)).top(px(placed.y)).child(panel)),
         )
     }
 
@@ -1674,7 +1748,7 @@ impl AppView {
             .bg(p.subtle)
             .border_t_1()
             .border_color(p.divider)
-            .rounded_b(px(inner_border_radius(16.0, 1.0)))
+            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
             .child(hint)
             .child(
                 h_flex()
@@ -1687,7 +1761,7 @@ impl AppView {
         let shell = v_flex()
             .w(px(384.))
             .max_h(px((self.viewport_h - 32.0).max(180.0)))
-            .rounded(px(16.))
+            .rounded(px(RADIUS_DIALOG))
             .overflow_hidden()
             .bg(p.raised)
             .border_1()
@@ -1863,7 +1937,7 @@ impl AppView {
 
         let mut card = v_flex()
             .w(px(440.))
-            .p(px(24.))
+            .p(px(metrics::SPACE_20))
             .gap(px(12.))
             .rounded(px(crate::palette::RADIUS_DIALOG))
             .bg(p.raised)
@@ -1993,11 +2067,9 @@ impl AppView {
 
         if !recent.is_empty() {
             card = card.child(section_label("最近打开", &p));
-            let mut list = v_flex()
-                .id("wc:recent-list")
-                .gap(px(2.))
-                .max_h(px(180.))
-                .overflow_y_scrollbar();
+            // 短列表不挂滚动：Scrollable 的外壳会把列表撑到 max_h 留白。
+            let recent_n = recent.len();
+            let mut list = v_flex().id("wc:recent-list").gap(px(metrics::SPACE_2));
             for r in recent {
                 let key = format!("wc:recent:{r}");
                 let hover = self.hover_value(&key);
@@ -2032,7 +2104,12 @@ impl AppView {
                         })),
                 );
             }
-            card = card.child(list);
+            let natural = list_natural_height(recent_n, 30.0, metrics::SPACE_2);
+            card = card.child(if natural > 180.0 {
+                list.max_h(px(180.)).overflow_y_scrollbar().into_any_element()
+            } else {
+                list.into_any_element()
+            });
         }
 
         Some(
@@ -2093,16 +2170,6 @@ impl AppView {
 }
 
 
-/// 右键菜单的实际渲染项高度估算：顶部 7 行动作（含「复制原网页链接」）、
-/// 可选文件夹区、底部分隔与动作。仅用于贴边定位，不用于限制真实高度。
-fn context_menu_est_h(folder_count: usize, has_folder_section: bool, trash: bool) -> f32 {
-    let mut h = 272.0;
-    if has_folder_section {
-        h += 24.0 + folder_count.min(5) as f32 * 26.0;
-    }
-    h + if trash { 64.0 } else { 32.0 }
-}
-
 /// 右键菜单「复制原网页链接」可用的来源网址：仅单选、且去空白后非空时才显示。
 pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<String> {
     if n != 1 {
@@ -2118,24 +2185,7 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{context_menu_est_h, copyable_source_url, scrim_alphas};
-
-    #[::core::prelude::v1::test]
-    fn empty_folder_menu_estimate_never_caps_large_window() {
-        let est = context_menu_est_h(0, false, false);
-        assert!(est < 400.0, "0 文件夹时估算不应异常膨胀：{est}");
-        assert!(
-            est >= 272.0,
-            "单选且有来源链接时菜单有 7 行（含复制原网页链接），估算不能少算：{est}"
-        );
-        // 900 高窗口、光标 y=100：可用高度 784，绝不能被 220/估算值截断。
-        let available = crate::overlay_pos::height_from(
-            crate::overlay_pos::Rect::new(0.0, 0.0, 900.0, 900.0),
-            100.0,
-        );
-        assert_eq!(available, 784.0);
-        assert!(available > est);
-    }
+    use super::{copyable_source_url, scrim_alphas};
 
     #[::core::prelude::v1::test]
     fn copy_url_only_for_single_selection_with_real_source() {
@@ -2149,16 +2199,6 @@ mod tests {
             copyable_source_url(2, Some("https://example.com/a")),
             None,
             "多选不显示复制链接"
-        );
-    }
-
-    #[::core::prelude::v1::test]
-    fn folder_section_grows_with_visible_rows() {
-        assert!(context_menu_est_h(5, true, false) > context_menu_est_h(0, false, false));
-        assert_eq!(
-            context_menu_est_h(5, true, false),
-            context_menu_est_h(50, true, false),
-            "文件夹列表封顶 5 行估算"
         );
     }
 

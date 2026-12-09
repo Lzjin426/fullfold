@@ -11,6 +11,7 @@ use crate::bg::Job;
 use crate::fake::{fmt_datetime_cn, fmt_num, fmt_size};
 use crate::motion::Spring;
 use crate::palette::{alpha_mul, folder_color, hex_to_hsla, mix, transparent};
+use crate::ui::menu::list_natural_height;
 use crate::ui::widgets::*;
 use crate::{AppView, DialogKind, DialogState, EditField, EditInput, Editing, NavSel};
 use gpui_kit::assets::IconName;
@@ -1130,11 +1131,7 @@ impl AppView {
             }
 
             let tags = self.tags.clone();
-            let mut list = v_flex()
-                .id("pick-scroll")
-                .gap(px(1.))
-                .max_h(px(164.))
-                .overflow_y_scrollbar();
+            let mut list = v_flex().id("pick-scroll").gap(px(1.));
             for tc in &tags {
                 let key = format!("pick:tag:{}", tc.name);
                 let hover = self.hover_value(&key);
@@ -1179,7 +1176,13 @@ impl AppView {
                         })),
                 );
             }
-            picker = picker.child(list);
+            // 短列表不挂滚动：Scrollable 的外壳会把列表撑到 max_h 留白。
+            let natural = list_natural_height(tags.len(), 26.0, 1.0);
+            picker = picker.child(if natural > 164.0 {
+                list.max_h(px(164.)).overflow_y_scrollbar().into_any_element()
+            } else {
+                list.into_any_element()
+            });
             sec = sec.child(picker);
         }
         sec
@@ -1347,6 +1350,8 @@ impl AppView {
             }
             walk(&folders, None, 0, &mut tree);
 
+            // 短列表不挂滚动：列表内边距 6 上下共 12px，超过 180 才限高。
+            let folder_rows = tree.len();
             let mut list = v_flex()
                 .id("pick-folder-scroll")
                 .p(px(6.))
@@ -1354,9 +1359,7 @@ impl AppView {
                 .rounded(px(crate::palette::RADIUS_CARD))
                 .bg(p.raised)
                 .border_1()
-                .border_color(p.border)
-                .max_h(px(180.))
-                .overflow_y_scrollbar();
+                .border_color(p.border);
             for (fid, name, depth, count) in tree {
                 let key = format!("pick:folder:{fid}");
                 let hover = self.hover_value(&key);
@@ -1405,7 +1408,12 @@ impl AppView {
                         })),
                 );
             }
-            sec = sec.child(list);
+            let natural = 12.0 + list_natural_height(folder_rows, 26.0, 1.0);
+            sec = sec.child(if natural > 180.0 {
+                list.max_h(px(180.)).overflow_y_scrollbar().into_any_element()
+            } else {
+                list.into_any_element()
+            });
         }
         sec
     }
