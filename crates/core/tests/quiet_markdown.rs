@@ -730,6 +730,13 @@ fn quiet_xml_keeps_metadata_note_html_and_dedupes_title() {
 }
 
 #[test]
+fn duplicate_title_only_masks_the_first_heading() {
+    let md = "# 重复标题\n\n# 重复标题\n\n正文。\n";
+    let xml = export_xml_with(md, "重复标题", "", "", None, vec![]);
+    assert_eq!(xml.matches("<h1>重复标题</h1>").count(), 1, "{xml}");
+}
+
+#[test]
 fn quiet_xml_empty_article_gets_excerpt_fallback() {
     let xml = export_xml_with("", "空文章", "", "", None, vec![]);
     assert!(xml.contains("网页正文未提取到文字内容"), "{xml}");
@@ -833,5 +840,21 @@ fn quiet_xml_highlight_across_emphasis_strike_and_code_stays_well_formed() {
             }
         }
         assert!(xml.contains(marker), "{md}: {xml}");
+    }
+}
+
+#[test]
+fn quiet_xml_note_and_body_h1_closes_matching_heading() {
+    let md = "# 文章标题\n\n# 章节一\n\n正文。\n";
+    let xml = export_xml_with(md, "文章标题", "备注内容", "", None, vec![]);
+    assert!(xml.contains("<h2>章节一</h2>"), "{xml}");
+    assert!(!xml.contains("</h1>"), "降级标题不能留 </h1>：{xml}");
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    loop {
+        match reader.read_event() {
+            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(_) => {}
+            Err(error) => panic!("备注 + H1 生成非法 XML：{error}\n{xml}"),
+        }
     }
 }

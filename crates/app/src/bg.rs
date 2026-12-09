@@ -1020,14 +1020,23 @@ fn quiet_import(
             continue;
         }
 
-        let export = match backend.export_quiet_docxml(id, include_highlights) {
+        let mut export = match backend.export_quiet_docxml(id, include_highlights) {
             Ok(export) => export,
             Err(e) => {
                 failed.push((title, err(e)));
                 continue;
             }
         };
-        let xml = replace_xml_title(&export.xml, &quiet_cli::sanitize_quiet_title(&title));
+        let clean_title = quiet_cli::sanitize_quiet_title(&title);
+        // 导出弹窗可改标题：同步块文本，避免批注定位把新标题误当正文。
+        if !clean_title.is_empty() {
+            if let Some(first) = export.blocks.first_mut() {
+                if !first.commentable {
+                    first.text = clean_title.clone();
+                }
+            }
+        }
+        let xml = replace_xml_title(&export.xml, &clean_title);
         let (xml, created_assets) =
             match stage_xml_assets(&xml, &export.assets, &export.asset_names, id, library_root) {
                 Ok(staged) => staged,
@@ -1148,11 +1157,23 @@ fn stage_xml_assets(
     id: &str,
     library_root: Option<&std::path::Path>,
 ) -> std::result::Result<(String, Vec<std::path::PathBuf>), String> {
-    if assets.is_empty() {
+    let referenced: Vec<(usize, std::path::PathBuf, String)> = assets
+        .iter()
+        .enumerate()
+        .filter_map(|(seq, path)| {
+            let name = asset_names
+                .get(seq)
+                .cloned()
+                .or_else(|| path.file_name().and_then(|n| n.to_str()).map(str::to_string))?;
+            let needle = format!("src=\".assets/{}\"", xml_escape(&name));
+            xml.contains(&needle).then_some((seq, path.clone(), name))
+        })
+        .collect();
+    if referenced.is_empty() {
         return Ok((xml.to_string(), Vec::new()));
     }
     let Some(root) = library_root else {
-        return Err("导出包含本地图片，但未找到目标 Quiet 库路径".to_string());
+        return Err("导出包含本地资源，但未找到目标 Quiet 库路径".to_string());
     };
     let assets_dir = root.join(".assets");
     std::fs::create_dir_all(&assets_dir)
@@ -1169,25 +1190,13 @@ fn stage_xml_assets(
     let run = ASSET_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut out = xml.to_string();
     let mut created: Vec<std::path::PathBuf> = Vec::new();
-    for (seq, path) in assets.iter().enumerate() {
-        let Some(name) = asset_names
-            .get(seq)
-            .map(String::as_str)
-            .or_else(|| path.file_name().and_then(|n| n.to_str()))
-        else {
-            continue;
-        };
-        let needle = format!("src=\".assets/{}\"", xml_escape(name));
-        if !out.contains(&needle) {
-            // 封面未被正文引用等：不复制无人引用的资产，避免库里留孤儿。
-            continue;
-        }
+    for (seq, path, name) in referenced {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let convert = quiet_cli::needs_png_conversion(path);
+        let convert = quiet_cli::needs_png_conversion(&path);
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -1201,9 +1210,9 @@ fn stage_xml_assets(
         let unique = format!("ff-{short_id}-{run}-{stamp}-{seq}-{stem}.{suffix}");
         let dest = assets_dir.join(&unique);
         let written = if convert {
-            quiet_cli::transcode_to_png_named(path, &dest)
+            quiet_cli::transcode_to_png_named(&path, &dest)
         } else {
-            std::fs::copy(path, &dest).is_ok()
+            std::fs::copy(&path, &dest).is_ok()
         };
         if !written {
             for path in &created {
@@ -1213,7 +1222,7 @@ fn stage_xml_assets(
         }
         created.push(dest);
         out = out.replace(
-            &format!("src=\".assets/{}\"", xml_escape(name)),
+            &format!("src=\".assets/{}\"", xml_escape(&name)),
             &format!("src=\".assets/{}\"", xml_escape(&unique)),
         );
     }
@@ -1285,8 +1294,10 @@ fn block_occurrence(block: &QuietXmlBlock, hl: &crate::api::Highlight, quote: &s
         .min(block.source_text.len());
     let before = block.source_text.get(..rel).unwrap_or("");
     let count = before.matches(quote).count();
-    if count > 0 && count < total {
-        return count + 1;
+    let source_total = block.source_text.matches(quote).count();
+    // 源码里 quote 的总次数与渲染文本一致时，count+1 对 0..total 全部精确。
+    if source_total == total {
+        return (count + 1).min(total);
     }
     // 源码被 Markdown 标记打断时按相对位置估算，仍保证落在块内第 1..=total 次。
     let span = block.end.saturating_sub(block.start).max(1);
@@ -1322,9 +1333,6 @@ fn attach_quiet_comments(
     let mut refs: Vec<Option<String>> = vec![None; blocks.len()];
     let mut cursor = 0usize;
     for (bi, block) in blocks.iter().enumerate() {
-        if !block.commentable {
-            continue;
-        }
         let want = normalized_block_text(&block.text);
         if want.is_empty() {
             continue;
@@ -1333,14 +1341,17 @@ fn attach_quiet_comments(
         for (ci, cli) in cli_blocks.iter().enumerate().skip(cursor) {
             let got = normalized_block_text(&cli.text);
             let exact = got == want;
-            let contains = want.len() >= 8 && got.contains(&want);
+            // 只在长文本上用包含匹配；短中文绝不能靠 contains 抢到元信息/备注块。
+            let contains = want.chars().count() >= 8 && got.contains(&want);
             if exact || contains {
                 found = Some(ci);
                 break;
             }
         }
         if let Some(ci) = found {
-            refs[bi] = Some(cli_blocks[ci].reference.clone());
+            if block.commentable {
+                refs[bi] = Some(cli_blocks[ci].reference.clone());
+            }
             cursor = ci + 1;
         }
     }
@@ -1376,6 +1387,15 @@ fn attach_quiet_comments(
             .map(|(bi, _)| bi)
             .collect();
         if candidates.is_empty() {
+            // hl.start 明确落在标题/表格/代码块等不可批注块（或跨块）时，宁可兜底，
+            // 也不能全篇搜同词挂到无关正文段。
+            let inside_known = blocks.iter().any(|block| {
+                block.end > block.start && block.start <= hl.start && hl.start < block.end
+            });
+            if inside_known {
+                failed.push(ix);
+                continue;
+            }
             candidates = blocks
                 .iter()
                 .enumerate()
@@ -1853,7 +1873,12 @@ else:
         assert!(converted.contains(".png\""), "{converted}");
         assert_eq!(files[0].extension().and_then(|e| e.to_str()), Some("png"));
 
-        // 没有目标库根目录时不能静默输出破图。
+        // 只有未引用资产时，即使没有库根也不能误报。
+        let (untouched, none) = stage_xml_assets("<p>无图</p>", std::slice::from_ref(&src), &["a&b.png".to_string()], "item3", None).unwrap();
+        assert_eq!(untouched, "<p>无图</p>");
+        assert!(none.is_empty());
+
+        // 确实引用了本地图却没有库根，必须显式报错。
         let err = stage_xml_assets(xml, std::slice::from_ref(&src), &["a&b.png".to_string()], "item3", None).unwrap_err();
         assert!(err.contains("未找到目标 Quiet 库路径"), "{err}");
         let _ = std::fs::remove_dir_all(&base);
@@ -1968,6 +1993,92 @@ else:
 
         drop(backend);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn occurrence_is_exact_for_first_of_repeated_word_late_in_block() {
+        let base = std::env::temp_dir().join(format!("ff-mock-occ-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let md = "这是一段很长很长的前文，用来把第一个同词推到段落后半段，再补一些字。第一次 同词，结尾 同词。\n";
+        let id = mock_article(&backend, md);
+        let first = md.find("同词").unwrap();
+        let hls = vec![crate::api::Highlight { id: "h".into(), start: first, end: first + 6, quote: "同词".into(), color: "yellow".into(), note: "第一次批注".into(), created_at: 1 }];
+        backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
+        let (bin, calls) = write_mock_quiet(&base, false);
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("--occurrence\t1"), "段内第一次必须 occurrence=1：{log}");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn soft_break_paragraph_still_matches_quiet_block() {
+        let base = std::env::temp_dir().join(format!("ff-mock-soft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let md = "第一行\n第二行 软换行词\n";
+        let id = mock_article(&backend, md);
+        let start = md.find("第二行").unwrap();
+        let hls = vec![crate::api::Highlight { id: "h".into(), start, end: start + "第二行 软换行词".len(), quote: "第二行 软换行词".into(), color: "green".into(), note: "软换行批注".into(), created_at: 1 }];
+        backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
+        let (bin, calls) = write_mock_quiet(&base, false);
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains("软换行批注"), "软换行段落应原位挂上：{log}");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn short_body_paragraph_is_not_hijacked_by_meta_or_note() {
+        let base = std::env::temp_dir().join(format!("ff-mock-short-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let md = "三字词\n";
+        let id = mock_article(&backend, md);
+        let start = md.find("三字词").unwrap();
+        backend.patch(&id, &Patch {
+            note: Some("备注里有 三字词".into()),
+            highlights: Some(vec![crate::api::Highlight { id: "h".into(), start, end: start + 9, quote: "三字词".into(), color: "blue".into(), note: "正文批注".into(), created_at: 1 }]),
+            ..Default::default()
+        }).unwrap();
+        let (bin, calls) = write_mock_quiet(&base, false);
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        let blocks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join("blocks.json")).unwrap()).unwrap();
+        let body_ref = blocks["blocks"].as_array().unwrap().iter().find(|b| b["text"] == "三字词").unwrap()["ref"].as_str().unwrap().to_string();
+        let log = std::fs::read_to_string(&calls).unwrap();
+        assert!(log.contains(&body_ref), "应挂正文块 {body_ref}，实际：{log}");
+        assert!(!base.join("summary.md").exists(), "正文短段不应降级：{log}");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn heading_and_code_highlights_fall_back_instead_of_cross_block_attach() {
+        for (label, md, quote_at) in [
+            ("heading", "# 章节 同词\n\n同词 正文。\n", "# 章节 同词"),
+            ("code", "```\n同词\n```\n\n同词 正文。\n", "同词\n```"),
+        ] {
+            let base = std::env::temp_dir().join(format!("ff-mock-blocked-{}-{}", label, std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            std::fs::create_dir_all(&base).unwrap();
+            let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+            let id = mock_article(&backend, md);
+            let start = md.find(quote_at).unwrap();
+            backend.patch(&id, &Patch { highlights: Some(vec![crate::api::Highlight { id: "h".into(), start, end: start + quote_at.len(), quote: "同词".into(), color: "pink".into(), note: "不该挂正文".into(), created_at: 1 }]), ..Default::default() }).unwrap();
+            let (bin, calls) = write_mock_quiet(&base, false);
+            quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+            assert!(!calls.exists(), "{label} 内划词不应挂到正文：{}", std::fs::read_to_string(&calls).unwrap_or_default());
+            let summary = std::fs::read_to_string(base.join("summary.md")).unwrap();
+            assert!(summary.contains("不该挂正文"), "{label} 应进兜底：{summary}");
+            drop(backend);
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
     #[test]

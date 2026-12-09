@@ -378,6 +378,19 @@ pub(crate) fn quiet_export_report(
     out.push_str("<title>");
     out.push_str(&escape_xml(title));
     out.push_str("</title>");
+    let mut blocks: Vec<QuietXmlBlock> = Vec::new();
+    let mut synthetic = |text: &str| {
+        if !text.trim().is_empty() {
+            blocks.push(QuietXmlBlock {
+                text: text.trim().to_string(),
+                start: 0,
+                end: 0,
+                commentable: false,
+                source_text: String::new(),
+            });
+        }
+    };
+    synthetic(title);
 
     // 元信息引用块：作者 / 日期 / 剪藏日期 / 标签 / 原文链接。
     let mut meta_parts: Vec<String> = Vec::new();
@@ -479,7 +492,6 @@ pub(crate) fn quiet_export_report(
     let mut in_code_block = false;
     let mut saw_text = false;
     let mut open_blocks: Vec<(BlockKind, String, usize)> = Vec::new();
-    let mut blocks: Vec<QuietXmlBlock> = Vec::new();
     let mut options = Options::all();
     options.remove(Options::ENABLE_SMART_PUNCTUATION);
     for (event, range) in Parser::new_ext(&source, options).into_offset_iter() {
@@ -508,11 +520,7 @@ pub(crate) fn quiet_export_report(
             }
             Event::Start(Tag::Heading { level, .. }) => {
                 close_hl_span(&mut out, &mut hl_state);
-                let level = if has_note && level == HeadingLevel::H1 {
-                    HeadingLevel::H2
-                } else {
-                    level
-                };
+                let level = effective_heading_level(level, has_note);
                 out.push_str(&format!("<{level}>"));
                 p_pending = false;
                 open_blocks.push((BlockKind::Heading, String::new(), range.start));
@@ -520,6 +528,7 @@ pub(crate) fn quiet_export_report(
             Event::End(TagEnd::Heading(level)) => {
                 close_hl_span(&mut out, &mut hl_state);
                 suspend_inline(&mut out, &mut inline, &mut hl_state);
+                let level = effective_heading_level(level, has_note);
                 out.push_str(&format!("</{level}>"));
                 inline.clear();
                 finish_block(&mut open_blocks, &mut blocks, BlockKind::Heading, range.end);
@@ -764,11 +773,15 @@ pub(crate) fn quiet_export_report(
                     escape_xml(&math.replace("\r\n", "\n"))
                 ));
             }
-            Event::SoftBreak if !in_image => out.push(' '),
+            Event::SoftBreak if !in_image => {
+                append_block_text(&mut open_blocks, " ");
+                out.push(' ');
+            }
             Event::HardBreak if !in_image => {
                 close_hl_span(&mut out, &mut hl_state);
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
                 open_inline(&mut out, &mut inline);
+                append_block_text(&mut open_blocks, " ");
                 out.push_str("<br/>");
             }
             Event::Rule => {
@@ -805,6 +818,7 @@ pub(crate) fn quiet_export_report(
                     ensure_p(&mut out, &mut p_pending, &mut p_open);
                     open_inline(&mut out, &mut inline);
                     close_hl_span(&mut out, &mut hl_state);
+                    append_block_text(&mut open_blocks, plain);
                     out.push_str(&escape_xml(plain));
                     saw_text = true;
                 }
@@ -853,6 +867,14 @@ pub(crate) fn quiet_export_report(
         asset_names,
         blocks,
         unplaced,
+    }
+}
+
+fn effective_heading_level(level: HeadingLevel, has_note: bool) -> HeadingLevel {
+    if has_note && level == HeadingLevel::H1 {
+        HeadingLevel::H2
+    } else {
+        level
     }
 }
 
@@ -910,6 +932,7 @@ fn mask_duplicate_title(markdown: &str, title: &str) -> String {
     let want = one_line(title);
     let mut out = String::with_capacity(markdown.len());
     let mut fence: Option<(char, usize)> = None;
+    let mut masked = false;
     for line in markdown.split_inclusive('\n') {
         let body = line.strip_suffix('\n').unwrap_or(line);
         if let Some((ch, len)) = fence {
@@ -924,12 +947,17 @@ fn mask_duplicate_title(markdown: &str, title: &str) -> String {
             out.push_str(line);
             continue;
         }
-        if let Some((1, text)) = quiet_md::heading_level(body) {
-            if one_line(&text) == want {
+        if !masked {
+            if let Some((1, text)) = quiet_md::heading_level(body) {
+                if one_line(&text) != want {
+                    out.push_str(line);
+                    continue;
+                }
                 out.push_str(&" ".repeat(body.len()));
                 if line.ends_with('\n') {
                     out.push('\n');
                 }
+                masked = true;
                 continue;
             }
         }
@@ -947,19 +975,29 @@ struct SourceTextMap<'a> {
 
 impl<'a> SourceTextMap<'a> {
     fn new(raw: &str, text: &'a str) -> Self {
+        // 绝大多数 Text 事件源码与渲染文本完全一致，直接一一对应。
+        if raw == text {
+            return Self {
+                raw_len: raw.len(),
+                text,
+                boundaries: (0..=raw.len()).map(|i| (i, i)).collect(),
+            };
+        }
         let mut boundaries = vec![(0usize, 0usize)];
         let mut ri = 0usize;
         let mut ti = 0usize;
         while ri < raw.len() {
             let ch = raw[ri..].chars().next().unwrap_or(' ');
             if ch == '\\' {
-                ri += 1;
-                if ri >= raw.len() {
-                    break;
+                // Markdown 只把反斜杠当作 ASCII 标点的转义；`C:\\Users` 的反斜杠原样保留。
+                let escaped = raw[ri + 1..].chars().next().filter(|c| c.is_ascii_punctuation());
+                if let Some(next) = escaped {
+                    ri += 1 + next.len_utf8();
+                    ti = (ti + next.len_utf8()).min(text.len());
+                } else {
+                    ri += ch.len_utf8();
+                    ti = (ti + ch.len_utf8()).min(text.len());
                 }
-                let next = raw[ri..].chars().next().unwrap_or(' ');
-                ri += next.len_utf8();
-                ti = (ti + next.len_utf8()).min(text.len());
             } else if ch == '&' {
                 if let Some((decoded, used)) = quiet_md::decode_entity_at(&raw[ri..]) {
                     ri += used;
@@ -2044,6 +2082,14 @@ pub(crate) fn attach_video_html(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_text_map_keeps_windows_backslashes_and_fast_path() {
+        let raw = r"C:\Users\alice\notes";
+        let map = SourceTextMap::new(raw, raw);
+        assert_eq!(map.index(r"C:\Users".len()), r"C:\Users".len());
+        assert_eq!(map.index(raw.len()), raw.len());
+    }
 
     #[test]
     fn duplicate_asset_basenames_get_distinct_xml_names() {

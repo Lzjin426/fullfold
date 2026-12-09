@@ -1734,7 +1734,6 @@ fn neutralize_wiki_links(doc: &str) -> String {
 pub(crate) fn sanitize_quiet_annotation(text: &str) -> String {
     let text = normalize_newlines(text);
     let text = neutralize_wiki_links(&text);
-    let text = neutralize_wiki_links(&text);
     let text = text.trim();
     if text.is_empty() {
         return String::new();
