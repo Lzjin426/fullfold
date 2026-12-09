@@ -980,6 +980,14 @@ mod tests {
     }
 
     #[test]
+    fn comment_unsupported_recognizes_025_quote_rejection() {
+        assert!(comment_unsupported(
+            "Quiet CLI 执行失败：error[bad_args]: a quote block takes comments as a whole: leave out --quote"
+        ));
+        assert!(!comment_unsupported("Quiet CLI 执行失败：permission denied"));
+    }
+
+    #[test]
     fn parses_libraries_and_folders_json() {
         let libs_json = r#"{"folders":[{"name":"doc","path":"/Users/a/doc","key":"k1","default":true,"available":true}]}"#;
         let libs = parse_libraries_json(libs_json).unwrap();
