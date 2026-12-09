@@ -2,8 +2,9 @@
  * 微信整页快照净化（在 `snapshot.ts` 克隆完成后调用）。
  *
  * 微信正文靠脚本解除 `visibility:hidden / opacity:0`，而去掉 `<script>` 的离线快照
- * 不会自己显形；这里强制恢复可见，并剔除底部推广、推荐阅读、留言、赞赏、
- * PC 扫码浮层与二维码侧栏，只保留 `#img-content` / `#js_article` 的原排版。
+ * 不会自己显形；这里只解除正文容器自身的隐藏（绝不递归子孙，避免把本来隐藏的
+ * 浮层/控件一起炸出来），并剔除底部推广、推荐阅读、留言、赞赏、PC 扫码浮层与
+ * 二维码侧栏，只保留 `#img-content` / `#js_article` 的原排版。
  */
 
 /** 与正文无关、离线打开时只会添乱或发请求的区块。 */
@@ -30,34 +31,64 @@ const WECHAT_NOISE_SELECTORS = [
   '.share_notice',
   '#js_article_bottom_bar',
   '#js_article_bottom_area',
-  '.qr_code_pc_outer',
   '.weui-desktop-qrcheck',
 ];
 
-function unhide(root: Element): void {
-  const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
-  for (const el of nodes) {
-    if (el.hasAttribute('hidden')) el.removeAttribute('hidden');
-    const style = el.getAttribute('style');
-    if (!style) continue;
-    const cleaned = style
-      .replace(/visibility\s*:\s*hidden\s*;?/gi, '')
-      .replace(/opacity\s*:\s*0(?:\.0+)?\s*;?/gi, '')
-      .trim();
-    if (cleaned) el.setAttribute('style', cleaned);
-    else el.removeAttribute('style');
+/** 脚本靠这些声明隐藏正文；只认「值恰好是 0 / hidden / none」的声明。 */
+function isHiddenDeclaration(declaration: string): boolean {
+  const index = declaration.indexOf(':');
+  if (index < 0) return false;
+  const name = declaration.slice(0, index).trim().toLowerCase();
+  const value = declaration
+    .slice(index + 1)
+    .replace(/!important/i, '')
+    .trim()
+    .toLowerCase();
+  if (name === 'visibility') return value === 'hidden';
+  if (name === 'display') return value === 'none';
+  // `opacity: 0` 才算隐藏；`0.5` / `0.05` 必须原样保留。
+  if (name === 'opacity') return value !== '' && Number(value) === 0;
+  return false;
+}
+
+/** 按分号边界精确去掉隐藏声明，其余声明（含 opacity:0.5）原样保留。 */
+export function stripWechatHiddenStyle(style: string): string {
+  const kept: string[] = [];
+  for (const raw of style.split(';')) {
+    const declaration = raw.trim();
+    if (!declaration || isHiddenDeclaration(declaration)) continue;
+    kept.push(declaration);
   }
+  return kept.join('; ');
+}
+
+/** 只解除容器自身：正文内部本来隐藏的浮层/控件保持原样。 */
+export function unhideWechatContainer(element: Element): void {
+  if (element.hasAttribute('hidden')) element.removeAttribute('hidden');
+  const style = element.getAttribute('style');
+  if (!style) return;
+  const cleaned = stripWechatHiddenStyle(style);
+  if (cleaned) element.setAttribute('style', cleaned);
+  else element.removeAttribute('style');
 }
 
 /** 就地净化微信快照克隆；对非微信文档调用无副作用。 */
 export function sanitizeWechatSnapshot(clone: Document): void {
-  const content = clone.querySelector('#js_content');
-  if (content) unhide(content);
-  const article = clone.querySelector('#img-content, #js_article');
-  if (article) unhide(article);
+  for (const selector of ['#js_content', '#img-content', '#js_article']) {
+    for (const element of Array.from(clone.querySelectorAll(selector))) {
+      unhideWechatContainer(element);
+    }
+  }
 
   for (const selector of WECHAT_NOISE_SELECTORS) {
     for (const el of Array.from(clone.querySelectorAll(selector))) el.remove();
+  }
+
+  // 懒加载壳的尺寸标记对离线展示没有意义，只在微信快照里清掉，不侵扰普通网站。
+  for (const img of Array.from(
+    clone.querySelectorAll('#js_content img, #img_list img, .img_swiper_area img'),
+  )) {
+    for (const attr of ['data-ratio', 'data-w', 'data-h']) img.removeAttribute(attr);
   }
 
   // 原页面样式表可能仍带隐藏规则，追加一条最高优先级的覆盖保证正文可见。

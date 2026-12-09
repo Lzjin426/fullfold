@@ -6,19 +6,23 @@
  * - 长文：`#js_content` 干净 Markdown + 全套高清正文图 + 高保真离线快照（html）；
  * - 小绿书（`item_show_type === 8`）：主世界 `picture_page_info_list` 保序取全套高清图，
  *   DOM 兜底，不生成空白快照；
- * - 图片统一走 `upgradeWechatImageUrl`：只在有明确 `wx_fmt` 时去掉强制 webp，
- *   其余签名参数原样保留，失败可回退原始地址。
+ * - 图片统一走 `imageFetch.upgradeImageUrl`：只在有明确 `wx_fmt` 时去掉强制 webp，
+ *   正文、快照与下载映射共用同一地址，失败可回退原始压缩地址。
  */
 import Defuddle from 'defuddle/full';
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
+import { upgradeImageUrl } from '../imageFetch';
 import { buildSnapshotDocument } from '../snapshot';
+import { unhideWechatContainer } from './wechatSnapshot';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
 
 type AnyRecord = Record<string, unknown>;
 
-const WECHAT_HOST = 'mp.weixin.qq.com';
-const WECHAT_ORIGIN = `https://${WECHAT_HOST}/`;
+import { isWechatUrl } from './wechatUrl';
+
+export { isWechatUrl };
+
 const LAZY_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-backsrc', 'data-lazy-src'];
 const PLACEHOLDER_SRC_RE = /^(data:image\/(svg|gif)|about:blank)/i;
 
@@ -64,7 +68,6 @@ const TRACKING_PARAMS = new Set([
   'key',
   'lang',
   'sessionid',
-  'clicktime',
   'enterid',
   'subscene',
   'session_us',
@@ -124,18 +127,6 @@ function dedupe(values: string[]): string[] {
   return out;
 }
 
-/** 只匹配公众号内容页：`/s/<slug>` 或 `/s?__biz=…`，绝不碰后台与其它子域。 */
-export function isWechatUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    if (u.hostname.toLowerCase() !== WECHAT_HOST) return false;
-    const path = u.pathname;
-    return path === '/s' || path.startsWith('/s/');
-  } catch {
-    return false;
-  }
-}
-
 /** 文章身份键：长参用 `__biz + mid + idx`，短链用 `/s/<slug>`。 */
 export function wechatArticleKey(url: string): string | null {
   if (!isWechatUrl(url)) return null;
@@ -154,18 +145,72 @@ export function wechatArticleKey(url: string): string | null {
   }
 }
 
+/** 主世界里的链接偶尔是 `&amp;` 转义文本，先还原再解析。 */
+function decodeWechatLink(raw: string): string {
+  return (raw ?? '').replace(/&amp;/g, '&').trim();
+}
+
+function normalizeWechatTitle(raw: string | null | undefined): string {
+  return (raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
+export interface WechatIdentityContext {
+  /** `og:url` / `link[rel=canonical]`，常是长参链接，用来补齐短链与长参的比对。 */
+  canonicalUrl?: string | null;
+  /** 页面 DOM 标题（`#activity-name`）。 */
+  title?: string | null;
+  /** 主世界 `msg_title`。 */
+  worldTitle?: string | null;
+}
+
 /**
  * 页面 URL 与主世界 `msg_link` 是否明显不是同一篇。
- * 无法判定（一侧缺关键标识、或短链/长参混用）时返回 true，宁可降级 DOM 也不串篇。
+ *
+ * 地址栏常见短链 `/s/<slug>`，而 `msg_link` 常是长参 `/s?__biz=…&mid=…`；
+ * 两侧形态不同时先看 canonical / `og:url` 的长参 key，再退回标题冲突判定。
+ * 实在无法判定时返回 false：宁可照用主世界数据，也不把正常页面误判成串篇。
  */
-export function wechatIdentityMismatch(pageUrl: string, msgLink: string | null): boolean {
-  const link = (msgLink ?? '').trim();
+export function wechatIdentityMismatch(
+  pageUrl: string,
+  msgLink: string | null,
+  context: WechatIdentityContext = {},
+): boolean {
+  const link = decodeWechatLink(msgLink ?? '');
   if (!link) return false;
   const pageKey = wechatArticleKey(pageUrl);
   const linkKey = wechatArticleKey(link);
   if (!pageKey || !linkKey) return false;
-  if (pageKey.split(':')[0] !== linkKey.split(':')[0]) return true;
-  return pageKey !== linkKey;
+  const pageKind = pageKey.slice(0, pageKey.indexOf(':'));
+  const linkKind = linkKey.slice(0, linkKey.indexOf(':'));
+  if (pageKind === linkKind) return pageKey !== linkKey;
+
+  const canonicalKey = wechatArticleKey(decodeWechatLink(context.canonicalUrl ?? ''));
+  if (canonicalKey?.startsWith('long:')) {
+    if (linkKind === 'long') return canonicalKey !== linkKey;
+    if (pageKind === 'long') return canonicalKey !== pageKey;
+  }
+
+  const domTitle = normalizeWechatTitle(context.title);
+  const worldTitle = normalizeWechatTitle(context.worldTitle);
+  if (domTitle && worldTitle && domTitle !== worldTitle) {
+    // 允许一侧带后缀（如「标题 - 公众号名」），完全对不上才判串篇。
+    return !(domTitle.includes(worldTitle) || worldTitle.includes(domTitle));
+  }
+  return false;
+}
+
+/** 收集防串篇判定需要的 canonical 与两侧标题。 */
+export function wechatIdentityContext(
+  doc: Document,
+  mainWorld?: Record<string, unknown> | null,
+): WechatIdentityContext {
+  return {
+    canonicalUrl:
+      metaContent(doc, 'meta[property="og:url"]') ||
+      absoluteUrl(doc.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? '', doc.baseURI),
+    title: textOf(doc.querySelector('#activity-name')),
+    worldTitle: String(asRecord(mainWorld)?.msg_title ?? '').trim(),
+  };
 }
 
 /** 清洗一次性追踪参数，保留 `__biz/mid/idx/sn` 或短路径。 */
@@ -179,29 +224,6 @@ export function cleanWechatUrl(raw: string): string {
     return u.href;
   } catch {
     return raw;
-  }
-}
-
-/**
- * 微信图床高清地址：保留核心路径与签名参数，只在有明确 `wx_fmt` 时去掉强制 webp。
- * 升级失败时调用方可回退原始地址。
- */
-export function upgradeWechatImageUrl(raw: string): string {
-  const value = (raw ?? '').trim();
-  if (!value) return value;
-  const normalized = value.startsWith('//') ? `https:${value}` : value;
-  try {
-    const u = new URL(normalized, WECHAT_ORIGIN);
-    const host = u.hostname.toLowerCase();
-    if (host !== 'mmbiz.qpic.cn' && !host.endsWith('.qpic.cn')) return normalized;
-    u.protocol = 'https:';
-    const format = (u.searchParams.get('wx_fmt') ?? '').toLowerCase();
-    if (format && ['jpeg', 'jpg', 'png', 'gif'].includes(format) && u.searchParams.has('tp')) {
-      u.searchParams.delete('tp');
-    }
-    return u.href;
-  } catch {
-    return normalized;
   }
 }
 
@@ -265,7 +287,7 @@ export function wechatArticleMeta(
     metaContent(doc, 'meta[property="og:image"]') ||
     (doc.querySelector('#js_content img[data-src], #js_content img')?.getAttribute('data-src') ?? '') ||
     '';
-  const cover = coverRaw ? upgradeWechatImageUrl(absoluteUrl(coverRaw, baseOf(doc, pageUrl))) : null;
+  const cover = coverRaw ? upgradeImageUrl(absoluteUrl(coverRaw, baseOf(doc, pageUrl))) : null;
   return {
     title: title || '微信公众号文章',
     account,
@@ -285,7 +307,8 @@ function pictureList(mainWorld?: Record<string, unknown> | null): string[] {
     const item = asRecord(raw);
     if (!item) continue;
     const url = item.cdn_url ?? item.cdnUrl ?? item.url ?? item.src ?? item.thumb_url;
-    if (typeof url === 'string' && url.trim()) out.push(upgradeWechatImageUrl(url));
+    // 主世界拿到的链接偶尔是 `&amp;` 转义文本，先还原再升级。
+    if (typeof url === 'string' && url.trim()) out.push(upgradeImageUrl(url.trim().replace(/&amp;/g, '&')));
   }
   return dedupe(out);
 }
@@ -307,13 +330,15 @@ function backgroundImageUrls(el: Element, base: string): string[] {
   const out: string[] = [];
   for (const match of style.matchAll(/background(?:-image)?\s*:[^;]*url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)/gi)) {
     const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
-    if (raw) out.push(upgradeWechatImageUrl(absoluteUrl(raw, base)));
+    if (!raw || PLACEHOLDER_SRC_RE.test(raw) || raw.startsWith('data:')) continue;
+    const resolved = absoluteUrl(raw, base);
+    if (resolved && !resolved.startsWith('data:')) out.push(upgradeImageUrl(resolved));
   }
   return out;
 }
 
 const PICTURE_EXCLUDED =
-  '#js_cmt_container, #js_comment_container, .discuss_container, .more_read_box, .rich_media_area_extra, .interaction_bar, .qr_code_pc, #js_pc_qr_code';
+  '#js_cmt_container, #js_comment_container, .discuss_container, .more_read_box, .rich_media_area_extra, .interaction_bar, .qr_code_pc, #js_pc_qr_code, .swiper-slide-duplicate';
 
 function domPictureImages(doc: Document, pageUrl: string): string[] {
   const base = baseOf(doc, pageUrl);
@@ -340,7 +365,7 @@ function domPictureImages(doc: Document, pageUrl: string): string[] {
         img.getAttribute('data-original') ||
         img.getAttribute('src') ||
         '';
-      if (raw && !PLACEHOLDER_SRC_RE.test(raw)) out.push(upgradeWechatImageUrl(absoluteUrl(raw, base)));
+      if (raw && !PLACEHOLDER_SRC_RE.test(raw)) out.push(upgradeImageUrl(absoluteUrl(raw, base)));
     }
     for (const url of backgroundImageUrls(el, base)) out.push(url);
   }
@@ -365,18 +390,8 @@ export function wechatPageKind(
 
 /** 去掉 `visibility:hidden` / `opacity:0` 这类靠脚本解除的隐藏样式。 */
 export function unhideWechatElement(root: Element): void {
-  const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
-  for (const el of nodes) {
-    if (el.hasAttribute('hidden')) el.removeAttribute('hidden');
-    const style = el.getAttribute('style');
-    if (!style) continue;
-    const cleaned = style
-      .replace(/visibility\s*:\s*hidden\s*;?/gi, '')
-      .replace(/opacity\s*:\s*0(?:\.0+)?\s*;?/gi, '')
-      .trim();
-    if (cleaned) el.setAttribute('style', cleaned);
-    else el.removeAttribute('style');
-  }
+  // 只解除传入容器自身的脚本显隐；正文内部本来隐藏的浮层/控件保持原样。
+  unhideWechatContainer(root);
 }
 
 function removeNoise(root: Element): void {
@@ -431,7 +446,7 @@ function hydrateImages(root: Element, base: string): void {
     const height = Number(img.getAttribute('data-h') ?? 0);
     if (width > 0) img.setAttribute('width', String(width));
     if (height > 0) img.setAttribute('height', String(height));
-    img.setAttribute('src', upgradeWechatImageUrl(chosen));
+    img.setAttribute('src', upgradeImageUrl(chosen));
     for (const attr of LAZY_ATTRS) img.removeAttribute(attr);
     for (const attr of ['srcset', 'sizes', 'loading', 'data-ratio', 'data-w', 'data-h', 'data-type']) {
       img.removeAttribute(attr);
@@ -523,7 +538,7 @@ function replaceMediaCards(root: Element, pageUrl: string): void {
     link.setAttribute('href', pageUrl);
     link.textContent = '在原网页查看';
     card.appendChild(link);
-    const cover = coverRaw ? upgradeWechatImageUrl(absoluteUrl(coverRaw, pageUrl)) : '';
+    const cover = coverRaw ? upgradeImageUrl(absoluteUrl(coverRaw, pageUrl)) : '';
     if (cover && !cover.startsWith('data:')) {
       const figure = doc.createElement('p');
       const img = doc.createElement('img');
@@ -572,7 +587,7 @@ export function wechatLongContent(doc: Document, pageUrl: string): WechatLongCon
   removeNoise(content);
   stripCodeLineNumbers(content);
   hydrateImages(content, base);
-  replaceMediaCards(content, pageUrl);
+  replaceMediaCards(content, cleanWechatUrl(pageUrl));
 
   const images = dedupe(
     Array.from(content.querySelectorAll('img'))
@@ -722,9 +737,7 @@ function collectContentImages(doc: Document, pageUrl: string): string[] {
     if (isDecorativeImage(img)) continue;
     let chosen = '';
     for (const candidate of [
-      img.getAttribute('data-src') ?? '',
-      img.getAttribute('data-actualsrc') ?? '',
-      img.getAttribute('data-original') ?? '',
+      ...LAZY_ATTRS.map((attr) => img.getAttribute(attr) ?? ''),
       img.getAttribute('src') ?? '',
     ]) {
       const value = candidate.trim();
@@ -733,7 +746,7 @@ function collectContentImages(doc: Document, pageUrl: string): string[] {
       break;
     }
     if (!chosen || chosen.startsWith('data:')) continue;
-    out.push(upgradeWechatImageUrl(chosen));
+    out.push(upgradeImageUrl(chosen));
   }
   return dedupe(out);
 }
@@ -745,9 +758,18 @@ export const wechatSiteAdapter: SiteAdapter = {
   needsMainWorldState: (url) => isWechatUrl(url),
   probe: (doc, url, mainWorld): SiteProbeResult | null => {
     if (!isWechatUrl(url)) return null;
-    const kind = wechatPageKind(doc, mainWorld);
+    const world = mainWorld ?? null;
+    // 与提取路径共用同一防串篇校验：识别条不能拿串篇的主世界数据算张数。
+    const safeWorld = wechatIdentityMismatch(
+      url,
+      String(asRecord(world)?.msg_link ?? ''),
+      wechatIdentityContext(doc, world),
+    )
+      ? null
+      : world;
+    const kind = wechatPageKind(doc, safeWorld);
     if (kind === 'picture') {
-      const post = wechatPicturePost(doc, url, mainWorld);
+      const post = wechatPicturePost(doc, url, safeWorld);
       return {
         siteId: 'wechat',
         siteLabel: '微信公众号',
@@ -772,7 +794,11 @@ export const wechatSiteAdapter: SiteAdapter = {
       return { ok: false, error: '请打开公众号文章或图片帖后再保存。' };
     }
     const world = options.mainWorld ?? null;
-    const safeWorld = wechatIdentityMismatch(url, String(asRecord(world)?.msg_link ?? ''))
+    const safeWorld = wechatIdentityMismatch(
+      url,
+      String(asRecord(world)?.msg_link ?? ''),
+      wechatIdentityContext(doc, world),
+    )
       ? null
       : world;
     const kind = wechatPageKind(doc, safeWorld);
@@ -805,7 +831,11 @@ export const wechatSiteAdapter: SiteAdapter = {
   collectImages: async (doc, _win, url, options): Promise<SiteCollectedImages | null> => {
     if (!isWechatUrl(url)) return null;
     const world = options.mainWorld ?? null;
-    const safeWorld = wechatIdentityMismatch(url, String(asRecord(world)?.msg_link ?? ''))
+    const safeWorld = wechatIdentityMismatch(
+      url,
+      String(asRecord(world)?.msg_link ?? ''),
+      wechatIdentityContext(doc, world),
+    )
       ? null
       : world;
     const kind = wechatPageKind(doc, safeWorld);

@@ -49,12 +49,14 @@ import {
   estimatedVariantBytes,
   highestVariant,
   isStreamingSite,
+  skipsArticleVideos,
   mediaSummary,
   nearestVariant,
   variantOptionLabel,
   variantResolution,
 } from '../lib/videoUi';
 import { silentDiag } from '../lib/log';
+import { isWechatUrl } from '../lib/sites/wechatUrl';
 import type { SiteProbeResult } from '../lib/sites/types';
 import { X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
 
@@ -723,6 +725,16 @@ async function discoverVideos(): Promise<void> {
     state.videos = [];
     state.videoUnsupported = false;
     state.videosDiscovered = false;
+    renderVideoUi();
+    return;
+  }
+  // 公众号：内嵌视频号是 blob/m3u8，拉不到 MP4；直接按无视频处理，也不显示「不支持」提示。
+  if (isWechatUrl(pageUrl)) {
+    state.videos = [];
+    state.videoChoices = new Map();
+    state.selectedVideos.clear();
+    state.videoUnsupported = false;
+    state.videosDiscovered = true;
     renderVideoUi();
     return;
   }
@@ -1802,6 +1814,9 @@ function siteSavedLabel(): string {
     return site.pageKind === 'video' || site.pageKind === 'bangumi' ? '已保存视频卡片' : '已保存哔哩哔哩文章';
   }
   if (site?.siteId === 'unsplash') return '已保存 Unsplash 作品';
+  if (site?.siteId === 'wechat') {
+    return site.pageKind === 'picture' ? '已保存公众号图片帖' : '已保存公众号文章';
+  }
   return '已保存文章';
 }
 
@@ -1922,8 +1937,8 @@ async function saveArticleFlow(
       state.videoProtocol = probe.health.protocol;
       const enabled = videoEnabledFromHealth(probe.health);
       if (enabled !== state.videoEnabled) await applyVideoEnabled(enabled, probe.health.protocol);
-      // B 站 / YouTube 等流媒体站点按无视频保存，绝不让广告或分片嗅探阻塞卡片
-      return enabled && !isStreamingSite(tab.url || state.pageUrl || '') ? probe.health.protocol : 2;
+      // B 站 / YouTube 等流媒体站点与公众号都按无视频保存，绝不让分片嗅探阻塞整篇
+      return enabled && !skipsArticleVideos(tab.url || state.pageUrl || '') ? probe.health.protocol : 2;
     },
     extract,
     appendUnplacedVideos: scope === 'page',

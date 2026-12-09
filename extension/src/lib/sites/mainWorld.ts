@@ -36,7 +36,8 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
     if (siteId === 'wechat') {
       // 公众号把元信息挂在 window 全局上（部分模板在 cgiData 里）。
       // 只读取、只克隆纯字段：拿不到就返回 null，交给调用方降级 DOM。
-      const cgi = win.cgiData as AnyRecord | undefined;
+      // 旧模板挂 cgiData，新版小绿书挂 cgiDataNew：两个都读，拿不到再降级 DOM。
+      const cgi = (win.cgiData as AnyRecord | undefined) ?? (win.cgiDataNew as AnyRecord | undefined);
       const pictures =
         win.picture_page_info_list ??
         cgi?.picture_page_info_list ??

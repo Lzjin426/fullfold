@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanWechatUrl,
   isWechatUrl,
-  upgradeWechatImageUrl,
   wechatArticleKey,
   wechatArticleMeta,
   wechatIdentityMismatch,
@@ -13,8 +12,13 @@ import {
   wechatSiteAdapter,
 } from '../src/lib/sites/wechat';
 import { buildSnapshotDocument } from '../src/lib/snapshot';
-import { isStreamingSite } from '../src/lib/videoUi';
+import { isStreamingSite, skipsArticleVideos } from '../src/lib/videoUi';
+import { upgradeImageUrl } from '../src/lib/imageFetch';
 import { findAdapter } from '../src/lib/sites/registry';
+import { readMainWorldState } from '../src/lib/sites/mainWorld';
+import { captureArticleWithVideos, type ArticleFlowDeps } from '../src/lib/articleVideos';
+import { silentDiag } from '../src/lib/log';
+import { stripWechatHiddenStyle } from '../src/lib/sites/wechatSnapshot';
 
 const LONG_URL =
   'https://mp.weixin.qq.com/s?__biz=MzA5&mid=2650000001&idx=1&sn=abc&chksm=deadbeef&scene=21&mpshare=1&from=timeline#rd';
@@ -90,10 +94,43 @@ describe('微信公众号 URL 识别', () => {
         'https://mp.weixin.qq.com/s?__biz=MzA1&mid=999&idx=3',
       ),
     ).toBe(true);
-    // 短链与长参无法互证：宁可降级
+    // 短链页面 + 长参 msg_link 是常态：不能直接判串篇
     expect(
       wechatIdentityMismatch('https://mp.weixin.qq.com/s/AbCdEf', 'https://mp.weixin.qq.com/s?__biz=MzA1&mid=2&idx=3'),
+    ).toBe(false);
+    // `&amp;` 转义的 msg_link 先还原再比对
+    expect(
+      wechatIdentityMismatch(
+        'https://mp.weixin.qq.com/s/AbCdEf',
+        'https://mp.weixin.qq.com/s?__biz=MzA1&amp;mid=2&amp;idx=3',
+        { canonicalUrl: 'https://mp.weixin.qq.com/s?__biz=MzA1&mid=2&idx=3&sn=x' },
+      ),
+    ).toBe(false);
+    // canonical 长参与 msg_link 一致：同一篇
+    expect(
+      wechatIdentityMismatch('https://mp.weixin.qq.com/s/AbCdEf', 'https://mp.weixin.qq.com/s?__biz=MzA1&mid=2&idx=3', {
+        canonicalUrl: 'https://mp.weixin.qq.com/s?__biz=MzA1&mid=2&idx=3&sn=x',
+      }),
+    ).toBe(false);
+    // canonical 长参与 msg_link 不一致：真串篇
+    expect(
+      wechatIdentityMismatch('https://mp.weixin.qq.com/s/AbCdEf', 'https://mp.weixin.qq.com/s?__biz=MzA1&mid=2&idx=3', {
+        canonicalUrl: 'https://mp.weixin.qq.com/s?__biz=MzA1&mid=999&idx=3',
+      }),
     ).toBe(true);
+    // 没有 canonical 时退回标题冲突判定
+    expect(
+      wechatIdentityMismatch('https://mp.weixin.qq.com/s/AbCdEf', 'https://mp.weixin.qq.com/s?__biz=MzA1&mid=2&idx=3', {
+        title: '周末的浪花',
+        worldTitle: '完全不同的另一篇',
+      }),
+    ).toBe(true);
+    expect(
+      wechatIdentityMismatch('https://mp.weixin.qq.com/s/AbCdEf', 'https://mp.weixin.qq.com/s?__biz=MzA1&mid=2&idx=3', {
+        title: '周末的浪花',
+        worldTitle: '周末的浪花 - 海边公众号',
+      }),
+    ).toBe(false);
     expect(wechatIdentityMismatch('https://mp.weixin.qq.com/s/AbCdEf', '')).toBe(false);
   });
 
@@ -122,18 +159,18 @@ describe('微信公众号 URL 识别', () => {
 
   it('图片升级只在有明确 wx_fmt 时去掉强制 webp', () => {
     expect(
-      upgradeWechatImageUrl(
+      upgradeImageUrl(
         'https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&tp=webp&wxfrom=5',
       ),
     ).toBe('https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&wxfrom=5');
     // 没有 wx_fmt 的签名链接原样保留，避免 404。
     const signed = 'https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?tp=webp&wxfrom=5';
-    expect(upgradeWechatImageUrl(signed)).toBe(signed);
+    expect(upgradeImageUrl(signed)).toBe(signed);
     // 其它图床不动
-    expect(upgradeWechatImageUrl('https://cdn.example.com/a.jpg?tp=webp')).toBe(
+    expect(upgradeImageUrl('https://cdn.example.com/a.jpg?tp=webp')).toBe(
       'https://cdn.example.com/a.jpg?tp=webp',
     );
-    expect(upgradeWechatImageUrl('//mmbiz.qpic.cn/a/0?wx_fmt=png&tp=webp')).toBe(
+    expect(upgradeImageUrl('//mmbiz.qpic.cn/a/0?wx_fmt=png&tp=webp')).toBe(
       'https://mmbiz.qpic.cn/a/0?wx_fmt=png',
     );
   });
@@ -181,6 +218,8 @@ describe('公众号长文提取', () => {
     expect(article.markdown).toContain('浪花');
     expect(article.markdown).toContain('微信音频');
     expect(article.markdown).toContain('在原网页查看');
+    // 占位卡外链用规范链接，不带 chksm/scene 等一次性参数
+    expect(article.markdown).not.toContain('chksm');
     // 底部杂项不进正文
     expect(article.markdown).not.toContain('广告区');
     expect(article.markdown).not.toContain('推荐阅读');
@@ -192,6 +231,10 @@ describe('公众号长文提取', () => {
     expect(article.snapshotHtml).toContain('data-fullfold-wechat');
     expect(article.snapshotHtml).toContain('id="js_content"');
     expect(article.inlineImages).toContain('https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg');
+    // 同一张图只出现一次，且正文与快照使用完全相同的地址（不重复下载）
+    const bodyImage = article.inlineImages.filter((url) => url.includes('mmbiz_jpg/abc/640'));
+    expect(bodyImage).toHaveLength(1);
+    expect(article.snapshotHtml).toContain(`src="${bodyImage[0]}"`);
   });
 
   it('正文图收集：只收 #js_content 且升级高清', async () => {
@@ -221,9 +264,16 @@ describe('公众号整页快照', () => {
     // 占位图必须换成真实 data-src，并进入 images 下载清单
     expect(snapshot.html).toContain('mmbiz_jpg/abc/640?wx_fmt=jpeg');
     expect(snapshot.html).not.toContain('data:image/svg');
-    // 快照保持原图地址（含签名参数），由桌面端下载并改写成 files/ 本地路径。
-    expect(snapshot.images).toContain(
-      'https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg&tp=webp',
+    // 快照与正文共用同一升级地址（去掉强制 webp），同一张图只下载一次。
+    expect(snapshot.images).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg']);
+    expect(snapshot.html).toContain(
+      'src="https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg"',
+    );
+    // 正文 img 与快照 img 完全同址（meta og:image 不参与下载，保留原样）
+    const parsed = new DOMParser().parseFromString(snapshot.html, 'text/html');
+    const contentImage = parsed.querySelector('#js_content img');
+    expect(contentImage?.getAttribute('src')).toBe(
+      'https://mmbiz.qpic.cn/mmbiz_jpg/abc/640?wx_fmt=jpeg',
     );
     // 底部杂项全部剔除
     for (const junk of ['js_bottom_ad_area', 'rich_media_tool', 'more_read_box', 'js_cmt_container', 'js_pc_qr_code']) {
@@ -337,11 +387,12 @@ describe('公众号小绿书图片帖', () => {
   });
 
   it('页面 URL 与主世界 msg_link 明显不匹配时降级 DOM', async () => {
-    const other = { ...WORLD, msg_link: 'https://mp.weixin.qq.com/s?__biz=Other&mid=1&idx=1' };
+    // 两侧都是长参、且 __biz/mid 不同：确定是串篇
+    const other = { ...WORLD, msg_link: 'https://mp.weixin.qq.com/s?__biz=MzA5&mid=2650000001&idx=1' };
     const result = await wechatSiteAdapter.extractArticle(
       document,
       window,
-      'https://mp.weixin.qq.com/s/PicTuRe1',
+      'https://mp.weixin.qq.com/s?__biz=Other&mid=1&idx=1',
       { mainWorld: other },
     );
     expect(result.ok).toBe(true);
@@ -350,11 +401,158 @@ describe('公众号小绿书图片帖', () => {
     expect(result.article.markdown).toContain('mmbiz_jpg/dom1');
     expect(result.article.markdown).not.toContain('mmbiz_jpg/hi1');
   });
+
+  it('短链页面 + 长参 msg_link 视为同一篇，主世界数据正常生效', async () => {
+    // 真实地址栏多为 /s/<slug>，而 msg_link 是长参：不能误判串篇
+    const world = {
+      ...WORLD,
+      msg_link: 'https://mp.weixin.qq.com/s?__biz=MzA5&mid=2650000001&idx=1&amp;sn=abc',
+    };
+    const probe = wechatSiteAdapter.probe(document, 'https://mp.weixin.qq.com/s/PicTuRe1', world);
+    expect(probe?.badgeText).toContain('图片帖（2 张）');
+    const post = wechatPicturePost(document, 'https://mp.weixin.qq.com/s/PicTuRe1', world);
+    expect(post.images[0]).toContain('mmbiz_jpg/hi1');
+  });
 });
 
 describe('视频开关与公众号', () => {
-  it('公众号页面不被流媒体规则阻断，腾讯视频仍按流媒体处理', () => {
+  it('公众号不按流媒体站点处理，但保存文章时跳过视频发现', () => {
     expect(isStreamingSite('https://mp.weixin.qq.com/s/AbCdEf')).toBe(false);
     expect(isStreamingSite('https://v.qq.com/x/cover/abc.html')).toBe(true);
+    expect(skipsArticleVideos('https://mp.weixin.qq.com/s/AbCdEf')).toBe(true);
+    // 后台页不是内容页，不套用跳过规则
+    expect(skipsArticleVideos('https://mp.weixin.qq.com/cgi-bin/home')).toBe(false);
+    expect(skipsArticleVideos('https://v.qq.com/x/cover/abc.html')).toBe(true);
+    expect(skipsArticleVideos('https://example.com/post')).toBe(false);
+  });
+
+  it('视频开关开启时公众号按无视频保存，不触发发现与前置下载', async () => {
+    const discover = vi.fn();
+    const prefetch = vi.fn();
+    const pageUrl = 'https://mp.weixin.qq.com/s/AbCdEf';
+    const deps: ArticleFlowDeps = {
+      // 与弹窗 / 后台同一判定：公众号与流媒体都返回低于视频门槛的协议版本。
+      probeProtocol: async () => (skipsArticleVideos(pageUrl) ? 2 : 3),
+      extract: async () => ({
+        url: pageUrl,
+        title: '公众号文章',
+        extraction: {
+          ok: true,
+          article: {
+            title: '公众号文章',
+            author: null,
+            published_at: null,
+            excerpt: null,
+            site: 'mp.weixin.qq.com',
+            cover: null,
+            markdown: '正文',
+            html: '',
+            text: '正文',
+            inlineImages: [],
+            wordCount: 2,
+          },
+        },
+      }),
+      discover,
+      prefetchVideos: prefetch,
+      commitVideos: async () => ({ ok: true, jobIds: [] }),
+      discardVideos: async () => {},
+      sendArticle: async () => ({
+        report: { accepted: 1, duplicates: 0, failed: [], items: ['cap_1'] },
+        imagesSent: 0,
+      }),
+      logger: silentDiag,
+    };
+    const result = await captureArticleWithVideos(deps);
+    expect(result.kind).toBe('saved');
+    expect(discover).not.toHaveBeenCalled();
+    expect(prefetch).not.toHaveBeenCalled();
+    expect(result.kind === 'saved' && result.videos).toBeNull();
+    expect(result.kind === 'saved' && result.probeFailed).toBe(false);
+  });
+});
+
+describe('微信快照的隐藏样式处理', () => {
+  it('只去掉值为 0 的 opacity，0.5 / 0.05 原样保留', () => {
+    expect(stripWechatHiddenStyle('visibility: hidden; opacity: 0;')).toBe('');
+    expect(stripWechatHiddenStyle('opacity: 0.5; color: red')).toBe('opacity: 0.5; color: red');
+    expect(stripWechatHiddenStyle('opacity:0.05')).toBe('opacity:0.05');
+    expect(stripWechatHiddenStyle('display: none !important; height: 10px')).toBe('height: 10px');
+  });
+
+  it('只解除正文容器自身，内部本来隐藏的浮层保持原样', () => {
+    writePage(`<!doctype html><html><head><meta charset="utf-8"><title>隐藏样式</title></head><body>
+      <div id="img-content"><div id="js_article">
+        <div id="js_content" style="visibility: hidden; opacity: 0; opacity: 0.5;">
+          <p>正文</p>
+          <div class="hidden-layer" style="visibility: hidden; opacity: 0; display: none;">浮层</div>
+        </div>
+      </div></div></body></html>`);
+    const snapshot = buildSnapshotDocument(document, 'https://mp.weixin.qq.com/s/HiddenStyle');
+    const parsed = new DOMParser().parseFromString(snapshot.html, 'text/html');
+    const content = parsed.querySelector('#js_content');
+    expect(content?.getAttribute('style') ?? '').not.toMatch(/visibility:\s*hidden/);
+    expect(content?.getAttribute('style') ?? '').toContain('opacity: 0.5');
+    const layer = parsed.querySelector('.hidden-layer');
+    expect(layer?.getAttribute('style')).toBe('visibility: hidden; opacity: 0; display: none;');
+  });
+
+  it('未滚入视口的 1×1 data: 占位图不会误删真实正文图', () => {
+    writePage(`<!doctype html><html><head><meta charset="utf-8"><title>懒加载</title></head><body>
+      <div id="js_content"><p><img id="lazy" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP" data-src="https://mmbiz.qpic.cn/mmbiz_jpg/lazy/0?wx_fmt=jpeg"></p></div>
+      </body></html>`);
+    const live = document.querySelector('#lazy') as HTMLImageElement;
+    Object.defineProperty(live, 'currentSrc', { value: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP' });
+    Object.defineProperty(live, 'naturalWidth', { value: 1 });
+    Object.defineProperty(live, 'naturalHeight', { value: 1 });
+    const snapshot = buildSnapshotDocument(document, 'https://mp.weixin.qq.com/s/Lazy');
+    expect(snapshot.html).toContain('mmbiz_jpg/lazy/0?wx_fmt=jpeg');
+    expect(snapshot.images).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/lazy/0?wx_fmt=jpeg']);
+  });
+});
+
+describe('小修回归', () => {
+  it('cgiDataNew 也能读到新版小绿书清单', () => {
+    const win = window as unknown as Record<string, unknown>;
+    win.cgiDataNew = {
+      item_show_type: 8,
+      picture_page_info_list: [
+        { cdn_url: 'https://mmbiz.qpic.cn/mmbiz_jpg/new1/0?wx_fmt=jpeg' },
+      ],
+    };
+    try {
+      const state = readMainWorldState('wechat');
+      expect(state?.item_show_type).toBe(8);
+      expect(state?.picture_page_info_list).toEqual([
+        { cdn_url: 'https://mmbiz.qpic.cn/mmbiz_jpg/new1/0?wx_fmt=jpeg' },
+      ]);
+    } finally {
+      delete win.cgiDataNew;
+    }
+  });
+
+  it('清单里的 &amp; 转义先解码再升级，占位背景图过滤 data:', () => {
+    writePage(`<!doctype html><html><body><div id="js_content"><div id="js_image_content">
+      <div class="swiper_item" style="background-image:url('data:image/gif;base64,R0lGOD')"></div>
+      <div class="swiper_item" style="background-image:url('https://mmbiz.qpic.cn/mmbiz_jpg/bg1/0?wx_fmt=jpeg')"></div>
+      </div></div></body></html>`);
+    const world = {
+      item_show_type: 8,
+      picture_page_info_list: [
+        { cdn_url: 'https://mmbiz.qpic.cn/mmbiz_jpg/esc/0?wx_fmt=jpeg&amp;wxfrom=5' },
+      ],
+    };
+    const post = wechatPicturePost(document, 'https://mp.weixin.qq.com/s/Esc', world);
+    expect(post.images).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/esc/0?wx_fmt=jpeg&wxfrom=5']);
+    // 没有清单时 DOM 兜底，data: 背景图不算一张
+    const dom = wechatPicturePost(document, 'https://mp.weixin.qq.com/s/Esc', null);
+    expect(dom.images).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/bg1/0?wx_fmt=jpeg']);
+  });
+
+  it('后台页不是内容页，不做微信快照净化', () => {
+    writePage(`<!doctype html><html><body><div id="js_content" style="visibility: hidden;">后台</div></body></html>`);
+    const snapshot = buildSnapshotDocument(document, 'https://mp.weixin.qq.com/cgi-bin/home');
+    expect(snapshot.html).not.toContain('data-fullfold-wechat');
+    expect(snapshot.html).toMatch(/visibility:\s*hidden/);
   });
 });

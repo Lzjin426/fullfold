@@ -41,6 +41,13 @@ describe('站点注册表与图床工具', () => {
     expect(refererForImage('https://evil-qpic.cn/a.jpg', 'https://example.com/post')).toBe(
       'https://example.com/post',
     );
+    // 冒名子域不能借到公众号 Referer
+    expect(refererForImage('https://evil-mmbiz.qpic.cn/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
+    );
+    expect(refererForImage('https://evil-qlogo.cn/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
+    );
     expect(refererForImage('https://example.com/a.jpg', 'https://example.com/post')).toBe(
       'https://example.com/post',
     );
@@ -78,6 +85,11 @@ describe('站点注册表与图床工具', () => {
     expect(wechatFallbackUrls('https://mmbiz.qpic.cn/a/640?wxfrom=5')).toEqual([]);
     expect(wechatFallbackUrls('https://mmbiz.qpic.cn/a/640?wx_fmt=jpeg&tp=webp')).toEqual([]);
     expect(wechatFallbackUrls('https://cdn.example.com/a.jpg')).toEqual([]);
+    // 冒名域不享受升级/回退
+    expect(wechatFallbackUrls('https://evil-mmbiz.qpic.cn/a/640?wx_fmt=jpeg')).toEqual([]);
+    expect(
+      upgradeImageUrl('https://evil-mmbiz.qpic.cn/a/640?wx_fmt=jpeg&tp=webp'),
+    ).toBe('https://evil-mmbiz.qpic.cn/a/640?wx_fmt=jpeg&tp=webp');
   });
 
   it('选区模式一律收起站点面板，Unsplash 图页仍可见识别条', () => {
