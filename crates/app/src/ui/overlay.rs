@@ -9,12 +9,14 @@ use crate::api::Folder;
 use crate::bg::Job;
 use crate::motion::overlay_frame;
 use crate::palette::{alpha_mul, folder_color, hex_to_hsla, mix};
-use crate::ui::dialog::{dialog_meta, dialog_validate, primary_style, DialogValidation};
+use crate::ui::dialog::{
+    dialog_meta, dialog_validate_for_state, primary_style, DialogValidation,
+};
 use crate::ui::onboarding::is_first_run_onboarding;
 use crate::ui::widgets::*;
 use crate::{AppView, ContextMenuKind, NavSel};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Enter, Escape, Input};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex};
@@ -1261,7 +1263,7 @@ impl AppView {
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default();
-        dialog_validate(&d.kind, &raw, &self.folders, &self.tags, self.space)
+        dialog_validate_for_state(&d.kind, &raw, &self.folders, &self.tags, self.space, d.closing)
     }
 
     pub fn render_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -1273,13 +1275,20 @@ impl AppView {
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default();
-        let validation = dialog_validate(&d.kind, &input_value, &self.folders, &self.tags, self.space);
+        let validation = dialog_validate_for_state(
+            &d.kind,
+            &input_value,
+            &self.folders,
+            &self.tags,
+            self.space,
+            d.closing,
+        );
         let meta = dialog_meta(&d.kind, self.space);
         let focused = d.input_focused;
-        let can_confirm = validation.can_confirm && !d.closing;
+        let can_confirm = validation.can_confirm;
         // 确认弹窗没有输入实体可聚焦；把焦点放到弹窗壳，保证 Esc/Enter 不依赖
-        // 之前的网格焦点是否还在。
-        if input.is_none() && !self.dialog_focus.is_focused(window) {
+        // 之前的网格焦点是否还在。关闭动画中不再抢焦点。
+        if input.is_none() && !d.closing && !self.dialog_focus.is_focused(window) {
             self.dialog_focus.focus(window, cx);
         }
         let error = validation.error.clone().unwrap_or_default();
@@ -1293,7 +1302,11 @@ impl AppView {
         let cancel_hover = self.hover_value(cancel_key);
         let ok_hover = self.hover_value(ok_key);
         let clear_hover = self.hover_value(clear_key);
-        let primary = primary_style(&p, meta.danger, ok_hover);
+        let primary = primary_style(
+            &p,
+            meta.danger,
+            if can_confirm { ok_hover } else { 0. },
+        );
 
         let (icon_bg, icon_border, icon_fg) = if meta.danger {
             (alpha_mul(p.danger, 0.10), alpha_mul(p.danger, 0.26), p.danger)
@@ -1453,10 +1466,17 @@ impl AppView {
                         h_flex()
                             .gap(px(5.))
                             .items_center()
-                            .child(icon_el(IconName::CircleAlert, 12., p.danger))
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .child(icon_el(IconName::CircleAlert, 12., p.danger)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
                                     .text_size(px(11.5))
+                                    .line_height(relative(1.4))
                                     .text_color(p.danger)
                                     .child(error.clone()),
                             ),
@@ -1585,8 +1605,71 @@ impl AppView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            // GPUI 先派发 KeyBinding Action，再派发 capture_key_down。输入框组合态
+            // 下的 Esc 会先被 InputState 的 Escape action unmark 并 propagate，
+            // 到 key_down 时 is_composing 已变 false；因此在 action capture 阶段
+            // 先记下「本次 Esc/Enter 属于 IME」，key_down 只消费标记、不关窗/提交。
+            .capture_action::<Escape>({
+                let input = input.clone();
+                let consumed = d.ime_key_consumed.clone();
+                move |_, _, cx| {
+                    if input
+                        .as_ref()
+                        .map(|input| input.read(cx).is_composing())
+                        .unwrap_or(false)
+                    {
+                        consumed.set(true);
+                    }
+                }
+            })
+            .capture_action::<Enter>({
+                let input = input.clone();
+                let consumed = d.ime_key_consumed.clone();
+                move |_, _, cx| {
+                    if input
+                        .as_ref()
+                        .map(|input| input.read(cx).is_composing())
+                        .unwrap_or(false)
+                    {
+                        consumed.set(true);
+                    }
+                }
+            })
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                match ev.keystroke.key.as_str() {
+                let key = ev.keystroke.key.as_str();
+                if !matches!(key, "escape" | "enter" | "return") {
+                    return;
+                }
+                let consumed = this
+                    .dialog
+                    .as_ref()
+                    .map(|d| d.ime_key_consumed.replace(false))
+                    .unwrap_or(false);
+                let composing = this
+                    .dialog
+                    .as_ref()
+                    .and_then(|d| d.input.as_ref())
+                    .map(|input| input.read(cx).is_composing())
+                    .unwrap_or(false);
+                let closing = this
+                    .dialog
+                    .as_ref()
+                    .map(|d| d.closing)
+                    .unwrap_or(false);
+                let mods = ev.keystroke.modifiers;
+                if consumed
+                    || composing
+                    || closing
+                    || ev.is_held
+                    || mods.shift
+                    || mods.control
+                    || mods.platform
+                    || mods.alt
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                match key {
                     "escape" => {
                         this.cancel_dialog(cx);
                         cx.stop_propagation();
@@ -1606,8 +1689,9 @@ impl AppView {
             .child(body)
             .child(footer);
 
-        // 输入框获得焦点时，弹窗仍要优先拿到 Esc/Enter：`capture_key_down` 在
-        // 输入组件之前处理，避免默认 Input 吞掉快捷键导致弹窗关不掉或空输入误提交。
+        // 输入框聚焦时，Enter 只由 shell 的 capture_key_down 提交（InputEvent::PressEnter
+        // 不再触发 confirm_dialog）；Esc 组合态由上面的 capture_action 标记后放行给
+        // InputState unmark，key_down 只消费标记，绝不关窗或误提交。
 
         Some(
             div()
@@ -1619,7 +1703,12 @@ impl AppView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(hsla(0., 0., 0., 0.24 * prog))
+                .bg(hsla(
+                    0.,
+                    0.,
+                    0.,
+                    if p.is_dark { 0.48 } else { 0.24 } * prog,
+                ))
                 .child(shell),
         )
     }

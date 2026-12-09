@@ -79,7 +79,11 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
                 subtitle: if child {
                     format!(
                         "位于「{}」下",
-                        parent_name.as_deref().unwrap_or("当前文件夹")
+                        parent_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or("当前文件夹")
                     )
                 } else {
                     format!("将创建在{root}")
@@ -239,7 +243,11 @@ pub(crate) fn dialog_validate(
             DialogValidation::valid(name.to_string())
         }
         DialogKind::NewTag => {
-            let name = raw.trim().trim_start_matches('#').trim();
+            // 与后端一致：先剥掉前导空白和连续的 #，再去尾部空白；
+            // 这样 `"## #foo"` 也会归一成 `foo`，不能绕过前端查重。
+            let name = raw
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '#')
+                .trim_end();
             if name.is_empty() {
                 return DialogValidation::blocked();
             }
@@ -252,6 +260,23 @@ pub(crate) fn dialog_validate(
             DialogValidation::valid(name.to_string())
         }
         _ => DialogValidation::valid(String::new()),
+    }
+}
+
+/// 带关闭态守卫的校验入口：关闭动画开始后一律不可再提交，重复按键/点击
+/// 不会发送第二个 Job。
+pub(crate) fn dialog_validate_for_state(
+    kind: &DialogKind,
+    raw: &str,
+    folders: &[Folder],
+    tags: &[TagCount],
+    space: AppSpace,
+    closing: bool,
+) -> DialogValidation {
+    if closing {
+        DialogValidation::blocked()
+    } else {
+        dialog_validate(kind, raw, folders, tags, space)
     }
 }
 
@@ -286,7 +311,7 @@ pub(crate) fn primary_style(p: &Palette, danger: bool, hover: f32) -> PrimarySty
 
 #[cfg(test)]
 mod tests {
-    use super::{dialog_meta, dialog_validate, primary_style};
+    use super::{dialog_meta, dialog_validate, dialog_validate_for_state, primary_style};
     use crate::api::{Folder, TagCount};
     use crate::palette::Palette;
     use crate::{AppSpace, DialogKind};
@@ -407,6 +432,14 @@ mod tests {
         let tag = dialog_meta(&DialogKind::NewTag, AppSpace::Gallery);
         assert_eq!(tag.subtitle, "将添加到当前图库标签列表");
         assert_eq!(tag.input_icon, Some(gpui_kit::assets::IconName::Hash));
+        let blank_parent = dialog_meta(
+            &DialogKind::NewFolder {
+                parent: Some("p".into()),
+                parent_name: Some("   ".into()),
+            },
+            AppSpace::Gallery,
+        );
+        assert_eq!(blank_parent.subtitle, "位于「当前文件夹」下");
     }
 
     #[::core::prelude::v1::test]
@@ -450,6 +483,9 @@ mod tests {
         let same = dialog_validate(&rename, "机械", &folders, &tags, AppSpace::Gallery);
         assert!(!same.can_confirm);
         assert!(same.error.is_none());
+        let same_spaced = dialog_validate(&rename, "  机械  ", &folders, &tags, AppSpace::Gallery);
+        assert!(!same_spaced.can_confirm, "首尾空格仍应视为保持原名");
+        assert!(same_spaced.error.is_none());
         let renamed = dialog_validate(&rename, "灵感", &folders, &tags, AppSpace::Gallery);
         assert!(renamed.can_confirm, "根目录已有同名，但父目录不同应允许");
         let sibling_dup = dialog_validate(&rename, "机械 2", &folders, &tags, AppSpace::Gallery);
@@ -470,10 +506,47 @@ mod tests {
         let result = dialog_validate(&kind, "  #待读  ", &folders, &tags, AppSpace::Gallery);
         assert!(!result.can_confirm);
         assert_eq!(result.error.as_deref(), Some("标签「#待读」已存在"));
-        let fresh = dialog_validate(&kind, "  ##新标签  ", &folders, &tags, AppSpace::Clips);
+        let fresh = dialog_validate(&kind, "  ## #新标签  ", &folders, &tags, AppSpace::Clips);
         assert!(fresh.can_confirm);
         assert_eq!(fresh.value, "新标签");
         assert!(!dialog_validate(&kind, " # ", &folders, &tags, AppSpace::Clips).can_confirm);
+        let bypass = dialog_validate(
+            &kind,
+            "## #foo",
+            &folders,
+            &[tag("foo")],
+            AppSpace::Clips,
+        );
+        assert!(!bypass.can_confirm, "连续 # 与空格不能绕过查重");
+        assert_eq!(bypass.error.as_deref(), Some("标签「#foo」已存在"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn closing_dialog_rejects_resubmit() {
+        let folders = vec![folder("root", "灵感", None)];
+        let tags = vec![tag("待读")];
+        let kind = DialogKind::NewFolder {
+            parent: None,
+            parent_name: None,
+        };
+        let open = dialog_validate_for_state(
+            &kind,
+            "回车唯一性验证",
+            &folders,
+            &tags,
+            AppSpace::Gallery,
+            false,
+        );
+        assert!(open.can_confirm);
+        let closed = dialog_validate_for_state(
+            &kind,
+            "回车唯一性验证",
+            &folders,
+            &tags,
+            AppSpace::Gallery,
+            true,
+        );
+        assert!(!closed.can_confirm, "closing 后第二次提交必须被丢弃");
     }
 
     #[::core::prelude::v1::test]

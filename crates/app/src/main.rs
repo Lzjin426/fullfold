@@ -387,6 +387,9 @@ pub(crate) struct DialogState {
     /// 用于实时刷新清空按钮、禁用态与内联报错。
     pub _observe: Option<Subscription>,
     pub input_focused: bool,
+    /// IME 组合态下按下的 Esc/Enter 已由 InputState 消费；键事件层只清标记，
+    /// 不再关窗或提交，避免选词时误关弹窗/误建文件夹。
+    pub ime_key_consumed: Rc<Cell<bool>>,
     pub anim: Spring,
     pub closing: bool,
 }
@@ -5208,6 +5211,29 @@ impl AppView {
 
         // 3. 对话框（含确认弹窗与输入弹窗）
         if self.dialog.is_some() {
+            if let Some(d) = &self.dialog {
+                if d.closing || d.ime_key_consumed.replace(false) {
+                    return;
+                }
+                if d.input
+                    .as_ref()
+                    .map(|input| input.read(cx).is_composing())
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+            // 只接受无修饰键的单击 Enter/Esc；带修饰键交给输入组件或系统。
+            let dialog_key = matches!(key, "escape" | "enter" | "return");
+            if dialog_key
+                && (ev.is_held
+                    || mods.shift
+                    || mods.control
+                    || mods.platform
+                    || mods.alt)
+            {
+                return;
+            }
             match key {
                 "escape" => {
                     self.cancel_dialog(cx);

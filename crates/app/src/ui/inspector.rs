@@ -19,7 +19,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::process::Command;
+use std::rc::Rc;
 use std::time::Instant;
 
 fn open_url_in_browser(url: &str) {
@@ -1621,7 +1623,6 @@ impl AppView {
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, _, cx| {
             match ev {
-                InputEvent::PressEnter { .. } => this.confirm_dialog(cx),
                 InputEvent::Focus => {
                     if let Some(d) = &mut this.dialog {
                         d.input_focused = true;
@@ -1649,6 +1650,7 @@ impl AppView {
             _sub: Some(sub),
             _observe: Some(observe),
             input_focused: true,
+            ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
         });
@@ -1671,7 +1673,6 @@ impl AppView {
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, _, cx| {
             match ev {
-                InputEvent::PressEnter { .. } => this.confirm_dialog(cx),
                 InputEvent::Focus => {
                     if let Some(d) = &mut this.dialog {
                         d.input_focused = true;
@@ -1699,6 +1700,7 @@ impl AppView {
             _sub: Some(sub),
             _observe: Some(observe),
             input_focused: true,
+            ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
         });
@@ -1720,6 +1722,7 @@ impl AppView {
             _sub: None,
             _observe: None,
             input_focused: false,
+            ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
         });
@@ -1735,7 +1738,6 @@ impl AppView {
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
             match ev {
-                InputEvent::PressEnter { .. } => this.confirm_dialog(cx),
                 InputEvent::Focus => {
                     if let Some(d) = &mut this.dialog {
                         d.input_focused = true;
@@ -1760,6 +1762,7 @@ impl AppView {
             _sub: Some(sub),
             _observe: Some(observe),
             input_focused: true,
+            ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
         });
@@ -1776,6 +1779,7 @@ impl AppView {
             _sub: None,
             _observe: None,
             input_focused: false,
+            ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
         });
@@ -1792,6 +1796,7 @@ impl AppView {
             _sub: None,
             _observe: None,
             input_focused: false,
+            ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
         });
@@ -1811,6 +1816,7 @@ impl AppView {
             _sub: None,
             _observe: None,
             input_focused: false,
+            ime_key_consumed: Rc::new(Cell::new(false)),
             anim,
             closing: false,
         });
@@ -1831,6 +1837,11 @@ impl AppView {
 
     pub(crate) fn confirm_dialog(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.dialog else { return };
+        // 关闭动画已经开始：重复按键或点击即使同帧到达，也只允许第一次提交，
+        // 第二次直接丢弃，避免后端建出两个同名文件夹。
+        if d.closing {
+            return;
+        }
         let validation = self.dialog_validation(cx);
         // 空输入、重名、含斜杠或保持原名：Enter/点击都不关闭弹窗。
         if !validation.can_confirm {
