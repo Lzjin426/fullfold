@@ -60,7 +60,7 @@ impl Edition {
         }
     }
 
-    /// 系统身份：macOS Bundle ID 与 Windows AppUserModelID 都用它。
+    /// 系统身份：macOS Bundle ID；开发版在 Windows 也用它作为显式 AppUserModelID。
     ///
     /// 两个身份不同，系统才会把开发版当成另一个应用：不会激活/复用已安装的正式版，
     /// 通知与任务栏分组也各归各的。
@@ -69,6 +69,15 @@ impl Edition {
             Edition::Release => "com.lzjin.fullfold",
             Edition::Dev => "com.lzjin.fullfold.dev",
         }
+    }
+
+    /// 是否向系统设置显式 AppUserModelID（Windows `SetCurrentProcessExplicitAppUserModelID`）。
+    ///
+    /// **只有开发版设置。** 正式版保持系统按 exe 路径推导的隐式身份，与安装器
+    /// （`packaging/windows/fullfold.iss`）未写 `System.AppUserModel.ID` 的快捷方式一致，
+    /// 避免已固定任务栏的用户出现重复图标；本应用也没有用系统通知，设置显式 AUMID 无收益。
+    pub const fn sets_explicit_aumid(self) -> bool {
+        self.is_dev()
     }
 
     /// 设置目录名。两种身份**共用** `fullfold`，开发版不隔离配置与图库。
@@ -136,11 +145,6 @@ pub fn current() -> Edition {
     )
 }
 
-/// 本次进程是否开发版。
-pub fn is_dev() -> bool {
-    current().is_dev()
-}
-
 /// 本地桥实际使用的端口段：`FULLFOLD_BRIDGE_PORTS=起点-终点` 优先，否则按身份默认。
 pub fn bridge_port_range() -> (u16, u16) {
     std::env::var(BRIDGE_PORTS_ENV)
@@ -195,6 +199,14 @@ mod tests {
         // 用户明确要求：开发版与正式版共用配置目录与图库，只有身份/端口/更新策略不同。
         assert_eq!(Edition::Dev.settings_dir(), Edition::Release.settings_dir());
         assert_eq!(Edition::Dev.settings_dir(), "fullfold");
+    }
+
+    #[test]
+    fn only_dev_sets_an_explicit_windows_app_id() {
+        // 正式版必须保持系统按 exe 路径推导的隐式身份：安装器快捷方式没写 AppUserModelID，
+        // 显式 AUMID 会让已固定任务栏的用户出现重复图标；开发版才需要独立身份。
+        assert!(Edition::Dev.sets_explicit_aumid());
+        assert!(!Edition::Release.sets_explicit_aumid());
     }
 
     #[test]

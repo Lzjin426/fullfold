@@ -6631,9 +6631,12 @@ fn main() {
 
     app.run(move |cx| {
         gpui_kit::init(cx);
-        // 进程级身份：Windows AppUserModelID（任务栏/通知）与系统通知显示名；
-        // macOS 走 Info.plist 的 Bundle ID，这里是无操作。
-        cx.set_app_identity(edition.bundle_id(), edition.app_name());
+        // 进程级身份：只有开发版设置显式 AppUserModelID（Windows 任务栏/通知）；
+        // 正式版保持系统按 exe 路径推导的隐式身份，与安装器快捷方式一致，避免固定任务栏后出现双图标。
+        // macOS 的 Bundle ID 来自 Info.plist，这一步本来就是无操作。
+        if edition.sets_explicit_aumid() {
+            cx.set_app_identity(edition.bundle_id(), edition.app_name());
+        }
         // KaTeX 字体只注册一次；正文公式排版依赖它。
         math::load_fonts(cx);
         apply_theme(ThemePref::Light, cx);
