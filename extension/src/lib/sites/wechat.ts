@@ -575,6 +575,110 @@ export interface WechatLongContent {
   images: string[];
 }
 
+/** 秀米/135 常见假标题：序号装饰块（01 / 1. / 一、）或大字号加粗短行。 */
+const WECHAT_HEADING_NUMBER_RE =
+  /^\s*(?:\d{1,4}\s*[.、]?|[一二三四五六七八九十百]{1,5}\s*[、.]?|第[一二三四五六七八九十百]+[章节])\s*$/;
+
+function hasVisualMedia(el: Element): boolean {
+  return Boolean(el.querySelector('img,picture,video,svg,canvas,[style*="background-image"]'));
+}
+
+function cleanHeadingText(el: Element): string {
+  return textOf(el).replace(/\s+/g, ' ').trim();
+}
+
+function isShortHeadingText(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 28 &&
+    !/[\n。！？!?；;]/.test(value) &&
+    !/^[-*+]\s/.test(value)
+  );
+}
+
+function canBeFakeHeading(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (/^h[1-6]$/.test(tag)) return false;
+  if (/^(ul|ol|li|table|tbody|tr|td|th|figure|pre|code|blockquote)$/.test(tag)) return false;
+  if (hasVisualMedia(el)) return false;
+  return true;
+}
+
+function makeWechatHeading(doc: Document, text: string): HTMLElement {
+  const h2 = doc.createElement('h2');
+  h2.textContent = text;
+  h2.setAttribute('data-fullfold-wechat-heading', '1');
+  return h2;
+}
+
+/**
+ * 把公众号排版器拆成两个横排装饰块的假标题还原成正规 h2。
+ *
+ * 只处理短文本、无图片的容器；长句、句号/问号结尾、正规标题与列表一律不动。
+ * 返回实际还原数量，便于单测与后续排查。
+ */
+export function restoreWechatFakeHeadings(content: Element): number {
+  const doc = content.ownerDocument;
+  if (!doc) return 0;
+  let restored = 0;
+
+  // 第一层：同一行容器里「序号块 + 短标题块」，直接合成 h2。
+  for (const row of Array.from(content.querySelectorAll('section,div,p'))) {
+    if (!row.isConnected || !canBeFakeHeading(row)) continue;
+    const children = Array.from(row.children).filter(
+      (child) => !/^(br|hr|script|style|noscript)$/i.test(child.tagName),
+    );
+    if (children.length < 2 || children.length > 3) continue;
+    const number = cleanHeadingText(children[0]!);
+    const title = cleanHeadingText(children[1]!);
+    if (!WECHAT_HEADING_NUMBER_RE.test(number) || !isShortHeadingText(title)) continue;
+    if (hasVisualMedia(children[0]!) || hasVisualMedia(children[1]!)) continue;
+    const combined = `${number} ${title}`;
+    const rowText = cleanHeadingText(row);
+    if (rowText.replace(/\s+/g, '') !== combined.replace(/\s+/g, '')) continue;
+    row.replaceWith(makeWechatHeading(doc, combined));
+    restored += 1;
+  }
+
+  // 第二层：排版器把序号和标题拆成相邻兄弟块；也兜住只有短标题的横排模板。
+  for (const el of Array.from(content.querySelectorAll('p,div,section,span'))) {
+    if (!canBeFakeHeading(el) || !el.isConnected) continue;
+    const number = cleanHeadingText(el);
+    if (!WECHAT_HEADING_NUMBER_RE.test(number)) continue;
+    let next = el.nextElementSibling;
+    while (next && /^(br|hr|script|style|noscript)$/i.test(next.tagName)) {
+      next = next.nextElementSibling;
+    }
+    if (!next || !canBeFakeHeading(next)) continue;
+    const title = cleanHeadingText(next);
+    if (!isShortHeadingText(title) || hasVisualMedia(next)) continue;
+    el.replaceWith(makeWechatHeading(doc, `${number} ${title}`));
+    next.remove();
+    restored += 1;
+  }
+
+  // 第三层：明显大字号/加粗的独立短行，或排版器自带 title/heading 标记。
+  for (const el of Array.from(content.querySelectorAll('p,div,section,article'))) {
+    if (!canBeFakeHeading(el) || !el.isConnected) continue;
+    const value = cleanHeadingText(el);
+    if (!isShortHeadingText(value) || value.length > 32) continue;
+    if (el.querySelector('p,div,section,article,ul,ol,li,table,pre,blockquote')) continue;
+    const style = (el.getAttribute('style') ?? '').toLowerCase();
+    const className = `${el.getAttribute('class') ?? ''} ${el.id}`.toLowerCase();
+    const fontSize = Number.parseFloat(/font-size\s*:\s*([\d.]+)px/.exec(style)?.[1] ?? '0');
+    const bold = /font-weight\s*:\s*(?:bold|[6-9]00)/.test(style) || Boolean(el.querySelector('strong,b'));
+    const hinted = /(?:^|[-_\s])(?:title|heading|subtitle)(?:$|[-_\s])/i.test(className);
+    if (!hinted && !(fontSize >= 18 && bold)) continue;
+    // 只保留短标题本身；不要把带多段文字的外层容器整块转成标题。
+    const h2 = makeWechatHeading(doc, value);
+    h2.innerHTML = el.innerHTML;
+    el.replaceWith(h2);
+    restored += 1;
+  }
+
+  return restored;
+}
+
 /** `#js_content` → 干净 Markdown + 正文 HTML + 高清正文图（文档顺序）。 */
 export function wechatLongContent(doc: Document, pageUrl: string): WechatLongContent {
   const base = baseOf(doc, pageUrl);
@@ -586,6 +690,7 @@ export function wechatLongContent(doc: Document, pageUrl: string): WechatLongCon
   unhideWechatElement(content);
   removeNoise(content);
   stripCodeLineNumbers(content);
+  restoreWechatFakeHeadings(content);
   hydrateImages(content, base);
   replaceMediaCards(content, cleanWechatUrl(pageUrl));
 

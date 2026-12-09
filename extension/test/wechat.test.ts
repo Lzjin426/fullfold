@@ -6,6 +6,7 @@ import {
   wechatArticleKey,
   wechatArticleMeta,
   wechatIdentityMismatch,
+  wechatLongContent,
   wechatPageKind,
   wechatPicturePost,
   wechatPublishedDate,
@@ -280,6 +281,47 @@ describe('公众号整页快照', () => {
       expect(snapshot.html).not.toContain(junk);
     }
     expect(snapshot.html).not.toContain('<script');
+  });
+});
+
+describe('公众号排版器假标题', () => {
+  it('「01 现状」横排装饰块合并为单行二级标题', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <section class="fake-title"><span>01</span><span>现状</span></section>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/FakeTitle');
+    expect(content.markdown).toContain('## 01 现状');
+    expect(content.markdown).not.toContain('01\n现状');
+  });
+
+  it('大字号加粗独立短行还原为二级标题', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <p style="font-size:24px;font-weight:700">更大的标题</p>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/LargeTitle');
+    expect(content.markdown).toContain('## 更大的标题');
+  });
+
+  it('带图、长句、句号结尾、列表与正规标题都不误伤', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <section><span>02</span><span><img src="https://mmbiz.qpic.cn/a.jpg"></span></section>
+      <section><span>03</span><span>这是一段很长的正文内容，不应该被改成标题，因为它还在继续说明问题</span></section>
+      <section><span>04</span><span>句号结尾。</span></section>
+      <ul><li>05</li><li>列表项</li></ul>
+      <h2>正规标题</h2>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/NoFakeHeading');
+    expect(content.markdown).toContain('## 正规标题');
+    expect(content.markdown).not.toContain('## 02');
+    expect(content.markdown).not.toContain('## 03');
+    expect(content.markdown).not.toContain('## 04');
+    expect(content.markdown).not.toContain('## 05');
   });
 });
 
