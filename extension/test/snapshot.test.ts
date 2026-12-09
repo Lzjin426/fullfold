@@ -139,6 +139,35 @@ describe('高保真离线快照', () => {
     expect(snapshot.images).not.toContain('data:image/png;base64,AAAA');
   });
 
+  it('背景图/poster 的 HTML 与 image 清单使用同一升级后 URL', () => {
+    document.open();
+    document.write(`<html><head><base href="https://example.com/post"><style>
+      .wechat{background-image:url('https://mmbiz.qpic.cn/mmbiz_jpg/a?wx_fmt=jpeg&tp=webp')}
+      .bili{background-image:url('https://i0.hdslb.com/bfs/archive/a.jpg@100w_100h.webp')}
+      .unsplash{background-image:url('https://images.unsplash.com/photo-1?w=400&q=80&ixid=abc')}
+    </style></head><body>
+      <div class="wechat" style="width:400px;height:300px"></div>
+      <div class="bili" style="width:400px;height:300px"></div>
+      <div class="unsplash" style="width:400px;height:300px"></div>
+      <video poster="https://mmbiz.qpic.cn/mmbiz_jpg/poster?wx_fmt=jpeg&amp;tp=webp" style="width:400px;height:300px"></video>
+      <div style="background-image:url('data:image/svg+xml;base64,AAAA'),url('https://cdn.example.com/after-data.png');width:400px;height:300px"></div>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    const wechat = 'https://mmbiz.qpic.cn/mmbiz_jpg/a?wx_fmt=jpeg';
+    const bili = 'https://i0.hdslb.com/bfs/archive/a.jpg';
+    const unsplash = 'https://images.unsplash.com/photo-1?ixid=abc&q=95';
+    const poster = 'https://mmbiz.qpic.cn/mmbiz_jpg/poster?wx_fmt=jpeg';
+    expect(snapshot.images).toEqual(expect.arrayContaining([wechat, bili, unsplash, poster, 'https://cdn.example.com/after-data.png']));
+    expect(snapshot.html).toContain(`url("${wechat}")`);
+    expect(snapshot.html).toContain(`url("${bili}")`);
+    expect(snapshot.html).toContain(`url("${unsplash}")`);
+    expect(snapshot.html).toContain(`poster="${poster}"`);
+    expect(snapshot.html).not.toContain('tp=webp');
+    expect(snapshot.html).not.toContain('@100w_100h');
+    expect(snapshot.images).not.toContain('data:image/svg+xml;base64,AAAA');
+  });
+
   it('定格遮罩里的截图图不会打乱正文图片配对', () => {
     document.open();
     document.write(`<html><body>

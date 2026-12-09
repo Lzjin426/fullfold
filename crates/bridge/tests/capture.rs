@@ -131,13 +131,29 @@ fn limits_bad_json_unknown_kind_and_bad_token() {
     assert_eq!(body["error"], "too_large");
 
     let mut many = Vec::new();
-    for index in 0..=fullfold_bridge::MAX_IMAGES {
+    for index in 0..=fullfold_bridge::MAX_PAGE_IMAGES {
         many.push(json!({"url": format!("https://example.com/{index}.jpg")}));
     }
     let body = serde_json::to_vec(&json!({
         "kind": "images",
         "source": {"url": "https://example.com"},
         "images": many
+    }))
+    .unwrap();
+    let (status, body) = request(addr, "POST", "/v1/capture", Some(&token), Some(&body));
+    assert_eq!(status, 413);
+    assert_eq!(body["error"], "too_many_images");
+
+    // 文章图片上限 200：201 张返回 too_many_images，而不是沿用页面批量 50 张。
+    let mut many_article = Vec::new();
+    for index in 0..=fullfold_bridge::MAX_ARTICLE_IMAGES {
+        many_article.push(json!({"url": format!("https://example.com/{index}.jpg")}));
+    }
+    let body = serde_json::to_vec(&json!({
+        "kind": "article",
+        "source": {"url": "https://example.com"},
+        "article": {"markdown": "# x", "html": "", "text": "", "reading_min": 1},
+        "images": many_article
     }))
     .unwrap();
     let (status, body) = request(addr, "POST", "/v1/capture", Some(&token), Some(&body));

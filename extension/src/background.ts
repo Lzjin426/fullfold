@@ -188,7 +188,8 @@ async function captureVisibleFrame(sender: chrome.runtime.MessageSender): Promis
   dataUrl?: string;
 }> {
   const windowId = sender.tab?.windowId;
-  if (typeof windowId !== 'number' || !chrome.tabs?.captureVisibleTab) {
+  // 只允许当前活跃标签截图：后台标签/跨标签请求直接拒绝，避免截到别的页面。
+  if (sender.tab?.active !== true || typeof windowId !== 'number' || !chrome.tabs?.captureVisibleTab) {
     return { ok: false };
   }
   try {

@@ -577,10 +577,20 @@ export interface WechatLongContent {
 
 /** 秀米/135 常见假标题：序号装饰块（01 / 1. / 一、）或大字号加粗短行。 */
 const WECHAT_HEADING_NUMBER_RE =
-  /^\s*(?:\d{1,4}\s*[.、]?|[一二三四五六七八九十百]{1,5}\s*[、.]?|第[一二三四五六七八九十百]+[章节])\s*$/;
+  /^\s*(?:\d{1,2}\s*[.、]?|[一二三四五六七八九十百]{1,5}\s*[、.]?|第[一二三四五六七八九十百]+[章节])\s*$/;
 
+/** 标题候选人绝不能在这些块级/媒体容器内部。 */
+const FAKE_HEADING_BLOCKED_ANCESTOR =
+  'h1,h2,h3,h4,h5,h6,ul,ol,li,table,tbody,tr,td,th,blockquote,pre,code,figure';
+
+/** 自身或后代是否含真实媒体（纯 linear-gradient 装饰背景不算）。 */
 function hasVisualMedia(el: Element): boolean {
-  return Boolean(el.querySelector('img,picture,video,svg,canvas,[style*="background-image"]'));
+  if (el.querySelector('img,picture,video,svg,canvas')) return true;
+  const nodes = [el, ...Array.from(el.querySelectorAll('[style]'))];
+  return nodes.some((node) => {
+    const style = (node.getAttribute('style') ?? '').toLowerCase();
+    return style.includes('url(');
+  });
 }
 
 function cleanHeadingText(el: Element): string {
@@ -596,12 +606,40 @@ function isShortHeadingText(value: string): boolean {
   );
 }
 
+/** 纯装饰空块：没有文字、没有媒体、没有换行/分隔线（用于秀米序号+空线+标题模板）。 */
+function isDecorationEmpty(el: Element): boolean {
+  return !cleanHeadingText(el) && !hasVisualMedia(el) && !el.querySelector('br,hr');
+}
+
 function canBeFakeHeading(el: Element): boolean {
-  const tag = el.tagName.toLowerCase();
-  if (/^h[1-6]$/.test(tag)) return false;
-  if (/^(ul|ol|li|table|tbody|tr|td|th|figure|pre|code|blockquote)$/.test(tag)) return false;
+  if (el.closest(FAKE_HEADING_BLOCKED_ANCESTOR)) return false;
   if (hasVisualMedia(el)) return false;
   return true;
+}
+
+/** 只接受类名/ID 的完整 token，避免 img-title / card-subtitle 这类图注误升级。 */
+function hasFakeHeadingHint(el: Element): boolean {
+  const tokens = `${el.getAttribute('class') ?? ''} ${el.id ?? ''}`
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  return tokens.some((token) =>
+    /^(?:(?:fake|section|article)-)?title$|^heading$|^subtitle$/.test(token),
+  );
+}
+
+/** 图片/卡片图注即使字号很大也不能升级成标题。 */
+function isCaptionLike(el: Element): boolean {
+  const value = `${el.getAttribute('class') ?? ''} ${el.id ?? ''}`.toLowerCase();
+  return /(?:^|[-_\s])(?:img|image|figure|photo|card)[-_](?:title|subtitle|caption)(?:$|[-_\s])|(?:^|[-_\s])caption(?:$|[-_\s])/.test(value);
+}
+
+/** 从自身或内层单个 span/strong 里取字号，兼容排版器把字号挂在内层的情况。 */
+function headingFontSize(el: Element): number {
+  const own = Number.parseFloat(/font-size\s*:\s*([\d.]+)px/i.exec(el.getAttribute('style') ?? '')?.[1] ?? '0');
+  if (own > 0) return own;
+  const inner = el.querySelector('span,strong,b');
+  return Number.parseFloat(/font-size\s*:\s*([\d.]+)px/i.exec(inner?.getAttribute('style') ?? '')?.[1] ?? '0');
 }
 
 function makeWechatHeading(doc: Document, text: string): HTMLElement {
@@ -611,10 +649,34 @@ function makeWechatHeading(doc: Document, text: string): HTMLElement {
   return h2;
 }
 
+/** 双列数据卡/卡片网格：结构与假标题相似，必须整体排除。 */
+function isMultiColumnContainer(el: Element): boolean {
+  const className = (el.getAttribute('class') ?? '').toLowerCase();
+  const style = (el.getAttribute('style') ?? '').toLowerCase();
+  return (
+    /(?:^|[-_\s])(?:two-col|columns?|cards?|grid|flex|stats?|metrics?)(?:$|[-_\s])/.test(className) ||
+    /display\s*:\s*(?:flex|grid)|column-count|grid-template/.test(style)
+  );
+}
+
+/** 两兄弟必须独占一个块级容器，且后半段不能藏复杂块级结构。 */
+function siblingsOwnContainer(first: Element, second: Element): boolean {
+  const parent = first.parentElement;
+  if (!parent || second.parentElement !== parent) return false;
+  if (first.tagName.toLowerCase() === 'span' || second.tagName.toLowerCase() === 'span') return false;
+  if (isMultiColumnContainer(parent)) return false;
+  const siblings = Array.from(parent.children).filter(
+    (child) => !/^(br|hr|script|style|noscript)$/i.test(child.tagName) && !isDecorationEmpty(child),
+  );
+  if (siblings.length !== 2 || siblings[0] !== first || siblings[1] !== second) return false;
+  return !second.querySelector('p,div,section,article,ul,ol,li,table,pre,blockquote,figure');
+}
+
 /**
  * 把公众号排版器拆成两个横排装饰块的假标题还原成正规 h2。
  *
- * 只处理短文本、无图片的容器；长句、句号/问号结尾、正规标题与列表一律不动。
+ * 只处理短文本、无图片的容器；带图、长句、句号/问号结尾、引用、列表、
+ * 表格、双列数据卡与既有正规标题一律不动。
  * 返回实际还原数量，便于单测与后续排查。
  */
 export function restoreWechatFakeHeadings(content: Element): number {
@@ -622,13 +684,14 @@ export function restoreWechatFakeHeadings(content: Element): number {
   if (!doc) return 0;
   let restored = 0;
 
-  // 第一层：同一行容器里「序号块 + 短标题块」，直接合成 h2。
+  // 第一层：同一行容器里「序号块 + [空分隔线块] + 短标题块」，直接合成 h2。
   for (const row of Array.from(content.querySelectorAll('section,div,p'))) {
-    if (!row.isConnected || !canBeFakeHeading(row)) continue;
-    const children = Array.from(row.children).filter(
+    if (!row.isConnected || !canBeFakeHeading(row) || isMultiColumnContainer(row)) continue;
+    const rawChildren = Array.from(row.children).filter(
       (child) => !/^(br|hr|script|style|noscript)$/i.test(child.tagName),
     );
-    if (children.length < 2 || children.length > 3) continue;
+    const children = rawChildren.filter((child) => !isDecorationEmpty(child));
+    if (children.length !== 2 || rawChildren.length > 3) continue;
     const number = cleanHeadingText(children[0]!);
     const title = cleanHeadingText(children[1]!);
     if (!WECHAT_HEADING_NUMBER_RE.test(number) || !isShortHeadingText(title)) continue;
@@ -640,16 +703,14 @@ export function restoreWechatFakeHeadings(content: Element): number {
     restored += 1;
   }
 
-  // 第二层：排版器把序号和标题拆成相邻兄弟块；也兜住只有短标题的横排模板。
-  for (const el of Array.from(content.querySelectorAll('p,div,section,span'))) {
+  // 第二层：序号和标题拆成两个独占容器的相邻兄弟块；不匹配段落内普通行内 span。
+  for (const el of Array.from(content.querySelectorAll('p,div,section'))) {
     if (!canBeFakeHeading(el) || !el.isConnected) continue;
     const number = cleanHeadingText(el);
     if (!WECHAT_HEADING_NUMBER_RE.test(number)) continue;
     let next = el.nextElementSibling;
-    while (next && /^(br|hr|script|style|noscript)$/i.test(next.tagName)) {
-      next = next.nextElementSibling;
-    }
-    if (!next || !canBeFakeHeading(next)) continue;
+    while (next && isDecorationEmpty(next)) next = next.nextElementSibling;
+    if (!next || !canBeFakeHeading(next) || !siblingsOwnContainer(el, next)) continue;
     const title = cleanHeadingText(next);
     if (!isShortHeadingText(title) || hasVisualMedia(next)) continue;
     el.replaceWith(makeWechatHeading(doc, `${number} ${title}`));
@@ -657,22 +718,28 @@ export function restoreWechatFakeHeadings(content: Element): number {
     restored += 1;
   }
 
-  // 第三层：明显大字号/加粗的独立短行，或排版器自带 title/heading 标记。
+  // 第三层：明显大字号/加粗的独立短行，或排版器明确标成标题的块。
   for (const el of Array.from(content.querySelectorAll('p,div,section,article'))) {
-    if (!canBeFakeHeading(el) || !el.isConnected) continue;
+    if (!canBeFakeHeading(el) || !el.isConnected || isCaptionLike(el)) continue;
     const value = cleanHeadingText(el);
-    if (!isShortHeadingText(value) || value.length > 32) continue;
-    if (el.querySelector('p,div,section,article,ul,ol,li,table,pre,blockquote')) continue;
+    if (!isShortHeadingText(value)) continue;
+    if (el.querySelector('p,div,section,article,ul,ol,li,table,pre,blockquote,figure')) continue;
+    const meaningfulChildren = Array.from(el.children).filter(
+      (child) => !isDecorationEmpty(child) && !/^(br|span|strong|b)$/i.test(child.tagName),
+    );
+    if (meaningfulChildren.length > 0) continue;
+    const fontSize = headingFontSize(el);
     const style = (el.getAttribute('style') ?? '').toLowerCase();
-    const className = `${el.getAttribute('class') ?? ''} ${el.id}`.toLowerCase();
-    const fontSize = Number.parseFloat(/font-size\s*:\s*([\d.]+)px/.exec(style)?.[1] ?? '0');
-    const bold = /font-weight\s*:\s*(?:bold|[6-9]00)/.test(style) || Boolean(el.querySelector('strong,b'));
-    const hinted = /(?:^|[-_\s])(?:title|heading|subtitle)(?:$|[-_\s])/i.test(className);
-    if (!hinted && !(fontSize >= 18 && bold)) continue;
-    // 只保留短标题本身；不要把带多段文字的外层容器整块转成标题。
-    const h2 = makeWechatHeading(doc, value);
-    h2.innerHTML = el.innerHTML;
-    el.replaceWith(h2);
+    const innerStyle = (
+      el.querySelector('span,strong,b')?.getAttribute('style') ?? ''
+    ).toLowerCase();
+    const bold =
+      /font-weight\s*:\s*(?:bold|[6-9]00)/.test(style) ||
+      /font-weight\s*:\s*(?:bold|[6-9]00)/.test(innerStyle) ||
+      Boolean(el.querySelector('strong,b'));
+    if (!hasFakeHeadingHint(el) && !(fontSize >= 18 && bold)) continue;
+    // 纯单行文本：不要 innerHTML/<br>，否则标题会被拆成多行。
+    el.replaceWith(makeWechatHeading(doc, value));
     restored += 1;
   }
 

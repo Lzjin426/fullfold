@@ -227,10 +227,13 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn local_image(&self, value: &str) -> Option<String> {
-        // 序列化 HTML 里的 `&amp;` 必须按浏览器规则先解码，否则带多个查询参数的
-        // 图床地址（微信/X/CDN 签名）永远匹配不上 mapping 里的原始 URL。
+        // 序列化 HTML 里的 `&amp;` / `&quot;` 必须按浏览器规则先解码：
+        // 内联 style 经 outerHTML 序列化后是 `url(&quot;https://…&quot;)`，
+        // 若不还原引号，key 会多出一对字面引号而全部 miss。CSS `url()` 里的
+        // 引号本身不属于地址，解码后还要再剥一层。
         let decoded = decode_entities(value);
-        for candidate in [decoded.as_str(), value] {
+        let unquoted = strip_css_quotes(&decoded);
+        for candidate in [unquoted.as_str(), decoded.as_str(), value] {
             let resolved = resolve_url(self.base, candidate);
             let normalized = normalize_url(Some(candidate));
             let hit = self
@@ -303,6 +306,20 @@ impl Ctx<'_> {
         out.push_str(&css[cursor..]);
         changed.then_some(out)
     }
+}
+
+/// 去掉 CSS `url()` 值两端可能残留的引号（含实体解码后的引号）。
+fn strip_css_quotes(value: &str) -> String {
+    let trimmed = value.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 {
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            return trimmed[1..trimmed.len() - 1].trim().to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 /// HTML 实体解码：命名实体、十进制与十六进制数字实体。
@@ -815,6 +832,25 @@ body { margin: 0; font-family: "Noto Serif SC", serif; }
         assert!(out.contains("say \"hi\"") || out.contains("say &quot;hi&quot;"));
         assert!(out.contains("保留 &amp; 实体"));
         assert!(out.ends_with("</div>"));
+    }
+
+    #[test]
+    fn decodes_entity_quotes_and_ampersands_in_serialized_inline_styles() {
+        // 浏览器 `outerHTML` 对属性里的双引号会序列化成 `&quot;`，查询参数里的
+        // `&` 会变成 `&amp;`；这正是扩展上传的真实形态。
+        let html = r#"<!doctype html><html><body>
+<div style="background-image: url(&quot;https://cdn.example/bg.jpg?x=1&amp;y=2&quot;);width:20px;height:20px"></div>
+</body></html>"#;
+        let out = sanitize(
+            html,
+            "https://example.com/post",
+            &map(&[(
+                "https://cdn.example/bg.jpg?x=1&y=2",
+                "files/inline/bg.jpg",
+            )]),
+        );
+        assert!(out.contains(r#"url("inline/bg.jpg")"#), "{out}");
+        assert!(!out.contains("cdn.example/bg.jpg"), "{out}");
     }
 
     #[test]

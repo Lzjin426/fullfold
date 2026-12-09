@@ -233,6 +233,23 @@ function collectImages(root: Element, baseUrl: string): XImage[] {
   return out;
 }
 
+/** X 的媒体查看页：/…/status/123/photo/1、/…/article/.../media/1。 */
+function isXMediaViewerUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const url = new URL(raw, 'https://x.com');
+    const host = url.hostname.toLowerCase();
+    if (!X_HOSTS.has(host)) return false;
+    return /\/status\/\d+\/photo\/\d+/.test(url.pathname) || /\/articles?\/[^/]+\/media\/\d+/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function anchorWrapsMediaImage(anchor: Element): boolean {
+  return Array.from(anchor.querySelectorAll('img')).some(isTweetMediaImage);
+}
+
 /**
  * 把一段富文本节点转成行内 Markdown（保留加粗、斜体、代码、删除线与链接）。
  * 正文媒体图由块级逻辑单独输出，这里返回空串，避免每张图上方多出一段 `Image` 文字。
@@ -269,6 +286,9 @@ export function inlineMarkdown(root: Element, baseUrl: string): string {
       case 'a': {
         const href = absolutize(el.getAttribute('href'), baseUrl);
         if (!href) return inner;
+        const hasText = (el.textContent ?? '').trim().length > 0;
+        // X 的 `<a><img></a>` 媒体壳与 /photo、/media 查看页不能生成 `[href](href)`。
+        if (!hasText && (isXMediaViewerUrl(href) || anchorWrapsMediaImage(el))) return '';
         const label = inner.trim() || href;
         // X 会把长链接截断成 `t.co/…` 或 `example.com/…`，这里用真实地址做标签更可读。
         const display = /…$/.test(label) || label === '…' ? href : label;
@@ -752,12 +772,14 @@ function articleBlockMarkdown(block: Element, baseUrl: string): string {
 }
 
 const X_MEDIA_TEXT_RE =
-  /(?:https?:\/\/)?(?:pbs\.twimg\.com|video\.twimg\.com)\/(?:media|card_img|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)\/[^\s<>"')\]]+/gi;
+  /(?:https?:\/\/)?(?:(?:pbs|video)\.twimg\.com\/(?:media|card_img|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)\/|pic\.(?:x|twitter)\.com\/)[^\s<>"')\]]+/gi;
+const X_MEDIA_VIEW_TEXT_RE =
+  /(?:https?:\/\/)?(?:(?:www|mobile)\.)?(?:x|twitter)\.com\/[^\s<>"')\]]+\/(?:status\/\d+\/photo\/\d+|articles?\/[^/\s]+\/media\/\d+)[^\s<>"')\]]*/gi;
 
 function isXMediaText(value: string): boolean {
   const text = value.trim();
   X_MEDIA_TEXT_RE.lastIndex = 0;
-  return text.length > 0 && (X_MEDIA_TEXT_RE.test(text) || /^(?:https?:\/\/)?(?:pbs|video)\.twimg\.com\//i.test(text));
+  return text.length > 0 && (X_MEDIA_TEXT_RE.test(text) || /^(?:https?:\/\/)?(?:pbs|video)\.twimg\.com\//i.test(text) || /^(?:https?:\/\/)?pic\.(?:x|twitter)\.com\//i.test(text));
 }
 
 function restorePlaceholders(text: string, parts: string[]): string {
@@ -780,20 +802,23 @@ export function stripNakedXMediaUrls(markdown: string): string {
     return token;
   };
 
+  // 代码块与行内代码优先保护：里面缩进/示例 URL 必须逐字保留。
+  let text = markdown.replace(/```[\s\S]*?```|`[^`\n]*`/g, (match) => protect(match));
   // 真实插图优先保护，避免把图片地址当裸文本删掉。
-  let text = markdown.replace(/!\[[^\]]*\]\((?:[^()]|\([^)]*\))*\)/g, (match) => protect(match));
+  text = text.replace(/!\[[^\]]*\]\((?:[^()]|\([^)]*\))*\)/g, (match) => protect(match));
   // 普通链接：媒体 URL 作为链接文字时视为重复媒体链接，整条删除；其它链接保护。
   text = text.replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (match, label: string, href: string) => {
-    if (isXMediaText(href) && (!label.trim() || isXMediaText(label) || /^(?:image|图片)$/i.test(label.trim()))) {
+    const mediaHref = isXMediaText(href) || isXMediaViewerUrl(href);
+    if (mediaHref && (!label.trim() || isXMediaText(label) || /^(?:image|图片)$/i.test(label.trim()))) {
       return '';
     }
     return protect(match);
   });
-  text = text.replace(X_MEDIA_TEXT_RE, '');
+  text = text.replace(X_MEDIA_TEXT_RE, '').replace(X_MEDIA_VIEW_TEXT_RE, '');
   text = restorePlaceholders(text, protectedParts);
   return text
+    // 只清理删除 URL 后留下的行尾空白；绝不删除行首缩进（代码块/引用可能依赖）。
     .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

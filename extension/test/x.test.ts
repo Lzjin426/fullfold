@@ -12,6 +12,7 @@ import {
   isXUrl,
   mergeXThread,
   orderXThread,
+  parseXArticle,
   parseXTweet,
   renderXThread,
   shouldStopXScroll,
@@ -949,5 +950,51 @@ describe('X 文章视频范围', () => {
       'https://video.twimg.com/main.mp4',
       'https://video.twimg.com/selected.mp4',
     ]);
+  });
+});
+
+describe('X 长文章：裸媒体链接清理的 B6 回归', () => {
+  it('保护围栏代码块与行内代码的缩进和示例媒体 URL', () => {
+    const input = [
+      '```bash',
+      '  fullfold image https://pbs.twimg.com/media/Example?format=jpg',
+      '  echo "  keep indent"',
+      '```',
+      '',
+      '正文里的裸链：https://pbs.twimg.com/media/Naked?format=jpg',
+      '',
+      '行内示例 `https://pbs.twimg.com/media/InlineCode?format=jpg` 应保留。',
+    ].join('\n');
+    const out = stripNakedXMediaUrls(input);
+    expect(out).toContain('  fullfold image https://pbs.twimg.com/media/Example?format=jpg');
+    expect(out).toContain('  echo "  keep indent"');
+    expect(out).toContain('`https://pbs.twimg.com/media/InlineCode?format=jpg`');
+    expect(out).not.toContain('Naked?format=jpg');
+  });
+
+  it('parseXArticle 不把 <a><img></a> 媒体壳写成重复链接，并保留代码缩进', () => {
+    const doc = parse(`
+      <div data-testid="twitterArticleReadView">
+        <h1 data-testid="twitter-article-title">代码与图片</h1>
+        <div data-testid="longformRichTextComponent">
+          <pre><code class="language-ts">function demo() {
+    const url = "https://pbs.twimg.com/media/CodeExample?format=jpg";
+    return url;
+  }</code></pre>
+          <div data-block="true">
+            <a href="/alice/article/42/media/1"><img src="https://pbs.twimg.com/media/Real?format=jpg&amp;name=small" alt="正文图"></a>
+          </div>
+          <div data-block="true">
+            <a href="https://x.com/alice/status/123/photo/1"><img src="https://pbs.twimg.com/media/Second?format=jpg&amp;name=small" alt="第二张"></a>
+          </div>
+        </div>
+      </div>`);
+    const article = parseXArticle(doc, 'https://x.com/alice/article/42')!;
+    expect(article.markdown).toContain('    const url = "https://pbs.twimg.com/media/CodeExample?format=jpg";');
+    expect(article.markdown).toContain('![正文图](https://pbs.twimg.com/media/Real?format=jpg&name=orig)');
+    expect(article.markdown).toContain('![第二张](https://pbs.twimg.com/media/Second?format=jpg&name=orig)');
+    expect(article.markdown).not.toContain('](https://x.com/alice/article/42/media/1)');
+    expect(article.markdown).not.toContain('](https://x.com/alice/status/123/photo/1)');
+    expect(article.images).toHaveLength(2);
   });
 });

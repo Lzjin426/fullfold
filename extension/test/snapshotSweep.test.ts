@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  freezeViewport,
   needsSnapshotSweep,
   SWEEP_OVERLAY_ATTR,
   warmPageForSnapshot,
@@ -169,6 +170,58 @@ describe('快照扫页', () => {
       expect(document.querySelector(`[${SWEEP_OVERLAY_ATTR}]`)).toBeNull();
     } finally {
       restore();
+    }
+  });
+});
+
+describe('快照扫页：B4 防护', () => {
+  it('扫页期间强制瞬时滚动，finally 恢复 scrollBehavior', async () => {
+    document.body.innerHTML = '<div style="height:1200px">内容</div>';
+    document.documentElement.style.scrollBehavior = 'smooth';
+    const restore = pageHeight(1400);
+    try {
+      const win = fakeWindow(0);
+      await warmPageForSnapshot(document, win as unknown as Window, {}, {
+        captureVisible: async () => 'data:image/png;base64,AAAA',
+        sleep: async () => undefined,
+      });
+      expect(document.documentElement.style.scrollBehavior).toBe('smooth');
+    } finally {
+      document.documentElement.style.scrollBehavior = '';
+      restore();
+    }
+  });
+
+  it('主文档不移动时早停，不空转 40 步', async () => {
+    document.body.innerHTML = '<div style="height:1200px">内容</div>';
+    const restore = pageHeight(1400);
+    try {
+      const win = fakeWindow(0);
+      win.scrollTo = () => undefined; // overflow:hidden / 内滚容器：scrollY 始终不变
+      const result = await warmPageForSnapshot(document, win as unknown as Window, { maxSteps: 40 }, {
+        captureVisible: async () => null,
+        sleep: async () => undefined,
+      });
+      expect(result.stoppedBy).toBe('stalled');
+      expect(result.steps).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('降级遮罩用 Shadow DOM，克隆不带 id 与音视频', () => {
+    document.body.innerHTML = '<div id="dup"><video autoplay src="https://example.com/v.mp4"></video><audio></audio><p id="copy">内容</p></div>';
+    const host = freezeViewport(document, null);
+    try {
+      expect(host).not.toBeNull();
+      const shadow = host?.shadowRoot;
+      expect(shadow).not.toBeNull();
+      expect(shadow?.querySelector('video')).toBeNull();
+      expect(shadow?.querySelector('audio')).toBeNull();
+      expect(shadow?.querySelector('[id]')).toBeNull();
+      expect(document.querySelectorAll('#dup')).toHaveLength(1);
+    } finally {
+      host?.remove();
     }
   });
 });

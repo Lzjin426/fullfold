@@ -35,7 +35,7 @@ export interface SnapshotSweepResult {
   steps: number;
   overlay: boolean;
   captured: boolean;
-  stoppedBy: 'short' | 'bottom' | 'steps' | 'duration' | 'height' | 'error';
+  stoppedBy: 'short' | 'bottom' | 'steps' | 'duration' | 'height' | 'stalled' | 'error';
 }
 
 const DEFAULT_OPTIONS: Required<SnapshotSweepOptions> = {
@@ -81,19 +81,28 @@ async function requestVisibleFrame(): Promise<string | null> {
   }
 }
 
-/** 生成固定遮罩。优先用截图；截图不可用时用当前 body 克隆兜底。 */
+/**
+ * 生成固定遮罩。优先用截图；截图不可用时用 Shadow DOM 隔离的当前画面兜底，
+ * 绝不把整页 body 克隆挂到活文档（避免重复 id、双 body、音视频二次播放）。
+ */
 export function freezeViewport(doc: Document, frameUrl: string | null): HTMLElement | null {
   try {
+    const win = viewOf(doc);
     const overlay = doc.createElement('div');
     overlay.setAttribute(SWEEP_OVERLAY_ATTR, '1');
     overlay.setAttribute('aria-hidden', 'true');
+    const bodyBg = win && doc.body ? win.getComputedStyle(doc.body).backgroundColor : '';
+    const htmlBg = win && doc.documentElement ? win.getComputedStyle(doc.documentElement).backgroundColor : '';
+    const opaque = (value: string): boolean => Boolean(value) && value !== 'transparent' && value !== 'rgba(0, 0, 0, 0)';
     overlay.style.cssText = [
       'position:fixed',
       'inset:0',
       'z-index:' + MAX_Z_INDEX,
-      'pointer-events:auto','cursor:progress','touch-action:none',
+      'pointer-events:auto',
+      'cursor:progress',
+      'touch-action:none',
       'overflow:hidden',
-      'background:transparent',
+      `background:${opaque(bodyBg) ? bodyBg : opaque(htmlBg) ? htmlBg : '#fff'}`,
     ].join(';');
 
     if (frameUrl) {
@@ -104,23 +113,27 @@ export function freezeViewport(doc: Document, frameUrl: string | null): HTMLElem
         'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block';
       overlay.appendChild(image);
     } else if (doc.body) {
-      const win = viewOf(doc);
       const clone = doc.body.cloneNode(true) as HTMLElement;
+      const shadow = overlay.attachShadow({ mode: 'open' });
+      const shadowBody = doc.createElement('div');
+      shadowBody.style.cssText = 'position:absolute;inset:0;overflow:hidden;margin:0;pointer-events:none';
       clone.setAttribute('aria-hidden', 'true');
-      for (const node of Array.from(clone.querySelectorAll('script,link,iframe,object,embed'))) {
+      // 所有游标/脚本/媒体都剔除，避免自动播放、重复 id 与事件副作用。
+      for (const node of Array.from(
+        clone.querySelectorAll('script,link,iframe,object,embed,video,audio,canvas,source,track,noscript'),
+      )) {
         node.remove();
       }
+      clone.removeAttribute('id');
+      for (const node of Array.from(clone.querySelectorAll('[id]'))) node.removeAttribute('id');
       clone.style.position = 'absolute';
       clone.style.left = `-${win?.scrollX || 0}px`;
       clone.style.top = `-${win?.scrollY || 0}px`;
       clone.style.width = `${Math.max(1, doc.documentElement?.clientWidth || 800)}px`;
       clone.style.margin = '0';
       clone.style.pointerEvents = 'none';
-      overlay.appendChild(clone);
-      const background = win ? win.getComputedStyle(doc.body).backgroundColor : '';
-      if (background && background !== 'rgba(0, 0, 0, 0)') {
-        overlay.style.background = background;
-      }
+      shadowBody.appendChild(clone);
+      shadow.appendChild(shadowBody);
     } else {
       return null;
     }
@@ -128,6 +141,20 @@ export function freezeViewport(doc: Document, frameUrl: string | null): HTMLElem
     return overlay;
   } catch {
     return null;
+  }
+}
+
+/** 等遮罩里的截图真正解码完再开始滚动，避免第一帧还是空白。 */
+async function waitForOverlayReady(overlay: HTMLElement | null, timeoutMs = 160): Promise<void> {
+  const image = overlay?.querySelector('img');
+  if (!image) return;
+  try {
+    await Promise.race([
+      image.decode().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  } catch {
+    // 截图解码失败也继续扫页；遮罩不阻断保存。
   }
 }
 
@@ -172,8 +199,12 @@ export async function warmPageForSnapshot(
   let overlay: HTMLElement | null = null;
   let captured = false;
   let stoppedBy: SnapshotSweepResult['stoppedBy'] = 'bottom';
+  const rootStyle = doc.documentElement?.style;
+  const previousScrollBehavior = rootStyle?.scrollBehavior ?? '';
 
   try {
+    // smooth 滚动会让用户看到回滚动画：扫页期间强制瞬时，finally 还原。
+    if (rootStyle) rootStyle.scrollBehavior = 'auto';
     let frame: string | null = null;
     try {
       frame = deps.captureVisible ? await deps.captureVisible() : await requestVisibleFrame();
@@ -182,6 +213,7 @@ export async function warmPageForSnapshot(
     }
     captured = Boolean(frame);
     overlay = freezeViewport(doc, frame);
+    await waitForOverlayReady(overlay);
 
     while (steps < cfg.maxSteps) {
       if (now() - started >= cfg.maxDurationMs) {
@@ -200,26 +232,37 @@ export async function warmPageForSnapshot(
         break;
       }
       const step = Math.max(240, Math.floor(viewport * cfg.stepRatio));
-      win.scrollTo({ top: Math.min(maxY, current + step), left: originalX, behavior: 'auto' });
+      win.scrollTo({
+        top: Math.min(maxY, current + step),
+        left: originalX,
+        behavior: 'instant' as ScrollBehavior,
+      });
       steps += 1;
       await sleep(cfg.settleMs);
+      // 内滚容器 / overflow:hidden 页面不会移动主文档：连续一步没变化就早停。
+      if ((win.scrollY || 0) === current && current < maxY - 2) {
+        stoppedBy = 'stalled';
+        break;
+      }
     }
     if (steps >= cfg.maxSteps && stoppedBy === 'bottom') stoppedBy = 'steps';
     await sleep(cfg.settleMs);
   } catch {
     stoppedBy = 'error';
   } finally {
-    removeOverlay(doc, overlay);
     try {
       const maxY = Math.max(0, (doc.documentElement?.scrollHeight ?? 0) - viewport);
+      // 必须先回到原位，再撤遮罩；否则用户会看到 smooth 回滚动画。
       win.scrollTo({
         top: Math.min(originalY, maxY),
         left: originalX,
-        behavior: 'auto',
+        behavior: 'instant' as ScrollBehavior,
       });
     } catch {
       // 恢复失败只影响用户滚动位置，不能把保存也拖失败。
     }
+    if (rootStyle) rootStyle.scrollBehavior = previousScrollBehavior;
+    removeOverlay(doc, overlay);
   }
 
   return {

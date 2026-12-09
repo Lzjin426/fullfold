@@ -9,7 +9,10 @@ import type {
 import type { CollectedPageImage } from './collect';
 import type { ExtractedArticle as PageArticle } from './article';
 
-export const MAX_IMAGES_PER_CAPTURE = 200;
+export const MAX_PAGE_IMAGES = 50;
+export const MAX_ARTICLE_IMAGES = 200;
+/** @deprecated 旧名称仅用于页面批量存图；文章图片请用 MAX_ARTICLE_IMAGES。 */
+export const MAX_IMAGES_PER_CAPTURE = MAX_PAGE_IMAGES;
 export const MAX_BODY_BYTES = 64 * 1024 * 1024;
 export const MAX_MARKDOWN_BYTES = 1024 * 1024;
 export const MAX_HTML_BYTES = 16 * 1024 * 1024;
@@ -46,7 +49,7 @@ export function buildImagesPayload(
   const payload: ImagesCapturePayload = {
     kind: 'images',
     source,
-    images: images.slice(0, MAX_IMAGES_PER_CAPTURE).map((img) => ({
+    images: images.slice(0, MAX_PAGE_IMAGES).map((img) => ({
       url: img.url,
       alt: img.alt ?? '',
       caption: img.caption ?? '',
@@ -87,7 +90,7 @@ export function buildArticlePayload(
   const add = (rawUrl: string, role: ImageRole): void => {
     const hashAt = rawUrl.indexOf('#');
     const url = hashAt >= 0 ? rawUrl.slice(0, hashAt) : rawUrl;
-    if (!url || seen.has(url) || images.length >= MAX_IMAGES_PER_CAPTURE) return;
+    if (!url || seen.has(url) || images.length >= MAX_ARTICLE_IMAGES) return;
     seen.add(url);
     images.push({ url, role });
   };
@@ -147,11 +150,11 @@ function utf8Bytes(value: string): number {
 
 /** 按契约 §1.1 的限制做本地预检；返回中文错误说明，通过则返回 null。 */
 export function checkPayloadLimits(payload: CapturePayload): string | null {
-  if (
-    (payload.kind === 'images' || payload.kind === 'article') &&
-    payload.images.length > MAX_IMAGES_PER_CAPTURE
-  ) {
-    return `单次最多 ${MAX_IMAGES_PER_CAPTURE} 张图片。`;
+  if (payload.kind === 'images' && payload.images.length > MAX_PAGE_IMAGES) {
+    return `单次最多 ${MAX_PAGE_IMAGES} 张图片。`;
+  }
+  if (payload.kind === 'article' && payload.images.length > MAX_ARTICLE_IMAGES) {
+    return `单篇最多 ${MAX_ARTICLE_IMAGES} 张图片。`;
   }
   if (payload.kind === 'article') {
     if (utf8Bytes(payload.article.markdown) > MAX_MARKDOWN_BYTES) {

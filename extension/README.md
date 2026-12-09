@@ -6,7 +6,7 @@ Manifest V3 + TypeScript + Vite 的 Chrome/Edge 扩展，配合 Fullfold 桌面�
 - 右键图片「存入 Fullfold」：带页面标题、URL、alt、figure 图注、宽高。
 - 弹窗列出当前页图片：`currentSrc`、`srcset` 最大候选（含 `<picture><source>`）、
   `data-src`/`data-original` 等懒加载属性、`background-image`；打开弹窗时先自动滚一遍
-  触发懒加载，再收集；多选保存（单次上限 50 张）。
+  触发懒加载，再收集；页面批量多选保存上限 50 张，文章/整页快照内联图片上限 200 张。
 - 「保存整页文章」：用 [Defuddle](https://github.com/kepano/defuddle)（MIT，npm 依赖）
   提取正文，发送 markdown / html / text / 元数据与正文内联图片。
 - 配对：输入 6 位配对码换 token，存 `chrome.storage.local`；弹窗显示配对状态、图库名与
@@ -81,7 +81,7 @@ mock 桥会把收到的 JSON payload 打印在终端。
 
 - `test/collect.test.ts`：图片收集输出形状——`srcset` 取最大、`data-src` 优先于
   `data:` 占位、`figcaption` 作 caption、`background-image`、去重、忽略 `data:`/`blob:`。
-- `test/payload.test.ts`：载荷字段、50 张上限、大小预检、阅读时长、文章图片角色与去重。
+- `test/payload.test.ts`：载荷字段、页面 50 张/文章 200 张上限、大小预检、阅读时长、文章图片角色与去重。
 - `test/article.test.ts`：Defuddle 提取产出 markdown/html/text/元数据/内联图片。
 - `test/integration.test.ts`：对 mock 桥跑配对、单图、批量、文章、错误码、收件箱计数，
   断言并打印请求体。
@@ -95,7 +95,7 @@ mock 收到的 payload 全部符合契约。
 - 弹窗与右键/快捷键均优先在浏览器上下文内（继承用户代理、登录态与动态 `Referer`）直接拉取图片字节并转成 Base64 传给本地 Fullfold，AVIF/HEIC 自动经 `OffscreenCanvas` 转 PNG，避免桌面端直连防盗链或代理超时。
 - 支持 X / Twitter 推文与长推专用提取器、微信 `data-src` 与知乎 `data-actualsrc` 懒加载还原，其余站点走 `defuddle/node`。
 - 支持快捷键 `Alt+Shift+S` 一键剪藏、右键存图/存整页文章/存选中片段、弹窗内直接选收藏夹与打标签、桌面端未启动时暂存离线队列自动同步。
-- 本地预检：body ≤ 64MB、markdown ≤ 1MB、html ≤ 4MB、图片 ≤ 50 张。
+- 本地预检：body ≤ 64MB、markdown ≤ 1MB、html ≤ 4MB、页面批量图片 ≤ 50 张、文章图片 ≤ 200 张。
 
 ## 已知限制
 

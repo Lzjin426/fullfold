@@ -332,8 +332,11 @@ export async function extractArticleFromLiveDocumentAsync(
   const pageUrl = win.location?.href || liveDoc.URL || '';
   const siteAdapter = findAdapter(pageUrl);
   if (siteAdapter && siteAdapter.id !== 'x') {
-    // 先静默扫页触发懒加载，再让适配器在原始滚动位置生成快照。
-    await warmPageForSnapshot(liveDoc, win);
+    // 只有会生成整页快照的公众号长文需要扫页；图片帖/Unsplash/小红书/B 站不扫。
+    const probe = siteAdapter.probe(liveDoc, pageUrl, options.siteMainWorld ?? null);
+    if (siteAdapter.id === 'wechat' && probe?.pageKind === 'article') {
+      await warmPageForSnapshot(liveDoc, win);
+    }
     return siteAdapter.extractArticle(
       liveDoc,
       win,
@@ -736,7 +739,7 @@ function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: s
     const snapshot = buildSnapshotDocument(liveDoc, pageUrl);
     article.snapshotHtml = snapshot.html;
     const merged: string[] = [];
-    // 正文配图优先占用 200 张下载名额，导航/头像图不能把正文图挤掉。
+    // 正文配图优先占用 200 张文章图片名额，导航/头像图不能把正文图挤掉。
     for (const url of [...article.inlineImages, ...snapshot.images]) {
       if (url && !merged.includes(url)) merged.push(url);
     }

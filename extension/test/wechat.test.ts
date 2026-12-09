@@ -598,3 +598,61 @@ describe('小修回归', () => {
     expect(snapshot.html).toMatch(/visibility:\s*hidden/);
   });
 });
+
+describe('公众号排版器假标题：B5 防误伤', () => {
+  it('秀米「序号 + 空分隔线 + 标题」模板仍合并成单行 h2', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <section class="fake-row"><span>01</span><span class="line" style="height:2px;background:linear-gradient(#000,#fff)"></span><span>现状</span></section>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/FakeSeparator');
+    expect(content.markdown).toContain('## 01 现状');
+    expect(content.html).toContain('<h2>01 现状</h2>');
+  });
+
+  it('普通段落内的数字 span、引用、列表、表格、双列卡和既有标题都不改', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <p>今年发布了<span>12</span><span>个版本</span></p>
+      <blockquote><p>01</p><p>引用标题</p></blockquote>
+      <ul><li>02</li><li>列表标题</li></ul>
+      <table><tr><td>03</td><td>表格标题</td></tr></table>
+      <div class="two-col"><div>04</div><div>数据卡标题</div></div>
+      <h2>正规标题</h2>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/NoFakeHeading2');
+    expect(content.markdown).toContain('## 正规标题');
+    for (const text of ['## 01 引用标题', '## 02 列表标题', '## 03 表格标题', '## 04 数据卡标题']) {
+      expect(content.markdown).not.toContain(text);
+    }
+    expect(content.markdown).not.toContain('## 12 个版本');
+  });
+
+  it('只认 1–2 位序号，年份与大数字数据卡不升级', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <section><span>2025</span><span>年度总结</span></section>
+      <section><span>500</span><span>数据卡</span></section>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/NumberLimit');
+    expect(content.markdown).not.toContain('## 2025');
+    expect(content.markdown).not.toContain('## 500');
+  });
+
+  it('img-title / card-subtitle 图注不升级，内层单 span 字号仍可识别', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <p class="img-title" style="font-size:24px;font-weight:700">海边日落</p>
+      <p class="card-subtitle" style="font-size:24px;font-weight:700">数据来源说明</p>
+      <p><span style="font-size:22px;font-weight:700">内层大标题</span></p>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/HintLimit');
+    expect(content.markdown).not.toContain('## 海边日落');
+    expect(content.markdown).not.toContain('## 数据来源说明');
+    expect(content.markdown).toContain('## 内层大标题');
+  });
+});

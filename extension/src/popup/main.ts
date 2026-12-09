@@ -6,7 +6,7 @@ import {
   buildExtractedArticlePayload,
   buildImagesPayload,
   checkPayloadLimits,
-  MAX_IMAGES_PER_CAPTURE,
+  MAX_PAGE_IMAGES,
   sourceFromPage,
 } from '../lib/payload';
 import type { CaptureOptions } from '../lib/payload';
@@ -1503,7 +1503,7 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
     if (result?.pageTitle) state.pageTitle = result.pageTitle;
     state.scanned = true;
     state.scanError = false;
-    state.selected = new Set(state.images.slice(0, MAX_IMAGES_PER_CAPTURE).map((img) => img.url));
+    state.selected = new Set(state.images.slice(0, MAX_PAGE_IMAGES).map((img) => img.url));
     if (state.videoEnabled && !state.videosDiscovered) await discoverVideos();
     if (state.op?.type === 'saving') setOp(null);
     renderPageCard();
@@ -1696,8 +1696,8 @@ async function handleSaveImages(): Promise<void> {
 
   let list = selected.map((img) => ({ ...img, url: upgradeImageUrl(img.url) }));
   let truncated = false;
-  if (list.length > MAX_IMAGES_PER_CAPTURE) {
-    list = list.slice(0, MAX_IMAGES_PER_CAPTURE);
+  if (list.length > MAX_PAGE_IMAGES) {
+    list = list.slice(0, MAX_PAGE_IMAGES);
     truncated = true;
   }
 
@@ -1722,7 +1722,7 @@ async function handleSaveImages(): Promise<void> {
       });
     });
     const { outcome } = await doCapture(payload, `已保存 ${list.length} 张图片`);
-    const limitNote = truncated ? `单次最多 ${MAX_IMAGES_PER_CAPTURE} 张，超出的图片未发送。` : '';
+    const limitNote = truncated ? `单次最多 ${MAX_PAGE_IMAGES} 张，超出的图片未发送。` : '';
     if (outcome === 'saved' && selectedVideos.length > 0) {
       const started = await dispatchVideoSaves(selectedVideos);
       if (started) {
