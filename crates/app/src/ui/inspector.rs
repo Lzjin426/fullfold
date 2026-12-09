@@ -1611,14 +1611,33 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入文件夹名称…"));
+        let placeholder = if parent.is_some() {
+            "输入子文件夹名称…"
+        } else {
+            "输入文件夹名称…"
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.confirm_dialog(cx);
+            match ev {
+                InputEvent::PressEnter { .. } => this.confirm_dialog(cx),
+                InputEvent::Focus => {
+                    if let Some(d) = &mut this.dialog {
+                        d.input_focused = true;
+                    }
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    if let Some(d) = &mut this.dialog {
+                        d.input_focused = false;
+                    }
+                    cx.notify();
+                }
+                _ => {}
             }
         });
+        let observe = cx.observe(&input, |_, _, cx| cx.notify());
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.dialog = Some(DialogState {
@@ -1628,6 +1647,8 @@ impl AppView {
             },
             input: Some(input),
             _sub: Some(sub),
+            _observe: Some(observe),
+            input_focused: true,
             anim,
             closing: false,
         });
@@ -1642,23 +1663,42 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新的文件夹名称…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新名称…"));
         input.update(cx, |state, cx| {
-            state.set_value(old_name, window, cx);
+            state.set_value(old_name.clone(), window, cx);
         });
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.confirm_dialog(cx);
+            match ev {
+                InputEvent::PressEnter { .. } => this.confirm_dialog(cx),
+                InputEvent::Focus => {
+                    if let Some(d) = &mut this.dialog {
+                        d.input_focused = true;
+                    }
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    if let Some(d) = &mut this.dialog {
+                        d.input_focused = false;
+                    }
+                    cx.notify();
+                }
+                _ => {}
             }
         });
+        let observe = cx.observe(&input, |_, _, cx| cx.notify());
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.dialog = Some(DialogState {
-            kind: DialogKind::RenameFolder { id },
+            kind: DialogKind::RenameFolder {
+                id,
+                old_name,
+            },
             input: Some(input),
             _sub: Some(sub),
+            _observe: Some(observe),
+            input_focused: true,
             anim,
             closing: false,
         });
@@ -1678,6 +1718,8 @@ impl AppView {
             kind: DialogKind::ConfirmDeleteFolder { id, name },
             input: None,
             _sub: None,
+            _observe: None,
+            input_focused: false,
             anim,
             closing: false,
         });
@@ -1686,20 +1728,38 @@ impl AppView {
 
     pub fn open_new_tag_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu = None;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签名称"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入标签名（无需 #）…")
+        });
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.confirm_dialog(cx);
+            match ev {
+                InputEvent::PressEnter { .. } => this.confirm_dialog(cx),
+                InputEvent::Focus => {
+                    if let Some(d) = &mut this.dialog {
+                        d.input_focused = true;
+                    }
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    if let Some(d) = &mut this.dialog {
+                        d.input_focused = false;
+                    }
+                    cx.notify();
+                }
+                _ => {}
             }
         });
+        let observe = cx.observe(&input, |_, _, cx| cx.notify());
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.dialog = Some(DialogState {
             kind: DialogKind::NewTag,
             input: Some(input),
             _sub: Some(sub),
+            _observe: Some(observe),
+            input_focused: true,
             anim,
             closing: false,
         });
@@ -1714,6 +1774,8 @@ impl AppView {
             kind: DialogKind::ConfirmDeleteTag { name },
             input: None,
             _sub: None,
+            _observe: None,
+            input_focused: false,
             anim,
             closing: false,
         });
@@ -1728,6 +1790,8 @@ impl AppView {
             kind: DialogKind::ConfirmEmptyTrash,
             input: None,
             _sub: None,
+            _observe: None,
+            input_focused: false,
             anim,
             closing: false,
         });
@@ -1745,6 +1809,8 @@ impl AppView {
             kind: DialogKind::ConfirmPurge(ids),
             input: None,
             _sub: None,
+            _observe: None,
+            input_focused: false,
             anim,
             closing: false,
         });
@@ -1765,12 +1831,13 @@ impl AppView {
 
     pub(crate) fn confirm_dialog(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.dialog else { return };
+        let validation = self.dialog_validation(cx);
+        // 空输入、重名、含斜杠或保持原名：Enter/点击都不关闭弹窗。
+        if !validation.can_confirm {
+            return;
+        }
         let kind = d.kind.clone();
-        let text = d
-            .input
-            .as_ref()
-            .map(|inp| inp.read(cx).value().trim().to_string())
-            .unwrap_or_default();
+        let text = validation.value;
 
         let scope = self.space.scope();
         match kind {
@@ -1807,10 +1874,8 @@ impl AppView {
                 });
                 self.show_notice(format!("已删除标签 #{name}"));
             }
-            DialogKind::RenameFolder { id } => {
-                if !text.is_empty() {
-                    self.bg.send(Job::RenameFolder { id, name: text });
-                }
+            DialogKind::RenameFolder { id, .. } => {
+                self.bg.send(Job::RenameFolder { id, name: text });
             }
             DialogKind::ConfirmDeleteFolder { id, name } => {
                 self.pending_deleted_folder = Some(id.clone());
