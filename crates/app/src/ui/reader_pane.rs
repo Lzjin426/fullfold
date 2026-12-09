@@ -3129,6 +3129,29 @@ mod tests {
             clip_source_site(Some("https://live.bilibili.com/1")).as_deref(),
             Some("live.bilibili.com")
         );
+        // 微信公众号：只认内容域，后台/开放平台不套品牌名
+        assert_eq!(
+            clip_source_site(Some("https://mp.weixin.qq.com/s/AbCdEf123")).as_deref(),
+            Some("微信公众号")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://mp.weixin.qq.com/s?__biz=MzA1&mid=1&idx=1&sn=x"))
+                .as_deref(),
+            Some("微信公众号")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://open.weixin.qq.com/connect/oauth2/authorize")).as_deref(),
+            Some("open.weixin.qq.com")
+        );
+        assert_eq!(
+            clip_source_site(Some("https://developers.weixin.qq.com/doc/")).as_deref(),
+            Some("developers.weixin.qq.com")
+        );
+        // 仿冒子域不能命中
+        assert_eq!(
+            clip_source_site(Some("https://evil-mp.weixin.qq.com/s/abc")).as_deref(),
+            Some("evil-mp.weixin.qq.com")
+        );
     }
 
     #[::core::prelude::v1::test]

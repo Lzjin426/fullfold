@@ -5869,6 +5869,8 @@ pub(crate) fn site_name(url: Option<&str>) -> Option<String> {
         "x.com" | "mobile.x.com" | "pro.x.com" | "twitter.com" | "mobile.twitter.com" => "X",
         "unsplash.com" | "images.unsplash.com" | "plus.unsplash.com" => "Unsplash",
         "xiaohongshu.com" | "xhslink.com" => "小红书",
+        // 只认公众号内容域；open./developers.weixin.qq.com 保持原主机名。
+        "mp.weixin.qq.com" => "微信公众号",
         "bilibili.com" | "m.bilibili.com" | "t.bilibili.com" | "space.bilibili.com"
         | "b23.tv" => "哔哩哔哩",
         _ => return Some(host.to_string()),
