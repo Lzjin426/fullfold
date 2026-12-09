@@ -357,7 +357,7 @@ describe('弹窗：页面图片扫描', () => {
 });
 
 describe('弹窗：保存结果语义', () => {
-  it('离线暂存 + 图片截断时保持琥珀警告，绝不覆写成绿色成功', async () => {
+  it('离线暂存时保持琥珀警告，旧 50 张上限不再截断 60 张', async () => {
     const control = newControl({ images: pageImages(60) });
     await loadPopup(control);
 
@@ -366,10 +366,8 @@ describe('弹窗：保存结果语义', () => {
       timeout: 5000,
     });
 
-    // 第 51 张让 selected 超过单次上限 50
-    const cards = document.querySelectorAll<HTMLButtonElement>('.img-card');
-    cards[50]!.click();
-    expect(buttonByText('保存所选图片（51）')).toBeDefined();
+    // 旧版 50 张上限已放宽到 200：60 张默认全选，不应出现旧上限文案。
+    expect(buttonByText('保存所选图片（60）')).toBeDefined();
 
     control.healthOffline = true;
     click('save-images-btn');
@@ -380,7 +378,7 @@ describe('弹窗：保存结果语义', () => {
     );
     const warnText = document.querySelector('.alert-card.warn')?.textContent ?? '';
     expect(warnText).toContain('离线队列');
-    expect(warnText).toContain('单次最多 50 张');
+    expect(warnText).not.toContain('单次最多 200 张');
     expect(document.querySelector('.alert-card.ok')).toBeNull();
   });
 });

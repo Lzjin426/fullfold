@@ -17,7 +17,7 @@ const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleW
 /// 单张图片上限。
 pub(crate) const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// 单次捕获图片数量上限。
-pub(crate) const MAX_IMAGES: usize = 50;
+pub(crate) const MAX_IMAGES: usize = 200;
 /// 文章 Markdown 上限。
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 /// 文章 HTML 上限。

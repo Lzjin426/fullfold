@@ -25,6 +25,7 @@ import type { Notice } from './lib/notify';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
 import { VIDEO_CAPTURE_KEY, videoEnabledFromHealth } from './lib/videoGate';
+import { SWEEP_OVERLAY_MESSAGE } from './lib/snapshotSweep';
 import { skipsArticleVideos } from './lib/videoUi';
 import { hasUsableSelectionText } from './lib/selection';
 import {
@@ -163,13 +164,40 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (typeof msg === 'object' && msg !== null && (msg as { type?: string }).type === 'flush-offline') {
     void flushOfflineQueue().then((res) => sendResponse(res));
     return true;
   }
+  if (
+    typeof msg === 'object' &&
+    msg !== null &&
+    (msg as { type?: string }).type === SWEEP_OVERLAY_MESSAGE
+  ) {
+    void captureVisibleFrame(sender)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
   return handleVideoMessage(msg, sendResponse, videoHooks);
 });
+
+/** 快照扫页前抓当前可见画面；只靠既有 activeTab/host 权限，不新增 manifest 权限。 */
+async function captureVisibleFrame(sender: chrome.runtime.MessageSender): Promise<{
+  ok: boolean;
+  dataUrl?: string;
+}> {
+  const windowId = sender.tab?.windowId;
+  if (typeof windowId !== 'number' || !chrome.tabs?.captureVisibleTab) {
+    return { ok: false };
+  }
+  try {
+    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+    return dataUrl ? { ok: true, dataUrl } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
 
 async function scheduleOfflineAlarmIfNeeded(): Promise<void> {
   const queue = await loadOfflineQueue();

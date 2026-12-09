@@ -9,7 +9,7 @@ import type {
 import type { CollectedPageImage } from './collect';
 import type { ExtractedArticle as PageArticle } from './article';
 
-export const MAX_IMAGES_PER_CAPTURE = 50;
+export const MAX_IMAGES_PER_CAPTURE = 200;
 export const MAX_BODY_BYTES = 64 * 1024 * 1024;
 export const MAX_MARKDOWN_BYTES = 1024 * 1024;
 export const MAX_HTML_BYTES = 16 * 1024 * 1024;
@@ -147,7 +147,10 @@ function utf8Bytes(value: string): number {
 
 /** 按契约 §1.1 的限制做本地预检；返回中文错误说明，通过则返回 null。 */
 export function checkPayloadLimits(payload: CapturePayload): string | null {
-  if (payload.kind === 'images' && payload.images.length > MAX_IMAGES_PER_CAPTURE) {
+  if (
+    (payload.kind === 'images' || payload.kind === 'article') &&
+    payload.images.length > MAX_IMAGES_PER_CAPTURE
+  ) {
     return `单次最多 ${MAX_IMAGES_PER_CAPTURE} 张图片。`;
   }
   if (payload.kind === 'article') {

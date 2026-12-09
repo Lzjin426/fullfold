@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { buildSnapshotDocument } from '../src/lib/snapshot';
 import { extractArticleFromHtml } from '../src/lib/article';
 
@@ -37,6 +37,11 @@ function loadPage(): Document {
 }
 
 describe('高保真离线快照', () => {
+  afterEach(() => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = '';
+  });
+
   it('保留文档结构、样式表与类名', () => {
     const doc = loadPage();
     const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
@@ -111,6 +116,41 @@ describe('高保真离线快照', () => {
     const snapshot = buildSnapshotDocument(doc, 'https://example.com/post');
     expect(snapshot.html).toContain('超大实体');
     expect(snapshot.html.toLowerCase()).not.toContain('javascript:');
+  });
+
+  it('收集 CSS background-image 与 video poster，并排除定格遮罩', () => {
+    document.open();
+    document.write(`<html><head><base href="https://example.com/post"><style>.bg{background-image:url('/css-bg.jpg')}</style></head><body>
+      <div class="bg" style="width:400px;height:300px"></div>
+      <div style="background-image:url('/inline-bg.jpg');width:400px;height:300px"></div>
+      <div style="background-image:url('/tracking.gif');width:1px;height:1px"></div>
+      <video poster="/poster.jpg" style="width:400px;height:300px"></video>
+      <div data-fullfold-snapshot-overlay="1"><img src="data:image/png;base64,AAAA"></div>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.images).toContain('https://example.com/css-bg.jpg');
+    expect(snapshot.images).toContain('https://example.com/inline-bg.jpg');
+    expect(snapshot.images).toContain('https://example.com/poster.jpg');
+    expect(snapshot.images).not.toContain('https://example.com/tracking.gif');
+    expect(snapshot.html).toContain('https://example.com/inline-bg.jpg');
+    expect(snapshot.html).toContain('poster="https://example.com/poster.jpg"');
+    expect(snapshot.html).not.toContain('data-fullfold-snapshot-overlay');
+    expect(snapshot.images).not.toContain('data:image/png;base64,AAAA');
+  });
+
+  it('定格遮罩里的截图图不会打乱正文图片配对', () => {
+    document.open();
+    document.write(`<html><body>
+      <div data-fullfold-snapshot-overlay="1"><img src="data:image/png;base64,AAAA"></div>
+      <article><img class="real" src="https://cdn.example.com/body.jpg"></article>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/body.jpg']);
+    expect(snapshot.html).toContain('class="real"');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/body.jpg"');
+    expect(snapshot.html).not.toContain('data-fullfold-snapshot-overlay');
   });
 
   it('把图片改成绝对地址并去掉 srcset', () => {

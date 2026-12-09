@@ -14,6 +14,7 @@ import Defuddle, { createMarkdownContent } from 'defuddle/full';
 import { upgradeImageUrl } from './imageFetch';
 import { detectPageSelection } from './selection';
 import { buildSnapshotDocument } from './snapshot';
+import { warmPageForSnapshot } from './snapshotSweep';
 import { findAdapter } from './sites/registry';
 import {
   buildXThreadArticle,
@@ -331,6 +332,8 @@ export async function extractArticleFromLiveDocumentAsync(
   const pageUrl = win.location?.href || liveDoc.URL || '';
   const siteAdapter = findAdapter(pageUrl);
   if (siteAdapter && siteAdapter.id !== 'x') {
+    // 先静默扫页触发懒加载，再让适配器在原始滚动位置生成快照。
+    await warmPageForSnapshot(liveDoc, win);
     return siteAdapter.extractArticle(
       liveDoc,
       win,
@@ -340,6 +343,7 @@ export async function extractArticleFromLiveDocumentAsync(
     );
   }
   if (!isXUrl(pageUrl)) {
+    await warmPageForSnapshot(liveDoc, win);
     return extractArticleFromLiveDocument(liveDoc, win, {
       videoPlaceholders: options.videoPlaceholders,
     });
@@ -732,7 +736,7 @@ function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: s
     const snapshot = buildSnapshotDocument(liveDoc, pageUrl);
     article.snapshotHtml = snapshot.html;
     const merged: string[] = [];
-    // 正文配图优先占用 50 张下载名额，导航/头像图不能把正文图挤掉。
+    // 正文配图优先占用 200 张下载名额，导航/头像图不能把正文图挤掉。
     for (const url of [...article.inlineImages, ...snapshot.images]) {
       if (url && !merged.includes(url)) merged.push(url);
     }
