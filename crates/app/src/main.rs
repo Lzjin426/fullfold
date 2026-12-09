@@ -1202,6 +1202,22 @@ impl AppView {
         })
         .detach();
 
+        // 后台消息唤醒：列表缩略图/阅读正文等 Job 常在「最后一帧 layout」里发出，
+        // 若等下一次鼠标移动才 pump_bg，封面会一直空白、阅读区停在载入态。
+        // 常驻监听后台的轻量唤醒信号，收到即重绘并消费消息；空闲时零轮询。
+        {
+            let wake = app.bg.wake_rx.clone();
+            cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
+                while wake.recv().await.is_ok() {
+                    let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
         // 内嵌视频播放器的 IPC 事件：常驻等待，收到即同步进度/处理错误与快捷键。
         // 通道空闲时零唤醒；播放中的 150ms 节流上报会驱动进度条重绘。
         {
@@ -1864,11 +1880,8 @@ impl AppView {
     // ---------- 消息处理 ----------
 
     fn pump_bg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        loop {
-            match self.bg.rx.try_recv() {
-                Ok(msg) => self.handle_msg(msg, window, cx),
-                Err(_) => break,
-            }
+        while let Ok(msg) = self.bg.rx.try_recv() {
+            self.handle_msg(msg, window, cx);
         }
     }
 
@@ -5324,7 +5337,9 @@ impl AppView {
             active = true;
         }
 
-        if self.bg.busy() {
+        // busy 只覆盖「Job 尚未跑完」；消息已到但还没被 pump_bg 消费的瞬间也要出帧，
+        // 否则最后一帧 layout 发出的缩略图请求可能永远等不到下一次重绘。
+        if self.bg.busy() || self.bg.has_pending_msgs() {
             active = true;
         }
 

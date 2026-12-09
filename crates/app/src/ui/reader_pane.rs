@@ -332,19 +332,22 @@ impl AppView {
                                 clip.error = None;
                                 clip.image_overrides.clear();
                                 // 首帧解码涉及磁盘 + 图片解码，放到后台线程；完成前显示载入态。
-                                if let (Some(dir), Some(root)) = (
-                                    clip.dir.clone(),
-                                    self.lib.as_ref().map(|l| l.root.clone()),
-                                ) {
-                                    clip.loading = true;
-                                    frames_job = Some((
-                                        id.clone(),
-                                        md,
-                                        dir,
-                                        crate::reader_frames::cache_dir(&root),
-                                    ));
-                                } else {
-                                    rebuild_now = true;
+                                let wait_frames = reader_wait_frames(
+                                    is_article,
+                                    true,
+                                    clip.dir.is_some() && self.lib.is_some(),
+                                );
+                                match (wait_frames, clip.dir.clone(), self.lib.as_ref().map(|l| l.root.clone())) {
+                                    (true, Some(dir), Some(root)) => {
+                                        clip.loading = true;
+                                        frames_job = Some((
+                                            id.clone(),
+                                            md,
+                                            dir,
+                                            crate::reader_frames::cache_dir(&root),
+                                        ));
+                                    }
+                                    _ => rebuild_now = true,
                                 }
                             }
                             Some(Err(e)) => {
@@ -374,13 +377,14 @@ impl AppView {
         }
         if let Some((id, md, dir, cache)) = frames_job {
             self.start_reader_frames(id, md, dir, cache, cx);
-            cx.notify();
         } else if rebuild_now {
             if let Some(clip) = &mut self.clip_reader {
                 clip.loading = false;
             }
             self.rebuild_clip_text_view(cx);
         }
+        // 非文章、错误分支、无章节缓存都走这里：状态已变就必须重绘，避免停在载入态。
+        cx.notify();
         if crate::boot_perf::enabled() {
             let bytes = self
                 .clip_reader
@@ -415,6 +419,9 @@ impl AppView {
                     clip.loading = false;
                 }
                 app.rebuild_clip_text_view(cx);
+                // 首帧解码完成是「载入态 → 正文」的唯一时机，必须显式唤醒；
+                // 只靠子 TextView 的观察回调会在静止窗口里漏掉这一帧。
+                cx.notify();
             });
         });
         task.detach();
@@ -426,6 +433,7 @@ impl AppView {
             .as_ref()
             .and_then(|c| c.markdown.clone())
         else {
+            cx.notify();
             return;
         };
         // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
@@ -476,6 +484,8 @@ impl AppView {
             clip.pending_sel = None;
         }
         self.sync_clip_highlights(cx);
+        // 新 TextView 挂载后立刻重绘，不再依赖高亮同步或下一次鼠标移动。
+        cx.notify();
     }
 
     pub fn sync_clip_highlights(&mut self, cx: &mut Context<Self>) {
@@ -3047,9 +3057,23 @@ pub(crate) fn clip_source_line(item: &Item) -> String {
     parts.join(" · ")
 }
 
+/// 正文加载完成后的载入态：只有「文章 + Markdown 成功 + 条目目录与库都在」才继续等首帧解码。
+/// 图片条目、Markdown 失败或目录缺失必须立刻落正文/错误态，不能停在「正在载入内容…」。
+fn reader_wait_frames(is_article: bool, markdown_ok: bool, has_dirs: bool) -> bool {
+    is_article && markdown_ok && has_dirs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn reader_wait_frames_only_for_readable_articles() {
+        assert!(reader_wait_frames(true, true, true));
+        assert!(!reader_wait_frames(true, true, false));
+        assert!(!reader_wait_frames(true, false, true));
+        assert!(!reader_wait_frames(false, true, true));
+    }
 
     #[::core::prelude::v1::test]
     fn video_links_keep_the_files_prefix_and_reject_traversal() {

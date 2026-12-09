@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -251,10 +251,27 @@ fn unique_dest(dir: &std::path::Path, filename: &str) -> PathBuf {
     dir.join(format!("{stem}_copy"))
 }
 
+/// 后台消息出口：每发一条 UI 消息就顺带打一次「有消息」唤醒信号。
+/// 信号通道容量 1，忙碌时多次发送会合并成一次跨线程唤醒；UI 侧消费完消息后
+/// 空闲即零轮询，不再靠帧回路轮询接收端。
+#[derive(Clone)]
+struct MsgSink {
+    msgs: async_channel::Sender<Msg>,
+    wake: async_channel::Sender<()>,
+}
+
+impl MsgSink {
+    fn send(&self, msg: Msg) -> std::result::Result<(), async_channel::SendError<Msg>> {
+        let out = self.msgs.send_blocking(msg);
+        let _ = self.wake.try_send(());
+        out
+    }
+}
+
 struct Worker {
     backend: Option<SharedBackend>,
     shared: Arc<Mutex<Option<SharedBackend>>>,
-    tx: Sender<Msg>,
+    tx: MsgSink,
 }
 
 impl Worker {
@@ -1023,7 +1040,9 @@ fn summarize_quiet_import(
 
 pub struct Bg {
     tx: Sender<Job>,
-    pub rx: Receiver<Msg>,
+    pub rx: async_channel::Receiver<Msg>,
+    /// 有新 `Msg` 时收到一次轻量唤醒（容量 1，自动合并）；UI 常驻监听它来重绘。
+    pub wake_rx: async_channel::Receiver<()>,
     pub pending: Arc<AtomicUsize>,
     pub shared_backend: Arc<Mutex<Option<SharedBackend>>>,
     pub root: Option<PathBuf>,
@@ -1032,7 +1051,12 @@ pub struct Bg {
 impl Bg {
     pub fn start() -> Self {
         let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
-        let (msg_tx, msg_rx) = std::sync::mpsc::channel::<Msg>();
+        let (msg_tx, msg_rx) = async_channel::unbounded::<Msg>();
+        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
+        let msg_tx = MsgSink {
+            msgs: msg_tx,
+            wake: wake_tx,
+        };
         let pending = Arc::new(AtomicUsize::new(0));
         let pending2 = pending.clone();
         let shared_backend: Arc<Mutex<Option<SharedBackend>>> = Arc::new(Mutex::new(None));
@@ -1054,6 +1078,7 @@ impl Bg {
         Self {
             tx: job_tx,
             rx: msg_rx,
+            wake_rx,
             pending,
             shared_backend,
             root: None,
@@ -1072,6 +1097,12 @@ impl Bg {
 
     pub fn busy(&self) -> bool {
         self.pending.load(Ordering::Relaxed) > 0
+    }
+
+    /// 接收端还有没被 UI 消费的消息：帧回路据此继续出帧，避免「后台已发完、
+    /// busy 归零、消息却仍躺在通道里」的 TOCTOU 停帧窗口。
+    pub fn has_pending_msgs(&self) -> bool {
+        !self.rx.is_empty()
     }
 }
 
@@ -1164,6 +1195,29 @@ mod tests {
         // 单篇成功回显真实路径
         let ok = summarize_quiet_import(1, &[], "inbox", false, Some("inbox/标题.xml")).unwrap();
         assert_eq!(ok, "已导出到 Quiet：inbox/标题.xml");
+    }
+
+    #[test]
+    fn wake_signal_tracks_unread_messages() {
+        let bg = Bg::start();
+        // 未打开库时查询会立刻回一条错误消息，不需要任何磁盘图库。
+        bg.send(Job::Counts(None));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if bg.has_pending_msgs() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "两秒内应收到后台消息"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // 每条消息都必须伴随唤醒信号；有界(1) 通道会合并重复信号。
+        let wake = bg.wake_rx.try_recv();
+        assert!(wake.is_ok(), "收到 Msg 后必须唤醒 UI");
+        while bg.rx.try_recv().is_ok() {}
+        assert!(!bg.has_pending_msgs(), "消费完消息后应回到空闲");
     }
 
     #[test]
