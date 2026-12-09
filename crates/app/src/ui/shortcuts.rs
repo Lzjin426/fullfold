@@ -10,7 +10,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
-use crate::palette::alpha_mul;
+use crate::palette::{alpha_mul, inner_border_radius};
 use crate::ui::widgets::icon_el;
 use crate::ui::widgets::popup_shadow;
 use crate::{AppSpace, AppView};
@@ -524,6 +524,7 @@ impl AppView {
             .border_t_1()
             .border_color(p.divider)
             .bg(p.subtle)
+            .rounded_b(px(inner_border_radius(crate::palette::RADIUS_DIALOG, 1.0)))
             .items_center()
             .child(
                 div()

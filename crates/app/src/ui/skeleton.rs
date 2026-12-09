@@ -4,7 +4,7 @@
 //!   避免“骨架闪一下就消失”。晋升骨架由每帧唯一的 `tick(now, can_show_skeleton)` 驱动：
 //!   只有当前没有旧列表、没有错误且已打开图库时才允许出现，刷新已有列表时绝不空转。
 //! - 骨架占位视图与真实剪藏卡片 / 图库瀑布流卡片同尺寸：浅色 `#EAEAEF`、
-//!   深色 `rgba(255,255,255,0.08)`，带温和呼吸与横向扫光（纯 GPUI 几何，不转圈）。
+//!   深色 `rgba(255,255,255,0.08)`，带温和整体呼吸（纯 GPUI 几何，不转圈）。
 
 use crate::palette::{alpha_mul, Palette};
 use gpui_kit::component::{h_flex, v_flex};
@@ -144,37 +144,16 @@ pub fn skeleton_base(p: &Palette) -> Hsla {
     }
 }
 
-/// 与卡片同圆角的骨架块，内置呼吸与扫光。
+/// 与卡片同圆角的骨架块，只用整体呼吸动画。
+///
+/// 不再叠直角扫光条：扫光经过圆角时会在四角露出三角形亮块，而 GPUI 的
+/// `overflow_hidden()` 只裁矩形，不接受这种“局部高光”。
 pub fn skeleton_block(p: &Palette, w: f32, h: f32, radius: f32, phase: f32) -> Div {
-    let base = alpha_mul(skeleton_base(p), breath(phase));
-    let sweep_w = (w * 0.38).max(24.0);
-    let travel = w + sweep_w;
-    let left = phase * travel - sweep_w;
-    let sweep = if p.is_dark {
-        let mut c: Hsla = white();
-        c.a = 0.045;
-        c
-    } else {
-        let mut c: Hsla = white();
-        c.a = 0.30;
-        c
-    };
     div()
-        .relative()
         .w(px(w))
         .h(px(h))
         .rounded(px(radius))
-        .bg(base)
-        .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(left))
-                .w(px(sweep_w))
-                .bg(sweep),
-        )
+        .bg(alpha_mul(skeleton_base(p), breath(phase)))
 }
 
 /// 剪藏列表卡片骨架：大封面 + 标题两行 + 来源行，尺寸与真实剪藏卡一致。

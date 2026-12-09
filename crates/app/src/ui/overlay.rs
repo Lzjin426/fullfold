@@ -8,7 +8,7 @@
 use crate::api::Folder;
 use crate::bg::Job;
 use crate::motion::overlay_frame;
-use crate::palette::{alpha_mul, folder_color, hex_to_hsla, mix};
+use crate::palette::{alpha_mul, folder_color, hex_to_hsla, inner_border_radius, mix};
 use crate::ui::dialog::{
     dialog_meta, dialog_validate_for_state, primary_style, DialogValidation,
 };
@@ -106,7 +106,6 @@ impl AppView {
             .px(px(12.))
             .gap(px(6.))
             .items_center()
-            .bg(p.raised)
             .border_b_1()
             .border_color(p.divider)
             .child(
@@ -237,6 +236,7 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .overflow_hidden()
+            .rounded_b(px(inner_border_radius(16.0, 1.0)))
             .bg(body_bg)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 if is_video {
@@ -327,16 +327,22 @@ impl AppView {
             let scale = if actual { zoom } else { fit * zoom };
             let block_w = (img_w * scale).max(40.0);
             let block_h = (img_h * scale).max(40.0);
+            // 只有非 Ready 态才铺占位底色；真实图片自己就是整块内容，
+            // 外层再垫直角底色会在圆角外缘渗出四角。
+            let image_bg = if matches!(&asset, crate::PreviewAssetState::Ready(_)) {
+                crate::palette::transparent()
+            } else {
+                mix(c0, c1, 0.25)
+            };
             let mut image_box = div()
                 .id("ql:img")
                 .relative()
                 .w(px(block_w))
                 .h(px(block_h))
-                .relative()
                 .left(pan.x)
                 .top(pan.y)
                 .rounded(px(8.))
-                .bg(mix(c0, c1, 0.25))
+                .bg(image_bg)
                 .overflow_hidden()
                 .shadow(popup_shadow(p.is_dark))
                 .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
@@ -354,7 +360,7 @@ impl AppView {
                         cx.notify();
                     }
                 }));
-            image_box = image_box.child(self.preview_asset_card(&item, asset, cx));
+            image_box = image_box.child(self.preview_asset_card(&item, asset, 8.0, cx));
             body = body.child(
                 div()
                     .absolute()
@@ -1643,6 +1649,7 @@ impl AppView {
             .bg(p.subtle)
             .border_t_1()
             .border_color(p.divider)
+            .rounded_b(px(inner_border_radius(16.0, 1.0)))
             .child(hint)
             .child(
                 h_flex()

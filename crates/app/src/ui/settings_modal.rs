@@ -13,7 +13,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::palette::{alpha_mul, transparent, Palette};
+use crate::palette::{alpha_mul, inner_border_radius, transparent, Palette};
 use crate::ui::widgets::*;
 use crate::update::{self, State as UpdateState};
 use crate::{AppSpace, AppView, ThemePref};
@@ -280,6 +280,7 @@ impl AppView {
             .bg(p.sidebar)
             .border_r_1()
             .border_color(p.divider)
+            .rounded_l(px(inner_border_radius(crate::palette::RADIUS_DIALOG, 1.0)))
             .p(px(14.))
             .gap(px(4.))
             .child(
@@ -383,7 +384,6 @@ impl AppView {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .bg(p.raised)
             .child(
                 h_flex()
                     .px(px(24.))

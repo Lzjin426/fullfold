@@ -106,6 +106,15 @@ pub fn concentric_radius(outer: f32, pad: f32) -> f32 {
     ((raw / 4.0).floor() * 4.0).max(4.0)
 }
 
+/// 紧贴 1px 边框的子层内圆角：`outer - border`，不做 4px 网格取整。
+///
+/// `overflow_hidden()` 只做矩形裁剪，不会替子层裁圆角。贴边的底色块、图片和
+/// 输入壳必须用这个值，否则四角会露出直角/抗锯齿渗边；`concentric_radius()`
+/// 是给带内边距的卡片用的，两者不要混用。
+pub const fn inner_border_radius(outer: f32, border: f32) -> f32 {
+    (outer - border).max(0.0)
+}
+
 fn c(v: u32) -> Hsla {
     rgb(v).into()
 }
@@ -412,7 +421,7 @@ pub fn folder_color(id: &str) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_supports_glass, concentric_radius};
+    use super::{build_supports_glass, concentric_radius, inner_border_radius};
 
     #[test]
     fn windows_build_gate_matches_win11_22h2() {
@@ -520,6 +529,15 @@ mod tests {
         // 下限 4：内层不出现 0/负圆角。
         assert_eq!(concentric_radius(16.0, 16.0), 4.0);
         assert_eq!(concentric_radius(8.0, 20.0), 4.0);
+    }
+
+    #[test]
+    fn inner_border_radius_is_exact_and_never_negative() {
+        assert_eq!(inner_border_radius(16.0, 1.0), 15.0);
+        assert_eq!(inner_border_radius(10.0, 1.0), 9.0);
+        assert_eq!(inner_border_radius(7.0, 2.0), 5.0);
+        // 边框比外圆角还厚时不能出现负圆角。
+        assert_eq!(inner_border_radius(0.5, 1.0), 0.0);
     }
 
     #[test]
