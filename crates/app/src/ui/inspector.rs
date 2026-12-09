@@ -394,7 +394,8 @@ impl AppView {
                 .children(preview_thumb.map(|path| {
                     img(path.as_path())
                         .size_full()
-                        .rounded(px(crate::palette::RADIUS_CARD))
+                        // 比外框小 1px：抗锯齿边缘不压住 border，圆角处不渗白边。
+                        .rounded(px(crate::palette::RADIUS_CARD - 1.0))
                         .object_fit(ObjectFit::Contain)
                         .image_cache(&self.image_cache)
                 }))
@@ -766,7 +767,12 @@ impl AppView {
                 .gap(px(7.))
                 .rounded(px(crate::palette::RADIUS_CARD))
                 .bg(p.subtle)
-                .child(self.detail_row("类型", item.ext.to_uppercase()))
+                .child(self.detail_row("类型", item.ext.to_uppercase()));
+            // 图片也可能带作者（Unsplash/小红书等）：非空才占一行，空白不浪费高度。
+            if let Some(author) = image_author(item.author.as_deref()) {
+                info_card = info_card.child(self.detail_row("作者", author.to_string()));
+            }
+            info_card = info_card
                 .child(self.detail_row("尺寸", format!("{} × {}", item.width, item.height)))
                 .child(self.detail_row("大小", fmt_size(item.bytes)))
                 .child(self.detail_row("文件名", item.original_filename.clone()))
@@ -913,6 +919,7 @@ impl AppView {
         let mut thumbs = div().relative().h(px(68.)).w_full();
         for (i, (id, color)) in preview_items.into_iter().enumerate() {
             let thumb = self.thumb_for(&id, 512);
+            let has_thumb = thumb.is_some();
             thumbs = thumbs.child(
                 div()
                     .absolute()
@@ -921,7 +928,8 @@ impl AppView {
                     .w(px(56.))
                     .h(px(56.))
                     .rounded(px(9.))
-                    .bg(color)
+                    // 有图时不再垫占位底色，避免圆角边缘透出一圈颜色。
+                    .when(!has_thumb, |d| d.bg(color))
                     .border_2()
                     .border_color(p.canvas)
                     .shadow(pill_shadow(p.is_dark))
@@ -929,7 +937,8 @@ impl AppView {
                     .children(thumb.map(|path| {
                         img(path.as_path())
                             .size_full()
-                            .rounded(px(9.))
+                            // 外框 9 + border 2：内图 7 才能完全落在边框以内。
+                            .rounded(px(7.))
                             .object_fit(ObjectFit::Cover)
                             .image_cache(&self.image_cache)
                     })),
@@ -1905,5 +1914,23 @@ impl AppView {
         }
         self.close_dialog();
         cx.notify();
+    }
+}
+
+
+/// 图片详情里的作者行：去除首尾空白后为空则不展示（不占高度）。
+fn image_author(author: Option<&str>) -> Option<&str> {
+    author.map(str::trim).filter(|author| !author.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn image_author_hides_blank_values() {
+        assert_eq!(image_author(Some("Jane Doe")), Some("Jane Doe"));
+        assert_eq!(image_author(Some("   ")), None);
+        assert_eq!(image_author(None), None);
     }
 }

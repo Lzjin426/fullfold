@@ -137,4 +137,95 @@ describe('Unsplash 适配', () => {
     expect(result.article.markdown).toContain('摄影师：Jane');
     expect(result.article.markdown).toContain('https://unsplash.com/photos/1');
   });
+
+  it('真机 photos-route：JSON-LD 主图优先于 Related 瀑布流，作者按 header 取名', () => {
+    document.head.innerHTML = `
+      <meta property="og:title" content="Photo by Queensland, Australia on Unsplash">
+      <script type="application/ld+json">${JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'ImageObject',
+        creator: { '@type': 'Person', name: 'Queensland, Australia' },
+        author: { '@type': 'Person', name: 'Queensland, Australia' },
+        acquireLicensePage: 'https://unsplash.com/photos/surfer-on-wave-with-city-skyline-9P5xjNzkoGU',
+        contentUrl:
+          'https://images.unsplash.com/photo-1789758612468-85e85fc55e26?auto=format&fit=crop&q=60&ixid=NHwxMjA3fDA&ixlib=rb-4.1.0',
+      })}</script>`;
+    setBody(`
+      <div data-testid="photos-route">
+        <header>
+          <a href="/@queenslandaustralia"><img alt="Go to Queensland, Australia's profile" src="https://images.unsplash.com/profile-1789494943253-10d21358fb57image?w=32"></a>
+          <a href="/@queenslandaustralia">Queensland, Australia</a>
+          <a href="/@queenslandaustralia">queenslandaustralia</a>
+        </header>
+        <div class="imageLayout">
+          <img width="6203" height="4135" alt="A lone surfer on a wave with a distant city skyline at golden hour"
+            src="https://images.unsplash.com/photo-1789758612468-85e85fc55e26?q=80&w=3271&auto=format">
+        </div>
+        <figure data-testid="asset-grid-masonry-figure" data-masonryposition="1">
+          <a href="/photos/a-surfer-riding-a-wave-in-front-of-a-city-skyline-RSFKjV9y2wM">
+            <img data-testid="asset-grid-masonry-img" width="8256" height="5504"
+              src="https://images.unsplash.com/photo-1719886260713-f6127e297181?w=3000&auto=format">
+          </a>
+        </figure>
+      </div>`);
+    const parsed = parseUnsplash(
+      document,
+      'https://unsplash.com/photos/surfer-on-wave-with-city-skyline-9P5xjNzkoGU',
+    );
+    expect(parsed?.items).toHaveLength(1);
+    expect(parsed?.items[0]?.url).toContain('photo-1789758612468');
+    expect(parsed?.items[0]?.url).not.toContain('photo-1719886260713');
+    expect(parsed?.author).toBe('Queensland, Australia');
+    expect(parsed?.items[0]?.author).toBe('Queensland, Australia');
+    document.head.innerHTML = '';
+  });
+
+  it('指向其它 /photos/ 的链接（即使没有 masonry 标记）也不当主图', () => {
+    setBody(`
+      <div data-testid="photos-route">
+        <img width="6203" height="4135" src="https://images.unsplash.com/photo-main-9P5xjNzkoGU?w=2000">
+        <div>
+          <a href="/photos/other-RSFKjV9y2wM">
+            <img width="8256" height="5504" src="https://images.unsplash.com/photo-related-big?w=3000">
+          </a>
+        </div>
+      </div>`);
+    const parsed = parseUnsplash(
+      document,
+      'https://unsplash.com/photos/main-9P5xjNzkoGU',
+    );
+    expect(parsed?.items).toHaveLength(1);
+    expect(parsed?.items[0]?.url).toContain('photo-main');
+  });
+
+  it('Modal 复用底页旧 JSON-LD 时忽略其作者，改用当前弹层 header', () => {
+    document.head.innerHTML = `
+      <script type="application/ld+json">${JSON.stringify({
+        '@type': 'ImageObject',
+        author: { name: '底页旧作者' },
+        acquireLicensePage: 'https://unsplash.com/photos/old-page-ABCDEFGHIJK',
+        contentUrl: 'https://images.unsplash.com/photo-old-ABCDEFGHIJK?w=2000',
+      })}</script>`;
+    setBody(`
+      <div role="dialog">
+        <header><a href="/@jane">Jane Roe</a><a href="/@jane">janeroe</a></header>
+        <img width="4000" height="3000" src="https://images.unsplash.com/photo-modal-9P5xjNzkoGU?w=2000">
+      </div>`);
+    const parsed = parseUnsplash(document, 'https://unsplash.com/photos/modal-9P5xjNzkoGU');
+    expect(parsed?.author).toBe('Jane Roe');
+    expect(parsed?.items[0]?.url).toContain('photo-modal');
+    expect(parsed?.items[0]?.author).toBe('Jane Roe');
+    document.head.innerHTML = '';
+  });
+
+  it('没有 header/JSON-LD 时从 og:title 兜底取摄影师', () => {
+    document.head.innerHTML = `<meta property="og:title" content="Photo by Sam Lee on Unsplash">`;
+    setBody(`
+      <div data-testid="photos-route">
+        <img width="3000" height="2000" src="https://images.unsplash.com/photo-x-SamLee12345?w=1600">
+      </div>`);
+    const parsed = parseUnsplash(document, 'https://unsplash.com/photos/x-SamLee12345');
+    expect(parsed?.author).toBe('Sam Lee');
+    document.head.innerHTML = '';
+  });
 });

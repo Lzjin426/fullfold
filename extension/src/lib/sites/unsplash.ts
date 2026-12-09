@@ -21,6 +21,10 @@ export interface UnsplashItem {
 
 const PHOTO_PATH_RE = /^\/photos\/[^/]+/;
 const PROFILE_IMAGE_RE = /\/profile-|placeholder|avatar/i;
+/// 照片页 Related 瀑布流/推荐位：即使没有 masonry 标记也不能当主图。
+const RELATED_PHOTO_SELECTOR =
+  '[data-testid="asset-grid-masonry-figure"], [data-testid="asset-grid-masonry-img"], [data-masonryposition], [data-testid*="related"], [data-testid*="sponsored"]';
+const PHOTO_TOKEN_RE = /photo-[A-Za-z0-9]+-[A-Za-z0-9]+/;
 
 export function unsplashPageKind(url: string): UnsplashPageKind | null {
   try {
@@ -88,6 +92,131 @@ function textOf(el: Element | null): string {
   return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
+/** 照片页路径最后一段里的作品 ID（slug-9P5xjNzkoGU 或裸 ID）。 */
+function photoIdFromPage(url: string): string | null {
+  try {
+    const segs = new URL(url).pathname.split('/').filter(Boolean);
+    const ix = segs.lastIndexOf('photos');
+    if (ix < 0 || !segs[ix + 1]) return null;
+    const seg = decodeURIComponent(segs[ix + 1]);
+    const tail = seg.match(/-([A-Za-z0-9_-]{11})$/);
+    return tail ? tail[1] : seg;
+  } catch {
+    return null;
+  }
+}
+
+/** 当前照片页与 JSON-LD 指向的是否同一张作品（Modal 复用底页旧 JSON-LD 时必须排除）。 */
+function samePhotoPage(pageUrl: string, candidate: string): boolean {
+  const a = photoIdFromPage(pageUrl);
+  const b = photoIdFromPage(candidate);
+  if (a && b && a === b) return true;
+  try {
+    const pa = new URL(pageUrl).pathname.replace(/\/+$/, '');
+    const pb = new URL(candidate).pathname.replace(/\/+$/, '');
+    return pa === pb || pa.endsWith(pb) || pb.endsWith(pa);
+  } catch {
+    return false;
+  }
+}
+
+function photoToken(url: string): string | null {
+  return url.match(PHOTO_TOKEN_RE)?.[0] ?? null;
+}
+
+interface PhotoJsonLd {
+  contentUrl: string | null;
+  author: string | null;
+}
+
+/** 从页面 JSON-LD 的 ImageObject 取主图与摄影师；只认属于当前照片页的那一份。 */
+function photoJsonLd(doc: Document, pageUrl: string): PhotoJsonLd | null {
+  const nameOf = (value: unknown): string => {
+    if (typeof value === 'string') return value.trim();
+    if (value && typeof value === 'object') {
+      const name = (value as Record<string, unknown>).name;
+      if (typeof name === 'string') return name.trim();
+    }
+    return '';
+  };
+  for (const node of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
+    let data: unknown;
+    try {
+      data = JSON.parse(node.textContent ?? '');
+    } catch {
+      continue;
+    }
+    const roots: unknown[] = Array.isArray(data) ? data : [data];
+    for (const root of roots) {
+      const graph = (root as Record<string, unknown> | null)?.['@graph'];
+      const entries: unknown[] = Array.isArray(graph) ? graph : [root];
+      for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        if (obj['@type'] !== 'ImageObject') continue;
+        const license = typeof obj.acquireLicensePage === 'string' ? obj.acquireLicensePage : '';
+        const page = typeof obj.url === 'string' ? obj.url : '';
+        // 有归属页就严格比对；Modal 里残留底页 JSON-LD 时直接丢弃。
+        if (license && !samePhotoPage(pageUrl, license)) continue;
+        if (!license && page && /\/photos\//.test(page) && !samePhotoPage(pageUrl, page)) continue;
+        return {
+          contentUrl: typeof obj.contentUrl === 'string' ? obj.contentUrl : null,
+          author: nameOf(obj.author) || nameOf(obj.creator) || null,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/** 主图所在 scope 的 header：作者名优先于 @handle，最后才看头像 alt。 */
+function photoAuthorFromScope(scope: Element): string | null {
+  const header = scope.querySelector('header');
+  if (!header) return null;
+  const named = header.querySelector('[data-testid="user-name"]');
+  const namedText = textOf(named);
+  if (namedText) return namedText;
+  const links = Array.from(
+    header.querySelectorAll('a[href^="/@"], a[href*="unsplash.com/@"]'),
+  );
+  for (const link of links) {
+    const href = link.getAttribute('href') ?? '';
+    const handle = (href.match(/\/@([^/?#]+)/)?.[1] ?? '').toLowerCase();
+    const name = textOf(link);
+    if (!name) continue;
+    // 次级 @handle 与作者名同名时跳过，别把 handle 当摄影师姓名。
+    if (handle && name.toLowerCase().replace(/^@/, '') === handle) continue;
+    return name;
+  }
+  for (const img of Array.from(header.querySelectorAll('img[alt]'))) {
+    const match = (img.getAttribute('alt') ?? '').match(/^Go to (.+?)'s profile$/i);
+    if (match) return match[1].trim();
+  }
+  return null;
+}
+
+/** 非 Modal 兜底：og/twitter 标题里的 "Photo by X on Unsplash"。 */
+function photoAuthorFromMeta(doc: Document): string | null {
+  for (const sel of ['meta[property="og:title"]', 'meta[name="twitter:title"]']) {
+    const value = doc.querySelector(sel)?.getAttribute('content')?.trim() ?? '';
+    const match = value.match(/^Photo by (.+?) on Unsplash$/i);
+    if (match) return match[1].trim();
+  }
+  return null;
+}
+
+/** 是否处于 Related 区域或指向其它照片页的链接里（含无 masonry 标记的推荐位）。 */
+function isRelatedPhotoImage(img: Element, pageUrl: string): boolean {
+  if (img.closest(RELATED_PHOTO_SELECTOR)) return true;
+  const link = img.closest('a[href*="/photos/"]');
+  if (!link) return false;
+  try {
+    return !samePhotoPage(pageUrl, new URL(link.getAttribute('href') ?? '', pageUrl).href);
+  } catch {
+    return true;
+  }
+}
+
 function authorOf(card: Element): string | null {
   for (const link of Array.from(
     card.querySelectorAll('a[href^="/@"], a[href*="unsplash.com/@"], [data-testid="user-name"]'),
@@ -132,13 +261,18 @@ function previewFor(url: string): string {
   return url;
 }
 
-function toItem(img: Element, card: Element, base: string): UnsplashItem | null {
+function toItem(
+  img: Element,
+  card: Element,
+  base: string,
+  authorOverride?: string | null,
+): UnsplashItem | null {
   const raw = largestSrc(img, base);
   if (!raw || PROFILE_IMAGE_RE.test(raw)) return null;
   const width = Number(img.getAttribute('width') ?? 0);
   const height = Number(img.getAttribute('height') ?? 0);
   if ((width && width < 160) || (height && height < 160)) return null;
-  const author = authorOf(card);
+  const author = authorOverride ?? authorOf(card);
   const sourceUrl = sourceUrlOf(card, base);
   const alt = (img.getAttribute('alt') ?? '').trim();
   return {
@@ -213,21 +347,29 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
   if (!kind) return null;
   const scope = mainScope(doc);
   if (kind === 'photo') {
+    const ld = photoJsonLd(doc, pageUrl);
+    const author =
+      ld?.author ?? photoAuthorFromScope(scope) ?? photoAuthorFromMeta(doc);
     const candidates = Array.from(scope.querySelectorAll('img')).filter((img) => {
-      if (
-        img.closest(
-          'header, nav, a[href^="/@"], [data-testid*="related"], [data-testid*="sponsored"]',
-        )
-      ) {
-        return false;
-      }
+      if (img.closest('header, nav, a[href^="/@"]')) return false;
+      if (isRelatedPhotoImage(img, pageUrl)) return false;
       if (isAdCard(img)) return false;
       return Boolean(largestSrc(img, pageUrl));
     });
+    const ldToken = ld?.contentUrl ? photoToken(ld.contentUrl) : null;
     let best: UnsplashItem | null = null;
     let bestArea = -1;
     for (const img of candidates) {
-      const item = toItem(img, scope, pageUrl);
+      const raw = largestSrc(img, pageUrl);
+      // JSON-LD 明确给出主图地址时，优先认同一张作品（拼接参数不同也认）。
+      if (ldToken && raw && photoToken(raw) === ldToken) {
+        const matched = toItem(img, scope, pageUrl, author);
+        if (matched) {
+          best = matched;
+          break;
+        }
+      }
+      const item = toItem(img, scope, pageUrl, author);
       if (!item) continue;
       const area = renderedArea(img);
       // 严格大于：真实页面常无 width/height 属性，面积同为 0 时保留 DOM 里第一张主图。
@@ -244,12 +386,13 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
     const title = textOf(scope.querySelector('h1')) || best.alt || ogTitle || doc.title || 'Unsplash 照片';
     // Modal 弹层是 pushState 打开的，og:url 仍是搜索页/首页；照片原页以当前地址为准。
     const canonical = cleanPageUrl(pageUrl);
-    const author = best.author ?? authorOf(scope);
+    // JSON-LD/header/og 都没有时退回主图卡片里的作者，三者对空值都不占位。
+    const resolvedAuthor = author ?? best.author;
     return {
       kind,
-      items: [{ ...best, sourceUrl: canonical }],
+      items: [{ ...best, author: resolvedAuthor, sourceUrl: canonical }],
       title,
-      author,
+      author: resolvedAuthor,
       description: textOf(scope.querySelector('figcaption, [data-testid="photo-description"]')),
     };
   }
