@@ -237,8 +237,10 @@ pub struct QuietBlock {
     /// 缩进深度，0 为顶层块。
     pub depth: usize,
     /// Quiet 块类型（`text` / `quote` / `h1` / …）；旧输出缺省为空。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub kind: String,
     /// 引用块根节点：只能整块批注，不能带 `--quote`。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub is_quote_root: bool,
 }
 
