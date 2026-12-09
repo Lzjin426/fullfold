@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ammonia::Builder;
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use url::Url;
 
 use crate::quiet_md;
@@ -232,25 +232,126 @@ pub(crate) fn sanitize_html(
 /// 产出遵循 Quiet 自己的 `docxml.rs` 读写规则：公式用 `<latex>`、代码块带
 /// `<pre lang="…">`、任务列表用 `<checkbox done="…">`、来源用可点击 `<a href>`，
 /// 图片一律作块级元素（不嵌在 `<p>` 里），并附带高亮批注。
+/// Fullfold 的 4 种划词色 → Quiet DocxXML 行内背景色名。
+fn quiet_highlight_color(color: &str) -> &'static str {
+    match color.trim().to_ascii_lowercase().as_str() {
+        "green" => "light-green",
+        "blue" => "light-blue",
+        "pink" => "light-red",
+        _ => "light-yellow",
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HlSpan {
+    index: usize,
+    start: usize,
+    end: usize,
+    color: &'static str,
+}
+
+/// 把划词换算成源码字节区间；越界/空区间丢弃，重叠时先出现者优先。
+fn quiet_highlight_spans(highlights: &[crate::api::Highlight], len: usize) -> Vec<HlSpan> {
+    let mut out: Vec<HlSpan> = Vec::new();
+    for (index, hl) in highlights.iter().enumerate() {
+        let start = hl.start.min(len);
+        let end = hl.end.min(len);
+        if start >= end {
+            continue;
+        }
+        out.push(HlSpan {
+            index,
+            start,
+            end,
+            color: quiet_highlight_color(&hl.color),
+        });
+    }
+    out.sort_by_key(|s| (s.start, s.end));
+    out
+}
+
+fn hl_color_at(spans: &[HlSpan], pos: usize) -> Option<(&'static str, usize)> {
+    spans
+        .iter()
+        .find(|s| s.start <= pos && pos < s.end)
+        .map(|s| (s.color, s.index))
+}
+
+/// 打开/切换/关闭原位高亮 span；颜色不变时什么都不做。
+fn set_hl_span(out: &mut String, state: &mut Option<&'static str>, color: Option<&'static str>) {
+    if *state == color {
+        return;
+    }
+    if state.take().is_some() {
+        out.push_str("</span>");
+    }
+    if let Some(color) = color {
+        out.push_str(&format!("<span background-color=\"{color}\">"));
+        *state = Some(color);
+    }
+}
+
+/// 纯表情/换行等无需高亮的文本：确保 span 关闭。
+fn close_hl_span(out: &mut String, state: &mut Option<&'static str>) {
+    if state.take().is_some() {
+        out.push_str("</span>");
+    }
+}
+
+/// DocxXML 中一个可被 Quiet `blocks` 识别的正文块（用于批注定位）。
+#[derive(Debug, Clone)]
+pub struct QuietXmlBlock {
+    /// 块内纯文本（不含标签），与 `quiet blocks --json` 的 text 对齐。
+    pub text: String,
+    /// 块在 Markdown 源码中的起始字节。
+    pub start: usize,
+    /// 块在 Markdown 源码中的结束字节。
+    pub end: usize,
+    /// 是否允许挂原生批注（标题/表格/代码块不挂）。
+    pub commentable: bool,
+    /// 块在 Markdown 源码中的原始切片（用于计算 quote 在块内的第几次出现）。
+    pub source_text: String,
+}
+
+/// XML 导出结果：正文、资源、块信息与未能原位高亮的划词下标。
+pub(crate) struct QuietXmlExport {
+    pub xml: String,
+    pub assets: Vec<PathBuf>,
+    /// 与 `assets` 一一对应的 `.assets/` 文件名（可能因重名加哈希前缀）。
+    pub asset_names: Vec<String>,
+    pub blocks: Vec<QuietXmlBlock>,
+    pub unplaced: Vec<usize>,
+}
+
+/// 带「未原位」报告的 XML 导出；旧调用方仍用上面的二元组包装。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn quiet_export(
+pub(crate) fn quiet_export_report(
     item_dir: &Path,
     title: &str,
     markdown: &str,
     source_url: Option<&str>,
+    author: Option<&str>,
+    published_at: Option<&str>,
+    tags: &[String],
+    added_at: Option<&str>,
+    note: &str,
     cover: Option<&str>,
     highlights: &[crate::api::Highlight],
     excerpt: Option<&str>,
-) -> (String, Vec<PathBuf>) {
+) -> QuietXmlExport {
     let mut assets: Vec<PathBuf> = Vec::new();
+    let mut asset_names: Vec<String> = Vec::new();
     let mut asset_map: HashMap<String, String> = HashMap::new();
 
     if let Some(cover) = cover {
         let path = item_dir.join(cover);
         if path.is_file() {
             if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                asset_map.insert(cover.replace('\\', "/"), name.to_string());
+                let key = cover.replace('\\', "/");
+                let name = unique_asset_name(&asset_map, name, &key);
+                asset_map.insert(key, name.clone());
                 assets.push(path);
+                asset_names.push(name);
             }
         }
     }
@@ -264,8 +365,10 @@ pub(crate) fn quiet_export(
             }
             if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
                 let relative = format!("files/inline/{name}");
-                asset_map.insert(relative, name.to_string());
+                let name = unique_asset_name(&asset_map, name, &relative);
+                asset_map.insert(relative, name.clone());
                 assets.push(path);
+                asset_names.push(name);
             }
         }
     }
@@ -275,15 +378,90 @@ pub(crate) fn quiet_export(
     out.push_str("<title>");
     out.push_str(&escape_xml(title));
     out.push_str("</title>");
+    let mut blocks: Vec<QuietXmlBlock> = Vec::new();
+    let mut synthetic = |text: &str| {
+        if !text.trim().is_empty() {
+            blocks.push(QuietXmlBlock {
+                text: text.trim().to_string(),
+                start: 0,
+                end: 0,
+                commentable: false,
+                source_text: String::new(),
+            });
+        }
+    };
+    // 元信息引用块：作者 / 日期 / 剪藏日期 / 标签 / 原文链接。
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(author) = author.map(str::trim).filter(|s| !s.is_empty()) {
+        meta_parts.push(format!("作者：{}", one_line(author)));
+    }
+    if let Some(date) = published_at.map(str::trim).filter(|s| !s.is_empty()) {
+        meta_parts.push(format!("日期：{}", one_line(date)));
+    }
+    if let Some(date) = capture_date(added_at) {
+        meta_parts.push(format!("剪藏：{date}"));
+    }
+    if !tags.is_empty() {
+        meta_parts.push(format!("标签：{}", tags.join("、")));
+    }
+    let source_url = source_url.map(str::trim).filter(|s| !s.is_empty());
+    if !meta_parts.is_empty() || source_url.is_some() {
+        out.push_str("<blockquote>");
+        if !meta_parts.is_empty() {
+            out.push_str("<p>");
+            out.push_str(&escape_xml(&meta_parts.join(" · ")));
+            out.push_str("</p>");
+        }
+        if let Some(url) = source_url {
+            out.push_str("<p><a href=\"");
+            out.push_str(&escape_attr(url));
+            out.push_str("\">原文：");
+            out.push_str(&escape_xml(url));
+            out.push_str("</a></p>");
+        }
+        out.push_str("</blockquote>");
+    }
 
-    if let Some(cover) = cover {
-        if !referenced.contains(cover) {
-            if let Some(name) = asset_map.get(&cover.replace('\\', "/")) {
-                out.push_str(&format!("<img src=\".assets/{}\"/>", escape_xml(name)));
+    // 文章备注：与 Markdown 导出一致，放在正文之前。
+    let has_note = !note.trim().is_empty();
+    if has_note {
+        out.push_str("<h2>备注</h2>");
+        for para in note.split('\n') {
+            if para.trim().is_empty() {
+                continue;
+            }
+            out.push_str("<p>");
+            out.push_str(&escape_xml(para.trim_end()));
+            out.push_str("</p>");
+        }
+    }
+
+    // 与 Quiet blocks 对齐：跳过 <title>，把元信息与备注按 XML 产出顺序登记。
+    if !meta_parts.is_empty() {
+        synthetic(&meta_parts.join(" · "));
+    }
+    if let Some(url) = source_url {
+        synthetic(&format!("原文：{url}"));
+    }
+    if has_note {
+        synthetic("备注");
+        for para in note.split('\n') {
+            if !para.trim().is_empty() {
+                synthetic(para.trim_end());
             }
         }
     }
 
+    if let Some(cover) = cover {
+        if !referenced.contains(cover) {
+            if let Some(name) = asset_map.get(&cover.replace('\\', "/")) {
+                out.push_str(&format!("<img src=\".assets/{}\"/>", escape_attr(name)));
+            }
+        }
+    }
+
+    // 与标题重复的首个一级标题不进入正文（保留字节长度，划词偏移不漂移）。
+    let source = mask_duplicate_title(markdown, title);
     let mut in_image = false;
     let mut in_table_head = false;
     let mut table_body_open = false;
@@ -313,8 +491,8 @@ pub(crate) fn quiet_export(
         }
     };
     // 图片前把已打开的行内标签逆序关掉，并记住它们以便图片后重开。
-    // 逆序关掉已打开的行内标签并记住它们：图片/块级公式后若有文字再按原序重开。
-    let suspend_inline = |out: &mut String, inline: &mut Vec<InlineEl>| {
+    let suspend_inline = |out: &mut String, inline: &mut Vec<InlineEl>, hl: &mut Option<&'static str>| {
+        close_hl_span(out, hl);
         for el in inline.iter_mut().rev() {
             if matches!(el.state, InlineState::Open) {
                 out.push_str(el.close_tag());
@@ -322,14 +500,29 @@ pub(crate) fn quiet_export(
             }
         }
     };
-    for event in Parser::new_ext(markdown, Options::all()) {
+    let hl_spans = quiet_highlight_spans(highlights, markdown.len());
+    let mut placed: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut hl_state: Option<&'static str> = None;
+    let mut in_code_block = false;
+    let mut saw_text = false;
+    let mut open_blocks: Vec<(BlockKind, String, usize)> = Vec::new();
+    let mut options = Options::all();
+    options.remove(Options::ENABLE_SMART_PUNCTUATION);
+    for (event, range) in Parser::new_ext(&source, options).into_offset_iter() {
+        let is_block_html = matches!(event, Event::Html(_));
         match event {
             Event::Start(Tag::Paragraph) => {
+                close_hl_span(&mut out, &mut hl_state);
                 p_pending = true;
                 in_paragraph = true;
+                // 列表项里的段落不再单独开块，避免文本重复。
+                if !open_blocks.iter().any(|(kind, _, _)| *kind == BlockKind::Item) {
+                    open_blocks.push((BlockKind::Paragraph, String::new(), range.start));
+                }
             }
             Event::End(TagEnd::Paragraph) => {
-                suspend_inline(&mut out, &mut inline);
+                close_hl_span(&mut out, &mut hl_state);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
                 in_paragraph = false;
                 if p_open {
                     out.push_str("</p>");
@@ -337,19 +530,40 @@ pub(crate) fn quiet_export(
                 p_pending = false;
                 p_open = false;
                 inline.clear();
+                finish_block(&mut open_blocks, &mut blocks, BlockKind::Paragraph, range.end);
             }
             Event::Start(Tag::Heading { level, .. }) => {
+                close_hl_span(&mut out, &mut hl_state);
+                let level = effective_heading_level(level, has_note);
                 out.push_str(&format!("<{level}>"));
                 p_pending = false;
+                open_blocks.push((BlockKind::Heading, String::new(), range.start));
             }
             Event::End(TagEnd::Heading(level)) => {
-                suspend_inline(&mut out, &mut inline);
+                close_hl_span(&mut out, &mut hl_state);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
+                let level = effective_heading_level(level, has_note);
                 out.push_str(&format!("</{level}>"));
                 inline.clear();
+                finish_block(&mut open_blocks, &mut blocks, BlockKind::Heading, range.end);
             }
-            Event::Start(Tag::BlockQuote(_)) => out.push_str("<blockquote>"),
-            Event::End(TagEnd::BlockQuote(_)) => out.push_str("</blockquote>"),
+            Event::Start(Tag::BlockQuote(_)) => {
+                close_hl_span(&mut out, &mut hl_state);
+                out.push_str("<blockquote>");
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                close_hl_span(&mut out, &mut hl_state);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
+                if p_open {
+                    out.push_str("</p>");
+                    p_open = false;
+                }
+                p_pending = false;
+                inline.clear();
+                out.push_str("</blockquote>");
+            }
             Event::Start(Tag::List(ordered)) => {
+                close_hl_span(&mut out, &mut hl_state);
                 if ordered.is_some() {
                     out.push_str("<ol>");
                 } else {
@@ -357,6 +571,7 @@ pub(crate) fn quiet_export(
                 }
             }
             Event::End(TagEnd::List(ordered)) => {
+                close_hl_span(&mut out, &mut hl_state);
                 if ordered {
                     out.push_str("</ol>");
                 } else {
@@ -366,15 +581,18 @@ pub(crate) fn quiet_export(
             Event::Start(Tag::Item) => {
                 out.push_str("<li>");
                 task_stack.push(false);
+                open_blocks.push((BlockKind::Item, String::new(), range.start));
             }
             Event::End(TagEnd::Item) => {
-                suspend_inline(&mut out, &mut inline);
+                close_hl_span(&mut out, &mut hl_state);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
                 inline.clear();
                 if task_stack.pop().unwrap_or(false) {
                     out.push_str("</checkbox>");
                     task_open = task_open.saturating_sub(1);
                 }
                 out.push_str("</li>");
+                finish_block(&mut open_blocks, &mut blocks, BlockKind::Item, range.end);
             }
             Event::TaskListMarker(done) => {
                 out.push_str(if done {
@@ -388,10 +606,12 @@ pub(crate) fn quiet_export(
                 task_open += 1;
             }
             Event::Start(Tag::Table(_)) => {
+                close_hl_span(&mut out, &mut hl_state);
                 table_body_open = false;
                 out.push_str("<table>");
             }
             Event::End(TagEnd::Table) => {
+                close_hl_span(&mut out, &mut hl_state);
                 if table_body_open {
                     out.push_str("</tbody>");
                     table_body_open = false;
@@ -411,21 +631,38 @@ pub(crate) fn quiet_export(
             Event::End(TagEnd::TableRow) => out.push_str("</tr>"),
             Event::Start(Tag::TableCell) => {
                 out.push_str(if in_table_head { "<th>" } else { "<td>" });
+                open_blocks.push((BlockKind::Cell, String::new(), range.start));
             }
             Event::End(TagEnd::TableCell) => {
-                suspend_inline(&mut out, &mut inline);
+                close_hl_span(&mut out, &mut hl_state);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
                 inline.clear();
                 out.push_str(if in_table_head { "</th>" } else { "</td>" });
+                finish_block(&mut open_blocks, &mut blocks, BlockKind::Cell, range.end);
             }
-            Event::Start(Tag::Strong) => inline.push(InlineEl::style(InlineStyle::Strong)),
-            Event::End(TagEnd::Strong) => close_inline(&mut out, &mut inline),
-            Event::Start(Tag::Emphasis) => inline.push(InlineEl::style(InlineStyle::Emphasis)),
-            Event::End(TagEnd::Emphasis) => close_inline(&mut out, &mut inline),
+            Event::Start(Tag::Strong) => {
+                close_hl_span(&mut out, &mut hl_state);
+                inline.push(InlineEl::style(InlineStyle::Strong));
+            }
+            Event::End(TagEnd::Strong) => close_inline(&mut out, &mut inline, &mut hl_state),
+            Event::Start(Tag::Emphasis) => {
+                close_hl_span(&mut out, &mut hl_state);
+                inline.push(InlineEl::style(InlineStyle::Emphasis));
+            }
+            Event::End(TagEnd::Emphasis) => close_inline(&mut out, &mut inline, &mut hl_state),
             Event::Start(Tag::Strikethrough) => {
-                inline.push(InlineEl::style(InlineStyle::Strikethrough))
+                close_hl_span(&mut out, &mut hl_state);
+                inline.push(InlineEl::style(InlineStyle::Strikethrough));
             }
-            Event::End(TagEnd::Strikethrough) => close_inline(&mut out, &mut inline),
+            Event::End(TagEnd::Strikethrough) => close_inline(&mut out, &mut inline, &mut hl_state),
             Event::Start(Tag::CodeBlock(kind)) => {
+                close_hl_span(&mut out, &mut hl_state);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
+                if p_open {
+                    out.push_str("</p>");
+                    p_open = false;
+                }
+                p_pending = in_paragraph;
                 let lang = match kind {
                     pulldown_cmark::CodeBlockKind::Fenced(info) => info
                         .split_whitespace()
@@ -435,25 +672,34 @@ pub(crate) fn quiet_export(
                         .to_string(),
                     pulldown_cmark::CodeBlockKind::Indented => String::new(),
                 };
+                in_code_block = true;
+                open_blocks.push((BlockKind::Code, String::new(), range.start));
                 if lang.is_empty() {
                     out.push_str("<pre><code>");
                 } else {
-                    out.push_str(&format!("<pre lang=\"{}\"><code>", escape_xml(&lang)));
+                    out.push_str(&format!("<pre lang=\"{}\"><code>", escape_attr(&lang)));
                 }
             }
-            Event::End(TagEnd::CodeBlock) => out.push_str("</code></pre>"),
+            Event::End(TagEnd::CodeBlock) => {
+                close_hl_span(&mut out, &mut hl_state);
+                in_code_block = false;
+                out.push_str("</code></pre>");
+                finish_block(&mut open_blocks, &mut blocks, BlockKind::Code, range.end);
+            }
             Event::Start(Tag::Link { dest_url, .. }) => {
                 // 等真正有行内文字时再吐 `<a>`，避免把块级图片包进链接。
+                close_hl_span(&mut out, &mut hl_state);
                 inline.push(InlineEl::link(dest_url.to_string()));
             }
-            Event::End(TagEnd::Link) => close_inline(&mut out, &mut inline),
+            Event::End(TagEnd::Link) => close_inline(&mut out, &mut inline, &mut hl_state),
             Event::Start(Tag::Image { dest_url, .. }) => {
+                close_hl_span(&mut out, &mut hl_state);
                 in_image = true;
                 let src = image_src(&dest_url, &asset_map);
-                let img = format!("<img src=\"{}\"/>", escape_xml(&src));
+                let img = format!("<img src=\"{}\"/>", escape_attr(&src));
                 // 图片一律作块级元素：先逆序关掉已打开的行内标签，再关段落，
                 // 绝不产生 `<p><a><strong>…</p><img/></a></strong>` 这种交叉标签。
-                suspend_inline(&mut out, &mut inline);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
                 if p_open {
                     out.push_str("</p>");
                     p_open = false;
@@ -467,11 +713,54 @@ pub(crate) fn quiet_export(
             Event::Text(text) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
                 open_inline(&mut out, &mut inline);
-                out.push_str(&escape_xml(&text));
+                append_block_text(&mut open_blocks, &text);
+                let intersects = hl_spans
+                    .iter()
+                    .any(|span| span.start < range.end && range.start < span.end);
+                if in_code_block || hl_spans.is_empty() || !intersects {
+                    close_hl_span(&mut out, &mut hl_state);
+                    out.push_str(&escape_xml(&text));
+                    if !text.trim().is_empty() {
+                        saw_text = true;
+                    }
+                } else {
+                    let raw = source.get(range.clone()).unwrap_or("");
+                    let map = SourceTextMap::new(raw, &text);
+                    let mut cur = range.start;
+                    while cur < range.end {
+                        let hit = hl_color_at(&hl_spans, cur);
+                        let color = hit.map(|(color, _)| color);
+                        let mut next = range.end;
+                        if let Some(span) = hl_spans.iter().find(|s| s.start <= cur && cur < s.end) {
+                            next = next.min(span.end);
+                        }
+                        if let Some(span) = hl_spans.iter().find(|s| s.start > cur) {
+                            next = next.min(span.start);
+                        }
+                        if next <= cur {
+                            break;
+                        }
+                        let a = map.index(cur - range.start);
+                        let b = map.index(next - range.start);
+                        set_hl_span(&mut out, &mut hl_state, color);
+                        if b > a {
+                            if let Some((_, index)) = hit {
+                                placed.insert(index);
+                            }
+                            out.push_str(&escape_xml(&text[a..b]));
+                            if !text[a..b].trim().is_empty() {
+                                saw_text = true;
+                            }
+                        }
+                        cur = next;
+                    }
+                }
             }
             Event::Code(code) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
                 open_inline(&mut out, &mut inline);
+                close_hl_span(&mut out, &mut hl_state);
+                append_block_text(&mut open_blocks, &code);
                 out.push_str("<code>");
                 out.push_str(&escape_xml(&code));
                 out.push_str("</code>");
@@ -479,13 +768,15 @@ pub(crate) fn quiet_export(
             Event::InlineMath(math) if !in_image => {
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
                 open_inline(&mut out, &mut inline);
+                close_hl_span(&mut out, &mut hl_state);
                 out.push_str(&format!(
                     "<latex>{}</latex>",
                     escape_xml(&math.replace("\r\n", "\n"))
                 ));
             }
             Event::DisplayMath(math) if !in_image => {
-                suspend_inline(&mut out, &mut inline);
+                close_hl_span(&mut out, &mut hl_state);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
                 if p_open {
                     out.push_str("</p>");
                     p_open = false;
@@ -496,13 +787,20 @@ pub(crate) fn quiet_export(
                     escape_xml(&math.replace("\r\n", "\n"))
                 ));
             }
-            Event::SoftBreak if !in_image => out.push(' '),
+            Event::SoftBreak if !in_image => {
+                append_block_text(&mut open_blocks, " ");
+                out.push(' ');
+            }
             Event::HardBreak if !in_image => {
+                close_hl_span(&mut out, &mut hl_state);
                 ensure_p(&mut out, &mut p_pending, &mut p_open);
                 open_inline(&mut out, &mut inline);
+                append_block_text(&mut open_blocks, " ");
                 out.push_str("<br/>");
             }
             Event::Rule => {
+                close_hl_span(&mut out, &mut hl_state);
+                suspend_inline(&mut out, &mut inline, &mut hl_state);
                 if p_open {
                     out.push_str("</p>");
                     p_open = false;
@@ -510,63 +808,250 @@ pub(crate) fn quiet_export(
                 p_pending = false;
                 out.push_str("<hr/>");
             }
-            Event::Html(_) | Event::InlineHtml(_) => {}
+            Event::Html(html) | Event::InlineHtml(html) => {
+                let plain = quiet_md::prepare_html_fragment(&html);
+                let plain = plain.trim();
+                if plain.is_empty() {
+                    continue;
+                }
+                if is_block_html {
+                    close_hl_span(&mut out, &mut hl_state);
+                    suspend_inline(&mut out, &mut inline, &mut hl_state);
+                    if p_open {
+                        out.push_str("</p>");
+                        p_open = false;
+                    }
+                    p_pending = in_paragraph;
+                    for line in plain.lines().filter(|line| !line.trim().is_empty()) {
+                        out.push_str("<p>");
+                        out.push_str(&escape_xml(line.trim()));
+                        out.push_str("</p>");
+                        saw_text = true;
+                    }
+                } else {
+                    ensure_p(&mut out, &mut p_pending, &mut p_open);
+                    open_inline(&mut out, &mut inline);
+                    close_hl_span(&mut out, &mut hl_state);
+                    append_block_text(&mut open_blocks, plain);
+                    out.push_str(&escape_xml(plain));
+                    saw_text = true;
+                }
+            }
             _ => {}
         }
     }
     let _ = task_open;
+    close_hl_span(&mut out, &mut hl_state);
+    suspend_inline(&mut out, &mut inline, &mut hl_state);
+    if p_open {
+        out.push_str("</p>");
+    }
+    while let Some((kind, text, start)) = open_blocks.pop() {
+        finalize_block(kind, text, start, source.len(), &mut blocks);
+    }
+    for block in &mut blocks {
+        block.source_text = source
+            .get(block.start..block.end)
+            .unwrap_or("")
+            .to_string();
+    }
 
-    if highlights_selected(highlights) {
-        out.push_str("<h2>划词高亮与批注</h2>");
-        let mut ordered: Vec<&crate::api::Highlight> = highlights.iter().collect();
-        ordered.sort_by_key(|h| (h.start, h.end));
-        for hl in ordered {
-            let quote = hl.quote.replace("\r\n", "\n").replace('\r', "\n");
-            let quote = quote.trim();
-            let note = hl.note.replace("\r\n", "\n").replace('\r', "\n");
-            let note = note.trim();
-            if quote.is_empty() && note.is_empty() {
+    if !saw_text {
+        out.push_str("<p>（网页正文未提取到文字内容，已保留封面与来源）</p>");
+        if let Some(ex) = excerpt.map(str::trim).filter(|s| !s.is_empty()) {
+            out.push_str("<blockquote><p>摘要：");
+            out.push_str(&escape_xml(&one_line(ex)));
+            out.push_str("</p></blockquote>");
+        }
+    }
+
+    let unplaced = highlights
+        .iter()
+        .enumerate()
+        .filter(|(index, hl)| {
+            hl.start < hl.end
+                && hl.start < markdown.len()
+                && !placed.contains(index)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    QuietXmlExport {
+        xml: out,
+        assets,
+        asset_names,
+        blocks,
+        unplaced,
+    }
+}
+
+fn effective_heading_level(level: HeadingLevel, has_note: bool) -> HeadingLevel {
+    if has_note && level == HeadingLevel::H1 {
+        HeadingLevel::H2
+    } else {
+        level
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Paragraph,
+    Heading,
+    Item,
+    Cell,
+    Code,
+}
+
+fn append_block_text(open: &mut [(BlockKind, String, usize)], text: &str) {
+    if let Some((_, buffer, _)) = open.last_mut() {
+        buffer.push_str(text);
+    }
+}
+
+fn finish_block(
+    open: &mut Vec<(BlockKind, String, usize)>,
+    blocks: &mut Vec<QuietXmlBlock>,
+    kind: BlockKind,
+    end: usize,
+) {
+    if let Some(pos) = open.iter().rposition(|(k, _, _)| *k == kind) {
+        while open.len() > pos {
+            let (kind, text, start) = open.pop().expect("block exists");
+            finalize_block(kind, text, start, end, blocks);
+        }
+    }
+}
+
+fn finalize_block(
+    kind: BlockKind,
+    text: String,
+    start: usize,
+    end: usize,
+    blocks: &mut Vec<QuietXmlBlock>,
+) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    blocks.push(QuietXmlBlock {
+        text: text.to_string(),
+        start,
+        end,
+        commentable: matches!(kind, BlockKind::Paragraph | BlockKind::Item),
+        source_text: String::new(),
+    });
+}
+
+/// 把与文档标题重复的首个一级标题行替换成等长空格，保留源码偏移。
+fn mask_duplicate_title(markdown: &str, title: &str) -> String {
+    let want = one_line(title);
+    let mut out = String::with_capacity(markdown.len());
+    let mut fence: Option<(char, usize)> = None;
+    let mut masked = false;
+    for line in markdown.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        if let Some((ch, len)) = fence {
+            out.push_str(line);
+            if is_closing_fence(body, ch, len) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(body) {
+            fence = Some(opened);
+            out.push_str(line);
+            continue;
+        }
+        if !masked {
+            if let Some((1, text)) = quiet_md::heading_level(body) {
+                if one_line(&text) != want {
+                    out.push_str(line);
+                    continue;
+                }
+                out.push_str(&" ".repeat(body.len()));
+                if line.ends_with('\n') {
+                    out.push('\n');
+                }
+                masked = true;
                 continue;
             }
-            out.push_str("<blockquote>");
-            if !quote.is_empty() {
-                out.push_str("<p>");
-                out.push_str(&escape_xml(&quote.replace('\n', " ")));
-                out.push_str("</p>");
-            }
-            if !note.is_empty() {
-                out.push_str("<p>");
-                out.push_str(&escape_xml("批注："));
-                for (idx, line) in note.split('\n').enumerate() {
-                    if idx > 0 {
-                        out.push_str("<br/>");
-                    }
-                    out.push_str(&escape_xml(line));
-                }
-                out.push_str("</p>");
-            }
-            out.push_str("</blockquote>");
         }
+        out.push_str(line);
     }
-
-    if let Some(ex) = excerpt.map(str::trim).filter(|s| !s.is_empty()) {
-        if markdown.trim().is_empty() {
-            out.push_str("<p>");
-            out.push_str(&escape_xml(&format!("摘要：{}", one_line(ex))));
-            out.push_str("</p>");
-        }
-    }
-
-    if let Some(url) = source_url.map(str::trim).filter(|url| !url.is_empty()) {
-        out.push_str("<p><a href=\"");
-        out.push_str(&escape_xml(url));
-        out.push_str("\">");
-        out.push_str(&escape_xml(url));
-        out.push_str("</a></p>");
-    }
-
-    (out, assets)
+    out
 }
+
+/// 源码切片到渲染文本下标的映射：处理反斜杠转义与 HTML 实体，绝不切碎 UTF-8。
+struct SourceTextMap<'a> {
+    raw_len: usize,
+    text: &'a str,
+    boundaries: Vec<(usize, usize)>,
+}
+
+impl<'a> SourceTextMap<'a> {
+    fn new(raw: &str, text: &'a str) -> Self {
+        // 绝大多数 Text 事件源码与渲染文本完全一致，直接一一对应。
+        if raw == text {
+            return Self {
+                raw_len: raw.len(),
+                text,
+                boundaries: (0..=raw.len()).map(|i| (i, i)).collect(),
+            };
+        }
+        let mut boundaries = vec![(0usize, 0usize)];
+        let mut ri = 0usize;
+        let mut ti = 0usize;
+        while ri < raw.len() {
+            let ch = raw[ri..].chars().next().unwrap_or(' ');
+            if ch == '\\' {
+                // Markdown 只把反斜杠当作 ASCII 标点的转义；`C:\\Users` 的反斜杠原样保留。
+                let escaped = raw[ri + 1..].chars().next().filter(|c| c.is_ascii_punctuation());
+                if let Some(next) = escaped {
+                    ri += 1 + next.len_utf8();
+                    ti = (ti + next.len_utf8()).min(text.len());
+                } else {
+                    ri += ch.len_utf8();
+                    ti = (ti + ch.len_utf8()).min(text.len());
+                }
+            } else if ch == '&' {
+                if let Some((decoded, used)) = quiet_md::decode_entity_at(&raw[ri..]) {
+                    ri += used;
+                    ti = (ti + decoded.len_utf8()).min(text.len());
+                } else {
+                    ri += ch.len_utf8();
+                    ti = (ti + ch.len_utf8()).min(text.len());
+                }
+            } else {
+                ri += ch.len_utf8();
+                ti = (ti + ch.len_utf8()).min(text.len());
+            }
+            boundaries.push((ri, ti));
+        }
+        Self {
+            raw_len: raw.len(),
+            text,
+            boundaries,
+        }
+    }
+
+    fn index(&self, off: usize) -> usize {
+        if off >= self.raw_len {
+            return self.text.len();
+        }
+        let mut out = self
+            .boundaries
+            .iter()
+            .rev()
+            .find(|(raw, _)| *raw <= off)
+            .map(|(_, text)| *text)
+            .unwrap_or(0)
+            .min(self.text.len());
+        while out > 0 && !self.text.is_char_boundary(out) {
+            out -= 1;
+        }
+        out
+    }
+}
+
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InlineState {
@@ -627,7 +1112,8 @@ impl InlineEl {
 }
 
 /// 关掉栈顶的行内标签；从未打开过的（纯图片包裹）什么都不吐。
-fn close_inline(out: &mut String, inline: &mut Vec<InlineEl>) {
+fn close_inline(out: &mut String, inline: &mut Vec<InlineEl>, hl: &mut Option<&'static str>) {
+    close_hl_span(out, hl);
     match inline.pop() {
         Some(el) if matches!(el.state, InlineState::Open) => out.push_str(el.close_tag()),
         // Suspended：图片后面没有文字，标签已经关过，不再重开也不再补闭标签。
@@ -635,9 +1121,6 @@ fn close_inline(out: &mut String, inline: &mut Vec<InlineEl>) {
     }
 }
 
-fn highlights_selected(highlights: &[crate::api::Highlight]) -> bool {
-    !highlights.is_empty()
-}
 
 /// 生成面向 `quiet import` 的 Markdown 文本与同级图片资源列表。
 ///
@@ -758,6 +1241,7 @@ pub(crate) fn quiet_markdown_article(
         out.push_str("---\n\n");
     }
 
+
     let cleaned = {
         let rewritten = rewrite_markdown_urls(markdown, &mapping);
         let normalized = normalize_markdown_images_for_quiet(&rewritten);
@@ -798,6 +1282,16 @@ pub(crate) fn quiet_markdown_article(
         }
     }
     (out, assets)
+}
+
+/// 按 Quiet 导入规则中和批注文本里的 wiki 链接与块级标记。
+pub fn quiet_sanitize_annotation(text: &str) -> String {
+    quiet_md::sanitize_quiet_annotation(text)
+}
+
+/// 防止批注首行被 Quiet 误认成 callout。
+pub fn quiet_defuse_callout(line: &str) -> String {
+    quiet_md::defuse_callout(line)
 }
 
 fn one_line(text: &str) -> String {
@@ -1266,6 +1760,20 @@ fn image_src(dest: &str, asset_map: &HashMap<String, String>) -> String {
     dest.to_string()
 }
 
+/// 同一篇里封面与内联图重名时，给后出现的资产加短哈希前缀，避免互相覆盖。
+fn unique_asset_name(map: &HashMap<String, String>, desired: &str, key: &str) -> String {
+    if !map.values().any(|name| name == desired) {
+        return desired.to_string();
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(key, &mut hasher);
+    format!("{:08x}-{desired}", std::hash::Hasher::finish(&hasher) as u32)
+}
+
+fn escape_attr(value: &str) -> String {
+    escape_xml(value)
+}
+
 fn escape_xml(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -1588,6 +2096,33 @@ pub(crate) fn attach_video_html(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_text_map_keeps_windows_backslashes_and_fast_path() {
+        let win = format!("C:{}Users", '\\');
+        let raw = format!("{win}{}alice{}notes", '\\', '\\');
+        let map = SourceTextMap::new(&raw, &raw);
+        assert_eq!(map.index(win.len()), win.len());
+        assert_eq!(map.index(raw.len()), raw.len());
+
+        let raw = format!("{win}{}a {}& b", '\\', '\\');
+        let text = format!("{win}{}a & b", '\\');
+        let map = SourceTextMap::new(&raw, &text);
+        let slash = raw.find("\\&").unwrap();
+        assert_eq!(map.index(slash), text.find('&').unwrap());
+        assert_eq!(map.index(raw.len()), text.len());
+    }
+
+    #[test]
+    fn duplicate_asset_basenames_get_distinct_xml_names() {
+        let mut map = HashMap::new();
+        let cover = unique_asset_name(&map, "cover.png", "files/cover.png");
+        map.insert("files/cover.png".into(), cover.clone());
+        let inline = unique_asset_name(&map, "cover.png", "files/inline/cover.png");
+        assert_eq!(cover, "cover.png");
+        assert_ne!(inline, cover);
+        assert!(inline.ends_with("-cover.png"), "{inline}");
+    }
 
     #[test]
     fn rewrites_only_real_image_destinations() {

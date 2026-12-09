@@ -926,7 +926,7 @@ impl AppView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.context_menu = None;
                             if let Some(ix) = this.items.iter().position(|i| i.id == pid) {
-                                this.open_any(ix);
+                                this.open_any(ix, cx);
                             }
                             cx.notify();
                         })),

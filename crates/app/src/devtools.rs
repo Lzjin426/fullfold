@@ -67,7 +67,7 @@ pub(crate) fn apply_after_list(
                 app.selection = vec![item.id.clone()];
                 app.anchor_ix = Some(ix);
                 app.load_selection();
-                app.open_clip_in_pane(item.id.clone());
+                app.open_clip_in_pane(item.id.clone(), cx);
             } else {
                 app.select_index(ix, false, cx);
             }

@@ -456,16 +456,68 @@ impl Backend for Fullfold {
         }
         let markdown_path = located.dir.join("files").join("content.md");
         let markdown = fs::read_to_string(&markdown_path)?;
-        let (xml, assets) = article::quiet_export(
+        let report = article::quiet_export_report(
             &located.dir,
             &item.title,
             &markdown,
             item.source_url.as_deref(),
+            item.author.as_deref(),
+            item.published_at.as_deref(),
+            &item.tags,
+            Some(item.added_at.as_str()),
+            &item.note,
             item.cover.as_deref(),
             &item.highlights,
             item.excerpt.as_deref(),
         );
-        Ok(QuietExport { xml, assets })
+        Ok(QuietExport {
+            xml: report.xml,
+            assets: report.assets,
+            asset_names: report.asset_names,
+            unplaced: report.unplaced,
+            blocks: report.blocks,
+        })
+    }
+
+    fn export_quiet_docxml(
+        &self,
+        id: &ItemId,
+        include_highlights: bool,
+    ) -> Result<QuietExport> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
+        }
+        let markdown_path = located.dir.join("files").join("content.md");
+        let markdown = fs::read_to_string(&markdown_path)?;
+        let empty: Vec<crate::api::Highlight> = Vec::new();
+        let highlights = if include_highlights {
+            &item.highlights
+        } else {
+            &empty
+        };
+        let report = article::quiet_export_report(
+            &located.dir,
+            &item.title,
+            &markdown,
+            item.source_url.as_deref(),
+            item.author.as_deref(),
+            item.published_at.as_deref(),
+            &item.tags,
+            Some(item.added_at.as_str()),
+            &item.note,
+            item.cover.as_deref(),
+            highlights,
+            item.excerpt.as_deref(),
+        );
+        Ok(QuietExport {
+            xml: report.xml,
+            assets: report.assets,
+            asset_names: report.asset_names,
+            unplaced: report.unplaced,
+            blocks: report.blocks,
+        })
     }
 
     fn export_quiet_markdown(

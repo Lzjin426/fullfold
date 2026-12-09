@@ -273,7 +273,12 @@ fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std:
 }
 
 impl AppView {
-    pub fn open_clip_in_pane(&mut self, id: ItemId) {
+    pub fn open_clip_in_pane(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.flush_highlight_note(cx);
+        self.open_clip_in_pane_unflushed(id);
+    }
+
+    fn open_clip_in_pane_unflushed(&mut self, id: ItemId) {
         if let Some(cur) = &self.clip_reader {
             if cur.id == id {
                 return;
@@ -588,6 +593,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_highlight_note(cx);
         let input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("写下你的批注，Enter 保存…");
             if !initial.is_empty() {
@@ -599,7 +605,8 @@ impl AppView {
         fh.focus(window, cx);
         let hl_id_sub = hl_id.clone();
         let sub = cx.subscribe_in(&input, window, move |this, ent, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
+            // 回车保存；点去别处（失焦）也先落盘，绝不把未提交草稿留在输入框里。
+            if note_commits_on(ev) {
                 let text = ent.read(cx).value().trim().to_string();
                 this.commit_highlight_note(&hl_id_sub, text, cx);
             }
@@ -608,6 +615,20 @@ impl AppView {
             clip.editing_hl = Some((hl_id, input, sub));
         }
         cx.notify();
+    }
+
+    /// 导出/打开弹窗前把当前批注草稿落盘（未按回车的文字也不丢）。
+    pub fn flush_highlight_note(&mut self, cx: &mut Context<Self>) {
+        let Some((hl_id, input)) = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.editing_hl.as_ref())
+            .map(|(id, input, _)| (id.clone(), input.clone()))
+        else {
+            return;
+        };
+        let text = input.read(cx).value().trim().to_string();
+        self.commit_highlight_note(&hl_id, text, cx);
     }
 
     pub fn commit_highlight_note(&mut self, hl_id: &str, note: String, cx: &mut Context<Self>) {
@@ -3057,6 +3078,11 @@ pub(crate) fn clip_source_line(item: &Item) -> String {
     parts.join(" · ")
 }
 
+/// 批注输入框：回车与失焦都必须提交，避免未按回车的草稿丢失。
+pub(crate) fn note_commits_on(event: &InputEvent) -> bool {
+    matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+}
+
 /// 正文加载完成后的载入态：只有「文章 + Markdown 成功 + 条目目录与库都在」才继续等首帧解码。
 /// 图片条目、Markdown 失败或目录缺失必须立刻落正文/错误态，不能停在「正在载入内容…」。
 fn reader_wait_frames(is_article: bool, markdown_ok: bool, has_dirs: bool) -> bool {
@@ -3066,6 +3092,14 @@ fn reader_wait_frames(is_article: bool, markdown_ok: bool, has_dirs: bool) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn note_draft_commits_on_enter_and_blur_only() {
+        assert!(note_commits_on(&InputEvent::Blur));
+        assert!(note_commits_on(&InputEvent::PressEnter { secondary: false, shift: false }));
+        assert!(!note_commits_on(&InputEvent::Change));
+        assert!(!note_commits_on(&InputEvent::Focus));
+    }
 
     #[::core::prelude::v1::test]
     fn reader_wait_frames_only_for_readable_articles() {

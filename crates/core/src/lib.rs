@@ -20,5 +20,6 @@ mod util;
 mod video;
 
 pub use api::*;
+pub use article::{quiet_defuse_callout, quiet_sanitize_annotation, QuietXmlBlock};
 pub use backend::Fullfold;
 pub use util::{meta_dir, staging_dir};

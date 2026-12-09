@@ -401,7 +401,7 @@ impl AppView {
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(ix) = this.items.iter().position(|i| i.id == preview_id) {
-                        this.open_any(ix);
+                        this.open_any(ix, cx);
                         cx.notify();
                     }
                 })),

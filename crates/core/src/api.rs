@@ -579,6 +579,12 @@ pub struct QuietExport {
     pub xml: String,
     /// 需要复制到 Quiet 库 `.assets/` 的本地文件。
     pub assets: Vec<PathBuf>,
+    /// 与 `assets` 一一对应的 XML 文件名。
+    pub asset_names: Vec<String>,
+    /// 未能在正文原位落色的划词下标（跨代码块等边界），供导出层兜底。
+    pub unplaced: Vec<usize>,
+    /// 正文块及其源码范围，供导出层把批注精确挂到对应 Quiet 块。
+    pub blocks: Vec<crate::QuietXmlBlock>,
 }
 
 /// 面向 `quiet` CLI 导入的 Markdown 打包结果（支持文章与图片）。
@@ -725,6 +731,16 @@ pub trait Backend {
     fn article(&self, id: &ItemId) -> Result<ArticleDoc>;
     /// 导出 Quiet DocxXML 与资源清单。
     fn export_quiet(&self, id: &ItemId) -> Result<QuietExport>;
+    /// 构造供 `quiet` CLI 导入的 Markdown 与本地资源清单（支持文章与单图，可选附带高亮批注）。
+    /// 生成带原位 4 色高亮的 DocxXML；`include_highlights=false` 时不落任何高亮。
+    fn export_quiet_docxml(
+        &self,
+        id: &ItemId,
+        include_highlights: bool,
+    ) -> Result<QuietExport> {
+        let _ = include_highlights;
+        self.export_quiet(id)
+    }
     /// 构造供 `quiet` CLI 导入的 Markdown 与本地资源清单（支持文章与单图，可选附带高亮批注）。
     fn export_quiet_markdown(
         &self,
