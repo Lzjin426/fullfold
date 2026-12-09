@@ -5,7 +5,7 @@ use crate::api::{ItemKind, ItemSummary};
 use crate::bg::Job;
 use crate::fake::{fmt_date_cn, fmt_size};
 use crate::motion::overlay_frame;
-use crate::palette::{alpha_mul, hex_to_hsla, mix, transparent};
+use crate::palette::{alpha_mul, hex_to_hsla, inner_border_radius, mix, transparent};
 use crate::site_name;
 use crate::ui::card_exit::ExitVisual;
 use crate::ui::empty_state::{classify_empty_state, EmptyContext, EmptyStateSpec};
@@ -1192,6 +1192,13 @@ impl AppView {
         // 选中态：外框 12 − 2px 描边 − 2.5px 垫 = 7.5，取 8.0 与既有视觉一致；
         // 普通态内外同为 10，避免圆角抗锯齿白角渗边。
         let inner_radius = if selected { 8.0 } else { 10.0 };
+        // 图片/底罩紧贴 1px 内边框时用精确内圆角；选中态外层有 2px 描边 + 2.5px
+        // 垫，继续用既有 8.0，避免内容圆角超过外框。
+        let media_radius = if selected {
+            inner_radius
+        } else {
+            inner_border_radius(10.0, 1.0)
+        };
         let is_article = item.kind == ItemKind::Article;
         let article_meta = if is_article {
             self.article_meta_for(&id)
@@ -1227,13 +1234,13 @@ impl AppView {
                 .relative()
                 .size_full()
                 .rounded(px(inner_radius))
-                .bg(placeholder_bg)
+                .when(!has_cover, |d| d.bg(placeholder_bg))
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
                 .children(cover.map(|path| {
                     img(path)
                         .size_full()
-                        .rounded(px(inner_radius))
+                        .rounded(px(media_radius))
                         .object_fit(ObjectFit::Cover)
                 }))
                 .child(
@@ -1246,7 +1253,7 @@ impl AppView {
                         .flex()
                         .flex_col()
                         .gap(px(3.))
-                        .rounded_b(px(inner_radius))
+                        .rounded_b(px(media_radius))
                         .when(has_cover, |d| d.bg(hsla(0., 0., 0., 0.52)))
                         .child(
                             div()
@@ -1273,17 +1280,15 @@ impl AppView {
                 .relative()
                 .size_full()
                 .rounded(px(inner_radius))
-                .bg(placeholder_bg)
+                .when(thumb.is_none(), |d| d.bg(placeholder_bg))
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
-                .children(
-                    thumb.map(|path| {
+                .children(thumb.map(|path| {
                     img(path.as_path())
                         .size_full()
-                        .rounded(px(inner_radius))
+                        .rounded(px(media_radius))
                         .object_fit(ObjectFit::Cover)
-                }),
-                )
+                }))
         };
         let is_video = item.kind == ItemKind::Video;
         let duration_label = fmt_duration(item.duration_ms);
@@ -1563,7 +1568,7 @@ impl AppView {
                     .children(thumb.map(|path| {
                         img(path.as_path())
                             .size_full()
-                            .rounded(px(6.))
+                            .rounded(px(inner_border_radius(6.0, 1.0)))
                             .object_fit(ObjectFit::Cover)
                     })),
             )

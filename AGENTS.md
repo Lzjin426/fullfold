@@ -80,6 +80,7 @@ python tools/perf/run.py --mode full    # 10,000 条完整基准，约 4 分钟
 - `crates/app` 的 UI 状态与布局留在 app 内；跨线程后台任务走 `crates/app/src/bg.rs` 的消息通道，不阻塞 UI 线程。
 - 图片一律按显示尺寸取缩略图（256/512/1024）；**列表、卡片、灯箱不得直接加载 GIF/WebP 动图原图**——GPUI 会一次性解码全部帧，数百帧就是数百 MB。动图走核心生成的静态首帧 JPEG。
 - 图片显示使用 `BudgetedImageCache`（按字节 LRU，会在淘汰时 `drop_image` 释放纹理）；不要恢复 GPUI 全局资产缓存的无界 `img(path)` 直连。
+- GPUI 的 `overflow_hidden()` 只按矩形裁剪，不裁圆角：圆角容器内贴边子层不要写冗余 `.bg()`；异底色或铺满的 `img()` 用 `palette::inner_border_radius(outer, border)` 配 `rounded_t/b/l/r`，自定义输入壳加 `.appearance(false)`；漏配会被 `scripts/hygiene.py` 拦下。
 - 本地桥的载荷限额在 `crates/bridge/src/lib.rs` 与 `crates/core/src/capture.rs`、`extension/src/lib/payload.ts` 三处同步；改一处必须同时改另外两处并补测试。
 - 离线快照：扩展负责保留完整文档与样式表；核心 `snapshot::sanitize` 只剔除脚本/事件属性/危险协议，保留 `<head>`、`<style>`、类名与行内样式。不要退回 ammonia 白名单重建整页。
 - 日志：应用启动最早阶段调用 `logging::install()`；Windows 日志在 `%LOCALAPPDATA%\fullfold\logs\fullfold.log`，panic 会先落盘再交给默认钩子。测试用 `FULLFOLD_LOG_DIR` 隔离。

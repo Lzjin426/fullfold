@@ -296,8 +296,12 @@ impl Render for DragThumbGhost {
             .relative()
             .w(px(self.w))
             .h(px(self.h))
-            .rounded(px(self.radius))
-            .bg(self.bg)
+            .rounded(px(self.radius));
+        // 只有没有缩略图时才铺占位底色；图片自己铺满时再垫直角底色会从圆角渗出。
+        if self.thumb.is_none() {
+            box_el = box_el.bg(self.bg);
+        }
+        box_el = box_el
             .border_1()
             .border_color(self.border)
             .overflow_hidden()
@@ -312,7 +316,7 @@ impl Render for DragThumbGhost {
                 self.thumb.as_ref().map(|p| {
                     img(p.as_path())
                         .size_full()
-                        .rounded(px(15.))
+                        .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
                         .object_fit(ObjectFit::Cover)
                         .image_cache(&self.image_cache)
                 }),

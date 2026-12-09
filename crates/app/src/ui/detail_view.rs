@@ -5,7 +5,7 @@
 //! 与原生子 WebView 对齐。
 
 use crate::api::{ItemKind, ItemSummary};
-use crate::palette::{alpha_mul, hex_to_hsla, mix};
+use crate::palette::{alpha_mul, hex_to_hsla, inner_border_radius, mix};
 use crate::ui::widgets::{icon_el, popup_shadow};
 use crate::{AppView, PreviewAssetState, PreviewMode};
 use gpui_kit::assets::IconName;
@@ -107,6 +107,7 @@ impl AppView {
         &self,
         item: &ItemSummary,
         state: PreviewAssetState,
+        radius: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
@@ -116,6 +117,7 @@ impl AppView {
                 .child(
                     img(path.as_path())
                         .size_full()
+                        .rounded(px(radius))
                         .object_fit(ObjectFit::Contain)
                         .image_cache(&self.image_cache),
                 ),
@@ -561,15 +563,12 @@ impl AppView {
             let block_w = (img_w * scale).max(40.0);
             let block_h = (img_h * scale).max(40.0);
             let asset = self.preview_asset_state(index);
-            let mut image_box = div()
-                .relative()
-                .w(px(block_w))
-                .h(px(block_h))
-                .relative()
-                .left(pan.x)
-                .top(pan.y)
-                .rounded(px(6.))
-                .bg(mix(
+            // 真实图片自己铺满整块；只有加载/缺失/示范态才需要占位底色，
+            // 否则外层直角底色会从图片圆角外缘透出来。
+            let image_bg = if matches!(&asset, PreviewAssetState::Ready(_)) {
+                crate::palette::transparent()
+            } else {
+                mix(
                     item.palette
                         .first()
                         .map(|c| crate::palette::hex_to_hsla(c))
@@ -579,7 +578,16 @@ impl AppView {
                         .map(|c| crate::palette::hex_to_hsla(c))
                         .unwrap_or(p.subtle),
                     0.25,
-                ))
+                )
+            };
+            let mut image_box = div()
+                .relative()
+                .w(px(block_w))
+                .h(px(block_h))
+                .left(pan.x)
+                .top(pan.y)
+                .rounded(px(6.))
+                .bg(image_bg)
                 .id("detail:image")
                 .border_1()
                 .border_color(p.card_border)
@@ -600,7 +608,12 @@ impl AppView {
                         cx.notify();
                     }
                 }));
-            image_box = image_box.child(self.preview_asset_card(&item, asset, cx));
+            image_box = image_box.child(self.preview_asset_card(
+                &item,
+                asset,
+                inner_border_radius(6.0, 1.0),
+                cx,
+            ));
             canvas = canvas
                 .child(
                     div()
@@ -692,13 +705,14 @@ impl AppView {
                 .overflow_hidden()
                 .border_2()
                 .border_color(if selected { p.accent } else { crate::palette::transparent() })
-                .bg(cell_bg)
+                .when(thumb.is_none(), |d| d.bg(cell_bg))
                 .cursor_pointer()
                 .when(selected, |d| d.shadow(popup_shadow(p.is_dark)));
             if let Some(path) = thumb {
                 cell = cell.child(
                     img(path.as_path())
                         .size_full()
+                        .rounded(px(inner_border_radius(7.0, 2.0)))
                         .object_fit(ObjectFit::Cover)
                         .image_cache(&self.image_cache),
                 );

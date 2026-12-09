@@ -3,6 +3,7 @@
 //! 画面区由本文件回填 `video_viewport`，`sync_video_webview` 每帧据此摆放子 WebView。
 //! 默认静音、点击画面播放/暂停、进度条分段跳转、`Esc` 关闭、`F` 静音、`←/→` 翻页。
 
+use crate::palette::inner_border_radius;
 use crate::ui::widgets::icon_el;
 use crate::AppView;
 use gpui_kit::assets::IconName;
@@ -119,6 +120,7 @@ impl AppView {
             stage = stage.child(
                 img(path.as_path())
                     .size_full()
+                    .rounded(px(inner_border_radius(10.0, 1.0)))
                     .object_fit(ObjectFit::Contain)
                     .opacity(0.55)
                     .image_cache(&self.image_cache),
@@ -132,6 +134,7 @@ impl AppView {
                     .size_full()
                     .items_center()
                     .justify_center()
+                    .rounded(px(inner_border_radius(10.0, 1.0)))
                     .bg(hsla(0., 0., 0.02, 0.55))
                     .child(
                         div()
@@ -150,6 +153,7 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap(px(10.))
+                    .rounded(px(inner_border_radius(10.0, 1.0)))
                     .bg(hsla(0., 0., 0.02, 0.72))
                     .child(
                         div()
@@ -282,6 +286,7 @@ impl AppView {
                 .gap(px(7.))
                 .items_center()
                 .bg(hsla(0., 0., 0., 0.58))
+                .rounded_b(px(inner_border_radius(10.0, 1.0)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(play)
@@ -408,6 +413,7 @@ impl AppView {
             stage = stage.child(
                 img(path.as_path())
                     .size_full()
+                    .rounded(px(inner_border_radius(10.0, 1.0)))
                     .object_fit(ObjectFit::Contain)
                     .opacity(0.55)
                     .image_cache(&self.image_cache),
@@ -422,6 +428,7 @@ impl AppView {
                     .size_full()
                     .items_center()
                     .justify_center()
+                    .rounded(px(inner_border_radius(10.0, 1.0)))
                     .bg(hsla(0., 0., 0.02, 0.55))
                     .child(
                         div()
@@ -440,6 +447,7 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap(px(10.))
+                    .rounded(px(inner_border_radius(10.0, 1.0)))
                     .bg(hsla(0., 0., 0.02, 0.72))
                     .child(
                         div()

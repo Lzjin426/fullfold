@@ -214,6 +214,284 @@ def same_bytes(left: bytes, right: bytes) -> bool:
     return left == right
 
 
+# ---------------------------------------------------------------- GPUI 圆角门禁
+
+ROUND_OK = "gpui-round-ok"
+ROUND_EDGE_NAMES = ("header", "footer", "body", "nav_col", "right_pane", "sc_footer")
+ROUND_METHODS = (".rounded(", ".rounded_t(", ".rounded_b(", ".rounded_l(", ".rounded_r(")
+
+
+def _mask_rust_literals(text: str) -> str:
+    """把注释与字符串替换成空格，保留换行与偏移，避免误读文案里的方法名。"""
+    out = list(text)
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            j = text.find("\n", i)
+            if j < 0:
+                j = n
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+            continue
+        if c == "/" and nxt == "*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+            continue
+        if c in ('"', "'"):
+            quote = c
+            # Rust 的普通字符串/字符字面量；不支持 raw string，但已足够覆盖 UI 代码。
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == quote:
+                    j += 1
+                    break
+                if text[j] == "\n" and quote == "'":
+                    break
+                j += 1
+            for k in range(i, min(j, n)):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _statements(masked: str) -> list[tuple[int, int]]:
+    """按括号深度 0 的 `;` 切语句；闭包内部的 `;` 不会切断外层构建链。"""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    paren = bracket = 0
+    for i, c in enumerate(masked):
+        if c == "(":
+            paren += 1
+        elif c == ")":
+            paren = max(0, paren - 1)
+        elif c == "[":
+            bracket += 1
+        elif c == "]":
+            bracket = max(0, bracket - 1)
+        elif c == ";" and paren == 0 and bracket == 0:
+            if masked[start:i].strip():
+                spans.append((start, i + 1))
+            start = i + 1
+    if masked[start:].strip():
+        spans.append((start, len(masked)))
+    return spans
+
+
+def _offsets(text: str) -> list[tuple[int, str]]:
+    """按行返回 (相对偏移, 行文本)，偏移用于换算真实行号/缩进。"""
+    out: list[tuple[int, str]] = []
+    pos = 0
+    for line in text.splitlines():
+        out.append((pos, line))
+        pos += len(line) + 1
+    return out
+
+
+def _line_of(text: str, pos: int) -> int:
+    return text.count("\n", 0, pos) + 1
+
+
+def _chain_text(masked: str, start: int) -> str:
+    """从 `img(` / `Input::new(` 起点取到该调用链结束（同层逗号/右括号/分号）。"""
+    depth = 0
+    i = start
+    n = len(masked)
+    while i < n:
+        c = masked[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif c in ",;" and depth == 0:
+            break
+        i += 1
+    return masked[start:i]
+
+
+def _line_start(text: str, pos: int) -> int:
+    return text.rfind("\n", 0, pos) + 1
+
+
+def _indent(text: str, pos: int) -> int:
+    start = _line_start(text, pos)
+    return len(text[start:pos]) - len(text[start:pos].lstrip())
+
+
+def _receiver_before(masked: str, dot_pos: int) -> str:
+    """取 `.child(` 前紧邻的接收者链（只含 `.method()`，不含更外层语句）。"""
+    i = dot_pos - 1
+    while i >= 0 and masked[i].isspace():
+        i -= 1
+    end = i + 1
+    while i >= 0:
+        if masked[i] == ")":
+            depth = 1
+            j = i - 1
+            while j >= 0 and depth:
+                if masked[j] == ")":
+                    depth += 1
+                elif masked[j] == "(":
+                    depth -= 1
+                j -= 1
+            if depth:
+                break
+            k = j
+            while k >= 0 and (masked[k].isalnum() or masked[k] == "_"):
+                k -= 1
+            if k == j:
+                break
+            i = k
+            if i >= 0 and masked[i] == ".":
+                i -= 1
+                while i >= 0 and masked[i].isspace():
+                    i -= 1
+                continue
+            break
+        if masked[i].isalnum() or masked[i] in "_.":
+            i -= 1
+            continue
+        break
+    return masked[i + 1 : end]
+
+
+def _input_is_direct_child(masked: str, input_pos: int) -> bool:
+    """Input 是否直接挂在自定义圆角+边框壳的 `.child(...)` 上。
+
+    只检查最近一层 `.child` 的接收者，避免把“卡片里再嵌一层排版 div”的
+    Input 误当成裸输入壳；真正需要去外观的壳通常就是直接 `.child(Input)`。
+    """
+    child_at = masked.rfind(".child(", 0, input_pos)
+    if child_at < 0:
+        return False
+    receiver = _receiver_before(masked, child_at)
+    return ".rounded(" in receiver and ".border_" in receiver
+
+
+def _has_round(chain: str) -> bool:
+    return any(method in chain for method in ROUND_METHODS)
+
+
+def _has_marker(text: str, start: int, end: int) -> bool:
+    # 允许写在语句内，也允许写在语句结束分号的同一行行尾。
+    line_end = text.find("\n", max(start, end - 1))
+    if line_end < 0:
+        line_end = len(text)
+    return ROUND_OK in text[start:line_end]
+
+
+def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
+    """低误报静态检查：GPUI 圆角容器内的直角贴边元素。
+
+    规则 1：同一条构建链同时有 `.rounded(` 与 `.overflow_hidden()` 时，链内
+    `img()` 自身必须有 rounded_*；自定义圆角+边框输入壳里的 `Input::new()`
+    必须有 `.appearance(false)`。
+    规则 2：模态弹窗文件里的贴边 header/footer/body/nav_col/right_pane/
+    sc_footer 若设 `.bg(` 必须同时有 rounded_*（或删掉冗余底色）。
+
+    行尾/同一语句内写 `// gpui-round-ok` 可豁免。
+    """
+    masked = _mask_rust_literals(text)
+    problems: list[tuple[int, str]] = []
+    for start, end in _statements(masked):
+        if _has_marker(text, start, end):
+            continue
+        chunk = masked[start:end]
+        if ".overflow_hidden()" in chunk:
+            pos = 0
+            while True:
+                img_at = chunk.find("img(", pos)
+                if img_at < 0:
+                    break
+                chain = _chain_text(masked, start + img_at)
+                if not _has_round(chain):
+                    # 只把「同一父链上同时有 rounded + overflow」视为裁剪容器。
+                    # 子层/兄弟层的 rounded 不能替父层兜底；缩进更深的 rounded
+                    # 说明它属于别的子块，避免把 onboarding 这类外侧直角大图误报。
+                    line_at = start + img_at
+                    img_indent = _indent(masked, line_at)
+                    prefix = masked[start:line_at]
+                    has_parent_rounded = any(
+                        ".rounded(" in line and _indent(masked, start + off) <= img_indent
+                        for off, line in _offsets(prefix)
+                    )
+                    has_parent_clip = any(
+                        ".overflow_hidden()" in line
+                        and _indent(masked, start + off) <= img_indent
+                        for off, line in _offsets(prefix)
+                    )
+                    if has_parent_rounded and has_parent_clip:
+                        problems.append(
+                            (
+                                _line_of(masked, line_at),
+                                "圆角+overflow 容器内的 img() 缺少 rounded_* 内圆角"
+                                "（确需直角请行尾写 // gpui-round-ok）",
+                            )
+                        )
+                pos = img_at + 4
+        pos = 0
+        while True:
+            input_at = chunk.find("Input::new(", pos)
+            if input_at < 0:
+                break
+            chain = _chain_text(masked, start + input_at)
+            if (
+                ".appearance(false)" not in chain
+                and _input_is_direct_child(masked, start + input_at)
+            ):
+                problems.append(
+                    (
+                        _line_of(masked, start + input_at),
+                        "自定义圆角+边框输入壳里的 Input::new() 缺少 .appearance(false)",
+                    )
+                )
+            pos = input_at + 10
+    return problems
+
+
+def check_gpui_modal_edges(text: str) -> list[tuple[int, str]]:
+    """规则 2 单独成函数，便于自测与对非模态文件零误报。"""
+    if "RADIUS_DIALOG" not in text:
+        return []
+    masked = _mask_rust_literals(text)
+    problems: list[tuple[int, str]] = []
+    for start, end in _statements(masked):
+        if _has_marker(text, start, end):
+            continue
+        chunk = masked[start:end]
+        edge = any(
+            re.search(rf"\b(?:let\s+(?:mut\s+)?|fn\s+){name}\b", chunk)
+            for name in ROUND_EDGE_NAMES
+        )
+        if not edge or ".bg(" not in chunk:
+            continue
+        if not _has_round(chunk):
+            line = _line_of(masked, start + len(chunk) - len(chunk.lstrip()))
+            problems.append(
+                (
+                    line,
+                    "模态弹窗贴边块设置 .bg() 但没有 rounded_* 内圆角；"
+                    "应补 rounded_t/b/l/r 或删除冗余底色",
+                )
+            )
+    return problems
+
+
 # ---------------------------------------------------------------- 内容来源
 
 
@@ -329,6 +607,10 @@ def scan(source: WorkTree | Index, report: Report) -> int:
             report.extend(rel_path, check_fullstop(text))
         for line_no, line in enumerate(text.splitlines(), start=1):
             for problem in check_personal_paths(line) + check_secrets(line):
+                report.add(f"{rel_path}:{line_no}", problem)
+        if rel_path.startswith("crates/app/src/") and rel_path.endswith(".rs"):
+            rounding = check_gpui_rounding(text) + check_gpui_modal_edges(text)
+            for line_no, problem in rounding:
                 report.add(f"{rel_path}:{line_no}", problem)
 
     # 文档同步：两份都必须存在且逐字节一致。
@@ -486,6 +768,41 @@ def self_test() -> int:
     expect("tag 不匹配版本", not tag_matches("0.0.3", "v0.0.2"))
 
     expect("文档同步判定", same_bytes(b"a", b"a") and not same_bytes(b"a", b"b"))
+
+    rounded_img = "div().rounded(px(10.)).overflow_hidden().child(img(p).rounded(px(9.)))"
+    plain_img = "div().rounded(px(10.)).overflow_hidden().child(img(p))"
+    expect("圆角容器内未配内圆角的 img 被拦截", bool(check_gpui_rounding(plain_img)))
+    expect("圆角容器内已配内圆角的 img 放行", not check_gpui_rounding(rounded_img))
+    expect(
+        "行尾豁免标记放行直角 img",
+        not check_gpui_rounding(plain_img + "; // " + ROUND_OK),
+    )
+    expect(
+        "只有 overflow 没有 rounded 的 img 不误报",
+        not check_gpui_rounding("div().overflow_hidden().child(img(p))"),
+    )
+    input_shell = "div().rounded(px(8.)).border_1().child(Input::new(&q))"
+    input_ok = "div().rounded(px(8.)).border_1().child(Input::new(&q).appearance(false))"
+    expect("自定义圆角边框输入壳未去外观被拦截", bool(check_gpui_rounding(input_shell)))
+    expect("自定义圆角边框输入壳已去外观放行", not check_gpui_rounding(input_ok))
+    modal_bad = "let footer = h_flex().bg(p.subtle);"
+    modal_ok = "let footer = h_flex().bg(p.subtle).rounded_b(px(15.));"
+    expect(
+        "模态贴边块有底色无圆角被拦截",
+        bool(check_gpui_modal_edges("// RADIUS_DIALOG\n" + modal_bad)),
+    )
+    expect(
+        "模态贴边块有底色有圆角放行",
+        not check_gpui_modal_edges("// RADIUS_DIALOG\n" + modal_ok),
+    )
+    expect(
+        "模态贴边块豁免标记放行",
+        not check_gpui_modal_edges("// RADIUS_DIALOG\n" + modal_bad + " // " + ROUND_OK),
+    )
+    expect(
+        "非模态文件的普通 footer 底色不误报",
+        not check_gpui_modal_edges(modal_bad),
+    )
     expect(
         "大文件阈值",
         (2 * 1024 * 1024 > MAX_FILE_BYTES) and not (100 * 1024 > MAX_FILE_BYTES),
