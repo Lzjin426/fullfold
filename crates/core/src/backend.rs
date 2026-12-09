@@ -1652,9 +1652,9 @@ impl Fullfold {
             }
 
             let rewritten = article::rewrite_markdown_urls(&article_for_closure.markdown, &mapping);
-            // 来源没有正文 HTML（如 X 页面刻意不抓残缺的整页虚拟滚动快照）时，
+            // 来源没有正文 HTML（提取失败、旧版扩展或平台未生成快照）时，
             // 不再把 Markdown 临时转成的替身页冒充网页快照，直接不落盘 snapshot.html，
-            // 桌面端会自动只呈现「纯净阅读」。非 X 网页照常带完整 HTML，行为不变。
+            // 桌面端会自动只呈现「纯净阅读」。带完整 HTML 的网页照常落盘，行为不变。
             let has_source_html = !article_for_closure.html.trim().is_empty();
             let raw_html = if has_source_html {
                 article_for_closure.html.clone()

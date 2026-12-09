@@ -8,6 +8,8 @@
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
+import { attachSiteSnapshot } from './socialSnapshot';
+import { buildXhsSnapshotDocument } from './xhsSnapshot';
 
 export type XhsPageKind = 'note' | 'list';
 
@@ -319,7 +321,15 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
       }
       return { ok: false, error: '请先登录小红书并打开具体笔记后再剪藏。' };
     }
-    return { ok: true, article: renderNote(note, url) };
+    const article = renderNote(note, url);
+    try {
+      attachSiteSnapshot(article, buildXhsSnapshotDocument(doc, url, note));
+    } catch (error) {
+      // 快照失败只影响「网页快照」视图，纯净阅读与存图照旧。
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`[fullfold] 小红书快照生成失败，仅保留纯净阅读：${detail}`);
+    }
+    return { ok: true, article };
   },
   collectImages: async (doc, _win, url, options): Promise<SiteCollectedImages | null> => {
     if (!isXhsUrl(url)) return null;

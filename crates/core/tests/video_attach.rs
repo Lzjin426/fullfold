@@ -311,7 +311,7 @@ fn non_video_upload_is_rejected_and_article_untouched() {
     assert!(video_files(&article_dir(&backend, &id)).is_empty());
 }
 
-/// 回归 PR #1 的致命 Bug：文章本来没有 `snapshot.html`（X / 小红书 / B 站）时，
+/// 回归 PR #1 的致命 Bug：文章本来没有 `snapshot.html`（提取失败 / 旧版扩展）时，
 /// 附加视频只能改 `content.md`，绝不能凭空创建或改写快照。
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[test]

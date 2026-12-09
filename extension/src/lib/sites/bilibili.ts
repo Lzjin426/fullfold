@@ -5,6 +5,8 @@
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
+import { attachSiteSnapshot } from './socialSnapshot';
+import { buildBiliSnapshotDocument } from './biliSnapshot';
 
 export type BiliPageKind = 'video' | 'bangumi' | 'column' | 'opus';
 export const BILI_TIMESTAMP_PREF_KEY = 'biliSaveTimestamp';
@@ -82,11 +84,13 @@ export function cleanBiliImage(raw: string): string {
   if (!raw) return '';
   try {
     const u = new URL(raw, 'https://www.bilibili.com/');
+    // 只接受网页图片协议：data:/blob:/javascript: 都不能写进快照或下载清单。
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
     u.protocol = 'https:';
     u.pathname = u.pathname.replace(/@[^/]*$/, '');
     return u.href;
   } catch {
-    return raw;
+    return '';
   }
 }
 
@@ -194,8 +198,19 @@ function domMeta(doc: Document, url: string, kind: BiliPageKind): BiliMeta | nul
   const title =
     textOf(doc.querySelector('h1.video-title, .video-title, .opus-module-title, .title-container h1, h1')) ||
     doc.title;
+  // 联合投稿会在 UP 信息区列出多位作者；第一位作为主作者，其余进 coAuthors。
+  const authorNodes = Array.from(
+    doc.querySelectorAll(
+      '.video-info-container .up-name, .up-info .up-name, .up-info--name, .opus-module-author__name',
+    ),
+  );
+  const authorNames = Array.from(
+    new Set(authorNodes.map((node) => textOf(node)).filter(Boolean)),
+  );
   const author =
-    textOf(doc.querySelector('.up-name, .up-info--name, .opus-module-author__name, .bili-dyn-item__author')) || null;
+    authorNames[0] ||
+    textOf(doc.querySelector('.up-name, .up-info--name, .opus-module-author__name, .bili-dyn-item__author')) ||
+    null;
   const desc =
     textOf(doc.querySelector('.basic-desc-info, .desc-info-text, .opus-module-content, #read-article-holder')) || '';
   const cover =
@@ -209,7 +224,7 @@ function domMeta(doc: Document, url: string, kind: BiliPageKind): BiliMeta | nul
     title,
     cover: cover ? cleanBiliImage(cover) : null,
     author,
-    coAuthors: [],
+    coAuthors: authorNames.slice(1),
     duration: textOf(doc.querySelector('.bpx-player-ctrl-time-duration, .duration')) || '',
     publishedAt: dateMatch ? `${dateMatch[1]}-${dateMatch[2].padStart(2, '0')}-${dateMatch[3].padStart(2, '0')}` : null,
     desc,
@@ -491,17 +506,26 @@ export function renderBiliArticle(
   mainWorld: Record<string, unknown> | null | undefined,
   saveTimestamp: boolean,
 ): ArticleExtraction {
+  // 快照失败只影响「网页快照」视图，纯净阅读与封面图照旧保存。
+  const attachSnapshot = (article: ExtractedArticle, meta: BiliMeta | null): ExtractedArticle => {
+    try {
+      attachSiteSnapshot(article, buildBiliSnapshotDocument(doc, url, kind, meta));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`[fullfold] B 站快照生成失败，仅保留纯净阅读：${detail}`);
+    }
+    return article;
+  };
   if (kind === 'column' || kind === 'opus') {
     const article = renderArticlePage(doc, url, kind);
-    return article
-      ? { ok: true, article }
-      : { ok: false, error: '没有找到正文，请等待页面加载完成后再保存。' };
+    if (!article) return { ok: false, error: '没有找到正文，请等待页面加载完成后再保存。' };
+    return { ok: true, article: attachSnapshot(article, null) };
   }
   const meta = parseBiliMeta(doc, url, kind, mainWorld);
   if (!meta || !meta.title) {
     return { ok: false, error: '没有读取到视频信息，请等待页面加载完成后再保存。' };
   }
-  return { ok: true, article: renderVideoCard(meta, url, saveTimestamp) };
+  return { ok: true, article: attachSnapshot(renderVideoCard(meta, url, saveTimestamp), meta) };
 }
 
 export const bilibiliSiteAdapter: SiteAdapter = {

@@ -82,6 +82,16 @@ export interface XExtractOptions {
   /** 是否在活页面里展开长帖并轻滚补全长串，默认 false（静态解析不做任何滚动）。 */
   expandThread?: boolean;
   maxThread?: number;
+  /**
+   * 滚动采集时对被虚拟列表卸载前的推文节点做同步切片（离线快照用）。
+   * 正文、配图或引用推任一变化时调用，避免每轮重复序列化同一批 DOM。
+   */
+  captureSlice?: (article: Element) => {
+    key: string;
+    chars: number;
+    images?: number;
+    quote?: boolean;
+  } | null;
 }
 
 export interface XProgress {
@@ -928,8 +938,9 @@ function toExtracted(input: {
     site: 'x.com',
     cover: input.cover ?? inlineImages[0] ?? null,
     markdown,
-    // X 页面刻意不抓残缺的整页快照：留空让桌面端只呈现纯净阅读，
-    // 后台也不会为「没有正文 HTML」的条目落盘替身 snapshot.html。
+    // 静态 Markdown 结果不写正文 HTML：桌面端「网页快照」由活页面链路生成的
+    // `snapshotHtml`（主栏切片 + CSSOM）提供；这里留空，避免后台把 Markdown
+    // 临时转成的替身页冒充网页快照。
     html: '',
     text: plain,
     inlineImages,
@@ -1176,14 +1187,18 @@ function contiguousThread(
   baseUrl: string,
   statusId: string | null,
   expectedHandle: string | null,
-): { tweets: XTweet[]; boundary: boolean } {
+): { tweets: XTweet[]; elements: Element[]; boundary: boolean } {
   const slice = threadSlice(doc, statusId, expectedHandle);
   const tweets: XTweet[] = [];
+  const elements: Element[] = [];
   for (const element of slice.elements) {
     const parsed = parseXTweet(element, baseUrl);
-    if (parsed) tweets.push(parsed);
+    if (parsed) {
+      tweets.push(parsed);
+      elements.push(element);
+    }
   }
-  return { tweets, boundary: slice.boundary };
+  return { tweets, elements, boundary: slice.boundary };
 }
 
 /**
@@ -1217,10 +1232,28 @@ export async function collectXThreadLive(
   let scrolled = false;
   let truncated = false;
   let boundary = false;
+  // 已切片推文的签名（正文长度 + 配图数 + 引用有无）：任一变化都重新序列化。
+  const capturedSignatures = new Map<string, string>();
 
-  const seedFromDom = (): { tweets: XTweet[]; boundary: boolean } => {
-    if (!handle) return { tweets: [], boundary: true };
+  const seedFromDom = (): { tweets: XTweet[]; elements: Element[]; boundary: boolean } => {
+    if (!handle) return { tweets: [], elements: [], boundary: true };
     return contiguousThread(doc, baseUrl, statusId, handle);
+  };
+
+  /** 在节点被虚拟列表卸载前同步切片；签名不变时跳过，避免重复开销。 */
+  const captureSlicesFrom = (tweets: XTweet[], elements: Element[]): void => {
+    const capture = options.captureSlice;
+    if (!capture) return;
+    for (let i = 0; i < tweets.length; i += 1) {
+      const element = elements[i];
+      if (!element) continue;
+      const key = xTweetKey(tweets[i]);
+      const signature = `${tweets[i].text.length}|${tweets[i].images.length}|${tweets[i].quote ? 1 : 0}`;
+      if (capturedSignatures.get(key) === signature) continue;
+      const result = capture(element);
+      // 以当前 DOM 的签名记账：外部回调哪怕不回报配图/引用，也不会每轮重复切片。
+      if (result) capturedSignatures.set(key, signature);
+    }
   };
 
   const applyBatch = (batch: XTweet[]): { added: number; updated: number; overflow: boolean } => {
@@ -1255,6 +1288,7 @@ export async function collectXThreadLive(
 
     const seed = seedFromDom();
     const first = applyBatch(seed.tweets);
+    captureSlicesFrom(seed.tweets, seed.elements);
     truncated = first.overflow || seed.tweets.length > max;
     boundary = seed.boundary;
     let idleRounds = 0;
@@ -1287,11 +1321,14 @@ export async function collectXThreadLive(
         // 展开后重新解析，完整正文这一轮就写回，而不是等下一轮甚至丢掉
         const reseeded = seedFromDom();
         boundary = reseeded.boundary;
+        captureSlicesFrom(reseeded.tweets, reseeded.elements);
         const merged = applyBatch(reseeded.tweets);
         truncated = truncated || merged.overflow || reseeded.tweets.length > max;
         idleRounds = merged.added === 0 && merged.updated === 0 ? idleRounds + 1 : 0;
       } else {
-        const merged = applyBatch(seedFromDom().tweets);
+        const reseeded = seedFromDom();
+        captureSlicesFrom(reseeded.tweets, reseeded.elements);
+        const merged = applyBatch(reseeded.tweets);
         truncated = truncated || merged.overflow;
         idleRounds = merged.added === 0 && merged.updated === 0 ? idleRounds + 1 : 0;
       }

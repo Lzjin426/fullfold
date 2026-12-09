@@ -600,7 +600,7 @@ fn legacy_import_still_defaults_to_image_kind() {
 
 #[test]
 fn article_without_source_html_skips_snapshot_file() {
-    // X 页面刻意不抓残缺的整页快照：没有正文 HTML 时不应落盘替身 snapshot.html，
+    // 没有正文 HTML 的条目（提取失败 / 旧版扩展）不应落盘替身 snapshot.html，
     // 桌面端会自动只呈现「纯净阅读」。
     let tmp = tempfile::tempdir().unwrap();
     let library = tmp.path().join("library");

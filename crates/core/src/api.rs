@@ -566,7 +566,7 @@ pub struct CaptureVideoMeta {
 pub struct ArticleDoc {
     /// `files/content.md` 绝对路径。
     pub markdown_path: PathBuf,
-    /// `files/snapshot.html` 绝对路径；来源没有正文 HTML（如 X 页面刻意不抓整页快照）时为 `None`。
+    /// `files/snapshot.html` 绝对路径；来源没有正文 HTML（提取失败或旧版扩展）时为 `None`。
     pub html_path: Option<PathBuf>,
     /// 从 Markdown 提取的纯文本。
     pub text: String,
