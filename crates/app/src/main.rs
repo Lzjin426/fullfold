@@ -23,6 +23,7 @@ mod native_glass;
 mod overlay_pos;
 mod palette;
 mod quiet_cli;
+mod quicklook_blur;
 mod reader_frames;
 mod settings;
 mod snapshot_webview;
@@ -66,6 +67,8 @@ pub(crate) const CLIP_FEED_MIN_W: f32 = 240.0;
 pub(crate) const CLIP_FEED_MAX_W: f32 = 520.0;
 pub(crate) const CLIP_PAD_X: f32 = 8.0;
 pub(crate) const CLIP_CARD_GAP: f32 = 10.0;
+/// 剪藏卡片右侧留 1px 抗锯齿余量，选中态 1px 描边不被滚动容器裁掉。
+pub(crate) const CLIP_CARD_EDGE_GUTTER: f32 = 1.0;
 /// macOS 红绿灯右侧水平安全区（x=16 起点 + 52px 宽度 + 16px 对称留白）
 pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 84.0;
 pub(crate) const INSPECTOR_W: f32 = 308.0;
@@ -793,6 +796,8 @@ pub(crate) struct AppView {
 
     pub dialog: Option<DialogState>,
     pub overlay: Option<PreviewState>,
+    /// QuickLook 打开瞬间冻结的软件画面（Windows 真实抓帧；其它平台为 None）。
+    pub quicklook_backdrop: Option<quicklook_blur::Backdrop>,
     pub reader: Option<ReaderState>,
     /// 本地桥句柄；打开库后启动，换库/退出时 drop 停止。
     pub bridge: Option<fullfold_bridge::BridgeHandle>,
@@ -1067,6 +1072,7 @@ impl AppView {
             load_error: None,
             dialog: None,
             overlay: None,
+            quicklook_backdrop: None,
             reader: None,
             bridge: None,
             bridge_error: None,
@@ -1582,6 +1588,7 @@ impl AppView {
         self.sel_item = None;
         self.sel_items.clear();
         self.overlay = None;
+        self.quicklook_backdrop = None;
         self.hovered_gallery_item = None;
         self.space_hold_opened_at = None;
         self.reader = None;
@@ -3369,6 +3376,7 @@ impl AppView {
     }
 
     pub fn open_preview(&mut self, ix: usize) {
+        self.quicklook_backdrop = None;
         if self.items.is_empty() {
             return;
         }
@@ -3454,7 +3462,7 @@ impl AppView {
     }
 
     /// 空格快看入口：优先已选，其次悬停；短按保留，长按松手关闭。
-    fn open_quicklook_from_gallery(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn open_quicklook_from_gallery(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.space != AppSpace::Gallery || self.items.is_empty() {
             return;
         }
@@ -3465,7 +3473,10 @@ impl AppView {
         if !matches!(kind, ItemKind::Image | ItemKind::Video) {
             return;
         }
+        // 在浮层出现前抓当前屏幕：此时画面仍是完整图库，不是半透明浮层。
+        let backdrop = quicklook_blur::capture(window);
         self.open_preview(idx);
+        self.quicklook_backdrop = backdrop;
         // 快看与详情共用同一个当前项：空格从悬停卡片进入时，右侧检查器一起跟上。
         self.select_index(idx, false, cx);
         self.space_hold_opened_at = Some(Instant::now());
@@ -3489,6 +3500,7 @@ impl AppView {
             self.mac_video = None;
         }
         self.overlay = None;
+        self.quicklook_backdrop = None;
     }
 
     /// 灯箱当前展示的图片资源路径；动图永远走静态缩略图。
@@ -3607,6 +3619,7 @@ impl AppView {
         } else {
             return;
         };
+        self.quicklook_backdrop = None;
         let new_id = self.items.get(new_idx).map(|item| item.id.clone());
         if let Some(ov) = &mut self.overlay {
             ov.item_id = new_id;
@@ -3723,6 +3736,7 @@ impl AppView {
                 self.release_preview_image(idx);
             }
             self.overlay = None;
+            self.quicklook_backdrop = None;
         } else if let Some(ov) = &mut self.overlay {
             ov.closing = true;
             let now = Instant::now();
@@ -4871,7 +4885,8 @@ impl AppView {
             (window_width - sb - insp).max(240.0)
         };
         let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
-        let avail = (content_w - pad_x * 2.0).max(160.0);
+        let edge = if is_clips { CLIP_CARD_EDGE_GUTTER } else { 0.0 };
+        let avail = (content_w - pad_x * 2.0 - edge).max(160.0);
         let mode = if is_clips {
             3u8
         } else {
@@ -5300,6 +5315,7 @@ impl AppView {
         }
         if let Some(idx) = overlay_closed_at {
             self.overlay = None;
+            self.quicklook_backdrop = None;
             self.release_preview_image(idx);
         }
         if let Some(rd) = &mut self.reader {
@@ -5847,7 +5863,7 @@ impl AppView {
                     false,
                 )
             {
-                self.open_quicklook_from_gallery(ix, cx);
+                self.open_quicklook_from_gallery(ix, window, cx);
                 cx.notify();
             }
             return;

@@ -425,6 +425,71 @@ impl AppView {
             .child(body);
 
         let alpha = crate::motion::overlay_frame(prog).alpha;
+        let backdrop = self.quicklook_backdrop.as_ref().and_then(|b| {
+            let same = (b.viewport_w - self.viewport_w).abs() < 1.0
+                && (b.viewport_h - self.viewport_h).abs() < 1.0;
+            same.then(|| b.image.clone())
+        });
+        // 中性遮罩：不用蓝色相，避免把浅灰白窗口压成深蓝。
+        let scrim_bg = if p.is_dark {
+            hsla(0., 0., 0.02, 0.50 * alpha)
+        } else {
+            hsla(0., 0., 0.02, 0.16 * alpha)
+        };
+        let tint = hsla(
+            0.,
+            0.,
+            0.02,
+            if backdrop.is_some() {
+                (if p.is_dark { 0.38 } else { 0.08 }) * alpha
+            } else {
+                (if p.is_dark { 0.50 } else { 0.16 }) * alpha
+            },
+        );
+        let mut scrim = div()
+            .id("ql:scrim")
+            .absolute()
+            .inset_0()
+            .bg(scrim_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                // 新一次点遮罩开始：清掉上一次拖拽标记，下一次点击即可正常关闭。
+                if let Some(ov) = &mut this.overlay {
+                    ov.drag = None;
+                    ov.dragged = false;
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                // 从图片拖出到遮罩松手时不要误关快看。
+                let dragged = this
+                    .overlay
+                    .as_ref()
+                    .map(|ov| ov.dragged)
+                    .unwrap_or(false);
+                if let Some(ov) = &mut this.overlay {
+                    ov.drag = None;
+                    ov.dragged = false;
+                }
+                if !dragged {
+                    this.close_preview();
+                }
+                cx.notify();
+            }));
+        if let Some(image) = backdrop {
+            // 定格画面只作背景；窗口尺寸变化时直接丢弃，回到纯色遮罩，避免拉伸错位。
+            scrim = scrim.child(
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(alpha),
+            );
+        }
+        scrim = scrim.child(div().absolute().inset_0().bg(tint)).child(card);
         Some(
             div()
                 .absolute()
@@ -436,46 +501,7 @@ impl AppView {
                     }
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .id("ql:scrim")
-                        .absolute()
-                        .inset_0()
-                        .bg(hsla(
-                            240. / 360.,
-                            0.10,
-                            0.06,
-                            if p.is_dark { 0.56 } else { 0.28 } * alpha,
-                        ))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            // 新一次点遮罩开始：清掉上一次拖拽标记，下一次点击即可正常关闭。
-                            if let Some(ov) = &mut this.overlay {
-                                ov.drag = None;
-                                ov.dragged = false;
-                            }
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            // 从图片拖出到遮罩松手时不要误关快看。
-                            let dragged = this
-                                .overlay
-                                .as_ref()
-                                .map(|ov| ov.dragged)
-                                .unwrap_or(false);
-                            if let Some(ov) = &mut this.overlay {
-                                ov.drag = None;
-                                ov.dragged = false;
-                            }
-                            if !dragged {
-                                this.close_preview();
-                            }
-                            cx.notify();
-                        }))
-                        .child(card),
-                ),
+                .child(scrim),
         )
     }
 

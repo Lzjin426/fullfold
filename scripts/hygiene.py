@@ -814,6 +814,32 @@ def git_index_blobs() -> tuple[list[str], dict[str, bytes | None]]:
 # ---------------------------------------------------------------- 仓库扫描
 
 
+DRAG_OVERLAY_OK = "gpui-drag-ok"
+
+
+def check_full_drag_overlay(text: str) -> list[tuple[int, str]]:
+    """全铺 absolute+inset_0 层禁止放拖窗区：会盖住按钮的点击。"""
+    masked = _mask_rust_literals(text)
+    problems: list[tuple[int, str]] = []
+    for start, end in _statements(masked):
+        chunk = masked[start:end]
+        if (
+            ".window_control_area(WindowControlArea::Drag)" in chunk
+            and ".absolute()" in chunk
+            and ".inset_0()" in chunk
+            and DRAG_OVERLAY_OK not in text[start : text.find("\n", end) if text.find("\n", end) >= 0 else len(text)]
+        ):
+            at = chunk.find(".window_control_area(WindowControlArea::Drag)")
+            problems.append(
+                (
+                    _line_of(masked, start + max(at, 0)),
+                    "全铺 absolute+inset_0 层不能放 WindowControlArea::Drag，"
+                    "会盖死按钮点击；请把拖窗区放到标题/空白子元素上",
+                )
+            )
+    return problems
+
+
 def scan(source: WorkTree | Index, report: Report) -> int:
     for rel_path in source.files:
         report.extend(rel_path, check_forbidden_path(rel_path))
@@ -838,7 +864,11 @@ def scan(source: WorkTree | Index, report: Report) -> int:
             for problem in check_personal_paths(line) + check_secrets(line):
                 report.add(f"{rel_path}:{line_no}", problem)
         if rel_path.startswith("crates/app/src/") and rel_path.endswith(".rs"):
-            rounding = check_gpui_rounding(text) + check_gpui_modal_edges(text)
+            rounding = (
+                check_gpui_rounding(text)
+                + check_gpui_modal_edges(text)
+                + check_full_drag_overlay(text)
+            )
             for line_no, problem in rounding:
                 report.add(f"{rel_path}:{line_no}", problem)
 
@@ -1325,6 +1355,15 @@ box_el = box_el.children(img(p));
         "真实文件模拟回退 7 项全部拦截",
         not failed_reverts,
         ",".join(failed_reverts),
+    )
+
+    drag_bad = "div().absolute().inset_0().window_control_area(WindowControlArea::Drag);"
+    drag_good = "div().absolute().inset_0();\nbar.child(div().window_control_area(WindowControlArea::Drag));"
+    expect("全铺拖窗层被拦截", bool(check_full_drag_overlay(drag_bad)))
+    expect("独立标题拖窗区放行", not check_full_drag_overlay(drag_good))
+    expect(
+        "拖窗层豁免标记放行",
+        not check_full_drag_overlay(drag_bad + " // " + DRAG_OVERLAY_OK),
     )
 
     expect(

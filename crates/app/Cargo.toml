@@ -33,6 +33,13 @@ quick-xml = "0.37"
 # Quiet 只复制 jpeg/jpg/png/gif/webp/bmp，其余格式导出前要转成 PNG。
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
 objc = "0.2.7"

@@ -252,6 +252,8 @@ impl AppView {
             .min_w(px(0.))
             .gap(px(8.))
             .items_center()
+            // 标题与剩余空白可拖窗；返回/工具按钮各自独立，不再用全铺拖窗层盖住点击。
+            .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
                     .text_size(px(13.5))
@@ -420,13 +422,6 @@ impl AppView {
             .bg(p.canvas)
             .border_b_1()
             .border_color(p.divider)
-            // 顶栏空白区保持可拖窗；按钮是后绘制的子节点，优先命中。
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .window_control_area(WindowControlArea::Drag),
-            )
             .child(h_flex().flex_1().min_w(px(0.)).gap(px(6.)).items_center().child(back).child(title_block))
             .child(center_tools)
             .child(
