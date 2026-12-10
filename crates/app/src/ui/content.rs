@@ -10,8 +10,8 @@ use crate::site_name;
 use crate::ui::card_exit::ExitVisual;
 use crate::ui::empty_state::{classify_empty_state, EmptyContext, EmptyStateSpec};
 use crate::ui::menu::{
-    est_text_width, menu_choice_item, menu_item, menu_item_checked, menu_panel, menu_section,
-    wrapped_height,
+    est_text_width, list_natural_height, menu_choice_item, menu_item, menu_item_checked,
+    menu_panel, menu_section, wrapped_height,
 };
 use crate::ui::metrics::{self, menu as menu_metrics};
 use crate::ui::skeleton;
@@ -45,6 +45,48 @@ const POPUP_COLORS: [(&str, &str); 12] = [
 ];
 
 const POPUP_EXTS: [&str; 7] = ["jpg", "png", "webp", "gif", "bmp", "tiff", "ico"];
+
+/// 主色网格固定列数：12 色排成整齐对称的 6 × 2 两行。
+const POPUP_COLOR_COLS: usize = 6;
+
+/// 筛选弹层统一胶囊芯片外壳：未选中浅灰微边，选中墨黑实底（深色模式自动反转为近白）。
+///
+/// 标签与格式两套筛选都从这一个入口出皮肤，避免再出现「实心灰胶囊」与
+/// 「白底细边框方框」两种方言。
+fn filter_chip_shell(
+    key: &str,
+    selected: bool,
+    hover: f32,
+    p: &crate::palette::Palette,
+) -> Stateful<Div> {
+    let bg = if selected {
+        p.text
+    } else {
+        mix(p.subtle, p.hover, hover)
+    };
+    div()
+        .id(key.to_string())
+        .h(px(24.))
+        .px(px(metrics::SPACE_8))
+        .rounded(px(crate::palette::RADIUS_PILL))
+        .bg(bg)
+        .border_1()
+        .border_color(if selected {
+            p.text
+        } else {
+            alpha_mul(p.border, 0.8)
+        })
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .text_size(px(11.5))
+        .text_color(if selected { p.canvas } else { p.text_secondary })
+}
+
+/// 主色网格每格宽度：可用宽度六等分，色块在格内居中，两行严格对齐。
+fn color_cell_width(avail_w: f32) -> f32 {
+    (avail_w / POPUP_COLOR_COLS as f32).max(24.0)
+}
 
 impl AppView {
     pub fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -628,20 +670,16 @@ impl AppView {
             );
         }
 
-        // 2. 已选筛选条件条（含搜索词，优先级高于收件箱提示条，确保搜索态永远可见可清除）
+        // 2. 已选筛选条件条（含搜索词，优先级高于收件箱提示条，确保搜索态永远可见可清除）。
+        // 只渲染贴着内容的轻巧胶囊，不再铺一条占满全宽的大灰框。
         if self.has_active_filters() {
             let mut bar = h_flex()
                 .absolute()
                 .top(px(52.))
                 .left(px(pad_x))
                 .right(px(pad_x))
-                .h(px(34.))
-                .px(px(8.))
-                .gap(px(5.))
-                .rounded(px(9.))
-                .bg(p.subtle)
-                .border_1()
-                .border_color(p.divider)
+                .h(px(30.))
+                .gap(px(6.))
                 .items_center()
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -652,20 +690,22 @@ impl AppView {
                     h_flex()
                         .id("chip:search")
                         .h(px(22.))
-                        .px(px(8.))
+                        .px(px(9.))
                         .gap(px(4.))
                         .rounded(px(11.))
-                        .bg(p.accent_soft)
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(alpha_mul(p.border, 0.8))
                         .items_center()
                         .cursor_pointer()
-                        .child(icon_el(IconName::Search, 11., p.accent))
+                        .child(icon_el(IconName::Search, 11., p.text_tertiary))
                         .child(
                             div()
                                 .text_size(px(11.5))
-                                .text_color(p.accent)
+                                .text_color(p.text_secondary)
                                 .child(format!("“{text}”")),
                         )
-                        .child(icon_el(IconName::X, 11., p.accent))
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.clear_search(window, cx);
                         })),
@@ -679,16 +719,18 @@ impl AppView {
                         h_flex()
                             .id("chip:media")
                             .h(px(22.))
-                            .px(px(8.))
+                            .px(px(9.))
                             .gap(px(4.))
                             .rounded(px(11.))
-                            .bg(p.accent_soft)
+                            .bg(p.raised)
+                            .border_1()
+                            .border_color(alpha_mul(p.border, 0.8))
                             .items_center()
                             .cursor_pointer()
                             .text_size(px(11.5))
-                            .text_color(p.accent)
+                            .text_color(p.text)
                             .child(label)
-                            .child(icon_el(IconName::X, 11., p.accent))
+                            .child(icon_el(IconName::X, 11., p.text_tertiary))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.media_kind_filter = None;
                                 this.request_query(true);
@@ -706,16 +748,16 @@ impl AppView {
                     h_flex()
                         .id(format!("chip:tag:{t}"))
                         .h(px(22.))
-                        .px(px(8.))
+                        .px(px(9.))
                         .gap(px(4.))
                         .rounded(px(11.))
                         .bg(p.raised)
                         .border_1()
-                        .border_color(p.border)
+                        .border_color(alpha_mul(p.border, 0.8))
                         .items_center()
                         .cursor_pointer()
                         .text_size(px(11.5))
-                        .text_color(p.text)
+                        .text_color(p.text_secondary)
                         .child(format!("#{t}"))
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -734,12 +776,12 @@ impl AppView {
                     h_flex()
                         .id(format!("chip:color:{h}"))
                         .h(px(22.))
-                        .px(px(7.))
+                        .px(px(8.))
                         .gap(px(4.))
                         .rounded(px(11.))
                         .bg(p.raised)
                         .border_1()
-                        .border_color(p.border)
+                        .border_color(alpha_mul(p.border, 0.8))
                         .items_center()
                         .cursor_pointer()
                         .child(
@@ -773,16 +815,16 @@ impl AppView {
                     h_flex()
                         .id(format!("chip:ext:{e}"))
                         .h(px(22.))
-                        .px(px(8.))
+                        .px(px(9.))
                         .gap(px(4.))
                         .rounded(px(11.))
                         .bg(p.raised)
                         .border_1()
-                        .border_color(p.border)
+                        .border_color(alpha_mul(p.border, 0.8))
                         .items_center()
                         .cursor_pointer()
                         .text_size(px(11.))
-                        .text_color(p.text)
+                        .text_color(p.text_secondary)
                         .child(e.to_uppercase())
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -794,9 +836,10 @@ impl AppView {
                 );
             }
 
-            bar = bar.child(div().flex_1()).child(
+            bar = bar.child(
                 div()
                     .id("chip:clear-all")
+                    .ml(px(2.))
                     .px(px(6.))
                     .h(px(22.))
                     .rounded(px(11.))
@@ -805,8 +848,8 @@ impl AppView {
                     .items_center()
                     .cursor_pointer()
                     .text_size(px(11.5))
-                    .text_color(p.accent)
-                    .child("清除")
+                    .text_color(p.text_secondary)
+                    .child("清除筛选")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.clear_all_filters(window, cx);
                     })),
@@ -1782,8 +1825,10 @@ impl AppView {
         let is_reader_menu = matches!(kind, PopupKind::ReaderMore | PopupKind::ReaderShare);
         let top_y = if is_reader_menu { 54.0 } else { 48.0 };
         // 只有预估内容超过可用高度才限高滚动；短弹层保持自然高度，绝不留白。
+        // 上限给足（720），让图库筛选这类中长弹层在常见窗口高度下完整展开；
+        // 真正超高时由 MenuPanel 在保留圆角外壳的前提下滚动内容。
         let max_h = (self.viewport_h - top_y - metrics::SPACE_16)
-            .min(520.0)
+            .min(720.0)
             .max(80.0);
         let mut menu = menu_panel("pop-panel", panel_w);
         menu.set_max_height(Some(max_h));
@@ -1808,12 +1853,19 @@ impl AppView {
                     ]
                 };
                 menu.block();
-                // 图库：全部 / 图片 / 视频（轻量胶囊，不新增顶栏图标）。
+                // 图库：全部 / 图片 / 视频（与侧栏「剪藏 / 图库」同款分段控制器）。
                 if is_gallery {
                     menu.push(menu_section("内容类型", &p), menu_metrics::SECTION_H);
-                    let mut media_row = h_flex()
-                        .px(px(metrics::SPACE_4))
-                        .gap(px(metrics::SPACE_4))
+                    let mut media_seg = h_flex()
+                        .mx(px(metrics::SPACE_4))
+                        .p(px(2.))
+                        .h(px(28.))
+                        .gap(px(2.))
+                        .rounded(px(10.))
+                        .bg(crate::palette::seg_trough(&p))
+                        .border_1()
+                        .border_color(crate::palette::seg_trough_border(&p))
+                        .shadow(seg_trough_shadow(p.is_dark))
                         .flex_shrink_0();
                     for (kind, label) in [
                         (None, "全部"),
@@ -1821,24 +1873,32 @@ impl AppView {
                         (Some(ItemKind::Video), "视频"),
                     ] {
                         let active = self.media_kind_filter == kind;
-                        media_row = media_row.child(
-                            div()
+                        media_seg = media_seg.child(
+                            h_flex()
                                 .id(format!("pop:media:{label}"))
-                                .h(px(26.))
-                                .px(px(metrics::SPACE_12))
-                                .rounded(px(menu_metrics::ROW_RADIUS))
-                                .bg(if active { p.accent_soft } else { transparent() })
-                                .flex()
+                                .flex_1()
+                                .h_full()
+                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .bg(if active {
+                                    crate::palette::seg_thumb(&p)
+                                } else {
+                                    transparent()
+                                })
+                                .when(active, |d| {
+                                    d.border_1()
+                                        .border_color(crate::palette::seg_thumb_border(&p))
+                                        .shadow(seg_thumb_shadow(p.is_dark))
+                                })
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .text_size(px(12.))
+                                .text_size(px(11.5))
                                 .font_weight(if active {
-                                    FontWeight::MEDIUM
+                                    FontWeight::SEMIBOLD
                                 } else {
                                     FontWeight::NORMAL
                                 })
-                                .text_color(if active { p.accent } else { p.text_secondary })
+                                .text_color(if active { p.text } else { p.text_secondary })
                                 .child(label)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     if this.media_kind_filter != kind {
@@ -1852,7 +1912,7 @@ impl AppView {
                                 })),
                         );
                     }
-                    menu.push(media_row, 26.0);
+                    menu.push(media_seg, 28.0);
                 }
                 menu.push(menu_section("排序方式", &p), menu_metrics::SECTION_H);
                 for &(s, label) in sorts {
@@ -1889,27 +1949,11 @@ impl AppView {
                         let active = self.filter_tags.iter().any(|t| t == &name);
                         let key = format!("pop:tag:{name}");
                         let hover = self.hover_value(&key);
-                        let bg = if active {
-                            p.accent
-                        } else {
-                            mix(p.subtle, p.hover, hover)
-                        };
-                        let fg = if active { white() } else { p.text_secondary };
                         chip_widths.push(
-                            est_text_width(&format!("#{name}"), 12.0) + metrics::SPACE_16,
+                            est_text_width(&format!("#{name}"), 11.5) + metrics::SPACE_20,
                         );
                         tag_wrap = tag_wrap.child(
-                            div()
-                                .id(key.clone())
-                                .h(px(24.))
-                                .px(px(metrics::SPACE_8))
-                                .rounded(px(12.))
-                                .bg(bg)
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(fg)
+                            filter_chip_shell(&key, active, hover, &p)
                                 .child(format!("#{name}"))
                                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                     this.set_hover_target(&key, if *h { 1. } else { 0. });
@@ -1942,67 +1986,73 @@ impl AppView {
                 if is_gallery {
                     menu.block();
                     menu.push(menu_section("主色（12 色）", &p), menu_metrics::SECTION_H);
-                    let mut swatch_row = h_flex()
+                    // 固定 6 列 × 2 行网格：每格等宽、色块居中，两行严格对齐。
+                    let cell_w = color_cell_width(avail_w);
+                    let mut color_grid = v_flex()
                         .px(px(metrics::SPACE_4))
                         .gap(px(metrics::SPACE_6))
-                        .flex_wrap()
                         .flex_shrink_0();
-                    for (hex, _) in POPUP_COLORS.iter() {
-                        let active = self.filter_colors.iter().any(|c| c == hex);
-                        let key = format!("pop:color:{hex}");
-                        let hover = self.hover_value(&key);
-                        let swatch = hex_to_hsla(hex);
-                        let hex = hex.to_string();
-                        swatch_row = swatch_row.child(
-                            div()
-                                .id(key.clone())
-                                .w(px(24.))
-                                .h(px(24.))
-                                .rounded(px(12.))
-                                .p(px(metrics::SPACE_2))
-                                .border_2()
-                                .border_color(if active {
-                                    p.accent
-                                } else if hover > 0.01 {
-                                    alpha_mul(p.text_tertiary, 0.5 * hover)
-                                } else {
-                                    transparent()
-                                })
-                                .cursor_pointer()
-                                .child(
+                    for chunk in POPUP_COLORS.chunks(POPUP_COLOR_COLS) {
+                        let mut row = h_flex().h(px(24.)).flex_shrink_0();
+                        for (hex, _) in chunk {
+                            let active = self.filter_colors.iter().any(|c| c == hex);
+                            let key = format!("pop:color:{hex}");
+                            let hover = self.hover_value(&key);
+                            let swatch = hex_to_hsla(hex);
+                            let hex = hex.to_string();
+                            row = row.child(
+                                div().w(px(cell_w)).h_full().flex().justify_center().child(
                                     div()
-                                        .size_full()
-                                        .rounded(px(10.))
-                                        .bg(swatch)
-                                        .border_1()
-                                        .border_color(p.card_border),
-                                )
-                                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                    this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(pos) =
-                                        this.filter_colors.iter().position(|c| c == &hex)
-                                    {
-                                        this.filter_colors.remove(pos);
-                                    } else {
-                                        this.filter_colors.push(hex.clone());
-                                    }
-                                    this.request_query(true);
-                                    this.hist_push();
-                                    cx.notify();
-                                })),
-                        );
+                                        .id(key.clone())
+                                        .w(px(24.))
+                                        .h(px(24.))
+                                        .rounded(px(12.))
+                                        .p(px(metrics::SPACE_2))
+                                        .border_2()
+                                        .border_color(if active {
+                                            p.text
+                                        } else if hover > 0.01 {
+                                            alpha_mul(p.text_tertiary, 0.5 * hover)
+                                        } else {
+                                            transparent()
+                                        })
+                                        .cursor_pointer()
+                                        .child(
+                                            div()
+                                                .size_full()
+                                                .rounded(px(10.))
+                                                .bg(swatch)
+                                                .border_1()
+                                                .border_color(p.card_border),
+                                        )
+                                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                            this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _, cx| {
+                                                if let Some(pos) = this
+                                                    .filter_colors
+                                                    .iter()
+                                                    .position(|c| c == &hex)
+                                                {
+                                                    this.filter_colors.remove(pos);
+                                                } else {
+                                                    this.filter_colors.push(hex.clone());
+                                                }
+                                                this.request_query(true);
+                                                this.hist_push();
+                                                cx.notify();
+                                            },
+                                        )),
+                                ),
+                            );
+                        }
+                        color_grid = color_grid.child(row);
                     }
-                    let h = wrapped_height(
-                        std::iter::repeat_n(24.0, POPUP_COLORS.len()),
-                        avail_w,
-                        24.0,
-                        metrics::SPACE_6,
-                        metrics::SPACE_6,
-                    );
-                    menu.push(swatch_row, h);
+                    let rows = POPUP_COLORS.len().div_ceil(POPUP_COLOR_COLS);
+                    let h = list_natural_height(rows, 24.0, metrics::SPACE_6);
+                    menu.push(color_grid, h);
                     menu.push(menu_section("格式", &p), menu_metrics::SECTION_H);
                     let mut ext_row = h_flex()
                         .px(px(metrics::SPACE_4))
@@ -2014,28 +2064,12 @@ impl AppView {
                         let active = self.filter_exts.iter().any(|e| e == ext);
                         let key = format!("pop:ext:{ext}");
                         let hover = self.hover_value(&key);
-                        let bg = if active {
-                            p.accent
-                        } else {
-                            mix(p.subtle, p.hover, hover)
-                        };
-                        let fg = if active { white() } else { p.text_secondary };
                         let ext = ext.to_string();
                         ext_widths.push(
-                            est_text_width(&ext.to_uppercase(), 11.5) + metrics::SPACE_16,
+                            est_text_width(&ext.to_uppercase(), 11.5) + metrics::SPACE_20,
                         );
                         ext_row = ext_row.child(
-                            div()
-                                .id(key.clone())
-                                .h(px(24.))
-                                .px(px(metrics::SPACE_8))
-                                .rounded(px(menu_metrics::ROW_RADIUS))
-                                .bg(bg)
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(fg)
+                            filter_chip_shell(&key, active, hover, &p)
                                 .child(ext.to_uppercase())
                                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                     this.set_hover_target(&key, if *h { 1. } else { 0. });
@@ -2458,5 +2492,27 @@ fn fmt_duration(ms: u64) -> String {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
         format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn popup_color_grid_is_six_by_two() {
+        assert_eq!(POPUP_COLORS.len(), 12);
+        assert_eq!(POPUP_COLOR_COLS, 6, "12 色必须排成 6 列");
+        let rows: Vec<_> = POPUP_COLORS.chunks(POPUP_COLOR_COLS).collect();
+        assert_eq!(rows.len(), 2, "12 色必须正好两行");
+        assert!(rows.iter().all(|row| row.len() == 6), "两行都要排满 6 格");
+    }
+
+    #[::core::prelude::v1::test]
+    fn color_cells_divide_available_width_evenly() {
+        let cell = color_cell_width(248.0);
+        assert!((cell * 6.0 - 248.0).abs() < 0.01, "六格等宽铺满可用宽度");
+        assert!(cell >= 24.0, "格子不能小于色块本身");
+        assert_eq!(color_cell_width(60.0), 24.0, "极窄窗口仍保证色块放得下");
     }
 }

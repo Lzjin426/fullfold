@@ -236,6 +236,12 @@ pub(crate) fn menu_panel(id: &'static str, width: f32) -> MenuPanel {
     }
 }
 
+/// 弹层需要滚动时，内层滚动视口的高度：外壳限高减去上下内边距，
+/// 保证外壳自身的底部圆角、边框与阴影永远不被矩形视口裁掉。
+pub(crate) fn menu_scroll_viewport(max_height: f32) -> f32 {
+    (max_height - m::PANEL_PAD * 2.0).max(m::ROW_H)
+}
+
 impl MenuPanel {
     /// 可用高度：只有预估内容超过它才会挂 `max_h + overflow_y_scrollbar`。
     pub(crate) fn set_max_height(&mut self, max_height: Option<f32>) {
@@ -283,11 +289,13 @@ impl MenuPanel {
     pub(crate) fn render(mut self, p: &Palette) -> AnyElement {
         let lens: Vec<usize> = self.blocks.iter().map(|b| b.children.len()).collect();
         let est = self.est_height();
+        // 外壳始终保留完整圆角 / 边框 / 阴影；只有内容确实超高时才把「内容」
+        // 放进内层滚动视口。若直接给面板挂 `max_h + overflow_y_scrollbar`，
+        // Scrollable 会用矩形视口裁掉面板自身的底边圆角与阴影，弹层底部被切平。
         let mut panel = v_flex()
             .id(self.id)
             .w(px(self.width))
             .p(px(m::PANEL_PAD))
-            .gap(px(m::ITEM_GAP))
             .rounded(px(m::PANEL_RADIUS))
             .bg(p.raised)
             .border_1()
@@ -297,12 +305,13 @@ impl MenuPanel {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
+        let mut body = v_flex().gap(px(m::ITEM_GAP));
         for slot in panel_slots(&lens) {
             match slot {
-                PanelSlot::Sep => panel = panel.child(menu_sep(p)),
+                PanelSlot::Sep => body = body.child(menu_sep(p)),
                 PanelSlot::Block(ix) => {
                     for child in std::mem::take(&mut self.blocks[ix].children) {
-                        panel = panel.child(child);
+                        body = body.child(child);
                     }
                 }
             }
@@ -311,13 +320,17 @@ impl MenuPanel {
         // 短菜单绝不挂滚动：Scrollable 的 `size_full` 外壳会把面板撑到
         // 最大高度，菜单底部就会出现一大片空白。
         match self.max_height {
-            Some(max) if est > max + 0.5 => panel
-                .max_h(px(max))
-                .overflow_y_scrollbar()
-                .id(SharedString::from(format!("{}-scroll", self.id)))
-                .into_any_element(),
-            _ => panel.into_any_element(),
+            Some(max) if est > max + 0.5 => {
+                let viewport = menu_scroll_viewport(max);
+                panel = panel.max_h(px(max)).child(
+                    body.max_h(px(viewport))
+                        .overflow_y_scrollbar()
+                        .id(SharedString::from(format!("{}-scroll", self.id))),
+                );
+            }
+            _ => panel = panel.child(body),
         }
+        panel.into_any_element()
     }
 }
 
@@ -800,6 +813,14 @@ mod tests {
                 .windows(2)
                 .any(|w| w == [PanelSlot::Sep, PanelSlot::Sep])
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn scroll_shell_keeps_padding_outside_the_viewport() {
+        // 内层滚动视口必须给外壳上下内边距让位，否则底部圆角/阴影仍会被裁平。
+        assert_eq!(menu_scroll_viewport(520.0), 508.0);
+        assert_eq!(menu_scroll_viewport(14.0), m::ROW_H);
+        assert_eq!(menu_scroll_viewport(12.0 + 2.0 * m::ROW_H), 2.0 * m::ROW_H);
     }
 
     #[::core::prelude::v1::test]
