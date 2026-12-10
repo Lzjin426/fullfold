@@ -271,6 +271,10 @@ impl AppView {
     pub fn open_clip_in_pane(&mut self, id: ItemId, cx: &mut Context<Self>) {
         self.flush_highlight_note(cx);
         self.open_clip_in_pane_unflushed(id);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
     }
 
     fn open_clip_in_pane_unflushed(&mut self, id: ItemId) {
@@ -1543,6 +1547,12 @@ impl AppView {
                 this.toggle_inspector();
                 cx.notify();
             }));
+        #[cfg(feature = "devtools")]
+        {
+            inspector_btn = inspector_btn.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.inspector_toggle.clone(),
+            ));
+        }
         header = header.child(inspector_btn);
 
         header = header.child(
@@ -1570,6 +1580,12 @@ impl AppView {
                 })),
         );
 
+        #[cfg(feature = "devtools")]
+        {
+            header = header.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_header.clone(),
+            ));
+        }
         outer = outer.child(header);
 
         let snapshot_mode = is_article
@@ -1968,6 +1984,10 @@ impl AppView {
         clip.sel_popover_pos = None;
         clip.typography_open = false;
         clip.bottom_folder_open = false;
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
         cx.notify();
     }
 

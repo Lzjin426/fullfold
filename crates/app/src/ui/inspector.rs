@@ -86,6 +86,7 @@ impl AppView {
         let _ = window;
         let bg = if floating { p.raised } else { p.sidebar };
         let mut outer = v_flex()
+            .relative()
             .w(px(width))
             .h_full()
             .flex_shrink_0()
@@ -106,6 +107,13 @@ impl AppView {
 
         if width < 0.5 {
             return outer;
+        }
+
+        #[cfg(feature = "devtools")]
+        {
+            outer = outer.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.inspector_panel.clone(),
+            ));
         }
 
         // —— 顶部栏 ——
@@ -139,8 +147,9 @@ impl AppView {
                             .text_color(p.text)
                             .child(header_title),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let mut close_btn = div()
+                            .relative()
                             .id(close_key)
                             .w(px(28.))
                             .h(px(28.))
@@ -161,8 +170,15 @@ impl AppView {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.set_inspector_open(false);
                                 cx.notify();
-                            })),
-                    ),
+                            }));
+                        #[cfg(feature = "devtools")]
+                        {
+                            close_btn = close_btn.child(crate::devtools::rect_probe(
+                                self.devtools_hub.rects.inspector_close.clone(),
+                            ));
+                        }
+                        close_btn
+                    }),
             );
         }
 

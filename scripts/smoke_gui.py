@@ -1,34 +1,46 @@
 #!/usr/bin/env python3
 """Fullfold 真窗口 GUI 冒烟与关键截图（macOS / Windows）。
 
-流程：
-1. 在系统临时目录生成小型隔离演示库（4 篇文章 + 7 张图库素材，全部仓库自带匿名素材）；
-2. 构建带 `devtools` feature 的 `fullfold-app`（默认 debug，仅用于测试）；
-3. 逐场景启动真实窗口：把 `HOME` / `APPDATA` / `LOCALAPPDATA` / `FULLFOLD_LOG_DIR`
-   全部指向隔离目录，通过 `FULLFOLD_DEVTOOLS` 驱动图库、筛选、阅读区、快看、
-   内嵌详情、右键菜单、弹窗、检查器与深浅色，并轮询 `FULLFOLD_DEVTOOLS_STATE`
-   的 `phase="settled"` 状态核验目标界面确实到位；
-4. 聚焦窗口后截取真实窗口 PNG，做尺寸/非纯色校验，最后干净关闭进程；
-5. 对比运行前后用户真实设置目录（只读文件元数据），打印逐项通过/失败汇总。
+两种 profile：
 
-证据默认写到系统临时目录 `fullfold-evidence/gui-smoke/`，可用 `--out-dir` 覆盖；
-演示库与隔离配置放在独立的临时工作目录，跑完自动清理（`--keep-work` 可保留）。
+1. `--profile showcase`（默认，向后兼容）：小型隔离演示库 + devtools 启动规格，
+   逐场景截取真实窗口 PNG 并核验状态。
+2. `--profile real`（Windows，第一期非视频全链路 E2E）：
+   - 用 `--library <path>` 或 `--use-real-library`（只读 `%APPDATA%\\fullfold\\settings.json`
+     的 `last` 字段）定位真实库；
+   - 把真实库复制到临时目录做隔离副本（严格排除配对 token `bridge.json` 与可重建的
+     `index.db*` / `cache` / `staging` / `trash`），运行前后校验正式设置目录与正式库未被改动；
+   - 校验交互桌面（`OpenInputDesktop` + 会话非纯色自检），锁屏时明确报错；
+   - 用纯 `ctypes`（`SendInput` / `AttachThreadInput`）执行真实鼠标点击，配合 devtools
+     状态文件里的逻辑像素矩形探针，实跑 4 个场景：
+       10 真实文章网页快照（reader_view=snapshot / snapshot_state=Ready）
+       11 收件箱移入文件夹计数递减（counts.inbox N→N-1，目标文件夹 +1）
+       15 信息面板开关与面板邻接（真实点击开/关 + 矩形断言）
+       16 展开面板连续切换 3 篇（next ×3，条目逐个切换、无崩溃）
+   - 产物（整窗 PNG、侧栏计数裁片、manifest.json、summary.md）全部写到仓库外目录。
+
+证据默认写到系统临时目录 `fullfold-evidence/gui-smoke/`（real 建议显式 `--out-dir`），
+演示库/真实库副本与隔离配置放在独立临时工作目录，跑完自动清理（`--keep-work` 可保留）。
 脚本绝不读写用户真实图库与正式设置目录，截图与日志也不进 git。
 
 用法：
   python3 scripts/smoke_gui.py
   python3 scripts/smoke_gui.py --out-dir /tmp/fullfold-gui-smoke --skip-build
   python3 scripts/smoke_gui.py --scenes 01-gallery,05-quicklook
+  python scripts/smoke_gui.py --profile real --use-real-library --out-dir "C:\\Temp\\e2e"
 
-退出码：0 全部通过，1 有场景失败，2 环境缺失（平台 / 依赖 / 二进制）。
+退出码：0 全部通过，1 有场景失败，2 环境缺失（平台 / 依赖 / 二进制 / 锁屏）。
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
+import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -216,6 +228,7 @@ def isolated_env(
         "FULLFOLD_DEMO_LIB",
         "FULLFOLD_DEVTOOLS",
         "FULLFOLD_DEVTOOLS_STATE",
+        "FULLFOLD_DEVTOOLS_CMD",
         "FULLFOLD_UPDATE_API",
         "FULLFOLD_UPDATE_AUTODOWNLOAD",
     ):
@@ -506,6 +519,69 @@ if IS_WIN:
         wt.UINT,
     ]
     user32.SetWindowPos.restype = wt.BOOL
+    # —— real profile：真实鼠标点击 / 前台抢占 / 输入桌面守卫 ——
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentThreadId.restype = wt.DWORD
+    user32.GetForegroundWindow.restype = wt.HWND
+    user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
+    user32.AttachThreadInput.restype = wt.BOOL
+    user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    user32.GetClientRect.restype = wt.BOOL
+    user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+    user32.ClientToScreen.restype = wt.BOOL
+    user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    user32.SetCursorPos.restype = wt.BOOL
+    user32.OpenInputDesktop.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    user32.OpenInputDesktop.restype = wt.HANDLE
+    user32.CloseDesktop.argtypes = [wt.HANDLE]
+    user32.CloseDesktop.restype = wt.BOOL
+    user32.GetUserObjectInformationW.argtypes = [
+        wt.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wt.DWORD,
+        ctypes.POINTER(wt.DWORD),
+    ]
+    user32.GetUserObjectInformationW.restype = wt.BOOL
+    user32.SendInput.argtypes = [wt.UINT, ctypes.c_void_p, ctypes.c_int]
+    user32.SendInput.restype = wt.UINT
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wt.LONG),
+            ("dy", wt.LONG),
+            ("mouseData", wt.DWORD),
+            ("dwFlags", wt.DWORD),
+            ("time", wt.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wt.WORD),
+            ("wScan", wt.WORD),
+            ("dwFlags", wt.DWORD),
+            ("time", wt.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wt.DWORD),
+            ("wParamL", wt.WORD),
+            ("wParamH", wt.WORD),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [
+            ("mi", _MOUSEINPUT),
+            ("ki", _KEYBDINPUT),
+            ("hi", _HARDWAREINPUT),
+        ]
+
+    class _INPUT(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = [("type", wt.DWORD), ("u", _INPUT_UNION)]
 
 
 def windows_window(pid: int, timeout: float = 15.0) -> dict | None:
@@ -839,24 +915,986 @@ def write_summary(out: Path, summary: dict) -> None:
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# ---------------------------------------------------------------------------
+# real profile：真实库隔离副本 + 真实鼠标点击 E2E（Windows 第一期）
+# ---------------------------------------------------------------------------
+
+E2E_FOLDER = "E2E_Folder"
+# 固定隔离窗口几何（逻辑像素）；每场景独立配置目录，互不串扰。
+REAL_WINDOW = {"window_x": 60, "window_y": 40, "window_w": 1360, "window_h": 840}
+REAL_SCENES = [
+    {"name": "10-real-reader-snapshot", "title": "真实文章网页快照"},
+    {"name": "15-inspector-toggle-adjacency", "title": "信息面板开关（真实点击）与面板邻接"},
+    {"name": "16-switch-items-stability", "title": "展开面板连续切换 3 篇文章"},
+    {"name": "11-inbox-move-decrement", "title": "收件箱条目移入文件夹后计数递减"},
+]
+# 场景执行顺序：11 会改变隔离副本的收件箱计数，放到最后避免影响其他场景。
+REAL_RUN_ORDER = [
+    "10-real-reader-snapshot",
+    "15-inspector-toggle-adjacency",
+    "16-switch-items-stability",
+    "11-inbox-move-decrement",
+]
+
+
+def release_settings_file() -> Path:
+    return Path(os.environ.get("APPDATA", "")) / "fullfold" / "settings.json"
+
+
+def read_release_last_library() -> str | None:
+    """只读正式版设置里的 `last` 字段；绝不写入。"""
+    path = release_settings_file()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        data = json.loads(text)
+        last = data.get("last")
+        if isinstance(last, str) and last.strip():
+            return last.strip()
+    except ValueError:
+        pass
+    match = re.search(r'"last"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+    if match:
+        try:
+            return json.loads(f'"{match.group(1)}"').strip() or None
+        except ValueError:
+            return None
+    return None
+
+
+def meta_dir_name(root: Path) -> str:
+    if (root / ".fullfold").is_dir():
+        return ".fullfold"
+    if (root / ".tuxia").is_dir():
+        return ".tuxia"
+    return ".fullfold"
+
+
+def copy_real_library(src: Path, dst: Path) -> None:
+    """把真实库复制成隔离副本；排除配对 token 与所有可重建缓存。"""
+
+    def ignore(dirpath: str, names: list[str]) -> set[str]:
+        rel = Path(dirpath).relative_to(src)
+        if len(rel.parts) == 1 and rel.parts[0] in (".fullfold", ".tuxia"):
+            skip = {
+                name
+                for name in names
+                if name in ("cache", "staging", "trash", "tmp", "bridge.json")
+                or name.startswith("index.db")
+            }
+            return skip
+        return set()
+
+    shutil.copytree(src, dst, ignore=ignore)
+    skipped = [p for p in dst.rglob("bridge.json")]
+    if skipped:
+        for p in skipped:
+            p.unlink()
+
+
+def ensure_e2e_folder(lib: Path) -> str:
+    """在隔离副本的 library.json 里补一个剪藏空间测试文件夹，返回其 ID。"""
+    meta = lib / meta_dir_name(lib)
+    meta.mkdir(parents=True, exist_ok=True)
+    lib_file = meta / "library.json"
+    if lib_file.is_file():
+        try:
+            data = json.loads(lib_file.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise RuntimeError(f"隔离副本的 library.json 无法解析：{exc}") from exc
+    else:
+        data = {"schema_version": 1, "id": "lib_e2e_p1", "name": "Fullfold"}
+    data.setdefault("schema_version", 1)
+    data.setdefault("id", "lib_e2e_p1")
+    data.setdefault("name", "Fullfold")
+    data.setdefault("folders", [])
+    data.setdefault("clip_tags", [])
+    data.setdefault("gallery_tags", [])
+    for folder in data["folders"]:
+        if folder.get("name") == E2E_FOLDER:
+            return folder["id"]
+    fid = "fld_e2ep120261210"
+    data["folders"].append(
+        {"id": fid, "name": E2E_FOLDER, "parent": None, "scope": "clips"}
+    )
+    tmp = lib_file.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, lib_file)
+    return fid
+
+
+def scan_active_articles(root: Path) -> list[dict]:
+    """扫描库里未归档、未删除的文章（按 added_at 倒序）；只读 item.json。"""
+    out: list[dict] = []
+    try:
+        years = [p for p in root.iterdir() if p.is_dir() and p.name.isdigit()]
+    except OSError:
+        return out
+    for year in years:
+        try:
+            months = [p for p in year.iterdir() if p.is_dir()]
+        except OSError:
+            continue
+        for month in months:
+            try:
+                items = [p for p in month.iterdir() if p.is_dir()]
+            except OSError:
+                continue
+            for item_dir in items:
+                item_json = item_dir / "item.json"
+                if not item_json.is_file():
+                    continue
+                try:
+                    data = json.loads(item_json.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if data.get("kind") != "article":
+                    continue
+                if data.get("deleted_at") is not None:
+                    continue
+                if data.get("status") == "archived":
+                    continue
+                out.append(
+                    {
+                        "id": data.get("id", item_dir.name),
+                        "title": data.get("title", ""),
+                        "status": data.get("status"),
+                        "added_at": data.get("added_at", ""),
+                        "has_snapshot": (item_dir / "files" / "snapshot.html").is_file(),
+                    }
+                )
+    out.sort(key=lambda a: a["added_at"], reverse=True)
+    return out
+
+
+def library_manifest(root: Path) -> dict | None:
+    """正式库只读元数据清单，用于证明 E2E 前后未被改动。"""
+    if not root.is_dir():
+        return None
+    entries: dict[str, tuple[int, int]] = {}
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in filenames:
+            p = Path(dirpath) / name
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            entries[str(p.relative_to(root))] = (st.st_mtime_ns, st.st_size)
+    return {"files": len(entries), "digest": hashlib.sha256(
+        json.dumps(sorted(entries.items()), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()}
+
+
+def write_isolated_settings(appdata: Path) -> None:
+    """给隔离配置目录预置固定窗口几何的 settings.json（开发版与正式版目录都写）。"""
+    body = {
+        "recent": [],
+        "last": None,
+        "theme": "light",
+        "space": "clips",
+        "view_mode": "waterfall",
+        "tile_scale": 215,
+        "reader_font_size": 15,
+        "reader_line_height": 175,
+        "reader_width": "medium",
+        "sidebar_width": 224,
+        "clip_feed_width": 336,
+        "quiet_library": None,
+        "quiet_folder": None,
+        "quiet_include_highlights": True,
+        "translucent_glass": False,
+        "cli_enabled": False,
+        "auto_check_updates": False,
+        "gallery_inspector_open": True,
+        "sort": "added-desc",
+        "sidebar_collapsed": False,
+        "window_x": REAL_WINDOW["window_x"],
+        "window_y": REAL_WINDOW["window_y"],
+        "window_w": REAL_WINDOW["window_w"],
+        "window_h": REAL_WINDOW["window_h"],
+    }
+    for app_dir in ("fullfold-dev", "fullfold"):
+        d = appdata / app_dir
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "settings.json").write_text(
+            json.dumps(body, ensure_ascii=False), encoding="utf-8"
+        )
+
+
+def real_env(work: Path, scene: str, lib: Path, spec: str, state: Path, cmd: Path) -> dict:
+    env = os.environ.copy()
+    for key in (
+        "FULLFOLD_FAKE",
+        "FULLFOLD_SHOWCASE_SCENE",
+        "FULLFOLD_SETTINGS_TAB",
+        "FULLFOLD_THEME",
+        "FULLFOLD_DEMO_LIB",
+        "FULLFOLD_DEVTOOLS",
+        "FULLFOLD_DEVTOOLS_STATE",
+        "FULLFOLD_DEVTOOLS_CMD",
+        "FULLFOLD_UPDATE_API",
+        "FULLFOLD_UPDATE_AUTODOWNLOAD",
+    ):
+        env.pop(key, None)
+    base = work / "scenes" / scene
+    home = base / "home"
+    tmp = base / "tmp"
+    logs = base / "logs"
+    appdata = base / "appdata"
+    localappdata = base / "localappdata"
+    for d in (home, tmp, logs, appdata, localappdata):
+        d.mkdir(parents=True, exist_ok=True)
+    write_isolated_settings(appdata)
+    env["APPDATA"] = str(appdata)
+    env["LOCALAPPDATA"] = str(localappdata)
+    env["USERPROFILE"] = str(home)
+    env["HOME"] = str(home)
+    env["TMPDIR"] = str(tmp)
+    env["TEMP"] = str(tmp)
+    env["TMP"] = str(tmp)
+    env["FULLFOLD_LOG_DIR"] = str(logs)
+    env["FULLFOLD_DEMO_LIB"] = str(lib)
+    # 跳过联网检查更新，并让首屏固定落在「全部」，避免收件箱子集替换列表。
+    env["FULLFOLD_PERF"] = "1"
+    env["FULLFOLD_DEVTOOLS"] = spec
+    env["FULLFOLD_DEVTOOLS_STATE"] = str(state)
+    env["FULLFOLD_DEVTOOLS_CMD"] = str(cmd)
+    return env
+
+
+def windows_input_desktop_error() -> str | None:
+    """`OpenInputDesktop` 校验交互桌面；锁屏/安全桌面直接给出明确错误。"""
+    h = user32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_READOBJECTS
+    if not h:
+        return "OpenInputDesktop 失败：当前可能已锁屏或处于安全桌面，无法执行真实点击"
+    try:
+        need = wt.DWORD(0)
+        user32.GetUserObjectInformationW(h, 2, None, 0, ctypes.byref(need))  # UOI_NAME
+        if need.value > 0:
+            buf = ctypes.create_unicode_buffer(need.value // 2 + 1)
+            if user32.GetUserObjectInformationW(
+                h, 2, buf, ctypes.sizeof(buf), ctypes.byref(need)
+            ):
+                if buf.value.lower() != "default":
+                    return f"当前输入桌面为 {buf.value!r}（非 Default），疑似锁屏/安全桌面"
+        return None
+    finally:
+        user32.CloseDesktop(h)
+
+
+def windows_session_probe() -> str | None:
+    """会话守卫：交互桌面 + 会话画面非纯色自检。返回 None 表示可以继续。"""
+    err = windows_input_desktop_error()
+    if err:
+        return err
+    try:
+        from PIL import ImageGrab
+    except ImportError:
+        return None
+    im = ImageGrab.grab()
+    small = im.convert("RGB").resize((64, 40))
+    colors = len(set(small.getdata()))
+    if colors < 3:
+        return f"会话画面近乎纯色（{colors} 色），疑似锁屏或合成未就绪"
+    return None
+
+
+def ensure_foreground(hwnd: int) -> bool:
+    """置顶并抢前台；后台窗口会被系统节流，真实点击也可能落不到。"""
+    HWND_TOPMOST = ctypes.c_void_p(2**64 - 1)
+    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002)
+    user32.SetForegroundWindow(hwnd)
+    if user32.GetForegroundWindow() != hwnd:
+        fg = user32.GetForegroundWindow()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        cur_tid = kernel32.GetCurrentThreadId()
+        if fg_tid:
+            user32.AttachThreadInput(cur_tid, fg_tid, True)
+        user32.SetForegroundWindow(hwnd)
+        if fg_tid:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+    time.sleep(0.3)
+    return user32.GetForegroundWindow() == hwnd
+
+
+def windows_click_screen(x: int, y: int) -> None:
+    user32.SetCursorPos(int(x), int(y))
+    time.sleep(0.06)
+    down = _INPUT()
+    down.type = 0
+    down.mi = _MOUSEINPUT(0, 0, 0, 0x0002, 0, None)  # MOUSEEVENTF_LEFTDOWN
+    up = _INPUT()
+    up.type = 0
+    up.mi = _MOUSEINPUT(0, 0, 0, 0x0004, 0, None)  # MOUSEEVENTF_LEFTUP
+    user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(_INPUT))
+    time.sleep(0.05)
+    user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(_INPUT))
+
+
+def windows_client_origin(hwnd: int) -> tuple[int, int]:
+    pt = wt.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+def click_logical(win: dict, rect: list[float], scale: float) -> dict:
+    """把逻辑像素矩形中心换算成屏幕物理坐标，执行真实鼠标点击。"""
+    hwnd = win["id"]
+    if not ensure_foreground(hwnd):
+        raise RuntimeError("窗口无法置前（锁屏/其他全屏应用抢占），拒绝盲点")
+    if user32.GetForegroundWindow() != hwnd:
+        raise RuntimeError("点击前窗口不在前台，拒绝盲点")
+    ox, oy = windows_client_origin(hwnd)
+    cx = float(rect[0]) + max(float(rect[2]), 1.0) / 2.0
+    cy = float(rect[1]) + max(float(rect[3]), 1.0) / 2.0
+    x = ox + int(round(cx * scale))
+    y = oy + int(round(cy * scale))
+    windows_click_screen(x, y)
+    return {"screen_x": x, "screen_y": y, "logical_x": cx, "logical_y": cy}
+
+
+def park_mouse(win: dict) -> None:
+    """点击后把鼠标挪到正文区域：避免悬停高亮/提示气泡进入截图。"""
+    hwnd = win["id"]
+    ox, oy = windows_client_origin(hwnd)
+    rect = wt.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rect))
+    w = rect.right - rect.left
+    h = rect.bottom - rect.top
+    user32.SetCursorPos(ox + int(w * 0.62), oy + int(h * 0.72))
+
+
+def state_rect(state: dict, name: str) -> list[float] | None:
+    rect = (state.get("rects") or {}).get(name)
+    if not rect or len(rect) != 4:
+        return None
+    if rect[2] <= 0 or rect[3] <= 0:
+        return None
+    return [float(v) for v in rect]
+
+
+def wait_state_where(
+    state_path: Path,
+    proc: subprocess.Popen,
+    predicate,
+    timeout: float,
+    desc: str,
+) -> dict:
+    deadline = time.monotonic() + timeout
+    last: dict | None = None
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"应用提前退出（exit={proc.returncode}）：{desc}")
+        data = read_state(state_path)
+        if data and data.get("pid") == proc.pid:
+            last = data
+            try:
+                if predicate(data):
+                    return data
+            except (KeyError, TypeError, IndexError):
+                pass
+        time.sleep(0.08)
+    snippet = json.dumps(last, ensure_ascii=False)[:600] if last else "<无状态>"
+    raise TimeoutError(f"等待「{desc}」超时（{timeout}s）；最后状态：{snippet}")
+
+
+def write_cmd(cmd_path: Path, seq: int, body: str) -> None:
+    tmp = cmd_path.with_suffix(".tmp")
+    tmp.write_text(f"seq={seq};{body}", encoding="utf-8")
+    os.replace(tmp, cmd_path)
+
+
+def crop_logical(png_src: Path, rect: list[float], scale: float, png_dst: Path, pad: float = 10.0) -> dict:
+    from PIL import Image
+
+    im = Image.open(png_src)
+    x0 = max(0, int((rect[0] - pad) * scale))
+    y0 = max(0, int((rect[1] - pad) * scale))
+    x1 = min(im.width, int((rect[0] + rect[2] + pad) * scale))
+    y1 = min(im.height, int((rect[1] + rect[3] + pad) * scale))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        raise RuntimeError(f"裁片区域无效：{rect} scale={scale}")
+    im.crop((x0, y0, x1, y1)).save(png_dst)
+    return {"path": str(png_dst), "box": [x0, y0, x1, y1]}
+
+
+def find_folder(state: dict, name: str) -> dict | None:
+    for folder in state.get("folders") or []:
+        if folder.get("name") == name:
+            return folder
+    return None
+
+
+def shot(win: dict, png: Path) -> dict:
+    png.unlink(missing_ok=True)
+    info = windows_capture(win, png)
+    info.update(check_png(png))
+    info["path"] = str(png)
+    return info
+
+
+def run_real_scene(
+    scene: dict,
+    bin_path: Path,
+    lib: Path,
+    work: Path,
+    out: Path,
+    ids: dict,
+    timeout: float,
+    settle: float,
+) -> dict:
+    name = scene["name"]
+    result: dict = {"name": name, "title": scene["title"], "ok": False, "shots": [], "checks": []}
+    state_path = work / "state" / f"{name}.json"
+    cmd_path = work / "cmd" / f"{name}.txt"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.unlink(missing_ok=True)
+    write_cmd(cmd_path, 0, "noop=1")
+    log_path = out / "logs" / f"{name}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    open_id = ids["snapshot_article"] if name == "10-real-reader-snapshot" else ids["start_article"]
+    if name == "16-switch-items-stability":
+        open_id = ids["switch_start"]
+    spec = f"space=clips;open={open_id}"
+    env = real_env(work, name, lib, spec, state_path, cmd_path)
+    log(f"\n▶ {name} · {scene['title']}")
+    log(f"  spec: {spec}")
+
+    seq = itertools.count(1)
+    proc = None
+    try:
+        with log_path.open("w", encoding="utf-8", errors="replace") as log_file:
+            proc = subprocess.Popen(
+                [str(bin_path)],
+                cwd=str(ROOT),
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        win = windows_window(proc.pid, timeout=25.0)
+        if not win:
+            raise RuntimeError("未找到属于本进程的 Fullfold 窗口")
+        result["window"] = win
+        ensure_foreground(win["id"])
+
+        st = wait_state_where(
+            state_path,
+            proc,
+            lambda s: bool(s.get("reader_ready")) or s.get("space") != "clips",
+            timeout,
+            "阅读区就绪",
+        )
+        result["initial_state"] = {
+            "counts": st.get("counts"),
+            "reader_ready": st.get("reader_ready"),
+            "nav": st.get("nav"),
+            "total": st.get("total"),
+        }
+        scale = float(st.get("scale_factor") or 1.0)
+
+        def check(ok: bool, msg: str) -> None:
+            result["checks"].append({"ok": bool(ok), "msg": msg})
+            if not ok:
+                raise RuntimeError(msg)
+
+        def add_shot(png: Path) -> dict:
+            info = shot(win, png)
+            result["shots"].append(info)
+            return info
+
+        if name == "10-real-reader-snapshot":
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("reader_item") == open_id and s.get("reader_has_snapshot"),
+                timeout,
+                "含快照文章就绪",
+            )
+            check(st.get("clip_reader") == open_id, "打开的条目应为扫描出的快照文章")
+            write_cmd(cmd_path, next(seq), "view=snapshot")
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("reader_view") == "snapshot"
+                and str(s.get("snapshot_state", "")).startswith("Ready"),
+                20.0,
+                "网页快照视图就绪",
+            )
+            check(st.get("popup") is None, "不应残留弹窗")
+            check(st.get("overlay") is None, "不应残留浮层")
+            check(st.get("context_menu") is None, "不应残留右键菜单")
+            check(not st.get("inspector_open"), "快照场景中信息面板应保持收起")
+            time.sleep(max(settle, 0.8))
+            info = add_shot(out / f"{name}.png")
+            check(info["width"] >= 800 and info["height"] >= 500, "整窗截图尺寸正常")
+            header = state_rect(st, "reader_header")
+            check(header is not None, "reader_header 探针缺失")
+            check(abs(header[3] - 52.0) <= 2.0, f"阅读顶栏高度应为 52（实际 {header[3]}）")
+            result["final_state"] = {
+                "reader_view": st.get("reader_view"),
+                "snapshot_state": st.get("snapshot_state"),
+                "opened": st.get("opened"),
+            }
+
+        elif name == "15-inspector-toggle-adjacency":
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("reader_ready") and s.get("reader_item") == open_id,
+                timeout,
+                "文章渲染完成",
+            )
+            check(not st.get("inspector_open"), "初始状态信息面板应为收起")
+            toggle = state_rect(st, "inspector_toggle")
+            header = state_rect(st, "reader_header")
+            check(toggle is not None, "inspector_toggle 探针缺失")
+            check(header is not None, "reader_header 探针缺失")
+            check(
+                header[1] - 1 <= toggle[1] and toggle[1] + toggle[3] <= header[1] + header[3] + 1,
+                f"信息开关应位于阅读顶栏内（header={header} toggle={toggle}）",
+            )
+            viewport = st.get("viewport") or {}
+            check(
+                toggle[0] + toggle[2] >= float(viewport.get("w", 0)) * 0.55,
+                "信息开关应位于顶栏右侧区域",
+            )
+            result["click_toggle"] = click_logical(win, toggle, scale)
+            park_mouse(win)
+
+            def panel_open(s: dict) -> bool:
+                panel = state_rect(s, "inspector_panel")
+                close = state_rect(s, "inspector_close")
+                return bool(
+                    s.get("inspector_open")
+                    and panel is not None
+                    and panel[2] > 250.0
+                    and close is not None
+                )
+
+            st = wait_state_where(state_path, proc, panel_open, 12.0, "信息面板展开完成")
+            panel = state_rect(st, "inspector_panel")
+            close = state_rect(st, "inspector_close")
+            vw = float((st.get("viewport") or {}).get("w", 0))
+            vh = float((st.get("viewport") or {}).get("h", 0))
+            check(panel[1] <= 2.0, f"面板应贴顶（top={panel[1]}）")
+            check(abs(panel[1] + panel[3] - vh) <= 2.0, "面板应铺满窗口高度")
+            check(panel[0] + panel[2] >= vw - 2.0, "面板应贴窗口右缘")
+            toggle_cx = toggle[0] + toggle[2] / 2.0
+            check(panel[0] - 1 <= toggle_cx <= panel[0] + panel[2] + 1, "开关应落在面板同一水平带")
+            check(panel[1] <= toggle[1] <= panel[1] + 60.0, "开关应与面板顶部同带（无跨栏割裂）")
+            check(
+                panel[0] <= close[0] and close[0] + close[2] <= panel[0] + panel[2] + 1,
+                "关闭按钮应在面板内",
+            )
+            time.sleep(max(settle, 0.5))
+            add_shot(out / f"{name}-open.png")
+            result["click_close"] = click_logical(win, close, scale)
+            park_mouse(win)
+            st = wait_state_where(
+                state_path, proc, lambda s: s.get("inspector_open") is False, 12.0, "信息面板收起"
+            )
+            time.sleep(max(settle, 0.5))
+            add_shot(out / f"{name}-closed.png")
+            st_after = read_state(state_path) or st
+            toggle_after = state_rect(st_after, "inspector_toggle")
+            check(toggle_after is not None, "收起后开关探针应仍存在")
+            check(
+                abs(toggle_after[0] - toggle[0]) <= 1.0 and abs(toggle_after[1] - toggle[1]) <= 1.0,
+                "开合前后开关位置应稳定（顶栏无横移）",
+            )
+            result["panel_rect"] = panel
+            result["close_rect"] = close
+            result["final_state"] = {"inspector_open": st.get("inspector_open")}
+
+        elif name == "16-switch-items-stability":
+            chain = ids["switch_chain"]
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("reader_ready") and s.get("reader_item") == open_id,
+                timeout,
+                "首篇文章渲染完成",
+            )
+            toggle = state_rect(st, "inspector_toggle")
+            check(toggle is not None, "inspector_toggle 探针缺失")
+            click_logical(win, toggle, scale)
+            park_mouse(win)
+            wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("inspector_open") and state_rect(s, "inspector_panel") is not None,
+                12.0,
+                "信息面板展开",
+            )
+            visited = [open_id]
+            for step, expected in enumerate(chain, start=1):
+                write_cmd(cmd_path, next(seq), "next=1")
+                st = wait_state_where(
+                    state_path,
+                    proc,
+                    lambda s, exp=expected: s.get("clip_reader") == exp
+                    and s.get("reader_item") == exp,
+                    15.0,
+                    f"切换到第 {step} 篇（{expected}）",
+                )
+                check(st.get("reader_ready") is True, f"第 {step} 篇应完成渲染")
+                check(st.get("inspector_open") is True, f"切到第 {step} 篇时信息面板应保持展开")
+                visited.append(expected)
+                time.sleep(max(settle, 0.4))
+                add_shot(out / f"{name}-{step}.png")
+            check(len(set(visited)) == len(visited), "3 次切换应落在不同条目")
+            result["visited"] = visited
+            result["final_state"] = {"clip_reader": st.get("clip_reader"), "total": st.get("total")}
+
+        elif name == "11-inbox-move-decrement":
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("reader_ready") and find_folder(s, E2E_FOLDER) is not None,
+                timeout,
+                "侧栏计数与文件夹就绪",
+            )
+            counts = st.get("counts") or {}
+            n0 = int(counts.get("inbox", 0))
+            folder = find_folder(st, E2E_FOLDER)
+            check(folder is not None, f"隔离副本中应有 {E2E_FOLDER} 文件夹")
+            c0 = int(folder.get("item_count", 0))
+            check(n0 >= 1, f"真实库收件箱为空（inbox={n0}），无法验证「移入后计数递减」")
+            inbox_row = state_rect(st, "sidebar_inbox_row")
+            check(inbox_row is not None, "sidebar_inbox_row 探针缺失")
+            before = add_shot(out / f"{name}-before.png")
+            crop = crop_logical(
+                Path(before["path"]),
+                [0.0, inbox_row[1] - 150.0, inbox_row[0] + inbox_row[2] + 40.0, 260.0],
+                scale,
+                out / f"{name}-before-sidebar.png",
+            )
+            result.setdefault("crops", []).append(crop)
+
+            result["click_inbox"] = click_logical(win, inbox_row, scale)
+            park_mouse(win)
+            expected_inbox_articles = int(ids["inbox_article_count"])
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("nav") == "inbox" and int(s.get("total", -1)) == expected_inbox_articles,
+                20.0,
+                "收件箱列表加载",
+            )
+            check(
+                int((st.get("counts") or {}).get("inbox", -1)) == n0,
+                "进入收件箱后计数不应变化",
+            )
+            write_cmd(cmd_path, next(seq), f"move=first:{E2E_FOLDER}")
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: int((s.get("counts") or {}).get("inbox", -1)) == n0 - 1
+                and find_folder(s, E2E_FOLDER) is not None
+                and int(find_folder(s, E2E_FOLDER).get("item_count", -1)) == c0 + 1,
+                20.0,
+                "收件箱计数 -1 且目标文件夹 +1",
+            )
+            check(not st.get("dev_action_error"), f"移动动作错误：{st.get('dev_action_error')}")
+            time.sleep(max(settle, 0.6))
+            after = add_shot(out / f"{name}-after.png")
+            crop = crop_logical(
+                Path(after["path"]),
+                [0.0, inbox_row[1] - 150.0, inbox_row[0] + inbox_row[2] + 40.0, 260.0],
+                scale,
+                out / f"{name}-after-sidebar.png",
+            )
+            result.setdefault("crops", []).append(crop)
+            result["counts_before"] = {"inbox": n0, "folder": c0}
+            result["counts_after"] = {
+                "inbox": int((st.get("counts") or {}).get("inbox", -1)),
+                "folder": int(find_folder(st, E2E_FOLDER).get("item_count", -1)),
+            }
+
+        if proc.poll() is not None:
+            raise RuntimeError(f"应用在场景收尾时退出（exit={proc.returncode}）")
+        result["ok"] = True
+        log(f"  ✓ 场景通过 · {len(result['shots'])} 张截图")
+    except Exception as exc:
+        result["ok"] = False
+        result["error"] = str(exc)
+        log(f"  ✗ {exc}")
+    finally:
+        if proc is not None:
+            terminate_process(proc)
+    if log_path.is_file():
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        if "panicked at" in text or "thread 'main' panicked" in text:
+            result["ok"] = False
+            result["error"] = (result.get("error", "") + "；日志出现 panic").strip("；")
+            log("  ✗ 日志出现 panic")
+        result["log_tail"] = tail(log_path)
+    result["state_file"] = str(state_path)
+    return result
+
+
+def write_real_summary(out: Path, summary: dict) -> None:
+    manifest = {
+        "profile": "real",
+        "generated_at": summary["finished_at"],
+        "platform": summary["platform"],
+        "git": summary["git"],
+        "binary": summary["binary"],
+        "real_library": summary["real_library"],
+        "isolated_library": summary["isolated_library"],
+        "guard": summary["guard"],
+        "scenes": summary["scenes"],
+        "failures": summary["failures"],
+    }
+    (out / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    lines = ["# Fullfold 真窗口 E2E 第一期（非视频全链路）", ""]
+    lines.append(f"- 平台：`{summary['platform']}`")
+    lines.append(f"- 提交：`{summary['git']['commit']}`（{summary['git']['branch']}）")
+    lines.append(f"- 二进制：`{summary['binary']['path']}`")
+    lines.append(f"- 真实库（只读来源）：`{summary['real_library']}`")
+    lines.append(f"- 隔离副本：`{summary['isolated_library']}`")
+    guard = summary["guard"]
+    lines.append(
+        f"- 正式设置目录未改动：{'是' if guard['settings_unchanged'] else '否'}"
+        f"；正式库未改动：{'是' if guard['library_unchanged'] else '否'}"
+    )
+    lines.append("")
+    lines.append("| 场景 | 结果 | 截图 |")
+    lines.append("|---|---|---|")
+    for scene in summary["scenes"]:
+        mark = "通过" if scene.get("ok") else "失败"
+        shots = "<br>".join(f"`{s['path']}`" for s in scene.get("shots", []))
+        lines.append(f"| {scene['name']} · {scene['title']} | {mark} | {shots} |")
+    crops = [c for scene in summary["scenes"] for c in scene.get("crops", [])]
+    if crops:
+        lines.append("")
+        lines.append("## 关键裁片")
+        for crop in crops:
+            lines.append(f"- `{crop['path']}`（box={crop['box']}）")
+    if summary["failures"]:
+        lines.append("")
+        lines.append("## 失败")
+        for failure in summary["failures"]:
+            lines.append(f"- {failure}")
+    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def run_real_profile(args) -> int:
+    if not IS_WIN:
+        print("--profile real 目前只实现 Windows 真窗口链路", file=sys.stderr)
+        return 2
+
+    if args.library is not None and args.use_real_library:
+        print("--library 与 --use-real-library 只能二选一", file=sys.stderr)
+        return 2
+    if args.library is not None:
+        real_lib = Path(args.library).expanduser().resolve()
+    elif args.use_real_library:
+        last = read_release_last_library()
+        if not last:
+            print(
+                f"无法从 {release_settings_file()} 读取 last 字段（文件不存在或未设置）",
+                file=sys.stderr,
+            )
+            return 2
+        real_lib = Path(last).expanduser()
+    else:
+        print("--profile real 需要 --library <path> 或 --use-real-library", file=sys.stderr)
+        return 2
+    if not real_lib.is_dir():
+        print(f"真实库目录不存在：{real_lib}", file=sys.stderr)
+        return 2
+
+    err = windows_session_probe()
+    if err:
+        print(f"✗ 会话不可用：{err}", file=sys.stderr)
+        return 2
+
+    out = args.out_dir
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "logs").mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="fullfold-e2e-p1-work-"))
+    started = time.time()
+    failures: list[str] = []
+    results: list[dict] = []
+
+    settings_before = user_settings_snapshot()
+    lib_before = library_manifest(real_lib)
+    lib = work / "library"
+
+    try:
+        log(f"Fullfold 真窗口 E2E（real）· 真实库 {real_lib}")
+        log(f"隔离工作目录：{work}")
+        build_app(out / "build.log", args.skip_build, args.bin)
+        log("[1/4] 复制真实库为隔离副本（排除配对 token 与可重建缓存）…")
+        copy_real_library(real_lib, lib)
+        folder_id = ensure_e2e_folder(lib)
+        articles = scan_active_articles(lib)
+        if not articles:
+            raise SystemExit("隔离副本里没有任何未归档文章，无法执行阅读器场景")
+        log(f"[2/4] 扫描到 {len(articles)} 篇活跃文章；E2E 文件夹 {folder_id}")
+
+        with_snapshot = [a for a in articles if a["has_snapshot"]]
+        snapshot_article = with_snapshot[0]["id"] if with_snapshot else articles[0]["id"]
+        if not with_snapshot:
+            failures.append("真实库没有含 snapshot.html 的活跃文章，场景 10 将失败")
+        if len(articles) >= 4:
+            switch_start_ix = min(3, len(articles) - 4)
+            switch_chain = [
+                articles[switch_start_ix + k]["id"] for k in (1, 2, 3)
+            ]
+            switch_start = articles[switch_start_ix]["id"]
+        else:
+            switch_chain = [a["id"] for a in articles[1:]]
+            switch_start = articles[0]["id"]
+        inbox_article_count = sum(1 for a in articles if a["status"] == "inbox")
+        ids = {
+            "snapshot_article": snapshot_article,
+            "start_article": articles[0]["id"],
+            "switch_start": switch_start,
+            "switch_chain": switch_chain,
+            "inbox_article_count": inbox_article_count,
+        }
+        log(
+            f"[3/4] 场景选材：快照文章={snapshot_article} 切换起点={switch_start} "
+            f"收件箱文章={inbox_article_count}"
+        )
+        if len(switch_chain) < 3:
+            failures.append(f"活跃文章不足 4 篇（{len(articles)}），场景 16 无法连续切换 3 篇")
+
+        by_name = {s["name"]: s for s in REAL_SCENES}
+        selected = [s.strip() for s in args.scenes.split(",") if s.strip()]
+        order = [n for n in REAL_RUN_ORDER if not selected or n in selected]
+        if not order:
+            raise SystemExit(f"没有匹配的真实场景：{args.scenes}")
+        # 首次打开隔离副本要重建索引（大库可能十几秒），real 场景放宽默认等待上限。
+        scene_timeout = max(args.timeout, 90.0)
+        for name in order:
+            results.append(
+                run_real_scene(
+                    by_name[name],
+                    args.bin,
+                    lib,
+                    work,
+                    out,
+                    ids,
+                    scene_timeout,
+                    args.settle,
+                )
+            )
+
+        settings_after = user_settings_snapshot()
+        lib_after = library_manifest(real_lib)
+        guard = {
+            "settings_unchanged": settings_before == settings_after,
+            "library_unchanged": lib_before == lib_after,
+            "library_files": (lib_before or {}).get("files"),
+        }
+        if not guard["settings_unchanged"]:
+            failures.append("正式设置目录文件被改写")
+        if not guard["library_unchanged"]:
+            failures.append("正式库文件被改写")
+
+        for result in results:
+            if not result.get("ok"):
+                failures.append(f"{result['name']}: {result.get('error', '未知失败')}")
+
+        git_commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
+        ).stdout.strip()
+        git_branch = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=ROOT, capture_output=True, text=True
+        ).stdout.strip()
+        summary = {
+            "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started)),
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "seconds": round(time.time() - started, 1),
+            "platform": sys.platform,
+            "git": {"commit": git_commit, "branch": git_branch},
+            "binary": {
+                "path": str(args.bin),
+                "sha256": sha256_file(args.bin),
+                "bytes": args.bin.stat().st_size if args.bin.is_file() else None,
+            },
+            "real_library": str(real_lib),
+            "isolated_library": str(lib),
+            "out_dir": str(out),
+            "guard": guard,
+            "scenes": results,
+            "failures": failures,
+        }
+        write_real_summary(out, summary)
+
+        log("\n" + "=" * 60)
+        for result in results:
+            mark = "✓" if result.get("ok") else "✗"
+            log(f"  {mark} {result['name']} · {result['title']}")
+            for info in result.get("shots", []):
+                log(f"      {info['path']}")
+        log("=" * 60)
+        log(f"正式设置目录未改动：{'是' if guard['settings_unchanged'] else '否'}")
+        log(f"正式库未改动：{'是' if guard['library_unchanged'] else '否'}")
+        log(f"汇总：{out / 'summary.md'} · {out / 'manifest.json'}")
+        if failures:
+            log("\n失败：")
+            for failure in failures:
+                log(f"  - {failure}")
+            return 1
+        log(f"\n✅ {len(results)} 个真实场景全部通过，用时 {time.time() - started:.1f}s")
+        return 0
+    except Exception as exc:
+        log(f"\n✗ 真窗口 E2E 未完成：{exc}")
+        return 1
+    finally:
+        if args.keep_work:
+            log(f"隔离工作目录保留：{work}")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Fullfold 真窗口 GUI 冒烟与截图")
+    parser.add_argument(
+        "--profile",
+        choices=["showcase", "real"],
+        default="showcase",
+        help="showcase=演示库启动规格（默认）；real=真实库隔离副本 + 真实鼠标点击 E2E（Windows）",
+    )
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT, help="截图与报告目录")
+    parser.add_argument("--bin", type=Path, default=BIN, help="已构建的 fullfold 二进制")
+    parser.add_argument("--skip-build", action="store_true", help="跳过 cargo build / 演示库生成")
+    parser.add_argument("--lib", type=Path, default=None, help="复用已有演示库（需 --skip-build）")
+    parser.add_argument("--library", type=Path, default=None, help="真实库路径（--profile real，会复制隔离副本）")
+    parser.add_argument(
+        "--use-real-library",
+        action="store_true",
+        help="只读 %%APPDATA%%\\fullfold\\settings.json 的 last 字段作为真实库（--profile real）",
+    )
+    parser.add_argument("--scenes", default="", help="只跑指定场景，逗号分隔")
+    parser.add_argument("--settle", type=float, default=0.5, help="截图前额外等待秒数")
+    parser.add_argument("--timeout", type=float, default=60.0, help="单场景状态等待上限秒数")
+    parser.add_argument("--keep-work", action="store_true", help="保留隔离工作目录供排查")
+    args = parser.parse_args(argv)
+
+    if args.profile == "real":
+        return run_real_profile(args)
+
     if not (IS_WIN or IS_MAC):
         print(
             f"暂不支持当前平台：{sys.platform}（真窗口截图仅实现 macOS / Windows）",
             file=sys.stderr,
         )
         return 2
-
-    parser = argparse.ArgumentParser(description="Fullfold 真窗口 GUI 冒烟与截图")
-    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT, help="截图与报告目录")
-    parser.add_argument("--bin", type=Path, default=BIN, help="已构建的 fullfold 二进制")
-    parser.add_argument("--skip-build", action="store_true", help="跳过 cargo build / 演示库生成")
-    parser.add_argument("--lib", type=Path, default=None, help="复用已有演示库（需 --skip-build）")
-    parser.add_argument("--scenes", default="", help="只跑指定场景，逗号分隔")
-    parser.add_argument("--settle", type=float, default=0.5, help="截图前额外等待秒数")
-    parser.add_argument("--timeout", type=float, default=60.0, help="单场景状态等待上限秒数")
-    parser.add_argument("--keep-work", action="store_true", help="保留隔离工作目录供排查")
-    args = parser.parse_args(argv)
 
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)

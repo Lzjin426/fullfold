@@ -735,6 +735,16 @@ pub(crate) struct AppView {
     /// 检查器状态机：图库记住偏好，剪藏只做临时悬浮。
     pub inspector_state: inspector_pref::InspectorState,
 
+    /// 仅 devtools 构建：状态文件 / 命令文件 / 矩形探针枢纽。
+    #[cfg(feature = "devtools")]
+    pub devtools_hub: devtools::DevHub,
+    /// 仅 devtools 构建：最近一帧的窗口缩放因子（写状态文件用）。
+    #[cfg(feature = "devtools")]
+    pub dev_scale: f32,
+    /// 仅 devtools 构建：界面状态已变化、待触发一次节流状态重写。
+    #[cfg(feature = "devtools")]
+    pub dev_dirty: bool,
+
     pub layout_sig: (u8, usize, usize, u32, bool),
     pub mason: Rc<Vec<CardPos>>,
     pub mason_bands: Rc<Vec<Vec<CardPos>>>,
@@ -1015,6 +1025,12 @@ impl AppView {
             inspector_spring: Spring::new(inspector_state.target_width()),
             sidebar_collapsed: settings.sidebar_collapsed,
             inspector_state,
+            #[cfg(feature = "devtools")]
+            devtools_hub: devtools::DevHub::default(),
+            #[cfg(feature = "devtools")]
+            dev_scale: 1.0,
+            #[cfg(feature = "devtools")]
+            dev_dirty: false,
             layout_sig: (255, 0, 0, 0, false),
             mason: Rc::new(Vec::new()),
             mason_bands: Rc::new(Vec::new()),
@@ -1643,6 +1659,10 @@ impl AppView {
         if pref_changed {
             self.save_preferences();
         }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
     }
 
     /// 显式展开或收起检查器，语义同 [`Self::toggle_inspector`]。
@@ -1656,6 +1676,10 @@ impl AppView {
         }
         if pref_changed {
             self.save_preferences();
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
         }
     }
 
@@ -2349,6 +2373,8 @@ impl AppView {
                 self.refresh_stats();
             }
         }
+        #[cfg(feature = "devtools")]
+        devtools::touch_state(self, cx);
         cx.notify();
     }
 
@@ -3054,8 +3080,7 @@ impl AppView {
         }
     }
 
-    fn navigate_arrow(&mut self, dir: &str, shift: bool, cx: &mut Context<Self>) {
-        if self.items.is_empty() {
+    pub(crate) fn navigate_arrow(&mut self, dir: &str, shift: bool, cx: &mut Context<Self>) {        if self.items.is_empty() {
             return;
         }
         let cur = self
@@ -5612,6 +5637,10 @@ impl Render for AppView {
         let vp = window.viewport_size();
         self.viewport_w = vp.width.as_f32();
         self.viewport_h = vp.height.as_f32();
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_scale = window.scale_factor();
+        }
         if !self.focused_once {
             self.grid_focus.focus(window, cx);
             self.focused_once = true;
@@ -5646,6 +5675,13 @@ impl Render for AppView {
         let welcome = self.render_welcome(window, cx);
         let window_controls = self.render_window_controls(window, cx);
         let drag = self.render_drag_overlay(self.drag_count);
+
+        // devtools：真实交互（开合检查器 / 切条目 / 清空检查器等）后节流重写状态文件。
+        #[cfg(feature = "devtools")]
+        if self.dev_dirty {
+            self.dev_dirty = false;
+            devtools::touch_state(self, cx);
+        }
 
         let show_sidebar_splitter = !(is_clips && self.clip_focus_mode) && !self.sidebar_collapsed;
         let show_feed_splitter = is_clips && !self.clip_focus_mode;

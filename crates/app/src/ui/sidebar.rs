@@ -64,6 +64,7 @@ impl AppView {
         };
         div()
             .id(key.to_string())
+            .relative()
             .h(px(31.))
             .flex_shrink_0()
             .pl(px(SIDEBAR_ROW_PAD + indent))
@@ -400,6 +401,13 @@ impl AppView {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.set_nav(nav_target.clone(), window, cx);
                 }));
+
+            #[cfg(feature = "devtools")]
+            if target == NavSel::Inbox {
+                row = row.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.sidebar_inbox_row.clone(),
+                ));
+            }
 
             scroll = scroll.child(row);
         }

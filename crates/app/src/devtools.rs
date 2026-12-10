@@ -18,16 +18,127 @@
 //! 状态文件先写一份 `phase="applied"`，延迟后再写 `phase="settled"`：
 //! 截图脚本只认后者，避免正文/列表异步刷新尚未完成时误判。
 //!
+//! 真实交互 E2E 额外能力（`--profile real`，见 `scripts/smoke_gui.py`）：
+//! - 状态文件扩展 `counts` / `folders` / `reader_view` / `snapshot_state` /
+//!   `scale_factor` / `viewport` / `rects`（逻辑 px 的 `inspector_toggle`、
+//!   `inspector_panel`、`inspector_close`、`sidebar_inbox_row`、`reader_header`）；
+//! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
+//! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
+//!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean`，
+//!   应用每 150ms 轮询执行一次更大的 `seq`。
+//!
 //! 示例：
 //! `FULLFOLD_DEVTOOLS="space=gallery;open=first;overlay=quicklook;state=<temp>/fullfold-state.json"`
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gpui_kit::{point, px};
+use gpui_kit::*;
 
 use crate::api::ItemKind;
 use crate::{AppSpace, AppView, ContextMenu, ContextMenuKind, PopupKind, PreviewMode, ThemePref};
+
+/// 逻辑像素矩形探针槽：`[x, y, w, h]`，未测量为 `None`。
+pub(crate) type RectSlot = Rc<Cell<Option<[f32; 4]>>>;
+
+/// 当前 E2E 需要量化的界面矩形；由各处 canvas prepaint 探针实时回填。
+#[derive(Clone, Default)]
+pub(crate) struct RectSlots {
+    pub inspector_toggle: RectSlot,
+    pub inspector_panel: RectSlot,
+    pub inspector_close: RectSlot,
+    pub sidebar_inbox_row: RectSlot,
+    pub reader_header: RectSlot,
+}
+
+/// devtools 运行时枢纽：状态文件、命令文件、矩形探针与节流写盘状态。
+pub(crate) struct DevHub {
+    pub state_path: Option<PathBuf>,
+    pub cmd_path: Option<PathBuf>,
+    pub rects: RectSlots,
+    pub action_error: Option<String>,
+    last_seq: u64,
+    write_scheduled: bool,
+    write_wanted: bool,
+}
+
+impl Default for DevHub {
+    fn default() -> Self {
+        Self {
+            state_path: None,
+            cmd_path: None,
+            rects: RectSlots::default(),
+            action_error: None,
+            last_seq: 0,
+            write_scheduled: false,
+            write_wanted: false,
+        }
+    }
+}
+
+/// 不可见矩形探针：铺满父元素，在 prepaint 时把逻辑像素 bounds 写入共享槽。
+///
+/// 只接收坐标，不绘制、不拦截输入；父元素需要 `.relative()` 才能让绝对定位
+/// 落在自身内容盒上（仓库内快照宿主也是同一套 canvas 探针模式）。
+pub(crate) fn rect_probe(slot: RectSlot) -> impl IntoElement {
+    canvas(
+        move |bounds, _window, _cx| {
+            let next = [
+                bounds.origin.x.as_f32(),
+                bounds.origin.y.as_f32(),
+                bounds.size.width.as_f32(),
+                bounds.size.height.as_f32(),
+            ];
+            if slot.get() != Some(next) {
+                slot.set(Some(next));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+fn rect_json(slot: &RectSlot) -> serde_json::Value {
+    match slot.get() {
+        Some([x, y, w, h]) => serde_json::json!([x, y, w, h]),
+        None => serde_json::Value::Null,
+    }
+}
+
+/// 状态文件在真实交互后节流重写：80ms 内的连续变化合并为一次落盘，
+/// 保证 Python 在真实鼠标点击/移动文件夹后能立刻轮询到最新状态。
+pub(crate) fn touch_state(app: &mut AppView, cx: &mut Context<AppView>) {
+    if app.devtools_hub.state_path.is_none() {
+        return;
+    }
+    app.devtools_hub.write_wanted = true;
+    if app.devtools_hub.write_scheduled {
+        return;
+    }
+    app.devtools_hub.write_scheduled = true;
+    let task = cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(80))
+            .await;
+        let _ = this.update(cx, |app, _| {
+            app.devtools_hub.write_scheduled = false;
+            if !app.devtools_hub.write_wanted {
+                return;
+            }
+            app.devtools_hub.write_wanted = false;
+            if let Some(path) = app.devtools_hub.state_path.clone() {
+                write_state_at(&path, app, "live", "");
+            }
+        });
+    });
+    task.detach();
+}
 
 /// 解析 `key=value;key=value`，忽略空项与未知键。
 pub(crate) fn parse(spec: &str) -> Vec<(String, String)> {
@@ -220,9 +331,15 @@ pub(crate) fn apply_after_list(
             .ok()
             .filter(|v| !v.trim().is_empty())
     });
+    let cmd = std::env::var("FULLFOLD_DEVTOOLS_CMD")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from);
+    app.devtools_hub.cmd_path = cmd.clone();
     if let Some(state) = state {
         let path = PathBuf::from(state);
-        write_state(&path, app, &opened, "applied");
+        app.devtools_hub.state_path = Some(path.clone());
+        write_state_at(&path, app, "applied", &opened);
         let delay = value(&spec, "state_delay_ms")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(1500);
@@ -230,10 +347,115 @@ pub(crate) fn apply_after_list(
             cx.background_executor()
                 .timer(Duration::from_millis(delay))
                 .await;
-            let _ = this.update(cx, |app, _| write_state(&path, app, &opened, "settled"));
+            let _ = this.update(cx, |app, _| {
+                // settled 只在启动阶段写一次；真实交互后的状态由 touch_state 节流续写。
+                write_state_at(&path, app, "settled", &opened);
+            });
         });
         task.detach();
     }
+    if cmd.is_some() {
+        start_command_watch(cx);
+    }
+}
+
+/// 轮询 `FULLFOLD_DEVTOOLS_CMD` 指定的命令文件，供 Python 在真实点击后驱动动作。
+///
+/// 协议：`seq=<递增整数>;move=first:<文件夹名>` / `next=<次数>` / `view=snapshot|clean`。
+/// 只执行比上次更大的 `seq`，天然幂等；每次执行后立即触达状态重写。
+fn start_command_watch(cx: &mut Context<AppView>) {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let task = cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let path = match this.update(cx, |app, _| app.devtools_hub.cmd_path.clone()) {
+                Ok(Some(path)) => path,
+                _ => break,
+            };
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let pairs = parse(&raw);
+            let seq = pairs
+                .iter()
+                .find(|(k, _)| k == "seq")
+                .and_then(|(_, v)| v.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            if seq == 0 {
+                continue;
+            }
+            let fresh = this
+                .update(cx, |app, _| {
+                    if seq <= app.devtools_hub.last_seq {
+                        false
+                    } else {
+                        app.devtools_hub.last_seq = seq;
+                        true
+                    }
+                })
+                .unwrap_or(false);
+            if !fresh {
+                continue;
+            }
+            let _ = this.update(cx, |app, cx| {
+                apply_command(app, &pairs, cx);
+                touch_state(app, cx);
+            });
+        }
+    });
+    task.detach();
+}
+
+/// 执行一条命令文件指令；动作全部走真实界面路径（与用户点击同一条链路）。
+fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context<AppView>) -> bool {
+    let mut acted = false;
+    app.devtools_hub.action_error = None;
+    for (key, value) in pairs {
+        match key.as_str() {
+            "move" => {
+                let Some(name) = value.strip_prefix("first:") else {
+                    continue;
+                };
+                let folder = app.folders.iter().find(|f| f.name == name).cloned();
+                let item = app.items.first().cloned();
+                match (folder, item) {
+                    (Some(folder), Some(item)) => {
+                        app.add_items_to_folder(vec![item.id.clone()], folder.id.clone(), cx);
+                        acted = true;
+                    }
+                    (None, _) => {
+                        app.devtools_hub.action_error = Some(format!("folder-not-found:{name}"));
+                    }
+                    (_, None) => {
+                        app.devtools_hub.action_error = Some("no-items".to_string());
+                    }
+                }
+            }
+            "next" => {
+                let n = value.parse::<usize>().unwrap_or(1).clamp(1, 10);
+                for _ in 0..n {
+                    app.navigate_arrow("down", false, cx);
+                }
+                acted = true;
+            }
+            "view" => {
+                let mode = match value.to_ascii_lowercase().as_str() {
+                    "snapshot" => crate::ui::reader_pane::ReaderViewMode::Snapshot,
+                    "clean" => crate::ui::reader_pane::ReaderViewMode::Clean,
+                    _ => continue,
+                };
+                app.set_reader_view_mode(mode, cx);
+                acted = true;
+            }
+            _ => {}
+        }
+    }
+    acted
 }
 
 fn context_menu_name(menu: &ContextMenu) -> &'static str {
@@ -245,8 +467,55 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
     }
 }
 
-fn write_state(path: &Path, app: &AppView, opened: &str, phase: &str) {
+fn nav_name(nav: &crate::NavSel) -> &'static str {
+    match nav {
+        crate::NavSel::All => "all",
+        crate::NavSel::Unread => "unread",
+        crate::NavSel::Inbox => "inbox",
+        crate::NavSel::Archived => "archived",
+        crate::NavSel::Favorites => "favorites",
+        crate::NavSel::Highlighted => "highlighted",
+        crate::NavSel::Uncategorized => "uncategorized",
+        crate::NavSel::Untagged => "untagged",
+        crate::NavSel::Tag(_) => "tag",
+        crate::NavSel::Folder(_) => "folder",
+        crate::NavSel::Trash => "trash",
+    }
+}
+
+fn snapshot_state_name(state: &crate::snapshot_webview::SnapshotState) -> String {
+    use crate::snapshot_webview::SnapshotState;
+    match state {
+        SnapshotState::Idle => "Idle".to_string(),
+        SnapshotState::Creating => "Creating".to_string(),
+        SnapshotState::Ready => "Ready".to_string(),
+        SnapshotState::Failed(reason) => format!("Failed: {reason}"),
+    }
+}
+
+fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str) {
     let overlay = app.overlay.as_ref();
+    let clip = app.clip_reader.as_ref();
+    let displayed = clip.and_then(|c| c.item.as_ref()).map(|i| i.id.clone());
+    let opened = clip
+        .map(|c| c.id.clone())
+        .or_else(|| app.sel_item.as_ref().map(|(id, _, _)| id.clone()))
+        .or_else(|| overlay.and_then(|o| o.item_id.clone()))
+        .unwrap_or_else(|| opened_fallback.to_string());
+    let counts = &app.counts;
+    let folders: Vec<serde_json::Value> = app
+        .folders
+        .iter()
+        .map(|folder| {
+            serde_json::json!({
+                "id": folder.id,
+                "name": folder.name,
+                "parent": folder.parent,
+                "item_count": folder.item_count,
+            })
+        })
+        .collect();
+    let rects = &app.devtools_hub.rects;
     let body = serde_json::json!({
         "phase": phase,
         "pid": std::process::id(),
@@ -254,18 +523,22 @@ fn write_state(path: &Path, app: &AppView, opened: &str, phase: &str) {
         "space": app.space.as_str(),
         "theme": app.theme_pref.as_str(),
         "total": app.total,
+        "nav": nav_name(&app.nav),
         "opened": opened,
-        "clip_reader": app.clip_reader.as_ref().map(|c| c.id.clone()),
-        "reader_article": app
-            .clip_reader
-            .as_ref()
+        "clip_reader": clip.map(|c| c.id.clone()),
+        "reader_item": displayed,
+        "reader_article": clip
             .and_then(|c| c.item.as_ref())
             .map(|i| i.kind == crate::api::ItemKind::Article),
-        "reader_ready": app
-            .clip_reader
-            .as_ref()
-            .and_then(|c| c.item.as_ref())
-            .is_some(),
+        "reader_ready": clip.and_then(|c| c.item.as_ref()).is_some(),
+        "reader_has_snapshot": clip.map(|c| c.snapshot.is_some()).unwrap_or(false),
+        "reader_view": clip.map(|c| match c.view_mode {
+            crate::ui::reader_pane::ReaderViewMode::Clean => "clean",
+            crate::ui::reader_pane::ReaderViewMode::Snapshot => "snapshot",
+        }),
+        "snapshot_state": snapshot_state_name(&app.snapshot_webview.state()),
+        "scale_factor": app.dev_scale,
+        "viewport": { "w": app.viewport_w, "h": app.viewport_h },
         "selection": app.selection.len(),
         "overlay": overlay.map(|o| match o.mode {
             PreviewMode::QuickLook => "quicklook",
@@ -276,6 +549,26 @@ fn write_state(path: &Path, app: &AppView, opened: &str, phase: &str) {
         "context_menu": app.context_menu.as_ref().map(context_menu_name),
         "inspector_open": !app.inspector_state.collapsed(),
         "view_mode": app.view_mode.as_str(),
+        "counts": {
+            "all": counts.all,
+            "inbox": counts.inbox,
+            "archived": counts.archived,
+            "favorite": counts.favorite,
+            "uncategorized": counts.uncategorized,
+            "untagged": counts.untagged,
+            "unread": counts.unread,
+            "highlighted": counts.highlighted,
+            "trashed": counts.trashed,
+        },
+        "folders": folders,
+        "rects": {
+            "inspector_toggle": rect_json(&rects.inspector_toggle),
+            "inspector_panel": rect_json(&rects.inspector_panel),
+            "inspector_close": rect_json(&rects.inspector_close),
+            "sidebar_inbox_row": rect_json(&rects.sidebar_inbox_row),
+            "reader_header": rect_json(&rects.reader_header),
+        },
+        "dev_action_error": app.devtools_hub.action_error,
     });
     let bytes = serde_json::to_vec_pretty(&body).unwrap_or_default();
     if let Some(parent) = path.parent() {
