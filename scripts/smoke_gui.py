@@ -5,18 +5,23 @@
 
 1. `--profile showcase`（默认，向后兼容）：小型隔离演示库 + devtools 启动规格，
    逐场景截取真实窗口 PNG 并核验状态。
-2. `--profile real`（Windows，第一期非视频全链路 E2E）：
+2. `--profile real`（Windows，真窗口非视频全链路 E2E）：
    - 用 `--library <path>` 或 `--use-real-library`（只读 `%APPDATA%\\fullfold\\settings.json`
      的 `last` 字段）定位真实库；
    - 把真实库复制到临时目录做隔离副本（严格排除配对 token `bridge.json` 与可重建的
      `index.db*` / `cache` / `staging` / `trash`），运行前后校验正式设置目录与正式库未被改动；
    - 校验交互桌面（`OpenInputDesktop` + 会话非纯色自检），锁屏时明确报错；
-   - 用纯 `ctypes`（`SendInput` / `AttachThreadInput`）执行真实鼠标点击，配合 devtools
-     状态文件里的逻辑像素矩形探针，实跑 4 个场景：
+   - 用纯 `ctypes`（`SendInput` / `AttachThreadInput`）执行真实鼠标点击与真实键盘输入，
+     配合 devtools 状态文件里的逻辑像素矩形探针，实跑 7 个核心用户场景：
        10 真实文章网页快照（reader_view=snapshot / snapshot_state=Ready）
        11 收件箱移入文件夹计数递减（counts.inbox N→N-1，目标文件夹 +1）
        15 信息面板并排分栏开关（真实点击开/关 + 阅读区零遮挡与开关避让硬断言）
        16 展开面板连续切换 3 篇（next ×3，条目逐个切换、无崩溃）
+       17 切换图库 ASCII 整页（浅色 + 深色整窗截图，真实 Esc 关闭回主界面）
+       18 真实图库网格 + 长库名防撞 + 真实空格快看 + 详情页与信息栏
+       19 侧栏图片关键词搜索（真实 Ctrl+F 与键入，结果数变化并清空恢复）
+   - 隔离副本的 `library.json` 名称固定为长名 `fullfold-e2e-long-library-name-check`，
+     用于硬断言侧栏标题截断且不与 `+` 按钮重叠（`sidebar_title.right <= sidebar_add_btn.left`）；
    - 产物（整窗 PNG、侧栏计数裁片、manifest.json、summary.md）全部写到仓库外目录。
 
 证据默认写到系统临时目录 `fullfold-evidence/gui-smoke/`（real 建议显式 `--out-dir`），
@@ -681,6 +686,17 @@ def wait_settled(path: Path, proc: subprocess.Popen, timeout: float) -> dict:
     raise TimeoutError(f"等待状态文件 settled 超时（{timeout}s）：{path}")
 
 
+def mean_luma(png: Path) -> float | None:
+    """整窗平均亮度；用于深浅色截图必须显著不同的硬断言。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    im = Image.open(png).convert("L").resize((64, 40))
+    pixels = list(im.getdata())
+    return sum(pixels) / max(len(pixels), 1)
+
+
 def check_png(png: Path) -> dict:
     if not png.is_file():
         raise RuntimeError(f"截图不存在：{png}")
@@ -920,12 +936,17 @@ def write_summary(out: Path, summary: dict) -> None:
 # ---------------------------------------------------------------------------
 
 E2E_FOLDER = "E2E_Folder"
+# 隔离副本的库名/目录名固定为长名：用于侧栏标题截断与 `+` 按钮防撞硬断言。
+LONG_LIB_NAME = "fullfold-e2e-long-library-name-check"
 # 固定隔离窗口几何（逻辑像素）；每场景独立配置目录，互不串扰。
 REAL_WINDOW = {"window_x": 60, "window_y": 40, "window_w": 1360, "window_h": 840}
 REAL_SCENES = [
     {"name": "10-real-reader-snapshot", "title": "真实文章网页快照"},
     {"name": "15-inspector-toggle-adjacency", "title": "信息栏并排开关（真实点击）与零遮挡断言"},
     {"name": "16-switch-items-stability", "title": "展开面板连续切换 3 篇文章"},
+    {"name": "17-switch-library-ascii", "title": "切换图库 ASCII 整页（浅色 / 深色 / Esc 关闭）"},
+    {"name": "18-real-gallery-quicklook-detail", "title": "真实图库快看、详情与长库名防撞"},
+    {"name": "19-sidebar-filter-search", "title": "侧栏图片关键词搜索与清空恢复"},
     {"name": "11-inbox-move-decrement", "title": "收件箱条目移入文件夹后计数递减"},
 ]
 # 场景执行顺序：11 会改变隔离副本的收件箱计数，放到最后避免影响其他场景。
@@ -933,8 +954,19 @@ REAL_RUN_ORDER = [
     "10-real-reader-snapshot",
     "15-inspector-toggle-adjacency",
     "16-switch-items-stability",
+    "17-switch-library-ascii",
+    "18-real-gallery-quicklook-detail",
+    "19-sidebar-filter-search",
     "11-inbox-move-decrement",
 ]
+
+# 真实键盘注入：VK 码与 SendInput 标志。
+VK_RETURN = 0x0D
+VK_ESCAPE = 0x1B
+VK_SPACE = 0x20
+VK_CONTROL = 0x11
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
 
 
 def release_settings_file() -> Path:
@@ -995,7 +1027,7 @@ def copy_real_library(src: Path, dst: Path) -> None:
 
 
 def ensure_e2e_folder(lib: Path) -> str:
-    """在隔离副本的 library.json 里补一个剪藏空间测试文件夹，返回其 ID。"""
+    """在隔离副本的 library.json 里补测试文件夹，并把库名改成固定长名。"""
     meta = lib / meta_dir_name(lib)
     meta.mkdir(parents=True, exist_ok=True)
     lib_file = meta / "library.json"
@@ -1005,10 +1037,11 @@ def ensure_e2e_folder(lib: Path) -> str:
         except ValueError as exc:
             raise RuntimeError(f"隔离副本的 library.json 无法解析：{exc}") from exc
     else:
-        data = {"schema_version": 1, "id": "lib_e2e_p1", "name": "Fullfold"}
+        data = {"schema_version": 1, "id": "lib_e2e_p1", "name": LONG_LIB_NAME}
     data.setdefault("schema_version", 1)
     data.setdefault("id", "lib_e2e_p1")
-    data.setdefault("name", "Fullfold")
+    # 不改真实库文件：只改隔离副本，并让侧栏标题足以触发省略截断。
+    data["name"] = LONG_LIB_NAME
     data.setdefault("folders", [])
     data.setdefault("clip_tags", [])
     data.setdefault("gallery_tags", [])
@@ -1068,6 +1101,89 @@ def scan_active_articles(root: Path) -> list[dict]:
                 )
     out.sort(key=lambda a: a["added_at"], reverse=True)
     return out
+
+
+def scan_gallery_images(root: Path) -> list[dict]:
+    """扫描图库空间的真实图片（未归档、未删除）；只读 item.json。"""
+    out: list[dict] = []
+    try:
+        years = [p for p in root.iterdir() if p.is_dir() and p.name.isdigit()]
+    except OSError:
+        return out
+    for year in years:
+        try:
+            months = [p for p in year.iterdir() if p.is_dir()]
+        except OSError:
+            continue
+        for month in months:
+            try:
+                items = [p for p in month.iterdir() if p.is_dir()]
+            except OSError:
+                continue
+            for item_dir in items:
+                item_json = item_dir / "item.json"
+                if not item_json.is_file():
+                    continue
+                try:
+                    data = json.loads(item_json.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if data.get("kind", "image") != "image":
+                    continue
+                if data.get("deleted_at") is not None:
+                    continue
+                if data.get("status") == "archived":
+                    continue
+                out.append(
+                    {
+                        "id": data.get("id", item_dir.name),
+                        "title": data.get("title", ""),
+                        "note": data.get("note", ""),
+                        "tags": data.get("tags") or [],
+                        "original_filename": data.get("original_filename", ""),
+                        "source_url": data.get("source_url"),
+                        "author": data.get("author"),
+                        "excerpt": data.get("excerpt"),
+                        "highlights": data.get("highlights") or [],
+                    }
+                )
+    return out
+
+
+def gallery_search_text(item: dict) -> str:
+    """镜像核心 `ItemJson::search_text()`：图片无正文，只拼条目字段。"""
+    parts = [str(item.get("title") or "").lower(), str(item.get("note") or "").lower()]
+    parts.extend(str(tag).lower() for tag in item.get("tags") or [])
+    parts.append(str(item.get("original_filename") or "").lower())
+    for key in ("source_url", "author", "excerpt"):
+        raw = item.get(key)
+        if raw:
+            parts.append(str(raw).lower())
+    for hl in item.get("highlights") or []:
+        for key in ("quote", "note"):
+            text = str(hl.get(key) or "")
+            if text.strip():
+                parts.append(text.lower())
+    return " ".join(parts)
+
+
+def pick_search_keyword(items: list[dict]) -> tuple[str, int]:
+    """挑一个 2 字符 ASCII 关键词：走 LIKE 子串匹配，命中数 0 < hits < total。"""
+    from collections import Counter
+
+    texts = {item["id"]: gallery_search_text(item) for item in items}
+    total = len(texts)
+    candidates: Counter = Counter()
+    for text in texts.values():
+        for i in range(len(text) - 1):
+            token = text[i : i + 2]
+            if len(token) == 2 and token.isascii() and token.isalnum() and token.isalpha():
+                candidates[token] += 1
+    for token, _ in candidates.most_common():
+        hits = sum(1 for text in texts.values() if token in text)
+        if 0 < hits < total:
+            return token, hits
+    raise RuntimeError(f"图库图片中找不到可区分的关键词（total={total}）")
 
 
 def library_manifest(root: Path) -> dict | None:
@@ -1242,6 +1358,39 @@ def windows_client_origin(hwnd: int) -> tuple[int, int]:
     return pt.x, pt.y
 
 
+def _send_key(vk: int, up: bool, scan: int = 0, flags: int = 0) -> None:
+    inp = _INPUT()
+    inp.type = 1  # INPUT_KEYBOARD
+    inp.ki = _KEYBDINPUT(
+        vk, scan, flags | (KEYEVENTF_KEYUP if up else 0), 0, None
+    )
+    if user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)) != 1:
+        raise RuntimeError("SendInput 键盘注入失败")
+
+
+def windows_key_press(vk: int) -> None:
+    """真实键盘单击（按下 + 抬起）。"""
+    _send_key(vk, up=False)
+    time.sleep(0.04)
+    _send_key(vk, up=True)
+
+
+def windows_ctrl_hotkey(vk: int) -> None:
+    """真实 Ctrl+<vk> 组合键。"""
+    _send_key(VK_CONTROL, up=False)
+    time.sleep(0.03)
+    windows_key_press(vk)
+    _send_key(VK_CONTROL, up=True)
+
+
+def windows_type_text(text: str) -> None:
+    """按 Unicode 逐字键入（等价用户真实敲字，走 WM_CHAR 文本通道）。"""
+    for ch in text:
+        _send_key(0, up=False, scan=ord(ch), flags=KEYEVENTF_UNICODE)
+        _send_key(0, up=True, scan=ord(ch), flags=KEYEVENTF_UNICODE)
+        time.sleep(0.03)
+
+
 def click_logical(win: dict, rect: list[float], scale: float) -> dict:
     """把逻辑像素矩形中心换算成屏幕物理坐标，执行真实鼠标点击。"""
     hwnd = win["id"]
@@ -1309,6 +1458,44 @@ def write_cmd(cmd_path: Path, seq: int, body: str) -> None:
     os.replace(tmp, cmd_path)
 
 
+def wait_state_poking(
+    state_path: Path,
+    proc: subprocess.Popen,
+    predicate,
+    timeout: float,
+    desc: str,
+    poke,
+    interval: float = 0.6,
+) -> dict:
+    """等待状态谓词成立；期间周期性发 noop 命令强制落盘最新状态。
+
+    真实键盘操作（Esc / 空格 / 回车）不会主动触发状态重写，关闭动画等
+    状态变化也没有后台消息；用 noop 命令把当前内存状态刷进状态文件。
+    首次 poke 延后一个周期，避免盖掉调用方刚写入的命令（应用每 150ms 轮询）。
+    """
+    deadline = time.monotonic() + timeout
+    last: dict | None = None
+    last_poke = time.monotonic()
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"应用提前退出（exit={proc.returncode}）：{desc}")
+        data = read_state(state_path)
+        if data and data.get("pid") == proc.pid:
+            last = data
+            try:
+                if predicate(data):
+                    return data
+            except (KeyError, TypeError, IndexError):
+                pass
+        now = time.monotonic()
+        if now - last_poke >= interval:
+            last_poke = now
+            poke()
+        time.sleep(0.08)
+    snippet = json.dumps(last, ensure_ascii=False)[:600] if last else "<无状态>"
+    raise TimeoutError(f"等待「{desc}」超时（{timeout}s）；最后状态：{snippet}")
+
+
 def crop_logical(png_src: Path, rect: list[float], scale: float, png_dst: Path, pad: float = 10.0) -> dict:
     from PIL import Image
 
@@ -1362,12 +1549,21 @@ def run_real_scene(
     open_id = ids["snapshot_article"] if name == "10-real-reader-snapshot" else ids["start_article"]
     if name == "16-switch-items-stability":
         open_id = ids["switch_start"]
-    spec = f"space=clips;open={open_id}"
+    if name == "18-real-gallery-quicklook-detail":
+        spec = "space=gallery;open=first"
+    elif name == "19-sidebar-filter-search":
+        spec = "space=gallery"
+    else:
+        spec = f"space=clips;open={open_id}"
     env = real_env(work, name, lib, spec, state_path, cmd_path)
     log(f"\n▶ {name} · {scene['title']}")
     log(f"  spec: {spec}")
 
     seq = itertools.count(1)
+
+    def poke() -> None:
+        """强制应用把当前内存状态刷进状态文件（真实键盘操作不触发重写）。"""
+        write_cmd(cmd_path, next(seq), "noop=1")
     proc = None
     try:
         with log_path.open("w", encoding="utf-8", errors="replace") as log_file:
@@ -1629,6 +1825,240 @@ def run_real_scene(
             result["visited"] = visited
             result["final_state"] = {"clip_reader": st.get("clip_reader"), "total": st.get("total")}
 
+        elif name == "17-switch-library-ascii":
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: bool(s.get("reader_ready")) and s.get("reader_item") == open_id,
+                timeout,
+                "主界面文章渲染完成",
+            )
+            check(st.get("theme") == "light", "场景 17 开局应为浅色主题")
+            check(st.get("welcome_open") is not True, "初始不应残留切换图库页")
+            write_cmd(cmd_path, next(seq), "welcome=switch")
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: s.get("welcome_open") is True,
+                timeout,
+                "切换图库 ASCII 整页打开",
+                poke,
+            )
+            check(st.get("welcome_can_cancel") is True, "切换模式应允许 Esc 关闭（can_cancel=true）")
+            time.sleep(max(settle, 0.6))
+            light = add_shot(out / f"{name}-light.png")
+            check(light["width"] >= 800 and light["height"] >= 500, "浅色整窗截图尺寸正常")
+
+            write_cmd(cmd_path, next(seq), "theme=dark")
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: s.get("theme") == "dark" and s.get("welcome_open") is True,
+                timeout,
+                "切换图库页深色主题生效",
+                poke,
+            )
+            time.sleep(max(settle, 0.5))
+            dark = add_shot(out / f"{name}-dark.png")
+            check(dark["width"] >= 800 and dark["height"] >= 500, "深色整窗截图尺寸正常")
+            # 两张截图必须不同：深色页应以暗色画布渲染（平均亮度显著更低）。
+            light_luma = mean_luma(Path(light["path"]))
+            dark_luma = mean_luma(Path(dark["path"]))
+            if light_luma is not None and dark_luma is not None:
+                check(
+                    dark_luma < light_luma - 10.0,
+                    f"深色页应明显更暗（light={light_luma:.1f} dark={dark_luma:.1f}）",
+                )
+
+            # 真实键盘 Esc：关闭切换页并回到主界面。
+            windows_key_press(VK_ESCAPE)
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: s.get("welcome_open") is False,
+                timeout,
+                "Esc 关闭切换图库页",
+                poke,
+            )
+            check(st.get("space") == "clips", "关闭后应回到剪藏主界面")
+            check(st.get("reader_ready") is True, "关闭后主界面文章应仍在")
+            time.sleep(max(settle, 0.5))
+            add_shot(out / f"{name}-back.png")
+            result["final_state"] = {
+                "welcome_open": st.get("welcome_open"),
+                "space": st.get("space"),
+                "theme": st.get("theme"),
+            }
+
+        elif name == "18-real-gallery-quicklook-detail":
+            gallery_total = int(ids.get("gallery_total") or 0)
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("space") == "gallery"
+                and int(s.get("total", 0)) >= 5
+                and int(s.get("selection", 0)) == 1
+                and bool(s.get("opened")),
+                timeout,
+                "真实图库网格加载",
+            )
+            total = int(st.get("total"))
+            check(total >= 5, f"真实图库应加载至少 5 张图片（实际 {total}）")
+            if gallery_total:
+                check(total == gallery_total, f"图库总览数量应与磁盘扫描一致（{total} != {gallery_total}）")
+            check(st.get("view_mode") == "waterfall", "图库默认应为瀑布流视图")
+            first_id = st.get("opened")
+            check(bool(first_id), "应已选中第一张真实图片")
+            check(st.get("inspector_open") is True, "图库信息栏默认应展开")
+
+            # 长库名防撞：标题文字节点右边界必须留出间距，绝不压住 `+` 按钮。
+            title = state_rect(st, "sidebar_title")
+            add_btn = state_rect(st, "sidebar_add_btn")
+            check(title is not None, "sidebar_title 探针缺失")
+            check(add_btn is not None, "sidebar_add_btn 探针缺失")
+            check(title[2] >= 20.0, f"侧栏标题应有可见宽度（title={title}）")
+            check(
+                title[0] + title[2] <= add_btn[0] - 2.0,
+                f"长库名不得压住 + 按钮：title={title} add_btn={add_btn}",
+            )
+            check(abs(add_btn[2] - 26.0) <= 2.0, f"+ 按钮宽度应为 26 逻辑 px（实际 {add_btn[2]}）")
+            time.sleep(max(settle, 0.6))
+            add_shot(out / f"{name}-gallery.png")
+
+            # 真实键盘 Space：打开真实图片快看浮层。
+            windows_key_press(VK_SPACE)
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: s.get("overlay") == "quicklook" and s.get("overlay_item") == first_id,
+                timeout,
+                "空格打开快看浮层",
+                poke,
+            )
+            check(st.get("welcome_open") is not True, "快看时不应叠加切换图库页")
+            time.sleep(max(settle, 0.6))
+            add_shot(out / f"{name}-quicklook.png")
+
+            # 真实键盘 Enter：快看进入内嵌详情页，信息栏保持可见。
+            windows_key_press(VK_RETURN)
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: s.get("overlay") == "detail" and s.get("overlay_item") == first_id,
+                timeout,
+                "进入真实图片详情页",
+                poke,
+            )
+            panel = state_rect(st, "inspector_panel")
+            check(st.get("inspector_open") is True, "详情页信息栏应可见")
+            check(panel is not None, "详情页 inspector_panel 探针缺失")
+            check(panel[2] >= 250.0, f"详情页信息栏宽度应正常（panel={panel}）")
+            viewport = st.get("viewport") or {}
+            check(
+                panel[0] + panel[2] >= float(viewport.get("w", 0)) - 2.0,
+                f"详情页信息栏应贴窗口右缘（panel={panel}）",
+            )
+            time.sleep(max(settle, 0.7))
+            add_shot(out / f"{name}-detail.png")
+
+            # 真实键盘 Esc：关闭详情回到网格。
+            windows_key_press(VK_ESCAPE)
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: s.get("overlay") is None and s.get("space") == "gallery",
+                timeout,
+                "Esc 关闭详情回到图库",
+                poke,
+            )
+            check(int(st.get("total", 0)) == total, "关闭详情后图库数量不应变化")
+            result["gallery"] = {
+                "total": total,
+                "first_id": first_id,
+                "title_rect": title,
+                "add_rect": add_btn,
+                "panel_rect": panel,
+            }
+            result["final_state"] = {"overlay": st.get("overlay"), "space": st.get("space")}
+
+        elif name == "19-sidebar-filter-search":
+            gallery_total = int(ids.get("gallery_total") or 0)
+            keyword = ids.get("search_token") or ""
+            expected = int(ids.get("search_expected") or 0)
+            check(bool(keyword), "缺少图库搜索关键词（真实库无可用图片？）")
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: s.get("space") == "gallery" and int(s.get("total", 0)) >= 5,
+                timeout,
+                "真实图库网格加载",
+            )
+            total0 = int(st.get("total"))
+            if gallery_total:
+                check(total0 == gallery_total, f"搜索前图库数量应一致（{total0} != {gallery_total}）")
+            check(
+                0 < expected < total0,
+                f"关键词 {keyword!r} 命中数应介于 1..{total0 - 1}（实际 {expected}）",
+            )
+            check(st.get("search_open") is not True, "初始不应打开搜索栏")
+            check(st.get("search") is None, "初始不应残留搜索词")
+
+            # 真实 Ctrl+F 打开搜索栏并聚焦输入框。
+            windows_ctrl_hotkey(ord("F"))
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: s.get("search_open") is True,
+                timeout,
+                "Ctrl+F 打开搜索栏",
+                poke,
+            )
+            # 真实键入关键词（Unicode 文本通道）。
+            windows_type_text(keyword)
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: (s.get("search") or "").lower() == keyword
+                and int(s.get("total", -1)) == expected,
+                timeout,
+                "关键词过滤命中",
+                poke,
+            )
+            check(int(st.get("total", -1)) == expected, "搜索结果数应与磁盘扫描一致")
+            time.sleep(max(settle, 0.5))
+            add_shot(out / f"{name}-filtered.png")
+
+            # Esc：收起搜索栏；若单次 Esc 已清空搜索则直接验证恢复，否则再按一次 Esc 清空。
+            windows_key_press(VK_ESCAPE)
+            st = wait_state_poking(
+                state_path,
+                proc,
+                lambda s: s.get("search_open") is False,
+                timeout,
+                "Esc 收起搜索栏",
+                poke,
+            )
+            if (st.get("search") or "") != "" or int(st.get("total", -1)) != total0:
+                windows_key_press(VK_ESCAPE)
+                st = wait_state_poking(
+                    state_path,
+                    proc,
+                    lambda s: (s.get("search") or "") == "" and int(s.get("total", -1)) == total0,
+                    timeout,
+                    "Esc 清空搜索并恢复列表",
+                    poke,
+                )
+            check((st.get("search") or "") == "", "Esc 后搜索词应已清空")
+            check(int(st.get("total", -1)) == total0, "清空搜索后列表应恢复")
+            time.sleep(max(settle, 0.4))
+            add_shot(out / f"{name}-restored.png")
+            result["search"] = {
+                "keyword": keyword,
+                "matches": expected,
+                "total_before": total0,
+            }
+            result["final_state"] = {"search": st.get("search"), "total": st.get("total")}
+
         elif name == "11-inbox-move-decrement":
             st = wait_state_where(
                 state_path,
@@ -1732,7 +2162,7 @@ def write_real_summary(out: Path, summary: dict) -> None:
     (out / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    lines = ["# Fullfold 真窗口 E2E 第一期（非视频全链路）", ""]
+    lines = ["# Fullfold 真窗口 E2E（真实库 · 7 大核心场景）", ""]
     lines.append(f"- 平台：`{summary['platform']}`")
     lines.append(f"- 提交：`{summary['git']['commit']}`（{summary['git']['branch']}）")
     lines.append(f"- 二进制：`{summary['binary']['path']}`")
@@ -1805,7 +2235,7 @@ def run_real_profile(args) -> int:
 
     settings_before = user_settings_snapshot()
     lib_before = library_manifest(real_lib)
-    lib = work / "library"
+    lib = work / LONG_LIB_NAME
 
     try:
         log(f"Fullfold 真窗口 E2E（real）· 真实库 {real_lib}")
@@ -1836,6 +2266,15 @@ def run_real_profile(args) -> int:
             switch_chain = [a["id"] for a in articles[1:]]
             switch_start = articles[0]["id"]
         inbox_article_count = sum(1 for a in articles if a["status"] == "inbox")
+        gallery = scan_gallery_images(lib)
+        if not gallery:
+            failures.append("真实库没有任何活跃图片，场景 18 / 19 将失败")
+        search_token, search_hits = ("", 0)
+        if len(gallery) >= 2:
+            try:
+                search_token, search_hits = pick_search_keyword(gallery)
+            except RuntimeError as exc:
+                failures.append(str(exc))
         ids = {
             "snapshot_article": snapshot_article,
             "start_article": start_article["id"],
@@ -1843,10 +2282,14 @@ def run_real_profile(args) -> int:
             "switch_start": switch_start,
             "switch_chain": switch_chain,
             "inbox_article_count": inbox_article_count,
+            "gallery_total": len(gallery),
+            "search_token": search_token,
+            "search_expected": search_hits,
         }
         log(
             f"[3/4] 场景选材：快照文章={snapshot_article} 切换起点={switch_start} "
-            f"收件箱文章={inbox_article_count}"
+            f"收件箱文章={inbox_article_count} 图库图片={len(gallery)} "
+            f"搜索词={search_token!r}({search_hits})"
         )
         if len(switch_chain) < 3:
             failures.append(f"活跃文章不足 4 篇（{len(articles)}），场景 16 无法连续切换 3 篇")

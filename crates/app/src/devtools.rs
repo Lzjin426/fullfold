@@ -20,12 +20,14 @@
 //!
 //! 真实交互 E2E 额外能力（`--profile real`，见 `scripts/smoke_gui.py`）：
 //! - 状态文件扩展 `counts` / `folders` / `reader_view` / `snapshot_state` /
-//!   `scale_factor` / `viewport` / `rects`（逻辑 px 的 `inspector_toggle`、
-//!   `inspector_panel`、`inspector_close`、`sidebar_inbox_row`、`reader_header`、
-//!   `reader_pane`）；
+//!   `scale_factor` / `viewport` / `search` / `search_open` / `welcome_open` /
+//!   `welcome_can_cancel` / `rects`（逻辑 px 的 `inspector_toggle`、
+//!   `inspector_panel`、`inspector_close`、`sidebar_inbox_row`、`sidebar_title`、
+//!   `sidebar_add_btn`、`reader_header`、`reader_pane`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
-//!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean`，
+//!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean` /
+//!   `welcome=switch|close` / `theme=light|dark|system`，
 //!   应用每 150ms 轮询执行一次更大的 `seq`。
 //!
 //! 示例：
@@ -52,6 +54,10 @@ pub(crate) struct RectSlots {
     pub inspector_panel: RectSlot,
     pub inspector_close: RectSlot,
     pub sidebar_inbox_row: RectSlot,
+    /// 侧栏左上角图库名称文字节点；长库名应在此节点内省略截断。
+    pub sidebar_title: RectSlot,
+    /// 侧栏左上角 `+` 导入按钮；与标题之间必须保持间距、绝不重叠。
+    pub sidebar_add_btn: RectSlot,
     pub reader_header: RectSlot,
     pub reader_pane: RectSlot,
     /// 信息栏内的封面预览块；文章无封面时不渲染，槽位保持 None。
@@ -458,6 +464,28 @@ fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context
                 app.set_reader_view_mode(mode, cx);
                 acted = true;
             }
+            // 应用内切换库引导页（ASCII 整窗页）：`can_cancel=true` 允许 Esc / 返回关闭。
+            "welcome" | "open_switch_library" => match value.to_ascii_lowercase().as_str() {
+                "switch" | "open" | "1" | "true" => {
+                    app.open_welcome(true);
+                    acted = true;
+                }
+                "close" | "0" | "false" => {
+                    app.close_welcome();
+                    acted = true;
+                }
+                _ => {}
+            },
+            "theme" => {
+                let pref = match value.to_ascii_lowercase().as_str() {
+                    "light" => ThemePref::Light,
+                    "dark" => ThemePref::Dark,
+                    "system" => ThemePref::System,
+                    _ => continue,
+                };
+                app.set_theme_pref(pref, cx);
+                acted = true;
+            }
             _ => {}
         }
     }
@@ -555,6 +583,10 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "context_menu": app.context_menu.as_ref().map(context_menu_name),
         "inspector_open": !app.inspector_state.collapsed(),
         "view_mode": app.view_mode.as_str(),
+        "search": (!app.search_text.trim().is_empty()).then(|| app.search_text.trim()),
+        "search_open": app.search_open,
+        "welcome_open": app.welcome.is_some(),
+        "welcome_can_cancel": app.welcome.as_ref().map(|w| w.can_cancel),
         "counts": {
             "all": counts.all,
             "inbox": counts.inbox,
@@ -572,6 +604,8 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "inspector_panel": rect_json(&rects.inspector_panel),
             "inspector_close": rect_json(&rects.inspector_close),
             "sidebar_inbox_row": rect_json(&rects.sidebar_inbox_row),
+            "sidebar_title": rect_json(&rects.sidebar_title),
+            "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),
             "reader_header": rect_json(&rects.reader_header),
             "reader_pane": rect_json(&rects.reader_pane),
             "inspector_preview": rect_json(&rects.inspector_preview),

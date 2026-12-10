@@ -140,35 +140,44 @@ impl AppView {
                 .map(|l| l.name.clone())
                 .unwrap_or_else(|| crate::edition::current().app_name().to_string());
 
+            #[allow(unused_mut)]
+            let mut import_btn = self.capsule_icon_btn(
+                "side:import",
+                IconName::Plus,
+                self.popup == Some(PopupKind::ImportMenu) && self.popup_anchor_left,
+            );
+            #[cfg(feature = "devtools")]
+            {
+                import_btn = import_btn.relative().child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.sidebar_add_btn.clone(),
+                ));
+            }
+            let import_btn = import_btn
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("side:import", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.popup == Some(PopupKind::ImportMenu) && this.popup_anchor_left {
+                        this.close_popup();
+                    } else {
+                        this.open_popup(PopupKind::ImportMenu, true);
+                    }
+                    cx.notify();
+                }));
+
             let header_pill = h_flex()
                 .h(px(28.))
                 .p(px(2.))
                 .gap(px(2.))
+                .flex_shrink_0()
                 .rounded(px(crate::palette::RADIUS_PILL))
                 .bg(crate::palette::sidebar_pill(&p, fullscreen))
                 .border_1()
                 .border_color(p.border)
                 .items_center()
                 .shadow(pill_shadow(p.is_dark))
-                .child(
-                    self.capsule_icon_btn(
-                        "side:import",
-                        IconName::Plus,
-                        self.popup == Some(PopupKind::ImportMenu) && self.popup_anchor_left,
-                    )
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("side:import", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if this.popup == Some(PopupKind::ImportMenu) && this.popup_anchor_left {
-                            this.close_popup();
-                        } else {
-                            this.open_popup(PopupKind::ImportMenu, true);
-                        }
-                        cx.notify();
-                    })),
-                )
+                .child(import_btn)
                 .child(
                     self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -184,6 +193,7 @@ impl AppView {
             let mut header = h_flex()
                 .h(px(52.))
                 .px(px(12.))
+                .gap(px(8.))
                 .flex_shrink_0()
                 .items_center()
                 .justify_between();
@@ -197,21 +207,29 @@ impl AppView {
                         .window_control_area(WindowControlArea::Drag),
                 );
             } else {
-                header = header.child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .pl(px(4.))
-                        .min_w(px(0.))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .text_ellipsis()
-                        .window_control_area(WindowControlArea::Drag)
-                        .child(lib_name),
-                );
+                #[allow(unused_mut)]
+                let mut title = div()
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(4.))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .text_ellipsis()
+                    .window_control_area(WindowControlArea::Drag);
+                #[cfg(feature = "devtools")]
+                {
+                    title = title.child(crate::devtools::rect_probe(
+                        self.devtools_hub.rects.sidebar_title.clone(),
+                    ));
+                }
+                header = header.child(title.child(lib_name));
             }
 
             inner = inner.child(header.child(header_pill));
