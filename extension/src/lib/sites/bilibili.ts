@@ -106,7 +106,9 @@ function cleanCanonical(url: string): string {
 }
 
 const BILI_EXCLUDED =
-  'bili-comments, .comment, .comment-wrapper, #comment, #commentapp, .rec-list, .recommend-list-v1';
+  'bili-comments, .comment, .comment-wrapper, #comment, #commentapp, .rec-list, .recommend-list-v1, ' +
+  // 专栏浮动目录不是正文：即使新布局把它塞进正文容器，也不能进入纯净阅读。
+  '.opus-toc, .opus-toc--expanded, .opus-toc__panel';
 
 function articleScope(doc: Document, kind: BiliPageKind): Element | null {
   if (kind === 'column') {

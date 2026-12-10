@@ -75,6 +75,22 @@ describe('哔哩哔哩档位 A', () => {
     expect(result.article.markdown).toContain('老动态第二行');
   });
 
+  it('专栏正文容器里残留的浮动目录不会进入纯净阅读', () => {
+    document.body.innerHTML = `
+      <div class="opus-module-content">
+        <div class="opus-toc opus-toc--expanded">
+          <div class="opus-toc__panel"><span class="opus-toc__label">目录</span><a class="opus-toc__entry" href="#a">阿戈尔一图流</a></div>
+        </div>
+        <h1 class="opus-module-title">阿戈尔（带灵巧）摆法一图流与食用建议</h1>
+        <p>昆图斯阿戈尔一图流与食用建议</p>
+      </div>`;
+    const result = renderBiliArticle(document, 'https://www.bilibili.com/read/cv53918931', 'column', null);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('昆图斯阿戈尔一图流与食用建议');
+    expect(result.article.markdown).not.toContain('目录');
+  });
+
   it('专栏与动态离线正文，去压缩后缀并屏蔽评论区', () => {
     document.body.innerHTML = `
       <h1>专栏标题</h1>

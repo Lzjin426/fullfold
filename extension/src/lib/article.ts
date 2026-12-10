@@ -505,6 +505,186 @@ function escapeHtml(value: string): string {
  * 清理 Markdown 中因网页 `<br>` / 浏览器翻译导致的孤立中文标点折行（如行首 `、` / `，` / `。`），
  * 不碰围栏代码块。
  */
+/**
+ * 正文 Markdown 里的图片目标与 `inlineImages` / 快照 `<img src>` 共用同一归一化入口：
+ * 绝对化后走 `upgradeImageUrl`（B 站 `@…avif` 派生图、微信 wx_fmt、X 大图）。
+ * 只改 `![alt](dest)` 的目标，代码块、行内代码与普通超链接原样保留。
+ */
+export function normalizeMarkdownImageUrls(markdown: string, baseUrl: string): string {
+  const lines = markdown.split('\n');
+  let fence: { ch: string; len: number } | null = null;
+  const out = lines.map((rawLine) => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    const trimmed = line.trimStart();
+    if (fence) {
+      if (isFenceClose(trimmed, fence)) fence = null;
+      return rawLine;
+    }
+    const opened = fenceOpen(trimmed);
+    if (opened) {
+      fence = opened;
+      return rawLine;
+    }
+    const rewritten = rewriteImageDestsInLine(line, baseUrl);
+    return rawLine.endsWith('\r') ? `${rewritten}\r` : rewritten;
+  });
+  return out.join('\n');
+}
+
+function fenceOpen(trimmed: string): { ch: string; len: number } | null {
+  const ch = trimmed[0];
+  if (ch !== '`' && ch !== '~') return null;
+  let len = 0;
+  while (trimmed[len] === ch) len += 1;
+  if (len < 3) return null;
+  if (ch === '`' && trimmed.slice(len).includes('`')) return null;
+  return { ch, len };
+}
+
+function isFenceClose(trimmed: string, fence: { ch: string; len: number }): boolean {
+  let len = 0;
+  while (trimmed[len] === fence.ch) len += 1;
+  return len >= fence.len && trimmed.slice(len).trim() === '';
+}
+
+function rewriteImageDestsInLine(line: string, baseUrl: string): string {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '`') {
+      let run = 1;
+      while (line[i + run] === '`') run += 1;
+      const close = findBacktickClose(line, i + run, run);
+      if (close !== -1) {
+        out += line.slice(i, close);
+        i = close;
+        continue;
+      }
+      out += line.slice(i, i + run);
+      i += run;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < line.length) {
+      out += line.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === '!' && line[i + 1] === '[') {
+      const parsed = parseImageDestRange(line, i);
+      if (parsed) {
+        const original = line.slice(parsed.destStart, parsed.destEnd);
+        const normalized = normalizeImageDest(original, baseUrl);
+        out += line.slice(i, parsed.destStart) + normalized + line.slice(parsed.destEnd, parsed.end);
+        i = parsed.end;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function normalizeImageDest(dest: string, baseUrl: string): string {
+  const value = dest.trim();
+  if (!value) return dest;
+  const absolute = absolutize(value, baseUrl);
+  if (!absolute) return dest;
+  return upgradeImageUrl(absolute);
+}
+
+/** 返回图片语法里目标地址在行内的区间与图片语法结束位置；不是完整图片语法时返回 null。 */
+function parseImageDestRange(
+  line: string,
+  start: number,
+): { destStart: number; destEnd: number; end: number } | null {
+  let i = start + 2;
+  let depth = 1;
+  while (i < line.length) {
+    if (line[i] === '\\' && i + 1 < line.length) {
+      i += 2;
+      continue;
+    }
+    if (line[i] === '[') depth += 1;
+    if (line[i] === ']') {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+    i += 1;
+  }
+  if (depth !== 0 || line[i + 1] !== '(') return null;
+  const openParen = i + 1;
+  const closeParen = findMatchingParenInLine(line, openParen);
+  if (closeParen === -1) return null;
+  const innerStart = openParen + 1;
+  const inner = line.slice(innerStart, closeParen);
+  const leading = inner.length - inner.trimStart().length;
+  const destStart = innerStart + leading;
+  const destTrimmed = inner.trimStart();
+  if (!destTrimmed) return null;
+  if (destTrimmed.startsWith('<')) {
+    const gt = destTrimmed.indexOf('>');
+    if (gt <= 1) return null;
+    return { destStart, destEnd: destStart + gt + 1, end: closeParen + 1 };
+  }
+  // 目标到第一个空白为止；` "title"` / ` 'title'` 是可选标题，不属于目标。
+  const space = destTrimmed.search(/[ \t]/);
+  const destEnd = space === -1 ? destStart + destTrimmed.length : destStart + space;
+  return { destStart, destEnd, end: closeParen + 1 };
+}
+
+function findMatchingParenInLine(line: string, openParen: number): number {
+  let i = openParen + 1;
+  let depth = 1;
+  let inAngle = false;
+  let quote: string | null = null;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < line.length) {
+      i += 2;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (inAngle) {
+      if (ch === '>') inAngle = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '<' && line.slice(openParen + 1, i).trim() === '') {
+      inAngle = true;
+    } else if ((ch === '"' || ch === "'") && i > openParen + 1 && /[ \t]/.test(line[i - 1])) {
+      quote = ch;
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function findBacktickClose(line: string, from: number, count: number): number {
+  let i = from;
+  while (i < line.length) {
+    if (line[i] === '`') {
+      let run = 0;
+      while (line[i + run] === '`') run += 1;
+      if (run === count) return i + run;
+      i += run;
+    } else {
+      i += 1;
+    }
+  }
+  return -1;
+}
+
 export function cleanupBrokenMarkdownBreaks(markdown: string): string {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
@@ -622,7 +802,7 @@ export function extractSelectionFromLiveDocument(
     }
 
     const rawMarkdown = createMarkdownContent(html, pageUrl).trim() || text;
-    const markdown = cleanupBrokenMarkdownBreaks(rawMarkdown);
+    const markdown = normalizeMarkdownImageUrls(cleanupBrokenMarkdownBreaks(rawMarkdown), baseUrl);
     const meta = readPageMetadata(liveDoc, pageUrl);
 
     return {
@@ -880,7 +1060,7 @@ function runDefuddleOnDocument(
   }
   let text = htmlToText(html);
   const rawMarkdown = (result.contentMarkdown ?? '').trim() || text;
-  let markdown = cleanupBrokenMarkdownBreaks(rawMarkdown);
+  let markdown = normalizeMarkdownImageUrls(cleanupBrokenMarkdownBreaks(rawMarkdown), pageUrl);
   let wordCount = typeof result.wordCount === 'number' ? result.wordCount : 0;
 
   if (

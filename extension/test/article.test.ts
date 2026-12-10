@@ -9,6 +9,7 @@ import {
   extractXPostFromHtml,
   htmlToText,
   hydrateLazyImagesInHtml,
+  normalizeMarkdownImageUrls,
   type ExtractedArticle,
 } from '../src/lib/article';
 import { refererForImage, upgradeImageUrl } from '../src/lib/imageFetch';
@@ -153,6 +154,31 @@ describe('文章提取（Defuddle）', () => {
       '阿姆里塔大学  \n、安娜大学  \n，清华大学\n\n```text\n第一行  \n、代码里不合并\n```';
     const cleaned = cleanupBrokenMarkdownBreaks(raw);
     expect(cleaned).toBe('阿姆里塔大学、安娜大学，清华大学\n\n```text\n第一行  \n、代码里不合并\n```');
+  });
+
+  it('normalizeMarkdownImageUrls 与下载清单共用 B 站 @ 派生图归一化', () => {
+    const md = [
+      '![](https://i1.hdslb.com/bfs/new_dyn/a.jpg@1416w_798h_1c.avif)\n\n',
+      '![配图](https://i1.hdslb.com/bfs/new_dyn/b.jpg@1192w.avif "标题")\n\n',
+      '![](//i1.hdslb.com/bfs/new_dyn/c.jpg@800w.webp)\n\n',
+      '行内代码 `![](https://i1.hdslb.com/x.jpg@800w)` 不动\n\n',
+      '```md\n![](https://i1.hdslb.com/y.jpg@800w)\n```\n\n',
+      '[普通链接](https://i1.hdslb.com/z.jpg@800w) 不动\n',
+    ].join('');
+    const got = normalizeMarkdownImageUrls(md, 'https://www.bilibili.com/read/cv53918931/');
+    expect(got).toContain('![](https://i1.hdslb.com/bfs/new_dyn/a.jpg)');
+    expect(got).toContain('![配图](https://i1.hdslb.com/bfs/new_dyn/b.jpg "标题")');
+    expect(got).toContain('![](https://i1.hdslb.com/bfs/new_dyn/c.jpg)');
+    expect(got).toContain('`![](https://i1.hdslb.com/x.jpg@800w)`');
+    expect(got).toContain('```md\n![](https://i1.hdslb.com/y.jpg@800w)\n```');
+    expect(got).toContain('[普通链接](https://i1.hdslb.com/z.jpg@800w)');
+    // 与 inlineImages / 快照同一份归一化结果，确保核心本地化映射可以原样命中。
+    expect(got).toContain(upgradeImageUrl('https://i1.hdslb.com/bfs/new_dyn/a.jpg@1416w_798h_1c.avif'));
+  });
+
+  it('normalizeMarkdownImageUrls 把相对图片地址补全为绝对地址', () => {
+    const got = normalizeMarkdownImageUrls('![a](/inline.jpg) ![](//cdn.example.com/b.png)', 'https://example.com/posts/x');
+    expect(got).toBe('![a](https://example.com/inline.jpg) ![](https://cdn.example.com/b.png)');
   });
 });
 

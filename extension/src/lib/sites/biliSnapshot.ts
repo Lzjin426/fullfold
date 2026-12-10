@@ -17,6 +17,9 @@ import {
 
 /** 全站噪音：顶栏、侧栏、推荐、评论、登录、悬浮层、页脚。 */
 export const BILI_SNAPSHOT_NOISE = [
+  // 现网顶栏外壳：新布局用 <header id="bili-header-container"> 包住 .bili-header，
+  // 只删内层会留下 64px 空白占位，必须连外壳一起删。
+  '#bili-header-container',
   '#biliMainHeader',
   '.bili-header',
   '.international-header',

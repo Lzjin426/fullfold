@@ -90,6 +90,9 @@ pub(crate) struct ClipReaderState {
     pub editing_hl: Option<(String, Entity<InputState>, Subscription)>,
     /// 当前文章的划词高亮 / 批注撤销栈（快照整组 highlights）。
     pub hl_history: HighlightHistory,
+    /// TextView 的 Markdown 异步解析尚未提交时挂起的高亮同步：
+    /// 挂载时同步一次必然拿不到渲染文本，解析提交后必须再同步一次才能画出底色。
+    pub hl_sync_pending: bool,
     /// 正文本地动图 URI -> 静态首帧缓存路径（避免 GPUI 全帧解码）。
     pub image_overrides: HashMap<String, PathBuf>,
 }
@@ -168,6 +171,7 @@ impl ClipReaderState {
             tag_input: None,
             editing_hl: None,
             hl_history: HighlightHistory::default(),
+            hl_sync_pending: false,
             image_overrides: HashMap::new(),
         }
     }
@@ -239,6 +243,11 @@ fn resolve_link_url(href: &str, base: Option<&str>) -> Option<String> {
     }
     let base_dir = base.rsplit_once('/').map(|(d, _)| d).unwrap_or(base);
     Some(format!("{base_dir}/{raw}"))
+}
+
+/// TextView 的 Markdown 解析提交判定：只有渲染源与正文一致时，源区间偏移才可用。
+fn highlight_resync_ready(pending: bool, rendered_source: &str, markdown: &str) -> bool {
+    pending && !markdown.is_empty() && rendered_source == markdown
 }
 
 fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std::ops::Range<usize>> {
@@ -547,7 +556,10 @@ impl AppView {
         // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
         crate::math::load_fonts(cx);
         let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
-        let sub = cx.observe(&tv, |this, state, cx| {
+        // 解析提交与否决定挂载时的首次高亮同步能否命中：记下挂起态，
+        // 观察回调在解析落地（渲染源与正文一致）后再补一次同步。
+        let markdown_for_sub = md.clone();
+        let sub = cx.observe(&tv, move |this, state, cx| {
             let (is_sel, src_range, text) = {
                 let s = state.read(cx);
                 (s.is_selecting(), s.selected_source_range(), s.selected_text())
@@ -584,12 +596,28 @@ impl AppView {
                 // 注意：当外部点击导致 TextSelection 清空选区时，不在这里直接抹掉 pending_sel，
                 // 避免用户刚按下高亮条按钮（MouseDown）就提前销毁浮动条与选区。
             }
+            // 后台解析刚提交：补一次高亮同步，否则打开文章时既有的划词底色永远画不出来。
+            let parsed_ready = this
+                .clip_reader
+                .as_ref()
+                .is_some_and(|c| c.hl_sync_pending)
+                && {
+                    let s = state.read(cx);
+                    highlight_resync_ready(true, s.rendered_text().source(), &markdown_for_sub)
+                };
+            if parsed_ready {
+                if let Some(clip) = &mut this.clip_reader {
+                    clip.hl_sync_pending = false;
+                }
+                this.sync_clip_highlights(cx);
+            }
             cx.notify();
         });
         if let Some(clip) = &mut self.clip_reader {
             clip.tv_state = Some(tv);
             clip._tv_sub = Some(sub);
             clip.pending_sel = None;
+            clip.hl_sync_pending = true;
         }
         self.sync_clip_highlights(cx);
         // 新 TextView 挂载后立刻重绘，不再依赖高亮同步或下一次鼠标移动。
@@ -3331,6 +3359,18 @@ mod tests {
         assert!(note_commits_on(&InputEvent::PressEnter { secondary: false, shift: false }));
         assert!(!note_commits_on(&InputEvent::Change));
         assert!(!note_commits_on(&InputEvent::Focus));
+    }
+
+    #[::core::prelude::v1::test]
+    fn highlight_resync_waits_until_parsed_source_matches_markdown() {
+        let md = "第一段\n\n第二段";
+        // 挂载时解析尚未提交：渲染源为空，不能拿空源做区间映射。
+        assert!(!highlight_resync_ready(true, "", md));
+        // 解析提交后渲染源与正文一致：需要补同步一次。
+        assert!(highlight_resync_ready(true, md, md));
+        assert!(!highlight_resync_ready(false, md, md), "已同步过不重复触发");
+        assert!(!highlight_resync_ready(true, "别的正文", md));
+        assert!(!highlight_resync_ready(true, "", ""));
     }
 
     fn bare_item(id: &str) -> Item {

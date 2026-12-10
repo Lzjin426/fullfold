@@ -591,7 +591,7 @@ describe('哔哩哔哩离线快照', () => {
   it('专栏：保留正文与配图，顶栏 / 侧栏推荐 / 评论区 / 登录框全部剔除', () => {
     const doc = loadPage(`<!doctype html><html><head><meta charset="utf-8"><title>专栏</title>
       <style>#read-article-holder{max-width:900px;margin:0 auto}</style></head><body>
-      <div class="bili-header">顶栏导航</div>
+      <header id="bili-header-container" style="height:64px"><div class="bili-header">顶栏导航</div></header>
       <div class="right-container"><div class="recommend-list">侧栏推荐</div></div>
       <div class="article-container">
         <h1>专栏标题</h1>
@@ -614,6 +614,7 @@ describe('哔哩哔哩离线快照', () => {
     expect(html).toContain('第二段正文');
     expect(html).toContain('https://i0.hdslb.com/bfs/article/a.jpg');
     expect(html).not.toContain('顶栏导航');
+    expect(html).not.toContain('bili-header-container');
     expect(html).not.toContain('侧栏推荐');
     expect(html).not.toContain('评论内容');
     expect(html).not.toContain('i0.hdslb.com/comment.jpg');
