@@ -1747,7 +1747,9 @@ elif cmd == 'comment':
         f.write('\t'.join(args) + '\n')
     {comment_fail}
 elif cmd == 'insert':
-    (state / 'summary.md').write_text(sys.stdin.read(), encoding='utf-8')
+    # 读原始字节：Windows 英文系统上 sys.stdin 按本地代码页解码，
+    # 中文会变成孤立代理字符，再按 UTF-8 写出即报错。
+    (state / 'summary.md').write_bytes(sys.stdin.buffer.read())
 elif cmd == 'open':
     pass
 else:
