@@ -45,14 +45,14 @@
 
 - **Live-DOM extraction**: The companion Chrome / Edge / Arc MV3 extension runs [Defuddle](https://github.com/kepano/defuddle) directly against the live page DOM (matching Obsidian Web Clipper's architecture), preserving real computed visibility, mobile layout heuristics, math, code blocks, and X / Twitter threads while preventing broken flexbox line wraps.
 - **Anti-hotlink image localization**: Images are fetched inside your browser session with automatic Referer handling (WeChat, X / Twitter, Zhihu, Xiaohongshu) and AVIF / HEIC / SVG transcoding to PNG, stored locally so clipped articles never rot.
-- **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Browser Extension** (`⌘,`), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
+- **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Browser Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
 
 ### Read
 
-- **Three-pane resizable workspace**: Sunken Liquid Glass sidebar (and native Windows 11 Acrylic), compact full-bleed cover-card feed, and persistent Markdown reader with draggable splitters that remember your widths.
+- **Three-pane resizable workspace**: Sunken Liquid Glass sidebar (and native Windows 11 22H2+ Acrylic), compact full-bleed cover-card feed, and persistent Markdown reader with draggable splitters that remember your widths.
 - **Clean Reading & embedded Web Snapshot**: Toggle seamlessly between distraction-free Markdown (with built-in KaTeX inline/block math typesetting) and a native embedded offline web snapshot (`WKWebView` on macOS, `WebView2` on Windows) that lazy-loads on demand and reclaims memory automatically when idle.
 - **Zero-jump floating highlights & annotations**: Select text anywhere in an article to pop up a compact two-tier floating pill (5 highlight colors, note editor, copy) without shifting a single pixel of text. Review and jump to annotations from the right-hand drawer, or search across highlight quotes and notes.
-- **Focused typography**: Tune font size (`⌘+` / `⌘-` / `⌘0`), line height, and column width in the reader or **Settings → Reader**, jump back to the original URL (`O`), or copy dual-format Markdown + HTML.
+- **Focused typography**: Tune font size (`Cmd/Ctrl +` / `-` / `0`), line height, and column width in the reader or **Settings → Reader**, jump back to the original URL (`O`), or copy dual-format Markdown + HTML.
 
 ### Collect
 
@@ -67,7 +67,7 @@
 
 - **One-click export to Quiet.md**: Detects your local `quiet` CLI, lets you search or create target folders across Quiet libraries, optionally prepends your highlights & notes, normalizes inline/linked/spaced image paths automatically, and imports native Quiet rich documents (`.xml` + `.assets/`).
 - **Bundled `fullfold-cli` & AI Skill**: Ships a standalone CLI inside the app bundle for headless search, read, import, tagging, and Quiet export — ready for AI agents without opening the GUI.
-- **Unified Settings (`⌘,`) & Verified Updates**: Manage browser extension pairing, translucent glass toggle, Light / Dark / System appearance, reader typography with live preview, CLI toggle, and SHA-256 verified in-app updates from one clean dialog.
+- **Unified Settings (`Cmd+,` / `Ctrl+,`) & Verified Updates**: Manage browser extension pairing, translucent glass toggle, Light / Dark / System appearance, reader typography with live preview, CLI toggle, and SHA-256 verified in-app updates from one clean dialog.
 
 ## Performance
 
@@ -109,6 +109,7 @@ Download the latest packages from [GitHub Releases](https://github.com/Lzjin426/
 
 1. **Desktop App**:
    - **Windows (x64)**: Run `Fullfold-v*-windows-x64-setup.exe` for a per-user one-click install (no admin prompt; creates Start Menu & Desktop shortcuts; uninstall never touches your local library). A portable `Fullfold-v*-windows-x64.zip` is also available.
+     > Alpha builds are not code-signed on Windows yet, so SmartScreen may warn about an unknown publisher on first launch: choose **More info → Run anyway**.
    - **macOS (Apple Silicon / Intel)**: Open `Fullfold-v*.dmg` and drag **Fullfold** into `/Applications`.
      > Because early alpha builds are ad-hoc signed (not yet Apple-notarized), run this once if macOS blocks the first launch:
      > ```bash
@@ -118,25 +119,25 @@ Download the latest packages from [GitHub Releases](https://github.com/Lzjin426/
    - Unzip `fullfold-extension-chromium-v*.zip` (no Node.js required).
    - Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`) and enable **Developer mode**.
    - Click **Load unpacked** and select the unzipped `fullfold-extension` folder.
-3. **Pair**: In Fullfold, press **`⌘,`** (or click **⚙** at the bottom-left of the sidebar) → **Browser Extension**, copy the 6-digit pairing code, and paste it into the extension popup.
+3. **Pair**: In Fullfold, press **`Cmd+,`** on macOS or **`Ctrl+,`** on Windows (or click **⚙** at the bottom-left of the sidebar) → **Browser Extension**, copy the 6-digit pairing code, and paste it into the extension popup.
 
 ### Option B: Build from Source
 
 ```bash
 # Desktop app
-cargo run -p fullfold-app
-# or release build
-cargo build --release -p fullfold-app
+cargo run --locked -p fullfold-app
+# or release build (app + bundled CLI)
+cargo build --release --locked -p fullfold-app -p fullfold-cli
 
 # Browser extension (produces extension/dist)
-cd extension && npm install && npm run build
+cd extension && npm ci && npm run build
 ```
 
 ### Run Tests
 
 ```bash
-cargo test --workspace
-cd extension && npm test
+cargo test --workspace --locked
+cd extension && npm ci && npm test
 ```
 
 ## Architecture
@@ -149,5 +150,5 @@ crates/
   cli/        # fullfold-cli: bundled command-line tool for scripts and AI agents
 extension/    # Chrome / Edge / Arc MV3 extension (live-DOM defuddle/full + anti-hotlink fetch)
 tools/perf/   # Reproducible 10k-library benchmark suite (macOS & Windows)
-scripts/      # Automated showcase capture & release packaging (build_showcase.py, package_release.sh)
+scripts/      # Self-check gates, real-window smoke, dual-platform packaging (see CONTRIBUTING.md)
 ```

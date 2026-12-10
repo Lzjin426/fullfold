@@ -45,14 +45,14 @@
 
 - **活 DOM 原生正文提取**：配套 Chrome / Edge / Arc MV3 扩展直接在目标标签页隔离世界运行浏览器版 [Defuddle](https://github.com/kepano/defuddle)（对齐 Obsidian Web Clipper 架构），保留真实计算样式、`styleSheets`、数学公式、代码块与 X / Twitter 长推，并自动修复 Flex 布局 + 网页翻译导致的破碎断行。
 - **反防盗链原图本地化**：在浏览器登录态内直拉图片，自动补齐微信公众号、X / Twitter、知乎、小红书 Referer，并将 AVIF / HEIC / SVG 转为通用 PNG 持久化到本地，告别外链失效破图。
-- **顺手即存**：在 Fullfold 按 `⌘,` 打开「设置 → 浏览器扩展」复制 6 位配对码即可完成连接；支持弹窗、右键菜单与 `Alt+Shift+S` 一键剪藏，桌面端未启动时自动进离线队列补传。
+- **顺手即存**：在 Fullfold 按 `Cmd+,`（macOS）或 `Ctrl+,`（Windows）打开「设置 → 浏览器扩展」复制 6 位配对码即可完成连接；支持弹窗、右键菜单与 `Alt+Shift+S` 一键剪藏，桌面端未启动时自动进离线队列补传。
 
 ### 读
 
-- **三栏可拖宽阅读**：macOS 液态玻璃 / Windows 11 原生 Acrylic 侧栏 + 紧凑大封面文章流 + 常驻 Markdown 阅读器，分栏线可自由拖动并记住宽度，支持极简 5 项系统导航（收件箱 / 全部 / 未分类 / 归档 / 回收站）。
+- **三栏可拖宽阅读**：macOS 液态玻璃 / Windows 11 22H2+ 原生 Acrylic 侧栏 + 紧凑大封面文章流 + 常驻 Markdown 阅读器，分栏线可自由拖动并记住宽度，支持极简系统导航（收件箱 / 全部 / 归档，回收站固定在底部）。
 - **纯净阅读与原生内嵌网页快照**：纯净正文内置 KaTeX 行内/块级数学公式排版；顶部一键切到原生内嵌「网页快照」（macOS `WKWebView` / Windows `WebView2`），懒加载并在切回纯净阅读后自动回收内存，打开菜单/浮层自动冻结帧垫底不闪白。
 - **零抖动悬浮划词高亮与批注**：在正文拖选文字即弹出双层紧凑悬浮胶囊（5 色高亮、写批注、复制），完全不挤压正文版面；右侧批注抽屉支持一键定位回原文，高亮与批注同步进入全文搜索。
-- **专注排版控制**：支持 `⌘+` / `⌘-` / `⌘0` 快捷缩放字号，或在「设置 → 阅读器」集中调节字号、行距与版心宽度并即时预览；按 `O` 跳回原网页，支持双格式复制（Markdown + HTML）。
+- **专注排版控制**：支持 `Cmd/Ctrl +` / `-` / `0` 快捷缩放字号，或在「设置 → 阅读器」集中调节字号、行距与版心宽度并即时预览；按 `O` 跳回原网页，支持双格式复制（Markdown + HTML）。
 
 ### 藏
 
@@ -67,7 +67,7 @@
 
 - **一键导出到 Quiet.md 富文本文档**：自动检测本机 `quiet` CLI，支持跨库搜索或新建 Quiet 子文件夹、选择是否附带划词高亮与批注；自动规范化同行多图、链接包图及含空格/括号的本地图片路径，稳定生成原生 `.xml` + `.assets/` 文档。
 - **自带 `fullfold-cli` 与 AI Skill**：安装包内置命令行工具，无需启动界面即可检索、阅读、导入、打标签与导出到 Quiet，方便直接接入 AI Agent 工作流。
-- **统一设置面板（`⌘,`）与自动更新**：集中管理浏览器扩展配对、透明玻璃开关、浅色 / 深色 / 跟随系统主题、阅读器排版预览、CLI 总开关以及带 SHA-256 校验的应用内更新。
+- **统一设置面板（`Cmd+,` / `Ctrl+,`）与自动更新**：集中管理浏览器扩展配对、透明玻璃开关、浅色 / 深色 / 跟随系统主题、阅读器排版预览、CLI 总开关以及带 SHA-256 校验的应用内更新。
 
 ## 性能基准
 
@@ -109,6 +109,7 @@ Fullfold 的产品形态与交互细节参考并致敬了以下优秀软件与�
 
 1. **桌面应用**：
    - **Windows（x64）**：运行 `Fullfold-v*-windows-x64-setup.exe` 一键安装（免管理员权限，自动创建开始菜单与桌面快捷方式，卸载绝不删除本地资料库）；如需免安装也可下载 `Fullfold-v*-windows-x64.zip`。
+     > 早期版本在 Windows 上暂未做代码签名，首次运行可能出现 SmartScreen「未知发布者」提示：选择「更多信息 → 仍要运行」即可。
    - **macOS（Apple Silicon / Intel）**：打开 `Fullfold-v*.dmg`，将 **Fullfold** 拖入「应用程序（Applications）」。
      > 早期版本使用本地 ad-hoc 签名（暂未走 Apple 公证），如果首次打开被 macOS 拦截，在终端执行一次：
      > ```bash
@@ -118,24 +119,24 @@ Fullfold 的产品形态与交互细节参考并致敬了以下优秀软件与�
    - 下载并解压 `fullfold-extension-chromium-v*.zip`（无需安装 Node.js）。
    - 打开 `chrome://extensions`（Edge 为 `edge://extensions`，Brave 为 `brave://extensions`），开启右上角「开发者模式」。
    - 点击「加载已解压的扩展程序」，选择解压后的 `fullfold-extension` 文件夹。
-3. **配对**：在 Fullfold 按 **`⌘,`**（或点击侧栏左下角 **⚙**）进入「设置 → 浏览器扩展」，复制 6 位配对码粘贴进扩展弹窗即可。
+3. **配对**：在 Fullfold 按 **`Cmd+,`**（macOS）或 **`Ctrl+,`**（Windows），或点击侧栏左下角 **⚙**，进入「设置 → 浏览器扩展」，复制 6 位配对码粘贴进扩展弹窗即可。
 
 ### 方式二：从源码构建
 
 ```bash
-# 桌面端开发运行 / 正式构建
-cargo run -p fullfold-app
-cargo build --release -p fullfold-app
+# 桌面端开发运行 / 正式构建（含随包 CLI）
+cargo run --locked -p fullfold-app
+cargo build --release --locked -p fullfold-app -p fullfold-cli
 
 # 浏览器扩展构建（产物在 extension/dist）
-cd extension && npm install && npm run build
+cd extension && npm ci && npm run build
 ```
 
 ### 运行测试
 
 ```bash
-cargo test --workspace
-cd extension && npm test
+cargo test --workspace --locked
+cd extension && npm ci && npm test
 ```
 
 ## 项目结构
@@ -148,5 +149,5 @@ crates/
   cli/        # fullfold-cli：随包自带命令行工具，供脚本与 AI Agent 调用
 extension/    # Chrome / Edge / Arc MV3 捕获扩展（活 DOM defuddle/full + 反防盗链抓取）
 tools/perf/   # 可复现万级库性能基准套件（支持 macOS 与 Windows）
-scripts/      # 自动实机截屏与跨平台打包脚本（build_showcase.py、package_release.sh）
+scripts/      # 自检门禁、真窗口冒烟与双端打包脚本（用法见 CONTRIBUTING.md）
 ```

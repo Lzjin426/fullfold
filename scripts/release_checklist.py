@@ -439,7 +439,15 @@ def render_full(result: dict, base: str, head: str, version: str | None) -> str:
             "版本号与 tag 完全一致：`python scripts/hygiene.py --tag <版本>` 通过",
             "双端必测清单全部勾选，Issue 里写明验证结论（若附截图或日志片段须已脱敏、不含本机路径与真实库数据）",
             "维护者明确同意发版，再执行打 tag 与发布",
-            "发版后双端抽查安装包：能安装、能启动、随包 `fullfold-cli` 可执行",
+        ]
+    )
+    lines += ["", "## 五、发版后双端抽查（必做）", ""]
+    lines += _bullet_list(
+        [
+            "`SHA256SUMS.txt` 与全部下载产物逐一比对一致",
+            "**Windows**：`setup.exe` 安装/卸载正常；卸载后用户 PATH 无残留、本地图库不受影响；首次启动 SmartScreen 提示可继续",
+            "**macOS**：dmg 挂载、拖入 `/Applications` 正常；当前 ad-hoc 未公证，确认 Gatekeeper 提示与 `xattr` 放行步骤有效",
+            "双端随包 `fullfold-cli` 可执行；应用内更新检查与失败降级正常",
         ]
     )
     lines += ["", f"<sub>触发文件：{_file_list(result['files'], 40)}</sub>"]
@@ -562,7 +570,7 @@ def self_test() -> int:
         return classify(path)[0]
 
     # T0：文档、CI、测试与门禁脚本
-    expect("T0 文档", tier_of("docs/UI-SPEC.md") == "T0")
+    expect("T0 文档", tier_of("docs/CORE-API.md") == "T0")
     expect("T0 根 README", tier_of("README.zh-CN.md") == "T0")
     expect("T0 门禁脚本", tier_of("scripts/hygiene.py") == "T0")
     expect("T0 issue 模板", tier_of(".github/ISSUE_TEMPLATE/release-checklist.md") == "T0")

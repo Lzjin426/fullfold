@@ -1,7 +1,7 @@
 # Fullfold浏览器捕获扩展
 
 Manifest V3 + TypeScript + Vite 的 Chrome/Edge 扩展，配合 Fullfold 桌面端的本地桥
-（同源协议常量见 `crates/bridge/src/lib.rs`，载荷限额三处同步）。
+（同源协议常量见 `crates/bridge/src/lib.rs`，载荷限额多处同步，以 `scripts/payload_limits.py` 为准）。
 
 - 右键图片「存入 Fullfold」：带页面标题、URL、alt、figure 图注、宽高。
 - 弹窗列出当前页图片：`currentSrc`、`srcset` 最大候选（含 `<picture><source>`）、
@@ -110,7 +110,7 @@ mock 收到的 payload 全部符合契约。
 - 不捕获 `data:`/`blob:` 图片与 1×1 跟踪像素；iframe / Shadow DOM 内的图片不扫描。
 - 懒加载滚动只滚动主文档，最多 40 步；内层滚动容器可能漏图。
 - 暂未提供自定义图标（Chrome 显示默认拼图图标）。
-- 不做 Firefox/Safari、视频下载、云同步。
+- 不做 Firefox/Safari、云同步。
 
 ## 许可与来源
 

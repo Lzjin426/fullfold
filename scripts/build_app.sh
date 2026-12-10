@@ -17,9 +17,9 @@
 #
 # This script always builds the DEV edition: name "Fullfold Dev", bundle id com.lzjin.fullfold.dev,
 # a DEV-badged icon, and the dev bridge port range (47810–47819). It never writes
-# /Applications/Fullfold.app, so a local install cannot overwrite the release app. The app still
-# shares the same settings and libraries as the release build (as requested); only the identity,
-# system registration, bridge ports and auto-update behaviour differ.
+# /Applications/Fullfold.app, so a local install cannot overwrite the release app. The dev edition
+# uses isolated fullfold-dev settings, log and data directories: it never reads or writes the
+# release settings, last/recent library state or the user's real library.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

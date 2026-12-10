@@ -1,183 +1,35 @@
-# tuxia-core 接口（冻结）
+# Fullfold 核心库接口契约
 
-界面线只依赖本文件列出的类型和 `Backend` trait。核心库未就绪时，界面线在
-`crates/app/src/fake.rs` 写一个 `FakeBackend` 顶着，集成时换成真实现，其余代码不动。
+界面层只依赖 `fullfold_core::Backend` trait 与 `crates/core/src/api.rs` 的公开类型；
+`crates/core` 不得依赖 GPUI 或任何界面代码。**类型与方法的唯一真相源是源码**，完整签名用
+`cargo doc -p fullfold-core --no-deps --open` 查看；本文件只约定跨层契约与不变量。
 
-改动本文件要主控同意。
+## 接口边界
 
-## 类型
+- 界面层 → 核心库：只经 `Backend` trait（`crates/core/src/api.rs`）；临时假后端在 `crates/app/src/fake.rs`。
+- 核心库 → 磁盘：图库目录即真相源（`item.json` + 原始文件）；`.fullfold/index.db`、`cache/thumbs/` 可删重建。
+- 浏览器扩展 → 桌面端：只经本地桥；协议常量在 `crates/bridge/src/lib.rs`，载荷限额由 `scripts/payload_limits.py` 统一校验。
 
-```rust
-pub type ItemId = String;    // 形如 cap_01j9x2k4m8q0r3s5t7v9w1y3z4
-pub type FolderId = String;  // 形如 fld_01j9x2k4m8q0r3s5t7v9w1y3z4
+## 硬性不变量
 
-pub struct LibraryInfo {
-    pub root: PathBuf,
-    pub id: String,
-    pub name: String,
-}
+- 所有方法阻塞；界面层负责放到后台线程，渲染线程不得直接 `import` 或 `thumbnail`。
+- 写盘一律「临时文件 → fsync → 原子改名」；同一图库的写操作经单写锁串行化。
+- 缩略图 `px` 只接受 256 / 512 / 1024，其它值就近取整；同一张图并发请求需串行化。
+- 图片按 SHA-256 去重，重复导入只计入 duplicates；导入/捕获失败不中断整批。
+- 错误统一 `CoreError`：`NotFound` / `Io` / `Unsupported` / `Corrupt` / `Locked`，界面只按这五类提示。
+- 条目 schema：图片/文章写 `schema_version = 1`，更高版本必须拒读而不是误当图片。
+- 视频功能已彻底移除：新条目不再产生视频；历史视频条目（`kind = "video"`、`schema_version = 2`）保持只读兼容——可解析、不出现在任何列表/计数中，原始文件与 `files/poster.jpg` 不删除。
 
-pub struct Counts {
-    pub all: usize,
-    pub favorite: usize,
-    pub uncategorized: usize,
-    pub untagged: usize,
-    pub trashed: usize,
-}
+## 源码导航
 
-/// 网格用，不读整份 item.json。
-pub struct ItemSummary {
-    pub id: ItemId,
-    pub title: String,
-    pub ext: String,
-    pub width: u32,
-    pub height: u32,
-    pub bytes: u64,
-    pub added_at: i64,      // unix 毫秒
-    pub favorite: bool,
-    pub tags: Vec<String>,
-    pub palette: Vec<String>, // "#RRGGBB"，最多 8 个
-}
+| 需求 | 位置 |
+|---|---|
+| 类型与 `Backend` 签名 | `crates/core/src/api.rs` |
+| 导入、检索、回收站与缩略图实现 | `crates/core/src/backend.rs` |
+| 浏览器捕获载荷与入库 | `crates/core/src/capture.rs`、`crates/bridge/src/lib.rs` |
+| 离线快照清洗 | `crates/core/src/snapshot.rs` |
+| 索引与 FTS | `crates/core/src/index.rs` |
+| CLI 与 AI 指南 | `crates/cli/src/`、`skills/fullfold/references/guide.md` |
+| 载荷限额与文档同步 | `scripts/payload_limits.py` |
 
-pub struct Item {
-    pub id: ItemId,
-    pub title: String,
-    pub note: String,
-    pub tags: Vec<String>,
-    pub folders: Vec<FolderId>,
-    pub favorite: bool,
-    pub added_at: i64,
-    pub original_filename: String,
-    pub ext: String,
-    pub bytes: u64,
-    pub width: u32,
-    pub height: u32,
-    pub sha256: String,
-    pub palette: Vec<String>,
-    pub source_path: Option<String>,
-    pub source_url: Option<String>,
-    pub deleted_at: Option<i64>,
-}
-
-pub struct Exif {
-    pub camera: Option<String>,
-    pub lens: Option<String>,
-    pub taken_at: Option<String>,  // "2026-10-07 15:55"
-    pub iso: Option<u32>,
-    pub aperture: Option<String>,  // "f/2.8"
-    pub shutter: Option<String>,   // "1/250 s"
-    pub focal: Option<String>,     // "35 mm"
-}
-
-pub struct Folder {
-    pub id: FolderId,
-    pub name: String,
-    pub parent: Option<FolderId>,
-    pub item_count: usize,
-}
-
-pub struct TagCount { pub name: String, pub count: usize }
-
-pub struct Filter {
-    pub text: String,        // 标题、备注、标签、原文件名、来源链接
-    pub favorite: bool,      // 只看收藏
-    pub uncategorized: bool, // 不属于任何文件夹
-    pub untagged: bool,      // 没有任何标签
-    pub tags: Vec<String>,   // 同时满足（AND）
-    pub folders: Vec<FolderId>, // 含子文件夹
-    pub colors: Vec<String>, // "#RRGGBB"，与色板中任一色接近即命中
-    pub exts: Vec<String>,   // 小写，不带点
-    pub trashed: bool,       // true 只看回收站
-}
-
-pub enum Sort { AddedDesc, AddedAsc, TitleAsc, TitleDesc, SizeDesc, SizeAsc }
-
-pub struct Page {
-    pub items: Vec<ItemSummary>,
-    pub total: usize,   // 满足条件的总数，不等同本页数量
-}
-
-pub enum ImportSource {
-    Paths(Vec<PathBuf>),
-    Bytes { bytes: Vec<u8>, filename: String },
-}
-
-pub struct ImportProgress {
-    pub done: usize,
-    pub total: usize,
-    pub current: String,
-    pub duplicates: usize,
-    pub failed: usize,
-}
-
-pub struct ImportReport {
-    pub imported: usize,
-    pub duplicates: usize,
-    pub failed: Vec<(String, String)>, // (文件名, 原因)
-}
-
-/// 只改传了 Some 的字段；add_tags / remove_tags 与 tags 互斥。
-pub struct Patch {
-    pub title: Option<String>,
-    pub note: Option<String>,
-    pub tags: Option<Vec<String>>,
-    pub add_tags: Vec<String>,
-    pub remove_tags: Vec<String>,
-    pub folders: Option<Vec<FolderId>>,
-    pub favorite: Option<bool>,
-}
-```
-
-## trait
-
-```rust
-pub trait Backend {
-    fn info(&self) -> LibraryInfo;
-    fn counts(&self) -> Result<Counts>;
-
-    fn query(&self, filter: &Filter, sort: Sort, offset: usize, limit: usize) -> Result<Page>;
-    fn item(&self, id: &ItemId) -> Result<Item>;
-    fn exif(&self, id: &ItemId) -> Result<Exif>;
-
-    fn import(
-        &self,
-        sources: Vec<ImportSource>,
-        progress: &mut dyn FnMut(ImportProgress),
-    ) -> Result<ImportReport>;
-
-    fn patch(&self, id: &ItemId, patch: &Patch) -> Result<Item>;
-    fn patch_many(&self, ids: &[ItemId], patch: &Patch) -> Result<()>;
-
-    fn trash(&self, ids: &[ItemId]) -> Result<()>;
-    fn restore(&self, ids: &[ItemId]) -> Result<()>;
-    fn empty_trash(&self) -> Result<usize>;
-
-    fn tags(&self) -> Result<Vec<TagCount>>;
-    fn folders(&self) -> Result<Vec<Folder>>; // 扁平，父子靠 parent 字段
-    fn create_folder(&self, name: &str, parent: Option<&FolderId>) -> Result<Folder>;
-    fn rename_folder(&self, id: &FolderId, name: &str) -> Result<Folder>;
-    fn delete_folder(&self, id: &FolderId) -> Result<()>; // 只删文件夹，不删图
-    fn move_folder(&self, id: &FolderId, new_parent: Option<&FolderId>) -> Result<Folder>;
-
-    /// 返回缩略图缓存文件路径，必要时同步生成。同一张图并发调用要串行化。
-    fn thumbnail(&self, id: &ItemId, px: u32) -> Result<PathBuf>;
-
-    /// 库目录被外部改动后重建索引；启动时若索引缺失也会调用。
-    fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()>;
-}
-```
-
-## 约定
-
-- 所有方法都是阻塞调用；界面线负责放到后台线程，不允许在渲染线程里直接调用导入或 `thumbnail`。
-- 错误类型 `CoreError`（`thiserror`），至少有 `NotFound`、`Io`、`Unsupported`、`Corrupt`、`Locked` 五个变体；界面只按这五类给提示。
-- `thumbnail` 的 `px` 只接受 256 / 512 / 1024 三档，其它值由实现就近取整。
-- 导入是唯一有副作用的批量操作：进度回调每张至少一次，失败不中断整批。
-- 任何写盘都是「临时文件 → fsync → 原子改名」，不允许原地覆盖。
-- 同一张图（sha256 相同）重复导入只返回 duplicates，不新增条目。
-
-## 视频功能（已移除）
-
-- 视频抓取、本地视频条目、播放与文章内嵌视频均已移除；桥不再提供 `/v1/capture/video`，健康/状态接口不再返回视频开关。
-- 兼容性：历史图库中可能仍有视频条目（`item.json` 的 `kind = "video"`、`schema_version = 2`）。这些条目仍可被解析，但不会出现在任何列表、计数或查询结果中；原始文件与 `files/poster.jpg` 原样保留在磁盘上，不会被删除。
-- `Item` / `ItemSummary` 的 `duration_ms` 字段仅为读取旧条目保留，新条目恒为 0。
+改动跨层类型时同步 `crates/app/src/fake.rs` 与 `crates/core/tests/`；行为变更需补集成测试。
