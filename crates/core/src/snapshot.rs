@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::article::{normalize_url, resolve_url};
+use crate::article::{lookup_local_image, resolve_url};
 
 /// 整段删除（含内容）的普通标签。
 const DROP_TAGS: &[&str] = &[
@@ -235,14 +235,10 @@ impl Ctx<'_> {
         let unquoted = strip_css_quotes(&decoded);
         for candidate in [unquoted.as_str(), decoded.as_str(), value] {
             let resolved = resolve_url(self.base, candidate);
-            let normalized = normalize_url(Some(candidate));
-            let hit = self
-                .mapping
-                .get(candidate)
-                .or_else(|| self.mapping.get(&resolved))
-                .or_else(|| self.mapping.get(&normalized));
+            let hit = lookup_local_image(candidate, self.mapping)
+                .or_else(|| lookup_local_image(&resolved, self.mapping));
             if let Some(local) = hit {
-                return Some(crate::article::snapshot_relative(local).to_string());
+                return Some(crate::article::snapshot_relative(&local).to_string());
             }
         }
         None
@@ -982,6 +978,29 @@ body { margin: 0; font-family: "Noto Serif SC", serif; }
         assert!(out.contains("mmbiz_jpg/notdownloaded/640"), "{out}");
         assert!(!out.contains("&amp;wx_fmt"), "实体必须先解码再匹配：{out}");
         assert!(!out.contains("<script"), "{out}");
+    }
+
+    #[test]
+    fn wechat_cover_and_body_size_variants_share_one_local_file() {
+        // 封面常见 `/0?wx_fmt=png`，正文常见 `/640?...&wxfrom=5&wx_lazy=1#imgIndex=0`；
+        // 下载映射只记录其中一种形式时，另一种也必须命中同一个本地文件。
+        let html = r#"<html><body>
+<img src="https://mmbiz.qpic.cn/mmbiz_png/abc/0?wx_fmt=png&amp;tp=webp">
+<img src="https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png&amp;wxfrom=5&amp;wx_lazy=1#imgIndex=0">
+<img src="https://mmbiz.qpic.cn/mmbiz_png/other/640?wx_fmt=png">
+</body></html>"#;
+        let out = sanitize(
+            html,
+            "https://mp.weixin.qq.com/s/AbCdEf",
+            &map(&[(
+                "https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png&wxfrom=5&wx_lazy=1",
+                "files/inline/aaaa1111.png",
+            )]),
+        );
+        assert_eq!(out.matches(r#"src="inline/aaaa1111.png""#).count(), 2, "{out}");
+        assert!(!out.contains("mmbiz_png/abc"), "{out}");
+        // 不同 token 保留远程地址，绝不误指向别的图。
+        assert!(out.contains("mmbiz_png/other/640"), "{out}");
     }
 
     #[test]

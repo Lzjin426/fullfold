@@ -616,6 +616,36 @@ describe('哔哩哔哩离线快照', () => {
     expectImagesListed(html, result.article.inlineImages);
   });
 
+  it('专栏：浮动目录 .opus-toc 直接剔除，正文 opus-module-content 完整保留', () => {
+    const doc = loadPage(`<!doctype html><html><head><meta charset="utf-8"><title>阿戈尔摆法</title></head><body>
+      <div class="bili-opus-view-wrap">
+        <div class="opus-toc opus-toc--expanded" style="position:fixed;left:360px;top:72px;width:240px">
+          <div class="opus-toc__panel">
+            <span class="opus-toc__label">目录</span>
+            <a class="opus-toc__entry" href="#h1">阿戈尔一图流</a>
+            <a class="opus-toc__entry" href="#h2">食用建议</a>
+          </div>
+        </div>
+        <div class="opus-module-content">
+          <h1 class="opus-module-title">阿戈尔（带灵巧）摆法一图流</h1>
+          <p>昆图斯阿戈尔一图流与食用建议</p>
+          <p>正文第二段，保留原排版。</p>
+          <img src="//i0.hdslb.com/bfs/new_dyn/body.jpg@1200w_800h.webp" alt="正文配图">
+        </div>
+      </div>
+      </body></html>`);
+    const result = renderBiliArticle(doc, 'https://www.bilibili.com/opus/123456789', 'opus', null, true);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const html = result.article.snapshotHtml ?? '';
+    expect(html).toContain('opus-module-content');
+    expect(html).toContain('昆图斯阿戈尔一图流与食用建议');
+    expect(html).toContain('正文第二段，保留原排版。');
+    expect(html).toContain('https://i0.hdslb.com/bfs/new_dyn/body.jpg');
+    expect(html).not.toContain('opus-toc');
+    expectImagesListed(html, result.article.inlineImages);
+  });
+
   it('动态：信息流只留当前这一条，其余动态与评论不进快照', () => {
     const doc = loadPage(`<!doctype html><html><head><meta charset="utf-8"><title>动态</title></head><body>
       <div class="bili-dyn-list">

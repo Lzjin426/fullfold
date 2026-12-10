@@ -80,6 +80,11 @@ export const BILI_SNAPSHOT_NOISE = [
   '.side-toolbar',
   '.bili-opus-view__right',
   '.unlogin-popover',
+  // 专栏浮动目录：正文兄弟节点，position:fixed 会盖住内容；阅读辅助不是正文，直接删。
+  '.opus-toc',
+  '.opus-toc--expanded',
+  '.opus-toc__panel',
+  '.opus-toc__entry',
 ];
 
 /** 专栏 / 动态留一个正文主容器；其余动态条目（信息流）全部剔除。 */

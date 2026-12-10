@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { extractArticleFromLiveDocumentAsync } from '../src/lib/article';
 import {
+  buildXThreadArticle,
   collectXThreadLive,
   detectXPageKind,
   expandXShowMore,
@@ -272,6 +273,62 @@ describe('外链卡片', () => {
     expect(article.inlineImages).toEqual([
       'https://pbs.twimg.com/card_img/123/cover?format=jpg&name=orig',
     ]);
+  });
+});
+
+describe('X 头像与 UI 图标过滤', () => {
+  it('外链卡片里混入的作者头像不进入卡片图、Markdown 与 inlineImages', () => {
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="User-Name"><span>Elon</span><span>@elonmusk</span></div>
+        <a href="/elonmusk/status/2125797463047258119"><time datetime="2026-11-26T03:43:05Z">11月26日</time></a>
+        <div data-testid="tweetText">正文只有文字。</div>
+        <a href="https://example.com/post" data-testid="card.wrapper">
+          <div data-testid="card.layoutLarge.media">
+            <img src="https://pbs.twimg.com/profile_images/1/author_bigger.jpg" alt="">
+          </div>
+          <div>example.com</div>
+          <div>卡片标题</div>
+        </a>
+      </article>`);
+    const article = extractXFromDocument(
+      'https://x.com/elonmusk/status/2125797463047258119',
+      'Elon Musk on X',
+      doc,
+    )!;
+    expect(article.inlineImages).toEqual([]);
+    expect(article.cover).toBeNull();
+    expect(article.markdown).not.toContain('profile_images');
+    expect(article.markdown).not.toContain('author_bigger');
+  });
+
+  it('上游漏进 XTweet.images 的作者头像不进入 inlineImages 与 Markdown，正文配图不受影响', () => {
+    const media = 'https://pbs.twimg.com/media/BodyImage?format=jpg&name=orig';
+    const tweets: XTweet[] = [
+      {
+        id: '2125797463047258119',
+        displayName: 'Elon Musk',
+        handle: '@elonmusk',
+        publishedAt: '2026-11-26T03:43:05Z',
+        text: '正文只有文字和一张配图。',
+        images: [
+          { url: 'https://pbs.twimg.com/profile_images/1/author_bigger.jpg', alt: '' },
+          { url: 'https://pbs.twimg.com/profile_images/1/author_x96.jpg', alt: '' },
+          { url: media, alt: '正文配图' },
+        ],
+        quote: null,
+        card: null,
+      },
+    ];
+    const article = buildXThreadArticle('https://x.com/elonmusk/status/2125797463047258119', 'Elon Musk on X', tweets, {
+      kind: 'post',
+      count: 1,
+      truncated: false,
+    })!;
+    expect(article.inlineImages).toEqual([media]);
+    expect(article.cover).toBe(media);
+    expect(article.markdown).not.toContain('profile_images');
+    expect(article.markdown).toContain(`![正文配图](${media})`);
   });
 });
 

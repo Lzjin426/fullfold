@@ -34,6 +34,19 @@ const WECHAT_NOISE_SELECTORS = [
   '.weui-desktop-qrcheck',
 ];
 
+/**
+ * 微信评论/表情面板的雪碧图（`.we-emoji__Smile` 等，128×128 PNG）是隐藏 UI 装饰，
+ * 不属于文章配图：它们只出现在页面样式表的 `background-image` 里，若照单全收
+ * 会白占上百张下载名额。
+ */
+const WECHAT_UI_ASSET_RE =
+  /\/t\/wx_fed\/we-emoji\/|\/we-emoji\/|\/assets\/expression\/expression_\d+/i;
+
+/** 判断一个图片地址是否是微信页面 UI 装饰资源（表情面板、图标雪碧图）。 */
+export function isWechatUiAsset(url: string): boolean {
+  return WECHAT_UI_ASSET_RE.test(url);
+}
+
 /** 脚本靠这些声明隐藏正文；只认「值恰好是 0 / hidden / none」的声明。 */
 function isHiddenDeclaration(declaration: string): boolean {
   const index = declaration.indexOf(':');

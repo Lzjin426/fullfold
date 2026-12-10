@@ -32,6 +32,65 @@ pub(crate) fn normalize_url(value: Option<&str>) -> String {
     }
 }
 
+/// 微信图床同一张图在封面与正文里会带不同尺寸段和追踪参数
+/// （封面 `/0?wx_fmt=jpeg`、正文 `/640?wx_fmt=jpeg&wxfrom=5&wx_lazy=1#imgIndex=0`）。
+/// 归一化成「主机 + 去掉末尾纯数字尺寸段的路径主干」，用于兜底匹配同一张图。
+fn wechat_image_stem(value: &str) -> Option<String> {
+    let url = Url::parse(value).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "mmbiz.qpic.cn" && host != "mmbiz.qlogo.cn" {
+        return None;
+    }
+    let mut path = url.path().trim_end_matches('/');
+    if let Some((head, tail)) = path.rsplit_once('/') {
+        if !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()) {
+            path = head;
+        }
+    }
+    if path.is_empty() {
+        return None;
+    }
+    Some(format!("{host}{path}"))
+}
+
+/// 在下载映射里查图片的本地路径。
+///
+/// 除原样命中外，还兜底三种等价形式：
+/// - 反斜杠路径与 `files/` 相对前缀；
+/// - 去掉 fragment / 末尾斜杠后的规范 URL；
+/// - 微信图床同一张图的尺寸/追踪参数变体（`/0` 与 `/640?wxfrom=5#imgIndex=0`）。
+pub(crate) fn lookup_local_image(
+    dest: &str,
+    mapping: &HashMap<String, String>,
+) -> Option<String> {
+    if mapping.is_empty() {
+        return None;
+    }
+    if let Some(local) = mapping.get(dest) {
+        return Some(local.clone());
+    }
+    let normalized = dest.replace('\\', "/");
+    if let Some(local) = mapping.get(&normalized) {
+        return Some(local.clone());
+    }
+    if let Some(local) = normalized
+        .strip_prefix("files/")
+        .and_then(|rel| mapping.get(rel))
+    {
+        return Some(local.clone());
+    }
+    let canonical = normalize_url(Some(dest));
+    if !canonical.is_empty() {
+        if let Some(local) = mapping.get(&canonical) {
+            return Some(local.clone());
+        }
+    }
+    let stem = wechat_image_stem(dest)?;
+    mapping.iter().find_map(|(remote, local)| {
+        (wechat_image_stem(remote).as_deref() == Some(stem.as_str())).then(|| local.clone())
+    })
+}
+
 /// 相对 URL 按来源页解析；失败时原样返回。
 pub(crate) fn resolve_url(base: &str, value: &str) -> String {
     if let Ok(url) = Url::parse(value) {
@@ -174,18 +233,7 @@ fn rewrite_image_dests(line: &str, mapping: &HashMap<String, String>) -> String 
 }
 
 fn lookup_local(dest: &str, mapping: &HashMap<String, String>) -> Option<String> {
-    let direct = mapping.get(dest);
-    if let Some(local) = direct {
-        return Some(local.clone());
-    }
-    let normalized = dest.replace('\\', "/");
-    mapping
-        .get(&normalized)
-        .or_else(|| {
-            dest.strip_prefix("files/")
-                .and_then(|rel| mapping.get(rel))
-        })
-        .cloned()
+    lookup_local_image(dest, mapping)
 }
 
 /// 快照文件位于条目的 `files/` 目录内，`img src` 必须相对它解析，
@@ -209,13 +257,10 @@ pub(crate) fn sanitize_html(
             if element == "img" {
                 if attribute == "src" {
                     let resolved = resolve_url(&base, value);
-                    let normalized = normalize_url(Some(value));
-                    let local = map
-                        .get(value)
-                        .or_else(|| map.get(&resolved))
-                        .or_else(|| map.get(&normalized));
+                    let local = lookup_local_image(value, &map)
+                        .or_else(|| lookup_local_image(&resolved, &map));
                     if let Some(local) = local {
-                        return Some(Cow::Owned(snapshot_relative(local).to_string()));
+                        return Some(Cow::Owned(snapshot_relative(&local).to_string()));
                     }
                 } else if attribute == "srcset" || attribute == "sizes" {
                     return None;
@@ -2150,6 +2195,25 @@ mod tests {
         assert!(got.contains("[x](files/inline/a.png)"), "普通超链接不改：{got}");
         assert!(got.contains("![b](/lib/files/inline/b.png)"), "{got}");
         assert!(got.contains("```md\n![](files/inline/a.png)\n```"), "{got}");
+    }
+
+    #[test]
+    fn maps_wechat_cover_and_body_image_variants_to_one_local_file() {
+        let mut mapping = HashMap::new();
+        mapping.insert(
+            "https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png&wxfrom=5&wx_lazy=1".to_string(),
+            "files/inline/aaaa1111.png".to_string(),
+        );
+        let md = concat!(
+            "![封面](https://mmbiz.qpic.cn/mmbiz_png/abc/0?wx_fmt=png)\n\n",
+            "![正文](https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png&wxfrom=5&wx_lazy=1#imgIndex=0)\n\n",
+            "![别的图](https://mmbiz.qpic.cn/mmbiz_png/other/640?wx_fmt=png)\n"
+        );
+        let got = rewrite_markdown_urls(md, &mapping);
+        assert!(got.contains("![封面](files/inline/aaaa1111.png)"), "{got}");
+        assert!(got.contains("![正文](files/inline/aaaa1111.png)"), "{got}");
+        // 不同 token 不能被路径主干兜底误映射。
+        assert!(got.contains("![别的图](https://mmbiz.qpic.cn/mmbiz_png/other/640?wx_fmt=png)"), "{got}");
     }
 
     #[test]

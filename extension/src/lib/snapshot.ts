@@ -11,7 +11,7 @@
 
 import { upgradeImageUrl } from './imageFetch';
 import { SWEEP_OVERLAY_ATTR } from './snapshotSweep';
-import { sanitizeWechatSnapshot } from './sites/wechatSnapshot';
+import { isWechatUiAsset, sanitizeWechatSnapshot } from './sites/wechatSnapshot';
 import { isWechatUrl } from './sites/wechatUrl';
 
 export interface SnapshotDocument {
@@ -325,6 +325,9 @@ export function buildSnapshotDocument(
   const clone = doc.cloneNode(true) as Document;
   const blockedStylesheets: string[] = [];
   const composed = typeof options.bodyHtml === 'string';
+  // 微信页面样式表里带整套评论表情雪碧图（.we-emoji__*，128×128），
+  // 它们是隐藏 UI 装饰，不是文章配图：既不进下载清单，也不该占用 200 张名额。
+  const skipImage = isWechatSnapshotPage(pageUrl) ? isWechatUiAsset : () => false;
   // 克隆节点与活页面的对应关系：净化后只给仍保留的节点补算背景图。
   const liveByClone = new Map<Element, Element>();
   if (!composed) {
@@ -365,7 +368,9 @@ export function buildSnapshotDocument(
     cssBytes += text.length;
     cssParts.push(text);
     if (options.includeCssBackgrounds !== false) {
-      for (const url of backgroundUrls(text, base)) cssBackgroundImages.push(url);
+      for (const url of backgroundUrls(text, base)) {
+        if (!skipImage(url)) cssBackgroundImages.push(url);
+      }
     }
   };
   for (const sheet of Array.from(doc.styleSheets)) {
@@ -491,6 +496,10 @@ export function buildSnapshotDocument(
       const raw = absoluteUrl(lazySource(el), base);
       const resolved = raw ? upgradeImageUrl(raw) : null;
       if (!resolved) continue;
+      if (skipImage(resolved)) {
+        el.remove();
+        continue;
+      }
       if (resolved.startsWith('data:')) {
         if (resolved.startsWith('data:image/')) el.setAttribute('src', resolved);
         el.removeAttribute('srcset');
@@ -522,6 +531,10 @@ export function buildSnapshotDocument(
       const preferred = usingLive ? liveSrc : lazySource(live ?? el);
       const raw = absoluteUrl(preferred, base);
       const resolved = raw ? upgradeImageUrl(raw) : null;
+      if (skipImage(resolved ?? '')) {
+        el.remove();
+        continue;
+      }
       if (!resolved || resolved.startsWith('data:')) {
         if (resolved?.startsWith('data:image/')) {
           el.setAttribute('src', resolved);
@@ -571,7 +584,9 @@ export function buildSnapshotDocument(
     const style = el.getAttribute('style') ?? '';
     const rewritten = rewriteCssUrls(style, base);
     if (rewritten !== style) el.setAttribute('style', rewritten);
-    for (const url of elementBackgroundUrls(el, base)) extraImages.push(url);
+    for (const url of elementBackgroundUrls(el, base)) {
+      if (!skipImage(url)) extraImages.push(url);
+    }
   }
   // 活页面计算样式只补克隆里仍存在的节点（净化后已删的节点不再参与）。
   const view = doc.defaultView;
@@ -589,7 +604,9 @@ export function buildSnapshotDocument(
         if (computed.display === 'none' || computed.visibility === 'hidden') continue;
         const bg = computed.backgroundImage;
         if (!bg || bg === 'none') continue;
-        for (const url of backgroundUrls(`background-image:${bg}`, base)) extraImages.push(url);
+        for (const url of backgroundUrls(`background-image:${bg}`, base)) {
+          if (!skipImage(url)) extraImages.push(url);
+        }
       } catch {
         // 页面中途销毁节点时跳过，不让快照生成失败。
       }
@@ -603,6 +620,10 @@ export function buildSnapshotDocument(
     const raw = absoluteUrl(lazySource(el), base);
     const resolved = raw ? upgradeImageUrl(raw) : null;
     if (!resolved || resolved.startsWith('data:')) continue;
+    if (skipImage(resolved)) {
+      el.remove();
+      continue;
+    }
     el.setAttribute('src', resolved);
     el.removeAttribute('srcset');
     el.removeAttribute('sizes');
@@ -652,6 +673,7 @@ export function buildSnapshotDocument(
   for (const url of [...extraImages, ...cssBackgroundImages]) {
     const resolved = upgradeImageUrl(url);
     if (!resolved || /^(data:|blob:)/i.test(resolved) || seenImages.has(resolved)) continue;
+    if (skipImage(resolved)) continue;
     seenImages.add(resolved);
     images.push(resolved);
   }

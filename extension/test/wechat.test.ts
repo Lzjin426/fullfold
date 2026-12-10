@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanWechatUrl,
   isWechatUrl,
+  normalizeWechatImageUrl,
   wechatArticleKey,
   wechatArticleMeta,
   wechatIdentityMismatch,
@@ -393,6 +394,90 @@ describe('公众号排版器假标题', () => {
   });
 });
 
+describe('公众号非加粗大字小节标题', () => {
+  it('20px 非加粗短行还原为二级标题', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <p style="margin-top: 32px; margin-bottom: 16px;"><span style="font-size: 20px;">一、爬虫更新</span></p>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/PlainLargeTitle');
+    expect(content.markdown).toContain('## 一、爬虫更新');
+    expect(content.html).toContain('<h2>一、爬虫更新</h2>');
+  });
+
+  it('17px 加粗正文不升级为标题', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <p><span style="font-size: 17px; font-weight: 700;">这是一段加粗的普通正文</span></p>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/BoldBody');
+    expect(content.markdown).not.toContain('## 这是一段加粗的普通正文');
+    expect(content.html).not.toContain('<h2>这是一段加粗的普通正文</h2>');
+  });
+
+  it('20px 长句或带句号的正文不升级', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <p style="font-size: 20px;">这是一段很长的正文内容，不应该被改成标题，因为它还在继续说明问题</p>
+      <p style="font-size: 20px;">这句话以句号结尾。</p>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/LargeBody');
+    expect(content.markdown).not.toContain('## 这是一段很长的正文内容');
+    expect(content.markdown).not.toContain('## 这句话以句号结尾');
+    expect(content.html).not.toContain('<h2>这句话以句号结尾。</h2>');
+  });
+
+  it('img-title 24px 图注不升级', () => {
+    writePage(`<!doctype html><html><body><div id="js_content">
+      <p class="img-title" style="font-size: 24px;">海边日落</p>
+      <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+      <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+    </div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/ImgTitleLarge');
+    expect(content.markdown).not.toContain('## 海边日落');
+    expect(content.html).not.toContain('<h2>海边日落</h2>');
+  });
+});
+
+describe('公众号图片地址归一化', () => {
+  it('去掉 #imgIndex 锚点与 wxfrom / wx_lazy 追踪参数，保留 wx_fmt', () => {
+    expect(
+      normalizeWechatImageUrl(
+        'https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png&wxfrom=5&wx_lazy=1#imgIndex=0',
+      ),
+    ).toBe('https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png');
+    expect(
+      normalizeWechatImageUrl('https://mmbiz.qpic.cn/mmbiz_png/abc/0?wx_fmt=png&wxtype=webp'),
+    ).toBe('https://mmbiz.qpic.cn/mmbiz_png/abc/0?wx_fmt=png');
+    expect(normalizeWechatImageUrl('https://cdn.example.com/a.jpg?wxfrom=5#x')).toBe(
+      'https://cdn.example.com/a.jpg?wxfrom=5#x',
+    );
+  });
+
+  it('Markdown 与 inlineImages 使用同一份归一化地址（封面 /0 与正文 /640 同源变体）', () => {
+    writePage(`<!doctype html><html><head><meta charset="utf-8">
+      <title>图片归一化</title>
+      <meta property="og:image" content="https://mmbiz.qpic.cn/mmbiz_png/abc/0?wx_fmt=png&wxfrom=5">
+      </head><body><div id="img-content"><div id="js_article">
+      <h1 id="activity-name">图片归一化</h1><span id="js_name">测试公众号</span>
+      <div id="js_content">
+        <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+        <img data-src="https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png&wxfrom=5&wx_lazy=1#imgIndex=0" alt="正文图">
+        <p>这是正文第二段，继续补充足够长的文字用于稳定解析。</p>
+      </div></div></div></body></html>`);
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/NormalizeImage');
+    const meta = wechatArticleMeta(document, 'https://mp.weixin.qq.com/s/NormalizeImage');
+    const bodyUrl = 'https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png';
+    expect(meta.cover).toBe('https://mmbiz.qpic.cn/mmbiz_png/abc/0?wx_fmt=png');
+    expect(content.images).toEqual([bodyUrl]);
+    expect(content.markdown).toContain(`(${bodyUrl})`);
+    expect(content.markdown).not.toContain('wxfrom');
+    expect(content.markdown).not.toContain('imgIndex');
+  });
+});
+
 describe('公众号小绿书图片帖', () => {
   const PICTURE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>图片帖</title></head><body>
   <div id="img-content"><div id="js_article">
@@ -653,7 +738,7 @@ describe('小修回归', () => {
       ],
     };
     const post = wechatPicturePost(document, 'https://mp.weixin.qq.com/s/Esc', world);
-    expect(post.images).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/esc/0?wx_fmt=jpeg&wxfrom=5']);
+    expect(post.images).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/esc/0?wx_fmt=jpeg']);
     // 没有清单时 DOM 兜底，data: 背景图不算一张
     const dom = wechatPicturePost(document, 'https://mp.weixin.qq.com/s/Esc', null);
     expect(dom.images).toEqual(['https://mmbiz.qpic.cn/mmbiz_jpg/bg1/0?wx_fmt=jpeg']);
@@ -722,5 +807,23 @@ describe('公众号排版器假标题：B5 防误伤', () => {
     expect(content.markdown).not.toContain('## 海边日落');
     expect(content.markdown).not.toContain('## 数据来源说明');
     expect(content.markdown).toContain('## 内层大标题');
+  });
+});
+
+describe('公众号快照里的隐藏表情雪碧图', () => {
+  it('评论表情面板的 128×128 雪碧图不进入快照下载清单，正文配图照常保留', () => {
+    writePage(`<!doctype html><html><head><meta charset="utf-8">
+      <style>
+        .we-emoji__Smile { background-image: url("https://res.wx.qq.com/t/wx_fed/we-emoji/res/assets/Expression/Expression_1@2x.png"); }
+        .we-emoji__Grimace { background-image: url("https://res.wx.qq.com/t/wx_fed/we-emoji/res/assets/Expression/Expression_2@2x.png"); }
+      </style>
+      </head><body><div id="img-content"><div id="js_article"><div id="js_content">
+        <p>这是正文第一段，长度足够让提取器识别为文章内容。</p>
+        <img src="https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png" alt="正文图">
+      </div></div></div></body></html>`);
+    const snapshot = buildSnapshotDocument(document, 'https://mp.weixin.qq.com/s/EmojiSprite');
+    expect(snapshot.images).toContain('https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png');
+    expect(snapshot.images.some((url) => /Expression_\d+/.test(url))).toBe(false);
+    expect(snapshot.images.some((url) => url.includes('/we-emoji/'))).toBe(false);
   });
 });

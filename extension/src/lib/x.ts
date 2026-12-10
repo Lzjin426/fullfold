@@ -27,6 +27,25 @@ const X_HOSTS = new Set([
 ]);
 const X_MEDIA_HOSTS = new Set(['pbs.twimg.com', 'video.twimg.com']);
 const X_IMAGE_PATH_RE = /^\/(?:media|card_img|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)\//;
+/** 头像、表情、横幅与 UI 图标：即使从上游漏进图片清单，也绝不能进正文配图。 */
+const X_NON_CONTENT_PATH_RE = /^\/(?:profile_images|profile_banners|emoji|hashflags|icons?)\//i;
+
+/**
+ * 判断一个 X 图片地址是否属于头像 / UI 装饰而非正文配图。
+ * `pbs.twimg.com/media/` 正文配图、视频封面与 `card_img` 卡片图不受影响。
+ */
+export function isXNonContentImageUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw, 'https://x.com');
+    const host = url.hostname.toLowerCase();
+    // abs / ton 是 X 的界面资源 CDN，不承载推文配图。
+    if (host === 'abs.twimg.com' || host === 'ton.twimg.com') return true;
+    if (!host.endsWith('twimg.com')) return false;
+    return X_NON_CONTENT_PATH_RE.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
 const SHOW_MORE_TEXT_RE = /^(?:显示更多|展示更多|show\s+more|read\s+more)$/i;
 const NON_DETAIL_MESSAGE =
   '当前是 X 的列表页（首页 / 搜索 / 个人主页），请点进具体帖子或长文章后再剪藏，才能收齐正文与配图。';
@@ -214,10 +233,9 @@ function isTweetMediaImage(img: Element): boolean {
   } catch {
     return false;
   }
+  if (isXNonContentImageUrl(raw)) return false;
   if (!X_MEDIA_HOSTS.has(url.hostname)) return false;
   if (!X_IMAGE_PATH_RE.test(url.pathname)) return false;
-  if (url.pathname.startsWith('/profile_images/')) return false;
-  if (url.pathname.startsWith('/emoji/')) return false;
   return true;
 }
 
@@ -452,7 +470,8 @@ function parseLinkCard(article: Element, quoteRoot: Element | null, baseUrl: str
   const description = lines.filter((line) => line !== title && line !== domain).join(' ');
   const imageEl = root.querySelector('img');
   const rawImage = imageEl ? absolutize(imageEl.getAttribute('src'), baseUrl) : null;
-  const image = rawImage ? upgradeXImageUrl(rawImage) : null;
+  const image =
+    rawImage && !isXNonContentImageUrl(rawImage) ? upgradeXImageUrl(rawImage) : null;
   return { url: href, domain, title, description, image };
 }
 
@@ -918,6 +937,17 @@ function titleFromTweets(tweets: XTweet[], pageTitle: string): string {
   return fallback || 'X 推文';
 }
 
+/** 正文 Markdown 里残留的非内容图片（头像 / 表情）也一并删掉，绝不写进剪藏。 */
+function stripXNonContentImageMarkdown(markdown: string): string {
+  return markdown
+    .replace(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g, (match, url: string) =>
+      isXNonContentImageUrl(url) ? '' : match,
+    )
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function toExtracted(input: {
   title: string;
   author: string | null;
@@ -927,16 +957,20 @@ function toExtracted(input: {
   images: XImage[];
   meta: XMeta;
 }): ExtractedArticle {
-  const markdown = input.markdown.trim();
+  // 最终闸门：任何上游路径漏进来的头像 / UI 图标都不进入 Markdown 与下载清单。
+  const images = input.images.filter((image) => !isXNonContentImageUrl(image.url));
+  const markdown = stripXNonContentImageMarkdown(input.markdown);
   const plain = markdownToPlain(markdown);
-  const inlineImages = input.images.map((image) => image.url);
+  const inlineImages = images.map((image) => image.url);
+  const cover =
+    input.cover && !isXNonContentImageUrl(input.cover) ? input.cover : inlineImages[0] ?? null;
   return {
     title: input.title,
     author: input.author,
     published_at: input.publishedAt,
     excerpt: plain.slice(0, 200) || null,
     site: 'x.com',
-    cover: input.cover ?? inlineImages[0] ?? null,
+    cover,
     markdown,
     // 静态 Markdown 结果不写正文 HTML：桌面端「网页快照」由活页面链路生成的
     // `snapshotHtml`（主栏切片 + CSSOM）提供；这里留空，避免后台把 Markdown

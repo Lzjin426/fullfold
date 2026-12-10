@@ -6,13 +6,13 @@
  * - 长文：`#js_content` 干净 Markdown + 全套高清正文图 + 高保真离线快照（html）；
  * - 小绿书（`item_show_type === 8`）：主世界 `picture_page_info_list` 保序取全套高清图，
  *   DOM 兜底，不生成空白快照；
- * - 图片统一走 `imageFetch.upgradeImageUrl`：只在有明确 `wx_fmt` 时去掉强制 webp，
- *   正文、快照与下载映射共用同一地址，失败可回退原始压缩地址。
+ * - 图片统一走 `normalizeWechatImageUrl`：去掉锚点与追踪参数、只在有明确 `wx_fmt` 时
+ *   去掉强制 webp；正文 Markdown、inlineImages 与下载映射共用同一地址，失败可回退原始压缩地址。
  */
 import Defuddle from 'defuddle/full';
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
-import { upgradeImageUrl } from '../imageFetch';
+import { isWechatImageHost, upgradeImageUrl } from '../imageFetch';
 import { buildSnapshotDocument } from '../snapshot';
 import { unhideWechatContainer } from './wechatSnapshot';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
@@ -25,6 +25,41 @@ export { isWechatUrl };
 
 const LAZY_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-backsrc', 'data-lazy-src'];
 const PLACEHOLDER_SRC_RE = /^(data:image\/(svg|gif)|about:blank)/i;
+
+/** 微信图片的一次性追踪参数：同一张图在封面/正文里形式不同，留着会让去重与本地映射失配。 */
+const WECHAT_IMAGE_TRACKING_PARAMS = ['wxfrom', 'wx_lazy', 'wxtype', 'from'];
+
+/**
+ * 微信图片地址归一化：去掉 `#imgIndex=0` 锚点与 `wxfrom` / `wx_lazy` 等追踪参数，
+ * 保留 `wx_fmt`（决定服务端返回格式）与签名参数。封面、正文 Markdown 与
+ * inlineImages 共用同一形式，桌面端才能把同一张图的 `/0` 与 `/640` 变体
+ * 映射到同一个本地文件。
+ */
+export function normalizeWechatImageUrl(raw: string): string {
+  const upgraded = upgradeImageUrl(raw);
+  try {
+    const url = new URL(upgraded.startsWith('//') ? `https:${upgraded}` : upgraded);
+    if (!isWechatImageHost(url.hostname)) return upgraded;
+    url.hash = '';
+    for (const key of WECHAT_IMAGE_TRACKING_PARAMS) url.searchParams.delete(key);
+    return url.href;
+  } catch {
+    return upgraded;
+  }
+}
+
+/** 活页面正文的实际字号；取不到（后台页 / jsdom）时返回 0，退回固定字号阈值。 */
+function liveWechatBodyFontSize(doc: Document): number {
+  const content = doc.querySelector('#js_content');
+  const view = doc.defaultView;
+  if (!content || !view) return 0;
+  try {
+    const size = Number.parseFloat(view.getComputedStyle(content).fontSize);
+    return Number.isFinite(size) && size > 0 ? size : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /** 底部推广 / 评论 / 赞赏 / 二维码 / 推荐阅读等与正文无关的区块。 */
 const NOISE_SELECTORS = [
@@ -287,7 +322,7 @@ export function wechatArticleMeta(
     metaContent(doc, 'meta[property="og:image"]') ||
     (doc.querySelector('#js_content img[data-src], #js_content img')?.getAttribute('data-src') ?? '') ||
     '';
-  const cover = coverRaw ? upgradeImageUrl(absoluteUrl(coverRaw, baseOf(doc, pageUrl))) : null;
+  const cover = coverRaw ? normalizeWechatImageUrl(absoluteUrl(coverRaw, baseOf(doc, pageUrl))) : null;
   return {
     title: title || '微信公众号文章',
     account,
@@ -308,7 +343,7 @@ function pictureList(mainWorld?: Record<string, unknown> | null): string[] {
     if (!item) continue;
     const url = item.cdn_url ?? item.cdnUrl ?? item.url ?? item.src ?? item.thumb_url;
     // 主世界拿到的链接偶尔是 `&amp;` 转义文本，先还原再升级。
-    if (typeof url === 'string' && url.trim()) out.push(upgradeImageUrl(url.trim().replace(/&amp;/g, '&')));
+    if (typeof url === 'string' && url.trim()) out.push(normalizeWechatImageUrl(url.trim().replace(/&amp;/g, '&')));
   }
   return dedupe(out);
 }
@@ -332,7 +367,7 @@ function backgroundImageUrls(el: Element, base: string): string[] {
     const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
     if (!raw || PLACEHOLDER_SRC_RE.test(raw) || raw.startsWith('data:')) continue;
     const resolved = absoluteUrl(raw, base);
-    if (resolved && !resolved.startsWith('data:')) out.push(upgradeImageUrl(resolved));
+    if (resolved && !resolved.startsWith('data:')) out.push(normalizeWechatImageUrl(resolved));
   }
   return out;
 }
@@ -365,7 +400,7 @@ function domPictureImages(doc: Document, pageUrl: string): string[] {
         img.getAttribute('data-original') ||
         img.getAttribute('src') ||
         '';
-      if (raw && !PLACEHOLDER_SRC_RE.test(raw)) out.push(upgradeImageUrl(absoluteUrl(raw, base)));
+      if (raw && !PLACEHOLDER_SRC_RE.test(raw)) out.push(normalizeWechatImageUrl(absoluteUrl(raw, base)));
     }
     for (const url of backgroundImageUrls(el, base)) out.push(url);
   }
@@ -454,7 +489,7 @@ function hydrateImages(root: Element, base: string): void {
     const height = Number(img.getAttribute('data-h') ?? 0);
     if (width > 0) img.setAttribute('width', String(width));
     if (height > 0) img.setAttribute('height', String(height));
-    img.setAttribute('src', upgradeImageUrl(chosen));
+    img.setAttribute('src', normalizeWechatImageUrl(chosen));
     for (const attr of LAZY_ATTRS) img.removeAttribute(attr);
     for (const attr of ['srcset', 'sizes', 'loading', 'data-ratio', 'data-w', 'data-h', 'data-type']) {
       img.removeAttribute(attr);
@@ -546,7 +581,7 @@ function replaceMediaCards(root: Element, pageUrl: string): void {
     link.setAttribute('href', pageUrl);
     link.textContent = '在原网页查看';
     card.appendChild(link);
-    const cover = coverRaw ? upgradeImageUrl(absoluteUrl(coverRaw, pageUrl)) : '';
+    const cover = coverRaw ? normalizeWechatImageUrl(absoluteUrl(coverRaw, pageUrl)) : '';
     if (cover && !cover.startsWith('data:')) {
       const figure = doc.createElement('p');
       const img = doc.createElement('img');
@@ -687,7 +722,7 @@ function siblingsOwnContainer(first: Element, second: Element): boolean {
  * 表格、双列数据卡与既有正规标题一律不动。
  * 返回实际还原数量，便于单测与后续排查。
  */
-export function restoreWechatFakeHeadings(content: Element): number {
+export function restoreWechatFakeHeadings(content: Element, bodySize = 0): number {
   const doc = content.ownerDocument;
   if (!doc) return 0;
   let restored = 0;
@@ -745,7 +780,13 @@ export function restoreWechatFakeHeadings(content: Element): number {
       /font-weight\s*:\s*(?:bold|[6-9]00)/.test(style) ||
       /font-weight\s*:\s*(?:bold|[6-9]00)/.test(innerStyle) ||
       Boolean(el.querySelector('strong,b'));
-    if (!hasFakeHeadingHint(el) && !(fontSize >= 18 && bold)) continue;
+    // 正文 17px 左右的公众号里，20px 已明显是大字标题；排版器带正规标题类名时
+    // 不受字号限制。18px 仍要求加粗，避免普通大号正文被误升级。
+    const sizable =
+      fontSize >= 20 ||
+      (fontSize >= 18 && bold) ||
+      (bodySize > 0 && fontSize >= bodySize * 1.15);
+    if (!hasFakeHeadingHint(el) && !sizable) continue;
     // 纯单行文本：不要 innerHTML/<br>，否则标题会被拆成多行。
     el.replaceWith(makeWechatHeading(doc, value));
     restored += 1;
@@ -765,7 +806,7 @@ export function wechatLongContent(doc: Document, pageUrl: string): WechatLongCon
   unhideWechatElement(content);
   removeNoise(content);
   stripCodeLineNumbers(content);
-  restoreWechatFakeHeadings(content);
+  restoreWechatFakeHeadings(content, liveWechatBodyFontSize(doc));
   hydrateImages(content, base);
   replaceMediaCards(content, cleanWechatUrl(pageUrl));
 
@@ -889,7 +930,11 @@ function renderLongArticle(
   snapshotHtml: string,
   snapshotImages: string[],
 ): ExtractedArticle {
-  const inlineImages = dedupe([...content.images, ...snapshotImages]);
+  // 快照图也用同一套地址归一化，避免正文图与快照图仅因追踪参数不同被下载两次。
+  const inlineImages = dedupe([
+    ...content.images,
+    ...snapshotImages.map(normalizeWechatImageUrl),
+  ]);
   return {
     title: meta.title,
     author: meta.author,
@@ -926,7 +971,7 @@ function collectContentImages(doc: Document, pageUrl: string): string[] {
       break;
     }
     if (!chosen || chosen.startsWith('data:')) continue;
-    out.push(upgradeImageUrl(chosen));
+    out.push(normalizeWechatImageUrl(chosen));
   }
   return dedupe(out);
 }
