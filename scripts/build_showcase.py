@@ -509,13 +509,15 @@ def run_windows(args) -> None:
     appdata = tmp_dir / "appdata"
     localappdata = tmp_dir / "localappdata"
     logdir = tmp_dir / "logs"
-    (appdata / "fullfold").mkdir(parents=True, exist_ok=True)
     localappdata.mkdir(parents=True, exist_ok=True)
     logdir.mkdir(parents=True, exist_ok=True)
     # 关键：只写隔离的临时 settings，显式开启真实毛玻璃；绝不读写用户真实配置。
-    (appdata / "fullfold" / "settings.json").write_text(
-        '{"translucent_glass":true}', encoding="utf-8"
-    )
+    # 同时写入正式版与开发版目录：release 二进制读 `fullfold`，debug 二进制读 `fullfold-dev`。
+    for app_dir in ("fullfold", "fullfold-dev"):
+        (appdata / app_dir).mkdir(parents=True, exist_ok=True)
+        (appdata / app_dir / "settings.json").write_text(
+            '{"translucent_glass":true}', encoding="utf-8"
+        )
 
     backdrop_proc: subprocess.Popen[str] | None = None
     try:

@@ -430,6 +430,8 @@ pub(crate) fn trace(message: impl AsRef<str>) {
 }
 
 /// 视频 WebView 数据目录：必须可写（与网页快照的 `webview2` 隔离）。
+///
+/// 目录名跟随身份：正式版 `fullfold`、开发版 `fullfold-dev`。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[allow(dead_code)]
 pub(crate) fn user_data_dir() -> Option<PathBuf> {
@@ -442,7 +444,9 @@ pub(crate) fn user_data_dir() -> Option<PathBuf> {
     let name = "webview2-video";
     #[cfg(target_os = "macos")]
     let name = "webview-video";
-    let dir = base.join("fullfold").join(name);
+    let dir = base
+        .join(crate::edition::current().app_dir())
+        .join(name);
     std::fs::create_dir_all(&dir).ok()?;
     let probe = dir.join(".writable-probe");
     std::fs::write(&probe, b"ok").ok()?;

@@ -299,7 +299,7 @@ def guard_snapshot() -> dict:
         else Path.home() / "Library" / "Application Support"
     )
     out = {}
-    for sub in ("fullfold", "tuxia"):
+    for sub in ("fullfold", "fullfold-dev", "tuxia"):
         d = base_dir / sub
         files = {}
         if d.is_dir():
@@ -600,30 +600,31 @@ def start_app(bin_path: Path, lib: Path, appdata: Path, localappdata: Path, log_
 
 
 def write_settings(appdata: Path, space: str) -> None:
-    d = (
-        appdata / "fullfold"
-        if IS_WIN
-        else appdata / "Library" / "Application Support" / "fullfold"
+    body = json.dumps(
+        {
+            "recent": [],
+            "last": None,
+            "theme": "light",
+            "space": space,
+            "view_mode": "waterfall",
+            "tile_scale": 215,
+            "reader_font_size": 15,
+            "reader_line_height": 175,
+            "reader_width": "medium",
+            "sidebar_width": 224,
+            "clip_feed_width": 336,
+        }
     )
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "settings.json").write_text(
-        json.dumps(
-            {
-                "recent": [],
-                "last": None,
-                "theme": "light",
-                "space": space,
-                "view_mode": "waterfall",
-                "tile_scale": 215,
-                "reader_font_size": 15,
-                "reader_line_height": 175,
-                "reader_width": "medium",
-                "sidebar_width": 224,
-                "clip_feed_width": 336,
-            }
-        ),
-        encoding="utf-8",
-    )
+    # 隔离配置同时写正式版与开发版目录：无论 release 产物是哪种身份都能读到，
+    # 也保证基准进程不会碰用户真实配置（目录都在证据目录内）。
+    for sub in ("fullfold", "fullfold-dev"):
+        d = (
+            appdata / sub
+            if IS_WIN
+            else appdata / "Library" / "Application Support" / sub
+        )
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "settings.json").write_text(body, encoding="utf-8")
 
 
 def terminate_pid(proc: subprocess.Popen) -> None:

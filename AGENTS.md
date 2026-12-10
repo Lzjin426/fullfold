@@ -29,6 +29,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」桌面应用：Rust/
 - 禁止硬编码本机路径（个人临时目录等）、个人用户名、API Key、token、私钥与私人协作链接（飞书 / Notion 等）。
 - 测试与示例一律用匿名占位（`alice`、`bob`、`example`）；临时目录用 `std::env::temp_dir()` 或系统通用目录，不要写死盘符。
 - 禁止读写用户真实图库与正式设置目录（`%APPDATA%\fullfold`、`~/Library/Application Support/fullfold`、`~/.config/fullfold`）。
+  开发版（`Fullfold Dev`）固定使用独立的 `fullfold-dev` 配置与日志目录，绝不读写正式版的设置、`last`/`recent` 或真实图库；正式版路径保持不变。
   测试、基准与手工验证必须把 `APPDATA` / `LOCALAPPDATA` / `HOME` 指向隔离目录。
 - 任何真实用户数据、截图、日志、证据都不进 git。
 
@@ -83,7 +84,7 @@ python tools/perf/run.py --mode full    # 10,000 条完整基准，约 4 分钟
 - GPUI 的 `overflow_hidden()` 只按矩形裁剪，不裁圆角：圆角容器内贴边子层不要写冗余 `.bg()`；异底色或铺满的 `img()` 用 `palette::inner_border_radius(outer, border)` 配 `rounded_t/b/l/r`，自定义输入壳加 `.appearance(false)`；漏配会被 `scripts/hygiene.py` 拦下。
 - 本地桥的载荷限额在 `crates/bridge/src/lib.rs`、`crates/core/src/capture.rs`、`extension/src/lib/payload.ts` 三处同步，测试假桥 `extension/test/mock-bridge.mjs` 也镜像同一组值；改一处必须同步全部并跑 `python scripts/payload_limits.py`（`check.py` 已接入，漏改即报红）。
 - 离线快照：扩展负责保留完整文档与样式表；核心 `snapshot::sanitize` 只剔除脚本/事件属性/危险协议，保留 `<head>`、`<style>`、类名与行内样式。不要退回 ammonia 白名单重建整页。
-- 日志：应用启动最早阶段调用 `logging::install()`；Windows 日志在 `%LOCALAPPDATA%\fullfold\logs\fullfold.log`，panic 会先落盘再交给默认钩子。测试用 `FULLFOLD_LOG_DIR` 隔离。
+- 日志：应用启动最早阶段调用 `logging::install()`；Windows 正式版日志在 `%LOCALAPPDATA%\fullfold\logs\fullfold.log`（开发版为 `%LOCALAPPDATA%\fullfold-dev\logs\fullfold.log`），panic 会先落盘再交给默认钩子。测试用 `FULLFOLD_LOG_DIR` 隔离。
 - 不要在用户目录写测试数据；基准与手工验证都在系统临时目录下的 `fullfold-evidence/` 等仓库外目录进行，证据不入 git。
 
 ## 双设备协同与发版门禁

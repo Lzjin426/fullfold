@@ -6,9 +6,9 @@
 //!
 //! 目录约定：
 //! - `FULLFOLD_LOG_DIR` 显式覆盖（测试隔离用），优先级最高；
-//! - Windows：`%LOCALAPPDATA%\fullfold\logs`；
-//! - macOS：`~/Library/Logs/fullfold`；
-//! - Linux/其它 Unix：`$XDG_STATE_HOME/fullfold/logs`，缺省 `~/.local/state/fullfold/logs`。
+//! - Windows：正式版 `%LOCALAPPDATA%\fullfold\logs`，开发版 `%LOCALAPPDATA%\fullfold-dev\logs`；
+//! - macOS：正式版 `~/Library/Logs/fullfold`，开发版 `~/Library/Logs/fullfold-dev`；
+//! - Linux/其它 Unix：`$XDG_STATE_HOME/<目录名>/logs`，缺省 `~/.local/state/<目录名>/logs`。
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -71,6 +71,7 @@ pub(crate) fn resolve_dir(explicit: Option<OsString>) -> PathBuf {
     };
     default_dir_for(
         target,
+        crate::edition::current().app_dir(),
         std::env::var_os("LOCALAPPDATA"),
         std::env::var_os("HOME"),
         std::env::var_os("XDG_STATE_HOME"),
@@ -86,8 +87,12 @@ enum Target {
 }
 
 /// 与平台无关的目录推导，便于单测覆盖三种系统。
+///
+/// `app_dir` 由身份决定（正式版 `fullfold`、开发版 `fullfold-dev`），
+/// 保证两种版本各自写日志、互不覆盖。
 fn default_dir_for(
     target: Target,
+    app_dir: &str,
     local_appdata: Option<OsString>,
     home: Option<OsString>,
     xdg_state_home: Option<OsString>,
@@ -102,17 +107,17 @@ fn default_dir_for(
                 .map(PathBuf::from)
                 .or_else(|| home_path.map(|home| home.join("AppData").join("Local")))
                 .unwrap_or_else(|| temp.join("fullfold"));
-            base.join("fullfold").join("logs")
+            base.join(app_dir).join("logs")
         }
         Target::MacOs => home_path
-            .map(|home| home.join("Library").join("Logs").join("fullfold"))
-            .unwrap_or_else(|| temp.join("fullfold-logs")),
+            .map(|home| home.join("Library").join("Logs").join(app_dir))
+            .unwrap_or_else(|| temp.join(format!("{app_dir}-logs"))),
         Target::Linux => {
             let base = xdg_state_home
                 .map(PathBuf::from)
                 .or_else(|| home_path.map(|home| home.join(".local").join("state")))
-                .unwrap_or_else(|| temp.join("fullfold-state"));
-            base.join("fullfold").join("logs")
+                .unwrap_or_else(|| temp.join(format!("{app_dir}-state")));
+            base.join(app_dir).join("logs")
         }
     }
 }
@@ -238,6 +243,7 @@ mod tests {
         let temp = PathBuf::from("T:/tmp");
         let win = super::default_dir_for(
             super::Target::Windows,
+            "fullfold",
             Some(OsString::from("C:/Users/x/AppData/Local")),
             Some(OsString::from("C:/Users/x")),
             None,
@@ -250,6 +256,7 @@ mod tests {
 
         let mac = super::default_dir_for(
             super::Target::MacOs,
+            "fullfold",
             None,
             Some(OsString::from("/Users/x")),
             None,
@@ -259,6 +266,7 @@ mod tests {
 
         let linux = super::default_dir_for(
             super::Target::Linux,
+            "fullfold",
             None,
             Some(OsString::from("/home/x")),
             Some(OsString::from("/home/x/.state")),
@@ -266,12 +274,20 @@ mod tests {
         );
         assert_eq!(linux, PathBuf::from("/home/x/.state/fullfold/logs"));
 
-        let fallback = super::default_dir_for(super::Target::Linux, None, None, None, temp.clone());
+        let fallback = super::default_dir_for(
+            super::Target::Linux,
+            "fullfold",
+            None,
+            None,
+            None,
+            temp.clone(),
+        );
         assert!(fallback.ends_with("fullfold/logs"));
 
         // 空字符串环境变量按未设置处理，不能生成相对路径。
         let win_empty = super::default_dir_for(
             super::Target::Windows,
+            "fullfold",
             Some(OsString::new()),
             Some(OsString::from("C:/Users/x")),
             None,
@@ -283,12 +299,50 @@ mod tests {
         );
         let linux_empty = super::default_dir_for(
             super::Target::Linux,
+            "fullfold",
             None,
             Some(OsString::from("/home/x")),
             Some(OsString::new()),
             temp,
         );
         assert_eq!(linux_empty, PathBuf::from("/home/x/.local/state/fullfold/logs"));
+    }
+
+    #[test]
+    fn dev_logs_use_an_isolated_directory() {
+        let temp = PathBuf::from("T:/tmp");
+        let win = super::default_dir_for(
+            super::Target::Windows,
+            "fullfold-dev",
+            Some(OsString::from("C:/Users/x/AppData/Local")),
+            Some(OsString::from("C:/Users/x")),
+            None,
+            temp.clone(),
+        );
+        assert_eq!(
+            win,
+            PathBuf::from("C:/Users/x/AppData/Local/fullfold-dev/logs")
+        );
+
+        let mac = super::default_dir_for(
+            super::Target::MacOs,
+            "fullfold-dev",
+            None,
+            Some(OsString::from("/Users/x")),
+            None,
+            temp.clone(),
+        );
+        assert_eq!(mac, PathBuf::from("/Users/x/Library/Logs/fullfold-dev"));
+
+        let linux = super::default_dir_for(
+            super::Target::Linux,
+            "fullfold-dev",
+            None,
+            Some(OsString::from("/home/x")),
+            Some(OsString::from("/home/x/.state")),
+            temp,
+        );
+        assert_eq!(linux, PathBuf::from("/home/x/.state/fullfold-dev/logs"));
     }
 
     #[test]

@@ -8,11 +8,13 @@
 //! 显式设置 `FULLFOLD_DEV_EDITION=0`，因此 dist/release 产物永远是正式版身份。
 //!
 //! 运行期同名环境变量只能把**开发版构建**切回正式版身份（`0/false/release`），方便在
-//! 同一个二进制里核对正式版界面；正式版构建的身份不能被环境变量翻转。它只影响窗口/系统
-//! 身份、本地桥端口与自动更新，不影响数据位置。
+//! 同一个二进制里核对正式版界面；正式版构建的身份不能被环境变量翻转。它决定窗口/系统
+//! 身份、本地桥端口、自动更新，以及配置、日志与本地数据的目录名。
 //!
-//! **刻意不做的事：开发版与正式版共用同一份设置目录与图库。** 用户手开 Fullfold Dev
-//! 时看到的仍是同一批剪藏；只有自动化测试显式设置隔离环境变量时才会分开。
+//! **数据隔离：开发版使用独立的 `fullfold-dev` 目录，正式版保持 `fullfold` 不变。**
+//! 开发版首次启动读不到正式版的 `last`/`recent`，因此不会自动打开正式版的真实图库；
+//! `FULLFOLD_DEMO_LIB`、`FULLFOLD_LOG_DIR` 等显式环境变量仍然优先。正式版的目录与
+//! 老用户升级路径完全不变。
 
 use fullfold_bridge::{
     DEV_PORT_RANGE_END, DEV_PORT_RANGE_START, PORT_RANGE_END, PORT_RANGE_START,
@@ -80,9 +82,15 @@ impl Edition {
         self.is_dev()
     }
 
-    /// 设置目录名。两种身份**共用** `fullfold`，开发版不隔离配置与图库。
-    pub const fn settings_dir(self) -> &'static str {
-        "fullfold"
+    /// 配置、日志与本地数据（含 WebView 缓存）的目录名。
+    ///
+    /// 正式版沿用历史路径 `fullfold`，老用户升级不受影响；开发版用同级的
+    /// `fullfold-dev`，绝不读写正式版的设置、日志与真实图库记录。
+    pub const fn app_dir(self) -> &'static str {
+        match self {
+            Edition::Release => "fullfold",
+            Edition::Dev => "fullfold-dev",
+        }
     }
 
     /// 日志里的短标签。
@@ -195,10 +203,16 @@ mod tests {
     }
 
     #[test]
-    fn dev_and_release_share_settings_and_library() {
-        // 用户明确要求：开发版与正式版共用配置目录与图库，只有身份/端口/更新策略不同。
-        assert_eq!(Edition::Dev.settings_dir(), Edition::Release.settings_dir());
-        assert_eq!(Edition::Dev.settings_dir(), "fullfold");
+    fn dev_and_release_use_isolated_data_dirs() {
+        // 正式版目录是历史路径，必须原样保留；开发版用独立的兄弟目录。
+        assert_eq!(Edition::Release.app_dir(), "fullfold");
+        assert_eq!(Edition::Dev.app_dir(), "fullfold-dev");
+        // 不能用 `fullfold/dev` 这类嵌套目录：开发版数据不能落在正式版目录里面。
+        assert!(
+            !std::path::Path::new(Edition::Dev.app_dir())
+                .starts_with(Edition::Release.app_dir()),
+            "开发版目录必须是正式版目录的兄弟，而不是子目录"
+        );
     }
 
     #[test]

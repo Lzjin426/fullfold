@@ -1,9 +1,12 @@
 //! 应用设置：最近库列表、上次图库及界面偏好（主题/视图/缩略图密度），跨平台持久化。
 //!
-//! 存储位置：
-//! - macOS:   `~/Library/Application Support/tuxia/settings.json`
-//! - Windows: `%APPDATA%\tuxia\settings.json`
-//! - Linux:   `$XDG_CONFIG_HOME/tuxia/settings.json`（回退 `~/.config/tuxia/settings.json`）
+//! 存储位置（正式版，路径保持不变）：
+//! - macOS:   `~/Library/Application Support/fullfold/settings.json`
+//! - Windows: `%APPDATA%\fullfold\settings.json`
+//! - Linux:   `$XDG_CONFIG_HOME/fullfold/settings.json`（回退 `~/.config/fullfold/settings.json`）
+//!
+//! 开发版（Fullfold Dev）改用独立的 `fullfold-dev` 目录：首次启动没有 `last`/`recent`，
+//! 不会自动打开正式版的真实图库。旧 `tuxia` 目录只对正式版做一次性迁移。
 
 use std::fs;
 use std::io::Write;
@@ -122,18 +125,30 @@ fn path_for(app_dir: &str) -> Option<PathBuf> {
 }
 
 fn path() -> Option<PathBuf> {
-    // 开发版与正式版共用同一份设置（用户明确要求）；身份只决定目录名之外的东西。
-    path_for(crate::edition::current().settings_dir())
+    // 目录名由身份决定：正式版 `fullfold`，开发版 `fullfold-dev`。
+    path_for(crate::edition::current().app_dir())
+}
+
+/// 旧 `tuxia` 设置只在正式版做一次性迁移。
+///
+/// 开发版绝不能借迁移之名读到正式版的 `last`/`recent`，否则又会自动打开真实图库。
+fn legacy_path(edition: crate::edition::Edition) -> Option<PathBuf> {
+    if edition == crate::edition::Edition::Release {
+        path_for("tuxia")
+    } else {
+        None
+    }
 }
 
 pub fn load() -> Settings {
-    if let Some(p) = path() {
+    let edition = crate::edition::current();
+    if let Some(p) = path_for(edition.app_dir()) {
         if p.is_file() {
             return load_from(&p);
         }
     }
-    // 兼容从旧配置目录迁移，不丢失上次打开的库与偏好。
-    if let Some(legacy) = path_for("tuxia") {
+    // 兼容从旧配置目录迁移，不丢失上次打开的库与偏好；开发版不做迁移。
+    if let Some(legacy) = legacy_path(edition) {
         if legacy.is_file() {
             return load_from(&legacy);
         }
@@ -457,17 +472,45 @@ mod tests {
     #[test]
     fn config_path_is_resolved_on_current_platform() {
         let p = path().expect("当前平台应能解析出 settings.json 路径");
-        assert!(p.ends_with("fullfold/settings.json") || p.ends_with("fullfold\\settings.json"));
+        let dir = crate::edition::current().app_dir();
+        assert!(
+            p.ends_with(format!("{dir}/settings.json"))
+                || p.ends_with(format!("{dir}\\settings.json")),
+            "settings.json 必须落在当前身份的目录下：{}",
+            p.display()
+        );
     }
 
     #[test]
-    fn dev_and_release_resolve_the_same_settings_file() {
+    fn dev_and_release_resolve_different_settings_files() {
         use crate::edition::Edition;
-        // 开发版不隔离配置：两种身份必须算出同一个 settings.json。
-        assert_eq!(
-            path_for(Edition::Dev.settings_dir()),
-            path_for(Edition::Release.settings_dir())
+        let dev = path_for(Edition::Dev.app_dir()).expect("开发版应能解析设置路径");
+        let release = path_for(Edition::Release.app_dir()).expect("正式版应能解析设置路径");
+        // 开发版与正式版必须是两个文件，绝不共用配置或图库记录。
+        assert_ne!(dev, release);
+        assert!(
+            dev.ends_with("fullfold-dev/settings.json")
+                || dev.ends_with("fullfold-dev\\settings.json")
         );
+        assert!(
+            release.ends_with("fullfold/settings.json")
+                || release.ends_with("fullfold\\settings.json")
+        );
+        // 两个目录必须是兄弟：开发版不能嵌在正式版目录里。
+        assert_ne!(dev.parent(), release.parent());
+        assert!(!dev.starts_with(release.parent().expect("正式版目录应存在")));
+    }
+
+    #[test]
+    fn legacy_tuxia_config_is_only_read_by_release() {
+        use crate::edition::Edition;
+        // 正式版继续从旧 `tuxia` 目录迁移；开发版必须从空白配置起步。
+        let legacy = legacy_path(Edition::Release).expect("正式版应保留旧目录迁移");
+        assert!(
+            legacy.ends_with("tuxia/settings.json")
+                || legacy.ends_with("tuxia\\settings.json")
+        );
+        assert_eq!(legacy_path(Edition::Dev), None, "开发版不得读取正式版旧配置");
     }
 
     #[test]

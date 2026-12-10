@@ -9,7 +9,8 @@
 //! - **Windows 上 `build_as_child` 会同步泵送 Win32 消息**，绝不能在持有 GPUI
 //!   `App` 借用时调用：宿主只记录「待创建」，真正的创建在 `cx.spawn` 的任务里、
 //!   位于 `this.update(...)` 之外完成，完成后再挂回 `AppView`。
-//! - WebView2 的 `WebContext` 显式指向可写目录（`%LOCALAPPDATA%\fullfold\webview2`），
+//! - WebView2 的 `WebContext` 显式指向可写目录（`%LOCALAPPDATA%\fullfold\webview2`，
+//!   开发版为 `%LOCALAPPDATA%\fullfold-dev\webview2`），
 //!   绝不写到只读的安装目录。
 //!
 //! Linux 未装 `webkit2gtk`，整段编译成安全空桩：`supported()` 返回 false，
@@ -661,6 +662,9 @@ mod platform {
     }
 
     /// WebView 数据目录：必须在可写位置，绝不落在只读的 exe 同级目录。
+    ///
+    /// 目录名跟随身份：正式版 `fullfold`、开发版 `fullfold-dev`，避免开发版
+    /// 复用（并写脏）正式版的 WebView 缓存。
     pub(crate) fn user_data_dir() -> Option<PathBuf> {
         #[cfg(target_os = "windows")]
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
@@ -672,7 +676,9 @@ mod platform {
         let name = "webview2";
         #[cfg(target_os = "macos")]
         let name = "webview";
-        let dir = base.join("fullfold").join(name);
+        let dir = base
+            .join(crate::edition::current().app_dir())
+            .join(name);
         std::fs::create_dir_all(&dir).ok()?;
         // 可写性自检：目录存在但只读（如受管机器）时也要走降级页。
         let probe = dir.join(".writable-probe");

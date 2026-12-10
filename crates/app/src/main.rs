@@ -6622,7 +6622,8 @@ fn main() {
     // 最早阶段落盘日志：Windows GUI 子系统没有控制台，闪退只能靠这里留痕。
     logging::install();
     boot_perf::start();
-    // 开发版 / 正式版身份：只影响名称、系统标识、端口段与自动更新，不隔离配置与图库。
+    // 开发版 / 正式版身份：影响名称、系统标识、端口段、自动更新，以及配置/日志目录
+    // （正式版 `fullfold` 不变，开发版 `fullfold-dev` 完全隔离）。
     let edition = edition::current();
     // 窗口创建前应用持久化的「透明玻璃效果」，决定初始 WindowBackgroundAppearance。
     let boot_settings = settings::load();

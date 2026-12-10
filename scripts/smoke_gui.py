@@ -166,7 +166,7 @@ def user_settings_snapshot() -> dict:
     else:
         base = Path.home() / "Library" / "Application Support"
     out: dict = {}
-    for sub in ("fullfold", "tuxia"):
+    for sub in ("fullfold", "fullfold-dev", "tuxia"):
         d = base / sub
         files = {}
         if d.is_dir():

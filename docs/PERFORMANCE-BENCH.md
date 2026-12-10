@@ -46,7 +46,7 @@
 
 ### 环境隔离
 
-GUI 场景通过 `FULLFOLD_DEMO_LIB` 打开合成库，并把 `APPDATA` / `LOCALAPPDATA` 指向证据目录内的隔离配置；只终止脚本自己启动的 PID。运行前后对真实 `%APPDATA%\fullfold`、`%APPDATA%\tuxia` 做文件哈希与时间戳快照，`env-guard-before.json` 与 `env-guard-after.json` 完全一致（含 241 + 1 个文件）。
+GUI 场景通过 `FULLFOLD_DEMO_LIB` 打开合成库，并把 `APPDATA` / `LOCALAPPDATA` 指向证据目录内的隔离配置；只终止脚本自己启动的 PID。运行前后对真实 `%APPDATA%\fullfold`、`%APPDATA%\fullfold-dev`、`%APPDATA%\tuxia` 做文件哈希与时间戳快照，`env-guard-before.json` 与 `env-guard-after.json` 完全一致（含 241 + 1 个文件）。
 
 ## 指标 1：冷热启动与空载内存
 
