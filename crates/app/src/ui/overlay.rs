@@ -31,6 +31,28 @@ use gpui_kit::*;
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// 空格快看卡片矩形（GPUI 顶左原点、逻辑像素）：渲染与原生虚化背板共用同一份布局。
+pub(crate) fn quicklook_card_rect(
+    viewport_w: f32,
+    viewport_h: f32,
+) -> (f32, f32, f32, f32) {
+    // 先按视口取 76%×84%，再受 960px 上限和窗口安全边距约束；不用 clamp，
+    // 避免极窄/极矮窗口出现 min > max 的 panic。
+    let card_w = (viewport_w * 0.76)
+        .min(960.0)
+        .max(320.0)
+        .min((viewport_w - 24.0).max(240.0));
+    let card_h = (viewport_h * 0.84)
+        .max(200.0)
+        .min((viewport_h - 32.0).max(200.0));
+    (
+        (viewport_w - card_w) * 0.5,
+        (viewport_h - card_h) * 0.5,
+        card_w,
+        card_h,
+    )
+}
+
 /// 遮罩只允许一层：有定格图时外层透明、内层 tint；无图时外层 scrim、内层透明。
 fn scrim_alphas(has_backdrop: bool, is_dark: bool, alpha: f32) -> (f32, f32) {
     if has_backdrop {
@@ -76,19 +98,10 @@ impl AppView {
             .unwrap_or(p.subtle);
         let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
 
-        // 先按视口取 76%×84%，再受 960px 上限和窗口安全边距约束；不用 clamp，
-        // 避免极窄/极矮窗口出现 min > max 的 panic。
-        let card_w = (self.viewport_w * 0.76)
-            .min(960.0)
-            .max(320.0)
-            .min((self.viewport_w - 24.0).max(240.0));
-        let card_h = (self.viewport_h * 0.84)
-            .max(200.0)
-            .min((self.viewport_h - 32.0).max(200.0));
+        let (card_x, card_y, card_w, card_h) =
+            quicklook_card_rect(self.viewport_w, self.viewport_h);
         let header_h = 44.0;
         let body_h = (card_h - header_h).max(120.0);
-        let card_x = (self.viewport_w - card_w) * 0.5;
-        let card_y = (self.viewport_h - card_h) * 0.5;
 
         let asset = if is_video {
             crate::PreviewAssetState::Placeholder
@@ -391,13 +404,13 @@ impl AppView {
             .child(
                 div()
                     .absolute()
-                    .left(px(12.))
+                    .left(px(14.))
                     .top(px(0.))
                     .bottom(px(0.))
                     .flex()
                     .items_center()
                     .child(
-                        self.quicklook_icon_button(prev_key, IconName::ChevronLeft, prev_hover, cx)
+                        self.quicklook_nav_button(prev_key, IconName::ChevronLeft, prev_hover, cx)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.preview_step(-1, cx);
@@ -407,13 +420,13 @@ impl AppView {
             .child(
                 div()
                     .absolute()
-                    .right(px(12.))
+                    .right(px(14.))
                     .top(px(0.))
                     .bottom(px(0.))
                     .flex()
                     .items_center()
                     .child(
-                        self.quicklook_icon_button(next_key, IconName::ChevronRight, next_hover, cx)
+                        self.quicklook_nav_button(next_key, IconName::ChevronRight, next_hover, cx)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.preview_step(1, cx);
@@ -446,8 +459,10 @@ impl AppView {
             same.then(|| b.image.clone())
         });
         // 中性遮罩，且只允许一层背景：有定格图 → 图 + 中性 tint；
-        // 无定格图（macOS/抓取失败/尺寸变化）→ 只铺单层 scrim_bg，绝不双叠。
-        let has_backdrop = backdrop.is_some();
+        // 无定格图（抓取失败/尺寸变化）→ 只铺单层 scrim_bg，绝不双叠。
+        // macOS 的原生 within-window 虚化层是真实背景，同样按「有背景」走轻 tint。
+        let native_blur = crate::quicklook_glass::supported() && crate::palette::glass_enabled();
+        let has_backdrop = backdrop.is_some() || native_blur;
         let (scrim_alpha, tint_alpha) = scrim_alphas(has_backdrop, p.is_dark, alpha);
         let scrim_bg = hsla(0., 0., 0.02, scrim_alpha);
         let tint = hsla(0., 0., 0.02, tint_alpha);
@@ -530,6 +545,42 @@ impl AppView {
             .cursor_pointer()
             .bg(alpha_mul(p.hover, hover))
             .child(icon_el(icon, 14., p.text_secondary))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+    }
+
+    /// 快看左右切图按钮：自带半透明墨色圆底 + 亮描边，
+    /// 无论压在亮图还是暗图上都清晰可见、易点击。
+    fn quicklook_nav_button(
+        &self,
+        key: &'static str,
+        icon: IconName,
+        hover: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(key)
+            .w(px(38.))
+            .h(px(38.))
+            .rounded(px(19.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(hsla(0., 0., 0.05, 0.5 + 0.2 * hover))
+            .border_1()
+            .border_color(hsla(0., 0., 1., 0.38 + 0.24 * hover))
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.32),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(14.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(icon_el(icon, 18., hsla(0., 0., 1., 0.96)))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 this.set_hover_target(key, if *h { 1. } else { 0. });
                 cx.notify();
@@ -2185,7 +2236,19 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{copyable_source_url, scrim_alphas};
+    use super::{copyable_source_url, quicklook_card_rect, scrim_alphas};
+
+    #[::core::prelude::v1::test]
+    fn quicklook_card_is_centered_and_inside_safe_margins() {
+        let (x, y, w, h) = quicklook_card_rect(1360.0, 861.0);
+        assert!((x * 2.0 + w - 1360.0).abs() < 0.01, "卡片水平居中");
+        assert!((y * 2.0 + h - 861.0).abs() < 0.01, "卡片垂直居中");
+        assert!(w >= 320.0 && h >= 200.0);
+        // 小窗口也必须是合法矩形，供原生虚化层直接使用。
+        let (x, y, w, h) = quicklook_card_rect(400.0, 300.0);
+        assert!(w > 0.0 && h > 0.0 && x >= 0.0 && y >= 0.0);
+        assert!(x + w <= 400.0 + 0.01 && y + h <= 300.0 + 0.01);
+    }
 
     #[::core::prelude::v1::test]
     fn copy_url_only_for_single_selection_with_real_source() {

@@ -25,6 +25,7 @@ mod overlay_pos;
 mod palette;
 mod quiet_cli;
 mod quicklook_blur;
+mod quicklook_glass;
 mod reader_frames;
 mod settings;
 mod snapshot_webview;
@@ -884,6 +885,8 @@ pub(crate) struct AppView {
     pub viewport_h: f32,
     /// macOS 原生 `NSGlassEffectView` 液态玻璃侧栏句柄。
     native_glass: native_glass::NativeSidebarGlass,
+    /// macOS 空格快看原生虚化背板。
+    quicklook_glass: quicklook_glass::NativeQuicklookBlur,
     boot: Instant,
     ready_logged: bool,
 }
@@ -1134,6 +1137,7 @@ impl AppView {
             viewport_w: 1280.0,
             viewport_h: 820.0,
             native_glass: native_glass::NativeSidebarGlass::default(),
+            quicklook_glass: quicklook_glass::NativeQuicklookBlur::default(),
             boot: Instant::now(),
             ready_logged: false,
         };
@@ -3397,6 +3401,31 @@ impl AppView {
             &mut self.pending_backdrop_releases,
             next,
         );
+    }
+
+    /// 每帧同步 macOS 快看原生虚化背板；不可用平台是空实现。
+    fn sync_quicklook_glass(&self, window: &Window) {
+        self.quicklook_glass.sync(self.quicklook_glass_frame(), window);
+    }
+
+    /// 原生虚化的显示条件与卡片矩形：仅快看、玻璃开关开启、入场动画可见时。
+    fn quicklook_glass_frame(&self) -> Option<quicklook_glass::BlurFrame> {
+        if !crate::palette::glass_enabled() || !quicklook_glass::supported() {
+            return None;
+        }
+        let ov = self.overlay.as_ref()?;
+        if ov.mode != PreviewMode::QuickLook {
+            return None;
+        }
+        let alpha = ov.anim.value(Instant::now()).clamp(0.0, 1.0);
+        if alpha <= 0.001 {
+            return None;
+        }
+        Some(quicklook_glass::BlurFrame {
+            card: crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h),
+            alpha,
+            dark: self.palette.is_dark,
+        })
     }
 
     /// 能拿到 window 的预览入口：先抓当前软件画面，再打开 QuickLook。
@@ -6354,6 +6383,7 @@ impl Render for AppView {
         };
         self.native_glass
             .sync(glass_w, self.palette.is_dark, is_fullscreen, window);
+        self.sync_quicklook_glass(window);
         let mut root = h_flex()
             .size_full()
             .bg(crate::palette::glass_window(&self.palette, is_fullscreen))
