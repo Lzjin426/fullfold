@@ -958,6 +958,15 @@ enum ImportOutcome {
     Duplicate,
 }
 
+/// 捕获时是否已归入文件夹：已归夹的条目直接落为「已整理」，不再进收件箱。
+fn initial_status(folders: &[FolderId]) -> ItemStatus {
+    if folders.is_empty() {
+        ItemStatus::Inbox
+    } else {
+        ItemStatus::Filed
+    }
+}
+
 impl Fullfold {
     fn import_one(&self, work: Work) -> Result<ImportOutcome> {
         let (bytes, filename, source_path, source_mtime) = match work {
@@ -1176,10 +1185,10 @@ impl Fullfold {
             title,
             note: note.to_string(),
             tags: tags.to_vec(),
+            status: initial_status(folders),
             folders: folders.to_vec(),
             favorite: false,
             kind: ItemKind::Image,
-            status: ItemStatus::Inbox,
             added_at: ms_to_rfc3339(added_at),
             original_filename: filename,
             ext: downloaded.ext.to_string(),
@@ -1377,10 +1386,10 @@ impl Fullfold {
                 title: title.clone(),
                 note: note.clone(),
                 tags: tags.clone(),
+                status: initial_status(&folders),
                 folders: folders.clone(),
                 favorite: false,
                 kind: ItemKind::Article,
-                status: ItemStatus::Inbox,
                 added_at: ms_to_rfc3339(added_at),
                 original_filename: "content.md".to_string(),
                 ext: "md".to_string(),
@@ -1509,6 +1518,16 @@ fn apply_patch(item: &mut ItemJson, patch: &Patch, library: &LibraryJson) -> Res
             }
         }
         item.folders = next;
+    }
+    // 入夹即整理：收件箱条目被放进文件夹时自动转为「已整理」，
+    // 显式 status 优先；归档条目不受影响，绝不因此取消归档。
+    let moved_into_folder = patch
+        .folders
+        .as_ref()
+        .is_some_and(|folders| !folders.is_empty())
+        || !patch.add_folders.is_empty();
+    if moved_into_folder && patch.status.is_none() && item.status == ItemStatus::Inbox {
+        item.status = ItemStatus::Filed;
     }
     if let Some(favorite) = patch.favorite {
         item.favorite = favorite;

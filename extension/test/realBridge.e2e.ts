@@ -379,7 +379,7 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
       schema_version: 1,
       id: itemId,
       kind: 'image',
-      status: 'inbox',
+      status: 'filed',
       title: '红色封面',
       note: '来自联调',
       tags: ['design'],
@@ -432,6 +432,7 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
       const stored = itemById(storedAfterFirst, id);
       const png = [GREEN, BLUE, AMBER][index]!;
       expect(stored.item.kind).toBe('image');
+      expect(stored.item.status).toBe('inbox');
       expect(stored.item.source_url).toBe('https://example.com/gallery');
       expect(stored.item.sha256).toBe(sha256Hex(png));
       expect((await readFile(path.join(stored.dir, 'files', 'original.png'))).equals(png)).toBe(true);
@@ -495,7 +496,7 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
       source_url: 'https://example.com/articles/real-bridge',
       author: 'Alice',
       published_at: '2026-12-10',
-      status: 'inbox',
+      status: 'filed',
     });
     expect(stored.item.cover).toMatch(/^files\/cover\.png$/);
     expect((stored.item.failed_images as string[]) ?? []).toEqual([]);

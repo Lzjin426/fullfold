@@ -641,6 +641,18 @@ impl Backend for FakeBackend {
                 }
             }
         }
+        // 与核心层一致：收件箱条目入夹即整理。
+        let moved_into_folder = patch
+            .folders
+            .as_ref()
+            .is_some_and(|folders| !folders.is_empty())
+            || !patch.add_folders.is_empty();
+        if moved_into_folder && patch.status.is_none() && item.status == ItemStatus::Inbox {
+            item.status = ItemStatus::Filed;
+        }
+        if let Some(status) = patch.status {
+            item.status = status;
+        }
         if let Some(favorite) = patch.favorite {
             item.favorite = favorite;
         }

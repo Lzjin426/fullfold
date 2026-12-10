@@ -307,26 +307,26 @@ impl AppView {
                 }
                 cx.notify();
             }));
-        // 检查器一键开关：展开时高亮，点击直接切换，不再弹二级菜单。
-        // 图标用 PanelRight，与左侧侧栏 PanelLeft 左右对称。
-        let inspector_btn = self
-            .pill_inner_btn(
-                "tb:inspector",
-                IconName::PanelRight,
-                !self.inspector_state.collapsed(),
-                true,
-                false,
-            )
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("tb:inspector", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_inspector();
-                cx.notify();
-            }));
-
         if self.space == AppSpace::Gallery {
+            // 检查器一键开关：展开时高亮，点击直接切换，不再弹二级菜单。
+            // 图标用 PanelRight，与左侧侧栏 PanelLeft 左右对称。
+            // 剪藏空间不再放这里：开关位于阅读栏顶栏右侧（方案 A）。
+            let inspector_btn = self
+                .pill_inner_btn(
+                    "tb:inspector",
+                    IconName::PanelRight,
+                    !self.inspector_state.collapsed(),
+                    true,
+                    false,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("tb:inspector", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_inspector();
+                    cx.notify();
+                }));
             let group1 = pill_group(&p).flex_shrink_0().child(filter_btn).child(search_btn);
             let group2 = pill_group(&p)
                 .flex_shrink_0()
@@ -359,8 +359,7 @@ impl AppView {
             let merged = pill_group(&p)
                 .flex_shrink_0()
                 .child(filter_btn)
-                .child(search_btn)
-                .child(inspector_btn);
+                .child(search_btn);
             bar = bar.child(merged);
         }
 

@@ -190,7 +190,7 @@ fn now_unix_ms() -> i64 {
 
 /// 阅读顶栏右侧实际渲染的按钮（从左到右）；tooltip 槽位据此动态倒序计算。
 fn visible_reader_tools(has_origin: bool, is_article: bool) -> Vec<&'static str> {
-    let mut tools = Vec::with_capacity(6);
+    let mut tools = Vec::with_capacity(7);
     if has_origin {
         tools.push("rp:origin");
     }
@@ -200,6 +200,7 @@ fn visible_reader_tools(has_origin: bool, is_article: bool) -> Vec<&'static str>
     }
     tools.push("rp:share");
     tools.push("rp:archive");
+    tools.push("rp:inspector");
     tools.push("rp:more");
     tools
 }
@@ -1284,10 +1285,12 @@ impl AppView {
         } else {
             "归档（E）".to_string()
         };
+        let inspector_tip = format!("信息面板（{k}I）");
         let more_tip = "更多操作".to_string();
 
         // ---------- 顶部 52px 工具栏：统一纯图标，低频操作收进「··· 更多」 ----------
         let mut header = h_flex()
+            .relative()
             .h(px(52.))
             .pl(px(10.))
             .gap(px(4.))
@@ -1511,6 +1514,37 @@ impl AppView {
             })),
         );
 
+        // 信息面板开关：紧邻「更多」，在归档与「更多」之间；窗口控制区避让由
+        // 顶栏统一的右侧留白（WINDOW_CONTROLS_W）保证。面板打开后由面板自带 × 关闭。
+        let inspector_open = !self.inspector_state.collapsed();
+        let mut inspector_btn = self
+            .reader_tool_btn(
+                "rp:inspector",
+                IconName::PanelRight,
+                &inspector_tip,
+                inspector_open,
+                None,
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:inspector", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:inspector");
+                } else {
+                    this.tip_leave("reader-top", "rp:inspector");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "rp:inspector");
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_inspector();
+                cx.notify();
+            }));
+        header = header.child(inspector_btn);
+
         header = header.child(
             self.reader_dots_btn("rp:more", more_open)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -1572,6 +1606,7 @@ impl AppView {
                         "rp:anno" => (key, &anno_tip),
                         "rp:share" => (key, &share_tip),
                         "rp:archive" => (key, &archive_tip),
+                        "rp:inspector" => (key, &inspector_tip),
                         _ => (key, &more_tip),
                     })
                     .collect();
@@ -3510,15 +3545,17 @@ mod tests {
     fn reader_tool_slots_skip_absent_typography_buttons() {
         assert_eq!(
             visible_reader_tools(false, false),
-            vec!["rp:share", "rp:archive", "rp:more"]
+            vec!["rp:share", "rp:archive", "rp:inspector", "rp:more"]
         );
         assert_eq!(
             visible_reader_tools(true, false),
-            vec!["rp:origin", "rp:share", "rp:archive", "rp:more"]
+            vec!["rp:origin", "rp:share", "rp:archive", "rp:inspector", "rp:more"]
         );
         let full = visible_reader_tools(true, true);
-        assert_eq!(full.len(), 6);
-        assert_eq!(full[5], "rp:more");
+        assert_eq!(full.len(), 7);
+        assert_eq!(full[4], "rp:archive");
+        assert_eq!(full[5], "rp:inspector");
+        assert_eq!(full[6], "rp:more");
     }
 
     #[::core::prelude::v1::test]

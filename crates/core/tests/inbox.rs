@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use rusqlite::Connection;
-use fullfold_core::{Backend, Filter, ImportSource, ItemId, ItemStatus, Patch, Sort, Fullfold};
+use fullfold_core::{
+    Backend, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter, Fullfold, ImportSource,
+    ItemId, ItemStatus, Patch, Sort,
+};
 
 fn filter() -> Filter {
     Filter::default()
@@ -420,7 +423,8 @@ fn counts_tags_and_folders_exclude_archived() {
 
     let counts = backend.counts().unwrap();
     assert_eq!(counts.all, 2);
-    assert_eq!(counts.inbox, 2);
+    // 入夹即整理：b/c 被放进文件夹的同时自动转为已整理，不再计入收件箱。
+    assert_eq!(counts.inbox, 0);
     assert_eq!(counts.archived, 1);
     assert_eq!(counts.favorite, 2);
     assert_eq!(counts.uncategorized, 0, "归档项不应计入未分类");
@@ -453,4 +457,257 @@ fn counts_tags_and_folders_exclude_archived() {
     );
     assert!(backend.tags().unwrap().is_empty());
     assert_eq!(backend.folders().unwrap()[0].item_count, 0);
+}
+
+fn folder_count(backend: &Fullfold, id: &str) -> usize {
+    backend
+        .folders()
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.id == id)
+        .map(|folder| folder.item_count)
+        .unwrap_or(0)
+}
+
+fn to_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn image_capture(folders: Vec<String>, color: [u8; 4]) -> CapturePayload {
+    let cover = format!("data:image/png;base64,{}", to_base64(&png(color)));
+    CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://example.com/gallery".to_string(),
+            title: "示例图片".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        images: vec![CaptureImage {
+            url: "https://example.com/a.png".to_string(),
+            alt: "示例".to_string(),
+            role: "inline".to_string(),
+            data_base64: Some(cover),
+            author: None,
+            source_url: None,
+            ..Default::default()
+        }],
+        folders,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn filing_inbox_item_into_folder_auto_files_and_updates_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let ids = import_colors(&backend, &tmp.path().join("src"));
+    let a = &ids[0];
+    let folder = backend.create_folder("旅行", None).unwrap();
+    assert_eq!(backend.counts().unwrap().inbox, 3);
+
+    let item = backend
+        .patch(
+            a,
+            &Patch {
+                add_folders: vec![folder.id.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Filed, "入夹即整理");
+    assert_eq!(read_json(&dir_of(&library, a))["status"], "filed");
+    let counts = backend.counts().unwrap();
+    assert_eq!((counts.all, counts.inbox), (3, 2), "收件箱计数 -1");
+    assert_eq!(folder_count(&backend, &folder.id), 1, "目标文件夹计数 +1");
+
+    // 重复入夹幂等：状态与计数都不再变化。
+    let again = backend
+        .patch(
+            a,
+            &Patch {
+                add_folders: vec![folder.id.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(again.status, ItemStatus::Filed);
+    assert_eq!(backend.counts().unwrap().inbox, 2);
+    assert_eq!(folder_count(&backend, &folder.id), 1);
+}
+
+#[test]
+fn replacing_folders_non_empty_files_but_empty_or_removal_never_reverts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let ids = import_colors(&backend, &tmp.path().join("src"));
+    let (a, b) = (&ids[0], &ids[1]);
+    let folder = backend.create_folder("参考", None).unwrap();
+
+    // 整体替换成非空列表 = 入夹 → Filed。
+    let item = backend
+        .patch(
+            a,
+            &Patch {
+                folders: Some(vec![folder.id.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Filed);
+
+    // 清空列表（folders=[]）绝不把 Filed 打回收件箱。
+    let item = backend
+        .patch(
+            a,
+            &Patch {
+                folders: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Filed);
+    assert!(item.folders.is_empty());
+
+    // remove_folders 同样只改归属，不回退状态。
+    backend
+        .patch(
+            a,
+            &Patch {
+                add_folders: vec![folder.id.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let item = backend
+        .patch(
+            a,
+            &Patch {
+                remove_folders: vec![folder.id.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Filed);
+
+    // 对仍在收件箱的条目清空 folders 不会误整理。
+    let item = backend
+        .patch(
+            b,
+            &Patch {
+                folders: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Inbox);
+    assert_eq!(backend.counts().unwrap().inbox, 2);
+}
+
+#[test]
+fn archived_item_filing_keeps_archived_and_explicit_status_wins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let ids = import_colors(&backend, &tmp.path().join("src"));
+    let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+    let folder = backend.create_folder("归档参考", None).unwrap();
+
+    // 已归档条目入夹：保持归档，不触发「入夹即整理」。
+    backend
+        .patch(
+            a,
+            &Patch {
+                status: Some(ItemStatus::Archived),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let item = backend
+        .patch(
+            a,
+            &Patch {
+                add_folders: vec![folder.id.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Archived);
+    let counts = backend.counts().unwrap();
+    assert_eq!((counts.inbox, counts.archived), (2, 1));
+
+    // 同一次补丁里显式指定状态时优先生效。
+    let item = backend
+        .patch(
+            b,
+            &Patch {
+                add_folders: vec![folder.id.clone()],
+                status: Some(ItemStatus::Archived),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Archived);
+
+    let item = backend
+        .patch(
+            c,
+            &Patch {
+                add_folders: vec![folder.id.clone()],
+                status: Some(ItemStatus::Filed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Filed);
+    assert_eq!(backend.counts().unwrap().inbox, 0);
+}
+
+#[test]
+fn capture_with_folders_lands_filed_and_without_folders_stays_inbox() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("lib")).unwrap();
+    let folder = backend.create_folder("收集", None).unwrap();
+
+    let with_folder = backend
+        .save_capture(
+            &image_capture(vec![folder.id.clone()], [90, 120, 200, 255]),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(with_folder.accepted, 1);
+    let item = backend.item(&with_folder.items[0]).unwrap();
+    assert_eq!(item.status, ItemStatus::Filed, "捕获即带文件夹 → 已整理");
+    assert_eq!(item.folders, vec![folder.id.clone()]);
+
+    let without_folder = backend
+        .save_capture(&image_capture(Vec::new(), [200, 90, 40, 255]), &mut |_| {})
+        .unwrap();
+    let item = backend.item(&without_folder.items[0]).unwrap();
+    assert_eq!(item.status, ItemStatus::Inbox, "无文件夹 → 收件箱");
+
+    let counts = backend.counts().unwrap();
+    assert_eq!((counts.all, counts.inbox), (2, 1));
+    assert_eq!(folder_count(&backend, &folder.id), 1);
 }
