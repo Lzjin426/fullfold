@@ -666,4 +666,24 @@ mod tests {
         assert!(a.to_string_lossy().ends_with(".jpg"));
         let _ = std::fs::remove_file(src);
     }
+
+    #[::core::prelude::v1::test]
+    fn same_file_name_in_different_items_gets_distinct_cache_paths() {
+        // 不同条目目录下的同名图片（尺寸/内容都相同）必须落在不同缓存键上，
+        // 否则切换文章会读到上一篇的首帧缓存。
+        let base = temp_case("cache-collision");
+        let cache = base.join("cache");
+        let a_dir = base.join("items").join("cap_a").join("files");
+        let b_dir = base.join("items").join("cap_b").join("files");
+        std::fs::create_dir_all(&a_dir).expect("mkdir a");
+        std::fs::create_dir_all(&b_dir).expect("mkdir b");
+        let a = a_dir.join("cover.gif");
+        let b = b_dir.join("cover.gif");
+        std::fs::write(&a, b"GIF89a").expect("write a");
+        std::fs::write(&b, b"GIF89a").expect("write b");
+        let pa = super::frame_cache_path(&cache, &a).expect("path a");
+        let pb = super::frame_cache_path(&cache, &b).expect("path b");
+        assert_ne!(pa, pb, "同名文件属于不同条目时缓存键不能撞车");
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

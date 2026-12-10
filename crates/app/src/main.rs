@@ -5284,7 +5284,9 @@ impl AppView {
             mode_snapshot,
             occluded: !self.should_show_webview(),
             destroy: destroy || background.as_os_str().is_empty(),
-            item_id: clip.map(|c| c.id.clone()).unwrap_or_default(),
+            // 与 files_root 同源：都以正在展示的条目为准，切条目过渡期不会拿
+            // 新 item_id 配旧 files_root。
+            item_id: item.as_ref().map(|i| i.id.clone()).unwrap_or_default(),
             files_root: background,
             origin: (x as f64, y as f64),
             size: (w as f64, h as f64),

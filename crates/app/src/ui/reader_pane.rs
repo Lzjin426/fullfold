@@ -171,6 +171,14 @@ impl ClipReaderState {
             image_overrides: HashMap::new(),
         }
     }
+
+    /// item 数据（高亮/标签等）写回的目标 ID：一律取正在展示的条目。
+    ///
+    /// 切条目过渡期 `id` 已指向新条目 B，而 `item` 仍是屏幕上正在展示的
+    /// 旧条目 A；此时按 `id` 写回会把 A 上的改动错算到 B 头上。
+    pub(crate) fn displayed_item_id(&self) -> Option<&ItemId> {
+        self.item.as_ref().map(|i| &i.id)
+    }
 }
 
 fn now_unix_ms() -> i64 {
@@ -663,7 +671,8 @@ impl AppView {
                 clip.annotations_open = true;
             }
             (
-                clip.id.clone(),
+                // 写回目标取正在展示的 item.id：切条目过渡期 clip.id 已指向新条目。
+                item.id.clone(),
                 hl,
                 item.highlights.clone(),
                 clip.tv_state.clone(),
@@ -755,7 +764,7 @@ impl AppView {
             if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
                 h.note = note;
             }
-            (clip.id.clone(), item.highlights.clone())
+            (item.id.clone(), item.highlights.clone())
         };
         self.bg.send(Job::Patch {
             id,
@@ -789,7 +798,7 @@ impl AppView {
             if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
                 h.color = color.to_string();
             }
-            (clip.id.clone(), item.highlights.clone())
+            (item.id.clone(), item.highlights.clone())
         };
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
@@ -815,7 +824,7 @@ impl AppView {
             };
             clip.hl_history.record(&item.highlights);
             item.highlights.retain(|h| h.id != hl_id);
-            (clip.id.clone(), item.highlights.clone())
+            (item.id.clone(), item.highlights.clone())
         };
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
@@ -843,7 +852,7 @@ impl AppView {
                 return false;
             };
             item.highlights = prev;
-            (clip.id.clone(), item.highlights.clone(), clip.hl_history.can_undo())
+            (item.id.clone(), item.highlights.clone(), clip.hl_history.can_undo())
         };
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
@@ -876,7 +885,7 @@ impl AppView {
                 return false;
             };
             item.highlights = next;
-            (clip.id.clone(), item.highlights.clone())
+            (item.id.clone(), item.highlights.clone())
         };
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
@@ -1089,7 +1098,8 @@ impl AppView {
                 let raw = ent.read(cx).value().trim().to_string();
                 if let Some(clip) = &mut this.clip_reader {
                     clip.tag_input = None;
-                    let id = clip.id.clone();
+                    // 底部归类栏操作的是正在展示的条目，过渡期同样不能拿 clip.id 误写新条目。
+                    let target = clip.displayed_item_id().cloned();
                     if !raw.is_empty() {
                         let tags: Vec<String> = raw
                             .split(|c: char| c.is_whitespace() || c == ',' || c == '，')
@@ -1098,13 +1108,15 @@ impl AppView {
                             .map(ToOwned::to_owned)
                             .collect();
                         if !tags.is_empty() {
-                            this.bg.send(Job::Patch {
-                                id,
-                                patch: Patch {
-                                    add_tags: tags,
-                                    ..Default::default()
-                                },
-                            });
+                            if let Some(id) = target {
+                                this.bg.send(Job::Patch {
+                                    id,
+                                    patch: Patch {
+                                        add_tags: tags,
+                                        ..Default::default()
+                                    },
+                                });
+                            }
                         }
                     }
                 }
@@ -3251,6 +3263,58 @@ mod tests {
         assert!(note_commits_on(&InputEvent::PressEnter { secondary: false, shift: false }));
         assert!(!note_commits_on(&InputEvent::Change));
         assert!(!note_commits_on(&InputEvent::Focus));
+    }
+
+    fn bare_item(id: &str) -> Item {
+        Item {
+            id: id.to_string(),
+            title: "测试条目".into(),
+            note: String::new(),
+            tags: Vec::new(),
+            folders: Vec::new(),
+            favorite: false,
+            kind: ItemKind::Article,
+            status: ItemStatus::Filed,
+            added_at: 0,
+            original_filename: "article.md".into(),
+            ext: "md".into(),
+            bytes: 0,
+            width: 0,
+            height: 0,
+            sha256: String::new(),
+            palette: Vec::new(),
+            source_path: None,
+            source_url: None,
+            author: None,
+            published_at: None,
+            excerpt: None,
+            reading_min: 0,
+            duration_ms: 0,
+            cover: None,
+            read: false,
+            read_progress: 0.0,
+            highlights: Vec::new(),
+            failed_images: Vec::new(),
+            deleted_at: None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn patch_target_is_the_rendered_item_during_transition() {
+        // 切条目过渡期：clip.id 已排队指向新条目 B，屏幕上仍是旧条目 A。
+        // 高亮/批注/标签等基于 item 数据的写回必须落在 A 上，不能拿 clip.id 错写 B。
+        let mut clip = ClipReaderState::loading("cap_new".into());
+        assert_eq!(clip.displayed_item_id(), None, "尚无展示内容时没有写回目标");
+        clip.item = Some(bare_item("cap_old"));
+        assert_ne!(clip.id, clip.item.as_ref().unwrap().id);
+        assert_eq!(
+            clip.displayed_item_id().map(String::as_str),
+            Some("cap_old"),
+            "过渡期写回目标必须取正在展示的 item.id"
+        );
+        // 新条目数据就绪、展示切换完成后两者自然一致。
+        clip.id = "cap_old".into();
+        assert_eq!(clip.displayed_item_id(), Some(&clip.id));
     }
 
     #[::core::prelude::v1::test]
