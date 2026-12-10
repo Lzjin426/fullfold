@@ -98,7 +98,7 @@ Fullfold 的产品形态与交互细节参考并致敬了以下优秀软件与�
 - **[Resurf](https://resurf.so/)** — 参照了它的视觉气质、全出血画布、悬浮胶囊工具栏与本地优先灵感库体验。
 - **[Cubox](https://cubox.pro/)** — 参照了它的收件箱先收后理工作流、三栏网页剪藏阅读、紧凑封面卡片与悬浮划词高亮批注体验。
 - **[Momento](https://github.com/Seaony/Momento)**（基于 MyGo 开发的本地图片库，MIT）— 参照了它的本地视觉素材库交互规范、克制动效节奏与整理范式。
-- **[Quiet](https://github.com/s1dashu/quiet-md)** — 同为 Rust + GPUI 的本地笔记软件，启发了我们的液态玻璃下沉式侧栏与文档表达方式，也是 Fullfold 原生支持的富文本导出目标。
+- **[Quiet](https://github.com/s1dashu/quiet-md)** — 同为 Rust + GPUI 的本地笔记软件，从中学习了很多，也是 Fullfold 原生支持的富文本导出目标。
 - **[Defuddle](https://github.com/kepano/defuddle)**（MIT）— 为浏览器扩展提供高质量的活 DOM 正文提取能力。
 
 ## 快速开始

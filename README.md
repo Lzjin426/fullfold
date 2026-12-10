@@ -98,7 +98,7 @@ Fullfold stands on the shoulders of great desktop tools and open-source projects
 - **[Resurf](https://resurf.so/)** — inspired Fullfold's visual calm, full-bleed canvas, floating capsule toolbars, and local-first visual collection feel.
 - **[Cubox](https://cubox.pro/)** — inspired the inbox-first web clipping workflow, three-pane reading layout, compact cover cards, and floating highlight & annotation experience.
 - **[Momento](https://github.com/Seaony/Momento)** *(built with MyGo, MIT)* — inspired the local visual library structure, interaction polish, and restrained motion language.
-- **[Quiet](https://github.com/s1dashu/quiet-md)** — fellow Rust + GPUI local-first app that inspired our Liquid Glass sunken sidebar, README clarity, and serves as a first-class rich-document export destination.
+- **[Quiet](https://github.com/s1dashu/quiet-md)** — fellow Rust + GPUI local-first app we learned a lot from, and a first-class rich-document export destination for Fullfold.
 - **[Defuddle](https://github.com/kepano/defuddle)** *(MIT)* — powers our live-DOM article extraction in the browser extension.
 
 ## Quick Start
