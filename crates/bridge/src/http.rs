@@ -13,11 +13,9 @@ use serde_json::{Value, json};
 
 use crate::pairing::{PairCheck, PairState};
 use crate::token::{TokenStore, generate_token};
-use crate::video_upload::{self, VIDEO_CAPTURE_PATH};
 use crate::wire::{self, WireError};
 use crate::{
     CaptureReport, CaptureRequest, MAX_BODY_BYTES, PROTOCOL_VERSION, StatusProvider,
-    VideoCaptureRequest,
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -29,8 +27,6 @@ pub(crate) struct ServerState {
     pub tokens: Arc<TokenStore>,
     pub status: Arc<dyn StatusProvider>,
     pub capture_tx: Sender<CaptureRequest>,
-    /// 视频上传的投递通道与临时目录；两者总是成对出现，未启用时为 `None`。
-    pub video: Option<(Sender<VideoCaptureRequest>, std::path::PathBuf)>,
 }
 
 pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicBool>) {
@@ -97,11 +93,6 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
             return write_json(&mut stream, 400, &json!({"error": "bad_request"}));
         }
     };
-    // 视频上传在读 body 之前就路由：先鉴权、再流式落临时文件，不整体读进内存。
-    let is_video_upload = head.method == "POST" && route_path(&head.path) == VIDEO_CAPTURE_PATH;
-    if is_video_upload {
-        return video_upload::handle(&mut stream, &mut reader, &state, &head.headers);
-    }
     let request = match read_body(&mut reader, head) {
         ReadOutcome::Request(request) => request,
         ReadOutcome::BadRequest => {
@@ -145,8 +136,7 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
         | (_, "/v1/pair")
         | (_, "/v1/status")
         | (_, "/v1/check")
-        | (_, "/v1/capture")
-        | (_, VIDEO_CAPTURE_PATH) => {
+        | (_, "/v1/capture") => {
             write_json(&mut stream, 405, &json!({"error": "method_not_allowed"}))
         }
         _ => write_json(&mut stream, 404, &json!({"error": "not_found"})),
@@ -163,7 +153,6 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
             "protocol": PROTOCOL_VERSION,
             "library": status.library,
             "inbox": status.inbox,
-            "video_capture_enabled": status.video_capture_enabled,
         }),
     )
 }
@@ -179,7 +168,6 @@ fn handle_status(stream: &mut TcpStream, state: &ServerState) {
             "version": env!("CARGO_PKG_VERSION"),
             "folders": status.folders,
             "tags": status.tags,
-            "video_capture_enabled": status.video_capture_enabled,
         }),
     );
 }
@@ -304,7 +292,7 @@ fn handle_capture(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> s
     }
 }
 
-/// `CaptureReport` 的 JSON 形态；`/v1/capture` 与 `/v1/capture/video` 共用。
+/// `CaptureReport` 的 JSON 形态；`/v1/capture` 专用。
 pub(crate) fn report_json(report: &CaptureReport) -> Value {
     json!({
         "accepted": report.accepted,
@@ -314,11 +302,6 @@ pub(crate) fn report_json(report: &CaptureReport) -> Value {
         }).collect::<Vec<_>>(),
         "items": report.items,
     })
-}
-
-/// 去掉查询串后的路径。
-fn route_path(path: &str) -> &str {
-    path.split_once('?').map(|(path, _)| path).unwrap_or(path)
 }
 
 /// 取第一个同名 header（名字已小写）。

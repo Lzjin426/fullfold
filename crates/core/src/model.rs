@@ -13,7 +13,7 @@ use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3
 
 /// 图片与文章条目写入的 schema 版本；保持 1，旧版本仍能读取这些条目。
 pub(crate) const ITEM_SCHEMA_VERSION: u32 = 1;
-/// 视频条目写入的 schema 版本；旧版本据此拒读视频，而不是误当成图片。
+/// 历史视频条目的 schema 版本；视频功能已移除，此上限仅为继续读取旧图库而保留。
 pub(crate) const VIDEO_ITEM_SCHEMA_VERSION: u32 = 2;
 /// 当前能读取的最高 schema 版本。
 pub(crate) const MAX_ITEM_SCHEMA_VERSION: u32 = VIDEO_ITEM_SCHEMA_VERSION;
@@ -59,7 +59,7 @@ pub(crate) struct ItemJson {
     pub excerpt: Option<String>,
     #[serde(default)]
     pub reading_min: u32,
-    /// 视频时长，毫秒；图片与文章为 0。
+    /// 历史视频条目的时长（毫秒）；视频功能已移除，此字段仅为兼容旧条目保留，其它条目为 0。
     #[serde(default)]
     pub duration_ms: u64,
     #[serde(default)]

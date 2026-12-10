@@ -6,7 +6,7 @@
  */
 
 import type { CapturePayload, CaptureReport } from './types';
-import { captureReportCounts, captureReportMessage } from './articleVideos';
+import { captureReportCounts, captureReportMessage } from './report';
 import { describeFailure } from './errors';
 import {
   captureFailureNotice,
@@ -35,7 +35,7 @@ export interface DeliverDeps {
 }
 
 export interface DeliverOptions {
-  /** 送达后先不发成功提示，由调用方补上后续步骤（如写入视频）的结果再发 */
+  /** 送达后先不发成功提示，由调用方补上后续步骤的结果再发 */
   deferSuccess?: boolean;
 }
 
@@ -55,7 +55,7 @@ export async function deliverCapture(
   return delivered.outcome;
 }
 
-/** 与 `deliverCapture` 相同，但带回桌面端报告（附带视频要用文章 ID），并可推迟成功提示。 */
+/** 与 `deliverCapture` 相同，但带回桌面端报告，并可推迟成功提示。 */
 export async function deliverCaptureWithReport(
   payload: CapturePayload,
   label: string,

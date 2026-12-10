@@ -19,8 +19,6 @@ const DEFAULT_PORTS = [47800, 47801, 47802, 47803, 47804, 47805, 47806, 47807, 4
 // 必须与真桥 `crates/bridge/src/lib.rs` 的 MAX_BODY_BYTES 及扩展 `src/lib/payload.ts`
 // 的 MAX_BODY_BYTES 一致；`python3 scripts/payload_limits.py` 会拦截漏同步。
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
-// 同样对齐真桥的 MAX_VIDEO_BODY_BYTES（扩展侧叫 MAX_VIDEO_BYTES）。
-const MAX_VIDEO_BODY_BYTES = 1024 * 1024 * 1024;
 const HANDLED = Symbol('handled');
 
 function randomCode() {
@@ -94,13 +92,11 @@ export async function startMockBridge(options = {}) {
   const code = options.code ?? randomCode();
   const library = Object.prototype.hasOwnProperty.call(options, 'library') ? options.library : 'lib-demo';
   const captures = [];
-  const videoCaptures = [];
   const pairRequests = [];
   const tokens = new Set();
   let inbox = typeof options.inbox === 'number' ? options.inbox : 0;
   let itemSeq = 0;
   const protocol = options.protocol ?? 3;
-  let videoCaptureEnabled = options.videoCaptureEnabled === true;
 
   function logCapture(record) {
     console.log(`\n[mock] ── 收到捕获 #${captures.length}（kind=${record.kind}） ──`);
@@ -117,7 +113,6 @@ export async function startMockBridge(options = {}) {
         protocol,
         library,
         inbox,
-        video_capture_enabled: videoCaptureEnabled,
       });
     }
 
@@ -135,7 +130,7 @@ export async function startMockBridge(options = {}) {
       return sendJson(res, 401, { error: 'bad_code' });
     }
 
-    if (pathname === '/v1/status' || pathname === '/v1/capture' || pathname === '/v1/capture/video') {
+    if (pathname === '/v1/status' || pathname === '/v1/capture') {
       const token = tokenFrom(req);
       if (!token || !tokens.has(token)) {
         return sendJson(res, 401, { error: 'unauthorized' });
@@ -143,31 +138,7 @@ export async function startMockBridge(options = {}) {
     }
 
     if (req.method === 'GET' && pathname === '/v1/status') {
-      return sendJson(res, 200, { library, inbox, version: '0.2.0', video_capture_enabled: videoCaptureEnabled });
-    }
-
-    if (req.method === 'POST' && pathname === '/v1/capture/video') {
-      if (library === null) return sendJson(res, 409, { error: 'no_library' });
-      if (!videoCaptureEnabled) return sendJson(res, 403, { error: 'video_capture_disabled' });
-      const encoded = req.headers['x-fullfold-meta'];
-      let meta = null;
-      try {
-        meta = JSON.parse(Buffer.from(String(encoded || ''), 'base64').toString('utf8'));
-      } catch {
-        return sendJson(res, 400, { error: 'bad_meta' });
-      }
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > MAX_VIDEO_BODY_BYTES) return sendJson(res, 413, { error: 'too_large' });
-        chunks.push(chunk);
-      }
-      const record = { at: Date.now(), meta, bytes: size };
-      videoCaptures.push(record);
-      console.log('[mock] 收到视频', JSON.stringify(record));
-      console.log(`[mock] ── 收到视频上传 #${videoCaptures.length}（${size} 字节） ──`);
-      return sendJson(res, 200, { accepted: 1, duplicates: 0, failed: [], items: [`video_${videoCaptures.length}`] });
+      return sendJson(res, 200, { library, inbox, version: '0.2.0' });
     }
 
     if (req.method === 'POST' && pathname === '/v1/capture') {
@@ -213,14 +184,7 @@ export async function startMockBridge(options = {}) {
     port,
     code,
     captures,
-    videoCaptures,
     pairRequests,
-    get videoCaptureEnabled() {
-      return videoCaptureEnabled;
-    },
-    setVideoCaptureEnabled(value) {
-      videoCaptureEnabled = Boolean(value);
-    },
     async close() {
       await new Promise((resolve) => {
         server.closeAllConnections?.();

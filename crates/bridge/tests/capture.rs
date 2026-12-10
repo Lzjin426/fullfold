@@ -189,7 +189,7 @@ fn limits_bad_json_unknown_kind_and_bad_token() {
         "POST",
         "/v1/capture",
         Some(&token),
-        Some(br#"{"kind":"video"}"#),
+        Some(br#"{"kind":"unknown"}"#),
     );
     assert_eq!(status, 422);
     assert_eq!(body["error"], "unsupported_type");

@@ -73,8 +73,6 @@ export interface BridgeHealth {
   protocol: number;
   library: string | null;
   inbox: number;
-  /** 桌面端轻量视频总开关；旧协议缺省按 false。 */
-  video_capture_enabled?: boolean;
 }
 
 export interface BridgeFolder {
@@ -89,8 +87,6 @@ export interface BridgeStatus {
   version: string;
   folders: BridgeFolder[];
   tags: string[];
-  /** 桌面端轻量视频总开关；旧协议缺省按 false。 */
-  video_capture_enabled?: boolean;
 }
 
 export interface CheckUrlResult {

@@ -17,7 +17,6 @@ mod quiet_md;
 mod snapshot;
 mod thumb;
 mod util;
-mod video;
 
 pub use api::*;
 pub use article::{quiet_defuse_callout, quiet_sanitize_annotation, QuietXmlBlock};

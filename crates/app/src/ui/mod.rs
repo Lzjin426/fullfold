@@ -17,4 +17,3 @@ pub mod shortcuts;
 pub mod sidebar;
 pub mod toolbar;
 pub mod widgets;
-pub mod video_overlay;

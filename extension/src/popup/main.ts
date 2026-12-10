@@ -24,40 +24,7 @@ import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch'
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
 import { shouldShowSitePanel, shouldShowSiteToggle } from '../lib/selection';
-import { discoverArticleVideos, discoverTabVideos } from '../lib/videoDiscover';
-import { scopeXCandidatesToPage } from '../lib/xVideo';
-import {
-  articleFullySaved,
-  articleResultDetail,
-  captureArticleWithVideos,
-  captureReportCounts,
-  type ArticleFlowDeps,
-  type SentArticle,
-} from '../lib/articleVideos';
-import { formatBytes, formatDuration, type VideoCandidate } from '../lib/video';
-import {
-  VIDEO_JOBS_KEY,
-  VIDEO_MSG,
-  awaitCommittedVideos,
-  awaitPrefetchedVideos,
-  isTerminalPhase,
-  parseJobStates,
-  type VideoJobState,
-  type VideoPrefetchResponse,
-} from '../lib/videoJob';
-import { VIDEO_CAPTURE_KEY, loadVideoCaptureFlag, syncVideoCaptureFlag, videoEnabledFromHealth } from '../lib/videoGate';
-import {
-  estimatedVariantBytes,
-  highestVariant,
-  isStreamingSite,
-  skipsArticleVideos,
-  mediaSummary,
-  nearestVariant,
-  variantOptionLabel,
-  variantResolution,
-} from '../lib/videoUi';
-import { silentDiag } from '../lib/log';
-import { isWechatUrl } from '../lib/sites/wechatUrl';
+import { captureReportCounts } from '../lib/report';
 import type { SiteProbeResult } from '../lib/sites/types';
 import { X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
 
@@ -110,26 +77,8 @@ interface State {
   xExpand: boolean;
   /** X 提取过程状态，用于面板进度条。 */
   xProgress: XProgress | null;
-  /** 桌面端轻量视频总开关（本地镜像）。 */
-  videoEnabled: boolean;
-  /** 最近一次探测到的桥协议。 */
-  videoProtocol: number | null;
-  /** 可保存的视频候选。 */
-  videos: VideoCandidate[];
-  /** 视频候选已探测过（避免切页签重复扫描）。 */
-  videosDiscovered: boolean;
-  /** 当前页有视频位但全是流媒体/加密，展示温和提示。 */
-  videoUnsupported: boolean;
-  /** 视频卡/文章条选中的清晰度 URL，键为候选最高档 URL。 */
-  videoChoices: Map<string, string>;
-  /** 文章页单行条的目标高度；null = 最高画质。 */
-  articleTargetHeight: number | null;
   /** 打开弹窗时选区字符数；切页/重绘后仍保留「约 N 字」 */
   selectionChars: number;
-  /** 混排网格中选中的视频 URL。 */
-  selectedVideos: Set<string>;
-  /** 后台视频任务（用于顶部进度条）。 */
-  videoJobs: VideoJobState[];
 }
 
 const state: State = {
@@ -163,21 +112,10 @@ const state: State = {
   xKind: null,
   xExpand: true,
   xProgress: null,
-  videoEnabled: false,
-  videoProtocol: null,
-  videos: [],
-  videosDiscovered: false,
-  videoUnsupported: false,
-  videoChoices: new Map(),
-  articleTargetHeight: null,
   selectionChars: 0,
-  selectedVideos: new Set(),
-  videoJobs: [],
 };
 
 const MAX_SHOWN = 80;
-/** 弹窗打开期间的视频任务快照，用来识别独立视频向终态的跃迁 */
-let videoJobsSnapshot: VideoJobState[] = [];
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -225,11 +163,6 @@ const els = {
   saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
   siteToggleLabel: el<HTMLDivElement>('site-toggle-label'),
   siteToggleHint: el<HTMLDivElement>('site-toggle-hint'),
-  articleVideoRow: el<HTMLDivElement>('article-video-row'),
-  avTitle: el<HTMLDivElement>('av-title'),
-  avSub: el<HTMLDivElement>('av-sub'),
-  articleResSelect: el<HTMLSelectElement>('article-res-select'),
-  unsupportedNote: el<HTMLDivElement>('unsupported-note'),
   saveSelectionLabel: el<HTMLSpanElement>('save-selection-label'),
   fullPageBtn: el<HTMLButtonElement>('full-page-btn'),
   footerLib: el<HTMLSpanElement>('footer-lib'),
@@ -442,82 +375,6 @@ function opCard(op: OpState): HTMLElement {
   return alertCard('ok', op.title, op.detail, [], true);
 }
 
-function videoJobProgressPercent(job: VideoJobState): number | null {
-  if (job.total <= 0) return null;
-  return Math.max(0, Math.min(1, job.received / job.total));
-}
-
-function videoJobCard(): HTMLElement | null {
-  const active = state.videoJobs.filter((job) => !isTerminalPhase(job.phase));
-  if (active.length === 0) return null;
-  // 有下载/上传就先展示它们，避免被排队任务挡住真实进度
-  const job =
-    active.find((item) => item.phase === 'downloading') ??
-    active.find((item) => item.phase === 'uploading') ??
-    active.find((item) => item.phase === 'held') ??
-    active.find((item) => item.phase === 'queued') ??
-    active[0]!;
-  const position = active.indexOf(job) + 1;
-  const total = active.length;
-  const percent = videoJobProgressPercent(job);
-  const where = total > 1 ? ` ${position}/${total}` : '';
-  if (job.phase === 'downloading') {
-    const pct = percent !== null ? Math.round(percent * 100) : null;
-    const bytes =
-      job.total > 0
-        ? `${formatBytes(job.received)} / ${formatBytes(job.total)}`
-        : `已下载 ${formatBytes(job.received)}（总大小未知）`;
-    return alertCard(
-      'info',
-      `正在下载视频${where}${pct !== null ? ` ${pct}%` : ''}`,
-      `${bytes} · 关闭弹窗也会在后台继续完成`,
-      [],
-      false,
-      percent === null ? 'indeterminate' : percent,
-    );
-  }
-  if (job.phase === 'uploading') {
-    return alertCard(
-      'info',
-      `正在写入本地图库${where}`,
-      job.attachTo
-        ? '视频已下载完，正在附加到文章；关闭弹窗也会继续完成'
-        : '视频已下载完，正在写入本地图库；关闭弹窗也会继续完成',
-      [],
-      false,
-      percent,
-    );
-  }
-  if (job.phase === 'held') {
-    return alertCard('info', `视频已下载${where}`, '等待文章保存后写入图库', [], false, percent);
-  }
-  return alertCard(
-    'info',
-    `视频排队中${where}`,
-    '关闭弹窗也会在后台继续完成',
-    [],
-    false,
-    percent,
-  );
-}
-
-/** 独立视频任务从排队/下载/上传跃迁到 done/error 时给一次终态反馈 */
-function announceVideoTransitions(next: VideoJobState[]): void {
-  for (const job of next) {
-    // 文章附带的视频由文章完成态统一提示，绝不能被独立视频横幅抢走
-    if (!isTerminalPhase(job.phase) || job.hold || job.attachTo) continue;
-    const previous = videoJobsSnapshot.find((item) => item.id === job.id);
-    if (!previous || isTerminalPhase(previous.phase)) continue;
-    const title = job.phase === 'done' ? '视频已保存' : '视频未保存';
-    if (job.phase === 'done') {
-      setOp({ type: 'success', title, detail: job.message || '已写入 Fullfold。' }, 5500);
-    } else if (job.phase === 'error') {
-      setOp({ type: 'warn', title, detail: job.message || '后台下载没有完成。' });
-    }
-  }
-  videoJobsSnapshot = next;
-}
-
 function renderBanners(): void {
   const cards: HTMLElement[] = [];
   if (state.op) {
@@ -526,8 +383,6 @@ function renderBanners(): void {
     const conn = connectionCard();
     if (conn) cards.push(conn);
   }
-  const videoJob = videoJobCard();
-  if (videoJob) cards.push(videoJob);
   els.bannerSlot.replaceChildren(...cards);
 }
 
@@ -648,150 +503,6 @@ function renderSitePanel(): void {
   els.siteProgressFill.style.width = `${hasProgress ? xProgressWidth(state.xProgress) : 0}%`;
 }
 
-function visibleVideos(): VideoCandidate[] {
-  return state.videoEnabled ? state.videos.filter((video) => video.status === 'ok') : [];
-}
-
-/** 文章页只计本帖/本页的视频；媒体网格仍展示全页候选，避免评论区视频混进文章计数。 */
-function articleScopedVideos(): VideoCandidate[] {
-  const videos = visibleVideos();
-  if (!state.pageUrl) return videos;
-  return scopeXCandidatesToPage({ candidates: videos }, state.pageUrl, []).candidates;
-}
-
-/** 媒体网格与全选共用同一份「前 MAX_SHOWN 项」，视频优先、图片补足。 */
-function shownMedia(): { videos: VideoCandidate[]; images: CollectedPageImage[] } {
-  const videos = visibleVideos().slice(0, MAX_SHOWN);
-  const images = state.images.slice(0, Math.max(0, MAX_SHOWN - videos.length));
-  return { videos, images };
-}
-
-function variantOptionsFor(video: VideoCandidate): HTMLOptionElement[] {
-  const variants = video.variants ?? [];
-  return variants.map((variant) => {
-    const option = document.createElement('option');
-    option.value = String(variant.height || variant.bitrate || 0);
-    option.textContent = variantOptionLabel(variant, video.duration);
-    return option;
-  });
-}
-
-function selectedVideoVariant(video: VideoCandidate): string {
-  const chosen = state.videoChoices.get(video.url);
-  if (chosen) return chosen;
-  return highestVariant(video)?.url ?? video.url;
-}
-
-function setArticleTarget(height: number | null): void {
-  state.articleTargetHeight = height;
-  for (const video of visibleVideos()) {
-    const variant = nearestVariant(video.variants ?? [], height);
-    if (variant) state.videoChoices.set(video.url, variant.url);
-  }
-}
-
-function renderArticleVideoRow(): void {
-  const videos = articleScopedVideos();
-  const showRow = state.videoEnabled && state.tabView === 'article' && videos.length > 0;
-  const showUnsupported =
-    state.videoEnabled && state.tabView === 'article' && !showRow && state.videoUnsupported;
-  els.articleVideoRow.classList.toggle('hidden', !showRow);
-  els.unsupportedNote.classList.toggle('hidden', !showUnsupported);
-  if (!showRow) return;
-  els.avTitle.textContent = `含 ${videos.length} 个视频`;
-  const withVariants = videos.find((video) => (video.variants?.length ?? 0) > 1) ?? videos[0];
-  const variants = withVariants?.variants ?? [];
-  if (variants.length > 1 && withVariants) {
-    const options = variantOptionsFor(withVariants);
-    els.articleResSelect.replaceChildren(...options);
-    const target = state.articleTargetHeight;
-    const matched = target
-      ? options.findIndex((option) => Number(option.value) === target)
-      : -1;
-    els.articleResSelect.selectedIndex = matched >= 0 ? matched : 0;
-    els.articleResSelect.classList.remove('hidden');
-    els.avSub.textContent = '随文章保存，默认最高画质';
-  } else {
-    els.articleResSelect.classList.add('hidden');
-    els.articleResSelect.replaceChildren();
-    const variant = highestVariant(videos[0]!);
-    const bytes = estimatedVariantBytes(variant, videos[0]!.duration);
-    els.avSub.textContent = `随文章保存 · MP4${bytes > 0 ? ` · 约 ${formatBytes(bytes)}` : ''}`;
-  }
-}
-
-async function discoverVideos(): Promise<void> {
-  const pageUrl = state.pageUrl || state.tab?.url || '';
-  if (!state.videoEnabled || !state.tab?.id || !isCapturablePage(pageUrl)) {
-    state.videos = [];
-    state.videoUnsupported = false;
-    state.videosDiscovered = false;
-    renderVideoUi();
-    return;
-  }
-  // 公众号：内嵌视频号是 blob/m3u8，拉不到 MP4；直接按无视频处理，也不显示「不支持」提示。
-  if (isWechatUrl(pageUrl)) {
-    state.videos = [];
-    state.videoChoices = new Map();
-    state.selectedVideos.clear();
-    state.videoUnsupported = false;
-    state.videosDiscovered = true;
-    renderVideoUi();
-    return;
-  }
-  // 流媒体站点直接短路：不扫帧、不读嗅探，B 站档位 A 卡片/文章永远不被视频阻塞。
-  if (isStreamingSite(pageUrl)) {
-    state.videos = [];
-    state.videoChoices = new Map();
-    state.selectedVideos.clear();
-    state.videoUnsupported = true;
-    state.videosDiscovered = true;
-    renderVideoUi();
-    return;
-  }
-  state.videosDiscovered = true;
-  try {
-    const selectionOnly = state.mode === 'selection';
-    const result = await discoverTabVideos(
-      state.tab.id,
-      state.tab.url || state.pageUrl,
-      silentDiag,
-      selectionOnly ? { selectionOnly: true } : {},
-    );
-    // 选区模式只保留扫描到选区 DOM 的候选；嗅探是全页共享的，不能把整页视频算进选区。
-    const candidates = selectionOnly
-      ? result.candidates.filter((video) => video.sources.includes('scan'))
-      : result.candidates;
-    const saveable = candidates.filter((video) => video.status === 'ok');
-    state.videos = saveable;
-    state.videoChoices = new Map(
-      saveable.map((video) => {
-        const variant = highestVariant(video);
-        return [video.url, variant?.url ?? video.url];
-      }),
-    );
-    // 网格只展示前 MAX_SHOWN 项，默认选择也只覆盖这些，保存不会被看不见的候选撑爆
-    state.selectedVideos = new Set(saveable.slice(0, MAX_SHOWN).map((video) => video.url));
-    const hasSelectedHls = selectionOnly
-      ? candidates.some((video) => video.status === 'hls')
-      : result.hls.length > 0;
-    state.videoUnsupported =
-      saveable.length === 0 &&
-      (hasSelectedHls || result.blobs.length > 0 || (result.xUnavailable ?? 0) > 0);
-  } catch {
-    state.videos = [];
-    state.videoUnsupported = isStreamingSite(pageUrl);
-  }
-  renderVideoUi();
-}
-
-function renderVideoUi(): void {
-  renderArticleVideoRow();
-  renderTabs();
-  renderGrid();
-  updateControls();
-}
-
 async function loadSitePreference(key: string, fallback: boolean): Promise<boolean> {
   try {
     const stored = await chrome.storage.local.get(key);
@@ -833,24 +544,22 @@ function renderTabs(): void {
   els.tabImages.setAttribute('aria-selected', String(!isArticle));
   els.articlePane.classList.toggle('hidden', !isArticle);
   els.imagesPane.classList.toggle('hidden', isArticle);
-  const hasVideos = visibleVideos().length > 0;
-  els.tabImagesLabel.textContent = hasVideos ? '图片与视频' : '页面图片';
 }
 
 function renderImageSummary(): void {
-  const videos = visibleVideos();
-  const total = state.images.length + videos.length;
+  const total = state.images.length;
   if (state.scanning) {
-    els.imageSummary.textContent = state.videoEnabled ? '正在读取页面图片与视频…' : '正在读取页面图片…';
+    els.imageSummary.textContent = '正在读取页面图片…';
   } else if (state.scanError) {
     els.imageSummary.textContent = '没能读取页面图片';
   } else if (!state.scanned) {
     els.imageSummary.textContent = '还没有扫描这个页面';
   } else if (total === 0) {
     els.imageSummary.textContent = '没有找到可保存的素材';
+  } else if (state.selected.size === 0) {
+    els.imageSummary.textContent = '未选择素材';
   } else {
-    const summary = mediaSummary(state.selectedVideos.size, state.selected.size);
-    els.imageSummary.textContent = summary || '未选择素材';
+    els.imageSummary.textContent = `已选 ${state.selected.size} 张图片`;
   }
 
   els.imageCount.textContent = String(total);
@@ -874,7 +583,6 @@ function articleLabel(): string {
 function updateControls(): void {
   const canCapture = capturable();
   const blocked = state.busy || !canCapture || state.conn === 'no_library';
-  const videos = visibleVideos();
 
   els.pairBtn.disabled = state.busy;
   els.pairCode.disabled = state.busy;
@@ -883,41 +591,29 @@ function updateControls(): void {
   els.unpairBtn.disabled = state.busy;
   const inSelectionMode = state.mode === 'selection';
   els.scanMoreBtn.disabled = blocked || inSelectionMode;
-  els.toggleAllBtn.disabled = blocked || state.images.length + videos.length === 0;
+  els.toggleAllBtn.disabled = blocked || state.images.length === 0;
   els.saveArticleBtn.disabled = blocked;
   els.saveSelectionBtn.disabled = blocked;
   els.fullPageBtn.disabled = state.busy;
   els.saveSelectionBtn.classList.toggle('hidden', !inSelectionMode);
   els.fullPageBtn.classList.toggle('hidden', !inSelectionMode);
   els.saveArticleBtn.classList.toggle('hidden', inSelectionMode);
-  els.saveImagesBtn.disabled = blocked || state.selected.size + state.selectedVideos.size === 0;
+  els.saveImagesBtn.disabled = blocked || state.selected.size === 0;
 
-  const selectedCount = state.selected.size + state.selectedVideos.size;
+  const selectedCount = state.selected.size;
   const photoOnly = state.site?.siteId === 'unsplash' && state.site.pageKind === 'photo';
   const imagesLabel = photoOnly ? '保存高清原图' : '保存所选图片';
-  if (state.selectedVideos.size > 0) {
-    els.saveImagesBtn.textContent = selectedCount > 0 ? `保存所选到图库（${selectedCount}）` : '保存所选到图库';
-  } else {
-    els.saveImagesBtn.textContent = selectedCount > 0 ? `${imagesLabel}（${selectedCount}）` : imagesLabel;
-  }
+  els.saveImagesBtn.textContent = selectedCount > 0 ? `${imagesLabel}（${selectedCount}）` : imagesLabel;
 
-  const videoArticle = articleScopedVideos().length > 0;
   const selectionSuffix = inSelectionMode && state.selectionChars > 0 ? `（约 ${state.selectionChars} 字）` : '';
-  if (videoArticle) {
-    els.saveArticleLabel.textContent = inSelectionMode ? `保存选中部分与视频${selectionSuffix}` : '保存文章与视频';
-    if (els.saveSelectionLabel) els.saveSelectionLabel.textContent = `保存选中部分与视频${selectionSuffix}`;
-  } else {
-    els.saveArticleLabel.textContent = articleLabel();
-    if (els.saveSelectionLabel) els.saveSelectionLabel.textContent = `保存选中部分${selectionSuffix}`;
-  }
+  els.saveArticleLabel.textContent = articleLabel();
+  if (els.saveSelectionLabel) els.saveSelectionLabel.textContent = `保存选中部分${selectionSuffix}`;
 
-  const { videos: shownVideos, images: shownImages } = shownMedia();
-  const hasAny = shownImages.length > 0 || shownVideos.length > 0;
+  const shownImages = state.images.slice(0, MAX_SHOWN);
+  const hasAny = shownImages.length > 0;
   const allImagesSelected =
     shownImages.length === 0 || shownImages.every((img) => state.selected.has(img.url));
-  const allVideosSelected =
-    shownVideos.length === 0 || shownVideos.every((v) => state.selectedVideos.has(v.url));
-  els.toggleAllBtn.textContent = hasAny && allImagesSelected && allVideosSelected ? '全不选' : '全选';
+  els.toggleAllBtn.textContent = hasAny && allImagesSelected ? '全不选' : '全选';
 
   renderImageSummary();
 }
@@ -930,7 +626,6 @@ function renderAll(): void {
   renderTabs();
   renderPageCard();
   renderSitePanel();
-  renderArticleVideoRow();
   renderBanners();
   updateControls();
 }
@@ -1038,108 +733,6 @@ function showEmptyGrid(text: string): void {
   els.grid.replaceChildren(p);
 }
 
-function videoTile(video: VideoCandidate): HTMLElement {
-  const selected = state.selectedVideos.has(video.url);
-  const item = document.createElement('div');
-  item.className = `media-tile video-card${selected ? ' selected' : ''}`;
-  item.tabIndex = 0;
-  item.dataset.kind = 'video';
-  item.setAttribute('role', 'checkbox');
-  item.setAttribute('aria-checked', String(selected));
-  item.setAttribute('aria-label', video.title || '页面视频');
-  item.title = [video.title || '', video.url].filter(Boolean).join('\n');
-
-  const thumb = document.createElement('span');
-  thumb.className = 'media-thumb';
-  if (video.poster) {
-    const img = document.createElement('img');
-    img.loading = 'lazy';
-    img.alt = '';
-    img.src = video.poster;
-    img.addEventListener('error', () => img.remove());
-    thumb.append(img);
-  }
-  const play = document.createElement('span');
-  play.className = 'play-badge';
-  play.textContent = '▶';
-  thumb.append(play);
-  if (video.duration > 0) {
-    const dur = document.createElement('span');
-    dur.className = 'dur-pill';
-    dur.textContent = formatDuration(video.duration);
-    thumb.append(dur);
-  }
-  const check = document.createElement('span');
-  check.className = 'check-dot';
-  check.textContent = selected ? '✓' : '';
-  thumb.append(check);
-
-  const foot = document.createElement('span');
-  foot.className = 'media-foot';
-  const variants = video.variants ?? [];
-  if (variants.length > 1) {
-    const select = document.createElement('select');
-    select.className = 'res-select';
-    select.setAttribute('aria-label', '选择清晰度');
-    const options = variantOptionsFor(video);
-    const chosenIndex = variants.findIndex((v) => v.url === selectedVideoVariant(video));
-    options.forEach((option, index) => {
-      option.selected = index === (chosenIndex >= 0 ? chosenIndex : 0);
-      select.append(option);
-    });
-    select.addEventListener('click', (event) => event.stopPropagation());
-    select.addEventListener('keydown', (event) => event.stopPropagation());
-    select.addEventListener('change', (event) => {
-      event.stopPropagation();
-      const chosen = variants[select.selectedIndex] ?? variants[0];
-      if (chosen) {
-        state.videoChoices.set(video.url, chosen.url);
-        // 卡片上的选择同步成文章页的目标清晰度（同页多视频按高度就近匹配）
-        state.articleTargetHeight = chosen.height > 0 ? chosen.height : state.articleTargetHeight;
-      }
-      // 只刷新文章条、计数与按钮，不重建网格，避免下拉失焦/闪一下
-      renderArticleVideoRow();
-      renderTabs();
-      updateControls();
-    });
-    foot.append(select);
-  } else {
-    const label = document.createElement('span');
-    label.textContent = 'MP4 视频';
-    const meta = document.createElement('span');
-    const variant = highestVariant(video);
-    const bytes = estimatedVariantBytes(variant, video.duration);
-    // 没有多档时右侧只在有真实尺寸时显示，避免「MP4 视频  MP4 视频」
-    const resolution =
-      video.height > 0
-        ? `${video.height}p`
-        : variant && (variant.height > 0 || variant.width > 0)
-          ? variantResolution(variant)
-          : '';
-    meta.textContent = bytes > 0 ? formatBytes(bytes) : resolution;
-    foot.append(label);
-    if (meta.textContent) foot.append(meta);
-  }
-
-  item.append(thumb, foot);
-  const toggle = (): void => {
-    const nowSelected = !state.selectedVideos.has(video.url);
-    if (nowSelected) state.selectedVideos.add(video.url);
-    else state.selectedVideos.delete(video.url);
-    item.classList.toggle('selected', nowSelected);
-    item.setAttribute('aria-checked', String(nowSelected));
-    check.textContent = nowSelected ? '✓' : '';
-    updateControls();
-  };
-  item.addEventListener('click', toggle);
-  item.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    event.preventDefault();
-    toggle();
-  });
-  return item;
-}
-
 function imageTile(img: CollectedPageImage): HTMLElement {
   const selected = state.selected.has(img.url);
   const item = document.createElement('button');
@@ -1186,17 +779,15 @@ function imageTile(img: CollectedPageImage): HTMLElement {
 }
 
 function renderGrid(): void {
-  const videos = visibleVideos();
-  const { videos: shownVideos, images: shownImages } = shownMedia();
-  if (state.images.length === 0 && videos.length === 0) {
-    const noun = state.videoEnabled ? '图片或视频' : '图片';
+  const shownImages = state.images.slice(0, MAX_SHOWN);
+  if (state.images.length === 0) {
     showEmptyGrid(
       state.scanError
         ? '没能读取这个页面的图片，点提示里的「立即重试」再试一次。'
         : state.scanned
           ? state.mode === 'selection'
-            ? `选区内没有可保存的${noun}（在「剪藏文章」里点「切换至整页保存」可扫描整页）。`
-            : `没有发现可保存的${noun}（data:/blob: 媒体与跟踪像素已忽略）。`
+            ? '选区内没有可保存的图片（在「剪藏文章」里点「切换至整页保存」可扫描整页）。'
+            : '没有发现可保存的图片（data:/blob: 媒体与跟踪像素已忽略）。'
           : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
     );
     updateControls();
@@ -1204,13 +795,12 @@ function renderGrid(): void {
   }
 
   const fragment = document.createDocumentFragment();
-  for (const video of shownVideos) fragment.append(videoTile(video));
   for (const img of shownImages) fragment.append(imageTile(img));
 
-  if (state.images.length + videos.length > MAX_SHOWN) {
+  if (state.images.length > MAX_SHOWN) {
     const note = document.createElement('p');
     note.className = 'empty';
-    note.textContent = `仅显示前 ${MAX_SHOWN} 项（共 ${state.images.length + videos.length} 项）。`;
+    note.textContent = `仅显示前 ${MAX_SHOWN} 项（共 ${state.images.length} 项）。`;
     fragment.append(note);
   }
 
@@ -1248,22 +838,6 @@ async function refreshStatusCounts(): Promise<void> {
   renderAll();
 }
 
-async function applyVideoEnabled(enabled: boolean, protocol: number | null): Promise<void> {
-  state.videoEnabled = enabled;
-  state.videoProtocol = protocol;
-  if (!enabled) {
-    videoJobsSnapshot = [];
-    state.videos = [];
-    state.videosDiscovered = false;
-    state.videoUnsupported = false;
-    state.videoChoices = new Map();
-    state.selectedVideos.clear();
-    state.articleTargetHeight = null;
-  }
-  await syncVideoCaptureFlag(enabled);
-  renderVideoUi();
-}
-
 async function refreshBridgeState(): Promise<void> {
   // 递增序号：并发触发（重新检测 / 配对 / 同步）时只采用最后一次请求的结果。
   const seq = ++bridgeSeq;
@@ -1276,14 +850,10 @@ async function refreshBridgeState(): Promise<void> {
     state.port = null;
     state.conn = 'not_running';
     state.connNote = '';
-    if (state.videoEnabled) await applyVideoEnabled(false, null);
     renderAll();
     return;
   }
   state.port = probe.port;
-  const videoEnabled = videoEnabledFromHealth(probe.health);
-  state.videoProtocol = probe.health.protocol;
-  if (videoEnabled !== state.videoEnabled) await applyVideoEnabled(videoEnabled, probe.health.protocol);
 
   if (!state.token) {
     state.conn = 'unpaired';
@@ -1320,9 +890,6 @@ async function refreshBridgeState(): Promise<void> {
   state.connNote = '';
   renderFoldersAndTags();
   renderAll();
-  if (state.videoEnabled && !state.videosDiscovered && capturable()) {
-    await discoverVideos();
-  }
 
   if (capturable()) {
     const check = await checkUrl(probe.port, state.token, state.pageUrl);
@@ -1457,12 +1024,8 @@ async function switchTab(tab: TabView): Promise<void> {
   if (state.tabView === tab) return;
   state.tabView = tab;
   renderTabs();
-  renderArticleVideoRow();
   renderSitePanel();
   renderBanners();
-  if (tab === 'article' && state.videoEnabled && !state.videosDiscovered && !state.busy) {
-    await discoverVideos();
-  }
   if (tab === 'images' && !state.scanned && !state.scanning) {
     if (state.busy) state.pendingScan = true;
     else await scanImages({ scroll: false });
@@ -1505,7 +1068,6 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
     state.scanned = true;
     state.scanError = false;
     state.selected = new Set(state.images.slice(0, MAX_PAGE_IMAGES).map((img) => img.url));
-    if (state.videoEnabled && !state.videosDiscovered) await discoverVideos();
     if (state.op?.type === 'saving') setOp(null);
     renderPageCard();
     renderGrid();
@@ -1612,85 +1174,15 @@ async function doCapture(
   return { outcome: 'saved', report };
 }
 
-async function dispatchVideoSaves(videos: VideoCandidate[]): Promise<boolean> {
-  if (videos.length === 0) return true;
-  const options = currentCaptureOptions();
-  const requests = videos.map((video) => ({
-    videoUrl: selectedVideoVariant(video),
-    pageUrl: state.pageUrl || state.tab?.url || '',
-    pageTitle: state.pageTitle || state.tab?.title || '网页视频',
-    ...(options.tags ? { tags: options.tags } : {}),
-    ...(options.folders ? { folders: options.folders } : {}),
-  }));
-  try {
-    const response = (await chrome.runtime.sendMessage({
-      type: VIDEO_MSG.save,
-      requests,
-    })) as { ok?: boolean; message?: string; jobIds?: string[] } | undefined;
-    if (!response?.ok) {
-      setOp({
-        type: 'warn',
-        title: '视频未能开始下载',
-        detail: response?.message ?? '后台下载没有响应，请确认桌面端仍在运行。',
-      });
-      return false;
-    }
-    await refreshVideoJobs();
-    setOp(
-      {
-        type: 'info',
-        title: videos.length > 1 ? `${videos.length} 个视频正在后台下载` : '视频正在后台下载',
-        detail: '关闭弹窗也会继续完成，进度会显示在顶部。',
-      },
-      6500,
-    );
-    return true;
-  } catch {
-    setOp({
-      type: 'warn',
-      title: '视频未能开始下载',
-      detail: '与后台的连接中断，请重新打开插件后再试。',
-    });
-    return false;
-  }
-}
-
-async function refreshVideoJobs(): Promise<void> {
-  try {
-    if (!chrome.storage?.session) {
-      state.videoJobs = [];
-      renderBanners();
-      return;
-    }
-    const data = await chrome.storage.session.get(VIDEO_JOBS_KEY);
-    const next = parseJobStates(data[VIDEO_JOBS_KEY]);
-    announceVideoTransitions(next);
-    state.videoJobs = next;
-  } catch {
-    state.videoJobs = [];
-  }
-  renderBanners();
-}
-
 async function handleSaveImages(): Promise<void> {
   if (state.busy) return;
   const selected = state.images.filter((img) => state.selected.has(img.url));
-  const selectedVideos = visibleVideos().filter((video) => state.selectedVideos.has(video.url));
-  if (selected.length === 0 && selectedVideos.length === 0) {
+  if (selected.length === 0) {
     setOp({ type: 'warn', title: '还没有选中素材', detail: '点一下卡片右上角的圆形勾选，再保存。' });
     return;
   }
 
   state.retry = handleSaveImages;
-  if (selected.length === 0) {
-    setBusy(true);
-    try {
-      await dispatchVideoSaves(selectedVideos);
-    } finally {
-      setBusy(false);
-    }
-    return;
-  }
 
   let list = selected.map((img) => ({ ...img, url: upgradeImageUrl(img.url) }));
   let truncated = false;
@@ -1721,42 +1213,7 @@ async function handleSaveImages(): Promise<void> {
     });
     const { outcome } = await doCapture(payload, `已保存 ${list.length} 张图片`);
     const limitNote = truncated ? `单次最多 ${MAX_PAGE_IMAGES} 张，超出的图片未发送。` : '';
-    if (outcome === 'saved' && selectedVideos.length > 0) {
-      const started = await dispatchVideoSaves(selectedVideos);
-      if (started) {
-        setOp({
-          type: 'info',
-          title: `已保存：图片 ${list.length}，视频下载中`,
-          detail: `视频会在后台继续下载，进度显示在顶部。${limitNote}`,
-        });
-      } else {
-        const videoError = state.op?.type === 'warn' ? state.op.detail : '后台下载没有响应。';
-        // 图片已经落盘，重试只能重试视频，绝不再发一遍图片
-        const retryVideos = async (): Promise<void> => {
-          setBusy(true);
-          try {
-            await dispatchVideoSaves(selectedVideos);
-          } finally {
-            setBusy(false);
-          }
-        };
-        state.retry = retryVideos;
-        setOp({
-          type: 'warn',
-          title: `已保存 ${list.length} 张图片，但视频未能开始下载`,
-          detail: `${videoError}${limitNote ? ` ${limitNote}` : ''}`,
-          retryable: true,
-        });
-      }
-    } else if (outcome === 'queued' && selectedVideos.length > 0) {
-      // 离线队列只含图片；视频体积大且需要桌面端实时能力，不能假装已入队
-      if (state.op?.type === 'warn') {
-        setOp({
-          ...state.op,
-          detail: `${state.op.detail} 图片已暂存；视频需等桌面端运行后重新选择保存。${limitNote ? ` ${limitNote}` : ''}`,
-        });
-      }
-    } else if (truncated) {
+    if (truncated) {
       if (outcome === 'saved') {
         setOp({ type: 'success', title: `已保存 ${list.length} 张图片`, detail: limitNote }, 6500);
       } else if (outcome === 'queued' && state.op?.type === 'warn') {
@@ -1779,7 +1236,7 @@ async function sendExtractedArticle(
   tab: chrome.tabs.Tab,
   label: string,
   options: { deferSuccess?: boolean } = {},
-): Promise<SentArticle | null> {
+): Promise<{ report: CaptureReport; imagesSent: number } | null> {
   const rawPayload = buildExtractedArticlePayload(article, page, tab, currentCaptureOptions());
 
   let finalPayload = rawPayload;
@@ -1822,143 +1279,47 @@ function warnUnsupportedPage(): void {
   setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
 }
 
-async function loadVideoJobStates(): Promise<VideoJobState[]> {
-  try {
-    if (!chrome.storage?.session) return [];
-    const data = await chrome.storage.session.get(VIDEO_JOBS_KEY);
-    return parseJobStates(data[VIDEO_JOBS_KEY]);
-  } catch {
-    return [];
-  }
-}
+/** 提取页面/选区的结果形状。 */
+type ExtractedPage = {
+  url: string;
+  title: string;
+  extraction:
+    | { ok: true; article: ExtractedArticle }
+    | { ok: false; error: string; noSelection?: boolean };
+};
 
-function waitForVideoJobsChange(): Promise<void> {
-  return new Promise((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const done = (): void => {
-      if (timer !== undefined) clearTimeout(timer);
-      chrome.storage.onChanged?.removeListener(listener);
-      resolve();
-    };
-    const listener = (
-      changes: Record<string, chrome.storage.StorageChange>,
-      area: string,
-    ): void => {
-      if (area === 'session' && changes[VIDEO_JOBS_KEY]) done();
-    };
-    timer = setTimeout(done, 2000);
-    chrome.storage.onChanged?.addListener(listener);
-  });
-}
+type SaveOutcome =
+  | { kind: 'extract_failed'; error: string; noSelection: boolean }
+  | { kind: 'not_saved' }
+  | { kind: 'saved'; duplicate: boolean; detail: string };
 
-async function prefetchPopupVideos(
-  requests: Parameters<ArticleFlowDeps['prefetchVideos']>[0],
-): Promise<VideoPrefetchResponse> {
-  try {
-    const response = (await chrome.runtime.sendMessage({
-      type: VIDEO_MSG.prefetch,
-      requests,
-    })) as { ok?: boolean; message?: string; jobIds?: string[] } | undefined;
-    if (!response?.ok || !Array.isArray(response.jobIds)) {
-      return { ok: false, message: response?.message ?? '视频下载任务没有启动' };
-    }
-    return awaitPrefetchedVideos(response.jobIds, {
-      loadJobs: loadVideoJobStates,
-      waitForChange: waitForVideoJobsChange,
-      discard: discardPopupVideos,
-      onProgress: (jobs) => {
-        // 只合并这批任务，不能用单批 prefetch 状态覆盖页面上其他独立视频任务
-        const merged = new Map(state.videoJobs.map((job) => [job.id, job]));
-        for (const job of jobs) merged.set(job.id, job);
-        state.videoJobs = [...merged.values()];
-        renderBanners();
-      },
-    });
-  } catch {
-    return { ok: false, message: '与后台的连接中断，视频没有开始下载。' };
-  }
-}
-
-async function discardPopupVideos(jobIds: string[]): Promise<void> {
-  if (jobIds.length === 0) return;
-  await chrome.runtime
-    .sendMessage({ type: VIDEO_MSG.discard, jobIds })
-    .catch(() => undefined);
-}
-
-async function commitPopupVideos(
-  jobIds: string[],
-  articleId: string,
-): Promise<{ ok: true; jobIds: string[] } | { ok: false; message: string }> {
-  try {
-    const response = (await chrome.runtime.sendMessage({
-      type: VIDEO_MSG.commit,
-      jobIds,
-      attachTo: articleId,
-    })) as { ok?: boolean; jobIds?: string[]; message?: string } | undefined;
-    if (!response?.ok) return { ok: false, message: response?.message ?? '视频写入文章失败' };
-    return { ok: true, jobIds: response.jobIds ?? [] };
-  } catch {
-    return { ok: false, message: '与后台的连接中断，视频没有写入文章。' };
-  }
-}
-
-function withChosenVariants<T extends { candidates: VideoCandidate[] }>(merged: T): T {
-  const target = state.articleTargetHeight;
-  return {
-    ...merged,
-    candidates: merged.candidates.map((candidate) => {
-      // 卡片下拉明确选过的 URL 优先；没选过才用高度/码率最近邻
-      const chosenUrl = state.videoChoices.get(candidate.url);
-      const variant =
-        (candidate.variants ?? []).find((item) => item.url === chosenUrl) ??
-        nearestVariant(candidate.variants ?? [], target);
-      return variant ? { ...candidate, url: variant.url } : candidate;
-    }),
-  };
-}
-
+/** 整页 / 选区共用：提取 → 本地化配图 → 发送，并把结果整理成可展示的数量文案。 */
 async function saveArticleFlow(
   tab: chrome.tabs.Tab,
-  tabId: number,
+  _tabId: number,
   label: string,
-  extract: ArticleFlowDeps['extract'],
-  scope: 'page' | 'selection' = 'page',
-) {
-  return captureArticleWithVideos({
-    probeProtocol: async () => {
-      const probe = await probeBridge();
-      if (!probe.ok) {
-        if (state.videoEnabled) await applyVideoEnabled(false, null);
-        return null;
-      }
-      state.videoProtocol = probe.health.protocol;
-      const enabled = videoEnabledFromHealth(probe.health);
-      if (enabled !== state.videoEnabled) await applyVideoEnabled(enabled, probe.health.protocol);
-      // B 站 / YouTube 等流媒体站点与公众号都按无视频保存，绝不让分片嗅探阻塞整篇
-      return enabled && !skipsArticleVideos(tab.url || state.pageUrl || '') ? probe.health.protocol : 2;
-    },
-    extract,
-    appendUnplacedVideos: scope === 'page',
-    onVideoDownloadStart: () => {
-      // 顶部已有视频任务卡，拿掉文章的「正在提取」进度卡，避免两个进度条并存
-      setOp(null);
-      renderBanners();
-    },
-    sendArticle: (article, page) =>
-      sendExtractedArticle(article, page, tab, label, { deferSuccess: true }),
-    discover: async (pageUrl, slots) =>
-      withChosenVariants(await discoverArticleVideos(tabId, pageUrl, silentDiag, slots)),
-    prefetchVideos: prefetchPopupVideos,
-    commitVideos: (jobIds, articleId) => commitPopupVideos(jobIds, articleId),
-    awaitVideosWritten: (jobIds) =>
-      awaitCommittedVideos(jobIds, {
-        loadJobs: loadVideoJobStates,
-        waitForChange: waitForVideoJobsChange,
-      }),
-    discardVideos: discardPopupVideos,
-    logger: silentDiag,
-  });
+  extract: () => Promise<ExtractedPage>,
+): Promise<SaveOutcome> {
+  const page = await extract();
+  if (!page.extraction.ok) {
+    return {
+      kind: 'extract_failed',
+      error: page.extraction.error,
+      noSelection: page.extraction.noSelection === true,
+    };
+  }
+  const sent = await sendExtractedArticle(page.extraction.article, page, tab, label);
+  if (!sent) return { kind: 'not_saved' };
+
+  const duplicate = sent.report.accepted === 0 && sent.report.duplicates > 0;
+  if (duplicate) return { kind: 'saved', duplicate: true, detail: '文章已存在' };
+  const imagesFailed = sent.report.failed.length;
+  const imagesSaved = Math.max(0, sent.imagesSent - imagesFailed);
+  const parts = [`新增 ${sent.report.accepted}`];
+  if (sent.report.duplicates > 0) parts.push(`重复 ${sent.report.duplicates}`);
+  if (imagesSaved > 0) parts.push(`图片 ${imagesSaved}`);
+  if (imagesFailed > 0) parts.push(`图片失败 ${imagesFailed}`);
+  return { kind: 'saved', duplicate: false, detail: parts.join('，') };
 }
 
 async function handleSaveArticle(): Promise<void> {
@@ -1984,14 +1345,13 @@ async function handleSaveArticle(): Promise<void> {
       tab,
       tab.id,
       siteSavedLabel(),
-      async (videoPlaceholders) => {
+      async () => {
         const page = await extractArticleFromTab(
           tab.id as number,
           {
             expandThread: state.xExpand,
             pageUrl: tab.url,
             prefs: { ...state.sitePrefs },
-            videoPlaceholders,
           },
           (progress) => {
             state.xProgress = progress;
@@ -2020,7 +1380,6 @@ async function handleSaveArticle(): Promise<void> {
         }
         return page;
       },
-      'page',
     );
     if (result.kind === 'extract_failed') {
       state.xProgress = null;
@@ -2028,26 +1387,15 @@ async function handleSaveArticle(): Promise<void> {
       failWith(result.error, '没能提取这篇文章');
       return;
     }
-    if (result.kind === 'video_failed') {
-      state.xProgress = null;
-      renderSitePanel();
-      setOp({ type: 'failed', title: '视频没有下载完，文章未保存', detail: result.message, suggestImages: false });
-      return;
-    }
     if (result.kind === 'not_saved') {
       state.xProgress = null;
       renderSitePanel();
       return;
     }
-    const fullySaved = articleFullySaved(result.videos);
-    const detail = articleResultDetail(result);
-    const duplicate = result.videos?.articleExists === true;
-    if (fullySaved && !duplicate) {
-      setOp({ type: 'success', title: siteSavedLabel(), detail: `${detail}，已写入 Fullfold。` }, 6500);
-    } else if (duplicate) {
+    if (result.duplicate) {
       setOp({ type: 'info', title: siteSavedLabel(), detail: '文章已存在，未重复写入。' });
     } else {
-      setOp({ type: 'info', title: siteSavedLabel(), detail: `${detail}。` });
+      setOp({ type: 'success', title: siteSavedLabel(), detail: `${result.detail}，已写入 Fullfold。` }, 6500);
     }
     if (state.xKind) {
       const previous = state.xProgress as XProgress | null;
@@ -2089,27 +1437,18 @@ async function handleSaveSelection(): Promise<void> {
       tab,
       tab.id,
       '已保存选中部分',
-      (videoPlaceholders) => extractSelectionFromTab(tab.id as number, { videoPlaceholders }),
-      'selection',
+      () => extractSelectionFromTab(tab.id as number),
     );
     if (result.kind === 'extract_failed') {
       if (result.noSelection) selectionLost = true;
       else failWith(result.error, '没能提取选中部分');
       return;
     }
-    if (result.kind === 'video_failed') {
-      setOp({ type: 'failed', title: '视频没有下载完，选中部分未保存', detail: result.message, suggestImages: false });
-      return;
-    }
     if (result.kind === 'not_saved') return;
-    const detail = articleResultDetail(result);
-    const duplicate = result.videos?.articleExists === true;
-    if (articleFullySaved(result.videos) && !duplicate) {
-      setOp({ type: 'success', title: '已保存选中部分', detail: `${detail}，已写入 Fullfold。` }, 6500);
-    } else if (duplicate) {
+    if (result.duplicate) {
       setOp({ type: 'info', title: '已保存选中部分', detail: '文章已存在，未重复写入。' });
     } else {
-      setOp({ type: 'info', title: '已保存选中部分', detail: `${detail}。` });
+      setOp({ type: 'success', title: '已保存选中部分', detail: `${result.detail}，已写入 Fullfold。` }, 6500);
     }
   } catch (error) {
     failWith(error);
@@ -2125,7 +1464,6 @@ async function handleSaveSelection(): Promise<void> {
   renderGrid();
   renderSitePanel();
   renderBanners();
-  if (state.videoEnabled) void discoverVideos();
   if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
   setOp({
     type: 'warn',
@@ -2142,12 +1480,6 @@ function resetFullPageState(): void {
   state.scanError = false;
   state.retry = null;
   state.selectionChars = 0;
-  state.videos = [];
-  state.videosDiscovered = false;
-  state.videoUnsupported = false;
-  state.videoChoices = new Map();
-  state.selectedVideos.clear();
-  state.articleTargetHeight = null;
   if (state.op?.type === 'failed') state.op = null;
 }
 
@@ -2160,7 +1492,6 @@ function switchToFullPage(): void {
   // 回到整页模式后 X 面板重新可见
   renderSitePanel();
   renderBanners();
-  if (state.videoEnabled) void discoverVideos();
   if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
 }
 
@@ -2177,18 +1508,13 @@ async function detectCaptureMode(): Promise<void> {
 }
 
 function handleToggleAll(): void {
-  const { videos, images } = shownMedia();
-  const hasAny = videos.length > 0 || images.length > 0;
-  const allSelected =
-    hasAny &&
-    images.every((img) => state.selected.has(img.url)) &&
-    videos.every((video) => state.selectedVideos.has(video.url));
+  const images = state.images.slice(0, MAX_SHOWN);
+  const hasAny = images.length > 0;
+  const allSelected = hasAny && images.every((img) => state.selected.has(img.url));
   if (allSelected) {
     for (const img of images) state.selected.delete(img.url);
-    for (const video of videos) state.selectedVideos.delete(video.url);
   } else {
     for (const img of images) state.selected.add(img.url);
-    for (const video of videos) state.selectedVideos.add(video.url);
   }
   renderGrid();
 }
@@ -2215,33 +1541,10 @@ function bindEvents(): void {
     renderSitePanel();
     void chrome.storage.local.set({ [toggle.prefKey]: next }).catch(() => undefined);
   });
-  els.articleResSelect.addEventListener('change', () => {
-    const height = Number(els.articleResSelect.value);
-    setArticleTarget(Number.isFinite(height) && height > 0 ? height : null);
-    renderVideoUi();
-  });
   els.saveSelectionBtn.addEventListener('click', () => void handleSaveSelection());
   els.fullPageBtn.addEventListener('click', () => {
     if (state.busy) return;
     switchToFullPage();
-  });
-  chrome.storage.onChanged?.addListener((changes, area) => {
-    if (area === 'session' && changes[VIDEO_JOBS_KEY]) {
-      const next = parseJobStates(changes[VIDEO_JOBS_KEY].newValue);
-      announceVideoTransitions(next);
-      state.videoJobs = next;
-      renderBanners();
-    }
-    if (area === 'local' && changes[VIDEO_CAPTURE_KEY]) {
-      const enabled = changes[VIDEO_CAPTURE_KEY].newValue === true;
-      if (!enabled && state.videoEnabled) {
-        void applyVideoEnabled(false, state.videoProtocol);
-      } else if (enabled && !state.videoEnabled) {
-        void applyVideoEnabled(true, state.videoProtocol).then(() => {
-          if (!state.videosDiscovered) void discoverVideos();
-        });
-      }
-    }
   });
 }
 
@@ -2251,8 +1554,6 @@ async function init(): Promise<void> {
   state.pageUrl = state.tab?.url ?? '';
   state.pageTitle = state.tab?.title ?? '';
   state.token = await loadToken();
-  state.videoEnabled = await loadVideoCaptureFlag();
-  await refreshVideoJobs();
 
   // 默认落在「剪藏文章」，绝不自动扫图、绝不滚动用户正在阅读的网页。
   state.tabView = 'article';
@@ -2269,9 +1570,6 @@ async function init(): Promise<void> {
   // 先判选区再识别站点：有选区时站点自动切图页绝不抢走「保存选中部分」。
   await detectCaptureMode();
   await Promise.all([detectSitePage(), refreshBridgeState()]);
-  if (state.videoEnabled && !state.videosDiscovered && state.mode === 'page') {
-    await discoverVideos();
-  }
   // Unsplash 照片/图集：无选区时自动切到「页面图片」，由 switchTab 触发一次不滚动扫描。
   if (state.mode === 'page' && state.site?.preferredTab === 'images') {
     await switchTab('images');

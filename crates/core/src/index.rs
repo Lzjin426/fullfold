@@ -654,9 +654,7 @@ impl Index {
             }
         }
 
-        if let Some(scope) = filter.scope {
-            where_parts.push(scope_clause(Some(scope), "i").to_string());
-        }
+        where_parts.push(scope_clause(filter.scope, "i").to_string());
         if let Some(kind) = filter.kind {
             where_parts.push("i.kind = ?".to_string());
             values.push(Value::Text(kind.as_json().to_string()));
@@ -997,8 +995,9 @@ impl<'a> ItemInserter<'a> {
 
 fn scope_clause(scope: Option<ScopeFilter>, alias: &str) -> String {
     match scope {
-        None => "1=1".to_string(),
-        Some(ScopeFilter::Gallery) => format!("{alias}.kind IN ('image','video')"),
+        // 视频功能已移除：历史视频条目仅保留在磁盘上，任何列表与计数都不再展示。
+        None => format!("{alias}.kind != 'video'"),
+        Some(ScopeFilter::Gallery) => format!("{alias}.kind = 'image'"),
         Some(ScopeFilter::Clips) => format!("{alias}.kind = 'article'"),
     }
 }

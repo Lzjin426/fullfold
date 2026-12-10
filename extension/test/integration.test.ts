@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startMockBridge, type MockBridge } from './mock-bridge.mjs';
-import { fetchStatus, pairBridge, probeBridge, sendCapture, sendVideoCapture } from '../src/lib/bridge';
+import { fetchStatus, pairBridge, probeBridge, sendCapture } from '../src/lib/bridge';
 import { buildArticlePayload, buildImagesPayload, sourceFromPage } from '../src/lib/payload';
 import type { ArticleCapturePayload, ImagesCapturePayload } from '../src/lib/types';
 
@@ -26,7 +26,6 @@ describe('本地桥客户端（对 mock 桥）', () => {
     expect(probe.health.app).toBe('fullfold');
     expect(probe.health.protocol).toBe(3);
     expect(probe.health.library).toBe('lib-test');
-    expect(probe.health.video_capture_enabled).toBe(false);
   });
 
   it('没有桥时返回 not_running', async () => {
@@ -154,37 +153,4 @@ describe('本地桥客户端（对 mock 桥）', () => {
     expect(result.status.inbox).toBe(1 + 3 + 1);
   });
 
-  it('视频开关关闭时上传直接 403 video_capture_disabled', async () => {
-    const result = await sendVideoCapture(
-      bridge.port,
-      token,
-      new Blob([new Uint8Array([1, 2, 3])], { type: 'video/mp4' }),
-      { page_url: 'https://example.com', page_title: '视频', video_url: 'https://cdn.example.com/a.mp4' },
-    );
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.code).toBe('video_capture_disabled');
-    expect(result.bridgeError).toBe('video_capture_disabled');
-  });
-
-  it('视频开关开启后按 meta 上传，bridge 收到视频字节', async () => {
-    bridge.setVideoCaptureEnabled(true);
-    const result = await sendVideoCapture(
-      bridge.port,
-      token,
-      new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'video/mp4' }),
-      {
-        page_url: 'https://example.com/post',
-        page_title: '文章',
-        video_url: 'https://cdn.example.com/a.mp4',
-        attach_to: 'cap_1',
-        slot: 0,
-        name: '视频.mp4',
-      },
-    );
-    expect(result.ok).toBe(true);
-    expect(bridge.videoCaptures.at(-1)?.meta.attach_to).toBe('cap_1');
-    expect(bridge.videoCaptures.at(-1)?.bytes).toBe(4);
-    bridge.setVideoCaptureEnabled(false);
-  });
 });

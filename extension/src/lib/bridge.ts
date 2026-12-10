@@ -6,8 +6,6 @@ import type {
   CaptureReport,
   CheckUrlResult,
 } from './types';
-import { encodeVideoMeta, MAX_VIDEO_BYTES, uploadErrorMessage, type VideoMeta } from './video';
-
 const HOST = '127.0.0.1';
 
 /** 契约 §1：正式版端口 47800–47809。 */
@@ -33,15 +31,14 @@ export type BridgeErrorCode =
   | 'payload_too_large'
   | 'unsupported'
   | 'bad_request'
-  | 'server_error'
-  | 'video_capture_disabled';
+  | 'server_error';
 
 export interface BridgeFailure {
   ok: false;
   code: BridgeErrorCode;
   message: string;
   httpStatus?: number;
-  /** 桥返回的 JSON `error` 字段（如 not_video / too_large / video_capture_disabled） */
+  /** 桥返回的 JSON `error` 字段（如 too_large） */
   bridgeError?: string;
 }
 
@@ -58,7 +55,6 @@ const MESSAGES: Record<BridgeErrorCode, string> = {
   unsupported: 'Fullfold 不支持这种捕获类型。',
   bad_request: '请求格式有误。',
   server_error: 'Fullfold 内部错误，请稍后重试。',
-  video_capture_disabled: '桌面端已关闭视频收集，请在 Fullfold 设置里开启后再试。',
 };
 
 export function bridgeFailure(code: BridgeErrorCode, httpStatus?: number): BridgeFailure {
@@ -67,7 +63,6 @@ export function bridgeFailure(code: BridgeErrorCode, httpStatus?: number): Bridg
 
 const PROBE_TIMEOUT_MS = 500;
 const REQUEST_TIMEOUT_MS = 45_000;
-const VIDEO_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
 function urlFor(port: number, path: string): string {
@@ -87,7 +82,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
 function isHealth(value: unknown): value is BridgeHealth {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
-  // 协议向后兼容：旧桌面端（1）仍可存图/文章，视频能力由调用方按 >= 3 判断。
+  // 协议向后兼容：旧桌面端（>= 1）仍可存图/文章。
   return (
     v.app === 'fullfold' &&
     typeof v.protocol === 'number' &&
@@ -187,7 +182,6 @@ export async function fetchStatus(port: number, token: string): Promise<BridgeRe
       version: typeof v.version === 'string' ? v.version : '',
       folders,
       tags,
-      video_capture_enabled: Boolean(v.video_capture_enabled),
     };
     return { ok: true, status };
   } catch {
@@ -268,78 +262,4 @@ export async function sendCapture(
 
 export function probeBridgeProtocol(probe: BridgeProbe): number {
   return probe.health.protocol;
-}
-
-/** 实时取桥的协议版本；未运行返回 null。保存文章前用，避免用过期缓存做视频决策。 */
-export async function probeVideoProtocol(): Promise<number | null> {
-  const probe = await probeBridge();
-  return probe.ok ? probe.health.protocol : null;
-}
-
-function parseReport(data: unknown): CaptureReport | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const v = data as Record<string, unknown>;
-  if (typeof v.accepted !== 'number') return null;
-  return {
-    accepted: v.accepted,
-    duplicates: typeof v.duplicates === 'number' ? v.duplicates : 0,
-    failed: Array.isArray(v.failed) ? (v.failed as CaptureReport['failed']) : [],
-    items: Array.isArray(v.items) ? (v.items as string[]) : [],
-  };
-}
-
-/**
- * POST /v1/capture/video：正文为整段原始视频字节，元数据放 `X-Fullfold-Meta`（UTF-8 JSON 的 base64）。
- * 403 video_capture_disabled 会带 bridgeError，调用方据此把总开关同步回关闭态。
- */
-export async function sendVideoCapture(
-  port: number,
-  token: string,
-  blob: Blob,
-  meta: VideoMeta,
-  mime: string = blob.type || 'video/mp4',
-): Promise<BridgeResult<{ report: CaptureReport }>> {
-  if (blob.size > MAX_VIDEO_BYTES) {
-    return {
-      ...bridgeFailure('payload_too_large', 413),
-      bridgeError: 'too_large',
-      message: uploadErrorMessage(413, 'too_large'),
-    };
-  }
-  let res: Response;
-  try {
-    res = await fetchWithTimeout(
-      urlFor(port, '/v1/capture/video'),
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': mime,
-          'X-Fullfold-Meta': encodeVideoMeta(meta),
-        },
-        body: blob,
-      },
-      VIDEO_UPLOAD_TIMEOUT_MS,
-    );
-  } catch {
-    return { ...bridgeFailure('network_error'), message: uploadErrorMessage(undefined, undefined) };
-  }
-
-  const data: unknown = await res.json().catch(() => null);
-  if (!res.ok) {
-    const rawError = (data as { error?: unknown } | null)?.error;
-    const bridgeError = typeof rawError === 'string' ? rawError : undefined;
-    if (res.status === 403 && bridgeError === 'video_capture_disabled') {
-      return {
-        ...bridgeFailure('video_capture_disabled', 403),
-        bridgeError,
-        message: uploadErrorMessage(403, bridgeError),
-      };
-    }
-    const failure = mapHttpError(res.status, 'capture');
-    return { ...failure, bridgeError, message: uploadErrorMessage(res.status, bridgeError) };
-  }
-  const report = parseReport(data);
-  if (!report) return bridgeFailure('server_error', res.status);
-  return { ok: true, report };
 }

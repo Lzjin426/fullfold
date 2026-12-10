@@ -1193,18 +1193,17 @@ box_el = box_el.children(img(p));
 """
     expect("B3c 分两步补 overflow 的追加链也被拦截", bool(check_gpui_rounding(chained_bad)))
 
-    # 验收清单的 7 个典型回退，逐一必须被门禁拦下。
+    # 验收清单的 6 个典型回退，逐一必须被门禁拦下。
     fallback_cases = [
         ("settings right_pane", b2_right_pane, check_gpui_modal_edges),
         ("overlay QuickLook header", b2_header, check_gpui_modal_edges),
         ("shortcuts fn sc_footer", b2_sc_footer, check_gpui_modal_edges),
         ("content cover rounded_t", rounded_t_bad, check_gpui_rounding),
         ("detail filmstrip append", cross_bad, check_gpui_rounding),
-        ("video poster append", cross_bad.replace("cell", "stage"), check_gpui_rounding),
         ("drag ghost append", chained_bad, check_gpui_rounding),
     ]
     expect(
-        "7 个典型回退全部被拦截",
+        "6 个典型回退全部被拦截",
         all(fn(sample) for _, sample, fn in fallback_cases),
         ",".join(name for name, sample, fn in fallback_cases if not fn(sample)),
     )
@@ -1281,18 +1280,6 @@ box_el = box_el.children(img(p));
             """                    img(path.as_path())
                         .size_full()
                         .object_fit(ObjectFit::Cover)""",
-            check_gpui_rounding,
-        ),
-        (
-            "video poster",
-            "crates/app/src/ui/video_overlay.rs",
-            """                img(path.as_path())
-                    .size_full()
-                    .rounded(px(inner_border_radius(10.0, 1.0)))
-                    .object_fit(ObjectFit::Contain)""",
-            """                img(path.as_path())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain)""",
             check_gpui_rounding,
         ),
         (

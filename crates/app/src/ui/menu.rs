@@ -411,7 +411,6 @@ pub(crate) fn wrapped_height(
 pub(crate) struct SelectionSummary {
     pub total: usize,
     pub images: usize,
-    pub videos: usize,
     pub articles: usize,
 }
 
@@ -438,12 +437,13 @@ pub(crate) enum MenuEntry {
     EmptyTrash,
 }
 
-/// 打开类菜单项文案：文章打开阅读、视频播放、图片预览。
+/// 打开类菜单项文案：文章打开阅读、图片预览。
 pub(crate) fn open_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Article => "打开阅读",
-        ItemKind::Video => "播放视频",
         ItemKind::Image => "预览大图",
+        // 历史视频条目不会出现在列表中，仅为枚举穷举保留。
+        ItemKind::Video => "打开",
     }
 }
 
@@ -460,33 +460,23 @@ fn copy_label(sel: &SelectionSummary) -> String {
         format!("复制 {} 个文件路径", sel.total)
     } else if sel.articles == 1 {
         "复制正文".into()
-    } else if sel.videos == 1 {
-        "复制视频".into()
     } else {
         "复制原图".into()
     }
 }
 
-/// 导出媒体文案：基于整个选中集合判断，报出准确图片张数 / 视频个数。
+/// 导出媒体文案：基于整个选中集合判断，报出准确图片张数。
 ///
-/// - 纯图片：`导出原图…` / `导出 N 张原图…`
-/// - 纯视频：`导出视频…` / `导出 N 个视频…`
-/// - 图视混合：`导出 N 张原图 + M 个视频…`
-/// - 集合里没有图片和视频（纯文章）时不显示。
+/// - 有图片：`导出原图…` / `导出 N 张原图…`
+/// - 集合里没有图片（纯文章）时不显示。
 pub(crate) fn media_export_label(sel: &SelectionSummary) -> Option<String> {
-    match (sel.images, sel.videos) {
-        (0, 0) => None,
-        (images, 0) => Some(if sel.total == 1 {
+    match sel.images {
+        0 => None,
+        images => Some(if sel.total == 1 {
             "导出原图…".into()
         } else {
             format!("导出 {images} 张原图…")
         }),
-        (0, videos) => Some(if sel.total == 1 {
-            "导出视频…".into()
-        } else {
-            format!("导出 {videos} 个视频…")
-        }),
-        (images, videos) => Some(format!("导出 {images} 张原图 + {videos} 个视频…")),
     }
 }
 
@@ -587,11 +577,10 @@ mod tests {
     use super::*;
     use crate::ui::metrics::menu as m;
 
-    fn summary(total: usize, images: usize, videos: usize, articles: usize) -> SelectionSummary {
+    fn summary(total: usize, images: usize, articles: usize) -> SelectionSummary {
         SelectionSummary {
             total,
             images,
-            videos,
             articles,
         }
     }
@@ -641,31 +630,8 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn single_video_menu_uses_video_wording() {
-        let plan = item_menu_plan(
-            &summary(1, 0, 1, 0),
-            Some(ItemKind::Video),
-            None,
-            false,
-            false,
-        );
-        assert_eq!(
-            labels(&plan),
-            vec![
-                "播放视频",
-                "导出到 Quiet…",
-                "导出视频…",
-                "复制视频",
-                "在访达中显示",
-                "用默认应用打开",
-                "移入回收站"
-            ]
-        );
-    }
-
-    #[::core::prelude::v1::test]
     fn mixed_multi_select_menu_is_independent_of_primary_card() {
-        let sel = summary(3, 2, 0, 1);
+        let sel = summary(3, 2, 1);
         let primary_article = item_menu_plan(&sel, Some(ItemKind::Article), None, false, true);
         let primary_image = item_menu_plan(&sel, Some(ItemKind::Image), None, false, true);
         assert_eq!(
@@ -686,18 +652,18 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn media_export_counts_images_only_across_the_whole_selection() {
-        let sel = summary(4, 2, 1, 1);
+        let sel = summary(3, 2, 1);
         assert_eq!(
             media_export_label(&sel).as_deref(),
-            Some("导出 2 张原图 + 1 个视频…"),
-            "混合选择要同时报出准确图片张数与视频个数"
+            Some("导出 2 张原图…"),
+            "混合选择要报出准确图片张数"
         );
         assert_eq!(
-            media_export_label(&summary(2, 1, 0, 1)).as_deref(),
+            media_export_label(&summary(2, 1, 1)).as_deref(),
             Some("导出 1 张原图…")
         );
         assert_eq!(
-            media_export_label(&summary(2, 0, 0, 2)),
+            media_export_label(&summary(2, 0, 2)),
             None,
             "纯文章不显示导出媒体"
         );
@@ -706,7 +672,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn item_menu_follows_frozen_section_order() {
         let plan = item_menu_plan(
-            &summary(1, 1, 0, 0),
+            &summary(1, 1, 0),
             Some(ItemKind::Image),
             Some("https://example.com/a"),
             false,
@@ -733,7 +699,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn danger_actions_are_last_in_every_menu() {
         let item = item_menu_plan(
-            &summary(1, 1, 0, 0),
+            &summary(1, 1, 0),
             Some(ItemKind::Image),
             None,
             false,
@@ -744,7 +710,7 @@ mod tests {
             &vec![MenuEntry::Trash("移入回收站".into())]
         );
         let trash_item = item_menu_plan(
-            &summary(1, 1, 0, 0),
+            &summary(1, 1, 0),
             Some(ItemKind::Image),
             None,
             true,
@@ -765,7 +731,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn empty_organize_block_does_not_draw_an_extra_separator() {
         let plan = item_menu_plan(
-            &summary(1, 1, 0, 0),
+            &summary(1, 1, 0),
             Some(ItemKind::Image),
             None,
             false,

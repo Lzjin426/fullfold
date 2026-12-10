@@ -65,14 +65,11 @@ fn scrim_alphas(has_backdrop: bool, is_dark: bool, alpha: f32) -> (f32, f32) {
 impl AppView {
     // ---------- 高清空格大图预览 ----------
 
-    pub fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn render_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let mode = self.overlay.as_ref()?.mode;
         if mode == crate::PreviewMode::Detail {
             // 详情是内嵌工作区，由 content.rs 渲染，不是全窗浮层。
             return None;
-        }
-        if mode == crate::PreviewMode::StandaloneVideo {
-            return self.render_video_overlay(window.scale_factor(), cx);
         }
         let now = Instant::now();
         let (prog, index, zoom, pan, actual) = {
@@ -88,7 +85,6 @@ impl AppView {
         let p = self.palette;
         let item = self.items.get(index)?.clone();
         let total = self.items.len();
-        let is_video = item.kind == crate::api::ItemKind::Video;
         let title = item.title.clone();
         let counter = format!("{} / {}", index + 1, total);
         let c0 = item
@@ -98,16 +94,11 @@ impl AppView {
             .unwrap_or(p.subtle);
         let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
 
-        let (card_x, card_y, card_w, card_h) =
-            quicklook_card_rect(self.viewport_w, self.viewport_h);
+        let (_, _, card_w, card_h) = quicklook_card_rect(self.viewport_w, self.viewport_h);
         let header_h = 44.0;
         let body_h = (card_h - header_h).max(120.0);
 
-        let asset = if is_video {
-            crate::PreviewAssetState::Placeholder
-        } else {
-            self.preview_asset_state(index)
-        };
+        let asset = self.preview_asset_state(index);
         let fit_label = if actual {
             "适应窗口 (Ctrl+0)"
         } else {
@@ -165,58 +156,56 @@ impl AppView {
                             .mr(px(3.))
                             .child(counter.clone()),
                     )
-                    .when(!is_video, |d| {
-                        d.child(self.quicklook_icon_button("ql:zoom-out", IconName::ZoomOut, self.hover_value("ql:zoom-out"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(ov) = &mut this.overlay {
-                                ov.zoom = (ov.zoom * 0.9).clamp(0.25, 4.0);
-                            }
-                            cx.notify();
-                        })))
-                        .child(
-                            div()
-                                .id("ql:zoom-pill")
-                                .h(px(24.))
-                                .px(px(6.))
-                                .rounded(px(6.))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(p.text_secondary)
-                                .child(format!("{zoom_pct}%"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    if let Some(ov) = &mut this.overlay {
-                                        ov.actual = false;
-                                        ov.zoom = 1.0;
-                                        ov.pan = point(px(0.), px(0.));
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(self.quicklook_icon_button("ql:zoom-in", IconName::ZoomIn, self.hover_value("ql:zoom-in"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if let Some(ov) = &mut this.overlay {
-                                ov.zoom = (ov.zoom * 1.1).clamp(0.25, 4.0);
-                            }
-                            cx.notify();
-                        })))
-                        .child(
-                            div()
-                                .id("ql:fit")
-                                .h(px(24.))
-                                .px(px(6.))
-                                .rounded(px(6.))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.))
-                                .text_color(p.text_secondary)
-                                .child(fit_label)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.toggle_preview_actual();
-                                    cx.notify();
-                                })),
-                        )
-                    }),
+                    .child(self.quicklook_icon_button("ql:zoom-out", IconName::ZoomOut, self.hover_value("ql:zoom-out"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(ov) = &mut this.overlay {
+                            ov.zoom = (ov.zoom * 0.9).clamp(0.25, 4.0);
+                        }
+                        cx.notify();
+                    })))
+                    .child(
+                        div()
+                            .id("ql:zoom-pill")
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(p.text_secondary)
+                            .child(format!("{zoom_pct}%"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(ov) = &mut this.overlay {
+                                    ov.actual = false;
+                                    ov.zoom = 1.0;
+                                    ov.pan = point(px(0.), px(0.));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.quicklook_icon_button("ql:zoom-in", IconName::ZoomIn, self.hover_value("ql:zoom-in"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(ov) = &mut this.overlay {
+                            ov.zoom = (ov.zoom * 1.1).clamp(0.25, 4.0);
+                        }
+                        cx.notify();
+                    })))
+                    .child(
+                        div()
+                            .id("ql:fit")
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(p.text_secondary)
+                            .child(fit_label)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.toggle_preview_actual();
+                                cx.notify();
+                            })),
+                    )
             )
             .child(
                 h_flex()
@@ -247,10 +236,8 @@ impl AppView {
         } else {
             p.canvas
         };
-        // 只有图片放大溢出时才允许拖拽；视频不接滚轮/拖拽，交给原生播放器。
-        let can_pan = if is_video {
-            false
-        } else {
+        // 只有图片放大溢出时才允许拖拽。
+        let can_pan = {
             let max_w = (card_w - 24.0).max(120.0);
             let max_h = (body_h - 24.0).max(100.0);
             let img_w = item.width.max(1) as f32;
@@ -267,9 +254,6 @@ impl AppView {
             .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
             .bg(body_bg)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                if is_video {
-                    return;
-                }
                 if let Some(ov) = &mut this.overlay {
                     let dy = match ev.delta {
                         ScrollDelta::Lines(d) => d.y,
@@ -282,7 +266,7 @@ impl AppView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if is_video || !can_pan {
+                    if !can_pan {
                         return;
                     }
                     if let Some(ov) = &mut this.overlay {
@@ -293,7 +277,7 @@ impl AppView {
                 }),
             )
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if is_video || !can_pan {
+                if !can_pan {
                     return;
                 }
                 if let Some(ov) = &mut this.overlay {
@@ -319,87 +303,57 @@ impl AppView {
                 }),
             );
 
-        if is_video {
-            let pad = 12.0;
-            let stage_w = (card_w - pad * 2.0).max(120.0);
-            let stage_h = (body_h - pad * 2.0).max(100.0);
-            let aspect = (item.width.max(1) as f32 / item.height.max(1) as f32).clamp(0.2, 5.0);
-            let mut block_w = stage_w;
-            let mut block_h = block_w / aspect;
-            if block_h > stage_h {
-                block_h = stage_h;
-                block_w = block_h * aspect;
-            }
-            // 舞台在卡片 body 内按局部坐标摆放；原生子 WebView 需要整窗坐标。
-            let stage_x = pad + (stage_w - block_w) * 0.5;
-            let stage_y = pad + (stage_h - block_h) * 0.5;
-            body = body.child(
-                self.render_gallery_video_stage(
-                    stage_x,
-                    stage_y,
-                    card_x + stage_x,
-                    card_y + header_h + stage_y,
-                    block_w,
-                    block_h,
-                    window.scale_factor(),
-                    cx,
-                )
-                .unwrap_or_else(|| div().into_any_element()),
-            );
+        let max_w = (card_w - 24.0).max(120.0);
+        let max_h = (body_h - 24.0).max(100.0);
+        let img_w = item.width.max(1) as f32;
+        let img_h = item.height.max(1) as f32;
+        let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
+        let scale = if actual { zoom } else { fit * zoom };
+        let block_w = (img_w * scale).max(40.0);
+        let block_h = (img_h * scale).max(40.0);
+        // 只有非 Ready 态才铺占位底色；真实图片自己就是整块内容，
+        // 外层再垫直角底色会在圆角外缘渗出四角。
+        let image_bg = if matches!(&asset, crate::PreviewAssetState::Ready(_)) {
+            crate::palette::transparent()
         } else {
-            let max_w = (card_w - 24.0).max(120.0);
-            let max_h = (body_h - 24.0).max(100.0);
-            let img_w = item.width.max(1) as f32;
-            let img_h = item.height.max(1) as f32;
-            let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
-            let scale = if actual { zoom } else { fit * zoom };
-            let block_w = (img_w * scale).max(40.0);
-            let block_h = (img_h * scale).max(40.0);
-            // 只有非 Ready 态才铺占位底色；真实图片自己就是整块内容，
-            // 外层再垫直角底色会在圆角外缘渗出四角。
-            let image_bg = if matches!(&asset, crate::PreviewAssetState::Ready(_)) {
-                crate::palette::transparent()
-            } else {
-                mix(c0, c1, 0.25)
-            };
-            let mut image_box = div()
-                .id("ql:img")
-                .relative()
-                .w(px(block_w))
-                .h(px(block_h))
-                .left(pan.x)
-                .top(pan.y)
-                .rounded(px(8.))
-                .bg(image_bg)
-                .overflow_hidden()
-                .shadow(popup_shadow(p.is_dark))
-                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    if ev.click_count() >= 2 {
-                        if let Some(ov) = &mut this.overlay {
-                            ov.zoom = if (ov.zoom - 1.0).abs() < 0.15 {
-                                2.0
-                            } else {
-                                1.0
-                            };
-                            ov.actual = false;
-                            ov.pan = point(px(0.), px(0.));
-                        }
-                        cx.notify();
+            mix(c0, c1, 0.25)
+        };
+        let mut image_box = div()
+            .id("ql:img")
+            .relative()
+            .w(px(block_w))
+            .h(px(block_h))
+            .left(pan.x)
+            .top(pan.y)
+            .rounded(px(8.))
+            .bg(image_bg)
+            .overflow_hidden()
+            .shadow(popup_shadow(p.is_dark))
+            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if ev.click_count() >= 2 {
+                    if let Some(ov) = &mut this.overlay {
+                        ov.zoom = if (ov.zoom - 1.0).abs() < 0.15 {
+                            2.0
+                        } else {
+                            1.0
+                        };
+                        ov.actual = false;
+                        ov.pan = point(px(0.), px(0.));
                     }
-                }));
-            image_box = image_box.child(self.preview_asset_card(&item, asset, 8.0, cx));
-            body = body.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(image_box),
-            );
-        }
-
+                    cx.notify();
+                }
+            }));
+        image_box = image_box.child(self.preview_asset_card(&item, asset, 8.0, cx));
+        body = body.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(image_box),
+        );
         body = body
             .child(
                 div()
@@ -887,8 +841,9 @@ impl AppView {
             }
             match it.kind {
                 ItemKind::Image => sel.images += 1,
-                ItemKind::Video => sel.videos += 1,
                 ItemKind::Article => sel.articles += 1,
+                // 历史视频条目不会出现在列表中。
+                ItemKind::Video => {}
             }
         }
         sel
@@ -933,8 +888,7 @@ impl AppView {
                         let pid = primary_id.clone();
                         let icon = match kind {
                             ItemKind::Article => IconName::BookOpen,
-                            ItemKind::Video => IconName::Play,
-                            ItemKind::Image => IconName::Eye,
+                            ItemKind::Image | ItemKind::Video => IconName::Eye,
                         };
                         let key = "ctx:preview";
                         let item = menu_item(

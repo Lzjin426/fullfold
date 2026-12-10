@@ -130,24 +130,6 @@ pub enum Job {
         payload: CapturePayload,
         reply: std::sync::mpsc::SyncSender<std::result::Result<CaptureReport, String>>,
     },
-    /// 本地桥视频上传：新建视频条目，结果回填桥的 reply 通道。
-    SaveVideo {
-        meta: CaptureVideoMeta,
-        temp_path: PathBuf,
-        reply: std::sync::mpsc::SyncSender<
-            std::result::Result<CaptureReport, fullfold_bridge::VideoCaptureError>,
-        >,
-    },
-    /// 本地桥视频上传：附加进已有文章（文件 → `files/video/`，正文占位替换）。
-    AttachVideo {
-        article_id: ItemId,
-        slot: Option<u32>,
-        name: String,
-        temp_path: PathBuf,
-        reply: std::sync::mpsc::SyncSender<
-            std::result::Result<CaptureReport, fullfold_bridge::VideoCaptureError>,
-        >,
-    },
     Rescan,
 }
 
@@ -870,65 +852,6 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::QuietDone(result));
             }
-            Job::SaveVideo {
-                meta,
-                temp_path,
-                reply,
-            } => match &self.backend {
-                Some(b) => {
-                    let backend = b.clone();
-                    let tx = self.tx.clone();
-                    let _ = thread::Builder::new()
-                        .name("fullfold-video".into())
-                        .spawn(move || {
-                            let result =
-                                backend.save_captured_video(&meta, &temp_path).map_err(|error| {
-                                    video_capture_error(error)
-                                });
-                            // 扩展上传与图库导入一样实时刷新列表/收件箱，不必等下次启动。
-                            if let Ok(report) = &result {
-                                if report.accepted > 0 {
-                                    let _ = tx.send(Msg::CaptureSaved {
-                                        accepted: report.accepted,
-                                        duplicates: report.duplicates,
-                                    });
-                                }
-                            }
-                            let _ = reply.send(result);
-                        });
-                }
-                None => {
-                    let _ = std::fs::remove_file(&temp_path);
-                    let _ = reply.send(Err(fullfold_bridge::VideoCaptureError::Internal(
-                        "尚未打开图库".into(),
-                    )));
-                }
-            },
-            Job::AttachVideo {
-                article_id,
-                slot,
-                name,
-                temp_path,
-                reply,
-            } => match &self.backend {
-                Some(b) => {
-                    let backend = b.clone();
-                    let _ = thread::Builder::new()
-                        .name("fullfold-video-attach".into())
-                        .spawn(move || {
-                            let result = backend
-                                .attach_video_to_article(&article_id, slot, &name, &temp_path)
-                                .map_err(video_capture_error);
-                            let _ = reply.send(result);
-                        });
-                }
-                None => {
-                    let _ = std::fs::remove_file(&temp_path);
-                    let _ = reply.send(Err(fullfold_bridge::VideoCaptureError::Internal(
-                        "尚未打开图库".into(),
-                    )));
-                }
-            },
             Job::SaveCapture { payload, reply } => {
                 // 在独立线程执行捕获（避免偶发外链下载阻塞主后台查询队列）
                 match &self.backend {
@@ -1615,20 +1538,6 @@ impl Bg {
     /// busy 归零、消息却仍躺在通道里」的 TOCTOU 停帧窗口。
     pub fn has_pending_msgs(&self) -> bool {
         !self.rx.is_empty()
-    }
-}
-
-/// 核心库错误 → 桥可映射的失败类别（422 非视频 / 500 其他）。
-fn video_capture_error(error: CoreError) -> fullfold_bridge::VideoCaptureError {
-    match error {
-        // 目标文章不在了：协议 v3 要求 404 article_not_found，扩展据此提示并丢弃该次上传。
-        CoreError::NotFound(detail) => {
-            fullfold_bridge::VideoCaptureError::ArticleNotFound(detail)
-        }
-        CoreError::Unsupported(detail) => {
-            fullfold_bridge::VideoCaptureError::NotVideo(detail)
-        }
-        other => fullfold_bridge::VideoCaptureError::Internal(err(other)),
     }
 }
 

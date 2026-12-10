@@ -455,8 +455,7 @@ impl AppView {
             + self.filter_exts.len()
             + self.filter_tags.len()
             + usize::from(self.filter_uncategorized)
-            + usize::from(self.filter_untagged)
-            + usize::from(self.space == AppSpace::Gallery && self.media_kind_filter.is_some());
+            + usize::from(self.filter_untagged);
         let ctx = EmptyContext {
             space: self.space,
             nav: &self.nav,
@@ -712,36 +711,6 @@ impl AppView {
                             this.clear_search(window, cx);
                         })),
                 );
-            }
-
-            if self.space == AppSpace::Gallery {
-                if let Some(kind) = self.media_kind_filter {
-                    let label = if kind == ItemKind::Video { "仅视频" } else { "仅图片" };
-                    bar = bar.child(
-                        h_flex()
-                            .id("chip:media")
-                            .h(px(22.))
-                            .px(px(9.))
-                            .gap(px(4.))
-                            .rounded(px(11.))
-                            .bg(p.raised)
-                            .border_1()
-                            .border_color(alpha_mul(p.border, 0.8))
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(p.text)
-                            .child(label)
-                            .child(icon_el(IconName::X, 11., p.text_tertiary))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.media_kind_filter = None;
-                                this.request_query(true);
-                                this.hist_push();
-                                this.restart_view_fade();
-                                cx.notify();
-                            })),
-                    );
-                }
             }
 
             if self.filter_uncategorized {
@@ -1392,55 +1361,7 @@ impl AppView {
                         .object_fit(ObjectFit::Cover)
                 }))
         };
-        let is_video = item.kind == ItemKind::Video;
-        let duration_label = fmt_duration(item.duration_ms);
         let inner = base_inner
-            // 视频卡：居中播放角标 + 左下时长角标（封面来自 poster.jpg）。
-            .when(is_video, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(px(0.))
-                        .left(px(0.))
-                        .right(px(0.))
-                        .bottom(px(0.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .w(px(40.))
-                                .h(px(40.))
-                                .rounded(px(20.))
-                                .bg(hsla(0., 0., 0., 0.40))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon_el(IconName::CirclePlay, 22., white())),
-                        ),
-                )
-                .when(!duration_label.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom(px(8.))
-                            .left(px(8.))
-                            .px(px(6.))
-                            .h(px(18.))
-                            .rounded(px(6.))
-                            .bg(hsla(0., 0., 0., 0.52))
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(hsla(0., 0., 1., 0.94))
-                                    .child(duration_label.clone()),
-                            ),
-                    )
-                })
-            })
             .when(selected, |d| {
                 d.child(
                     div()
@@ -1627,14 +1548,6 @@ impl AppView {
             match self.article_meta_for(&id) {
                 Some(meta) if meta.reading_min > 0 => format!("文章 · {} 分钟", meta.reading_min),
                 _ => "文章".to_string(),
-            }
-        } else if item.kind == ItemKind::Video {
-            // 不足 1 秒 / 容器没给时长时不要留下悬空的「视频 · 」。
-            let duration = fmt_duration(item.duration_ms);
-            if duration.is_empty() {
-                "视频".to_string()
-            } else {
-                format!("视频 · {duration}")
             }
         } else {
             format!("{} × {}", item.width, item.height)
@@ -1907,67 +1820,6 @@ impl AppView {
                     ]
                 };
                 menu.block();
-                // 图库：全部 / 图片 / 视频（与侧栏「剪藏 / 图库」同款分段控制器）。
-                if is_gallery {
-                    menu.push(menu_section("内容类型", &p), menu_metrics::SECTION_H);
-                    let mut media_seg = h_flex()
-                        .mx(px(metrics::SPACE_4))
-                        .p(px(2.))
-                        .h(px(28.))
-                        .gap(px(2.))
-                        .rounded(px(10.))
-                        .bg(crate::palette::seg_trough(&p))
-                        .border_1()
-                        .border_color(crate::palette::seg_trough_border(&p))
-                        .shadow(seg_trough_shadow(p.is_dark))
-                        .flex_shrink_0();
-                    for (kind, label) in [
-                        (None, "全部"),
-                        (Some(ItemKind::Image), "图片"),
-                        (Some(ItemKind::Video), "视频"),
-                    ] {
-                        let active = self.media_kind_filter == kind;
-                        media_seg = media_seg.child(
-                            h_flex()
-                                .id(format!("pop:media:{label}"))
-                                .flex_1()
-                                .h_full()
-                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
-                                .bg(if active {
-                                    crate::palette::seg_thumb(&p)
-                                } else {
-                                    transparent()
-                                })
-                                .when(active, |d| {
-                                    d.border_1()
-                                        .border_color(crate::palette::seg_thumb_border(&p))
-                                        .shadow(seg_thumb_shadow(p.is_dark))
-                                })
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if active { p.text } else { p.text_secondary })
-                                .child(label)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if this.media_kind_filter != kind {
-                                        this.media_kind_filter = kind;
-                                        this.close_popup();
-                                        this.request_query(true);
-                                        this.hist_push();
-                                        this.restart_view_fade();
-                                        cx.notify();
-                                    }
-                                })),
-                        );
-                    }
-                    menu.push(media_seg, 28.0);
-                }
                 menu.push(menu_section("排序方式", &p), menu_metrics::SECTION_H);
                 for &(s, label) in sorts {
                     let active = self.sort == s;
@@ -2198,8 +2050,7 @@ impl AppView {
                     || !self.filter_exts.is_empty()
                     || !self.filter_tags.is_empty()
                     || self.filter_uncategorized
-                    || self.filter_untagged
-                    || (self.space == AppSpace::Gallery && self.media_kind_filter.is_some());
+                    || self.filter_untagged;
                 if has_any {
                     menu.block();
                     let clear_hover = self.hover_value("pop:clear");
@@ -2226,7 +2077,6 @@ impl AppView {
                             this.filter_tags.clear();
                             this.filter_uncategorized = false;
                             this.filter_untagged = false;
-                            this.media_kind_filter = None;
                             this.request_query(true);
                             this.hist_push();
                             cx.notify();
@@ -2296,12 +2146,12 @@ impl AppView {
                             cx.spawn(async move |this, cx| {
                                 let picked: Vec<std::path::PathBuf> = if files {
                                     rfd::AsyncFileDialog::new()
-                                        .set_title("选择要导入的图片或视频")
+                                        .set_title("选择要导入的图片")
                                         .add_filter(
-                                            "图片与视频",
+                                            "图片",
                                             &[
                                                 "jpg", "jpeg", "png", "webp", "gif", "bmp",
-                                                "tif", "tiff", "ico", "mp4", "mov", "m4v",
+                                                "tif", "tiff", "ico",
                                             ],
                                         )
                                         .pick_files()
@@ -2577,20 +2427,6 @@ fn fmt_relative_date(ms: i64) -> String {
         format!("{days} 天前")
     } else {
         dt.format("%m/%d").to_string()
-    }
-}
-
-/// 视频时长：`m:ss`，超过 1 小时 `h:mm:ss`；毫秒为 0 时返回空串（不显示角标）。
-fn fmt_duration(ms: u64) -> String {
-    let total = ms / 1000;
-    if total == 0 {
-        return String::new();
-    }
-    let (hours, minutes, seconds) = (total / 3600, (total % 3600) / 60, total % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
     }
 }
 

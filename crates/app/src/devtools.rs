@@ -7,7 +7,6 @@
 //! 规格格式为 `key=value;key=value`，未知键与空值一律忽略：
 //! - `space=clips|gallery`、`theme=light|dark|system`：启动首帧生效；
 //! - `open=first|<id|标题片段>`：打开文章或选中条目；
-//! - `filter=all|images|videos`：图库内容类型筛选；
 //! - `theme_toggle=1`：列表就绪后切换深浅色；
 //! - `inspector=open|closed|toggle`：检查器显隐；
 //! - `overlay=quicklook|detail`：图库空格快看 / 内嵌详情；
@@ -71,11 +70,9 @@ fn open_target(app: &AppView, target: &str) -> Option<usize> {
         .position(|item| item.id == target || item.title.contains(target))
 }
 
-/// 第一条可全屏预览的素材（图片 / 视频）；文章不能进快看或内嵌详情。
+/// 第一条可全屏预览的素材（图片）；文章不能进快看或内嵌详情。
 fn preview_target(app: &AppView) -> Option<usize> {
-    app.items
-        .iter()
-        .position(|item| matches!(item.kind, ItemKind::Image | ItemKind::Video))
+    app.items.iter().position(|item| item.kind == ItemKind::Image)
 }
 
 fn popup_kind(name: &str) -> Option<PopupKind> {
@@ -97,23 +94,6 @@ fn popup_name(kind: PopupKind) -> &'static str {
     }
 }
 
-fn apply_media_filter(app: &mut AppView, filter: &str, cx: &mut gpui_kit::Context<AppView>) {
-    let next = match filter.to_ascii_lowercase().as_str() {
-        "all" | "none" | "any" => None,
-        "images" | "image" | "photo" => Some(ItemKind::Image),
-        "videos" | "video" => Some(ItemKind::Video),
-        _ => return,
-    };
-    if app.media_kind_filter == next {
-        return;
-    }
-    app.media_kind_filter = next;
-    app.request_query(true);
-    app.hist_push();
-    app.restart_view_fade();
-    cx.notify();
-}
-
 /// 列表就绪后按顺序执行筛选 / 打开 / 主题 / 检查器 / 预览 / 菜单 / 弹窗；只执行一次。
 pub(crate) fn apply_after_list(
     app: &mut AppView,
@@ -126,10 +106,6 @@ pub(crate) fn apply_after_list(
     static APPLIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if APPLIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
-    }
-
-    if let Some(filter) = value(&spec, "filter") {
-        apply_media_filter(app, &filter, cx);
     }
 
     let mut opened = String::new();
@@ -294,17 +270,11 @@ fn write_state(path: &Path, app: &AppView, opened: &str, phase: &str) {
         "overlay": overlay.map(|o| match o.mode {
             PreviewMode::QuickLook => "quicklook",
             PreviewMode::Detail => "detail",
-            PreviewMode::StandaloneVideo => "video",
         }),
         "overlay_item": overlay.and_then(|o| o.item_id.clone()),
         "popup": app.popup.map(popup_name),
         "context_menu": app.context_menu.as_ref().map(context_menu_name),
         "inspector_open": !app.inspector_state.collapsed(),
-        "media_filter": app.media_kind_filter.map(|kind| match kind {
-            ItemKind::Image => "images",
-            ItemKind::Video => "videos",
-            ItemKind::Article => "articles",
-        }),
         "view_mode": app.view_mode.as_str(),
     });
     let bytes = serde_json::to_vec_pretty(&body).unwrap_or_default();

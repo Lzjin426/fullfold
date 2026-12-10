@@ -90,7 +90,7 @@ mock 桥会把收到的 JSON payload 打印在终端。
   断言并打印请求体。
 - `test/realBridge.e2e.ts`：`npm run test:real-bridge` 拉起真 `fullfold-bridge` + 真 `fullfold-core`
   临时图库（随机端口、系统临时目录），用扩展真实发送逻辑跑配对、单图/多图、文章内嵌图、
-  视频上传/附加、去重与错误码，并直接读磁盘 `item.json` 与原始文件校验。
+  去重与错误码，并直接读磁盘 `item.json` 与原始文件校验。
 
 此外用真实 Chrome 158 做过一次端到端验收（脚本未随仓库提交）：`Extensions.loadUnpacked`
 加载 `dist` → 与 mock 桥配对 → 扫描本地测试页（4 种图片形态）→ 批量存图 → 保存整页文章，

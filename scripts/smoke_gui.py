@@ -65,12 +65,11 @@ SCENES = [
     },
     {
         "name": "02-gallery-filter",
-        "title": "图库筛选弹窗（仅图片）",
-        "spec": "space=gallery;filter=images;popup=filter",
+        "title": "图库筛选弹窗",
+        "spec": "space=gallery;popup=filter",
         "delay_ms": 2200,
         "expect": {
             "space": "gallery",
-            "media_filter": "images",
             "popup": "filter",
             "min_total": 5,
         },
@@ -712,11 +711,6 @@ def check_expectations(scene: dict, state: dict, proc: subprocess.Popen) -> list
         need(
             bool(state.get("inspector_open")) == exp["inspector_open"],
             f"inspector_open={state.get('inspector_open')} 期望 {exp['inspector_open']}",
-        )
-    if "media_filter" in exp:
-        need(
-            state.get("media_filter") == exp["media_filter"],
-            f"media_filter={state.get('media_filter')} 期望 {exp['media_filter']}",
         )
     return problems
 

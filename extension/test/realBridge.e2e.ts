@@ -19,14 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  checkUrl,
-  fetchStatus,
-  pairBridge,
-  probeBridge,
-  sendCapture,
-  sendVideoCapture,
-} from '../src/lib/bridge';
+import { checkUrl, fetchStatus, pairBridge, probeBridge, sendCapture } from '../src/lib/bridge';
 import { deliverCaptureWithReport } from '../src/lib/captureFlow';
 import type { Notice } from '../src/lib/notify';
 import {
@@ -42,8 +35,6 @@ import type {
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '..', '..');
-const SAMPLE_VIDEO = path.join(REPO_ROOT, 'crates/core/tests/fixtures/sample.mp4');
-const HAS_VIDEO_PROBE = process.platform === 'darwin' || process.platform === 'win32';
 
 interface Harness {
   child: ChildProcessWithoutNullStreams;
@@ -52,7 +43,6 @@ interface Harness {
   library: string;
   folderId: string;
   root: string;
-  video: boolean;
   stderr: () => string;
 }
 
@@ -148,7 +138,7 @@ function readHello(
   });
 }
 
-async function startHarness(binary: string, video: boolean): Promise<Harness> {
+async function startHarness(binary: string): Promise<Harness> {
   const root = await mkdtemp(path.join(os.tmpdir(), 'fullfold-real-bridge-'));
   const libraryRoot = path.join(root, 'library');
   const home = path.join(root, 'home');
@@ -164,7 +154,6 @@ async function startHarness(binary: string, video: boolean): Promise<Harness> {
       XDG_CONFIG_HOME: home,
       FULLFOLD_BRIDGE_LIB: libraryRoot,
       FULLFOLD_BRIDGE_CODE: code,
-      FULLFOLD_BRIDGE_VIDEO: video ? '1' : '0',
     },
   });
   let stderr = '';
@@ -178,7 +167,6 @@ async function startHarness(binary: string, video: boolean): Promise<Harness> {
     library: string;
     folder_id: string;
     root: string;
-    video: boolean;
   };
   try {
     hello = JSON.parse(await readHello(child, () => stderr));
@@ -197,7 +185,6 @@ async function startHarness(binary: string, video: boolean): Promise<Harness> {
     library: hello.library,
     folderId: hello.folder_id,
     root: hello.root,
-    video: hello.video,
     stderr: () => stderr,
   };
 }
@@ -303,20 +290,13 @@ const AMBER = makePng([230, 160, 30]);
 let binary = '';
 let bridge: Harness;
 let token = '';
-let sampleVideo: Buffer;
-
-/** Buffer 的 ArrayBufferLike 类型在 TS 5.7+ 不能直接当 BlobPart，转成普通 Uint8Array。 */
-function sampleVideoBlob(): Blob {
-  return new Blob([new Uint8Array(sampleVideo)], { type: 'video/mp4' });
-}
 
 beforeAll(async () => {
   binary = buildHarness();
-  bridge = await startHarness(binary, true);
+  bridge = await startHarness(binary);
   const pair = await pairBridge(bridge.port, bridge.code);
   if (!pair.ok) throw new Error(`联调前置配对失败：${pair.message}`);
   token = pair.token;
-  sampleVideo = await readFile(SAMPLE_VIDEO);
 }, 900_000);
 
 afterAll(async () => {
@@ -332,7 +312,6 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(probe.health.protocol).toBe(3);
     expect(probe.health.library).toBe(bridge.library);
     expect(probe.health.inbox).toBe(0);
-    expect(probe.health.video_capture_enabled).toBe(true);
 
     const status = await fetchStatus(bridge.port, token);
     expect(status.ok).toBe(true);
@@ -344,7 +323,6 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
       { id: bridge.folderId, name: '联调文件夹', parent: null },
     ]);
     expect(status.status.tags).toEqual([]);
-    expect(status.status.video_capture_enabled).toBe(true);
   });
 
   it('配对：错误配对码返回 bad_code，正确配对码换到可用 token', async () => {
@@ -483,10 +461,10 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
         },
         {
           markdown:
-            '# 真桥文章\n\n正文第一段。\n\n[▶ 视频](https://example.com/articles/real-bridge)\n\n![封面](https://example.com/media/amber.png)\n\n![内嵌](https://example.com/media/blue.png)\n',
+            '# 真桥文章\n\n正文第一段。\n\n![封面](https://example.com/media/amber.png)\n\n![内嵌](https://example.com/media/blue.png)\n',
           html:
             '<!doctype html><html><head><title>真桥文章</title></head><body><h1>真桥文章</h1>' +
-            '<p>正文第一段。</p><p><a href="https://example.com/articles/real-bridge">▶ 视频</a></p>' +
+            '<p>正文第一段。</p>' +
             '<p><img src="https://example.com/media/amber.png" alt="封面"></p>' +
             '<p><img src="https://example.com/media/blue.png" alt="内嵌"></p></body></html>',
           text: '真桥文章 正文第一段。',
@@ -547,154 +525,6 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(duplicate.report.duplicates).toBe(1);
   });
 
-  it('视频上传：真桥流式收字节，核心库落 item.json / 原片 / 封面（Linux 走平台不支持错误码）', async () => {
-    const meta = {
-      page_url: 'https://example.com/videos/post',
-      page_title: '真桥视频',
-      video_url: 'https://cdn.example.com/videos/clip.mp4',
-      tags: ['Video'],
-      folders: [bridge.folderId],
-      note: '视频备注',
-    };
-    const result = await sendVideoCapture(
-      bridge.port,
-      token,
-      sampleVideoBlob(),
-      meta,
-      'video/mp4',
-    );
-
-    if (!HAS_VIDEO_PROBE) {
-      // Linux 核心库没有原生视频探测：桥应把「平台不支持」映射成 422，且不落任何视频条目。
-      expect(result.ok).toBe(false);
-      if (result.ok) return;
-      expect(result.httpStatus).toBe(422);
-      expect(result.bridgeError).toBe('not_video');
-      const items = await readStoredItems(bridge.root);
-      expect(items.some((entry) => entry.item.kind === 'video')).toBe(false);
-      return;
-    }
-
-    expect(result.ok).toBe(true);
-    if (!result.ok) {
-      throw new Error(`视频上传失败：${result.message}（bridge=${result.bridgeError}）\n${bridge.stderr()}`);
-    }
-    expect(result.report.accepted).toBe(1);
-    const videoId = result.report.items[0]!;
-    const stored = itemById(await readStoredItems(bridge.root), videoId);
-    expect(stored.item).toMatchObject({
-      schema_version: 2,
-      kind: 'video',
-      status: 'inbox',
-      title: '真桥视频',
-      tags: ['video'],
-      folders: [bridge.folderId],
-      note: '视频备注',
-      source_url: 'https://example.com/videos/post',
-      ext: 'mp4',
-      bytes: sampleVideo.length,
-      width: 64,
-      height: 36,
-    });
-    expect(Number(stored.item.duration_ms)).toBeGreaterThan(0);
-    expect((await readFile(path.join(stored.dir, 'files', 'original.mp4'))).equals(sampleVideo)).toBe(true);
-    expect(existsSync(path.join(stored.dir, 'files', 'poster.jpg'))).toBe(true);
-
-    const duplicate = await sendVideoCapture(
-      bridge.port,
-      token,
-      sampleVideoBlob(),
-      meta,
-      'video/mp4',
-    );
-    expect(duplicate.ok).toBe(true);
-    if (!duplicate.ok) return;
-    expect(duplicate.report.accepted).toBe(0);
-    expect(duplicate.report.duplicates).toBe(1);
-  });
-
-  it('文章视频附加：attach_to + slot 替换正文占位，快照同步改写（Linux 走平台不支持错误码）', async () => {
-    const pageUrl = 'https://example.com/articles/with-video';
-    const articlePayload = buildArticlePayload(
-      sourceFromPage(pageUrl, '带视频占位的文章'),
-      {
-        markdown: `# 带视频占位的文章\n\n开头。\n\n[▶ 视频](${pageUrl})\n\n结尾。\n`,
-        html: `<!doctype html><html><body><h1>带视频占位的文章</h1><p>开头。</p><p><a href="${pageUrl}">▶ 视频</a></p><p>结尾。</p></body></html>`,
-        text: '带视频占位的文章 开头。 结尾。',
-        cover: null,
-        inlineImages: [],
-      },
-    );
-    const saved = await sendCapture(bridge.port, token, articlePayload);
-    expect(saved.ok).toBe(true);
-    if (!saved.ok) return;
-    expect(saved.report.accepted).toBe(1);
-    const articleId = saved.report.items[0]!;
-
-    const attached = await sendVideoCapture(
-      bridge.port,
-      token,
-      sampleVideoBlob(),
-      {
-        page_url: pageUrl,
-        page_title: '带视频占位的文章',
-        video_url: 'https://cdn.example.com/videos/attached.mp4',
-        attach_to: articleId,
-        slot: 0,
-        name: '片段.mp4',
-      },
-      'video/mp4',
-    );
-
-    if (!HAS_VIDEO_PROBE) {
-      expect(attached.ok).toBe(false);
-      if (attached.ok) return;
-      expect(attached.httpStatus).toBe(422);
-      expect(attached.bridgeError).toBe('not_video');
-      return;
-    }
-
-    expect(attached.ok).toBe(true);
-    if (!attached.ok) {
-      throw new Error(`视频附加失败：${attached.message}（bridge=${attached.bridgeError}）\n${bridge.stderr()}`);
-    }
-    expect(attached.report.accepted).toBe(1);
-    expect(attached.report.items).toEqual([articleId]);
-
-    const stored = itemById(await readStoredItems(bridge.root), articleId);
-    const markdown = await readFile(path.join(stored.dir, 'files', 'content.md'), 'utf8');
-    expect(markdown).toContain('[▶ 片段.mp4](files/video/');
-    expect(markdown).not.toContain(`[▶ 视频](${pageUrl})`);
-    expect(markdown).toContain('开头。');
-    expect(markdown).toContain('结尾。');
-
-    const snapshot = await readFile(path.join(stored.dir, 'files', 'snapshot.html'), 'utf8');
-    expect(snapshot).toContain('files/video/');
-    const videoFiles = await readdir(path.join(stored.dir, 'files', 'video'));
-    expect(videoFiles).toHaveLength(1);
-    const videoBytes = await readFile(path.join(stored.dir, 'files', 'video', videoFiles[0]!));
-    expect(videoBytes.equals(sampleVideo)).toBe(true);
-
-    const duplicate = await sendVideoCapture(
-      bridge.port,
-      token,
-      sampleVideoBlob(),
-      {
-        page_url: pageUrl,
-        page_title: '带视频占位的文章',
-        video_url: 'https://cdn.example.com/videos/attached.mp4',
-        attach_to: articleId,
-        slot: 0,
-        name: '片段.mp4',
-      },
-      'video/mp4',
-    );
-    expect(duplicate.ok).toBe(true);
-    if (!duplicate.ok) return;
-    expect(duplicate.report.accepted).toBe(0);
-    expect(duplicate.report.duplicates).toBe(1);
-  });
-
   it('错误码：坏 token 401、超量图片 413、未知类型 422', async () => {
     const image = buildImagesPayload(sourceFromPage('https://example.com/errors', '错误码'), [
       { url: 'https://example.com/errors/a.png', alt: '', caption: '', width: 1, height: 1 },
@@ -747,7 +577,7 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(tooLarge.httpStatus).toBe(413);
 
     const unknown = await sendCapture(bridge.port, token, {
-      kind: 'video',
+      kind: 'unknown',
       source: sourceFromPage('https://example.com/errors', '未知类型'),
       images: [],
     } as unknown as CapturePayload);
@@ -756,41 +586,6 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(unknown.code).toBe('unsupported');
     expect(unknown.httpStatus).toBe(422);
   });
-});
-
-describe('视频总开关关闭的真桥', () => {
-  it('上传在写盘前被 403 拒绝，图库不新增任何条目', async () => {
-    const disabled = await startHarness(binary, false);
-    try {
-      const probe = await probeBridge([disabled.port]);
-      expect(probe.ok).toBe(true);
-      if (probe.ok) expect(probe.health.video_capture_enabled).toBe(false);
-
-      const pair = await pairBridge(disabled.port, disabled.code);
-      expect(pair.ok).toBe(true);
-      if (!pair.ok) return;
-
-      const result = await sendVideoCapture(
-        disabled.port,
-        pair.token,
-        sampleVideoBlob(),
-        {
-          page_url: 'https://example.com/videos/disabled',
-          page_title: '关闭态视频',
-          video_url: 'https://cdn.example.com/videos/disabled.mp4',
-        },
-        'video/mp4',
-      );
-      expect(result.ok).toBe(false);
-      if (result.ok) return;
-      expect(result.code).toBe('video_capture_disabled');
-      expect(result.bridgeError).toBe('video_capture_disabled');
-      expect(result.httpStatus).toBe(403);
-      expect(await readStoredItems(disabled.root)).toHaveLength(0);
-    } finally {
-      await stopHarness(disabled);
-    }
-  }, 120_000);
 });
 
 function sha256Hex(bytes: Buffer): string {

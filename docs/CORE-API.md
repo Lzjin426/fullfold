@@ -176,15 +176,8 @@ pub trait Backend {
 - 任何写盘都是「临时文件 → fsync → 原子改名」，不允许原地覆盖。
 - 同一张图（sha256 相同）重复导入只返回 duplicates，不新增条目。
 
-## 视频扩展（条目 schema v2 / 本地桥协议 v3）
+## 视频功能（已移除）
 
-- `ItemKind::Video`：本地视频条目；`Item` 与 `ItemSummary` 新增 `duration_ms`（毫秒，图片/文章为 0）。
-- 视频条目的 `item.json` 写 `schema_version = 2`（`VIDEO_ITEM_SCHEMA_VERSION`），旧版本据此拒读视频而不是误当成图片；图片/文章仍写 1。
-- 条目目录：`files/original.<ext>`（mp4 / mov / m4v）+ `files/poster.jpg`（封面帧，缩略图与调色板来源）。
-- `ScopeFilter::Gallery` 包含 `image` 与 `video`；`Filter.kind` 可再限定 `Image` / `Video`。
-- `Backend::save_captured_video(meta, temp_path)`：浏览器扩展上传的视频落库（流式 SHA-256 去重，临时文件不残留）。
-- `Backend::attach_video_to_article(article_id, slot, name, temp_path)`：视频存到文章 `files/video/<sha8>.<ext>`，替换正文第 `slot` 个 `[▶ 视频](页面 URL)` 占位；**只有文章原本存在 `files/snapshot.html` 时才改写快照**，X / 小红书 / B 站等无快照文章只改 `content.md`。
-- 本地桥协议 `PROTOCOL_VERSION = 3`：
-  - `GET /v1/health`、`GET /v1/status` 新增 `video_capture_enabled`（默认 `false`）。
-  - `POST /v1/capture/video`：原始字节流式落 `<meta>/staging/upload-*.part`（1GB 上限），元数据在 `X-Fullfold-Meta`（Base64 JSON：`page_url` / `page_title` / `video_url` / `tags` / `folders` / `note` / 可选 `attach_to` / `slot` / `name`）。
-  - 鉴权通过后、任何磁盘写入前检查总开关：关闭时 `403 {"error":"video_capture_disabled"}`，零磁盘写入。
+- 视频抓取、本地视频条目、播放与文章内嵌视频均已移除；桥不再提供 `/v1/capture/video`，健康/状态接口不再返回视频开关。
+- 兼容性：历史图库中可能仍有视频条目（`item.json` 的 `kind = "video"`、`schema_version = 2`）。这些条目仍可被解析，但不会出现在任何列表、计数或查询结果中；原始文件与 `files/poster.jpg` 原样保留在磁盘上，不会被删除。
+- `Item` / `ItemSummary` 的 `duration_ms` 字段仅为读取旧条目保留，新条目恒为 0。

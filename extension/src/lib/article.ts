@@ -62,27 +62,7 @@ export interface ExtractedArticle {
   xMeta?: XMeta;
   /** 站点适配器给出的干净规范链接（去 tracking / 回跳参数），用于查重与来源展示。 */
   sourceUrl?: string;
-  /**
-   * 开启视频占位时，正文中每个视频占位（按 Markdown 中出现顺序，下标即 slot）对应的原视频地址：
-   * 直链为绝对地址，MSE 流保留 `blob:` 字面，取不到地址时为空串。未开启时不存在该字段。
-   */
-  videoSlots?: ArticleVideoSlot[];
 }
-
-export interface ArticleVideoSlot {
-  src: string;
-}
-
-/** 整页 / 选区提取选项 */
-export interface ArticleExtractOptions {
-  /** 把正文中的 `<video>` 替换为独占一行的 `[▶ 视频](页面URL)` 占位（是否开启由调用方按桌面端协议决定） */
-  videoPlaceholders?: boolean;
-  /** 视频标记里的随机串（仅字母数字）；不传则每次提取随机生成，供测试固定 */
-  videoMarkerNonce?: string;
-}
-
-/** 视频占位链接文字，须与桌面端 `VIDEO_PLACEHOLDER_TEXT` 一致 */
-export const VIDEO_PLACEHOLDER_TEXT = '▶ 视频';
 
 export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
 
@@ -154,7 +134,6 @@ export function prepareLiveDocumentClone(
   liveDoc: Document,
   win: Window,
   pageUrl: string,
-  options: ArticleExtractOptions = {},
 ): Document {
   const cloneDoc = liveDoc.cloneNode(true) as Document;
   const origBody = liveDoc.body;
@@ -171,12 +150,6 @@ export function prepareLiveDocumentClone(
       const origEl = origEls[i];
       const cloneEl = cloneEls[i];
       const tag = origEl.tagName.toLowerCase();
-
-      // 0. 记下视频真实播放地址（currentSrc 只在活 DOM 上有），供之后替换为占位
-      if (tag === 'video' && options.videoPlaceholders) {
-        const currentSrc = (origEl as HTMLVideoElement).currentSrc || '';
-        if (currentSrc) cloneEl.setAttribute(VIDEO_SRC_ATTR, currentSrc);
-      }
 
       // 1. 懒加载图片还原 + 真实渲染尺寸回填（供 Defuddle removeSmallImages 精准判断）
       if (tag === 'img') {
@@ -397,8 +370,6 @@ function attachStaticXSnapshot(article: ExtractedArticle, liveDoc: Document, pag
 export interface LiveXOptions {
   expandThread?: boolean;
   maxThread?: number;
-  /** 是否把正文 `<video>` 换成占位（由桌面端视频开关与协议决定）。 */
-  videoPlaceholders?: boolean;
   /** 站点开关（如 biliSaveTimestamp / xAutoExpandThread）。 */
   prefs?: Record<string, boolean>;
   /** 主世界只读状态快照（小红书 / B 站 SPA 数据）。 */
@@ -441,9 +412,7 @@ export async function extractArticleFromLiveDocumentAsync(
   }
   if (!isXUrl(pageUrl)) {
     await warmPageForSnapshot(liveDoc, win);
-    return extractArticleFromLiveDocument(liveDoc, win, {
-      videoPlaceholders: options.videoPlaceholders,
-    });
+    return extractArticleFromLiveDocument(liveDoc, win);
   }
 
   const pageTitle = liveDoc.title || '';
@@ -579,7 +548,6 @@ export function cleanupBrokenMarkdownBreaks(markdown: string): string {
 export function extractArticleFromLiveDocument(
   liveDoc: Document,
   win: Window,
-  options: ArticleExtractOptions = {},
 ): ArticleExtraction {
   try {
     const contentType = liveDoc.contentType || '';
@@ -601,8 +569,8 @@ export function extractArticleFromLiveDocument(
       return { ok: false, error: xEmptyStateMessage(liveDoc, pageUrl) };
     }
 
-    const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl, options);
-    const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, options);
+    const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl);
+    const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle);
     if (result.ok) attachSnapshot(result.article, liveDoc, pageUrl);
     return result;
   } catch (error) {
@@ -622,7 +590,6 @@ export function extractArticleFromLiveDocument(
 export function extractSelectionFromLiveDocument(
   liveDoc: Document,
   win: Window,
-  options: ArticleExtractOptions = {},
 ): SelectionExtraction {
   try {
     const selectionInfo = detectPageSelection(liveDoc, win);
@@ -639,18 +606,15 @@ export function extractSelectionFromLiveDocument(
     const inertDoc = liveDoc.implementation.createHTMLDocument('');
     const container = inertDoc.createElement('div');
     inertDoc.body.appendChild(container);
-    const markers = options.videoPlaceholders ? videoMarkerFormat(options.videoMarkerNonce) : null;
     for (let i = 0; i < selection.rangeCount; i += 1) {
       const range = selection.getRangeAt(i);
       const fragment = inertDoc.importNode(range.cloneContents(), true);
-      if (markers) recordSelectedVideoSources(liveDoc, range, fragment);
       container.appendChild(fragment);
     }
     container.querySelectorAll('script, style, noscript, template').forEach((node) => node.remove());
     hydrateLazyImagesInRoot(container, baseUrl);
     promoteSrcsetInRoot(container, baseUrl);
     absolutizeLinksInRoot(container, baseUrl);
-    const videoSrcs = markers ? injectVideoMarkers(inertDoc, baseUrl, markers) : [];
 
     const html = container.innerHTML.trim();
     const text = htmlToText(html);
@@ -663,19 +627,18 @@ export function extractSelectionFromLiveDocument(
     const rawMarkdown = createMarkdownContent(html, pageUrl).trim() || text;
     const markdown = cleanupBrokenMarkdownBreaks(rawMarkdown);
     const meta = readPageMetadata(liveDoc, pageUrl);
-    const body = markers
-      ? finalizeVideoMarkers({ markdown, html, text }, videoSrcs, pageUrl, markers)
-      : { markdown, html, text };
 
     return {
       ok: true,
       article: {
         ...meta,
-        excerpt: clean(body.text.slice(0, 200)),
+        excerpt: clean(text.slice(0, 200)),
         cover: inlineImages[0] ?? null,
-        ...body,
+        markdown,
+        html,
+        text,
         inlineImages,
-        wordCount: body.text.replace(/\s+/g, '').length,
+        wordCount: text.replace(/\s+/g, '').length,
       },
     };
   } catch (error) {
@@ -896,15 +859,12 @@ function runDefuddleOnDocument(
   doc: Document,
   pageUrl: string,
   pageTitle: string,
-  options: ArticleExtractOptions = {},
 ): ArticleExtraction {
   // 在 Defuddle 之前解析文档基准 URL 并采集 <main> 内紧跟主 </article> 的文末相关推荐/延伸阅读块，
   // 避免 Defuddle 只保留 <article> 时遗漏 “You might also enjoy / 您可能也会喜欢” 等延伸阅读列表。
   const resolvedBaseUrl = resolveDocumentBaseUrl(doc, pageUrl);
   const trailingRelated = extractTrailingRelatedBlock(doc, pageUrl);
 
-  const markers = options.videoPlaceholders ? videoMarkerFormat(options.videoMarkerNonce) : null;
-  const videoSrcs = markers ? injectVideoMarkers(doc, pageUrl, markers) : [];
   const defuddle = new Defuddle(doc, {
     url: pageUrl,
     separateMarkdown: true,
@@ -935,9 +895,6 @@ function runDefuddleOnDocument(
 
   const inlineImages = extractInlineImages(html, pageUrl);
   const cover = absolutize(result.image, pageUrl) ?? inlineImages[0] ?? null;
-  const body = markers
-    ? finalizeVideoMarkers({ markdown, html, text }, videoSrcs, pageUrl, markers)
-    : { markdown, html, text };
 
   return {
     ok: true,
@@ -945,7 +902,9 @@ function runDefuddleOnDocument(
       ...metadataFromDefuddle(result, pageUrl, pageTitle),
       excerpt: clean(result.description),
       cover,
-      ...body,
+      markdown,
+      html,
+      text,
       inlineImages,
       wordCount,
     },
@@ -1811,265 +1770,6 @@ function countTextWords(text: string): number {
   return tokens ? tokens.length : 0;
 }
 
-
-const VIDEO_SRC_ATTR = 'data-fullfold-video-src';
-const VIDEO_MARKER_NONCE_RE = /^[A-Za-z0-9]+$/;
-const MARKDOWN_LINK_TAIL = String.raw`\]\((?:<[^>]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)(?:\s+"[^"]*")?\)`;
-
-interface VideoMarkerFormat {
-  prefix: string;
-  marker(index: number): string;
-  bare: RegExp;
-  bareFirst: RegExp;
-  markdown: RegExp;
-}
-
-function randomVideoMarkerNonce(): string {
-  const bytes = new Uint8Array(8);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
-  }
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function videoMarkerFormat(nonce?: string): VideoMarkerFormat {
-  const usable = typeof nonce === 'string' && VIDEO_MARKER_NONCE_RE.test(nonce);
-  const prefix = `FULLFOLDVIDEO${usable ? nonce : randomVideoMarkerNonce()}SLOT`;
-  const bare = `${prefix}(\\d+)END`;
-  return {
-    prefix,
-    marker: (index) => `${prefix}${index}END`,
-    bare: new RegExp(bare, 'g'),
-    bareFirst: new RegExp(bare),
-    markdown: new RegExp(`\\[${bare}${MARKDOWN_LINK_TAIL}|${bare}`, 'g'),
-  };
-}
-
-/** 把正文里的每个 `<video>` 换成只含唯一标记的段落（纯 ASCII，穿过 Defuddle 不变形）。 */
-function injectVideoMarkers(doc: Document, pageUrl: string, markers: VideoMarkerFormat): string[] {
-  const srcs: string[] = [];
-  for (const video of Array.from(doc.body?.querySelectorAll('video') ?? [])) {
-    const index = srcs.length;
-    srcs.push(resolveVideoSrc(video, pageUrl));
-    const paragraph = doc.createElement('p');
-    paragraph.textContent = markers.marker(index);
-    video.replaceWith(paragraph);
-  }
-  return srcs;
-}
-
-function resolveVideoSrc(video: Element, pageUrl: string): string {
-  const raw =
-    video.getAttribute(VIDEO_SRC_ATTR) ||
-    video.getAttribute('src') ||
-    video.querySelector('source[src]')?.getAttribute('src') ||
-    '';
-  const value = raw.trim();
-  if (!value) return '';
-  if (/^blob:/i.test(value)) return value;
-  try {
-    return new URL(value, pageUrl).href;
-  } catch {
-    return '';
-  }
-}
-
-function videoPlaceholderLine(pageUrl: string): string {
-  const needsAngle = /[\s()<>]/.test(pageUrl);
-  const dest = needsAngle ? `<${pageUrl.replace(/[<>]/g, encodeURIComponent)}>` : pageUrl;
-  return `[${VIDEO_PLACEHOLDER_TEXT}](${dest})`;
-}
-
-interface CodeFence {
-  char: string;
-  length: number;
-}
-
-function openingFence(line: string): CodeFence | null {
-  const match = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(line);
-  if (!match) return null;
-  const [, run, rest] = match;
-  const char = run[0];
-  if (char === '`' && rest.includes('`')) return null;
-  return { char, length: run.length };
-}
-
-function isClosingFence(line: string, fence: CodeFence): boolean {
-  const indent = /^ {0,3}/.exec(line)?.[0].length ?? 0;
-  let count = 0;
-  while (line[indent + count] === fence.char) count += 1;
-  return count >= fence.length && line.slice(indent + count).trim() === '';
-}
-
-/**
- * Defuddle 之后把标记换成最终占位：Markdown 每个标记独占一行，代码块内不处理；
- * 只按 Markdown 中幸存标记的出现顺序编号，HTML / 纯文本保持同样数量。
- */
-function finalizeVideoMarkers(
-  body: { markdown: string; html: string; text: string },
-  srcs: string[],
-  pageUrl: string,
-  markers: VideoMarkerFormat,
-): { markdown: string; html: string; text: string; videoSlots: ArticleVideoSlot[] } {
-  const placeholder = videoPlaceholderLine(pageUrl);
-  const seen = new Set<number>();
-  const videoSlots: ArticleVideoSlot[] = [];
-  const out: string[] = [];
-  let fence: CodeFence | null = null;
-  let needsBlankAfter = false;
-
-  for (const line of body.markdown.split('\n')) {
-    if (needsBlankAfter && line.trim() !== '') out.push('');
-    needsBlankAfter = false;
-    if (fence) {
-      if (isClosingFence(line, fence)) fence = null;
-      out.push(line);
-      continue;
-    }
-    const opened = openingFence(line);
-    if (opened) {
-      fence = opened;
-      out.push(line);
-      continue;
-    }
-    if (!line.includes(markers.prefix)) {
-      out.push(line);
-      continue;
-    }
-    const parts: string[] = [];
-    let last = 0;
-    for (const match of line.matchAll(markers.markdown)) {
-      const start = match.index ?? 0;
-      parts.push(line.slice(last, start));
-      last = start + match[0].length;
-      const index = Number(match[1] ?? match[2]);
-      const isNewSlot = !seen.has(index) && index < srcs.length;
-      if (!isNewSlot) continue;
-      seen.add(index);
-      videoSlots.push({ src: srcs[index] });
-      parts.push(`\u0000${placeholder}`);
-    }
-    parts.push(line.slice(last));
-    const blocks = parts
-      .map((part) => (part.startsWith('\u0000') ? part.slice(1) : part.trim()))
-      .filter(Boolean);
-    if (blocks.length === 0) continue;
-    if (out.length > 0 && out[out.length - 1].trim() !== '') out.push('');
-    out.push(blocks.join('\n\n'));
-    needsBlankAfter = true;
-  }
-
-  return {
-    markdown: out.join('\n').trim(),
-    html: replaceAcceptedMarkersInHtml(body.html, markers, seen, pageUrl),
-    text: replaceAcceptedMarkers(body.text, markers, seen, VIDEO_PLACEHOLDER_TEXT),
-    videoSlots,
-  };
-}
-
-function replaceAcceptedMarkersInHtml(
-  html: string,
-  markers: VideoMarkerFormat,
-  accepted: ReadonlySet<number>,
-  pageUrl: string,
-): string {
-  if (!html.includes(markers.prefix)) return html;
-  const fallback = `<a href="${escapeHtml(pageUrl)}">${VIDEO_PLACEHOLDER_TEXT}</a>`;
-  if (typeof DOMParser === 'undefined') {
-    return replaceAcceptedMarkers(html, markers, accepted, fallback);
-  }
-  const doc = new DOMParser().parseFromString(`<!doctype html><body>${html}`, 'text/html');
-  const root = doc.body;
-  for (const el of Array.from(root.querySelectorAll('*'))) {
-    for (const attr of Array.from(el.attributes)) {
-      if (attr.value.includes(markers.prefix)) el.setAttribute(attr.name, attr.value.replace(markers.bare, ''));
-    }
-  }
-  const textNodes: Text[] = [];
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if ((node as Text).data.includes(markers.prefix)) textNodes.push(node as Text);
-  }
-  const replaced = new Set<number>();
-  const splitLinks = new Set<Element>();
-  for (const textNode of textNodes) {
-    let current = textNode;
-    for (;;) {
-      const match = markers.bareFirst.exec(current.data);
-      if (!match) break;
-      const index = Number(match[1]);
-      const isFirstAccepted = accepted.has(index) && !replaced.has(index);
-      if (!isFirstAccepted) {
-        current.deleteData(match.index, match[0].length);
-        continue;
-      }
-      replaced.add(index);
-      const placeholder = doc.createElement('a');
-      placeholder.setAttribute('href', pageUrl);
-      placeholder.textContent = VIDEO_PLACEHOLDER_TEXT;
-      const link = outermostLink(current, root);
-      if (!link) {
-        const rest = current.splitText(match.index);
-        rest.before(placeholder);
-        rest.deleteData(0, match[0].length);
-        current = rest;
-        continue;
-      }
-      const head = link.cloneNode(false) as Element;
-      const range = doc.createRange();
-      range.setStart(link, 0);
-      range.setEnd(current, match.index);
-      head.append(range.extractContents());
-      link.before(head, placeholder);
-      current.deleteData(0, match[0].length);
-      splitLinks.add(head);
-      splitLinks.add(link);
-    }
-  }
-  for (const link of splitLinks) {
-    if ((link.textContent ?? '').trim() === '' && !link.querySelector('img, picture, video, audio, iframe, svg, canvas')) {
-      link.remove();
-    }
-  }
-  return root.innerHTML;
-}
-
-function outermostLink(node: Node, root: Element): Element | null {
-  let found: Element | null = null;
-  for (let el = node.parentElement; el && el !== root; el = el.parentElement) {
-    if (el.tagName === 'A') found = el;
-  }
-  return found;
-}
-
-function replaceAcceptedMarkers(
-  value: string,
-  markers: VideoMarkerFormat,
-  accepted: ReadonlySet<number>,
-  replacement: string,
-): string {
-  const replaced = new Set<number>();
-  return value.replace(markers.bare, (_match, digits: string) => {
-    const index = Number(digits);
-    if (!(accepted.has(index) && !replaced.has(index))) return '';
-    replaced.add(index);
-    return replacement;
-  });
-}
-
-/** 选区里活 `<video>` 的真实播放地址记到克隆节点上（按文档顺序一一对应）。 */
-function recordSelectedVideoSources(liveDoc: Document, range: Range, fragment: DocumentFragment): void {
-  const cloned = Array.from(fragment.querySelectorAll('video'));
-  if (cloned.length === 0) return;
-  const live = Array.from(liveDoc.querySelectorAll('video')).filter((video) => range.intersectsNode(video));
-  if (live.length !== cloned.length) return;
-  live.forEach((video, index) => {
-    const currentSrc = video.currentSrc || '';
-    if (currentSrc) cloned[index].setAttribute(VIDEO_SRC_ATTR, currentSrc);
-  });
-}
 
 export function htmlToText(html: string): string {
   if (typeof DOMParser === 'undefined') {

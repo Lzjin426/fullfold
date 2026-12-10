@@ -9,7 +9,6 @@
   - 文章 Markdown 上限 MAX_MARKDOWN_BYTES
   - 文章 HTML 上限 MAX_HTML_BYTES
   - JSON 请求体上限 MAX_BODY_BYTES（含测试假桥）
-  - 视频上传上限 MAX_VIDEO_BODY_BYTES / MAX_VIDEO_BYTES
 
 比的是**解析后的整数值**，所以 `64 * 1024 * 1024`、`MAX_ARTICLE_IMAGES` 这类
 写法都能正确展开；改名或删除常量同样会报错，避免门禁悄悄失效。
@@ -35,7 +34,6 @@ BRIDGE_RS = "crates/bridge/src/lib.rs"
 CORE_CAPTURE_RS = "crates/core/src/capture.rs"
 PAYLOAD_TS = "extension/src/lib/payload.ts"
 BRIDGE_TS = "extension/src/lib/bridge.ts"
-VIDEO_TS = "extension/src/lib/video.ts"
 MOCK_BRIDGE_MJS = "extension/test/mock-bridge.mjs"
 
 
@@ -91,14 +89,6 @@ GROUPS: tuple[Group, ...] = (
             Location(PAYLOAD_TS, "MAX_BODY_BYTES"),
             Location(BRIDGE_TS, "MAX_BODY_BYTES"),
             Location(MOCK_BRIDGE_MJS, "MAX_BODY_BYTES"),
-        ),
-    ),
-    Group(
-        "视频上传上限（真桥 MAX_VIDEO_BODY_BYTES / 扩展 MAX_VIDEO_BYTES / 假桥）",
-        (
-            Location(BRIDGE_RS, "MAX_VIDEO_BODY_BYTES"),
-            Location(VIDEO_TS, "MAX_VIDEO_BYTES"),
-            Location(MOCK_BRIDGE_MJS, "MAX_VIDEO_BODY_BYTES"),
         ),
     ),
 )
@@ -224,7 +214,6 @@ def self_test() -> int:
             "pub const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;\n"
             "pub const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;\n"
             "pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;\n"
-            "pub const MAX_VIDEO_BODY_BYTES: u64 = 1024 * 1024 * 1024;\n"
             + "\n".join(extra)
         )
 
@@ -253,11 +242,7 @@ def self_test() -> int:
             CORE_CAPTURE_RS: core_rust(),
             PAYLOAD_TS: ts("export const MAX_IMAGES_PER_CAPTURE = MAX_PAGE_IMAGES;"),
             BRIDGE_TS: ts(),
-            VIDEO_TS: ts("export const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;"),
-            MOCK_BRIDGE_MJS: (
-                f"const MAX_BODY_BYTES = {mock_body};\n"
-                "const MAX_VIDEO_BODY_BYTES = 1024 * 1024 * 1024;\n"
-            ),
+            MOCK_BRIDGE_MJS: f"const MAX_BODY_BYTES = {mock_body};\n",
         }
 
     failures: list[str] = []

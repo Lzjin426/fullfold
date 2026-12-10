@@ -995,36 +995,6 @@ body.unsupported-page .ext-body {
   cursor: default;
 }
 
-/* 轻量视频：文章页单行条、流媒体提示与媒体混排卡 */
-.video-inline-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 10px; border-radius: 9px;
-  background: var(--subtle); border: 1px solid var(--divider);
-}
-.video-inline-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.v-dot-icon {
-  width: 22px; height: 22px; border-radius: 6px; flex: 0 0 22px;
-  background: var(--accent-soft); color: var(--accent);
-  display: inline-flex; align-items: center; justify-content: center; font-size: 10px;
-}
-.v-line-title { font-size: 12px; font-weight: 600; color: var(--text); }
-.v-line-sub { font-size: 11px; color: var(--text-3); }
-.res-select {
-  appearance: none; background: var(--raised); color: var(--text);
-  border: 1px solid var(--border); border-radius: 7px;
-  font: 11.5px/1.2 inherit; font-weight: 500; padding: 4px 22px 4px 8px;
-  cursor: pointer;
-  background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%),
-                    linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
-  background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
-  background-size: 4px 4px; background-repeat: no-repeat;
-}
-.res-select:focus { outline: none; border-color: var(--accent); }
-.muted-note {
-  font-size: 11.5px; color: var(--text-3);
-  padding: 8px 10px; border-radius: 8px;
-  background: var(--subtle); border: 1px dashed var(--border);
-}
 .media-tile {
   border-radius: 9px; overflow: hidden; border: 1.5px solid var(--card-border);
   background: var(--sidebar); cursor: pointer; display: flex; flex-direction: column;
@@ -1036,16 +1006,6 @@ body.unsupported-page .ext-body {
   overflow: hidden; background: linear-gradient(135deg, #27272a, #52525b);
 }
 .media-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.media-thumb .play-badge {
-  position: absolute; width: 28px; height: 28px; border-radius: 50%;
-  background: rgba(0,0,0,.56); color: #fff; font-size: 11px;
-  display: flex; align-items: center; justify-content: center; padding-left: 2px;
-  border: 1px solid rgba(255,255,255,.28);
-}
-.media-thumb .dur-pill {
-  position: absolute; left: 6px; bottom: 6px; font-size: 10px; font-weight: 600;
-  color: #fff; background: rgba(0,0,0,.65); padding: 1px 5px; border-radius: 4px;
-}
 .media-thumb .check-dot {
   position: absolute; right: 6px; top: 6px; width: 18px; height: 18px; border-radius: 50%;
   background: rgba(0,0,0,.42); border: 1.5px solid rgba(255,255,255,.85);
@@ -1058,8 +1018,7 @@ body.unsupported-page .ext-body {
   display: flex; align-items: center; justify-content: space-between; gap: 4px;
   font-size: 10.5px; color: var(--text-3); min-height: 25px;
 }
-.media-foot .res-select { width: 100%; font-size: 10.5px; padding: 3px 18px 3px 6px; border-radius: 5px; }
-/* 混排网格固定 2 列，图片/视频卡等高；覆盖旧 3 列图片网格。 */
+/* 网格固定 2 列，图片卡等高。 */
 .img-grid { grid-template-columns: repeat(2, 1fr); max-height: 320px; }
 .img-card.media-tile { height: auto; display: flex; flex-direction: column; }
 .img-card.media-tile .media-thumb { height: 82px; }

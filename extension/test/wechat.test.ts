@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   cleanWechatUrl,
   isWechatUrl,
@@ -14,12 +14,9 @@ import {
   wechatSiteAdapter,
 } from '../src/lib/sites/wechat';
 import { buildSnapshotDocument } from '../src/lib/snapshot';
-import { isStreamingSite, skipsArticleVideos } from '../src/lib/videoUi';
 import { upgradeImageUrl } from '../src/lib/imageFetch';
 import { findAdapter } from '../src/lib/sites/registry';
 import { readMainWorldState } from '../src/lib/sites/mainWorld';
-import { captureArticleWithVideos, type ArticleFlowDeps } from '../src/lib/articleVideos';
-import { silentDiag } from '../src/lib/log';
 import { stripWechatHiddenStyle } from '../src/lib/sites/wechatSnapshot';
 
 const LONG_URL =
@@ -607,63 +604,6 @@ describe('公众号小绿书图片帖', () => {
     expect(probe?.badgeText).toContain('图片帖（2 张）');
     const post = wechatPicturePost(document, 'https://mp.weixin.qq.com/s/PicTuRe1', world);
     expect(post.images[0]).toContain('mmbiz_jpg/hi1');
-  });
-});
-
-describe('视频开关与公众号', () => {
-  it('公众号不按流媒体站点处理，但保存文章时跳过视频发现', () => {
-    expect(isStreamingSite('https://mp.weixin.qq.com/s/AbCdEf')).toBe(false);
-    expect(isStreamingSite('https://v.qq.com/x/cover/abc.html')).toBe(true);
-    expect(skipsArticleVideos('https://mp.weixin.qq.com/s/AbCdEf')).toBe(true);
-    // 后台页不是内容页，不套用跳过规则
-    expect(skipsArticleVideos('https://mp.weixin.qq.com/cgi-bin/home')).toBe(false);
-    expect(skipsArticleVideos('https://v.qq.com/x/cover/abc.html')).toBe(true);
-    expect(skipsArticleVideos('https://example.com/post')).toBe(false);
-  });
-
-  it('视频开关开启时公众号按无视频保存，不触发发现与前置下载', async () => {
-    const discover = vi.fn();
-    const prefetch = vi.fn();
-    const pageUrl = 'https://mp.weixin.qq.com/s/AbCdEf';
-    const deps: ArticleFlowDeps = {
-      // 与弹窗 / 后台同一判定：公众号与流媒体都返回低于视频门槛的协议版本。
-      probeProtocol: async () => (skipsArticleVideos(pageUrl) ? 2 : 3),
-      extract: async () => ({
-        url: pageUrl,
-        title: '公众号文章',
-        extraction: {
-          ok: true,
-          article: {
-            title: '公众号文章',
-            author: null,
-            published_at: null,
-            excerpt: null,
-            site: 'mp.weixin.qq.com',
-            cover: null,
-            markdown: '正文',
-            html: '',
-            text: '正文',
-            inlineImages: [],
-            wordCount: 2,
-          },
-        },
-      }),
-      discover,
-      prefetchVideos: prefetch,
-      commitVideos: async () => ({ ok: true, jobIds: [] }),
-      discardVideos: async () => {},
-      sendArticle: async () => ({
-        report: { accepted: 1, duplicates: 0, failed: [], items: ['cap_1'] },
-        imagesSent: 0,
-      }),
-      logger: silentDiag,
-    };
-    const result = await captureArticleWithVideos(deps);
-    expect(result.kind).toBe('saved');
-    expect(discover).not.toHaveBeenCalled();
-    expect(prefetch).not.toHaveBeenCalled();
-    expect(result.kind === 'saved' && result.videos).toBeNull();
-    expect(result.kind === 'saved' && result.probeFailed).toBe(false);
   });
 });
 

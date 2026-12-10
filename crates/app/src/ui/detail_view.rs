@@ -1,10 +1,9 @@
 //! 图库第 2 层：内嵌详情工作区（顶部工具栏 + 中央画布 + 底部胶片条）。
 //!
 //! 只替换图库中间内容区，左侧栏与右侧检查器保持现有实现不变；所有颜色取自
-//! `palette.rs`，视频画面复用 `video_overlay` 的舞台回填，保证 `video_viewport`
-//! 与原生子 WebView 对齐。
+//! `palette.rs`。
 
-use crate::api::{ItemKind, ItemSummary};
+use crate::api::ItemSummary;
 use crate::palette::{alpha_mul, hex_to_hsla, inner_border_radius, mix};
 use crate::ui::widgets::{icon_el, popup_shadow};
 use crate::{AppView, PreviewAssetState, PreviewMode};
@@ -39,7 +38,6 @@ pub(crate) fn detail_toolbar_pads(is_mac: bool, sidebar_w: f32, inspector_open: 
 pub(crate) enum SpacePress {
     Ignore,
     CloseQuickLook,
-    ToggleVideo,
     Open(usize),
 }
 
@@ -51,8 +49,8 @@ pub(crate) enum SpaceRelease {
     Close,
 }
 
-/// 空格按下状态机：长按连发/按住期间一律吞掉；快看图片再按关闭、视频播放暂停；
-/// 详情图片不响应、视频播放暂停；无浮层时优先已选，其次悬停。
+/// 空格按下状态机：长按连发/按住期间一律吞掉；快看图片再按关闭、详情图片不响应；
+/// 无浮层时优先已选，其次悬停。
 pub(crate) fn space_press_action(
     mode: Option<PreviewMode>,
     selected: Option<usize>,
@@ -60,16 +58,13 @@ pub(crate) fn space_press_action(
     len: usize,
     is_held: bool,
     hold_pending: bool,
-    video_open: bool,
 ) -> SpacePress {
     if is_held || hold_pending {
         return SpacePress::Ignore;
     }
     match mode {
-        Some(PreviewMode::QuickLook) if video_open => SpacePress::ToggleVideo,
         Some(PreviewMode::QuickLook) => SpacePress::CloseQuickLook,
-        Some(PreviewMode::Detail) if video_open => SpacePress::ToggleVideo,
-        Some(PreviewMode::Detail | PreviewMode::StandaloneVideo) => SpacePress::Ignore,
+        Some(PreviewMode::Detail) => SpacePress::Ignore,
         None => selected
             .filter(|ix| *ix < len)
             .or_else(|| hovered.filter(|ix| *ix < len))
@@ -216,7 +211,7 @@ impl AppView {
 
     pub(crate) fn render_detail_view(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
@@ -233,7 +228,6 @@ impl AppView {
             return div();
         };
         let total = self.items.len();
-        let is_video = item.kind == ItemKind::Video;
         let title = item.title.clone();
         let counter = format!("{} / {}", index + 1, total);
         let id_fav = item.id.clone();
@@ -382,12 +376,10 @@ impl AppView {
         // 顶栏工具统一为同一种裸按钮 + 悬停底色，分组之间只用 1px 细线分隔；
         // 不再把中间一组包进灰色药丸、右侧缩放与检查器裸放。
         let mut center_tools = h_flex().h(px(30.)).gap(px(2.)).items_center();
-        if !is_video {
-            center_tools = center_tools
-                .child(fit_btn)
-                .child(actual_btn)
-                .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(p.divider));
-        }
+        center_tools = center_tools
+            .child(fit_btn)
+            .child(actual_btn)
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(p.divider));
         center_tools = center_tools
             .child(fav_btn)
             .child(copy_btn)
@@ -426,12 +418,10 @@ impl AppView {
                 h_flex()
                     .gap(px(4.))
                     .items_center()
-                    .when(!is_video, |d| {
-                        d.child(zoom_out)
-                            .child(zoom_pill)
-                            .child(zoom_in)
-                            .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.divider))
-                    })
+                    .child(zoom_out)
+                    .child(zoom_pill)
+                    .child(zoom_in)
+                    .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.divider))
                     .child(inspector_btn),
             );
 
@@ -443,10 +433,8 @@ impl AppView {
         };
         let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
         let canvas_w = (self.content_w - 1.0).max(240.0);
-        // 只有放大到超过画布才允许拖拽；视频交给原生播放器，不接滚轮/拖拽。
-        let can_pan = if is_video {
-            false
-        } else {
+        // 只有放大到超过画布才允许拖拽。
+        let can_pan = {
             let img_w = item.width.max(1) as f32;
             let img_h = item.height.max(1) as f32;
             let max_w = (canvas_w - 112.0).max(120.0);
@@ -462,9 +450,6 @@ impl AppView {
             .overflow_hidden()
             .bg(stage_bg)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                if is_video {
-                    return;
-                }
                 if let Some(ov) = &mut this.overlay {
                     let dy = match ev.delta {
                         ScrollDelta::Lines(d) => d.y,
@@ -477,7 +462,7 @@ impl AppView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if is_video || !can_pan {
+                    if !can_pan {
                         return;
                     }
                     if let Some(ov) = &mut this.overlay {
@@ -488,7 +473,7 @@ impl AppView {
                 }),
             )
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if is_video || !can_pan {
+                if !can_pan {
                     return;
                 }
                 if let Some(ov) = &mut this.overlay {
@@ -514,109 +499,78 @@ impl AppView {
                 }),
             );
 
-        if is_video {
-            // 用弹簧当前值而不是最终值：动画期间 WebView2 才能跟侧栏一起平移，不左跳。
-            let sidebar_w = self.sidebar_spring.value.max(0.0);
-            let pad = 22.0;
-            let max_w = (canvas_w - pad * 2.0).max(200.0);
-            let max_h = (canvas_h - pad * 2.0).max(120.0);
-            let aspect = (item.width.max(1) as f32 / item.height.max(1) as f32)
-                .clamp(0.2, 5.0);
-            let mut block_w = max_w;
-            let mut block_h = block_w / aspect;
-            if block_h > max_h {
-                block_h = max_h;
-                block_w = block_h * aspect;
-            }
-            let stage_x = (canvas_w - block_w) * 0.5;
-            let stage_y = (canvas_h - block_h) * 0.5;
-            canvas = canvas.child(
-                self.render_gallery_video_stage(
-                    stage_x,
-                    stage_y,
-                    sidebar_w + stage_x,
-                    52.0 + stage_y,
-                    block_w,
-                    block_h,
-                    window.scale_factor(),
-                    cx,
-                )
-                .unwrap_or_else(|| div().into_any_element()),
-            );
+        let img_w = item.width.max(1) as f32;
+        let img_h = item.height.max(1) as f32;
+        let pad_x = 56.0;
+        let pad_y = 36.0;
+        let max_w = (canvas_w - pad_x * 2.0).max(120.0);
+        let max_h = (canvas_h - pad_y * 2.0).max(100.0);
+        let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
+        let scale = if actual { zoom } else { fit * zoom };
+        let block_w = (img_w * scale).max(40.0);
+        let block_h = (img_h * scale).max(40.0);
+        let asset = self.preview_asset_state(index);
+        // 真实图片自己铺满整块；只有加载/缺失/示范态才需要占位底色，
+        // 否则外层直角底色会从图片圆角外缘透出来。
+        let image_bg = if matches!(&asset, PreviewAssetState::Ready(_)) {
+            crate::palette::transparent()
         } else {
-            let img_w = item.width.max(1) as f32;
-            let img_h = item.height.max(1) as f32;
-            let pad_x = 56.0;
-            let pad_y = 36.0;
-            let max_w = (canvas_w - pad_x * 2.0).max(120.0);
-            let max_h = (canvas_h - pad_y * 2.0).max(100.0);
-            let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
-            let scale = if actual { zoom } else { fit * zoom };
-            let block_w = (img_w * scale).max(40.0);
-            let block_h = (img_h * scale).max(40.0);
-            let asset = self.preview_asset_state(index);
-            // 真实图片自己铺满整块；只有加载/缺失/示范态才需要占位底色，
-            // 否则外层直角底色会从图片圆角外缘透出来。
-            let image_bg = if matches!(&asset, PreviewAssetState::Ready(_)) {
-                crate::palette::transparent()
-            } else {
-                mix(
-                    item.palette
-                        .first()
-                        .map(|c| crate::palette::hex_to_hsla(c))
-                        .unwrap_or(p.subtle),
-                    item.palette
-                        .get(2)
-                        .map(|c| crate::palette::hex_to_hsla(c))
-                        .unwrap_or(p.subtle),
-                    0.25,
-                )
-            };
-            let mut image_box = div()
-                .relative()
-                .w(px(block_w))
-                .h(px(block_h))
-                .left(pan.x)
-                .top(pan.y)
-                .rounded(px(6.))
-                .bg(image_bg)
-                .id("detail:image")
-                .border_1()
-                .border_color(p.card_border)
-                .shadow(popup_shadow(p.is_dark))
-                .overflow_hidden()
-                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                    if ev.click_count() >= 2 {
-                        if let Some(ov) = &mut this.overlay {
-                            // 双击在 1x 与 2x 之间切换，不改变「适应/实际大小」。
-                            ov.zoom = if (ov.zoom - 1.0).abs() < 0.15 {
-                                2.0
-                            } else {
-                                1.0
-                            };
-                            ov.actual = false;
-                            ov.pan = point(px(0.), px(0.));
-                        }
-                        cx.notify();
+            mix(
+                item.palette
+                    .first()
+                    .map(|c| crate::palette::hex_to_hsla(c))
+                    .unwrap_or(p.subtle),
+                item.palette
+                    .get(2)
+                    .map(|c| crate::palette::hex_to_hsla(c))
+                    .unwrap_or(p.subtle),
+                0.25,
+            )
+        };
+        let mut image_box = div()
+            .relative()
+            .w(px(block_w))
+            .h(px(block_h))
+            .left(pan.x)
+            .top(pan.y)
+            .rounded(px(6.))
+            .bg(image_bg)
+            .id("detail:image")
+            .border_1()
+            .border_color(p.card_border)
+            .shadow(popup_shadow(p.is_dark))
+            .overflow_hidden()
+            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                if ev.click_count() >= 2 {
+                    if let Some(ov) = &mut this.overlay {
+                        // 双击在 1x 与 2x 之间切换，不改变「适应/实际大小」。
+                        ov.zoom = if (ov.zoom - 1.0).abs() < 0.15 {
+                            2.0
+                        } else {
+                            1.0
+                        };
+                        ov.actual = false;
+                        ov.pan = point(px(0.), px(0.));
                     }
-                }));
-            image_box = image_box.child(self.preview_asset_card(
-                &item,
-                asset,
-                inner_border_radius(6.0, 1.0),
-                cx,
-            ));
-            canvas = canvas
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(image_box),
-                );
-        }
+                    cx.notify();
+                }
+            }));
+        image_box = image_box.child(self.preview_asset_card(
+            &item,
+            asset,
+            inner_border_radius(6.0, 1.0),
+            cx,
+        ));
+        canvas = canvas
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(image_box),
+            );
 
         let mut nav_btn = |id: &'static str, icon: IconName, delta: isize| {
             self.detail_icon_button(id, icon, false, false, cx)
@@ -680,7 +634,6 @@ impl AppView {
             }));
         for (ix, summary) in strip_items {
             let selected = ix == index;
-            let video = summary.kind == ItemKind::Video;
             let thumb = self.thumb_for(&summary.id, 128);
             let cell_bg = summary
                 .palette
@@ -707,22 +660,6 @@ impl AppView {
                         .rounded(px(inner_border_radius(7.0, 2.0)))
                         .object_fit(ObjectFit::Cover)
                         .image_cache(&self.image_cache),
-                );
-            }
-            if video {
-                cell = cell.child(
-                    div()
-                        .absolute()
-                        .right(px(3.))
-                        .bottom(px(3.))
-                        .w(px(14.))
-                        .h(px(14.))
-                        .rounded(px(7.))
-                        .bg(hsla(0., 0., 0., 0.72))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon_el(IconName::Play, 7., white())),
                 );
             }
             strip = strip.child(cell.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -839,50 +776,37 @@ mod tests {
     #[test]
     fn space_press_prioritizes_selection_then_hover() {
         assert_eq!(
-            space_press_action(None, Some(3), Some(1), 8, false, false, false),
+            space_press_action(None, Some(3), Some(1), 8, false, false),
             SpacePress::Open(3)
         );
         assert_eq!(
-            space_press_action(None, None, Some(2), 8, false, false, false),
+            space_press_action(None, None, Some(2), 8, false, false),
             SpacePress::Open(2)
         );
         assert_eq!(
-            space_press_action(None, None, None, 8, false, false, false),
+            space_press_action(None, None, None, 8, false, false),
             SpacePress::Ignore
         );
         assert_eq!(
-            space_press_action(Some(PreviewMode::QuickLook), Some(3), Some(1), 8, false, false, false),
+            space_press_action(Some(PreviewMode::QuickLook), Some(3), Some(1), 8, false, false),
             SpacePress::CloseQuickLook
         );
         assert_eq!(
-            space_press_action(Some(PreviewMode::Detail), Some(3), Some(1), 8, false, false, false),
+            space_press_action(Some(PreviewMode::Detail), Some(3), Some(1), 8, false, false),
             SpacePress::Ignore
         );
         assert_eq!(
-            space_press_action(Some(PreviewMode::StandaloneVideo), Some(3), Some(1), 8, false, false, false),
-            SpacePress::Ignore
-        );
-        assert_eq!(
-            space_press_action(None, Some(9), Some(1), 8, false, false, false),
+            space_press_action(None, Some(9), Some(1), 8, false, false),
             SpacePress::Open(1)
         );
         // 长按连发 / 按住期间不能把刚打开的快看关掉。
         assert_eq!(
-            space_press_action(Some(PreviewMode::QuickLook), Some(3), Some(1), 8, true, true, false),
+            space_press_action(Some(PreviewMode::QuickLook), Some(3), Some(1), 8, true, true),
             SpacePress::Ignore
         );
         assert_eq!(
-            space_press_action(Some(PreviewMode::Detail), Some(3), Some(1), 8, false, true, true),
+            space_press_action(Some(PreviewMode::Detail), Some(3), Some(1), 8, false, true),
             SpacePress::Ignore
-        );
-        // 视频项空格是播放/暂停，不关闭快看、不切图。
-        assert_eq!(
-            space_press_action(Some(PreviewMode::QuickLook), Some(3), Some(1), 8, false, false, true),
-            SpacePress::ToggleVideo
-        );
-        assert_eq!(
-            space_press_action(Some(PreviewMode::Detail), Some(3), Some(1), 8, false, false, true),
-            SpacePress::ToggleVideo
         );
     }
 

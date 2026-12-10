@@ -29,8 +29,6 @@ interface ExtractorGlobal {
 
 export interface XExtractArgs {
   expandThread?: boolean;
-  /** 是否把正文视频换成占位（需桌面端 protocol >= 3 且总开关开启）。 */
-  videoPlaceholders?: boolean;
   /** 当前标签页 URL：用于决定是否需要主世界采样。 */
   pageUrl?: string;
   /** 站点开关（如 biliSaveTimestamp）。 */

@@ -3,7 +3,6 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   extractArticleFromLiveDocumentAsync,
   extractSelectionFromLiveDocument,
-  VIDEO_PLACEHOLDER_TEXT,
   NO_SELECTION_ERROR,
   parseSrcset,
 } from '../src/lib/article';
@@ -97,27 +96,6 @@ describe('extractSelectionFromLiveDocument', () => {
     expect(article.title).toContain('选区测试文章');
     expect(article.author).toBe('李四');
     expect(article.published_at).toContain('2026-11-30');
-  });
-
-  it('开启视频占位时选区内的 video 变成独立占位并记录原地址', () => {
-    setupPage(`
-      <article>
-        <p id="p1">视频前文字</p>
-        <video id="v1" src="video/a.mp4" poster="cover.jpg"></video>
-        <p id="p2">视频后文字</p>
-      </article>
-    `);
-    selectNodes(document.getElementById('p1')!, document.getElementById('p2')!);
-    const res = extractSelectionFromLiveDocument(document, window, {
-      videoPlaceholders: true,
-      videoMarkerNonce: 'testnonce',
-    });
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.article.videoSlots?.[0]?.src).toBe('https://example.com/posts/video/a.mp4');
-    expect(res.article.markdown).toContain(`[${VIDEO_PLACEHOLDER_TEXT}](${window.location.href})`);
-    expect(res.article.html).toContain(window.location.href);
-    expect(res.article.markdown).not.toContain('FULLFOLDVIDEO');
   });
 
   it('无图片时 cover 为 null', () => {
