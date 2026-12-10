@@ -44,7 +44,8 @@ npm run build     # tsc --noEmit + 两次 vite 打包
 - 本地 debug 构建（`cargo run` / `cargo build`）默认是**开发版**身份：应用名 `Fullfold Dev`、
   窗口标题带 `[DEV]`、本地桥用 47810–47819 端口段、且不参与应用内自动更新；macOS 本地打包用
   `scripts/build_app.sh` 产出 `Fullfold Dev.app`（Bundle ID `com.lzjin.fullfold.dev`，绝不覆盖
-  `/Applications/Fullfold.app`）。正式发版脚本会把身份固定为 `Fullfold`。开发版使用独立的
+  `/Applications/Fullfold.app`）；带 `--install` 装到 `/Applications` 后会删掉仓库内的构建副本，
+  避免 Spotlight 搜出两个同名 `Fullfold Dev`。正式发版脚本会把身份固定为 `Fullfold`。开发版使用独立的
   `fullfold-dev` 配置与日志目录，首次启动读不到正式版的 `last`/`recent`，不会自动打开正式版
   真实图库；正式版目录与老用户升级路径完全不变。
 - 平台相关代码必须用 `cfg(target_os = ...)` 收口：Windows 走 WebView2，macOS 走 WKWebView，Linux 编译成安全空桩。

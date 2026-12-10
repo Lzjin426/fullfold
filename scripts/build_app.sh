@@ -3,7 +3,7 @@
 # Like the release bundle, it carries the fullfold-cli command line tool at Contents/MacOS/fullfold-cli.
 #
 #   scripts/build_app.sh                     this Mac's architecture, ad-hoc signed, into ./dist
-#   scripts/build_app.sh --install           …and copy it to /Applications/Fullfold Dev.app
+#   scripts/build_app.sh --install           …copy it to /Applications/Fullfold Dev.app, then remove the ./dist copy
 #   ARCH=x86_64 scripts/build_app.sh         for Intel Macs only (ARCH=arm64: Apple Silicon only; unset: this Mac's)
 #   UNIVERSAL=1 scripts/build_app.sh         an arm64 + x86_64 binary
 #   STRIP=0 scripts/build_app.sh             keep the symbols in the binary
@@ -12,7 +12,7 @@
 #   SIGN_IDENTITY="Developer ID Application: …"   sign with that certificate, never with --deep (default: ad-hoc)
 #   HARDENED_RUNTIME=1                            hardened runtime and a secure timestamp (notarization needs both)
 #   ENTITLEMENTS=path                             the app's entitlements
-#   OUTPUT_DIR=path                               where Fullfold Dev.app goes (default: ./dist)
+#   OUTPUT_DIR=path                               where Fullfold Dev.app goes (default: ./dist; --install removes an in-repo copy)
 #   VERSION / BUILD_NUMBER                        default: [workspace.package] version in Cargo.toml / 1
 #
 # This script always builds the DEV edition: name "Fullfold Dev", bundle id com.lzjin.fullfold.dev,
@@ -23,6 +23,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Resolved once so the install step can tell whether a path really lives inside the repository.
+ROOT_PHYS="$(cd "$ROOT" && pwd -P)"
 cd "$ROOT"
 
 INSTALL=0
@@ -180,6 +182,39 @@ if [ "$INSTALL_PATH" = "/Applications/Fullfold.app" ]; then
     echo "error: refusing to overwrite /Applications/Fullfold.app (release)" >&2
     exit 1
 fi
-rm -rf "$INSTALL_PATH"
-cp -R "$APP" "$INSTALL_PATH"
+
+# 装好后删掉仓库里这份构建副本：Spotlight 会把 dist 里的 .app 也登记成第二个
+# “Fullfold Dev”，搜索时出现两个同名图标。只清理仓库内的产物；仓库外（例如
+# OUTPUT_DIR=/Applications）和正式版安装位置一律不碰。
+cleanup_build_copy() {
+    [ -d "$APP" ] || return 0
+    [ "$APP" != "$INSTALL_PATH" ] || return 0
+    local app_dir
+    app_dir="$(cd "$(dirname "$APP")" 2>/dev/null && pwd -P)" || return 0
+    case "$app_dir/" in
+        "$ROOT_PHYS"/*) ;;
+        *)
+            echo "Kept the build copy at $APP (outside the repository); delete it yourself so Spotlight shows one $NAME"
+            return 0
+            ;;
+    esac
+    rm -rf "$APP"
+    echo "Removed the build copy at $APP; only $INSTALL_PATH remains, so Spotlight lists one $NAME"
+    # dist 里只剩空目录时顺手收掉，不留空壳。
+    if [ -d "$app_dir" ] && [ -z "$(ls -A "$app_dir")" ] && rmdir "$app_dir" 2>/dev/null; then
+        echo "Removed the empty $app_dir"
+    fi
+}
+
+# OUTPUT_DIR=/Applications 时构建产物本身就是安装目标，不能再删了重拷。
+if [ "$APP" != "$INSTALL_PATH" ]; then
+    rm -rf "$INSTALL_PATH"
+    cp -R "$APP" "$INSTALL_PATH"
+fi
+# 装完先确认目标 app 和它的主可执行文件都就位，没装成功就不动构建副本。
+if [ ! -d "$INSTALL_PATH" ] || [ ! -x "$INSTALL_PATH/Contents/MacOS/$EXECUTABLE" ]; then
+    echo "error: install failed: $INSTALL_PATH/Contents/MacOS/$EXECUTABLE is missing; kept the build copy at $APP" >&2
+    exit 1
+fi
 echo "Installed $INSTALL_PATH"
+cleanup_build_copy
