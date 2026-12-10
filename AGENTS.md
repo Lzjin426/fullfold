@@ -53,6 +53,17 @@ cargo check -p fullfold-app --locked
   ```
 - 新的核心逻辑（几何/索引/捕获/快照）在 `crates/core/tests/` 补集成测试；界面私有逻辑在模块内 `#[cfg(test)]` 单测。
 
+## 多 worktree 编译提速（sccache）
+
+- 推荐本机安装 sccache（系统包管理器或 `cargo install sccache --locked`），并在 `~/.cargo/config.toml` 配置：
+
+  ```toml
+  [build]
+  rustc-wrapper = "sccache"   # 也可写 sccache 的绝对路径
+  ```
+
+- 所有 worktree 与分支共用同一份 Rust 编译缓存，并行构建零锁冲突，新 worktree 不再反复冷编，也不用为此改 `CARGO_TARGET_DIR`。
+
 ## 提交前自检
 
 ```sh
@@ -96,6 +107,13 @@ python tools/perf/run.py --mode full    # 10,000 条完整基准，约 4 分钟
 - **设备 B（接棒）**：先读检查单，或跑 `python scripts/release_checklist.py --platform <windows|macos|linux>` 只取本平台必测项；改过 `extension/**` 或本地桥，先 `cd extension && npm ci && npm run build` 并提醒维护者刷新扩展；一律用隔离库与隔离配置目录，测完回勾 Issue。
 - **风险分层**：T0（文档 / CI / 测试）云端 CI 全绿即可；T1（通用源码）本平台 2 分钟快检；T2（平台原生高危）双端真机逐条签收。等级与必测项以脚本输出为准。
 - **发版总闸**：云端三端 CI 未全绿、Issue 双端必测项未全部勾选、`hygiene.py --tag` 或 `check.py` 未过、维护者未明确同意，一律不得打 tag 发版。
+
+## 开发验收与真实样本 E2E 红线
+
+- 涉及网页抓取/快照、阅读器渲染、图库、视频或核心 UI 交互的改动，禁止只以「单测全绿 / 文件落盘」充当验收：必须用真实样本进真窗口 E2E，并审阅产出的截图，确认无缺图、错位、遮挡后才交付。
+- 每个在真机或真实网页上踩到的缺陷（缺图、标题层级丢失、快照浮层遮挡、切条目跳动、视频播放等），修复时必须把最小复现样本和硬断言沉淀进回归测试。
+- 新增或宣称支持的能力（视频、新平台适配等）上线前，至少有一条从真实入口到桌面渲染/播放的完整端到端链路验证，禁止用模拟单测替代。
+- 轻重边界：纯文案、脚本、独立小工具函数跑日常轻量检查即可，不重复跑全套门禁；前台真窗口冒烟（`scripts/smoke_gui.py`）严禁在用户使用桌面时循环反复弹窗调试。
 
 ## 提交与验收
 

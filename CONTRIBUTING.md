@@ -50,6 +50,8 @@ npm run build     # tsc --noEmit + 两次 vite 打包
   真实图库；正式版目录与老用户升级路径完全不变。
 - 平台相关代码必须用 `cfg(target_os = ...)` 收口：Windows 走 WebView2，macOS 走 WKWebView，Linux 编译成安全空桩。
 - Windows 上如果 `%TEMP%` 含空格，`scripts/check.py` 会自动给子进程换一个无空格临时目录；手动跑 cargo 时也可以自己把 `TEMP`/`TMP` 指到无空格目录。
+- 多 worktree / 多分支并行编译时推荐安装 sccache（系统包管理器或 `cargo install sccache --locked`），并在 `~/.cargo/config.toml` 写入
+  `[build]` 下的 `rustc-wrapper = "sccache"`（或 sccache 绝对路径）：所有 worktree 共用同一份 Rust 编译缓存，新 worktree 不再反复冷编，并行构建零锁冲突。
 
 ## 3. 一键自检与提交钩子
 
