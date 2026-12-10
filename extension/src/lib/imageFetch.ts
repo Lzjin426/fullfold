@@ -241,21 +241,104 @@ function needsTranscode(mime: string): boolean {
   );
 }
 
-async function transcodeToPng(blob: Blob): Promise<Blob | null> {
-  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') {
+/**
+ * 按文件头识别浏览器端解码支持参差的格式（AVIF/HEIC 都是 ISO BMFF 容器）：
+ * Content-Type 缺失或被服务端写成 application/octet-stream 时仍能识别。
+ */
+export function sniffImageFormat(bytes: Uint8Array | null | undefined): 'avif' | 'heic' | null {
+  if (!bytes || bytes.length < 12) return null;
+  const tag = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+  if (tag !== 'ftyp') return null;
+  const boxSize =
+    ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+  const end = Math.min(bytes.length, boxSize > 8 && boxSize < 1024 ? boxSize : 64);
+  let brands = '';
+  for (let i = 8; i < end; i += 1) brands += String.fromCharCode(bytes[i]);
+  if (brands.includes('avif') || brands.includes('avis')) return 'avif';
+  if (/heic|heix|hevc|hevx|heim|heis/.test(brands)) return 'heic';
+  return null;
+}
+
+/** MIME 或文件头任一命中需要转码的格式时返回 true。 */
+export function shouldTranscodeImage(
+  mime: string,
+  head?: Uint8Array | null,
+): boolean {
+  return needsTranscode(mime) || sniffImageFormat(head) !== null;
+}
+
+/** 转码依赖；Node/jsdom 单测里通过注入假解码器覆盖完整路径。 */
+export interface TranscodeDeps {
+  decode?: (blob: Blob) => Promise<ImageBitmapLike>;
+  encode?: (bitmap: ImageBitmapLike, type: 'image/webp' | 'image/png') => Promise<Blob | null>;
+}
+
+export interface ImageBitmapLike {
+  width: number;
+  height: number;
+  close?: () => void;
+}
+
+async function defaultDecode(blob: Blob): Promise<ImageBitmapLike> {
+  if (typeof createImageBitmap !== 'function') {
+    throw new Error('createImageBitmap unavailable');
+  }
+  return await createImageBitmap(blob);
+}
+
+async function defaultEncode(
+  bitmap: ImageBitmapLike,
+  type: 'image/webp' | 'image/png',
+): Promise<Blob | null> {
+  if (typeof OffscreenCanvas !== 'function') return null;
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(bitmap as CanvasImageSource, 0, 0);
+  return await canvas.convertToBlob(
+    type === 'image/webp' ? { type, quality: 0.92 } : { type },
+  );
+}
+
+/**
+ * 把 AVIF / HEIC / SVG 等桌面端可能解不动的格式重编码为 WebP（体积更小），
+ * 浏览器不支持 WebP 编码时退回 PNG；环境缺少解码/编码能力时返回 null 优雅跳过。
+ */
+export async function transcodeImageBlob(
+  blob: Blob,
+  deps: TranscodeDeps = {},
+): Promise<Blob | null> {
+  const decode = deps.decode ?? defaultDecode;
+  const encode = deps.encode ?? defaultEncode;
+  let bitmap: ImageBitmapLike;
+  try {
+    bitmap = await decode(blob);
+  } catch {
     return null;
   }
   try {
-    const bitmap = await createImageBitmap(blob);
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      bitmap.close();
-      return null;
+    const webp = await encode(bitmap, 'image/webp');
+    if (webp && webp.type === 'image/webp' && webp.size > 0) return webp;
+    const png = await encode(bitmap, 'image/png');
+    if (png && png.size > 0) return png;
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      bitmap.close?.();
+    } catch {
+      // ignore
     }
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    return await canvas.convertToBlob({ type: 'image/png' });
+  }
+}
+
+async function readMagicBytes(blob: Blob): Promise<Uint8Array | null> {
+  try {
+    if (typeof blob.slice !== 'function') return null;
+    const head = blob.slice(0, 64);
+    if (typeof head.arrayBuffer !== 'function') return null;
+    return new Uint8Array(await head.arrayBuffer());
   } catch {
     return null;
   }
@@ -287,14 +370,17 @@ async function fetchOneImageDataUrlOnce(url: string): Promise<string | null> {
     if (Number.isFinite(declared) && declared > MAX_INLINE_IMAGE_BYTES) return null;
     let blob = await res.blob();
     if (blob.size === 0 || blob.size > MAX_INLINE_IMAGE_BYTES) return null;
-    const mime = (blob.type || res.headers.get('content-type') || '').toLowerCase();
+    let mime = (blob.type || res.headers.get('content-type') || '').toLowerCase();
     if (mime.includes('text/html') || mime.includes('application/json')) {
       return null;
     }
-    if (needsTranscode(mime)) {
-      const converted = await transcodeToPng(blob);
-      if (converted && converted.size <= MAX_INLINE_IMAGE_BYTES) {
+    // Content-Type 不可信（AVIF 常被写成 octet-stream）：再嗅一次文件头。
+    const head = await readMagicBytes(blob);
+    if (shouldTranscodeImage(mime, head)) {
+      const converted = await transcodeImageBlob(blob);
+      if (converted && converted.size > 0 && converted.size <= MAX_INLINE_IMAGE_BYTES) {
         blob = converted;
+        mime = converted.type;
       }
     }
     return await blobToDataUrl(blob);

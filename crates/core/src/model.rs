@@ -72,6 +72,9 @@ pub(crate) struct ItemJson {
     pub highlights: Vec<Highlight>,
     #[serde(default)]
     pub failed_images: Vec<String>,
+    /// 用户已手动关闭「外链图片未本地化」提示。
+    #[serde(default)]
+    pub failed_images_dismissed: bool,
     #[serde(default)]
     pub deleted_at: Option<String>,
 }
@@ -163,6 +166,7 @@ impl ItemJson {
             read_progress: self.read_progress.clamp(0.0, 1.0),
             highlights: self.highlights.clone(),
             failed_images: self.failed_images.clone(),
+            failed_images_dismissed: self.failed_images_dismissed,
             deleted_at,
         })
     }

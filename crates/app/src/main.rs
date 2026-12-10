@@ -2158,8 +2158,11 @@ impl AppView {
                             let mut next = item.clone();
                             // 阅读器会把正文里的远程图片补记进 failed_images；
                             // 回包只带核心层数据，这里重新补一次，避免提示条闪没。
-                            if let Some(md) = clip.markdown.as_deref() {
-                                ui::reader_pane::record_remote_images(&mut next.failed_images, md);
+                            // 用户已点 × 关闭过提示的条目不再补记。
+                            if !next.failed_images_dismissed {
+                                if let Some(md) = clip.markdown.as_deref() {
+                                    ui::reader_pane::record_remote_images(&mut next.failed_images, md);
+                                }
                             }
                             clip.item = Some(next);
                         }

@@ -298,6 +298,7 @@ impl FakeBackend {
                 read_progress: 0.0,
                 highlights: Vec::new(),
                 failed_images: Vec::new(),
+                failed_images_dismissed: false,
                 deleted_at: None,
             });
         }
@@ -357,6 +358,7 @@ impl FakeBackend {
                 read_progress: 0.0,
                 highlights: Vec::new(),
                 failed_images: Vec::new(),
+                failed_images_dismissed: false,
                 deleted_at: None,
             });
         }
@@ -663,6 +665,10 @@ impl Backend for FakeBackend {
             } else {
                 Some(trimmed.to_string())
             };
+        }
+        if patch.clear_failed_images {
+            item.failed_images.clear();
+            item.failed_images_dismissed = true;
         }
         Ok(item.clone())
     }

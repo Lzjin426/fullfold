@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import {
+  attachSnapshotDocument,
   cleanupBrokenMarkdownBreaks,
   extractArticleFromHtml,
   extractArticleFromLiveDocument,
@@ -8,6 +9,7 @@ import {
   extractXPostFromHtml,
   htmlToText,
   hydrateLazyImagesInHtml,
+  type ExtractedArticle,
 } from '../src/lib/article';
 import { refererForImage, upgradeImageUrl } from '../src/lib/imageFetch';
 
@@ -903,5 +905,54 @@ describe('文末相关推荐块保留与防污染', () => {
     if (emptyRes.ok) {
       expect(emptyRes.article.html).not.toContain('data-fullfold-related');
     }
+  });
+});
+
+describe('误报杂图过滤', () => {
+  it('extractInlineImages 过滤追踪像素、追踪域名与小 SVG 图标，保留正常插图', () => {
+    const urls = extractInlineImages(
+      `<p>
+        <img src="https://example.com/1x1.gif" width="1" height="1">
+        <img src="https://www.google-analytics.com/collect.gif">
+        <img src="https://example.com/pixel.gif">
+        <img src="https://example.com/icon.svg" width="16" height="16">
+        <img src="https://example.com/illustration.svg" width="800" height="600">
+        <img src="https://example.com/photo.jpg">
+        <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="https://example.com/real.png">
+      </p>`,
+      'https://example.com/article',
+    );
+    expect(urls).toEqual([
+      'https://example.com/illustration.svg',
+      'https://example.com/photo.jpg',
+      'https://example.com/real.png',
+    ]);
+  });
+
+  it('合并快照图片时再次剔除 X 头像 / 表情 / UI 资源与追踪像素', () => {
+    const article: ExtractedArticle = {
+      title: 'X 推文',
+      author: null,
+      published_at: null,
+      excerpt: null,
+      site: 'x.com',
+      cover: null,
+      markdown: '正文',
+      html: '',
+      text: '正文',
+      inlineImages: ['https://pbs.twimg.com/media/Main.jpg?name=orig'],
+      wordCount: 2,
+    };
+    attachSnapshotDocument(article, '<p>snapshot</p>', [
+      'https://pbs.twimg.com/profile_images/1/avatar.jpg',
+      'https://pbs.twimg.com/emoji/v2/svg/1f600.svg',
+      'https://abs.twimg.com/favicon.ico',
+      'https://www.google-analytics.com/collect.gif',
+      'https://pbs.twimg.com/media/Quote.jpg?name=orig',
+    ]);
+    expect(article.inlineImages).toEqual([
+      'https://pbs.twimg.com/media/Main.jpg?name=orig',
+      'https://pbs.twimg.com/media/Quote.jpg?name=orig',
+    ]);
   });
 });

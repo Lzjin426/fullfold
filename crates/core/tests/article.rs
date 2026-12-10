@@ -635,3 +635,70 @@ fn article_without_source_html_skips_snapshot_file() {
     assert_eq!(item.kind, ItemKind::Article);
     assert!(item.cover.is_none());
 }
+
+#[test]
+fn clear_failed_images_patch_clears_and_persists_after_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/posts/dismiss".to_string(),
+            title: "提示条测试".to_string(),
+            site: "example.com".to_string(),
+            author: None,
+            published_at: None,
+            excerpt: None,
+        },
+        images: Vec::new(),
+        article: Some(CaptureArticle {
+            markdown: "正文内容。".to_string(),
+            html: String::new(),
+            text: String::new(),
+            reading_min: 1,
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let dir = dir_of(&library, &id);
+
+    // 模拟历史下载失败记录：真相源是 item.json。
+    drop(backend);
+    let mut json = read_json(&dir);
+    json["failed_images"] = serde_json::json!([
+        "https://cdn.example.com/a.avif",
+        "https://cdn.example.com/b.avif"
+    ]);
+    fs::write(dir.join("item.json"), serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+
+    let backend = Fullfold::open(&library).unwrap();
+    let before = backend.item(&id).unwrap();
+    assert_eq!(before.failed_images.len(), 2);
+    assert!(!before.failed_images_dismissed);
+
+    // 点提示条 ×：清空失败记录并持久记住用户已关闭。
+    let patched = backend
+        .patch(
+            &id,
+            &Patch {
+                clear_failed_images: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(patched.failed_images.is_empty());
+    assert!(patched.failed_images_dismissed);
+
+    // 重启（重新打开图库）后仍保持关闭：改→存→重新读取。
+    drop(backend);
+    let backend = Fullfold::open(&library).unwrap();
+    let after = backend.item(&id).unwrap();
+    assert!(after.failed_images.is_empty());
+    assert!(after.failed_images_dismissed);
+    let json = read_json(&dir);
+    assert_eq!(json["failed_images"], serde_json::json!([]));
+    assert_eq!(json["failed_images_dismissed"], serde_json::json!(true));
+}

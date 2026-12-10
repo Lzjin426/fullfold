@@ -270,6 +270,8 @@ pub struct Item {
     pub highlights: Vec<Highlight>,
     /// 下载失败未本地化的远程图片 URL 列表。
     pub failed_images: Vec<String>,
+    /// 用户已手动关闭「外链图片未本地化」提示；关闭后阅读器不再重新累计该提示。
+    pub failed_images_dismissed: bool,
     /// 进回收站的时间，unix 毫秒；未删除为 `None`。
     pub deleted_at: Option<i64>,
 }
@@ -636,6 +638,8 @@ pub struct Patch {
     pub read_progress: Option<f32>,
     /// 整体替换划词高亮列表。
     pub highlights: Option<Vec<Highlight>>,
+    /// 清空失败外链图片记录，并持久记住用户已关闭提示（写入 `item.json`）。
+    pub clear_failed_images: bool,
 }
 
 /// Fullfold核心库接口；所有方法均为阻塞调用。

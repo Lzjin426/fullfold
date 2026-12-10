@@ -24,6 +24,7 @@ import {
   isXArticleDocument,
   isXArticleUrl,
   isXDetailUrl,
+  isXNonContentImageUrl,
   isXUrl,
   orderXThread,
   parseXTweet,
@@ -845,7 +846,11 @@ export function attachSnapshotDocument(
   article.snapshotHtml = html;
   const merged: string[] = [];
   for (const url of [...article.inlineImages, ...images]) {
-    if (url && !merged.includes(url)) merged.push(url);
+    if (!url || merged.includes(url)) continue;
+    // X 快照里 CSS background-image 残留的头像 / 表情 / UI 资源仍可能漏进清单，
+    // 这里按同一规则再筛一次；统计像素与小图标也绝不进入下载清单。
+    if (isXNonContentImageUrl(url) || isJunkImageUrl(url)) continue;
+    merged.push(url);
   }
   article.inlineImages = merged;
   return article;
@@ -1788,6 +1793,58 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
+/** 明确的统计 / 追踪像素域名：这些主机上的图片一律不进正文下载清单。 */
+const TRACKING_IMAGE_RE =
+  /(?:^|\/\/|\.)(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|connect\.facebook\.net|facebook\.com\/tr|bat\.bing\.com|px\.ads\.linkedin\.com|ct\.pinterest\.com|analytics\.tiktok\.com|sc-static\.net|pixel\.wp\.com|stats\.wp\.com|hm\.baidu\.com|s\.go-mpulse\.net)\b/i;
+/** 常见的 1×1 / 占位追踪图文件名。 */
+const TRACKING_PIXEL_PATH_RE =
+  /\/(?:1x1|spacer|beacon|transparent|tracking|pixel)[^/]*\.(?:gif|png|jpe?g|webp|avif)(?:[?#]|$)/i;
+
+/** 明确是统计像素或占位追踪图（只按 URL 判断，合并快照图片时同样适用）。 */
+export function isJunkImageUrl(url: string): boolean {
+  if (!url) return true;
+  return TRACKING_IMAGE_RE.test(url) || TRACKING_PIXEL_PATH_RE.test(url);
+}
+
+function parsePixelValue(raw: string | null | undefined): number | null {
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i.exec(raw ?? '');
+  if (!match) return null;
+  const value = Number.parseFloat(match[1]);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function declaredImageDimension(img: Element): { width: number | null; height: number | null } {
+  const style = (img.getAttribute('style') ?? '').toLowerCase();
+  return {
+    width:
+      parsePixelValue(img.getAttribute('width')) ??
+      parsePixelValue(/width\s*:\s*([^;]+)/.exec(style)?.[1]),
+    height:
+      parsePixelValue(img.getAttribute('height')) ??
+      parsePixelValue(/height\s*:\s*([^;]+)/.exec(style)?.[1]),
+  };
+}
+
+/**
+ * 1×1（≤2px）统计像素、≤32×32 的 SVG UI 图标都明显不是正文插图；
+ * 尺寸未知时一律保留，宁可多下一张也不误杀正常插图。
+ */
+function isDecorationOrTrackingImage(img: Element, url: string): boolean {
+  if (isJunkImageUrl(url)) return true;
+  const { width, height } = declaredImageDimension(img);
+  if (width !== null && height !== null && width <= 2 && height <= 2) return true;
+  if (
+    /\.svg(?:[?#]|$)/i.test(url) &&
+    width !== null &&
+    height !== null &&
+    width <= 32 &&
+    height <= 32
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function extractInlineImages(html: string, pageUrl: string): string[] {
   const urls: string[] = [];
   const seen = new Set<string>();
@@ -1798,7 +1855,7 @@ export function extractInlineImages(html: string, pageUrl: string): string[] {
       const resolved = absolutize(m[1], pageUrl);
       if (!resolved) continue;
       const upgraded = upgradeImageUrl(resolved);
-      if (seen.has(upgraded)) continue;
+      if (isJunkImageUrl(upgraded) || seen.has(upgraded)) continue;
       seen.add(upgraded);
       urls.push(upgraded);
     }
@@ -1815,7 +1872,7 @@ export function extractInlineImages(html: string, pageUrl: string): string[] {
     }
     if (!resolved) continue;
     const upgraded = upgradeImageUrl(resolved);
-    if (seen.has(upgraded)) continue;
+    if (isDecorationOrTrackingImage(img, upgraded) || seen.has(upgraded)) continue;
     seen.add(upgraded);
     urls.push(upgraded);
   }

@@ -434,8 +434,11 @@ impl AppView {
         };
 
         // 远程图片没有网络加载器：先记入 failed_images，
-        // 让顶部的「N 张外链图片未本地化」提示如实出现。
-        record_remote_images(&mut item.failed_images, &markdown);
+        // 让顶部的「N 张外链图片未本地化」提示如实出现；
+        // 用户已点 × 关闭过提示的条目不重新累计。
+        if !item.failed_images_dismissed {
+            record_remote_images(&mut item.failed_images, &markdown);
+        }
 
         let cache = self
             .lib
@@ -2112,7 +2115,8 @@ impl AppView {
             head_box = head_box.child(src_el);
         }
 
-        if failed_count > 0 {
+        if failed_count > 0 && !item.failed_images_dismissed {
+            let dismiss_id = item.id.clone();
             head_box = head_box.child(
                 h_flex()
                     .mt(px(4.))
@@ -2129,6 +2133,39 @@ impl AppView {
                             .child(format!(
                                 "提示：有 {failed_count} 张外链图片未能本地化（正文以占位图显示）"
                             )),
+                    )
+                    .child(
+                        div()
+                            .id("rp:failed-images-dismiss")
+                            .ml(px(2.))
+                            .w(px(18.))
+                            .h(px(18.))
+                            .rounded(px(9.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(alpha_mul(rgb(0xB45309).into(), 0.14)))
+                            .child(icon_el(IconName::X, 10., rgb(0xB45309).into()))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                // 立即从当前界面收起提示条，并持久记住用户已关闭。
+                                if let Some(clip) = &mut this.clip_reader {
+                                    if let Some(current) = &mut clip.item {
+                                        if current.id == dismiss_id {
+                                            current.failed_images.clear();
+                                            current.failed_images_dismissed = true;
+                                        }
+                                    }
+                                }
+                                this.bg.send(Job::Patch {
+                                    id: dismiss_id.clone(),
+                                    patch: Patch {
+                                        clear_failed_images: true,
+                                        ..Default::default()
+                                    },
+                                });
+                                cx.notify();
+                            })),
                     ),
             );
         }
@@ -3326,6 +3363,7 @@ mod tests {
             read_progress: 0.0,
             highlights: Vec::new(),
             failed_images: Vec::new(),
+            failed_images_dismissed: false,
             deleted_at: None,
         }
     }

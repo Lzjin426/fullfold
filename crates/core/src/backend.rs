@@ -1052,6 +1052,7 @@ impl Fullfold {
             read_progress: 0.0,
             highlights: Vec::new(),
             failed_images: Vec::new(),
+            failed_images_dismissed: false,
             deleted_at: None,
         };
 
@@ -1209,6 +1210,7 @@ impl Fullfold {
             read_progress: 0.0,
             highlights: Vec::new(),
             failed_images: Vec::new(),
+            failed_images_dismissed: false,
             deleted_at: None,
         };
 
@@ -1410,6 +1412,7 @@ impl Fullfold {
                 read_progress: 0.0,
                 highlights: Vec::new(),
                 failed_images,
+                failed_images_dismissed: false,
                 deleted_at: None,
             };
 
@@ -1551,6 +1554,10 @@ fn apply_patch(item: &mut ItemJson, patch: &Patch, library: &LibraryJson) -> Res
     }
     if let Some(highlights) = &patch.highlights {
         item.highlights = highlights.clone();
+    }
+    if patch.clear_failed_images {
+        item.failed_images.clear();
+        item.failed_images_dismissed = true;
     }
     Ok(())
 }
