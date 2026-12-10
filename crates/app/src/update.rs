@@ -7,7 +7,7 @@
 //! 3. 用户点击「下载更新」后把安装包下载到临时缓存目录，按 `SHA256SUMS.txt` 核对 SHA-256；
 //!    校验失败会删除损坏文件并报告原因，校验通过后由 UI 引导打开安装包所在文件夹。
 //!
-//! 自动检查由调用方负责节流（[`auto_check_due`]，12 小时）与静默降级；性能基准
+//! 自动检查由调用方负责节流（[`auto_check_due`]，10 分钟防抖）与静默降级；性能基准
 //! （`FULLFOLD_PERF`）模式下调用方不应发起联网检查。
 
 use std::fs;
@@ -21,8 +21,11 @@ use sha2::{Digest, Sha256};
 pub const DEFAULT_API: &str = "https://api.github.com/repos/Lzjin426/fullfold/releases/latest";
 /// 覆盖检查地址的环境变量（本地 mock 服务器、内网镜像）。
 pub const API_ENV: &str = "FULLFOLD_UPDATE_API";
-/// 自动检查的最小间隔：12 小时。
-pub const CHECK_INTERVAL_SECS: u64 = 12 * 60 * 60;
+/// 自动检查的最小间隔：10 分钟防抖。
+///
+/// 用户每次重开应用都会走到自动检查，正常的打开节奏不会被拦住；这 10 分钟只用来
+/// 挡住短时间反复开关，避免打满 GitHub 匿名 API 每小时 60 次的限额。
+pub const CHECK_INTERVAL_SECS: u64 = 10 * 60;
 /// 校验和文件名。
 pub const SHA256SUMS: &str = "SHA256SUMS.txt";
 const USER_AGENT: &str = "fullfold-updater";
@@ -407,11 +410,16 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// 自动检查是否到期（12 小时节流）。
+/// 自动检查是否到期（10 分钟防抖）。
 pub fn auto_check_due(last_checked_at: Option<u64>) -> bool {
+    auto_check_due_at(last_checked_at, now_secs())
+}
+
+/// 纯函数形式：`now` 由调用方给定，便于单测精确覆盖防抖边界。
+fn auto_check_due_at(last_checked_at: Option<u64>, now: u64) -> bool {
     match last_checked_at {
         None => true,
-        Some(at) => now_secs().saturating_sub(at) >= CHECK_INTERVAL_SECS,
+        Some(at) => now.saturating_sub(at) >= CHECK_INTERVAL_SECS,
     }
 }
 
@@ -960,13 +968,22 @@ mod tests {
     }
 
     #[test]
-    fn auto_check_is_throttled_for_twelve_hours() {
+    fn auto_check_is_debounced_for_ten_minutes() {
+        assert_eq!(CHECK_INTERVAL_SECS, 10 * 60, "防抖间隔应固定为 10 分钟");
+
+        let now = 1_800_000_000;
+        // 从未检查过：立即到期。
+        assert!(auto_check_due_at(None, now));
         assert!(auto_check_due(None));
-        assert!(!auto_check_due(Some(now_secs())));
-        assert!(!auto_check_due(Some(now_secs() - CHECK_INTERVAL_SECS + 60)));
-        assert!(auto_check_due(Some(now_secs() - CHECK_INTERVAL_SECS)));
+        // 9 分钟内（含刚好 9 分钟、差 1 秒满 10 分钟）：跳过。
+        assert!(!auto_check_due_at(Some(now), now));
+        assert!(!auto_check_due_at(Some(now - 9 * 60), now));
+        assert!(!auto_check_due_at(Some(now - CHECK_INTERVAL_SECS + 1), now));
+        // 满 10 分钟：到期。
+        assert!(auto_check_due_at(Some(now - CHECK_INTERVAL_SECS), now));
+        assert!(auto_check_due_at(Some(now - CHECK_INTERVAL_SECS - 1), now));
         // 时钟回拨（未来时间戳）不应触发联网。
-        assert!(!auto_check_due(Some(now_secs() + 10_000)));
+        assert!(!auto_check_due_at(Some(now + 10_000), now));
     }
 
     #[test]

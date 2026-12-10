@@ -4626,7 +4626,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 启动时自动检查：开发版永远跳过；性能基准模式 / 关闭开关 / 12h 未到期也跳过。
+    /// 启动时自动检查：开发版永远跳过；性能基准模式 / 关闭开关 / 10 分钟防抖未到期也跳过。
     pub fn schedule_auto_update_check(&mut self, cx: &mut Context<Self>) {
         if self.perf_on
             || update::perf_mode()
