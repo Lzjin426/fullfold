@@ -1,7 +1,7 @@
-//! 首次建库引导页（整窗左右对开满幅出血）。
+//! 建库引导页（整窗左右对开满幅出血）。
 //!
-//! 仅在「启动时未选库 / 上次库失效」（`welcome.can_cancel == false`）时使用；
-//! 用户在软件内主动「切换/新建库」仍走 `overlay.rs` 里原有的 440px 轻量悬浮弹窗。
+//! 首次建库（`welcome.can_cancel == false`）与软件内主动切换/新建库（`can_cancel == true`）
+//! 统一使用本页；切换模式额外提供「返回」、当前库徽章与「重新扫描当前库」。
 //!
 //! 左半屏 56%：预渲染的群山云海 ASCII 成品图满幅出血 + 品牌角标 + 双语标语；
 //! 右半屏 44%：极简建库操作区（新建 / 打开 / 最近打开 / 加载与错误态）。
@@ -17,11 +17,23 @@ use gpui_kit::*;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-/// 首次建库 / 当前无可用库时，才渲染整窗引导页。
-///
-/// `can_cancel == true` 表示应用内主动切换/新建库，此时必须保留原轻量弹窗。
-pub(crate) fn is_first_run_onboarding(can_cancel: bool) -> bool {
-    !can_cancel
+/// 切换模式（应用内主动换库）才允许 Esc / 返回关闭；首次建库必须留在引导页。
+pub(crate) fn onboarding_can_dismiss(can_cancel: bool) -> bool {
+    can_cancel
+}
+
+/// 两种模式的标签与主标题：首次建库是建档引导，切换模式只做换库。
+pub(crate) fn onboarding_heading(can_cancel: bool) -> (&'static str, &'static str) {
+    if can_cancel {
+        ("切换或新建储存库", "切换储存库")
+    } else {
+        ("首次使用 · 选择储存位置", "选一个文件夹，\n建立你的灵感储存库")
+    }
+}
+
+/// 最近打开列表里哪一项就是当前库（按路径原样比对）。
+pub(crate) fn is_current_library(entry: &str, current_root: Option<&Path>) -> bool {
+    current_root.is_some_and(|root| Path::new(entry) == root)
 }
 
 const HERO_LIGHT_WEBP: &[u8] = include_bytes!("../../assets/onboarding/onboarding-hero-light.webp");
@@ -188,6 +200,65 @@ impl AppView {
             }))
     }
 
+    /// 轻量次级文字按钮（切换模式下的「重新扫描当前库」等）。
+    fn onboarding_text_button(
+        &self,
+        key: &str,
+        label: &str,
+        icon: IconName,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = self.hover_value(key);
+        let key = key.to_string();
+        h_flex()
+            .id(key.clone())
+            .h(px(32.))
+            .px(px(12.))
+            .gap(px(7.))
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(p.text_secondary)
+            .bg(alpha_mul(p.subtle, hover))
+            .child(icon_el(icon, 14., p.text_secondary))
+            .child(label.to_string())
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+    }
+
+    /// 切换模式顶部的「返回」按钮：关闭引导页回到主界面（首次建库不出现）。
+    fn onboarding_back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = self.hover_value("onb:back");
+        h_flex()
+            .id("onb:back")
+            .h(px(30.))
+            .px(px(11.))
+            .gap(px(6.))
+            .items_center()
+            .rounded(px(8.))
+            .bg(mix(p.canvas, p.hover, hover))
+            .border_1()
+            .border_color(p.border)
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .text_color(p.text_secondary)
+            .child(icon_el(IconName::ArrowLeft, 14., p.text_secondary))
+            .child("返回")
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("onb:back", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.close_welcome();
+                cx.notify();
+            }))
+    }
+
     /// 右半屏建库操作区。
     fn render_onboarding_actions(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
@@ -195,49 +266,74 @@ impl AppView {
             Some(w) => (w.busy, w.error.clone()),
             None => (false, None),
         };
+        let can_cancel = self.welcome.as_ref().is_some_and(|w| w.can_cancel);
+        let current = self.lib.as_ref().map(|l| (l.name.clone(), l.root.clone()));
+        let current_name = current.as_ref().map(|(name, _)| name.clone());
+        let current_root = current.as_ref().map(|(_, root)| root.as_path());
+        let (heading_tag, heading_title) = onboarding_heading(can_cancel);
         let recent: Vec<String> = self.settings.recent.clone();
 
-        let mut main = v_flex()
+        let mut header = v_flex()
             .w_full()
-            .max_w(px(440.))
-            .gap(px(22.))
+            .items_start()
+            .gap(px(12.))
             .child(
-                v_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .h(px(24.))
-                            .px(px(10.))
-                            .rounded(px(12.))
-                            .flex()
-                            .items_center()
-                            .bg(p.accent_soft)
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.accent)
-                            .child("首次使用 · 选择储存位置"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(relative(1.3))
-                            .text_color(p.text)
-                            .child("选一个文件夹，\n建立你的灵感储存库"),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(440.))
-                            .text_size(px(13.5))
-                            .line_height(relative(1.6))
-                            .text_color(p.text_secondary)
-                            .child(
-                                "每一篇剪藏、离线网页快照、划词批注和图片素材，都会以清晰可读的普通文件留在你自己的硬盘里。",
-                            ),
-                    ),
+                div()
+                    .h(px(24.))
+                    .px(px(10.))
+                    .rounded(px(12.))
+                    .flex()
+                    .items_center()
+                    .bg(p.accent_soft)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.accent)
+                    .child(heading_tag),
+            )
+            .child(
+                div()
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(1.3))
+                    .text_color(p.text)
+                    .child(heading_title),
             );
+
+        if can_cancel {
+            if let Some(name) = &current_name {
+                header = header.child(
+                    h_flex()
+                        .h(px(24.))
+                        .px(px(10.))
+                        .gap(px(6.))
+                        .items_center()
+                        .rounded(px(12.))
+                        .bg(p.subtle)
+                        .child(icon_el(IconName::Folder, 13., p.text_secondary))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.text_secondary)
+                                .child(format!("当前 · {name}")),
+                        ),
+                );
+            }
+        }
+
+        header = header.child(
+            div()
+                .max_w(px(440.))
+                .text_size(px(13.5))
+                .line_height(relative(1.6))
+                .text_color(p.text_secondary)
+                .child(if can_cancel {
+                    "选择另一个文件夹作为储存库，或新建一个；当前库会原样保留在你的磁盘上。"
+                } else {
+                    "每一篇剪藏、离线网页快照、划词批注和图片素材，都会以清晰可读的普通文件留在你自己的硬盘里。"
+                }),
+        );
+
+        let mut main = v_flex().w_full().max_w(px(440.)).gap(px(22.)).child(header);
 
         if busy {
             main = main.child(
@@ -251,35 +347,51 @@ impl AppView {
                     .child("正在打开图库…（大库首次建索引需要几秒）"),
             );
         } else {
-            main = main.child(
-                v_flex()
-                    .w_full()
-                    .gap(px(10.))
-                    .child(
-                        self.onboarding_action_button(
-                            "onb:new",
-                            "新建储存库",
-                            IconName::FolderPlus,
-                            true,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.onboarding_open_picker("选择新图库文件夹", cx);
-                        })),
+            let mut buttons = v_flex()
+                .w_full()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    self.onboarding_action_button(
+                        "onb:new",
+                        "新建储存库",
+                        IconName::FolderPlus,
+                        true,
+                        cx,
                     )
-                    .child(
-                        self.onboarding_action_button(
-                            "onb:open",
-                            "打开已有储存库",
-                            IconName::FolderOpen,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.onboarding_open_picker("选择已有图库文件夹", cx);
-                        })),
-                    ),
-            );
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.onboarding_open_picker("选择新图库文件夹", cx);
+                    })),
+                )
+                .child(
+                    self.onboarding_action_button(
+                        "onb:open",
+                        "打开已有储存库",
+                        IconName::FolderOpen,
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.onboarding_open_picker("选择已有图库文件夹", cx);
+                    })),
+                );
+            if can_cancel {
+                buttons = buttons.child(
+                    self.onboarding_text_button(
+                        "onb:rescan",
+                        "重新扫描当前库",
+                        IconName::RotateCcw,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.close_welcome();
+                        this.show_notice("正在重新扫描图库…".into());
+                        this.bg.send(Job::Rescan);
+                        cx.notify();
+                    })),
+                );
+            }
+            main = main.child(buttons);
         }
 
         if let Some(err) = error {
@@ -302,6 +414,7 @@ impl AppView {
             for (i, r) in recent.iter().enumerate() {
                 let key = format!("onb:recent:{i}");
                 let hover = self.hover_value(&key);
+                let is_current = is_current_library(r, current_root);
                 let name = Path::new(r)
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
@@ -309,45 +422,60 @@ impl AppView {
                     .unwrap_or_else(|| r.clone());
                 let key2 = key.clone();
                 let path = r.clone();
+                let mut row = h_flex()
+                    .id(key.clone())
+                    .w_full()
+                    .h(px(40.))
+                    .px(px(9.))
+                    .gap(px(9.))
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(alpha_mul(p.hover, hover))
+                    .cursor_pointer()
+                    .child(icon_el(IconName::Folder, 14., p.text_tertiary))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.text)
+                                    .text_ellipsis()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_tertiary)
+                                    .text_ellipsis()
+                                    .child(path.clone()),
+                            ),
+                    );
+                if is_current {
+                    row = row.child(
+                        div()
+                            .h(px(16.))
+                            .px(px(7.))
+                            .rounded(px(8.))
+                            .flex()
+                            .items_center()
+                            .bg(p.accent_soft)
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.accent)
+                            .child("当前"),
+                    );
+                }
                 list = list.child(
-                    h_flex()
-                        .id(key.clone())
-                        .w_full()
-                        .h(px(40.))
-                        .px(px(9.))
-                        .gap(px(9.))
-                        .items_center()
-                        .rounded(px(8.))
-                        .bg(alpha_mul(p.hover, hover))
-                        .cursor_pointer()
-                        .child(icon_el(IconName::Folder, 14., p.text_tertiary))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .gap(px(1.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(p.text)
-                                        .text_ellipsis()
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(p.text_tertiary)
-                                        .text_ellipsis()
-                                        .child(path.clone()),
-                                ),
-                        )
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key2, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.onboarding_open_path(path.clone(), cx);
-                        })),
+                    row.on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key2, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.onboarding_open_path(path.clone(), cx);
+                    })),
                 );
             }
             main = main.child(
@@ -399,7 +527,7 @@ impl AppView {
             .child(footnote)
     }
 
-    /// 首次建库：整窗左右对开满幅出血引导页。
+    /// 建库引导：整窗左右对开满幅出血页（首次建库与切换库共用）。
     pub(crate) fn render_first_run_onboarding(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let prog = self
@@ -407,6 +535,11 @@ impl AppView {
             .as_ref()
             .map(|w| w.anim.value.clamp(0.0, 1.0))
             .unwrap_or(1.0);
+        let can_cancel = self
+            .welcome
+            .as_ref()
+            .map(|w| w.can_cancel)
+            .unwrap_or(false);
 
         let hero = self.render_onboarding_hero();
         let actions = self.render_onboarding_actions(cx);
@@ -425,7 +558,7 @@ impl AppView {
             drag = drag.right(px(crate::WINDOW_CONTROLS_W));
         }
 
-        div()
+        let mut root = div()
             .absolute()
             .inset_0()
             .size_full()
@@ -439,22 +572,59 @@ impl AppView {
             .child(hero)
             .child(div().w(px(1.)).h_full().flex_shrink_0().bg(p.divider))
             .child(actions)
-            .child(drag)
+            .child(drag);
+
+        if can_cancel {
+            // 返回按钮绘制在拖拽区之上，右侧再避让窗口控制三键。
+            let right = if cfg!(target_os = "macos") {
+                46.0
+            } else {
+                crate::WINDOW_CONTROLS_W + 14.0
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(11.))
+                    .right(px(right))
+                    .child(self.onboarding_back_button(cx)),
+            );
+        }
+        root
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_first_run_onboarding, HERO_DARK_WEBP, HERO_LIGHT_WEBP};
+    use super::{
+        is_current_library, onboarding_can_dismiss, onboarding_heading, HERO_DARK_WEBP,
+        HERO_LIGHT_WEBP,
+    };
+    use std::path::Path;
 
     #[test]
-    fn first_run_without_library_uses_full_window_onboarding() {
-        assert!(is_first_run_onboarding(false));
+    fn first_run_mode_cannot_be_dismissed() {
+        // 首次建库必须留在引导页：Esc / 返回都不应生效。
+        assert!(!onboarding_can_dismiss(false));
+        let (tag, title) = onboarding_heading(false);
+        assert_eq!(tag, "首次使用 · 选择储存位置");
+        assert_eq!(title, "选一个文件夹，\n建立你的灵感储存库");
     }
 
     #[test]
-    fn in_app_library_switch_keeps_light_modal() {
-        assert!(!is_first_run_onboarding(true));
+    fn switch_mode_is_dismissable_with_switch_copy() {
+        // 应用内换库：Esc / 返回关闭回主界面，文案切换为换库语义。
+        assert!(onboarding_can_dismiss(true));
+        let (tag, title) = onboarding_heading(true);
+        assert_eq!(tag, "切换或新建储存库");
+        assert_eq!(title, "切换储存库");
+    }
+
+    #[test]
+    fn current_library_badge_matches_same_recent_path() {
+        let root = Path::new("C:/libs/main");
+        assert!(is_current_library("C:/libs/main", Some(root)));
+        assert!(!is_current_library("C:/libs/other", Some(root)));
+        assert!(!is_current_library("C:/libs/main", None));
     }
 
     #[test]

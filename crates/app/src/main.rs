@@ -1449,7 +1449,7 @@ impl AppView {
 
     pub fn close_welcome(&mut self) {
         if let Some(w) = &mut self.welcome {
-            if w.can_cancel {
+            if crate::ui::onboarding::onboarding_can_dismiss(w.can_cancel) {
                 w.closing = true;
                 w.anim.set(0.0);
             }

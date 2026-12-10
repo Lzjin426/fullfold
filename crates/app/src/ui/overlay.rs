@@ -13,12 +13,10 @@ use crate::ui::dialog::{
     dialog_meta, dialog_validate_for_state, primary_style, DialogValidation,
 };
 use crate::ui::menu::{
-    folder_menu_plan, item_menu_plan, list_natural_height, menu_folder_list, menu_item,
-    menu_panel, menu_section, open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry,
-    MenuPanel, SelectionSummary,
+    folder_menu_plan, item_menu_plan, menu_folder_list, menu_item, menu_panel, menu_section,
+    open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry, MenuPanel, SelectionSummary,
 };
 use crate::ui::metrics::{self, menu as menu_metrics};
-use crate::ui::onboarding::is_first_run_onboarding;
 use crate::ui::widgets::*;
 use crate::{AppView, ContextMenuKind, NavSel};
 use gpui_kit::assets::IconName;
@@ -28,7 +26,6 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::path::PathBuf;
 use std::time::Instant;
 
 /// 空格快看卡片矩形（GPUI 顶左原点、逻辑像素）：渲染与原生虚化背板共用同一份布局。
@@ -1887,249 +1884,10 @@ impl AppView {
 
     // ---------- 欢迎页 / 库切换 ----------
 
-    fn welcome_btn(
-        &self,
-        key: &str,
-        label: &str,
-        primary: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let p = self.palette;
-        let hover = self.hover_value(key);
-        let (bg, fg) = if primary {
-            (mix(p.accent, white(), 0.08 * hover), white())
-        } else {
-            (mix(p.subtle, p.hover, hover), p.text)
-        };
-        let key = key.to_string();
-        div()
-            .id(key.clone())
-            .h(px(32.))
-            .px(px(14.))
-            .rounded(px(9.))
-            .bg(bg)
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(fg)
-            .child(label.to_string())
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(&key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-    }
-
+    /// 首次建库与切换库统一渲染整窗引导页；`can_cancel` 决定可关闭与切换文案。
     pub fn render_welcome(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let (can_cancel, prog, busy, error) = {
-            let w = self.welcome.as_ref()?;
-            (
-                w.can_cancel,
-                w.anim.value.clamp(0.0, 1.0),
-                w.busy,
-                w.error.clone(),
-            )
-        };
-        // 首次建库 / 当前无可用库：整窗左右对开满幅出血引导页。
-        // 应用内主动切换库（can_cancel）仍走下方原有 440px 轻量弹窗。
-        if is_first_run_onboarding(can_cancel) {
-            return Some(self.render_first_run_onboarding(cx));
-        }
-        let p = self.palette;
-        let recent: Vec<String> = self.settings.recent.clone();
-        let current = self.lib.as_ref().map(|l| l.name.clone());
-
-        let mut card = v_flex()
-            .w(px(440.))
-            .p(px(metrics::SPACE_20))
-            .gap(px(12.))
-            .rounded(px(crate::palette::RADIUS_DIALOG))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
-            .opacity(prog)
-            .mt(px(10.0 * (1.0 - prog)))
-            .child(
-                v_flex()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(crate::edition::current().app_name()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(p.text_tertiary)
-                            .child("本地优先的视觉灵感库 · 选择一个文件夹作为图库"),
-                    ),
-            );
-
-        if let Some(name) = current {
-            card = card.child(
-                div()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .bg(p.subtle)
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(format!("当前图库：{name}")),
-            );
-        }
-
-        if busy {
-            card = card.child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(p.text_secondary)
-                    .child("正在打开图库…（大库首次建索引需要几秒）"),
-            );
-        } else {
-            card = card.child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        self.welcome_btn("wc:new", "新建图库", true, cx)
-                            .on_click(cx.listener(|_this, _: &ClickEvent, _window, cx| {
-                                cx.spawn(async move |this, cx| {
-                                    let Some(handle) = rfd::AsyncFileDialog::new()
-                                        .set_title("选择新图库文件夹")
-                                        .pick_folder()
-                                        .await
-                                    else {
-                                        return;
-                                    };
-                                    let path = handle.path().to_path_buf();
-                                    let _ = this.update(cx, |this, cx| {
-                                        if let Some(w) = &mut this.welcome {
-                                            w.busy = true;
-                                            w.error = None;
-                                        }
-                                        this.bg.send(Job::Open { path });
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                            })),
-                    )
-                    .child(
-                        self.welcome_btn("wc:open", "打开已有库", false, cx)
-                            .on_click(cx.listener(|_this, _: &ClickEvent, _window, cx| {
-                                cx.spawn(async move |this, cx| {
-                                    let Some(handle) = rfd::AsyncFileDialog::new()
-                                        .set_title("选择已有图库文件夹")
-                                        .pick_folder()
-                                        .await
-                                    else {
-                                        return;
-                                    };
-                                    let path = handle.path().to_path_buf();
-                                    let _ = this.update(cx, |this, cx| {
-                                        if let Some(w) = &mut this.welcome {
-                                            w.busy = true;
-                                            w.error = None;
-                                        }
-                                        this.bg.send(Job::Open { path });
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                            })),
-                    ),
-            );
-            if can_cancel {
-                card = card.child(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(
-                            self.welcome_btn("wc:rescan", "重新扫描库", false, cx)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.close_welcome();
-                                    this.show_notice("正在重新扫描图库…".into());
-                                    this.bg.send(Job::Rescan);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            self.welcome_btn("wc:cancel", "关闭", false, cx)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.close_welcome();
-                                    cx.notify();
-                                })),
-                        ),
-                );
-            }
-        }
-
-        if let Some(err) = error {
-            card = card.child(div().text_size(px(12.)).text_color(p.danger).child(err));
-        }
-
-        if !recent.is_empty() {
-            card = card.child(section_label("最近打开", &p));
-            // 短列表不挂滚动：Scrollable 的外壳会把列表撑到 max_h 留白。
-            let recent_n = recent.len();
-            let mut list = v_flex().id("wc:recent-list").gap(px(metrics::SPACE_2));
-            for r in recent {
-                let key = format!("wc:recent:{r}");
-                let hover = self.hover_value(&key);
-                let r2 = r.clone();
-                list = list.child(
-                    div()
-                        .id(key.clone())
-                        .h(px(30.))
-                        .px(px(8.))
-                        .rounded(px(7.))
-                        .bg(alpha_mul(p.hover, hover))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(p.text_secondary)
-                        .text_ellipsis()
-                        .child(r.clone())
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(w) = &mut this.welcome {
-                                w.busy = true;
-                                w.error = None;
-                            }
-                            this.bg.send(Job::Open {
-                                path: PathBuf::from(r2.clone()),
-                            });
-                            cx.notify();
-                        })),
-                );
-            }
-            let natural = list_natural_height(recent_n, 30.0, metrics::SPACE_2);
-            card = card.child(if natural > 180.0 {
-                list.max_h(px(180.)).overflow_y_scrollbar().into_any_element()
-            } else {
-                list.into_any_element()
-            });
-        }
-
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(hsla(0., 0., 0., 0.24 * prog))
-                .child(card.occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
-        )
+        self.welcome.as_ref()?;
+        Some(self.render_first_run_onboarding(cx))
     }
 
     pub fn render_drag_overlay(&mut self, n: usize) -> Option<Div> {
