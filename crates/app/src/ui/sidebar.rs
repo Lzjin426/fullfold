@@ -40,6 +40,15 @@ const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 5] = [
     ("回收站", IconName::Trash, NavSel::Trash),
 ];
 
+/// 侧栏专用分组标题：浅色玻璃底上加深一档，保证「文件夹 / 标签」清晰可读。
+fn sidebar_section_label(text: &str, p: &crate::palette::Palette) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(crate::palette::sidebar_section_text(p))
+        .child(text.to_string())
+}
+
 impl AppView {
     fn row_shell(
         &self,
@@ -122,7 +131,7 @@ impl AppView {
         let mut folders = self.folders.clone();
         folders.sort_by(|a, b| nat_cmp(&a.name, &b.name));
         let tags = self.tags.clone();
-        let row_text_default = mix(p.text, p.text_secondary, 0.22);
+        let row_text_default = crate::palette::sidebar_row_text(&p);
         let accent = p.accent;
         let accent_soft = p.accent_soft;
 
@@ -249,7 +258,11 @@ impl AppView {
                         .child(icon_el(
                             IconName::BookOpen,
                             13.,
-                            if is_clips { p.accent } else { p.text_tertiary },
+                            if is_clips {
+                                p.accent
+                            } else {
+                                crate::palette::sidebar_muted_text(&p)
+                            },
                         ))
                         .child(
                             div()
@@ -262,7 +275,7 @@ impl AppView {
                                 .text_color(if is_clips {
                                     p.text
                                 } else {
-                                    p.text_secondary
+                                    crate::palette::sidebar_muted_text(&p)
                                 })
                                 .child("剪藏"),
                         )
@@ -296,7 +309,7 @@ impl AppView {
                             if !is_clips {
                                 p.accent
                             } else {
-                                p.text_tertiary
+                                crate::palette::sidebar_muted_text(&p)
                             },
                         ))
                         .child(
@@ -310,7 +323,7 @@ impl AppView {
                                 .text_color(if !is_clips {
                                     p.text
                                 } else {
-                                    p.text_secondary
+                                    crate::palette::sidebar_muted_text(&p)
                                 })
                                 .child("图库"),
                         )
@@ -378,7 +391,7 @@ impl AppView {
                 .children(count.filter(|c| *c > 0 || always_count).map(|c| {
                     div()
                         .text_size(px(12.))
-                        .text_color(p.text_tertiary)
+                        .text_color(crate::palette::sidebar_section_text(&p))
                         .child(fmt_num(c))
                 }))
                 .on_hover(cx.listener({
@@ -446,7 +459,7 @@ impl AppView {
                         this.show_notice(format!("已将「{}」移至根目录", drag.name));
                         cx.notify();
                     }))
-                    .child(section_label("文件夹", &p))
+                    .child(sidebar_section_label("文件夹", &p))
                     .child(
                         div()
                             .id(add_key)
@@ -461,7 +474,7 @@ impl AppView {
                             .child(icon_el(
                                 IconName::Plus,
                                 13.,
-                                mix(p.text_tertiary, p.text, add_hover),
+                                mix(crate::palette::sidebar_section_text(&p), p.text, add_hover),
                             ))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("nav:new-folder", if *h { 1. } else { 0. });
@@ -501,7 +514,7 @@ impl AppView {
                     .px(px(10.))
                     .py(px(4.))
                     .text_size(px(12.))
-                    .text_color(p.text_tertiary)
+                    .text_color(crate::palette::sidebar_section_text(&p))
                     .child("点右侧 + 新建文件夹"),
             );
         } else {
@@ -549,7 +562,7 @@ impl AppView {
                                     IconName::ChevronDown
                                 },
                                 11.,
-                                p.text_tertiary,
+                                crate::palette::sidebar_section_text(&p),
                             ))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -585,7 +598,7 @@ impl AppView {
                             d.child(
                                 div()
                                     .text_size(px(12.))
-                                    .text_color(p.text_tertiary)
+                                    .text_color(crate::palette::sidebar_section_text(&p))
                                     .child(fmt_num(*count)),
                             )
                         })
@@ -690,7 +703,7 @@ impl AppView {
                     .h(px(24.))
                     .items_center()
                     .justify_between()
-                    .child(section_label("标签", &p))
+                    .child(sidebar_section_label("标签", &p))
                     .child(
                         div()
                             .id(add_tag_key)
@@ -705,7 +718,7 @@ impl AppView {
                             .child(icon_el(
                                 IconName::Plus,
                                 13.,
-                                mix(p.text_tertiary, p.text, add_tag_hover),
+                                mix(crate::palette::sidebar_section_text(&p), p.text, add_tag_hover),
                             ))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("nav:new-tag", if *h { 1. } else { 0. });
@@ -724,7 +737,7 @@ impl AppView {
                     .px(px(10.))
                     .py(px(4.))
                     .text_size(px(12.))
-                    .text_color(p.text_tertiary)
+                    .text_color(crate::palette::sidebar_section_text(&p))
                     .child("点右侧 + 新建标签"),
             );
         } else {
@@ -755,7 +768,11 @@ impl AppView {
                                 .child(icon_el(
                                     IconName::Hash,
                                     13.,
-                                    if selected { p.accent } else { p.text_tertiary },
+                                    if selected {
+                                        p.accent
+                                    } else {
+                                        crate::palette::sidebar_section_text(&p)
+                                    },
                                 )),
                         )
                         .child(
@@ -771,7 +788,7 @@ impl AppView {
                         .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(p.text_tertiary)
+                                .text_color(crate::palette::sidebar_section_text(&p))
                                 .child(fmt_num(count)),
                         )
                         .drag_over::<DragItems>(move |s, _, _, _| {

@@ -241,12 +241,14 @@ pub fn glass_panel(p: &Palette, fullscreen: bool) -> Hsla {
             if p.is_dark {
                 with_alpha(0x161618, 0.72)
             } else {
-                transparent()
+                // 浅色模式铺一层很薄的瓷白：既保留液态玻璃的折射通透，
+                // 又把底下的壁纸提亮压平，侧栏文字不再发灰发闷。
+                with_alpha(0xFFFFFF, 0.22)
             }
         } else if p.is_dark {
             with_alpha(0x161618, 0.36)
         } else {
-            with_alpha(0xFFFFFF, 0.10)
+            with_alpha(0xFFFFFF, 0.30)
         }
     }
     #[cfg(target_os = "windows")]
@@ -284,6 +286,35 @@ pub fn sidebar_pill(p: &Palette, fullscreen: bool) -> Hsla {
         }
     } else {
         glass_pill(p)
+    }
+}
+
+/// 侧栏分组标题与弱说明文字：浅色模式比全局 `text_tertiary` 更深一档，
+/// 保证在提亮后的玻璃底上不发灰；深色模式保持原样。
+pub fn sidebar_section_text(p: &Palette) -> Hsla {
+    if p.is_dark {
+        p.text_tertiary
+    } else {
+        c(0x5F5F67)
+    }
+}
+
+/// 侧栏未选中标签 / 图标 / 计数：浅色模式加深，深色模式保持原样。
+pub fn sidebar_muted_text(p: &Palette) -> Hsla {
+    if p.is_dark {
+        p.text_secondary
+    } else {
+        c(0x43434A)
+    }
+}
+
+/// 侧栏导航 / 文件夹 / 标签行的默认文字：浅色模式更接近主文字，
+/// 在提亮后的玻璃底上不发灰；深色模式保持原有层次。
+pub fn sidebar_row_text(p: &Palette) -> Hsla {
+    if p.is_dark {
+        mix(p.text, p.text_secondary, 0.22)
+    } else {
+        mix(p.text, p.text_secondary, 0.10)
     }
 }
 
