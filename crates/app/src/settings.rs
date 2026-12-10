@@ -34,8 +34,10 @@ pub struct Settings {
     pub cli_enabled: bool,
     /// 启动时自动检查更新（缺省 true）。
     pub auto_check_updates: bool,
-    /// 图库空间是否默认展开右侧检查器（缺省 true；剪藏空间不读该偏好）。
+    /// 图库空间是否默认展开右侧检查器（缺省 true）。
     pub gallery_inspector_open: bool,
+    /// 剪藏空间是否展开右侧信息栏（缺省 false；与图库一样跨启动记住）。
+    pub clips_inspector_open: bool,
     /// 列表排序方式（`Sort::as_str` 的稳定名称，缺省 `added-desc`）。
     pub sort: String,
     /// 左侧栏是否收起（缺省 false = 展开）。
@@ -72,6 +74,7 @@ impl Default for Settings {
             cli_enabled: false,
             auto_check_updates: true,
             gallery_inspector_open: true,
+            clips_inspector_open: false,
             sort: "added-desc".to_string(),
             sidebar_collapsed: false,
             window_x: None,
@@ -326,6 +329,9 @@ fn parse_settings_json(text: &str) -> Settings {
     if let Some(v) = extract_bool_field(text, "gallery_inspector_open") {
         s.gallery_inspector_open = v;
     }
+    if let Some(v) = extract_bool_field(text, "clips_inspector_open") {
+        s.clips_inspector_open = v;
+    }
     // 排序：只接受已知名称，未知值回退默认（旧配置缺字段同样回退）。
     if let Some(sort) = extract_string_field(text, "sort") {
         if crate::api::Sort::from_str(&sort).is_some() {
@@ -370,7 +376,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{},\"last_seen_version\":{}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"clips_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{},\"last_seen_version\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -385,6 +391,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
         settings.cli_enabled,
         settings.auto_check_updates,
         settings.gallery_inspector_open,
+        settings.clips_inspector_open,
         esc(&settings.sort),
         settings.sidebar_collapsed,
         settings.window_x.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string()),
@@ -528,6 +535,7 @@ mod tests {
         assert!(s.auto_check_updates, "旧配置应默认开启自动检查更新");
         assert_eq!(s.update_checked_at, None);
         assert!(s.gallery_inspector_open, "旧配置应默认在图库展开检查器");
+        assert!(!s.clips_inspector_open, "旧配置应默认收起剪藏信息栏");
         assert_eq!(s.last_seen_version, None, "旧配置没有已读版本号");
         assert_eq!(s.last.as_deref(), Some("/tmp/lib"));
     }
@@ -549,6 +557,29 @@ mod tests {
         s.gallery_inspector_open = true;
         save_to(&file, &s).expect("写入 settings.json 失败");
         assert!(load_from(&file).gallery_inspector_open);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clips_inspector_preference_roundtrips() {
+        let dir = std::env::temp_dir().join(format!(
+            "fullfold_settings_clips_insp_{}",
+            std::process::id()
+        ));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        assert!(!s.clips_inspector_open, "默认收起剪藏信息栏");
+        s.clips_inspector_open = true;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
+        assert!(raw.contains("\"clips_inspector_open\":true"));
+        let loaded = load_from(&file);
+        assert!(loaded.clips_inspector_open);
+        assert_eq!(loaded, s);
+        // 再关回去也要原样读回。
+        s.clips_inspector_open = false;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        assert!(!load_from(&file).clips_inspector_open);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -635,6 +666,7 @@ mod tests {
         assert!(!s.sidebar_collapsed, "旧配置应默认展开侧栏");
         assert!(s.window_bounds().is_none(), "旧配置没有窗口记忆");
         assert!(!s.gallery_inspector_open);
+        assert!(!s.clips_inspector_open, "旧配置应默认收起剪藏信息栏");
     }
 
     #[test]

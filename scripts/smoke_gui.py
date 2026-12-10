@@ -15,7 +15,7 @@
      状态文件里的逻辑像素矩形探针，实跑 4 个场景：
        10 真实文章网页快照（reader_view=snapshot / snapshot_state=Ready）
        11 收件箱移入文件夹计数递减（counts.inbox N→N-1，目标文件夹 +1）
-       15 信息面板开关与面板邻接（真实点击开/关 + 矩形断言）
+       15 信息面板并排分栏开关（真实点击开/关 + 阅读区零遮挡与开关避让硬断言）
        16 展开面板连续切换 3 篇（next ×3，条目逐个切换、无崩溃）
    - 产物（整窗 PNG、侧栏计数裁片、manifest.json、summary.md）全部写到仓库外目录。
 
@@ -924,7 +924,7 @@ E2E_FOLDER = "E2E_Folder"
 REAL_WINDOW = {"window_x": 60, "window_y": 40, "window_w": 1360, "window_h": 840}
 REAL_SCENES = [
     {"name": "10-real-reader-snapshot", "title": "真实文章网页快照"},
-    {"name": "15-inspector-toggle-adjacency", "title": "信息面板开关（真实点击）与面板邻接"},
+    {"name": "15-inspector-toggle-adjacency", "title": "信息栏并排开关（真实点击）与零遮挡断言"},
     {"name": "16-switch-items-stability", "title": "展开面板连续切换 3 篇文章"},
     {"name": "11-inbox-move-decrement", "title": "收件箱条目移入文件夹后计数递减"},
 ]
@@ -1061,6 +1061,7 @@ def scan_active_articles(root: Path) -> list[dict]:
                         "id": data.get("id", item_dir.name),
                         "title": data.get("title", ""),
                         "status": data.get("status"),
+                        "has_cover": bool(data.get("cover")),
                         "added_at": data.get("added_at", ""),
                         "has_snapshot": (item_dir / "files" / "snapshot.html").is_file(),
                     }
@@ -1108,6 +1109,7 @@ def write_isolated_settings(appdata: Path) -> None:
         "cli_enabled": False,
         "auto_check_updates": False,
         "gallery_inspector_open": True,
+        "clips_inspector_open": False,
         "sort": "added-desc",
         "sidebar_collapsed": False,
         "window_x": REAL_WINDOW["window_x"],
@@ -1453,6 +1455,7 @@ def run_real_scene(
                 "文章渲染完成",
             )
             check(not st.get("inspector_open"), "初始状态信息面板应为收起")
+            check(st.get("reader_article") is True, "场景 15 应打开真实文章")
             toggle = state_rect(st, "inspector_toggle")
             header = state_rect(st, "reader_header")
             check(toggle is not None, "inspector_toggle 探针缺失")
@@ -1462,9 +1465,18 @@ def run_real_scene(
                 f"信息开关应位于阅读顶栏内（header={header} toggle={toggle}）",
             )
             viewport = st.get("viewport") or {}
+            vw = float(viewport.get("w", 0))
+            vh = float(viewport.get("h", 0))
             check(
-                toggle[0] + toggle[2] >= float(viewport.get("w", 0)) * 0.55,
+                toggle[0] + toggle[2] >= vw * 0.55,
                 "信息开关应位于顶栏右侧区域",
+            )
+            closed_toggle = list(toggle)
+            closed_reader = state_rect(st, "reader_pane")
+            check(closed_reader is not None, "reader_pane 探针缺失")
+            check(
+                closed_reader[0] + closed_reader[2] >= vw - 2.0,
+                f"收起时阅读区应铺满窗口右缘（reader={closed_reader} vw={vw}）",
             )
             result["click_toggle"] = click_logical(win, toggle, scale)
             park_mouse(win)
@@ -1479,40 +1491,103 @@ def run_real_scene(
                     and close is not None
                 )
 
-            st = wait_state_where(state_path, proc, panel_open, 12.0, "信息面板展开完成")
+            wait_state_where(state_path, proc, panel_open, 12.0, "信息面板展开完成")
+            # 弹簧动画约 400ms：等落定后补一条 noop 命令，强制把最终几何写进状态文件。
+            time.sleep(0.6)
+            write_cmd(cmd_path, next(seq), "noop=1")
+            st = wait_state_where(
+                state_path,
+                proc,
+                lambda s: state_rect(s, "inspector_panel") is not None
+                and state_rect(s, "inspector_panel")[2] >= 300.0,
+                6.0,
+                "信息面板完全展开",
+            )
             panel = state_rect(st, "inspector_panel")
             close = state_rect(st, "inspector_close")
-            vw = float((st.get("viewport") or {}).get("w", 0))
-            vh = float((st.get("viewport") or {}).get("h", 0))
+            reader = state_rect(st, "reader_pane")
+            toggle_open = state_rect(st, "inspector_toggle")
+            check(reader is not None, "展开后 reader_pane 探针缺失")
+            check(toggle_open is not None, "展开后 inspector_toggle 探针缺失")
             check(panel[1] <= 2.0, f"面板应贴顶（top={panel[1]}）")
             check(abs(panel[1] + panel[3] - vh) <= 2.0, "面板应铺满窗口高度")
             check(panel[0] + panel[2] >= vw - 2.0, "面板应贴窗口右缘")
-            toggle_cx = toggle[0] + toggle[2] / 2.0
-            check(panel[0] - 1 <= toggle_cx <= panel[0] + panel[2] + 1, "开关应落在面板同一水平带")
-            check(panel[1] <= toggle[1] <= panel[1] + 60.0, "开关应与面板顶部同带（无跨栏割裂）")
+            # 方案 A 硬断言：信息栏是并排分栏，展开后阅读区右边界必须不越过信息栏左边界。
+            check(
+                reader[0] + reader[2] <= panel[0] + 1.0,
+                f"展开后阅读区右边界必须 ≤ 信息栏左边界，零遮挡（reader={reader} panel={panel}）",
+            )
+            check(
+                panel[0] - (reader[0] + reader[2]) <= 8.0,
+                f"阅读区与信息栏应相邻无缝（reader={reader} panel={panel}）",
+            )
+            check(
+                toggle_open[0] + toggle_open[2] <= panel[0] + 1.0,
+                f"展开后 [|] 开关不得被信息栏遮挡（toggle={toggle_open} panel={panel}）",
+            )
+            check(
+                toggle_open[0] < closed_toggle[0] - 1.0,
+                "展开后阅读区收缩，[|] 开关应随顶栏左移而非被浮层盖住",
+            )
+            check(
+                panel[1] <= toggle_open[1] <= panel[1] + 60.0,
+                "开关应与面板顶部同带（无跨栏割裂）",
+            )
             check(
                 panel[0] <= close[0] and close[0] + close[2] <= panel[0] + panel[2] + 1,
                 "关闭按钮应在面板内",
+            )
+            if IS_WIN:
+                # 右上角 × 与窗口控制按钮（最小化/最大化/关闭，宽 124 逻辑 px）保持规范间距。
+                check(
+                    close[0] + close[2] <= vw - 124.0 + 0.5,
+                    f"关闭按钮不得进入窗口控制区（close={close} vw={vw}）",
+                )
+            # 文章信息栏精简：无封面不渲染预览灰框，且不显示图库专属色板区块。
+            if not ids.get("start_article_has_cover"):
+                check(
+                    state_rect(st, "inspector_preview") is None,
+                    "无封面文章不应渲染预览占位灰框",
+                )
+            check(
+                state_rect(st, "inspector_palette") is None,
+                "文章信息栏不应出现图库专属色板区块",
             )
             time.sleep(max(settle, 0.5))
             add_shot(out / f"{name}-open.png")
             result["click_close"] = click_logical(win, close, scale)
             park_mouse(win)
-            st = wait_state_where(
+            wait_state_where(
                 state_path, proc, lambda s: s.get("inspector_open") is False, 12.0, "信息面板收起"
+            )
+            time.sleep(0.6)
+            write_cmd(cmd_path, next(seq), "noop=1")
+            st_after = wait_state_where(
+                state_path,
+                proc,
+                lambda s: state_rect(s, "reader_pane") is not None
+                and abs(state_rect(s, "reader_pane")[2] - closed_reader[2]) <= 2.0,
+                6.0,
+                "阅读区恢复全宽",
             )
             time.sleep(max(settle, 0.5))
             add_shot(out / f"{name}-closed.png")
-            st_after = read_state(state_path) or st
             toggle_after = state_rect(st_after, "inspector_toggle")
             check(toggle_after is not None, "收起后开关探针应仍存在")
             check(
-                abs(toggle_after[0] - toggle[0]) <= 1.0 and abs(toggle_after[1] - toggle[1]) <= 1.0,
-                "开合前后开关位置应稳定（顶栏无横移）",
+                abs(toggle_after[0] - closed_toggle[0]) <= 1.0
+                and abs(toggle_after[1] - closed_toggle[1]) <= 1.0,
+                "收起后开关应回到原位（顶栏恢复全宽）",
+            )
+            reader_after = state_rect(st_after, "reader_pane")
+            check(reader_after is not None, "收起后 reader_pane 探针应仍存在")
+            check(
+                reader_after[0] + reader_after[2] >= vw - 2.0,
+                "收起后阅读区应重新铺满窗口右缘",
             )
             result["panel_rect"] = panel
             result["close_rect"] = close
-            result["final_state"] = {"inspector_open": st.get("inspector_open")}
+            result["final_state"] = {"inspector_open": st_after.get("inspector_open")}
 
         elif name == "16-switch-items-stability":
             chain = ids["switch_chain"]
@@ -1748,6 +1823,9 @@ def run_real_profile(args) -> int:
         snapshot_article = with_snapshot[0]["id"] if with_snapshot else articles[0]["id"]
         if not with_snapshot:
             failures.append("真实库没有含 snapshot.html 的活跃文章，场景 10 将失败")
+        # 场景 15 优先选无封面文章，用硬断言验证「无封面不渲染预览灰框」。
+        no_cover = [a for a in articles if not a["has_cover"]]
+        start_article = no_cover[0] if no_cover else articles[0]
         if len(articles) >= 4:
             switch_start_ix = min(3, len(articles) - 4)
             switch_chain = [
@@ -1760,7 +1838,8 @@ def run_real_profile(args) -> int:
         inbox_article_count = sum(1 for a in articles if a["status"] == "inbox")
         ids = {
             "snapshot_article": snapshot_article,
-            "start_article": articles[0]["id"],
+            "start_article": start_article["id"],
+            "start_article_has_cover": start_article["has_cover"],
             "switch_start": switch_start,
             "switch_chain": switch_chain,
             "inbox_article_count": inbox_article_count,

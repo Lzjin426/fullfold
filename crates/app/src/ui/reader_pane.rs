@@ -1211,10 +1211,12 @@ impl AppView {
 
     pub fn render_reader_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        // 信息栏展开时阅读区被并排挤窄：下限同步放宽，保证最小窗口也不把面板顶出屏幕。
+        let inspector_open = self.inspector_spring.value > 0.5;
         let mut outer = v_flex()
             .relative()
             .flex_1()
-            .min_w(px(360.))
+            .min_w(px(if inspector_open { 300. } else { 360. }))
             .h_full()
             .bg(p.canvas)
             .overflow_hidden()
@@ -1291,6 +1293,13 @@ impl AppView {
         };
         let inspector_tip = format!("信息面板（{k}I）");
         let more_tip = "更多操作".to_string();
+        // 窗口控制区连续避让：信息栏并排展开后阅读栏不再贴窗右缘，
+        // 右簇按钮随之收回，与图库顶栏 window_controls_avoid 同一规则。
+        let controls_avoid = if mac {
+            0.0
+        } else {
+            (crate::WINDOW_CONTROLS_W - self.inspector_spring.value.max(0.0)).max(0.0)
+        };
 
         // ---------- 顶部 52px 工具栏：统一纯图标，低频操作收进「··· 更多」 ----------
         let mut header = h_flex()
@@ -1303,11 +1312,7 @@ impl AppView {
             .border_b_1()
             .border_color(p.divider)
             .bg(p.canvas);
-        header = header.pr(px(if mac {
-            14.0
-        } else {
-            14.0 + crate::WINDOW_CONTROLS_W
-        }));
+        header = header.pr(px(14.0 + controls_avoid));
         if focus_mode && mac {
             header = header.pl(px(crate::MAC_TRAFFIC_LIGHT_SAFE_W));
         }
@@ -1598,7 +1603,7 @@ impl AppView {
 
         // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
         // 网页快照模式下抑制向下伸入快照区的气泡，避免鼠标移过顶栏按钮触发整页闪白。
-        let tip_base = if mac { 14.0 } else { 14.0 + crate::WINDOW_CONTROLS_W };
+        let tip_base = 14.0 + controls_avoid;
         let mut hover_tip: Option<(String, f32, bool)> = None;
         if crate::snapshot_webview::should_render_reader_hover_tip(
             snapshot_mode,
@@ -1736,6 +1741,13 @@ impl AppView {
         // ---------- 排版设置弹层 ----------
         if is_article && typo_open {
             outer = outer.child(self.render_typography_popover(cx));
+        }
+
+        #[cfg(feature = "devtools")]
+        {
+            outer = outer.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_pane.clone(),
+            ));
         }
 
         outer

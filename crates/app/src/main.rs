@@ -249,7 +249,7 @@ impl ThemePref {
 pub(crate) enum PopupKind {
     Filter,
     ImportMenu,
-    /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML、查看详情。
+    /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML、信息面板开关。
     ReaderMore,
     /// 阅读区通用「分享 / 导出」多目标菜单。
     ReaderShare,
@@ -732,7 +732,7 @@ pub(crate) struct AppView {
     pub sidebar_spring: Spring,
     pub inspector_spring: Spring,
     pub sidebar_collapsed: bool,
-    /// 检查器状态机：图库记住偏好，剪藏只做临时悬浮。
+    /// 检查器状态机：图库与剪藏各自记住展开/收起偏好。
     pub inspector_state: inspector_pref::InspectorState,
 
     /// 仅 devtools 构建：状态文件 / 命令文件 / 矩形探针枢纽。
@@ -901,8 +901,11 @@ impl AppView {
             Some("clips" | "settings") => AppSpace::Clips,
             _ => AppSpace::from_str(&settings.space),
         });
-        let inspector_state =
-            inspector_pref::InspectorState::for_space(settings.gallery_inspector_open, space);
+        let inspector_state = inspector_pref::InspectorState::for_space(
+            settings.gallery_inspector_open,
+            settings.clips_inspector_open,
+            space,
+        );
         let view_mode = ViewMode::from_str(&settings.view_mode);
         let tile_scale = if showcase_scene.is_some() {
             230.0
@@ -1263,6 +1266,7 @@ impl AppView {
             .round()
             .clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W) as u32;
         self.settings.gallery_inspector_open = self.inspector_state.gallery_open();
+        self.settings.clips_inspector_open = self.inspector_state.clips_open();
         self.settings.set_sort(self.sort);
         self.settings.sidebar_collapsed = self.sidebar_collapsed;
         settings::save(&self.settings);
@@ -1383,7 +1387,7 @@ impl AppView {
         // 整理状态筛选属于「全部」视图，切空间时与其他筛选一并清空。
         self.filter_uncategorized = false;
         self.filter_untagged = false;
-        // 图库恢复偏好（默认展开），剪藏收起（按需悬浮）；切空间不写偏好。
+        // 两个空间都回到各自的偏好状态；切空间不写偏好。
         self.inspector_state.switch_space(next);
         self.inspector_spring
             .set(self.inspector_state.target_width());
@@ -1647,7 +1651,7 @@ impl AppView {
 
     /// 右上角按钮 / 顶栏 × 按钮 / Cmd(Ctrl)+I 共用的检查器开关。
     ///
-    /// 图库空间会同步偏好并持久化；剪藏空间只切换本次悬浮显示。
+    /// 两个空间都同步各自偏好并持久化：图库与剪藏的展开/收起状态跨启动记住。
     pub(crate) fn toggle_inspector(&mut self) {
         let was_collapsed = self.inspector_state.collapsed();
         let pref_changed = self.inspector_state.toggle(self.space);
@@ -4354,11 +4358,8 @@ impl AppView {
         let is_clips = self.space == AppSpace::Clips;
         let window_width = self.viewport_w;
         let sb = self.sidebar_spring.value.max(0.0);
-        let insp = if is_clips {
-            0.0
-        } else {
-            self.inspector_spring.value.max(0.0)
-        };
+        // 剪藏的信息栏与图库一样是并排分栏：展开时挤压阅读区，而不是悬浮遮挡。
+        let insp = self.inspector_spring.value.max(0.0);
         let content_w = if is_clips {
             if self.clip_focus_mode {
                 0.0
@@ -4369,7 +4370,8 @@ impl AppView {
                 } else {
                     CLIP_FEED_MIN_W
                 };
-                let max_feed = (window_width - sb - 380.0).max(min_feed);
+                // 信息栏展开时先压缩列表、再压缩阅读区，避免阅读区跌破可读宽度。
+                let max_feed = (window_width - sb - insp - 380.0).max(min_feed);
                 self.clip_feed_w
                     .clamp(min_feed, CLIP_FEED_MAX_W.min(max_feed))
             }
@@ -4563,7 +4565,6 @@ impl AppView {
             drag: self.drag_count > 0,
             context_menu: self.context_menu.is_some(),
             popup: self.popup.is_some(),
-            inspector: self.inspector_spring.value > 0.5,
             typography,
             bottom_folder: clip.map(|c| c.bottom_folder_open).unwrap_or(false),
             notices: !self.notices.cards.is_empty(),
@@ -5351,7 +5352,7 @@ impl AppView {
                     self.tag_picker_open = false;
                     self.folder_picker_open = false;
                 } else if self.space == AppSpace::Clips && !self.inspector_state.collapsed() {
-                    // 剪藏检查器是按需悬浮的：Esc 先收起它，再按一次才清文章选中。
+                    // 剪藏信息栏可固定：Esc 先收起它，再按一次才清文章选中。
                     self.set_inspector_open(false);
                 } else if !self.selection.is_empty() {
                     self.selection.clear();
@@ -5829,7 +5830,8 @@ impl Render for AppView {
             .child(content);
 
         if let Some(rp) = reader_pane {
-            root = root.children(feed_splitter).child(rp);
+            // 剪藏三栏：列表 | 阅读区 | 信息栏（并排分栏，展开时把阅读区挤窄，绝不遮挡正文）。
+            root = root.children(feed_splitter).child(rp).child(inspector);
         } else {
             root = root.child(inspector);
             return div()
@@ -5855,7 +5857,6 @@ impl Render for AppView {
             .size_full()
             .relative()
             .child(root)
-            .child(inspector)
             .children(update_pill)
             .children(sel_popover)
             .children(root_popup)

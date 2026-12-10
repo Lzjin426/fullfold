@@ -1,8 +1,8 @@
-//! 「检查器一键开关 + 图库默认展开并记住偏好」的纯状态机。
+//! 「检查器一键开关 + 两个空间各自记住偏好」的纯状态机。
 //!
 //! 规则（方案 A）：
 //! - 图库空间：检查器默认展开；用户开/关后写入设置，跨启动记住；
-//! - 剪藏空间：默认收起，用户可临时悬浮展开，但不影响图库偏好；
+//! - 剪藏空间：默认收起，但开关与图库一样落盘，重启 / 切空间后保持；
 //! - 切空间只改变当前显示，不写偏好；只有用户在界面上显式操作才可能改偏好。
 //!
 //! 界面层只负责把 [`InspectorState::target_width`] 交给 `Spring` 做动画，
@@ -14,15 +14,18 @@ use crate::AppSpace;
 pub(crate) struct InspectorState {
     /// 图库空间持久化的偏好：true = 展开。
     gallery_open: bool,
+    /// 剪藏空间持久化的偏好：true = 展开（默认收起）。
+    clips_open: bool,
     /// 当前是否收起（两个空间共用）。
     collapsed: bool,
 }
 
 impl InspectorState {
-    /// 启动时按初始空间构造：图库读偏好，剪藏恒收起。
-    pub fn for_space(gallery_open: bool, space: AppSpace) -> Self {
+    /// 启动时按初始空间构造：两个空间分别读取各自偏好。
+    pub fn for_space(gallery_open: bool, clips_open: bool, space: AppSpace) -> Self {
         let mut state = Self {
             gallery_open,
+            clips_open,
             collapsed: false,
         };
         state.apply_space(space);
@@ -31,6 +34,10 @@ impl InspectorState {
 
     pub fn gallery_open(&self) -> bool {
         self.gallery_open
+    }
+
+    pub fn clips_open(&self) -> bool {
+        self.clips_open
     }
 
     pub fn collapsed(&self) -> bool {
@@ -46,7 +53,7 @@ impl InspectorState {
         }
     }
 
-    /// 切空间：图库回到偏好状态，剪藏收起；不改偏好。
+    /// 切空间：回到该空间自己的偏好状态；不改偏好。
     pub fn switch_space(&mut self, space: AppSpace) {
         self.apply_space(space);
     }
@@ -61,10 +68,14 @@ impl InspectorState {
     /// 用户显式设为展开/收起，语义同 [`Self::toggle`]。
     pub fn set_open(&mut self, space: AppSpace, open: bool) -> bool {
         self.collapsed = !open;
-        if space != AppSpace::Gallery || self.gallery_open == open {
+        let pref = match space {
+            AppSpace::Gallery => &mut self.gallery_open,
+            AppSpace::Clips => &mut self.clips_open,
+        };
+        if *pref == open {
             return false;
         }
-        self.gallery_open = open;
+        *pref = open;
         true
     }
 
@@ -76,7 +87,7 @@ impl InspectorState {
     fn apply_space(&mut self, space: AppSpace) {
         self.collapsed = match space {
             AppSpace::Gallery => !self.gallery_open,
-            AppSpace::Clips => true,
+            AppSpace::Clips => !self.clips_open,
         };
     }
 }
@@ -99,7 +110,7 @@ mod tests {
 
     /// 图库：偏好展开（默认）。
     fn gallery() -> InspectorState {
-        InspectorState::for_space(true, AppSpace::Gallery)
+        InspectorState::for_space(true, false, AppSpace::Gallery)
     }
 
     #[test]
@@ -112,11 +123,12 @@ mod tests {
 
     #[test]
     fn clips_defaults_to_collapsed() {
-        let state = InspectorState::for_space(true, AppSpace::Clips);
+        let state = InspectorState::for_space(true, false, AppSpace::Clips);
         assert!(state.collapsed());
         assert_eq!(state.target_width(), 0.0);
         // 剪藏默认收起不改图库偏好。
         assert!(state.gallery_open());
+        assert!(!state.clips_open());
     }
 
     #[test]
@@ -131,7 +143,7 @@ mod tests {
 
     #[test]
     fn closed_gallery_stays_closed_after_space_round_trip() {
-        let mut state = InspectorState::for_space(false, AppSpace::Gallery);
+        let mut state = InspectorState::for_space(false, false, AppSpace::Gallery);
         assert!(state.collapsed());
         state.switch_space(AppSpace::Clips);
         state.switch_space(AppSpace::Gallery);
@@ -140,20 +152,33 @@ mod tests {
     }
 
     #[test]
-    fn toggling_inside_clips_keeps_gallery_preference() {
-        let mut state = InspectorState::for_space(true, AppSpace::Clips);
+    fn toggling_inside_clips_updates_clips_preference_only() {
+        let mut state = InspectorState::for_space(true, false, AppSpace::Clips);
         assert!(state.collapsed());
-        // 剪藏里临时展开：不动图库偏好，也不需要持久化。
-        assert!(!state.toggle(AppSpace::Clips));
+        assert!(state.toggle(AppSpace::Clips), "剪藏展开应写自己的偏好");
         assert!(!state.collapsed());
-        assert!(state.gallery_open());
-        // 再收起。
-        assert!(!state.toggle(AppSpace::Clips));
+        assert!(state.clips_open());
+        assert!(state.gallery_open(), "剪藏开关不应影响图库偏好");
+        // 再收起，也要写偏好。
+        assert!(state.toggle(AppSpace::Clips));
         assert!(state.collapsed());
+        assert!(!state.clips_open());
         assert!(state.gallery_open());
-        // 切回图库仍按偏好展开。
+    }
+
+    #[test]
+    fn clips_preference_survives_restart_and_space_round_trip() {
+        // 模拟「剪藏里展开过 → 落盘 → 重启后读回」。
+        let mut state = InspectorState::for_space(false, true, AppSpace::Clips);
+        assert!(!state.collapsed(), "重启后剪藏应按偏好保持展开");
+        assert_eq!(state.target_width(), crate::INSPECTOR_W);
+        // 切去图库再切回来，剪藏展开也仍然保持。
         state.switch_space(AppSpace::Gallery);
+        assert!(state.collapsed(), "图库按自己的偏好（收起）显示");
+        state.switch_space(AppSpace::Clips);
         assert!(!state.collapsed());
+        assert!(state.clips_open());
+        assert!(!state.gallery_open());
     }
 
     #[test]
@@ -174,10 +199,11 @@ mod tests {
         assert!(state.set_open(AppSpace::Gallery, false));
         assert!(!state.set_open(AppSpace::Gallery, false), "重复收起不应再写");
         assert!(state.set_open(AppSpace::Gallery, true));
-        // 剪藏永远不写图库偏好。
-        assert!(!state.set_open(AppSpace::Clips, false));
-        assert!(!state.set_open(AppSpace::Clips, true));
+        // 剪藏只写自己的偏好，不碰图库。
+        assert!(state.set_open(AppSpace::Clips, true));
+        assert!(!state.set_open(AppSpace::Clips, true), "重复展开不应再写");
         assert!(state.gallery_open());
+        assert!(state.clips_open());
     }
 
     #[test]
@@ -192,7 +218,7 @@ mod tests {
 
     #[test]
     fn force_open_does_not_touch_preference() {
-        let mut state = InspectorState::for_space(false, AppSpace::Gallery);
+        let mut state = InspectorState::for_space(false, false, AppSpace::Gallery);
         state.force_open(true);
         assert!(!state.collapsed());
         assert!(!state.gallery_open(), "截图摆位不应改写用户偏好");

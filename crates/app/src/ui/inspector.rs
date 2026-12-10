@@ -1,8 +1,10 @@
-//! 右侧全出血轻雾面检查器（Resurf 风格）。
+//! 右侧并排信息栏（图库与剪藏共用，Resurf 风格）。
 //!
+//! - 两个空间都是右侧正常分栏：展开时挤开主内容区，绝不悬浮遮挡。
 //! - 单选：预览图、圆角一体式色带（左键复制 HEX / 右键搜相似色）、快捷输出条（复制/Finder/外部打开/导出）、
 //!   标题与收藏、真正多行自动增高备注、标签与树形文件夹（点主体跳转筛选、点 × 移除归属，绝不误删）、
 //!   可编辑/可打开来源链接、极淡圆角属性卡片、EXIF 折叠。
+//!   文章条目不显示图库专属色带，也没有封面时不再渲染空灰框。
 //! - 多选：真实缩略图叠卡、总体积统计、批量收藏/复制/导出/删除、原子批量标签与文件夹归属。
 //! - 统一弹窗创建/重命名/删除确认方法。
 
@@ -81,28 +83,16 @@ impl AppView {
     pub fn render_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let width = self.inspector_spring.value.max(0.0);
-        let floating = self.space == crate::AppSpace::Clips;
 
         let _ = window;
-        let bg = if floating { p.raised } else { p.sidebar };
+        // 图库与剪藏统一：右侧正常分栏（弹性宽度动画），不是悬浮遮挡层。
         let mut outer = v_flex()
             .relative()
             .w(px(width))
             .h_full()
             .flex_shrink_0()
-            .bg(bg)
+            .bg(p.sidebar)
             .when(width > 0.5, |d| d.border_l_1().border_color(p.divider))
-            .when(floating && width > 0.5, |d| {
-                d.absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom_0()
-                    .shadow(popup_shadow(p.is_dark))
-                    .occlude()
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            })
             .overflow_hidden();
 
         if width < 0.5 {
@@ -393,7 +383,20 @@ impl AppView {
         };
 
         let exif = exif.unwrap_or_default();
-        let preview_thumb = self.thumb_for(&item.id, 1024);
+        let is_article = item.kind == crate::api::ItemKind::Article;
+        // 文章只有真封面才配预览；没有封面时绝不渲染占位灰框。
+        let has_cover = item
+            .cover
+            .as_deref()
+            .map(|cover| !cover.trim().is_empty())
+            .unwrap_or(false);
+        let preview_visible = show_inspector_preview(self.overlay.as_ref().map(|ov| ov.mode))
+            && (!is_article || has_cover);
+        let preview_thumb = if preview_visible {
+            self.thumb_for(&item.id, 1024)
+        } else {
+            None
+        };
 
         // 预览图（详情工作区打开时不重复展示，检查器直接进入色板与元数据）
         let c0 = item
@@ -403,90 +406,99 @@ impl AppView {
             .unwrap_or(p.subtle);
         let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
         let preview_id = item.id.clone();
-        if show_inspector_preview(self.overlay.as_ref().map(|ov| ov.mode)) {
-            col = col.child(
-                div()
-                    .id("insp:preview")
-                    .relative()
-                    .w_full()
-                    .h(px(184.))
-                    .rounded(px(crate::palette::RADIUS_CARD))
-                    .bg(mix(c0, c1, 0.35))
-                    .border_1()
-                    .border_color(p.card_border)
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .children(preview_thumb.map(|path| {
-                        img(path.as_path())
-                            .size_full()
-                            // 比外框小 1px：抗锯齿边缘不压住 border，圆角处不渗白边。
-                            .rounded(px(crate::palette::RADIUS_CARD - 1.0))
-                            .object_fit(ObjectFit::Contain)
-                            .image_cache(&self.image_cache)
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        if let Some(ix) = this.items.iter().position(|i| i.id == preview_id) {
-                            this.open_any(ix, window, cx);
-                            cx.notify();
-                        }
-                    })),
-            );
+        if preview_visible {
+            #[allow(unused_mut)]
+            let mut preview = div()
+                .id("insp:preview")
+                .relative()
+                .w_full()
+                .h(px(184.))
+                .rounded(px(crate::palette::RADIUS_CARD))
+                .bg(mix(c0, c1, 0.35))
+                .border_1()
+                .border_color(p.card_border)
+                .overflow_hidden()
+                .cursor_pointer()
+                .children(preview_thumb.map(|path| {
+                    img(path.as_path())
+                        .size_full()
+                        // 比外框小 1px：抗锯齿边缘不压住 border，圆角处不渗白边。
+                        .rounded(px(crate::palette::RADIUS_CARD - 1.0))
+                        .object_fit(ObjectFit::Contain)
+                        .image_cache(&self.image_cache)
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if let Some(ix) = this.items.iter().position(|i| i.id == preview_id) {
+                        this.open_any(ix, window, cx);
+                        cx.notify();
+                    }
+                }));
+            #[cfg(feature = "devtools")]
+            {
+                preview = preview.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.inspector_preview.clone(),
+                ));
+            }
+            col = col.child(preview);
         }
 
-        // 快捷输出栏（复制原图 / Finder 显示 / 外部打开 / 导出）
+        // 快捷输出栏：文章没有独立原图文件，去掉「复制」避免误复制封面/文件路径；
+        // 定位 / 外部打开 / 导出 两个类型都保留。
         {
             let id_copy = item.id.clone();
             let id_finder = item.id.clone();
             let id_open = item.id.clone();
             let id_export = item.id.clone();
-            col = col.child(
-                h_flex()
-                    .gap(px(5.))
-                    .child(
-                        self.insp_action_btn("insp:act:copy", IconName::Copy, "复制", false)
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("insp:act:copy", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                                this.bg.send(Job::CopyItems(vec![id_copy.clone()]));
-                            })),
-                    )
-                    .child(
-                        self.insp_action_btn("insp:act:finder", IconName::FolderOpen, "定位", false)
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("insp:act:finder", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                                this.bg.send(Job::RevealInFinder(id_finder.clone()));
-                            })),
-                    )
-                    .child(
-                        self.insp_action_btn("insp:act:open", IconName::ExternalLink, "打开", false)
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("insp:act:open", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                                this.bg.send(Job::OpenExternal(id_open.clone()));
-                            })),
-                    )
-                    .child(
-                        self.insp_action_btn("insp:act:exp", IconName::Download, "导出", false)
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("insp:act:exp", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.export_items(vec![id_export.clone()], cx);
-                            })),
-                    ),
-            );
+            let mut actions = h_flex().gap(px(5.));
+            if !is_article {
+                actions = actions.child(
+                    self.insp_action_btn("insp:act:copy", IconName::Copy, "复制", false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("insp:act:copy", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                            this.bg.send(Job::CopyItems(vec![id_copy.clone()]));
+                        })),
+                );
+            }
+            actions = actions
+                .child(
+                    self.insp_action_btn("insp:act:finder", IconName::FolderOpen, "定位", false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("insp:act:finder", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                            this.bg.send(Job::RevealInFinder(id_finder.clone()));
+                        })),
+                )
+                .child(
+                    self.insp_action_btn("insp:act:open", IconName::ExternalLink, "打开", false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("insp:act:open", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                            this.bg.send(Job::OpenExternal(id_open.clone()));
+                        })),
+                )
+                .child(
+                    self.insp_action_btn("insp:act:exp", IconName::Download, "导出", false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("insp:act:exp", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.export_items(vec![id_export.clone()], cx);
+                        })),
+                );
+            col = col.child(actions);
         }
 
-        // 一体式圆角色带（左键复制 HEX · 右键按此色搜索相似素材）
-        if !item.palette.is_empty() {
+        // 一体式圆角色带（左键复制 HEX · 右键按此色搜索相似素材）。
+        // 这是图库的「按主色筛选」入口，剪藏文章不显示。
+        if !is_article && !item.palette.is_empty() {
             let last_swatch = item.palette.len().min(8).saturating_sub(1);
             let mut pal_block = v_flex().gap(px(5.)).child(
                 h_flex()
@@ -544,6 +556,12 @@ impl AppView {
                         .text_color(p.text_tertiary)
                         .child("左键复制色值 · 右键按该色筛选相似素材"),
                 );
+            }
+            #[cfg(feature = "devtools")]
+            {
+                pal_block = pal_block.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.inspector_palette.clone(),
+                ));
             }
             col = col.child(pal_block);
         }

@@ -2242,7 +2242,7 @@ impl AppView {
                     let row = menu_item_checked(
                         &key,
                         IconName::PanelRight,
-                        "查看详情",
+                        "信息面板",
                         on,
                         &p,
                         hover,
@@ -2357,11 +2357,7 @@ impl AppView {
         } else {
             self.sidebar_spring.value.max(0.0)
         };
-        let insp = if is_gallery {
-            self.inspector_spring.value.max(0.0)
-        } else {
-            0.0
-        };
+        let insp = self.inspector_spring.value.max(0.0);
         let desired_x = if self.popup_anchor_left {
             12.0
         } else if is_reader_menu {

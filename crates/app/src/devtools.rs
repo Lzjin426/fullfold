@@ -21,7 +21,8 @@
 //! 真实交互 E2E 额外能力（`--profile real`，见 `scripts/smoke_gui.py`）：
 //! - 状态文件扩展 `counts` / `folders` / `reader_view` / `snapshot_state` /
 //!   `scale_factor` / `viewport` / `rects`（逻辑 px 的 `inspector_toggle`、
-//!   `inspector_panel`、`inspector_close`、`sidebar_inbox_row`、`reader_header`）；
+//!   `inspector_panel`、`inspector_close`、`sidebar_inbox_row`、`reader_header`、
+//!   `reader_pane`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
 //!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean`，
@@ -52,6 +53,11 @@ pub(crate) struct RectSlots {
     pub inspector_close: RectSlot,
     pub sidebar_inbox_row: RectSlot,
     pub reader_header: RectSlot,
+    pub reader_pane: RectSlot,
+    /// 信息栏内的封面预览块；文章无封面时不渲染，槽位保持 None。
+    pub inspector_preview: RectSlot,
+    /// 图库专属色板区块；剪藏文章不渲染，槽位保持 None。
+    pub inspector_palette: RectSlot,
 }
 
 /// devtools 运行时枢纽：状态文件、命令文件、矩形探针与节流写盘状态。
@@ -567,6 +573,9 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "inspector_close": rect_json(&rects.inspector_close),
             "sidebar_inbox_row": rect_json(&rects.sidebar_inbox_row),
             "reader_header": rect_json(&rects.reader_header),
+            "reader_pane": rect_json(&rects.reader_pane),
+            "inspector_preview": rect_json(&rects.inspector_preview),
+            "inspector_palette": rect_json(&rects.inspector_palette),
         },
         "dev_action_error": app.devtools_hub.action_error,
     });
