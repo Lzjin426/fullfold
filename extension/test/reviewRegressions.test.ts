@@ -213,7 +213,7 @@ describe('B5 B 站整页快照的兜底样式顺序', () => {
       </head><body><div class="article-container"><h1>专栏标题</h1>
       <div id="read-article-holder"><p>正文段落</p><img src="https://i0.hdslb.com/bfs/article/a.jpg" alt="图"></div>
       </div></body></html>`);
-    const result = renderBiliArticle(doc, 'https://www.bilibili.com/read/cv123', 'column', null, true);
+    const result = renderBiliArticle(doc, 'https://www.bilibili.com/read/cv123', 'column', null);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const parsed = parse(result.article.snapshotHtml ?? '');
@@ -279,7 +279,7 @@ describe('M2 配图后加载也触发重切片', () => {
   });
 });
 
-describe('M3 静态切片上限 / 子推文视频回跳 / 残余视频封面', () => {
+describe('M3 静态切片上限 / 视频切片留空', () => {
   it('不滚动路径也按 30 条截断，与 Markdown 对齐', async () => {
     const tweets = Array.from({ length: 35 }, (_, index) =>
       tweetMarkup({ id: String(index + 1), text: `第 ${index + 1} 条正文` }),
@@ -299,7 +299,7 @@ describe('M3 静态切片上限 / 子推文视频回跳 / 残余视频封面', (
     expect(parse(html).querySelector('title')?.textContent).toContain('第 1 条正文');
   });
 
-  it('子推文的视频回跳指向该推文自身，残余 video poster 也升级 orig', () => {
+  it('切片里的视频整段移除直接留空，不生成占位图与回跳提示', () => {
     const doc = loadPage(`<!doctype html><html><head><title>X</title></head><body>
       ${tweetMarkup({
         id: '2',
@@ -311,14 +311,15 @@ describe('M3 静态切片上限 / 子推文视频回跳 / 残余视频封面', (
     const article = doc.querySelector('article') as Element;
     const slice = captureXTweetSlice(article, X_URL);
     expect(slice).not.toBeNull();
+    expect(slice!.html).toContain('第二条带视频');
     expect(slice!.html).not.toContain('<video');
-    expect(slice!.html).toContain('https://x.com/alice/status/2');
-    expect(slice!.html).toContain('name=orig');
-    expect(slice!.html).not.toContain('name=small');
+    expect(slice!.html).not.toContain('data-fullfold-video');
+    expect(slice!.html).not.toContain('原视频');
+    expect(slice!.html).not.toContain('Poster2');
   });
 });
 
-describe('M4 链接绝对化 / 话题 id / B 站信息卡与噪音', () => {
+describe('M4 链接绝对化 / 话题 id / B 站内嵌视频与噪音', () => {
   it('小红书正文链接绝对化，多个话题不再重复 id', () => {
     const doc = loadPage(`<!doctype html><html><head><title>链接</title></head><body>
       <div id="noteContainer"><div class="note-container">
@@ -351,7 +352,7 @@ describe('M4 链接绝对化 / 话题 id / B 站信息卡与噪音', () => {
         <p>正文 <a href="/read/cv999">相关阅读</a></p>
         <video poster="//i0.hdslb.com/bfs/article/poster.jpg"><source src="https://upos.example/video.m4s"></video>
       </div></div></body></html>`);
-    const result = renderBiliArticle(doc, 'https://www.bilibili.com/read/cv123', 'column', null, true);
+    const result = renderBiliArticle(doc, 'https://www.bilibili.com/read/cv123', 'column', null);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const html = result.article.snapshotHtml ?? '';
@@ -360,33 +361,6 @@ describe('M4 链接绝对化 / 话题 id / B 站信息卡与噪音', () => {
     expect(html).toContain('https://i0.hdslb.com/bfs/article/poster.jpg');
     expect(html).toContain('内嵌视频为在线播放');
     expect(result.article.inlineImages).toContain('https://i0.hdslb.com/bfs/article/poster.jpg');
-  });
-
-  it('B 站视频卡 UP 主/时间只出现一次，补齐联合投稿作者', () => {
-    const doc = loadPage('<!!doctype html><html><head><title>视频</title></head><body><div class="video-info-container"></div></body></html>');
-    const state = {
-      bvid: 'BV1xx411c7mD',
-      videoData: {
-        title: '联合投稿视频',
-        pic: '//i0.hdslb.com/bfs/archive/cover.jpg',
-        owner: { name: '主 UP' },
-        staff: [{ name: '主 UP' }, { name: '协作 UP' }],
-        duration: 372,
-        pubdate: 1735689600,
-        desc: '简介',
-        pages: [],
-      },
-      tags: [],
-    };
-    const result = renderBiliArticle(doc, 'https://www.bilibili.com/video/BV1xx411c7mD', 'video', state, true);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    const parsed = parse(result.article.snapshotHtml ?? '');
-    const text = parsed.querySelector('.fullfold-snapshot__body')?.textContent ?? '';
-    expect(text.match(/UP 主/g) ?? []).toHaveLength(1);
-    expect(text).toContain('主 UP、协作 UP');
-    expect(text.match(/发布于/g) ?? []).toHaveLength(1);
-    expect(text.match(/原视频/g) ?? []).toHaveLength(1);
   });
 
   it('B 站动态新增噪音选择器全部剔除', () => {
@@ -403,7 +377,7 @@ describe('M4 链接绝对化 / 话题 id / B 站信息卡与噪音', () => {
       <div class="unlogin-popover">登录提示</div>
       <bili-comments>评论</bili-comments>
       </body></html>`);
-    const result = renderBiliArticle(doc, 'https://t.bilibili.com/123456', 'opus', null, true);
+    const result = renderBiliArticle(doc, 'https://t.bilibili.com/123456', 'opus', null);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const html = result.article.snapshotHtml ?? '';

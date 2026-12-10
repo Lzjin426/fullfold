@@ -385,36 +385,35 @@ describe('弹窗：三站点主动适配', () => {
     expect(control.scanCalls).toBe(0);
   });
 
-  it('B 站视频页展示时间点开关并持久化 biliSaveTimestamp', async () => {
+  it('X 长串页展示「自动展开长帖」开关并持久化 xAutoExpandThread', async () => {
     const control = newControl({
-      pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      pageUrl: 'https://x.com/alice/status/100',
       siteProbe: {
-        siteId: 'bilibili',
-        siteLabel: '哔哩哔哩',
-        pageKind: 'video',
-        badgeText: '已识别：哔哩哔哩视频',
-        description: '保存高清封面、简介、分 P/章节与回跳链接（不下载视频文件）。',
+        siteId: 'x',
+        siteLabel: 'X',
+        pageKind: 'thread',
+        badgeText: '已识别：X 连续长串',
+        description: '自动展开长帖并补全长串，保存为标准 Markdown 与高清配图。',
         preferredTab: 'article',
-        mediaTimestampSec: 323,
         toggle: {
-          prefKey: 'biliSaveTimestamp',
+          prefKey: 'xAutoExpandThread',
           defaultValue: true,
-          label: '记下当前播放时间点',
-          hint: '生成一键回跳 05:23 的链接',
+          label: '自动展开长帖并补全长串',
+          hint: '剪藏时顺手轻滚到底（上限 30 条）',
         },
       },
     });
     await loadPopup(control);
     await vi.waitFor(() => expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
-    expect(document.getElementById('site-toggle-label')?.textContent).toBe('记下当前播放时间点');
-    expect(document.getElementById('site-toggle-hint')?.textContent).toContain('05:23');
+    expect(document.getElementById('site-toggle-label')?.textContent).toBe('自动展开长帖并补全长串');
+    expect(document.getElementById('site-toggle-hint')?.textContent).toContain('上限 30 条');
     click('site-toggle');
     await vi.waitFor(async () => {
-      const stored = (await chrome.storage.local.get('biliSaveTimestamp')) as Record<string, unknown>;
-      expect(stored.biliSaveTimestamp).toBe(false);
+      const stored = (await chrome.storage.local.get('xAutoExpandThread')) as Record<string, unknown>;
+      expect(stored.xAutoExpandThread).toBe(false);
     });
-    expect(document.getElementById('save-article-label')?.textContent).toBe('保存视频卡片');
-    // 图片页签只看图，不应再显示「记下当前播放时间点」这类文章专用开关。
+    expect(document.getElementById('save-article-label')?.textContent).toBe('保存文章');
+    // 图片页签只看图，不应再显示「自动展开长帖」这类文章专用开关。
     click('tab-images');
     await vi.waitFor(
       () => expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(true),

@@ -11,7 +11,7 @@ import {
   readSiteMainWorld,
 } from '../src/lib/tabExtract';
 
-const BILI_VIDEO = 'https://www.bilibili.com/video/BV1xx411c7mD';
+const BILI_ARTICLE = 'https://www.bilibili.com/read/cv123';
 
 type Injection = { result?: unknown; frameId?: number };
 
@@ -65,12 +65,12 @@ describe('标签页提取调用器（tabExtract）', () => {
     expect(await readSiteMainWorld(1, 'https://example.com/post')).toBeNull();
     expect(executeScript).not.toHaveBeenCalled();
 
-    await expect(readSiteMainWorld(2, BILI_VIDEO)).resolves.toEqual({ view: 'bili' });
+    await expect(readSiteMainWorld(2, BILI_ARTICLE)).resolves.toEqual({ view: 'bili' });
     expect(executeScript).toHaveBeenCalledTimes(1);
     expect(executeScript.mock.calls[0]?.[0]).toMatchObject({ world: 'MAIN', target: { tabId: 2 } });
 
     executeScript.mockRejectedValueOnce(new Error('no access'));
-    expect(await readSiteMainWorld(3, BILI_VIDEO)).toBeNull();
+    expect(await readSiteMainWorld(3, BILI_ARTICLE)).toBeNull();
   });
 
   it('probeXPage：注入后取 kind，失败按 null 处理', async () => {
@@ -95,18 +95,18 @@ describe('标签页提取调用器（tabExtract）', () => {
     expect(await collectImagesFromTab(1, 'https://example.com/post')).toBeNull();
   });
 
-  it('collectImagesFromTab：选区模式不读主世界，普通模式在 B 站读主世界', async () => {
+  it('collectImagesFromTab：选区模式不读主世界，普通模式在 B 站专栏读主世界', async () => {
     mockChrome(async (options) => {
       if (isInject(options)) return [{ result: undefined }];
       if (options.world === 'MAIN') return [{ result: { view: 'bili' } }];
-      return [{ result: { frameUrl: BILI_VIDEO, pageTitle: '视频', images: [], videos: [] } }];
+      return [{ result: { frameUrl: BILI_ARTICLE, pageTitle: '专栏', images: [], videos: [] } }];
     });
-    await collectImagesFromTab(1, BILI_VIDEO, { selectionOnly: true });
+    await collectImagesFromTab(1, BILI_ARTICLE, { selectionOnly: true });
     expect(executeScript).toHaveBeenCalledTimes(2);
     expect(executeScript.mock.calls.some(([options]) => options.world === 'MAIN')).toBe(false);
 
     executeScript.mockClear();
-    await collectImagesFromTab(2, BILI_VIDEO);
+    await collectImagesFromTab(2, BILI_ARTICLE);
     expect(executeScript.mock.calls.some(([options]) => options.world === 'MAIN')).toBe(true);
     // 最后一次调用应带上主世界快照。
     const last = executeScript.mock.calls.at(-1)?.[0] as { args?: Array<Record<string, unknown>> };
@@ -133,7 +133,7 @@ describe('标签页提取调用器（tabExtract）', () => {
       if (options.world === 'MAIN') return [{ result: { view: 'bili' } }];
       return [{ result: articleResult }];
     });
-    await extractArticleFromTab(1, { pageUrl: BILI_VIDEO });
+    await extractArticleFromTab(1, { pageUrl: BILI_ARTICLE });
     const extraction = executeScript.mock.calls.at(-1)?.[0] as {
       args?: Array<{ siteMainWorld?: unknown }>;
     };
@@ -198,15 +198,15 @@ describe('标签页提取调用器（tabExtract）', () => {
   });
 
   it('probeSiteInTab：非适配器零注入；适配器返回探测结果，异常按 null', async () => {
-    mockChrome(async () => [{ result: { kind: 'video' } }]);
+    mockChrome(async () => [{ result: { kind: 'column' } }]);
     expect(await probeSiteInTab(1, 'https://example.com/post')).toBeNull();
     expect(executeScript).not.toHaveBeenCalled();
 
-    await expect(probeSiteInTab(2, BILI_VIDEO)).resolves.toEqual({ kind: 'video' });
+    await expect(probeSiteInTab(2, BILI_ARTICLE)).resolves.toEqual({ kind: 'column' });
     expect(executeScript.mock.calls.some(([options]) => options.world === 'MAIN')).toBe(true);
 
     executeScript.mockRejectedValue(new Error('protected'));
-    expect(await probeSiteInTab(2, BILI_VIDEO)).toBeNull();
+    expect(await probeSiteInTab(2, BILI_ARTICLE)).toBeNull();
   });
 
   it('extractArticleFromTab：onProgress 轮询页面状态，提取完成后停止', async () => {

@@ -6,7 +6,7 @@
  * 停在第 1 张，所以用主世界 `__INITIAL_STATE__`（或 DOM）里已提取的完整高清图列表
  * 把图片区改写成竖排全图，配齐标题、正文、话题与作者。
  *
- * 视频笔记保留高清封面帧 + 文案，不留坏掉的黑框播放器。
+ * 视频笔记的视频位置直接留空：不留播放器、封面占位与提示，只保留文案与话题。
  */
 
 import type { SnapshotDocument } from '../snapshot';
@@ -17,9 +17,7 @@ import {
   absolutizeSnapshotLinks,
   buildSnapshotShell,
   escapeSnapshotHtml,
-  posterFromMedia,
   removeSnapshotNodes,
-  videoPosterFigure,
 } from './socialSnapshot';
 
 /** 笔记主体之外的噪音：登录弹窗、侧栏、推荐流、评论、底部互动条。 */
@@ -155,7 +153,6 @@ const XHS_SNAPSHOT_EXTRA_CSS = `
 .fullfold-snapshot .note-tags{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
 .fullfold-snapshot .note-tags .tag{display:inline-block;padding:4px 10px;border:1px solid var(--ff-border);border-radius:999px;font-size:13px;text-decoration:none}
 .fullfold-snapshot .fullfold-xhs-gallery{margin:0 0 16px}
-.fullfold-snapshot .fullfold-video-poster img{max-height:none}
 `;
 
 /**
@@ -178,35 +175,18 @@ export function buildXhsSnapshotDocument(
     doc.querySelector('#noteContainer') ??
     doc.querySelector('.note-container, .note-detail, .note-detail-mask');
   let bodyInner = '';
-  const images = note.images.slice();
+  // 视频笔记的视频位置直接留空：封面帧同样是视频占位，不写进快照。
+  const images = note.isVideo ? [] : note.images.slice();
 
   if (scope) {
-    // 播放器在净化阶段会被整段删掉，封面必须在删除前先取出来。
-    const playerRoot =
-      scope.querySelector('.player-container, .video-player, .xg-video-container') ??
-      scope.querySelector('video');
-    const videoPoster = note.isVideo
-      ? images[0] ?? (playerRoot ? posterFromMedia(playerRoot, pageUrl, (url) => url) : null)
-      : null;
     const clone = scope.cloneNode(true) as Element;
     removeSnapshotNodes(clone, XHS_SNAPSHOT_NOISE);
     const carousel = firstCarousel(clone);
     const gallery = images.length > 0 ? galleryHtml(images) : '';
     if (carousel) {
-      carousel.outerHTML = note.isVideo
-        ? videoPosterFigure(videoPoster, {
-            caption: '视频笔记为在线播放，离线快照保留封面与文案',
-            href: pageUrl,
-          })
-        : gallery;
-    } else if (note.isVideo) {
-      clone.insertAdjacentHTML(
-        'afterbegin',
-        videoPosterFigure(videoPoster, {
-          caption: '视频笔记为在线播放，离线快照保留封面与文案',
-          href: pageUrl,
-        }),
-      );
+      // 视频笔记的轮播区就是播放器容器，整段移除；图文笔记按全图竖排展开。
+      if (gallery) carousel.outerHTML = gallery;
+      else carousel.remove();
     } else if (gallery) {
       // 没有轮播容器（老版页面 / 已渲染成单图）时把全图插在正文之前。
       // 注意必须插在 host 之前而不是内部：塞进 .author-wrapper 会套用 40×40 圆头像样式，
@@ -229,14 +209,7 @@ export function buildXhsSnapshotDocument(
 
   if (!bodyInner.trim()) {
     bodyInner = `<div class="note-container">${noteTextHtml(note)}${
-      note.isVideo
-        ? videoPosterFigure(images[0] ?? null, {
-            caption: '视频笔记为在线播放，离线快照保留封面与文案',
-            href: pageUrl,
-          })
-        : images.length > 0
-          ? galleryHtml(images)
-          : ''
+      images.length > 0 ? galleryHtml(images) : ''
     }</div>`;
   }
 

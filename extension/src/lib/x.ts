@@ -26,13 +26,14 @@ const X_HOSTS = new Set([
   'mobile.twitter.com',
 ]);
 const X_MEDIA_HOSTS = new Set(['pbs.twimg.com', 'video.twimg.com']);
-const X_IMAGE_PATH_RE = /^\/(?:media|card_img|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb)\//;
+// 视频缩略图（*_video_thumb）不算正文配图：视频内容一律留空，不生成占位图。
+const X_IMAGE_PATH_RE = /^\/(?:media|card_img)\//;
 /** 头像、表情、横幅与 UI 图标：即使从上游漏进图片清单，也绝不能进正文配图。 */
 const X_NON_CONTENT_PATH_RE = /^\/(?:profile_images|profile_banners|emoji|hashflags|icons?)\//i;
 
 /**
  * 判断一个 X 图片地址是否属于头像 / UI 装饰而非正文配图。
- * `pbs.twimg.com/media/` 正文配图、视频封面与 `card_img` 卡片图不受影响。
+ * `pbs.twimg.com/media/` 正文配图与 `card_img` 卡片图不受影响。
  */
 export function isXNonContentImageUrl(raw: string): boolean {
   try {

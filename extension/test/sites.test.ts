@@ -15,7 +15,10 @@ describe('站点注册表与图床工具', () => {
     expect(findAdapter('https://x.com/a/status/1')?.id).toBe('x');
     expect(findAdapter('https://unsplash.com/photos/a')?.id).toBe('unsplash');
     expect(findAdapter('https://www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b')?.id).toBe('xiaohongshu');
-    expect(findAdapter('https://www.bilibili.com/video/BV1xx411c7mD')?.id).toBe('bilibili');
+    expect(findAdapter('https://www.bilibili.com/read/cv123')?.id).toBe('bilibili');
+    // 视频 / 番剧页不再被 B 站适配器接管，回退 Defuddle 通用路径
+    expect(findAdapter('https://www.bilibili.com/video/BV1xx411c7mD')).toBeNull();
+    expect(findAdapter('https://www.bilibili.com/bangumi/play/ep123456')).toBeNull();
     expect(findAdapter('https://example.com/post')).toBeNull();
     // X 子域排除规则保持原样
     expect(findAdapter('https://developer.x.com/docs')).toBeNull();

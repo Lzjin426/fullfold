@@ -57,17 +57,6 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
     }
     if (siteId === 'bilibili') {
       const state = win.__INITIAL_STATE__ as AnyRecord | undefined;
-      const player = win.player as AnyRecord | undefined;
-      let currentTime: number | null = null;
-      try {
-        const value = player?.getCurrentTime;
-        if (typeof value === 'function') {
-          const sec = Number((value as () => unknown).call(player));
-          if (Number.isFinite(sec)) currentTime = sec;
-        }
-      } catch {
-        currentTime = null;
-      }
       // 专栏/动态的发布时间只在 SPA 状态里（`detail.modules` 的 MODULE_TYPE_AUTHOR），
       // 只读一个秒级时间戳，绝不把整棵状态树克隆给隔离世界。
       let opusPubTs: unknown = null;
@@ -85,13 +74,6 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
       const readInfo = state?.readInfo as AnyRecord | undefined;
       const readPubTs = readInfo?.publish_time ?? readInfo?.publish_time_text ?? null;
       return clone({
-        bvid: state?.bvid ?? null,
-        epId: state?.epId ?? (state?.epInfo as AnyRecord | undefined)?.id ?? null,
-        videoData: state?.videoData ?? null,
-        epInfo: state?.epInfo ?? null,
-        mediaInfo: state?.mediaInfo ?? null,
-        tags: state?.tags ?? null,
-        currentTime,
         opusPubTs,
         readPubTs,
       }) as AnyRecord | null;

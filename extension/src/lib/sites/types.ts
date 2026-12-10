@@ -23,7 +23,6 @@ export interface SiteProbeResult {
   preferredTab?: 'article' | 'images';
   toggle?: SiteToggleSpec;
   imageCountHint?: number;
-  mediaTimestampSec?: number | null;
 }
 
 export interface SiteExtractOptions {

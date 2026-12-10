@@ -1,6 +1,5 @@
 import { extractArticleFromTab, extractSelectionFromTab, isCapturablePage } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
-import { BILI_TIMESTAMP_PREF_KEY } from './lib/sites/bilibili';
 import type { ExtractedArticle } from './lib/article';
 import { probeBridge, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
@@ -376,11 +375,10 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
     const id = tab.id;
     await showSaving('正在提取正文与高保真快照…', tabId);
     const stored = await chrome.storage.local
-      .get([X_THREAD_PREF_KEY, BILI_TIMESTAMP_PREF_KEY])
+      .get([X_THREAD_PREF_KEY])
       .catch(() => ({}) as Record<string, unknown>);
     const prefs = {
       [X_THREAD_PREF_KEY]: stored[X_THREAD_PREF_KEY] !== false,
-      [BILI_TIMESTAMP_PREF_KEY]: stored[BILI_TIMESTAMP_PREF_KEY] !== false,
     };
     const result = await saveExtractedArticle(tab, id, '已保存文章', () =>
       extractArticleFromTab(id, {

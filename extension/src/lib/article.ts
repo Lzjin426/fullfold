@@ -370,7 +370,7 @@ function attachStaticXSnapshot(article: ExtractedArticle, liveDoc: Document, pag
 export interface LiveXOptions {
   expandThread?: boolean;
   maxThread?: number;
-  /** 站点开关（如 biliSaveTimestamp / xAutoExpandThread）。 */
+  /** 站点开关（如 xAutoExpandThread）。 */
   prefs?: Record<string, boolean>;
   /** 主世界只读状态快照（小红书 / B 站 SPA 数据）。 */
   siteMainWorld?: Record<string, unknown> | null;
@@ -394,12 +394,8 @@ export async function extractArticleFromLiveDocumentAsync(
     if (siteAdapter.id === 'wechat' && probe?.pageKind === 'article') {
       await warmPageForSnapshot(liveDoc, win);
     }
-    // B 站专栏与图文动态靠懒加载出图，快照前静默扫一遍才能拍到全部配图；
-    // 视频/番剧的快照只用封面卡，不扫页。
-    if (
-      siteAdapter.id === 'bilibili' &&
-      (probe?.pageKind === 'column' || probe?.pageKind === 'opus')
-    ) {
+    // B 站专栏与图文动态靠懒加载出图，快照前静默扫一遍才能拍到全部配图。
+    if (siteAdapter.id === 'bilibili') {
       await warmPageForSnapshot(liveDoc, win);
     }
     return siteAdapter.extractArticle(

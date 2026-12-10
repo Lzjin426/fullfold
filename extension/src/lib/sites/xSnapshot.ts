@@ -6,22 +6,19 @@
  * 在被卸载前同步切片（保留原类名、图片升级成 orig），滚完后按 statusId 去重、按原序
  * 拼进居中主栏，再套上原页 CSSOM，产出完整不缺前半段的离线快照。
  *
- * 播放器是 blob/MSE 流，离线不可播，一律替换为封面帧 + 「原视频请打开原链接查看」。
+ * 播放器是 blob/MSE 流，离线不可播，整段移除，视频位置直接留空。
  */
 
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
-import { parseXTweet, upgradeXImageUrl, xTweetKey, type XPageKind, type XTweet } from '../x';
+import { parseXTweet, upgradeXImageUrl, xTweetKey, type XPageKind } from '../x';
 import {
   SOCIAL_SNAPSHOT_FALLBACK_CSS,
   absolutizeSnapshotImages,
   buildSnapshotShell,
   escapeSnapshotHtml,
-  firstSnapshotImageUrl,
-  posterFromMedia,
   removeSnapshotNodes,
   safeSnapshotUrl,
-  videoPosterFigure,
 } from './socialSnapshot';
 
 /** 滚动过程中捕获的一条推文 DOM 切片。 */
@@ -85,7 +82,7 @@ const X_VIDEO_SELECTORS = '[data-testid="videoPlayer"], [data-testid="videoCompo
 /**
  * X 的头像（`profile_images`）与表情图是页面装饰，不是正文配图：
  * 一律从快照切片里剔除，避免进入 `inlineImages` 与下载清单。
- * 正文真实配图（`/media/`）、视频封面（`*_video_thumb`）与卡片图（`/card_img/`）不受影响。
+ * 正文真实配图（`/media/`）与卡片图（`/card_img/`）不受影响。
  */
 function dropNonContentImages(root: ParentNode): void {
   for (const img of Array.from(root.querySelectorAll('img'))) {
@@ -96,16 +93,6 @@ function dropNonContentImages(root: ParentNode): void {
 
 function topmost(elements: Element[]): Element[] {
   return elements.filter((el) => !elements.some((other) => other !== el && other.contains(el)));
-}
-
-/** 子推文里的视频回跳应指向该推文自身，而不是长串首条。 */
-function tweetStatusUrl(article: Element, tweet: XTweet, base: string): string {
-  const time = article.querySelector('time[datetime]');
-  const link = time?.closest('a[href*="/status/"]') ?? null;
-  const fromDom = safeSnapshotUrl(link?.getAttribute('href'), base);
-  if (fromDom) return fromDom;
-  if (tweet.handle && tweet.id) return `https://x.com/${tweet.handle}/status/${tweet.id}`;
-  return base;
 }
 
 /**
@@ -125,27 +112,13 @@ function upgradeXBackgrounds(root: ParentNode, base: string): void {
   }
 }
 
-/** 播放器替换成封面帧；没有封面就只留一句提示，绝不留黑块。 */
-function replaceVideoPlayers(root: ParentNode, base: string, tweetUrl: string): void {
-  const players = topmost(Array.from(root.querySelectorAll(X_VIDEO_SELECTORS)));
-  for (const player of players) {
-    const poster = posterFromMedia(player, base, upgradeXImageUrl);
-    player.outerHTML = videoPosterFigure(poster, {
-      caption: '原视频请打开原链接查看',
-      href: tweetUrl,
-    });
+/** 播放器是 blob/MSE 流，离线不可播：整段移除，视频位置直接留空。 */
+function removeVideoPlayers(root: ParentNode): void {
+  for (const player of topmost(Array.from(root.querySelectorAll(X_VIDEO_SELECTORS)))) {
+    player.remove();
   }
-  // GIF / 文章内嵌视频不走 videoPlayer 容器：把残余 <video> 也换成封面帧。
-  for (const video of Array.from(root.querySelectorAll('video'))) {
-    const poster =
-      safeSnapshotUrl(video.getAttribute('poster'), base) ??
-      firstSnapshotImageUrl((attr) => video.getAttribute(attr), base);
-    const figure = videoPosterFigure(poster ? upgradeXImageUrl(poster) : null, {
-      caption: '原视频请打开原链接查看',
-      href: tweetUrl,
-    });
-    video.outerHTML = figure;
-  }
+  // GIF / 文章内嵌视频不走 videoPlayer 容器：把残余 <video> 一并移除。
+  for (const video of Array.from(root.querySelectorAll('video'))) video.remove();
 }
 
 /** 去掉互动条后剩下的空壳分组（没有文字也没有图）一并清掉。 */
@@ -178,7 +151,7 @@ export function captureXTweetSlice(article: Element, baseUrl: string): XTweetSli
   if (!tweet) return null;
   const clone = article.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
-  replaceVideoPlayers(clone, baseUrl, tweetStatusUrl(article, tweet, baseUrl));
+  removeVideoPlayers(clone);
   dropEmptyActionGroups(clone);
   dropNonContentImages(clone);
   upgradeXBackgrounds(clone, baseUrl);
@@ -208,7 +181,7 @@ export function captureXArticleSlice(doc: Document, baseUrl: string): string | n
     root;
   const clone = scope.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
-  replaceVideoPlayers(clone, baseUrl, baseUrl);
+  removeVideoPlayers(clone);
   dropNonContentImages(clone);
   upgradeXBackgrounds(clone, baseUrl);
   absolutizeSnapshotImages(clone, baseUrl, upgradeXImageUrl);

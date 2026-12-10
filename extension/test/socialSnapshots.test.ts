@@ -123,7 +123,7 @@ describe('X 单帖离线快照', () => {
     expectImagesListed(html, page.article.inlineImages);
   });
 
-  it('视频播放器换成封面帧 + 原链接提示，不留 <video> 与黑块', async () => {
+  it('视频播放器整段移除直接留空，不生成占位图卡片与提示', async () => {
     const doc = xPage(`
       <main>${tweetMarkup({
         id: '100',
@@ -139,14 +139,15 @@ describe('X 单帖离线快照', () => {
     expect(page.ok).toBe(true);
     if (!page.ok) return;
     const html = page.article.snapshotHtml ?? '';
-    expect(html).toContain('data-fullfold-video="1"');
-    expect(html).toContain('原视频请打开原链接查看');
+    expect(html).toContain('一条带视频的推文');
+    expect(html).not.toContain('data-fullfold-video="1"');
+    expect(html).not.toContain('原视频');
     expect(html).not.toContain('<video');
     expect(html).not.toContain('data-testid="videoPlayer"');
-    expect(html).toContain('https://pbs.twimg.com/amplify_video_thumb/9/img/cover.jpg');
-    expect(page.article.inlineImages).toContain(
-      'https://pbs.twimg.com/amplify_video_thumb/9/img/cover.jpg',
-    );
+    expect(html).not.toContain('ext_tw_video_thumb');
+    expect(html).not.toContain('amplify_video_thumb');
+    expect(page.article.inlineImages.some((url) => url.includes('_video_thumb'))).toBe(false);
+    expect(page.article.markdown).not.toContain('_video_thumb');
     expectImagesListed(html, page.article.inlineImages);
   });
 
@@ -504,7 +505,7 @@ describe('小红书离线快照', () => {
     expect(parsed.querySelectorAll('.fullfold-xhs-gallery img')).toHaveLength(3);
   });
 
-  it('视频笔记保留高清封面 + 文案，不留 <video> 与坏掉的播放器', async () => {
+  it('视频笔记的视频位置直接留空：不留播放器、封面占位与提示，文案照常保留', async () => {
     const doc = xhsPage({
       title: '视频笔记标题',
       desc: '视频笔记正文',
@@ -524,10 +525,17 @@ describe('小红书离线快照', () => {
     const html = result.article.snapshotHtml ?? '';
     expect(html).not.toContain('<video');
     expect(html).not.toContain('player-container');
-    expect(html).toContain('data-fullfold-video="1"');
-    expect(html).toContain('视频笔记为在线播放');
-    expect(html).toContain('https://sns-webpic-qc.xhscdn.com/cover.jpg');
+    expect(html).not.toContain('data-fullfold-video="1"');
+    expect(html).not.toContain('视频笔记为在线播放');
+    expect(html).not.toContain('sns-webpic-qc.xhscdn.com/cover.jpg');
+    expect(html).toContain('视频笔记标题');
     expect(html).toContain('视频笔记正文');
+    // 正文同样不带封面占位与提示，只保留文案与话题。
+    expect(result.article.inlineImages.some((url) => url.includes('cover.jpg'))).toBe(false);
+    expect(result.article.cover).toBeNull();
+    expect(result.article.markdown).not.toContain('cover.jpg');
+    expect(result.article.markdown).not.toContain('视频笔记为在线播放');
+    expect(result.article.markdown).toContain('视频笔记正文');
     expectImagesListed(html, result.article.inlineImages);
   });
 
@@ -596,7 +604,7 @@ describe('哔哩哔哩离线快照', () => {
       <div class="comment-wrapper"><img src="//i0.hdslb.com/comment.jpg" alt="评论图"><p>评论内容</p></div>
       <div class="bili-login-card">登录后查看</div>
       </body></html>`);
-    const result = renderBiliArticle(doc, 'https://www.bilibili.com/read/cv123', 'column', null, true);
+    const result = renderBiliArticle(doc, 'https://www.bilibili.com/read/cv123', 'column', null);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const html = result.article.snapshotHtml ?? '';
@@ -634,7 +642,7 @@ describe('哔哩哔哩离线快照', () => {
         </div>
       </div>
       </body></html>`);
-    const result = renderBiliArticle(doc, 'https://www.bilibili.com/opus/123456789', 'opus', null, true);
+    const result = renderBiliArticle(doc, 'https://www.bilibili.com/opus/123456789', 'opus', null);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const html = result.article.snapshotHtml ?? '';
@@ -658,7 +666,7 @@ describe('哔哩哔哩离线快照', () => {
       </div>
       <bili-comments><span>评论区内容</span></bili-comments>
       </body></html>`);
-    const result = renderBiliArticle(doc, 'https://t.bilibili.com/123456', 'opus', null, true);
+    const result = renderBiliArticle(doc, 'https://t.bilibili.com/123456', 'opus', null);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const html = result.article.snapshotHtml ?? '';
@@ -666,66 +674,6 @@ describe('哔哩哔哩离线快照', () => {
     expect(html).toContain('https://i0.hdslb.com/bfs/new_dyn/a.jpg');
     expect(html).not.toContain('信息流里别人的动态');
     expect(html).not.toContain('评论区内容');
-    expectImagesListed(html, result.article.inlineImages);
-  });
-
-  it('视频：播放器替换成高清封面信息卡，推荐 / 弹幕 / 评论一律不进快照', () => {
-    const doc = loadPage(`<!doctype html><html><head><meta charset="utf-8"><title>视频</title></head><body>
-      <div id="playerWrap"><div class="bpx-player-container">MSE 播放器</div></div>
-      <div class="right-container"><div id="reco_list">相关推荐视频</div></div>
-      <bili-comments><span>视频评论</span></bili-comments>
-      <div class="danmaku-wrap">弹幕栏</div>
-      </body></html>`);
-    const state = {
-      bvid: 'BV1xx411c7mD',
-      videoData: {
-        title: '一个视频标题',
-        pic: '//i0.hdslb.com/bfs/archive/cover.jpg@1600w_900h.webp',
-        owner: { name: '测试UP' },
-        duration: 372,
-        pubdate: 1735689600,
-        desc: '视频简介第一行\n第二行',
-        pages: [],
-      },
-      tags: [{ tag_name: '科普' }, { tag_name: '技术' }],
-    };
-    const result = renderBiliArticle(doc, 'https://www.bilibili.com/video/BV1xx411c7mD', 'video', state, true);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    const html = result.article.snapshotHtml ?? '';
-    expect(html).toContain('data-fullfold-snapshot-shell="1"');
-    expect(html).toContain('一个视频标题');
-    expect(html).toContain('测试UP');
-    expect(html).toContain('视频简介第一行');
-    expect(html).toContain('#科普');
-    expect(html).toContain('https://i0.hdslb.com/bfs/archive/cover.jpg');
-    expect(html).toContain('原视频');
-    expect(html).toContain('播放器');
-    expect(html).not.toContain('<video');
-    expect(html).not.toContain('bpx-player-container');
-    expect(html).not.toContain('相关推荐视频');
-    expect(html).not.toContain('视频评论');
-    expect(html).not.toContain('弹幕栏');
-    expect(result.article.inlineImages).toContain('https://i0.hdslb.com/bfs/archive/cover.jpg');
-    expectImagesListed(html, result.article.inlineImages);
-  });
-
-  it('番剧：封面 + 剧集标题 + 简介，链接回跳到 ep 规范地址', () => {
-    const doc = loadPage('<!doctype html><html><head><title>番剧</title></head><body><div class="video-info-container"></div></body></html>');
-    const state = {
-      epId: '777',
-      epInfo: { id: 777, long_title: '第一话', cover: '//i0.hdslb.com/bfs/bangumi/ep.jpg' },
-      mediaInfo: { title: '测试番剧', cover: '//i0.hdslb.com/bfs/bangumi/cover.jpg', evaluate: '番剧简介' },
-    };
-    const result = renderBiliArticle(doc, 'https://www.bilibili.com/bangumi/play/ep777', 'bangumi', state, false);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    const html = result.article.snapshotHtml ?? '';
-    expect(html).toContain('测试番剧');
-    expect(html).toContain('第一话');
-    expect(html).toContain('番剧简介');
-    expect(html).toContain('https://www.bilibili.com/bangumi/play/ep777');
-    expect(html).not.toContain('<video');
     expectImagesListed(html, result.article.inlineImages);
   });
 });
