@@ -25,6 +25,13 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::Instant;
 
+/// 检查器顶部预览图的显示条件：
+/// 内嵌详情工作区已经有大画布，检查器不再重复展示同一张图，把空间留给
+/// 色板、备注、标签与元数据；普通网格/列表选中素材时照常展示。
+pub(crate) fn show_inspector_preview(mode: Option<crate::PreviewMode>) -> bool {
+    mode != Some(crate::PreviewMode::Detail)
+}
+
 fn open_url_in_browser(url: &str) {
     let trimmed = url.trim();
     if trimmed.is_empty() {
@@ -372,7 +379,7 @@ impl AppView {
         let exif = exif.unwrap_or_default();
         let preview_thumb = self.thumb_for(&item.id, 1024);
 
-        // 预览图
+        // 预览图（详情工作区打开时不重复展示，检查器直接进入色板与元数据）
         let c0 = item
             .palette
             .first()
@@ -380,33 +387,35 @@ impl AppView {
             .unwrap_or(p.subtle);
         let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
         let preview_id = item.id.clone();
-        col = col.child(
-            div()
-                .id("insp:preview")
-                .relative()
-                .w_full()
-                .h(px(184.))
-                .rounded(px(crate::palette::RADIUS_CARD))
-                .bg(mix(c0, c1, 0.35))
-                .border_1()
-                .border_color(p.card_border)
-                .overflow_hidden()
-                .cursor_pointer()
-                .children(preview_thumb.map(|path| {
-                    img(path.as_path())
-                        .size_full()
-                        // 比外框小 1px：抗锯齿边缘不压住 border，圆角处不渗白边。
-                        .rounded(px(crate::palette::RADIUS_CARD - 1.0))
-                        .object_fit(ObjectFit::Contain)
-                        .image_cache(&self.image_cache)
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    if let Some(ix) = this.items.iter().position(|i| i.id == preview_id) {
-                        this.open_any(ix, window, cx);
-                        cx.notify();
-                    }
-                })),
-        );
+        if show_inspector_preview(self.overlay.as_ref().map(|ov| ov.mode)) {
+            col = col.child(
+                div()
+                    .id("insp:preview")
+                    .relative()
+                    .w_full()
+                    .h(px(184.))
+                    .rounded(px(crate::palette::RADIUS_CARD))
+                    .bg(mix(c0, c1, 0.35))
+                    .border_1()
+                    .border_color(p.card_border)
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .children(preview_thumb.map(|path| {
+                        img(path.as_path())
+                            .size_full()
+                            // 比外框小 1px：抗锯齿边缘不压住 border，圆角处不渗白边。
+                            .rounded(px(crate::palette::RADIUS_CARD - 1.0))
+                            .object_fit(ObjectFit::Contain)
+                            .image_cache(&self.image_cache)
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if let Some(ix) = this.items.iter().position(|i| i.id == preview_id) {
+                            this.open_any(ix, window, cx);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
 
         // 快捷输出栏（复制原图 / Finder 显示 / 外部打开 / 导出）
         {
@@ -1940,5 +1949,18 @@ mod tests {
         assert_eq!(image_author(Some("Jane Doe")), Some("Jane Doe"));
         assert_eq!(image_author(Some("   ")), None);
         assert_eq!(image_author(None), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn inspector_preview_is_hidden_only_in_embedded_detail() {
+        assert!(
+            !show_inspector_preview(Some(crate::PreviewMode::Detail)),
+            "详情工作区已有大画布，检查器不再重复预览图"
+        );
+        assert!(show_inspector_preview(None), "普通选中素材照常展示预览");
+        assert!(
+            show_inspector_preview(Some(crate::PreviewMode::QuickLook)),
+            "空格快看是浮层，检查器预览保持"
+        );
     }
 }

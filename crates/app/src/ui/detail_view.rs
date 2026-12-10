@@ -378,22 +378,10 @@ impl AppView {
                 this.toggle_inspector();
                 cx.notify();
             }));
-        let close_btn = self
-            .detail_icon_button("detail:close", IconName::X, false, false, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.close_preview();
-                cx.notify();
-            }));
 
-        let mut center_tools = h_flex()
-            .h(px(30.))
-            .px(px(3.))
-            .gap(px(2.))
-            .rounded(px(9.))
-            .bg(p.subtle)
-            .border_1()
-            .border_color(p.border)
-            .items_center();
+        // 顶栏工具统一为同一种裸按钮 + 悬停底色，分组之间只用 1px 细线分隔；
+        // 不再把中间一组包进灰色药丸、右侧缩放与检查器裸放。
+        let mut center_tools = h_flex().h(px(30.)).gap(px(2.)).items_center();
         if !is_video {
             center_tools = center_tools
                 .child(fit_btn)
@@ -444,8 +432,7 @@ impl AppView {
                             .child(zoom_in)
                             .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.divider))
                     })
-                    .child(inspector_btn)
-                    .child(close_btn),
+                    .child(inspector_btn),
             );
 
         let detail_h = self.viewport_h.max(300.0);
