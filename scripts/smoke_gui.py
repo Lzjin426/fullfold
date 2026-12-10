@@ -1679,12 +1679,10 @@ def run_real_scene(
 
             def panel_open(s: dict) -> bool:
                 panel = state_rect(s, "inspector_panel")
-                close = state_rect(s, "inspector_close")
                 return bool(
                     s.get("inspector_open")
                     and panel is not None
                     and panel[2] > 250.0
-                    and close is not None
                 )
 
             wait_state_where(state_path, proc, panel_open, 12.0, "信息面板展开完成")
@@ -1703,6 +1701,10 @@ def run_real_scene(
             close = state_rect(st, "inspector_close")
             reader = state_rect(st, "reader_pane")
             toggle_open = state_rect(st, "inspector_toggle")
+            check(
+                close is None,
+                "右侧信息栏顶栏只保留「信息」标题，不应再渲染圆圈 × 关闭按钮",
+            )
             check(reader is not None, "展开后 reader_pane 探针缺失")
             check(toggle_open is not None, "展开后 inspector_toggle 探针缺失")
             check(panel[1] <= 2.0, f"面板应贴顶（top={panel[1]}）")
@@ -1729,16 +1731,6 @@ def run_real_scene(
                 panel[1] <= toggle_open[1] <= panel[1] + 60.0,
                 "开关应与面板顶部同带（无跨栏割裂）",
             )
-            check(
-                panel[0] <= close[0] and close[0] + close[2] <= panel[0] + panel[2] + 1,
-                "关闭按钮应在面板内",
-            )
-            if IS_WIN:
-                # 右上角 × 与窗口控制按钮（最小化/最大化/关闭，宽 124 逻辑 px）保持规范间距。
-                check(
-                    close[0] + close[2] <= vw - 124.0 + 0.5,
-                    f"关闭按钮不得进入窗口控制区（close={close} vw={vw}）",
-                )
             # 文章信息栏精简：无封面不渲染预览灰框，且不显示图库专属色板区块。
             if not ids.get("start_article_has_cover"):
                 check(
@@ -1751,7 +1743,9 @@ def run_real_scene(
             )
             time.sleep(max(settle, 0.5))
             add_shot(out / f"{name}-open.png")
-            result["click_close"] = click_logical(win, close, scale)
+            # 真实鼠标再次点击顶栏 [|] 开关收合信息栏（不再依赖面板内圆圈 ×）。
+            check(toggle_open is not None, "展开后缺少可点击的 inspector_toggle")
+            result["click_toggle_close"] = click_logical(win, toggle_open, scale)
             park_mouse(win)
             wait_state_where(
                 state_path, proc, lambda s: s.get("inspector_open") is False, 12.0, "信息面板收起"
@@ -1782,7 +1776,7 @@ def run_real_scene(
                 "收起后阅读区应重新铺满窗口右缘",
             )
             result["panel_rect"] = panel
-            result["close_rect"] = close
+            result["toggle_open_rect"] = toggle_open
             result["final_state"] = {"inspector_open": st_after.get("inspector_open")}
 
         elif name == "16-switch-items-stability":

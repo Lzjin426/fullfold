@@ -107,14 +107,14 @@ impl AppView {
         }
 
         // —— 顶部栏 ——
+        // 只保留「信息」标题：开合统一由顶栏 [|] 开关（及 Ctrl/Cmd+I）承担，
+        // 右侧仅留 Windows 窗口控制三键的避让留白，不再放圆圈关闭按钮。
         {
             let header_title = if self.selection.len() > 1 {
                 format!("已选 {} 项", self.selection.len())
             } else {
                 "信息".to_string()
             };
-            let close_key = "insp:close";
-            let close_hover = self.hover_value(close_key);
             outer = outer.child(
                 h_flex()
                     .h(px(52.))
@@ -124,7 +124,6 @@ impl AppView {
                     })
                     .flex_shrink_0()
                     .items_center()
-                    .justify_between()
                     .child(
                         div()
                             .flex_1()
@@ -136,39 +135,7 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .child(header_title),
-                    )
-                    .child({
-                        let mut close_btn = div()
-                            .relative()
-                            .id(close_key)
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded(px(14.))
-                            .bg(mix(p.raised, p.hover, close_hover))
-                            .border_1()
-                            .border_color(p.border)
-                            .shadow(pill_shadow(p.is_dark))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .child(icon_el(IconName::X, 13., p.text_secondary))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("insp:close", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.set_inspector_open(false);
-                                cx.notify();
-                            }));
-                        #[cfg(feature = "devtools")]
-                        {
-                            close_btn = close_btn.child(crate::devtools::rect_probe(
-                                self.devtools_hub.rects.inspector_close.clone(),
-                            ));
-                        }
-                        close_btn
-                    }),
+                    ),
             );
         }
 

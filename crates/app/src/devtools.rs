@@ -22,7 +22,7 @@
 //! - 状态文件扩展 `counts` / `folders` / `reader_view` / `snapshot_state` /
 //!   `scale_factor` / `viewport` / `search` / `search_open` / `welcome_open` /
 //!   `welcome_can_cancel` / `rects`（逻辑 px 的 `inspector_toggle`、
-//!   `inspector_panel`、`inspector_close`、`sidebar_inbox_row`、`sidebar_title`、
+//!   `inspector_panel`、`sidebar_inbox_row`、`sidebar_title`、
 //!   `sidebar_add_btn`、`reader_header`、`reader_pane`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
@@ -52,7 +52,6 @@ pub(crate) type RectSlot = Rc<Cell<Option<[f32; 4]>>>;
 pub(crate) struct RectSlots {
     pub inspector_toggle: RectSlot,
     pub inspector_panel: RectSlot,
-    pub inspector_close: RectSlot,
     pub sidebar_inbox_row: RectSlot,
     /// 侧栏左上角图库名称文字节点；长库名应在此节点内省略截断。
     pub sidebar_title: RectSlot,
@@ -602,7 +601,6 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "rects": {
             "inspector_toggle": rect_json(&rects.inspector_toggle),
             "inspector_panel": rect_json(&rects.inspector_panel),
-            "inspector_close": rect_json(&rects.inspector_close),
             "sidebar_inbox_row": rect_json(&rects.sidebar_inbox_row),
             "sidebar_title": rect_json(&rects.sidebar_title),
             "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),

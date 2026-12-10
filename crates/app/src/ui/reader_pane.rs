@@ -1524,7 +1524,7 @@ impl AppView {
         );
 
         // 信息面板开关：紧邻「更多」，在归档与「更多」之间；窗口控制区避让由
-        // 顶栏统一的右侧留白（WINDOW_CONTROLS_W）保证。面板打开后由面板自带 × 关闭。
+        // 顶栏统一的右侧留白（WINDOW_CONTROLS_W）保证。再次点击本按钮收起面板。
         let inspector_open = !self.inspector_state.collapsed();
         let mut inspector_btn = self
             .reader_tool_btn(

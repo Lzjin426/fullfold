@@ -575,17 +575,14 @@ impl AppView {
             .child(drag);
 
         if can_cancel {
-            // 返回按钮绘制在拖拽区之上，右侧再避让窗口控制三键。
-            let right = if cfg!(target_os = "macos") {
-                46.0
-            } else {
-                crate::WINDOW_CONTROLS_W + 14.0
-            };
+            // 返回按钮绘制在拖拽区之上，贴右半屏内容左缘（左半屏 56% + 1px 分隔线 + 46px 内容留白），
+            // 彻底远离右上角窗口控制三键，也不影响顶部拖拽区与 Esc 关闭。
+            let left = (self.viewport_w * 0.56).max(0.0) + 1.0 + 46.0;
             root = root.child(
                 div()
                     .absolute()
                     .top(px(11.))
-                    .right(px(right))
+                    .left(px(left))
                     .child(self.onboarding_back_button(cx)),
             );
         }
