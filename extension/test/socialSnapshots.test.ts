@@ -150,6 +150,63 @@ describe('X 单帖离线快照', () => {
     expectImagesListed(html, page.article.inlineImages);
   });
 
+  it('作者头像不进入 inlineImages 与快照下载清单，正文与引用推配图不受影响', async () => {
+    const doc = xPage(`
+      <main>
+        <article data-testid="tweet">
+          <div data-testid="User-Name"><img src="https://pbs.twimg.com/profile_images/9/avatar_x96.jpg" alt=""><span>Alice</span><span>@alice</span></div>
+          <a href="/alice/status/100"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
+          <div data-testid="tweetText">一条带引用与配图的推文</div>
+          <div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/Body1?format=jpg&name=small" alt="正文配图"></div>
+          <div data-testid="quoteTweet" role="link">
+            <div data-testid="User-Name"><img src="https://pbs.twimg.com/profile_images/8/quote_avatar.jpg" alt=""><span>Bob</span><span>@bob</span></div>
+            <div data-testid="tweetText">被引用的推文</div>
+            <div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/Quote1?format=png&name=small" alt="引用配图"></div>
+          </div>
+        </article>
+      </main>`);
+    const page = await extractArticleFromLiveDocumentAsync(doc, fakeXWindow(X_URL), {
+      expandThread: false,
+    });
+    expect(page.ok).toBe(true);
+    if (!page.ok) return;
+    const inline = page.article.inlineImages;
+    expect(inline.some((url) => url.includes('profile_images'))).toBe(false);
+    expect(inline).toContain('https://pbs.twimg.com/media/Body1?format=jpg&name=orig');
+    expect(inline).toContain('https://pbs.twimg.com/media/Quote1?format=png&name=orig');
+    const html = page.article.snapshotHtml ?? '';
+    expect(html).not.toContain('profile_images');
+    expect(html).toContain('被引用的推文');
+    expectImagesListed(html, inline);
+  });
+
+  it('长文章读视图里的作者头像同样不进入下载清单', async () => {
+    const doc = xPage(`
+      <main>
+        <div data-testid="twitterArticleReadView">
+          <div data-testid="User-Name"><img src="https://pbs.twimg.com/profile_images/7/author.jpg" alt=""><span>Alice</span><span>@alice</span></div>
+          <h1 data-testid="twitter-article-title">长文标题</h1>
+          <div data-testid="longformRichTextComponent">
+            <div data-block="true"><span>长文正文</span></div>
+            <div data-block="true"><img src="https://pbs.twimg.com/media/Inner1?format=png&name=small" alt="插图"></div>
+          </div>
+        </div>
+      </main>`);
+    const page = await extractArticleFromLiveDocumentAsync(
+      doc,
+      fakeXWindow('https://x.com/alice/article/99'),
+      { expandThread: false },
+    );
+    expect(page.ok).toBe(true);
+    if (!page.ok) return;
+    expect(page.article.inlineImages.some((url) => url.includes('profile_images'))).toBe(false);
+    expect(page.article.inlineImages).toContain(
+      'https://pbs.twimg.com/media/Inner1?format=png&name=orig',
+    );
+    expect(page.article.snapshotHtml ?? '').not.toContain('profile_images');
+    expectImagesListed(page.article.snapshotHtml ?? '', page.article.inlineImages);
+  });
+
   it('跨域样式表读不到时保留 <link>，并带上浅/深色兜底排版', async () => {
     const doc = loadPage(`<!doctype html><html lang="zh"><head>
       <meta charset="utf-8"><title>样式兜底</title>

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  articleImages,
   biliPageKind,
+  biliPublishedAt,
   biliVideoId,
   cleanBiliImage,
   formatClock,
@@ -9,6 +11,7 @@ import {
   renderBiliArticle,
 } from '../src/lib/sites/bilibili';
 import { bilibiliSiteAdapter } from '../src/lib/sites/bilibili';
+import { readMainWorldState } from '../src/lib/sites/mainWorld';
 
 const VIDEO_URL = 'https://www.bilibili.com/video/BV1xx411c7mD?spm_id_from=333.999';
 
@@ -202,5 +205,104 @@ describe('哔哩哔哩档位 A', () => {
     expect(biliPageKind('https://t.bilibili.com/123')).toBe('opus');
     expect(biliPageKind('https://www.bilibili.com/opus/123')).toBe('opus');
     expect(bilibiliSiteAdapter.probe(document, VIDEO_URL, videoState())?.mediaTimestampSec).toBe(323);
+  });
+});
+
+describe('B 站专栏 / 动态真页保真回归', () => {
+  const OPUS_URL = 'https://www.bilibili.com/opus/1270745157787975716';
+  const OPUS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>阿戈尔一图流</title></head><body>
+    <div class="opus-detail">
+      <div class="opus-module-top"><div class="opus-module-top__album__cover">
+        <img src="//i0.hdslb.com/bfs/new_dyn/cover.jpg@1416w_798h_1c">
+      </div></div>
+      <div class="opus-module-title"><span class="opus-module-title__text">阿戈尔一图流</span></div>
+      <div class="opus-module-author">
+        <div class="opus-module-author__avatar"><div class="b-img">
+          <img src="//i0.hdslb.com/bfs/face/member/noface.jpg@96w_96h_1c" class="b-img__inner">
+        </div></div>
+        <div class="opus-module-author__name">逍遥闲庭</div>
+        <div class="opus-module-author__pub">
+          <div class="opus-module-author__pub__text">2026年11月15日 09:40</div>
+        </div>
+      </div>
+      <div class="opus-module-content">
+        <p>第一段：先放一张站位图。</p>
+        <div class="opus-para-pic"><div class="bili-dyn-pic__img">
+          <img src="//i0.hdslb.com/bfs/new_dyn/first.jpg@1192w">
+        </div></div>
+        <p>第二段：下面是干员配置。</p>
+        <div class="opus-para-pic"><div class="bili-dyn-pic__img">
+          <img data-src="//i0.hdslb.com/bfs/new_dyn/second.jpg@1192w">
+        </div></div>
+        <p>第三段：结尾补充。</p>
+      </div>
+    </div></body></html>`;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('配图按 DOM 顺序与正文段落交错，不再整块堆到文末', () => {
+    document.body.innerHTML = OPUS_HTML;
+    const result = renderBiliArticle(document, OPUS_URL, 'opus', null, true);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const md = result.article.markdown;
+    expect(md.indexOf('第一段')).toBeGreaterThanOrEqual(0);
+    expect(md.indexOf('第一段')).toBeLessThan(md.indexOf('first.jpg'));
+    expect(md.indexOf('first.jpg')).toBeLessThan(md.indexOf('第二段'));
+    expect(md.indexOf('第二段')).toBeLessThan(md.indexOf('second.jpg'));
+    expect(md.indexOf('second.jpg')).toBeLessThan(md.indexOf('第三段'));
+    expect(result.article.inlineImages).toContain('https://i0.hdslb.com/bfs/new_dyn/first.jpg');
+    expect(result.article.inlineImages).toContain('https://i0.hdslb.com/bfs/new_dyn/second.jpg');
+  });
+
+  it('UP 主头像与挂件不进入正文配图、inlineImages 与快照下载清单', async () => {
+    document.body.innerHTML = OPUS_HTML;
+    const result = renderBiliArticle(document, OPUS_URL, 'opus', null, true);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.inlineImages.some((url) => url.includes('/bfs/face/'))).toBe(false);
+    expect(result.article.markdown).not.toContain('noface');
+    expect(result.article.snapshotHtml).not.toContain('/bfs/face/');
+    expect(articleImages(document, 'opus').some((url) => url.includes('/bfs/face/'))).toBe(false);
+    const collected = await bilibiliSiteAdapter.collectImages?.(document, window, OPUS_URL, {});
+    expect(collected?.images.some((image) => image.url.includes('/bfs/face/'))).toBe(false);
+    expect(collected?.images.map((image) => image.url)).toContain(
+      'https://i0.hdslb.com/bfs/new_dyn/first.jpg',
+    );
+  });
+
+  it('从 opus 作者模块的中文日期提取 published_at', () => {
+    document.body.innerHTML = OPUS_HTML;
+    const result = renderBiliArticle(document, OPUS_URL, 'opus', null, true);
+    expect(result.ok && result.article.published_at).toBe('2026-11-15');
+    expect(biliPublishedAt(document)).toBe('2026-11-15');
+  });
+
+  it('页面没有日期文本时用主世界 pub_ts 兜底，并开启主世界采样', () => {
+    document.body.innerHTML =
+      '<div class="opus-detail"><div class="opus-module-content"><p>只有正文</p></div></div>';
+    expect(bilibiliSiteAdapter.needsMainWorldState?.(OPUS_URL)).toBe(true);
+    const result = renderBiliArticle(document, OPUS_URL, 'opus', { opusPubTs: 1794706813 }, true);
+    expect(result.ok && result.article.published_at).toBe('2026-11-15');
+  });
+
+  it('readMainWorldState 从 __INITIAL_STATE__ 读出 opus 发布时间戳', () => {
+    const win = window as unknown as Record<string, unknown>;
+    win.__INITIAL_STATE__ = {
+      detail: {
+        modules: [
+          { module_type: 'MODULE_TYPE_TITLE', module_title: { text: '标题' } },
+          { module_type: 'MODULE_TYPE_AUTHOR', module_author: { pub_ts: '1794706813' } },
+        ],
+      },
+    };
+    try {
+      const state = readMainWorldState('bilibili');
+      expect(state?.opusPubTs).toBe('1794706813');
+    } finally {
+      delete win.__INITIAL_STATE__;
+    }
   });
 });

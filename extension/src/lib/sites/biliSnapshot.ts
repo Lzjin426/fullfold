@@ -104,10 +104,27 @@ function replaceEmbeddedBiliVideos(clone: Document, base: string): void {
   }
 }
 
+/**
+ * UP 主头像、头像挂件与装饰图标不是正文配图：从快照里一并剔除，
+ * 避免它们被当作正文图进入下载清单（`/bfs/face/` 是头像专用目录）。
+ */
+function removeAuthorDecorations(clone: Document): void {
+  for (const img of Array.from(clone.querySelectorAll('img'))) {
+    const raw = `${img.getAttribute('src') ?? ''} ${img.getAttribute('data-src') ?? ''}`;
+    if (
+      img.closest('.opus-module-author, .bili-avatar, .up-info, .avatar, .bili-dyn-item__avatar') ||
+      /\/bfs\/face\//i.test(raw)
+    ) {
+      img.remove();
+    }
+  }
+}
+
 /** 专栏 / 动态的就地净化，交给 `buildSnapshotDocument` 的 sanitize 钩子调用。 */
 export function sanitizeBiliSnapshot(clone: Document, base: string): void {
   removeSnapshotNodes(clone, BILI_SNAPSHOT_NOISE);
   keepSingleDynamicItem(clone);
+  removeAuthorDecorations(clone);
   // 顶栏被删后页面顶部常留一条空白占位，影响阅读。
   for (const spacer of Array.from(clone.querySelectorAll('.bili-header__spacer, .header-spacer'))) {
     spacer.remove();

@@ -254,6 +254,74 @@ describe('公众号长文提取', () => {
   });
 });
 
+describe('普通长文带图片清单（真页回归：不得误判小绿书）', () => {
+  const URL = 'https://mp.weixin.qq.com/s/NormalLongWithPictureList';
+  const paragraphs = Array.from(
+    { length: 6 },
+    (_, index) =>
+      `<p>第 ${index + 1} 段：这是一篇普通公众号长文的正文，页面数据里同样会带 picture_page_info_list 用于相册预览，但它不是小绿书图片帖，必须完整提取全文并生成离线快照。</p>`,
+  ).join('');
+  const HTML = `<!doctype html><html><head><meta charset="utf-8">
+    <title>普通长文 - 微信公众平台</title>
+    <meta property="og:title" content="普通长文">
+    <meta name="author" content="张三">
+    <meta property="og:image" content="https://mmbiz.qpic.cn/mmbiz_jpg/cover/0?wx_fmt=jpeg">
+  </head><body>
+  <div id="img-content"><div id="js_article">
+    <h1 id="activity-name">普通长文</h1>
+    <span id="js_name">测试公众号</span>
+    <em id="publish_time">2026-12-01 10:20</em>
+    <div id="js_content">
+      ${paragraphs}
+      <p><img data-src="https://mmbiz.qpic.cn/mmbiz_jpg/body/640?wx_fmt=jpeg&amp;tp=webp" src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E"></p>
+      <p>最后一段：全文到这里结束。</p>
+    </div>
+  </div></div></body></html>`;
+
+  const WORLD = {
+    item_show_type: '0',
+    msg_title: '普通长文',
+    msg_desc: '一句很短的摘要，不能当正文。',
+    nickname: '测试公众号',
+    msg_link: URL,
+    picture_page_info_list: [{ cdn_url: 'https://mmbiz.qpic.cn/mmbiz_jpg/preview/0?wx_fmt=jpeg' }],
+  };
+
+  beforeEach(() => {
+    writePage(HTML);
+  });
+
+  it('item_show_type=0 且有长正文时按长文识别，不因图片清单判成图片帖', () => {
+    expect(wechatPageKind(document, WORLD)).toBe('article');
+    const probe = wechatSiteAdapter.probe(document, URL, WORLD);
+    expect(probe?.pageKind).toBe('article');
+    expect(probe?.badgeText).toContain('长文');
+  });
+
+  it('完整提取全文并生成离线快照，正文不再被截断', async () => {
+    const result = await wechatSiteAdapter.extractArticle(document, window, URL, { mainWorld: WORLD });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const article = result.article;
+    expect(article.markdown).toContain('第 1 段');
+    expect(article.markdown).toContain('第 6 段');
+    expect(article.markdown).toContain('最后一段：全文到这里结束。');
+    expect(article.markdown.length).toBeGreaterThan(400);
+    expect(article.snapshotHtml).toContain('data-fullfold-wechat');
+    expect(article.snapshotHtml).toContain('id="js_content"');
+    // 页面数据里的相册预览图不是正文配图
+    expect(article.markdown).not.toContain('mmbiz_jpg/preview');
+    expect(article.markdown).toContain('mmbiz_jpg/body/640?wx_fmt=jpeg');
+  });
+
+  it('只有类型缺失时才允许图片清单兜底；短图文仍按图片帖处理', () => {
+    writePage('<!doctype html><html><body><div id="js_content"><p>短短一句</p></div></body></html>');
+    expect(wechatPageKind(document, { ...WORLD, item_show_type: null })).toBe('picture');
+    // 明确是普通图文（"0"）且没有长正文：也不凭图片清单改判
+    expect(wechatPageKind(document, WORLD)).toBe('article');
+  });
+});
+
 describe('公众号整页快照', () => {
   it('解除隐藏、占位图回退 data-src、剔除底部杂项', () => {
     writePage(LONG_HTML);

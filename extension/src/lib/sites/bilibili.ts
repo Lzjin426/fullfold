@@ -119,6 +119,50 @@ function unixDate(value: unknown): string | null {
   return new Date(sec * 1000).toISOString().slice(0, 10);
 }
 
+/** `2026年11月15日 09:40` / `2026-11-15` / ISO 时间串 → `YYYY-MM-DD`。 */
+function normalizeBiliDate(raw: string): string | null {
+  const match = raw.match(/(\d{4})\s*(?:[-/.]|年)\s*(\d{1,2})\s*(?:[-/.]|月)\s*(\d{1,2})\s*日?/);
+  if (!match) return null;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * 发布日期：优先页面上显示的日期文本（opus 作者模块等），主世界时间戳兜底。
+ * 新 opus 布局把日期放在 `.opus-module-author__pub__text`，且用「年月日」中文格式。
+ */
+export function biliPublishedAt(
+  doc: Document,
+  mainWorld?: Record<string, unknown> | null,
+): string | null {
+  for (const selector of [
+    '.opus-module-author__pub__text',
+    '.opus-module-author__pubdate',
+    '.opus-module-author__pub',
+    '.pubdate-ip-text',
+    '.pubdate',
+    '.publish-text',
+    '.read-info-pubdate',
+  ]) {
+    const date = normalizeBiliDate(textOf(doc.querySelector(selector)));
+    if (date) return date;
+  }
+  // 模板类名会变：只在作者信息区整块文本里再找一次中文日期，避免标题里的日期被误当成发布时间。
+  for (const selector of ['.opus-module-author', '.opus-module-info', '.read-info']) {
+    const date = normalizeBiliDate(textOf(doc.querySelector(selector)));
+    if (date) return date;
+  }
+  const metaDate = normalizeBiliDate(
+    doc
+      .querySelector('meta[property="article:published_time"], meta[itemprop="datePublished"]')
+      ?.getAttribute('content') ?? '',
+  );
+  if (metaDate) return metaDate;
+  return unixDate(mainWorld?.opusPubTs ?? mainWorld?.readPubTs);
+}
+
 function textOf(el: Element | null): string {
   return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
@@ -187,7 +231,12 @@ function parseChapters(doc: Document, desc: string): Array<{ time: string; label
   return chapters;
 }
 
-function domMeta(doc: Document, url: string, kind: BiliPageKind): BiliMeta | null {
+function domMeta(
+  doc: Document,
+  url: string,
+  kind: BiliPageKind,
+  mainWorld?: Record<string, unknown> | null,
+): BiliMeta | null {
   const scope =
     kind === 'column'
       ? doc.querySelector('#read-article-holder, .article-content')
@@ -217,8 +266,6 @@ function domMeta(doc: Document, url: string, kind: BiliPageKind): BiliMeta | nul
     doc.querySelector('meta[property="og:image"]')?.getAttribute('content')?.trim() ||
     (doc.querySelector('.video-cover img, .bili-album__preview__picture__img') as HTMLImageElement | null)?.src ||
     null;
-  const pubText = textOf(doc.querySelector('.pubdate-ip-text, .pubdate, .opus-module-author__pubdate'));
-  const dateMatch = pubText.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   return {
     kind,
     title,
@@ -226,7 +273,7 @@ function domMeta(doc: Document, url: string, kind: BiliPageKind): BiliMeta | nul
     author,
     coAuthors: authorNames.slice(1),
     duration: textOf(doc.querySelector('.bpx-player-ctrl-time-duration, .duration')) || '',
-    publishedAt: dateMatch ? `${dateMatch[1]}-${dateMatch[2].padStart(2, '0')}-${dateMatch[3].padStart(2, '0')}` : null,
+    publishedAt: biliPublishedAt(doc, mainWorld),
     desc,
     pages: [],
     chapters: parseChapters(doc, desc),
@@ -343,7 +390,7 @@ export function parseBiliMeta(
     const fromState = metaFromState(mainWorld, doc, url, kind);
     if (fromState) return fromState;
   }
-  return domMeta(doc, url, kind);
+  return domMeta(doc, url, kind, mainWorld);
 }
 
 function renderVideoCard(meta: BiliMeta, url: string, saveTimestamp: boolean): ExtractedArticle {
@@ -416,22 +463,34 @@ function articleScope(doc: Document, kind: BiliPageKind): Element | null {
   return doc.querySelector('.opus-detail, .opus-module-content, .bili-rich-text');
 }
 
+/** 正文配图：头像、挂件、表情、评论与过小的装饰图一律不算。 */
+function articleImageUrl(img: Element): string | null {
+  if (
+    img.closest(
+      `.avatar, .bili-avatar, .up-info, .opus-module-author, .bili-dyn-item__avatar, ${BILI_EXCLUDED}`,
+    )
+  ) {
+    return null;
+  }
+  const raw =
+    img.getAttribute('data-src') ||
+    (img as HTMLImageElement).currentSrc ||
+    img.getAttribute('src') ||
+    '';
+  // `/bfs/face/` 是 B 站头像专用目录：opus 布局的头像类名对不上 `.avatar` 也能拦住。
+  if (!raw || /avatar|emoji|\/bfs\/face\//i.test(raw)) return null;
+  const width = Number(img.getAttribute('width') ?? 0);
+  if (width && width < 120) return null;
+  return cleanBiliImage(raw);
+}
+
 export function articleImages(doc: Document, kind: BiliPageKind): string[] {
   const scope = articleScope(doc, kind);
   if (!scope) return [];
   const out: string[] = [];
   for (const img of Array.from(scope.querySelectorAll('img'))) {
-    if (img.closest(`.avatar, .up-info, ${BILI_EXCLUDED}`)) continue;
-    const raw =
-      img.getAttribute('data-src') ||
-      (img as HTMLImageElement).currentSrc ||
-      img.getAttribute('src') ||
-      '';
-    if (!raw || /avatar|emoji/i.test(raw)) continue;
-    const width = Number(img.getAttribute('width') ?? 0);
-    if (width && width < 120) continue;
-    const clean = cleanBiliImage(raw);
-    if (clean && !out.includes(clean)) out.push(clean);
+    const url = articleImageUrl(img);
+    if (url && !out.includes(url)) out.push(url);
   }
   return out;
 }
@@ -451,43 +510,101 @@ function plainTextBlocks(scope: Element): string[] {
     .filter(Boolean);
 }
 
-function blocksToMarkdown(scope: Element): string {
-  const lines: string[] = [];
-  for (const node of Array.from(scope.querySelectorAll('h1, h2, h3, p, blockquote, li'))) {
-    if (node.closest(BILI_EXCLUDED)) continue;
-    if (node.closest('figure')) continue;
-    const tag = node.tagName.toLowerCase();
-    // blockquote/li 的文本已由外层节点整体输出，内部 p/li 再输出会重复两遍。
-    if (node.parentElement?.closest('blockquote, li')) continue;
-    const text = textOf(node);
-    if (!text) continue;
-    if (tag === 'h1') lines.push(`# ${text}`, '');
-    else if (tag === 'h2') lines.push(`## ${text}`, '');
-    else if (tag === 'h3') lines.push(`### ${text}`, '');
-    else if (tag === 'li') lines.push(`- ${text}`);
-    else if (tag === 'blockquote') lines.push(`> ${text}`, '');
-    else lines.push(text, '');
-  }
-  if (lines.length === 0) lines.push(...plainTextBlocks(scope));
-  return lines.join('\n').trim();
+function isTextBlock(el: Element): boolean {
+  return /^(?:h1|h2|h3|p|blockquote|li)$/i.test(el.tagName);
 }
 
-function renderArticlePage(doc: Document, url: string, kind: BiliPageKind): ExtractedArticle | null {
+function textBlockMarkdown(el: Element): string {
+  const text = textOf(el);
+  if (!text) return '';
+  switch (el.tagName.toLowerCase()) {
+    case 'h1':
+      return `# ${text}`;
+    case 'h2':
+      return `## ${text}`;
+    case 'h3':
+      return `### ${text}`;
+    // blockquote/li 的文本已由外层节点整体输出，内部 p/li 不能重复。
+    case 'li':
+      return `- ${text}`;
+    case 'blockquote':
+      return `> ${text}`;
+    default:
+      return text;
+  }
+}
+
+/**
+ * 按 DOM 原始顺序输出正文与配图：段落、标题、引用、列表与图片交错，
+ * 不再把所有配图抽出来堆到文末，图文对应关系不丢。
+ */
+function articleMarkdown(scope: Element): { markdown: string; images: string[] } {
+  const blocks: string[] = [];
+  const images: string[] = [];
+  let textBlocks = 0;
+  const pushImage = (img: Element): void => {
+    const url = articleImageUrl(img);
+    if (!url || images.includes(url)) return;
+    images.push(url);
+    blocks.push(`![](${url})`);
+  };
+  const visit = (root: Element): void => {
+    for (const child of Array.from(root.children)) {
+      if (child.closest(BILI_EXCLUDED)) continue;
+      const tag = child.tagName.toLowerCase();
+      if (tag === 'img') {
+        pushImage(child);
+        continue;
+      }
+      // figure 里的说明文字保持原样丢弃，只取图片本身（与原行为一致）。
+      if (tag === 'figure') {
+        for (const img of Array.from(child.querySelectorAll('img'))) pushImage(img);
+        continue;
+      }
+      if (isTextBlock(child)) {
+        const block = textBlockMarkdown(child);
+        if (block) {
+          blocks.push(block);
+          textBlocks += 1;
+        }
+        // 段落里内嵌的图紧跟在这一段之后。
+        for (const img of Array.from(child.querySelectorAll('img'))) pushImage(img);
+        continue;
+      }
+      visit(child);
+    }
+  };
+  visit(scope);
+  // 老动态/opus 正文可能整体是 div + <br>，没有 p/li 可抓；此时按可见行兜底，
+  // 图片无法可靠定位，仍按收集顺序排在文字后面。
+  if (textBlocks === 0) {
+    return {
+      markdown: [plainTextBlocks(scope).join('\n'), ...blocks].filter(Boolean).join('\n\n').trim(),
+      images,
+    };
+  }
+  return { markdown: blocks.join('\n\n').trim(), images };
+}
+
+function renderArticlePage(
+  doc: Document,
+  url: string,
+  kind: BiliPageKind,
+  mainWorld?: Record<string, unknown> | null,
+): ExtractedArticle | null {
   const scope = articleScope(doc, kind);
   if (!scope) return null;
   const title =
     textOf(doc.querySelector('.opus-module-title, .title-container h1, h1.article-title, h1')) || doc.title;
   const author = textOf(doc.querySelector('.opus-module-author__name, .up-name, .author-name')) || null;
-  const body = blocksToMarkdown(scope);
-  const images = articleImages(doc, kind);
-  const parts = [body, ...images.map((image) => `![](${image})`)].filter(Boolean);
-  const markdown = parts.join('\n\n').trim();
+  const { markdown, images } = articleMarkdown(scope);
   if (!markdown) return null;
+  const excerpt = markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   return {
     title,
     author,
-    published_at: null,
-    excerpt: body.slice(0, 120) || null,
+    published_at: biliPublishedAt(doc, mainWorld),
+    excerpt: excerpt.slice(0, 120) || null,
     site: 'bilibili.com',
     cover: images[0] ?? null,
     markdown,
@@ -517,7 +634,7 @@ export function renderBiliArticle(
     return article;
   };
   if (kind === 'column' || kind === 'opus') {
-    const article = renderArticlePage(doc, url, kind);
+    const article = renderArticlePage(doc, url, kind, mainWorld);
     if (!article) return { ok: false, error: '没有找到正文，请等待页面加载完成后再保存。' };
     return { ok: true, article: attachSnapshot(article, null) };
   }
@@ -534,7 +651,8 @@ export const bilibiliSiteAdapter: SiteAdapter = {
   matchUrl: (url) => biliPageKind(url) !== null,
   needsMainWorldState: (url) => {
     const kind = biliPageKind(url);
-    return kind === 'video' || kind === 'bangumi';
+    // 视频/番剧取播放进度；专栏/动态取作者模块的发布时间戳。
+    return kind === 'video' || kind === 'bangumi' || kind === 'column' || kind === 'opus';
   },
   probe: (doc, url, mainWorld): SiteProbeResult | null => {
     const kind = biliPageKind(url);

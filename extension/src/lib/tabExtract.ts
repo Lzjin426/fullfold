@@ -54,7 +54,7 @@ async function injectExtractor(tabId: number): Promise<void> {
   });
 }
 
-/** 按需读取主世界只读状态：只有小红书笔记 / B 站视频番剧才执行，其余零开销。 */
+/** 按需读取主世界只读状态：只有小红书笔记 / B 站（视频、番剧、专栏、动态）才执行，其余零开销。 */
 export async function readSiteMainWorld(
   tabId: number,
   tabUrl: string,

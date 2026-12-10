@@ -68,6 +68,22 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
       } catch {
         currentTime = null;
       }
+      // 专栏/动态的发布时间只在 SPA 状态里（`detail.modules` 的 MODULE_TYPE_AUTHOR），
+      // 只读一个秒级时间戳，绝不把整棵状态树克隆给隔离世界。
+      let opusPubTs: unknown = null;
+      const modules = (state?.detail as AnyRecord | undefined)?.modules;
+      if (Array.isArray(modules)) {
+        for (const module of modules) {
+          const author = (module as AnyRecord | undefined)?.module_author as AnyRecord | undefined;
+          if (author?.pub_ts) {
+            opusPubTs = author.pub_ts;
+            break;
+          }
+        }
+      }
+      // 老版专栏页把发布时间挂在 readInfo.publish_time。
+      const readInfo = state?.readInfo as AnyRecord | undefined;
+      const readPubTs = readInfo?.publish_time ?? readInfo?.publish_time_text ?? null;
       return clone({
         bvid: state?.bvid ?? null,
         epId: state?.epId ?? (state?.epInfo as AnyRecord | undefined)?.id ?? null,
@@ -76,6 +92,8 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
         mediaInfo: state?.mediaInfo ?? null,
         tags: state?.tags ?? null,
         currentTime,
+        opusPubTs,
+        readPubTs,
       }) as AnyRecord | null;
     }
   } catch {

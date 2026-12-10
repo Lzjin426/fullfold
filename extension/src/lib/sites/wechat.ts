@@ -372,7 +372,14 @@ function domPictureImages(doc: Document, pageUrl: string): string[] {
   return dedupe(out);
 }
 
-/** 小绿书判定：`item_show_type === 8`、主世界轮播列表、`#js_image_content` 或纯图片 swiper。 */
+/**
+ * 小绿书判定：只认明确信号，绝不因为「页面数据里带图片清单」就把长文误判成图片帖。
+ *
+ * - `item_show_type === 8`（小绿书明确类型）或 `#js_image_content` 图集 → 图片帖；
+ * - `#js_content` 有实质长正文（≥ 200 字）→ 一律按普通长文完整提取；
+ * - 普通公众号长文同样会带 `picture_page_info_list`（相册/配图预览），因此主世界轮播
+ *   列表只在「类型缺失且没有长正文」时兜底；明确是普通图文（如 `"0"`）不据此改判。
+ */
 export function wechatPageKind(
   doc: Document,
   mainWorld?: Record<string, unknown> | null,
@@ -380,11 +387,12 @@ export function wechatPageKind(
   const world = asRecord(mainWorld);
   const showType = String(world?.item_show_type ?? '').trim();
   if (showType === '8') return 'picture';
-  if (pictureList(mainWorld).length > 0) return 'picture';
   if (doc.querySelector('#js_image_content')) return 'picture';
-  const slides = doc.querySelectorAll('#js_content .swiper_item, #js_content .swiper-slide');
   const bodyText = textOf(doc.querySelector('#js_content'));
-  if (slides.length >= 2 && bodyText.length < 200) return 'picture';
+  if (bodyText.length >= 200) return 'article';
+  if (!showType && pictureList(mainWorld).length > 0) return 'picture';
+  const slides = doc.querySelectorAll('#js_content .swiper_item, #js_content .swiper-slide');
+  if (slides.length >= 2) return 'picture';
   return 'article';
 }
 

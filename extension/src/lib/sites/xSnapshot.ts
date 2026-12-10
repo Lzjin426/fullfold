@@ -82,11 +82,15 @@ const X_SLICE_SELECTORS = [
 /** 播放器容器：X 用 videoPlayer 包 videoComponent，取最外层替换一次即可。 */
 const X_VIDEO_SELECTORS = '[data-testid="videoPlayer"], [data-testid="videoComponent"]';
 
-/** X 的表情图是独立 SVG 资源，离线展示不需要，也不该占用 200 张下载名额。 */
-function dropEmojiImages(root: ParentNode): void {
+/**
+ * X 的头像（`profile_images`）与表情图是页面装饰，不是正文配图：
+ * 一律从快照切片里剔除，避免进入 `inlineImages` 与下载清单。
+ * 正文真实配图（`/media/`）、视频封面（`*_video_thumb`）与卡片图（`/card_img/`）不受影响。
+ */
+function dropNonContentImages(root: ParentNode): void {
   for (const img of Array.from(root.querySelectorAll('img'))) {
-    const src = img.getAttribute('src') ?? '';
-    if (/\/emoji\//i.test(src)) img.remove();
+    const src = `${img.getAttribute('src') ?? ''} ${img.getAttribute('data-src') ?? ''}`;
+    if (/\/profile_images\//i.test(src) || /\/emoji\//i.test(src)) img.remove();
   }
 }
 
@@ -176,7 +180,7 @@ export function captureXTweetSlice(article: Element, baseUrl: string): XTweetSli
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
   replaceVideoPlayers(clone, baseUrl, tweetStatusUrl(article, tweet, baseUrl));
   dropEmptyActionGroups(clone);
-  dropEmojiImages(clone);
+  dropNonContentImages(clone);
   upgradeXBackgrounds(clone, baseUrl);
   absolutizeSnapshotImages(clone, baseUrl, upgradeXImageUrl);
   absolutizeAnchors(clone, baseUrl);
@@ -205,7 +209,7 @@ export function captureXArticleSlice(doc: Document, baseUrl: string): string | n
   const clone = scope.cloneNode(true) as Element;
   removeSnapshotNodes(clone, X_SLICE_SELECTORS);
   replaceVideoPlayers(clone, baseUrl, baseUrl);
-  dropEmojiImages(clone);
+  dropNonContentImages(clone);
   upgradeXBackgrounds(clone, baseUrl);
   absolutizeSnapshotImages(clone, baseUrl, upgradeXImageUrl);
   absolutizeAnchors(clone, baseUrl);
