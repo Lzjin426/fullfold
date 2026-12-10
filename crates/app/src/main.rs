@@ -2323,14 +2323,22 @@ impl AppView {
                     }
                     let mut sync_hl = false;
                     if let Some(clip) = &mut self.clip_reader {
-                        if clip.id == id {
+                        // 以「正在展示的条目」为准，而不是目标 id：切条目期间
+                        // clip.item 仍是上一篇，补丁回包不能提前把它换成新条目。
+                        if clip.item.as_ref().is_some_and(|i| i.id == id) {
                             let prev_hl = clip
                                 .item
                                 .as_ref()
                                 .map(|i| i.highlights.clone())
                                 .unwrap_or_default();
                             sync_hl = prev_hl != item.highlights;
-                            clip.item = Some(item.clone());
+                            let mut next = item.clone();
+                            // 阅读器会把正文里的远程图片补记进 failed_images；
+                            // 回包只带核心层数据，这里重新补一次，避免提示条闪没。
+                            if let Some(md) = clip.markdown.as_deref() {
+                                ui::reader_pane::record_remote_images(&mut next.failed_images, md);
+                            }
+                            clip.item = Some(next);
                         }
                     }
                     if sync_hl {
@@ -2955,8 +2963,8 @@ impl AppView {
             }
         }
         if let Some(clip) = &mut self.clip_reader {
-            if ids.contains(&clip.id) {
-                if let Some(it) = &mut clip.item {
+            if let Some(it) = &mut clip.item {
+                if ids.contains(&it.id) {
                     it.favorite = next;
                 }
             }
@@ -3000,8 +3008,8 @@ impl AppView {
             }
         }
         if let Some(clip) = &mut self.clip_reader {
-            if ids.contains(&clip.id) {
-                if let Some(it) = &mut clip.item {
+            if let Some(it) = &mut clip.item {
+                if ids.contains(&it.id) {
                     it.read = read;
                 }
             }
@@ -5185,7 +5193,11 @@ impl AppView {
             .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
             .unwrap_or(false);
         let item = clip.and_then(|c| c.item.as_ref());
-        let loading = clip.map(|c| c.loading).unwrap_or(true);
+        // 切条目期间会保留上一篇的展示：只要还有可展示内容，就不能因为 loading
+        // 把内嵌快照藏掉，否则旧快照会闪一帧空白。
+        let loading = clip
+            .map(|c| c.loading && c.item.is_none())
+            .unwrap_or(true);
         let has_error = clip.map(|c| c.error.is_some()).unwrap_or(false);
         let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
         let is_article = item

@@ -287,18 +287,90 @@ impl AppView {
         }
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
         self.hover_intent.reset();
-        let prev_anno = self
-            .clip_reader
-            .as_ref()
-            .map(|c| c.annotations_open)
-            .unwrap_or(false);
-        // 切文章前把上一篇文章的正文首帧 / 大图纹理交还给有界缓存释放。
-        self.queue_reader_image_releases();
-        let mut next = ClipReaderState::loading(id.clone());
-        next.annotations_open = prev_anno;
-        self.clip_reader = Some(next);
+        // 关键：切换期间不丢弃上一篇已加载的内容。旧 item / 正文 / 顶栏 / 底部归类栏
+        // 原样留在屏幕上，等新条目数据（含图片预处理）就绪后一次性原子替换；
+        // 否则底部 38px 归类栏会消失再出现、顶栏「打开原文」也会闪断导致相邻按钮横移。
+        match &mut self.clip_reader {
+            Some(clip) => {
+                clip.id = id.clone();
+                clip.loading = true;
+                clip.error = None;
+                // 只清掉属于上一篇的临时编辑态；展示用字段（item/markdown/tv_state/
+                // dir/snapshot/image_overrides/view_mode）全部保留。
+                clip.tag_input = None;
+                clip.editing_hl = None;
+                clip.hl_history = HighlightHistory::default();
+                clip.bottom_folder_open = false;
+                clip.pending_sel = None;
+                clip.sel_popover_pos = None;
+                clip.active_hl_color = "yellow".to_string();
+            }
+            None => {
+                self.clip_reader = Some(ClipReaderState::loading(id.clone()));
+            }
+        }
         self.bg.send(Job::ArticleFull(id.clone()));
         let _ = self.original_for_preview(&id);
+    }
+
+    /// 新条目（含正文与图片映射）就绪后，一次性替换当前展示内容。
+    ///
+    /// 返回 `false` 表示结果已过期（用户已切到别的条目），调用方直接丢弃。
+    /// 旧正文的图片纹理只在这一刻交还有界缓存——切条目时就释放会让保留展示的
+    /// 上一篇正文瞬间变空白。
+    fn commit_reader_article(
+        &mut self,
+        id: ItemId,
+        item: Item,
+        dir: Option<PathBuf>,
+        snapshot: Option<PathBuf>,
+        markdown: Option<String>,
+        image_overrides: HashMap<String, PathBuf>,
+        error: Option<String>,
+    ) -> bool {
+        if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
+            return false;
+        }
+        self.queue_reader_image_releases();
+        let Some(clip) = self.clip_reader.as_mut() else {
+            return false;
+        };
+        clip.item = Some(item);
+        clip.dir = dir;
+        clip.snapshot = snapshot;
+        clip.markdown = markdown;
+        clip.image_overrides = image_overrides;
+        clip.error = error;
+        clip.loading = false;
+        clip.tv_state = None;
+        clip._tv_sub = None;
+        clip.pending_sel = None;
+        clip.sel_popover_pos = None;
+        // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
+        clip.view_mode = ReaderViewMode::Clean;
+        true
+    }
+
+    /// 加载失败：清空展示内容并落到错误态。
+    fn fail_reader_article(&mut self, id: ItemId, message: String) -> bool {
+        if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
+            return false;
+        }
+        self.queue_reader_image_releases();
+        let Some(clip) = self.clip_reader.as_mut() else {
+            return false;
+        };
+        clip.item = None;
+        clip.dir = None;
+        clip.snapshot = None;
+        clip.markdown = None;
+        clip.image_overrides.clear();
+        clip.tv_state = None;
+        clip._tv_sub = None;
+        clip.error = Some(message);
+        clip.loading = false;
+        clip.view_mode = ReaderViewMode::Clean;
+        true
     }
 
     pub fn apply_article_full(
@@ -310,87 +382,103 @@ impl AppView {
         snapshot: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let mut frames_job: Option<(ItemId, String, PathBuf, PathBuf)> = None;
-        let mut rebuild_now = false;
-        {
-            let Some(clip) = &mut self.clip_reader else {
-                return;
-            };
-            if clip.id != id {
+        if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
+            return;
+        }
+        let mut item = match item_res {
+            Ok(item) => item,
+            Err(e) => {
+                if self.fail_reader_article(id, e) {
+                    cx.notify();
+                }
                 return;
             }
-            clip.loading = false;
-            clip.dir = dir;
-            clip.snapshot = snapshot;
-            // 无快照或非文章时，「网页快照」不可用：自动落回纯净阅读。
-            if clip.snapshot.is_none() {
-                clip.view_mode = ReaderViewMode::Clean;
+        };
+
+        // 打开即自动标记为已读（Cubox 标准体验）。先改在条目副本上，
+        // 后续提交时不会被补丁回包把已读状态顶回去。
+        if !item.read {
+            item.read = true;
+            self.set_read_for(vec![id.clone()], true, false, cx);
+        }
+
+        if item.kind != ItemKind::Article {
+            if self.commit_reader_article(id, item, dir, snapshot, None, HashMap::new(), None) {
+                cx.notify();
             }
-            match item_res {
-                Ok(item) => {
-                    let is_article = item.kind == ItemKind::Article;
-                    let unread = !item.read;
-                    clip.item = Some(item);
-                    if is_article {
-                        match markdown {
-                            Some(Ok(md)) => {
-                                clip.markdown = Some(md.clone());
-                                clip.error = None;
-                                clip.image_overrides.clear();
-                                // 首帧解码涉及磁盘 + 图片解码，放到后台线程；完成前显示载入态。
-                                let wait_frames = reader_wait_frames(
-                                    is_article,
-                                    true,
-                                    clip.dir.is_some() && self.lib.is_some(),
-                                );
-                                match (wait_frames, clip.dir.clone(), self.lib.as_ref().map(|l| l.root.clone())) {
-                                    (true, Some(dir), Some(root)) => {
-                                        clip.loading = true;
-                                        frames_job = Some((
-                                            id.clone(),
-                                            md,
-                                            dir,
-                                            crate::reader_frames::cache_dir(&root),
-                                        ));
-                                    }
-                                    _ => rebuild_now = true,
-                                }
-                            }
-                            Some(Err(e)) => {
-                                clip.markdown = None;
-                                clip.error = Some(e);
-                                clip.tv_state = None;
-                                clip._tv_sub = None;
-                            }
-                            None => {}
-                        }
-                    } else {
-                        clip.markdown = None;
-                        clip.error = None;
-                        clip.tv_state = None;
-                        clip._tv_sub = None;
-                        clip.view_mode = ReaderViewMode::Clean;
-                    }
-                    // 打开即自动标记为已读（Cubox 标准体验）
-                    if unread {
-                        self.set_read_for(vec![id], true, false, cx);
+            return;
+        }
+
+        let markdown = match markdown {
+            Some(Ok(md)) => md,
+            Some(Err(e)) => {
+                if self.commit_reader_article(
+                    id,
+                    item,
+                    dir,
+                    snapshot,
+                    None,
+                    HashMap::new(),
+                    Some(e),
+                ) {
+                    cx.notify();
+                }
+                return;
+            }
+            None => {
+                // 正常流程总会带正文；缺失时按「无正文」提交，绝不沿用上一篇正文。
+                if self.commit_reader_article(id, item, dir, snapshot, None, HashMap::new(), None)
+                {
+                    cx.notify();
+                }
+                return;
+            }
+        };
+
+        // 远程图片没有网络加载器：先记入 failed_images，
+        // 让顶部的「N 张外链图片未本地化」提示如实出现。
+        record_remote_images(&mut item.failed_images, &markdown);
+
+        let cache = self
+            .lib
+            .as_ref()
+            .map(|l| crate::reader_frames::cache_dir(&l.root));
+        match (dir.clone(), cache) {
+            (Some(dir), Some(cache)) => {
+                let plan = crate::reader_frames::plan(&markdown, &dir, &cache);
+                if reader_wait_frames(&plan) {
+                    // 有动图首帧 / 超大静态图要解码：保留上一篇展示，后台处理完再原子切换。
+                    self.start_reader_frames(id, item, dir, cache, markdown, snapshot, cx);
+                } else if let crate::reader_frames::HydratePlan::Ready(overrides) = plan {
+                    if self.commit_reader_article(
+                        id,
+                        item,
+                        Some(dir),
+                        snapshot,
+                        Some(markdown),
+                        overrides,
+                        None,
+                    ) {
+                        self.rebuild_clip_text_view(cx);
                     }
                 }
-                Err(e) => {
-                    clip.error = Some(e);
+                cx.notify();
+            }
+            _ => {
+                if self.commit_reader_article(
+                    id,
+                    item,
+                    dir,
+                    snapshot,
+                    Some(markdown),
+                    HashMap::new(),
+                    None,
+                ) {
+                    self.rebuild_clip_text_view(cx);
                 }
+                cx.notify();
             }
         }
-        if let Some((id, md, dir, cache)) = frames_job {
-            self.start_reader_frames(id, md, dir, cache, cx);
-        } else if rebuild_now {
-            if let Some(clip) = &mut self.clip_reader {
-                clip.loading = false;
-            }
-            self.rebuild_clip_text_view(cx);
-        }
-        // 非文章、错误分支、无章节缓存都走这里：状态已变就必须重绘，避免停在载入态。
-        cx.notify();
         if crate::boot_perf::enabled() {
             let bytes = self
                 .clip_reader
@@ -402,29 +490,42 @@ impl AppView {
         }
     }
 
-    /// 后台生成正文动图首帧映射，完成后回到 UI 线程重建 TextView。
+    /// 后台生成正文图片预处理映射，完成后回到 UI 线程原子提交并重建 TextView。
     fn start_reader_frames(
         &mut self,
         id: ItemId,
-        markdown: String,
+        item: Item,
         dir: PathBuf,
         cache: PathBuf,
+        markdown: String,
+        snapshot: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let bg = cx.background_executor().clone();
         let task = cx.spawn(async move |this, cx| {
+            let md_for_bg = markdown.clone();
+            let dir_for_bg = dir.clone();
+            let cache_for_bg = cache.clone();
             let frames = bg
-                .spawn(async move { crate::reader_frames::hydrate(&markdown, &dir, &cache) })
+                .spawn(async move {
+                    crate::reader_frames::hydrate(&md_for_bg, &dir_for_bg, &cache_for_bg)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if app.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
                     return;
                 }
-                if let Some(clip) = &mut app.clip_reader {
-                    clip.image_overrides = frames;
-                    clip.loading = false;
+                if app.commit_reader_article(
+                    id.clone(),
+                    item,
+                    Some(dir),
+                    snapshot,
+                    Some(markdown),
+                    frames,
+                    None,
+                ) {
+                    app.rebuild_clip_text_view(cx);
                 }
-                app.rebuild_clip_text_view(cx);
                 // 首帧解码完成是「载入态 → 正文」的唯一时机，必须显式唤醒；
                 // 只靠子 TextView 的观察回调会在静止窗口里漏掉这一帧。
                 cx.notify();
@@ -1491,12 +1592,14 @@ impl AppView {
         // ---------- 中间正文区（主阅读 + 可选右侧标注抽屉） ----------
         let mut main_row = h_flex().flex_1().min_h(px(0.)).w_full().overflow_hidden();
 
-        let main_body: AnyElement = if self
+        // 切换条目时优先保留上一篇已加载的展示；只有「首屏还没有任何内容」才显示载入态，
+        // 避免每次切文章都闪一次「正在载入内容…」并把底部归类栏挤掉。
+        let loading = self
             .clip_reader
             .as_ref()
             .map(|c| c.loading)
-            .unwrap_or(false)
-        {
+            .unwrap_or(false);
+        let main_body: AnyElement = if loading && item_opt.is_none() {
             div()
                 .flex_1()
                 .h_full()
@@ -1539,6 +1642,20 @@ impl AppView {
         }
 
         outer = outer.child(main_row);
+
+        // 切条目但仍在预处理图片时，保留上一篇正文并压一条 2px 进度线，
+        // 让用户知道点击已生效；绝对定位不占布局高度，不会引发二次跳动。
+        if loading && item_opt.is_some() {
+            outer = outer.child(
+                div()
+                    .absolute()
+                    .top(px(52.))
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .bg(p.accent),
+            );
+        }
 
         // ---------- 底部常驻快捷归类栏（标签 + 收藏夹） ----------
         if let Some(item) = item_opt {
@@ -1946,7 +2063,7 @@ impl AppView {
                             .text_size(px(11.5))
                             .text_color(rgb(0xB45309))
                             .child(format!(
-                                "提示：有 {failed_count} 张外链图片未能本地化（保留原远程链接）"
+                                "提示：有 {failed_count} 张外链图片未能本地化（正文以占位图显示）"
                             )),
                     ),
             );
@@ -2022,11 +2139,13 @@ impl AppView {
                         .line_height(relative(line_height))
                         .image_source(move |uri: &SharedUri| {
                             let dest = uri.to_string();
-                            if dest.contains("://") {
-                                return ImageSource::from(dest);
-                            }
+                            // 预处理映射优先：动图首帧、超大静态图副本、远程图占位图都走这里。
+                            // 远程地址必须在这里命中，否则会落到 GPUI 的 NullHttpClient 变成空白。
                             if let Some(static_frame) = image_overrides.get(dest.as_str()) {
                                 return ImageSource::from(static_frame.clone());
+                            }
+                            if dest.contains("://") {
+                                return ImageSource::from(dest);
                             }
                             match &image_dir {
                                 // 本地图片先 percent-decode（%20 等），并校验 canonical 路径仍在文章目录内。
@@ -3098,10 +3217,28 @@ pub(crate) fn note_commits_on(event: &InputEvent) -> bool {
     matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
 }
 
-/// 正文加载完成后的载入态：只有「文章 + Markdown 成功 + 条目目录与库都在」才继续等首帧解码。
-/// 图片条目、Markdown 失败或目录缺失必须立刻落正文/错误态，不能停在「正在载入内容…」。
-fn reader_wait_frames(is_article: bool, markdown_ok: bool, has_dirs: bool) -> bool {
-    is_article && markdown_ok && has_dirs
+/// 正文加载完成后的等待门：只有确实存在需要现解码的图片
+/// （动图首帧，或超 2048px 且未命中缓存的本地静态大图）才等后台处理；
+/// 普通图文文章直接首帧渲染，不再闪「正在载入内容…」。
+fn reader_wait_frames(plan: &crate::reader_frames::HydratePlan) -> bool {
+    matches!(plan, crate::reader_frames::HydratePlan::Pending)
+}
+
+/// 把正文里仍未本地化的远程图片补记到 `failed_images`（按原始地址去重）。
+///
+/// 桌面端没有网络图片加载器（`NullHttpClient`），远程图只会显示为可见占位图；
+/// 记入失败列表后，顶部的「N 张外链图片未本地化」提示才能如实反映正文里的图片。
+/// 返回本次新增的条数。
+pub(crate) fn record_remote_images(failed: &mut Vec<String>, markdown: &str) -> usize {
+    let mut added = 0;
+    for url in crate::reader_frames::collect_remote_image_targets(markdown) {
+        if failed.iter().any(|seen| seen.trim() == url) {
+            continue;
+        }
+        failed.push(url);
+        added += 1;
+    }
+    added
 }
 
 #[cfg(test)]
@@ -3117,11 +3254,74 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn reader_wait_frames_only_for_readable_articles() {
-        assert!(reader_wait_frames(true, true, true));
-        assert!(!reader_wait_frames(true, true, false));
-        assert!(!reader_wait_frames(true, false, true));
-        assert!(!reader_wait_frames(false, true, true));
+    fn reader_wait_frames_skips_plain_articles_and_waits_for_oversized_static_images() {
+        let base = test_temp_dir("wait-frames");
+        let dir = base.join("files");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        write_test_jpeg(&dir.join("inline.jpg"), 1200, 800);
+        write_test_jpeg(&dir.join("cover.jpg"), 2400, 1200);
+
+        // 普通图文（无动图、无超大图）：直接首帧渲染，不进入等待门。
+        let plain = "![a](inline.jpg)\n\n正文";
+        let plan = crate::reader_frames::plan(plain, &dir, &cache);
+        assert!(!reader_wait_frames(&plan));
+
+        // 正文含 >2048px 的本地静态大图：必须先等后台缩放。
+        let huge = "![cover](cover.jpg)";
+        let plan = crate::reader_frames::plan(huge, &dir, &cache);
+        assert!(reader_wait_frames(&plan));
+
+        // 缓存就绪后不再等待，避免每次打开都闪一次载入白屏。
+        let _ = crate::reader_frames::hydrate(huge, &dir, &cache);
+        let plan = crate::reader_frames::plan(huge, &dir, &cache);
+        assert!(!reader_wait_frames(&plan));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[::core::prelude::v1::test]
+    fn remote_images_are_recorded_as_failed_and_never_silently_dropped() {
+        let mut failed = vec!["https://images.example.com/seen.jpg".to_string()];
+        let markdown = concat!(
+            "![a](https://images.example.com/a.jpg)\n",
+            "![b](https://images.example.com/seen.jpg)\n",
+            "![c](https://images.example.com/a.jpg)\n",
+            "![local](files/inline/a.jpg)\n",
+        );
+        // 只补记新的远程地址；已由后台报告过的地址不重复计数。
+        assert_eq!(record_remote_images(&mut failed, markdown), 1);
+        assert_eq!(failed.len(), 2);
+        assert!(failed.iter().any(|u| u == "https://images.example.com/a.jpg"));
+        // 重复扫描（补丁回包后重算）保持稳定。
+        assert_eq!(record_remote_images(&mut failed, markdown), 0);
+        assert_eq!(failed.len(), 2);
+
+        // 远程图片同时要有可见占位图，不能静默交给 GPUI 变空白。
+        let base = test_temp_dir("remote-placeholder");
+        let dir = base.join("files");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let map = crate::reader_frames::hydrate(markdown, &dir, &base.join("cache"));
+        let placeholder = map
+            .get("https://images.example.com/a.jpg")
+            .expect("remote image must map to a placeholder");
+        assert!(placeholder.is_file());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    fn test_temp_dir(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "fullfold-reader-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ))
+    }
+
+    fn write_test_jpeg(path: &std::path::Path, width: u32, height: u32) {
+        let image = image::RgbImage::from_pixel(width, height, image::Rgb([120, 140, 160]));
+        image.save(path).expect("write jpeg");
     }
 
     #[::core::prelude::v1::test]
