@@ -19,12 +19,10 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 5] = [
+const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
     ("收件箱", IconName::Inbox, NavSel::Inbox),
     ("全部", IconName::BookOpen, NavSel::All),
-    ("未分类", IconName::Folder, NavSel::Uncategorized),
     ("归档", IconName::Archive, NavSel::Archived),
-    ("回收站", IconName::Trash, NavSel::Trash),
 ];
 
 /// 侧栏行统一左内边距、图标槽与图标/文字间距；三组行共用同一套轴线。
@@ -32,12 +30,10 @@ const SIDEBAR_ROW_PAD: f32 = 10.0;
 const SIDEBAR_ICON_SLOT: f32 = 15.0;
 const SIDEBAR_ROW_GAP: f32 = 8.0;
 
-const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 5] = [
+const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
     ("收件箱", IconName::Inbox, NavSel::Inbox),
     ("全部", IconName::Images, NavSel::All),
-    ("未分类", IconName::Folder, NavSel::Uncategorized),
     ("归档", IconName::Archive, NavSel::Archived),
-    ("回收站", IconName::Trash, NavSel::Trash),
 ];
 
 /// 侧栏专用分组标题：浅色玻璃底上加深一档，保证「文件夹 / 标签」清晰可读。
@@ -404,29 +400,6 @@ impl AppView {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.set_nav(nav_target.clone(), window, cx);
                 }));
-
-            if target == NavSel::Trash {
-                let danger = p.danger;
-                let danger_soft = alpha_mul(danger, 0.14);
-                row = row
-                    .drag_over::<DragItems>(move |s, _, _, _| {
-                        s.bg(danger_soft).border_color(danger)
-                    })
-                    .on_drop(cx.listener(|this, drag: &DragItems, _, cx| {
-                        this.trash_items(drag.ids.clone(), cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.context_menu = Some(ContextMenu {
-                                kind: ContextMenuKind::TrashNav,
-                                pos: ev.position,
-                            });
-                            cx.notify();
-                        }),
-                    );
-            }
 
             scroll = scroll.child(row);
         }
@@ -856,6 +829,70 @@ impl AppView {
 
         scroll = scroll.child(div().h(px(12.)).flex_shrink_0());
         inner = inner.child(scroll);
+
+        // —— 回收站：固定在文件夹 / 标签列表下方、贴近底栏，与顶部主导航区分 ——
+        {
+            let key = "nav:回收站";
+            let selected = nav == NavSel::Trash;
+            let hover = self.hover_value(key);
+            let fg = if selected { p.text } else { row_text_default };
+            let danger = p.danger;
+            let danger_soft = alpha_mul(danger, 0.14);
+            let row = self
+                .row_shell(key, 0., selected, hover, fullscreen)
+                .child(icon_el(
+                    IconName::Trash,
+                    SIDEBAR_ICON_SLOT,
+                    if selected { p.text } else { p.text_secondary },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(13.))
+                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                        .text_color(fg)
+                        .child("回收站"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(crate::palette::sidebar_section_text(&p))
+                        .child(fmt_num(self.counts.trashed)),
+                )
+                .drag_over::<DragItems>(move |s, _, _, _| s.bg(danger_soft).border_color(danger))
+                .on_drop(cx.listener(|this, drag: &DragItems, _, cx| {
+                    this.trash_items(drag.ids.clone(), cx);
+                }))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("nav:回收站", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.context_menu = Some(ContextMenu {
+                            kind: ContextMenuKind::TrashNav,
+                            pos: ev.position,
+                        });
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.set_nav(NavSel::Trash, window, cx);
+                }));
+
+            inner = inner.child(
+                v_flex()
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .pt(px(6.))
+                    .pb(px(4.))
+                    .border_t_1()
+                    .border_color(alpha_mul(p.divider, 0.7))
+                    .child(row),
+            );
+        }
 
         // —— 侧栏底部更新卡片（Quiet 式，一次性、不遮挡正文） ——
         if self.whats_new_open {

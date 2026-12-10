@@ -166,6 +166,41 @@ pub(crate) enum NavSel {
     Trash,
 }
 
+impl NavSel {
+    /// 解析旧版配置可能保存的导航名（大小写不敏感）。
+    ///
+    /// 「未分类 / 未标签」已从独立导航并入「全部」的筛选，旧值统一回退到
+    /// `All`，并告诉调用方要自动勾选哪个筛选位，绝不因旧配置崩溃或丢数据。
+    pub(crate) fn from_saved_label(raw: &str) -> Option<(NavSel, bool, bool)> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" | "全部" => Some((NavSel::All, false, false)),
+            "unread" | "未读" => Some((NavSel::Unread, false, false)),
+            "inbox" | "收件箱" => Some((NavSel::Inbox, false, false)),
+            "archived" | "archive" | "归档" => Some((NavSel::Archived, false, false)),
+            "favorites" | "starred" | "星标" => Some((NavSel::Favorites, false, false)),
+            "highlighted" | "标注" => Some((NavSel::Highlighted, false, false)),
+            "unfiled" | "uncategorized" | "未分类" => Some((NavSel::All, true, false)),
+            "untagged" | "未标签" | "未打标签" => Some((NavSel::All, false, true)),
+            "trash" | "回收站" => Some((NavSel::Trash, false, false)),
+            _ => None,
+        }
+    }
+
+    /// 旧版侧栏把「未分类 / 未标签」当独立导航；升级后它们已并入「全部」筛选。
+    /// 任何来源（旧配置、旧历史快照）读到旧导航都在这里安全回退。
+    pub(crate) fn normalize_legacy(self) -> (NavSel, bool, bool) {
+        match self {
+            NavSel::Uncategorized => {
+                NavSel::from_saved_label("unfiled").unwrap_or((NavSel::All, true, false))
+            }
+            NavSel::Untagged => {
+                NavSel::from_saved_label("untagged").unwrap_or((NavSel::All, false, true))
+            }
+            other => (other, false, false),
+        }
+    }
+}
+
 /// 瀑布流卡片位置：逐张放最矮列。
 #[derive(Clone, Copy)]
 pub struct CardPos {
@@ -184,6 +219,9 @@ pub struct NavSnap {
     colors: Vec<String>,
     exts: Vec<String>,
     tags: Vec<String>,
+    /// 「全部」视图的整理状态筛选，也要能随前进后退恢复。
+    uncategorized: bool,
+    untagged: bool,
     /// 图库内容类型筛选（全部/图片/视频），也要能随前进后退恢复。
     media: Option<ItemKind>,
 }
@@ -738,6 +776,10 @@ pub(crate) struct AppView {
     pub filter_colors: Vec<String>,
     pub filter_exts: Vec<String>,
     pub filter_tags: Vec<String>,
+    /// 「全部」视图的整理状态筛选：只看不属于任何文件夹的条目。
+    pub filter_uncategorized: bool,
+    /// 「全部」视图的整理状态筛选：只看没有任何标签的条目。
+    pub filter_untagged: bool,
     pub hist: Vec<NavSnap>,
     pub hist_ix: usize,
     /// 打开库后的首屏落点待定（计数回来后决定 收件箱 / 全部）。
@@ -1033,6 +1075,8 @@ impl AppView {
             filter_colors: Vec::new(),
             filter_exts: Vec::new(),
             filter_tags: Vec::new(),
+            filter_uncategorized: false,
+            filter_untagged: false,
             hist: Vec::new(),
             hist_ix: 0,
             landing_pending: false,
@@ -1468,6 +1512,9 @@ impl AppView {
         self.filter_tags.clear();
         self.filter_colors.clear();
         self.filter_exts.clear();
+        // 整理状态筛选属于「全部」视图，切空间时与其他筛选一并清空。
+        self.filter_uncategorized = false;
+        self.filter_untagged = false;
         if next != AppSpace::Gallery {
             // 内容类型筛选是图库专属，离开图库必须清掉，避免剪藏出现无法清除的筛选条。
             self.media_kind_filter = None;
@@ -1497,6 +1544,8 @@ impl AppView {
             || !self.filter_tags.is_empty()
             || !self.filter_colors.is_empty()
             || !self.filter_exts.is_empty()
+            || self.filter_uncategorized
+            || self.filter_untagged
             // 内容类型筛选只属于图库：带进剪藏会变成清不掉的空白条。
             || (self.space == AppSpace::Gallery && self.media_kind_filter.is_some())
     }
@@ -1635,6 +1684,8 @@ impl AppView {
         self.filter_colors.clear();
         self.filter_exts.clear();
         self.filter_tags.clear();
+        self.filter_uncategorized = false;
+        self.filter_untagged = false;
         self.hist.clear();
         self.hist_ix = 0;
         self.hist_push();
@@ -2659,6 +2710,8 @@ impl AppView {
             || !self.filter_colors.is_empty()
             || !self.filter_exts.is_empty()
             || !self.filter_tags.is_empty()
+            || self.filter_uncategorized
+            || self.filter_untagged
     }
 
     pub fn refresh_stats(&mut self) {
@@ -3095,7 +3148,11 @@ impl AppView {
             ..Default::default()
         };
         match &self.nav {
-            NavSel::All => {}
+            NavSel::All => {
+                // 整理状态只在「全部」下生效：未分类 = 没有文件夹，未标签 = 没有标签。
+                filter.uncategorized = self.filter_uncategorized;
+                filter.untagged = self.filter_untagged;
+            }
             NavSel::Unread => filter.unread = true,
             NavSel::Inbox => filter.inbox = true,
             NavSel::Archived => filter.archived = true,
@@ -4409,7 +4466,7 @@ impl AppView {
             NavSel::Favorites => "星标".into(),
             NavSel::Highlighted => "标注".into(),
             NavSel::Uncategorized => "未分类".into(),
-            NavSel::Untagged => "未打标签".into(),
+            NavSel::Untagged => "未标签".into(),
             NavSel::Tag(t) => format!("#{t}"),
             NavSel::Folder(id) => self
                 .folders
@@ -4455,6 +4512,8 @@ impl AppView {
         self.filter_colors.clear();
         self.filter_exts.clear();
         self.filter_tags.clear();
+        self.filter_uncategorized = false;
+        self.filter_untagged = false;
         self.media_kind_filter = None;
         self.search_text.clear();
         self.search_open = false;
@@ -4472,6 +4531,19 @@ impl AppView {
         self.hovered_gallery_item = None;
         self.context_menu = None;
         self.break_view_motion();
+        // 旧版保存的「未分类 / 未标签」导航：安全回退到「全部」并自动勾选对应筛选。
+        let (nav, legacy_uncategorized, legacy_untagged) = nav.normalize_legacy();
+        // 整理状态筛选只在「全部」下生效；切去其他导航时清掉，避免出现无法清除的空列表。
+        if nav != NavSel::All {
+            self.filter_uncategorized = false;
+            self.filter_untagged = false;
+        }
+        if legacy_uncategorized {
+            self.filter_uncategorized = true;
+        }
+        if legacy_untagged {
+            self.filter_untagged = true;
+        }
         self.nav = nav;
         self.reset_scroll_pending = true;
         self.request_query(true);
@@ -4489,6 +4561,8 @@ impl AppView {
             colors: self.filter_colors.clone(),
             exts: self.filter_exts.clone(),
             tags: self.filter_tags.clone(),
+            uncategorized: self.filter_uncategorized,
+            untagged: self.filter_untagged,
             media: self.media_kind_filter,
         };
         if self.hist_ix < self.hist.len() {
@@ -4501,6 +4575,8 @@ impl AppView {
                 && last.colors == snap.colors
                 && last.exts == snap.exts
                 && last.tags == snap.tags
+                && last.uncategorized == snap.uncategorized
+                && last.untagged == snap.untagged
                 && last.media == snap.media
             {
                 return;
@@ -4526,12 +4602,20 @@ impl AppView {
             return;
         };
         self.break_view_motion();
-        self.nav = snap.nav;
+        // 历史快照也可能来自升级前：旧导航同样安全回退到「全部」。
+        let (nav, legacy_uncategorized, legacy_untagged) = snap.nav.normalize_legacy();
+        self.nav = nav;
         self.search_text = snap.text.clone();
         self.sort = snap.sort;
         self.filter_colors = snap.colors;
         self.filter_exts = snap.exts;
         self.filter_tags = snap.tags;
+        self.filter_uncategorized = snap.uncategorized || legacy_uncategorized;
+        self.filter_untagged = snap.untagged || legacy_untagged;
+        if self.nav != NavSel::All {
+            self.filter_uncategorized = false;
+            self.filter_untagged = false;
+        }
         self.media_kind_filter = snap.media;
         let text = snap.text.clone();
         self.search
@@ -6937,5 +7021,52 @@ mod selection_tests {
         let selected = ids(&["cap_a"]);
         assert!(selection_all_archived(&selected, &[], true));
         assert!(!selection_all_archived(&selected, &[], false));
+    }
+}
+
+#[cfg(test)]
+mod nav_legacy_tests {
+    use super::NavSel;
+
+    #[test]
+    fn saved_unfiled_nav_falls_back_to_all_with_filter() {
+        // 旧版配置若保存了 Unfiled：回退到「全部」，并自动勾选「未分类」。
+        let (nav, uncategorized, untagged) =
+            NavSel::from_saved_label("Unfiled").expect("旧导航名应可识别");
+        assert!(matches!(nav, NavSel::All));
+        assert!(uncategorized);
+        assert!(!untagged);
+        // 中文旧值与大小写变体同样安全。
+        let (nav, uncategorized, _) =
+            NavSel::from_saved_label(" 未分类 ").expect("中文旧值应可识别");
+        assert!(matches!(nav, NavSel::All));
+        assert!(uncategorized);
+    }
+
+    #[test]
+    fn saved_untagged_nav_falls_back_to_all_with_filter() {
+        let (nav, uncategorized, untagged) =
+            NavSel::from_saved_label("untagged").expect("旧导航名应可识别");
+        assert!(matches!(nav, NavSel::All));
+        assert!(!uncategorized);
+        assert!(untagged);
+    }
+
+    #[test]
+    fn legacy_enum_navs_normalize_to_all() {
+        let (nav, uncategorized, untagged) = NavSel::Uncategorized.normalize_legacy();
+        assert!(matches!(nav, NavSel::All));
+        assert!(uncategorized && !untagged);
+        let (nav, uncategorized, untagged) = NavSel::Untagged.normalize_legacy();
+        assert!(matches!(nav, NavSel::All));
+        assert!(!uncategorized && untagged);
+    }
+
+    #[test]
+    fn current_navs_and_unknown_labels_are_safe() {
+        let (nav, uncategorized, untagged) = NavSel::Inbox.normalize_legacy();
+        assert!(matches!(nav, NavSel::Inbox));
+        assert!(!uncategorized && !untagged);
+        assert!(NavSel::from_saved_label("no-such-nav").is_none());
     }
 }

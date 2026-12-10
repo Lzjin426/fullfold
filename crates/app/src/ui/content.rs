@@ -454,6 +454,8 @@ impl AppView {
         let filter_count = self.filter_colors.len()
             + self.filter_exts.len()
             + self.filter_tags.len()
+            + usize::from(self.filter_uncategorized)
+            + usize::from(self.filter_untagged)
             + usize::from(self.space == AppSpace::Gallery && self.media_kind_filter.is_some());
         let ctx = EmptyContext {
             space: self.space,
@@ -740,6 +742,58 @@ impl AppView {
                             })),
                     );
                 }
+            }
+
+            if self.filter_uncategorized {
+                bar = bar.child(
+                    h_flex()
+                        .id("chip:uncategorized")
+                        .h(px(22.))
+                        .px(px(9.))
+                        .gap(px(4.))
+                        .rounded(px(11.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(alpha_mul(p.border, 0.8))
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(p.text_secondary)
+                        .child("未分类")
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.filter_uncategorized = false;
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
+            }
+
+            if self.filter_untagged {
+                bar = bar.child(
+                    h_flex()
+                        .id("chip:untagged")
+                        .h(px(22.))
+                        .px(px(9.))
+                        .gap(px(4.))
+                        .rounded(px(11.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(alpha_mul(p.border, 0.8))
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(p.text_secondary)
+                        .child("未标签")
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.filter_untagged = false;
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
             }
 
             for tag in &self.filter_tags {
@@ -1935,6 +1989,47 @@ impl AppView {
 
                 let avail_w =
                     (panel_w - menu_metrics::PANEL_PAD * 2.0 - metrics::SPACE_8).max(80.0);
+                // 整理状态：未分类（无文件夹）/ 未标签（无标签），可同时勾选取交集。
+                // 只在「全部」视图出现；离开「全部」时由 set_nav 清空，避免空列表困惑。
+                if self.nav == NavSel::All {
+                    menu.block();
+                    menu.push(menu_section("整理状态", &p), menu_metrics::SECTION_H);
+                    let mut state_row = h_flex()
+                        .px(px(metrics::SPACE_4))
+                        .gap(px(metrics::SPACE_4))
+                        .flex_wrap()
+                        .flex_shrink_0();
+                    let mut widths = Vec::new();
+                    for (key_suffix, label, active, flag) in [
+                        ("uncategorized", "未分类", self.filter_uncategorized, 0u8),
+                        ("untagged", "未标签", self.filter_untagged, 1u8),
+                    ] {
+                        let key = format!("pop:state:{key_suffix}");
+                        let hover = self.hover_value(&key);
+                        widths.push(est_text_width(label, 11.5) + metrics::SPACE_20);
+                        state_row = state_row.child(
+                            filter_chip_shell(&key, active, hover, &p)
+                                .child(label)
+                                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if flag == 0 {
+                                        this.filter_uncategorized = !this.filter_uncategorized;
+                                    } else {
+                                        this.filter_untagged = !this.filter_untagged;
+                                    }
+                                    this.request_query(true);
+                                    this.hist_push();
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    let h =
+                        wrapped_height(widths, avail_w, 24.0, metrics::SPACE_4, metrics::SPACE_4);
+                    menu.push(state_row, h);
+                }
                 if !self.tags.is_empty() {
                     menu.block();
                     menu.push(menu_section("标签筛选", &p), menu_metrics::SECTION_H);
@@ -2102,6 +2197,8 @@ impl AppView {
                 let has_any = !self.filter_colors.is_empty()
                     || !self.filter_exts.is_empty()
                     || !self.filter_tags.is_empty()
+                    || self.filter_uncategorized
+                    || self.filter_untagged
                     || (self.space == AppSpace::Gallery && self.media_kind_filter.is_some());
                 if has_any {
                     menu.block();
@@ -2127,6 +2224,8 @@ impl AppView {
                             this.filter_colors.clear();
                             this.filter_exts.clear();
                             this.filter_tags.clear();
+                            this.filter_uncategorized = false;
+                            this.filter_untagged = false;
                             this.media_kind_filter = None;
                             this.request_query(true);
                             this.hist_push();

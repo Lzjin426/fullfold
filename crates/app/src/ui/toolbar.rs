@@ -263,6 +263,8 @@ impl AppView {
         let has_filters = !self.filter_colors.is_empty()
             || !self.filter_exts.is_empty()
             || !self.filter_tags.is_empty()
+            || self.filter_uncategorized
+            || self.filter_untagged
             || (self.space == AppSpace::Gallery && self.media_kind_filter.is_some());
         let filter_btn = self
             .pill_inner_btn(
