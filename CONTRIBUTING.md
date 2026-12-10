@@ -154,7 +154,7 @@ python scripts/licences.py          # 依赖变化后重新生成
 python scripts/licences.py --check  # CI 校验是否最新
 ```
 
-新增依赖时：确认许可证与项目（MIT）兼容 → 更新锁文件并提交 → 重新生成 `THIRD_PARTY.md`（同一提交）。
+新增依赖时：确认许可证与项目（GPLv3）兼容 → 更新锁文件并提交 → 重新生成 `THIRD_PARTY.md`（同一提交）。
 
 ## 7. 共享编译与多 worktree（sccache）
 

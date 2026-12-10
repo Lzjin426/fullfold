@@ -14,6 +14,7 @@
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-dea584?logo=rust" alt="Built with Rust and GPUI">
   <img src="https://img.shields.io/badge/extension-Chrome%20%7C%20Edge%20%7C%20Arc%20MV3-2f6feb" alt="Chrome, Edge and Arc MV3 Extension">
   <img src="https://img.shields.io/badge/status-alpha-orange" alt="Alpha">
+  <img src="https://img.shields.io/badge/license-GPLv3-blue" alt="License: GPLv3">
 </p>
 
 <p align="center">
@@ -152,3 +153,7 @@ extension/    # Chrome / Edge / Arc MV3 extension (live-DOM defuddle/full + anti
 tools/perf/   # Reproducible 10k-library benchmark suite (macOS & Windows)
 scripts/      # Self-check gates, real-window smoke, dual-platform packaging (see CONTRIBUTING.md)
 ```
+
+## License
+
+Fullfold is licensed under the [GNU General Public License v3.0](LICENSE).

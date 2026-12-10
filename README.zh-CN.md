@@ -14,6 +14,7 @@
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-dea584?logo=rust" alt="使用 Rust 和 GPUI 构建">
   <img src="https://img.shields.io/badge/extension-Chrome%20%7C%20Edge%20%7C%20Arc%20MV3-2f6feb" alt="Chrome、Edge 和 Arc MV3 扩展">
   <img src="https://img.shields.io/badge/status-alpha-orange" alt="Alpha">
+  <img src="https://img.shields.io/badge/license-GPLv3-blue" alt="开源协议：GPLv3">
 </p>
 
 <p align="center">
@@ -151,3 +152,7 @@ extension/    # Chrome / Edge / Arc MV3 捕获扩展（活 DOM defuddle/full + �
 tools/perf/   # 可复现万级库性能基准套件（支持 macOS 与 Windows）
 scripts/      # 自检门禁、真窗口冒烟与双端打包脚本（用法见 CONTRIBUTING.md）
 ```
+
+## 开源协议
+
+Fullfold 采用 [GNU GPLv3](LICENSE) 协议开源。
