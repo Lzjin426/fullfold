@@ -548,10 +548,12 @@ impl Backend for Fullfold {
                 "视频暂不支持导出到 Quiet".to_string(),
             ));
         } else {
-            let orig = original_file(&located.dir)
+            // Quiet 只复制 jpeg/png/gif/webp/bmp：SVG/TIFF/BMP/ICO 用派生 PNG 导出，
+            // 原文件仍留在图库里，不影响数据真相。
+            let display = display_source(&located.dir)
                 .ok_or_else(|| CoreError::Corrupt(format!("条目 {id} 缺少原图")))?;
             article::quiet_markdown_image(
-                &orig,
+                &display,
                 &item.title,
                 &item.note,
                 item.source_url.as_deref(),

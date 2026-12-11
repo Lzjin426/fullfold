@@ -40,7 +40,7 @@ pub(crate) fn needs_render(ext: &str) -> bool {
     )
 }
 
-/// SVG 没有魔数：扩展名之外再看文档开头是否出现 `<svg`（容忍 BOM、XML 声明与注释）。
+/// SVG 没有魔数：扩展名之外再看文档开头是否出现 `<svg`（容忍 BOM、XML 声明、DOCTYPE 与注释）。
 pub(crate) fn looks_like_svg(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(64 * 1024)];
     let text = String::from_utf8_lossy(head);
@@ -48,7 +48,7 @@ pub(crate) fn looks_like_svg(bytes: &[u8]) -> bool {
     if text.starts_with("<svg") {
         return true;
     }
-    if text.starts_with("<?xml") || text.starts_with("<!--") {
+    if text.starts_with("<?xml") || text.starts_with("<!--") || text.starts_with("<!DOCTYPE") {
         return text.to_ascii_lowercase().contains("<svg");
     }
     false
@@ -122,7 +122,13 @@ pub(crate) fn rasterize_svg(bytes: &[u8]) -> Result<Render> {
     let png = pixmap
         .encode_png()
         .map_err(|e| CoreError::Unsupported(format!("SVG 派生 PNG 编码失败：{e}")))?;
-    let rgba = image::RgbaImage::from_raw(pixel_w, pixel_h, pixmap.take())
+    // tiny-skia 的像素是预乘 alpha；提色板前先还原直通颜色，避免半透明像素被乘暗。
+    let mut rgba = Vec::with_capacity((pixel_w * pixel_h * 4) as usize);
+    for pixel in pixmap.pixels() {
+        let color = pixel.demultiply();
+        rgba.extend_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
+    }
+    let rgba = image::RgbaImage::from_raw(pixel_w, pixel_h, rgba)
         .ok_or_else(|| CoreError::Unsupported("SVG 位图尺寸不一致".to_string()))?;
     let palette = crate::palette::extract(&DynamicImage::ImageRgba8(rgba));
     Ok(Render {
@@ -172,8 +178,12 @@ mod tests {
         assert!(looks_like_svg(
             b"<!-- Generated -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
         ));
+        assert!(looks_like_svg(
+            b"<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\">\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        ));
         assert!(!looks_like_svg(b"\x89PNG\r\n\x1a\n"));
         assert!(!looks_like_svg(b"<?xml version=\"1.0\"?><note/>"));
+        assert!(!looks_like_svg(b"<!DOCTYPE html><html></html>"));
     }
 
     #[test]

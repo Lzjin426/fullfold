@@ -491,3 +491,27 @@ fn markdown_refs_pointing_to_svg_url_are_rewritten_to_derived_png() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn quiet_markdown_export_of_svg_uses_derived_png() {
+    // Quiet 只认 jpeg/png/gif/webp/bmp：SVG 条目导出必须指向派生 PNG，
+    // 而不是把原 SVG 交给 Quiet（会被静默忽略、文档缺图）。
+    let (backend, dir) = library("quiet-svg");
+    let report = import_bytes(&backend, svg_bytes(), "diagram.svg");
+    let id = &report.imported_ids[0];
+    let export = backend.export_quiet_markdown(id, false).expect("导出 Quiet Markdown");
+    assert_eq!(export.assets.len(), 1, "{:?}", export.assets);
+    let asset = &export.assets[0];
+    assert_eq!(
+        asset.file_name().and_then(|name| name.to_str()),
+        Some("render.png"),
+        "Quiet 导出应使用派生 PNG：{}",
+        asset.display()
+    );
+    assert!(
+        export.markdown.contains("render.png"),
+        "markdown 应引用派生 PNG：{}",
+        export.markdown
+    );
+    let _ = fs::remove_dir_all(dir);
+}
