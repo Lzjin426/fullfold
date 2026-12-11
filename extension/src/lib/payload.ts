@@ -58,6 +58,7 @@ export function buildImagesPayload(
       role,
       ...(img.author?.trim() ? { author: img.author.trim() } : {}),
       ...(img.sourceUrl?.trim() ? { source_url: img.sourceUrl.trim() } : {}),
+      ...(img.exif ? { exif: img.exif } : {}),
     })),
   };
   applyOptions(payload, options);

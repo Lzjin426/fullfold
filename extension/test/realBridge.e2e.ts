@@ -286,6 +286,8 @@ const RED = makePng([220, 30, 40]);
 const GREEN = makePng([30, 180, 90]);
 const BLUE = makePng([40, 90, 220]);
 const AMBER = makePng([230, 160, 30]);
+const PURPLE = makePng([150, 60, 220]);
+const CYAN = makePng([40, 200, 210]);
 
 let binary = '';
 let bridge: Harness;
@@ -445,6 +447,76 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(second.report.duplicates).toBe(3);
     expect(second.report.items).toEqual([]);
     expect(await readStoredItems(bridge.root)).toHaveLength(4);
+  });
+
+  it('图片站拍摄参数：exif 随载荷入 item.json，空参数不落盘', async () => {
+    const before = (await readStoredItems(bridge.root)).length;
+    const exifUrl = 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?ixid=rb';
+    const payload = withInlineBytes(
+      buildImagesPayload(
+        sourceFromPage(
+          'https://unsplash.com/photos/snow-capped-mountains-Bkci_8qcdvQ',
+          'snow capped mountains',
+        ),
+        [
+          {
+            url: exifUrl,
+            alt: '山间清晨',
+            caption: '摄影师：Kalen Emsley',
+            width: 2,
+            height: 2,
+            author: 'Kalen Emsley',
+            sourceUrl: 'https://unsplash.com/photos/snow-capped-mountains-Bkci_8qcdvQ',
+            exif: {
+              camera: 'Canon EOS 5D Mark III',
+              aperture: 'f/22',
+              shutter: '1/200 s',
+              iso: 640,
+              focal: '50 mm',
+            },
+          },
+        ],
+        'cover',
+      ),
+      new Map([[exifUrl, PURPLE]]),
+    );
+    expect(checkPayloadLimits(payload)).toBeNull();
+
+    const result = await sendCapture(bridge.port, token, payload);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.report.accepted).toBe(1);
+    const stored = itemById(await readStoredItems(bridge.root), result.report.items[0]!);
+    expect(stored.item).toMatchObject({
+      kind: 'image',
+      source_url: 'https://unsplash.com/photos/snow-capped-mountains-Bkci_8qcdvQ',
+      exif: {
+        camera: 'Canon EOS 5D Mark III',
+        aperture: 'f/22',
+        shutter: '1/200 s',
+        iso: 640,
+        focal: '50 mm',
+      },
+    });
+    expect((stored.item.exif as Record<string, unknown>).lens).toBeUndefined();
+    expect((await readStoredItems(bridge.root)).length).toBe(before + 1);
+
+    // 没有拍摄参数的普通存图：不应写出空的 exif 字段。
+    const plainUrl = 'https://example.com/photos/no-exif.png';
+    const plain = await sendCapture(
+      bridge.port,
+      token,
+      withInlineBytes(
+        buildImagesPayload(sourceFromPage('https://example.com/plain', '无参数'), [
+          { url: plainUrl, alt: '', caption: '', width: 2, height: 2 },
+        ]),
+        new Map([[plainUrl, CYAN]]),
+      ),
+    );
+    expect(plain.ok).toBe(true);
+    if (!plain.ok) return;
+    const plainStored = itemById(await readStoredItems(bridge.root), plain.report.items[0]!);
+    expect(plainStored.item.exif).toBeUndefined();
   });
 
   it('文章 + 内嵌图：内容、快照与本地图片全部落盘，重发计重复', async () => {

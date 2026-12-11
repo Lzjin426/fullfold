@@ -63,6 +63,12 @@ pub(crate) struct RectSlots {
     pub inspector_preview: RectSlot,
     /// 图库专属色板区块；剪藏文章不渲染，槽位保持 None。
     pub inspector_palette: RectSlot,
+    /// 阅读区浮动目录面板整体。
+    pub toc_panel: RectSlot,
+    /// 浮动目录第一条标题行（用于真实点击跳转）。
+    pub toc_first_item: RectSlot,
+    /// 图库第一张卡片（用于真实拖拽框选）。
+    pub gallery_tile_first: RectSlot,
 }
 
 /// devtools 运行时枢纽：状态文件、命令文件、矩形探针与节流写盘状态。
@@ -261,6 +267,12 @@ pub(crate) fn apply_after_list(
             "toggle" => app.toggle_inspector(),
             _ => {}
         }
+        cx.notify();
+    }
+
+    // 仅自动化：直接展开信息栏的「EXIF 拍摄参数」折叠区（截图证据用）。
+    if value(&spec, "exif").as_deref().map(truthy) == Some(true) {
+        app.exif_open = true;
         cx.notify();
     }
 
@@ -572,6 +584,13 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "scale_factor": app.dev_scale,
         "viewport": { "w": app.viewport_w, "h": app.viewport_h },
         "selection": app.selection.len(),
+        "marquee_active": app.marquee.as_ref().map(|m| m.active).unwrap_or(false),
+        "toc_len": clip.map(|c| c.toc.len()).unwrap_or(0),
+        "toc_current": clip.and_then(|c| c.toc_current),
+        "toc_flyout": clip.map(|c| c.toc_flyout).unwrap_or(false),
+        "toc_dock_collapsed": clip.map(|c| c.toc_dock_collapsed).unwrap_or(false),
+        "toc_scroll_start": app.dev_toc_scroll_start,
+        "toc_blocks": clip.map(|c| c.toc.iter().map(|e| e.block_ix).collect::<Vec<_>>()),
         "overlay": overlay.map(|o| match o.mode {
             PreviewMode::QuickLook => "quicklook",
             PreviewMode::Detail => "detail",
@@ -580,6 +599,7 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "popup": app.popup.map(popup_name),
         "context_menu": app.context_menu.as_ref().map(context_menu_name),
         "inspector_open": !app.inspector_state.collapsed(),
+        "exif_open": app.exif_open,
         "view_mode": app.view_mode.as_str(),
         "search": (!app.search_text.trim().is_empty()).then(|| app.search_text.trim()),
         "search_open": app.search_open,
@@ -607,6 +627,9 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "reader_pane": rect_json(&rects.reader_pane),
             "inspector_preview": rect_json(&rects.inspector_preview),
             "inspector_palette": rect_json(&rects.inspector_palette),
+            "toc_panel": rect_json(&rects.toc_panel),
+            "toc_first_item": rect_json(&rects.toc_first_item),
+            "gallery_tile_first": rect_json(&rects.gallery_tile_first),
         },
         "dev_action_error": app.devtools_hub.action_error,
     });

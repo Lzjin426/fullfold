@@ -77,6 +77,65 @@ pub(crate) struct ItemJson {
     pub failed_images_dismissed: bool,
     #[serde(default)]
     pub deleted_at: Option<String>,
+    /// 来源页面提取的拍摄参数（Unsplash 等图片站）；原图无 EXIF 时的兜底。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exif: Option<ItemExif>,
+}
+
+/// `item.json` 里的页面拍摄参数；字段与 `api::Exif` 一一对应。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ItemExif {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iso: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aperture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focal: Option<String>,
+}
+
+impl ItemExif {
+    /// 全部字段为空时视为没有参数，不落盘。
+    pub(crate) fn is_empty(&self) -> bool {
+        self.camera.is_none()
+            && self.lens.is_none()
+            && self.taken_at.is_none()
+            && self.iso.is_none()
+            && self.aperture.is_none()
+            && self.shutter.is_none()
+            && self.focal.is_none()
+    }
+
+    pub(crate) fn from_api(exif: &crate::api::Exif) -> Self {
+        Self {
+            camera: exif.camera.clone(),
+            lens: exif.lens.clone(),
+            taken_at: exif.taken_at.clone(),
+            iso: exif.iso,
+            aperture: exif.aperture.clone(),
+            shutter: exif.shutter.clone(),
+            focal: exif.focal.clone(),
+        }
+    }
+
+    pub(crate) fn to_api(&self) -> crate::api::Exif {
+        crate::api::Exif {
+            camera: self.camera.clone(),
+            lens: self.lens.clone(),
+            taken_at: self.taken_at.clone(),
+            iso: self.iso,
+            aperture: self.aperture.clone(),
+            shutter: self.shutter.clone(),
+            focal: self.focal.clone(),
+        }
+    }
 }
 
 fn default_schema() -> u32 {

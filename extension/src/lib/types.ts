@@ -13,6 +13,17 @@ export interface CaptureSource {
 
 export type ImageRole = 'cover' | 'inline';
 
+/** 来源页面提取的拍摄参数（如 Unsplash 照片页），原图被剥离 EXIF 时由桌面端兜底展示。 */
+export interface CaptureExif {
+  camera?: string | null;
+  lens?: string | null;
+  taken_at?: string | null;
+  iso?: number | null;
+  aperture?: string | null;
+  shutter?: string | null;
+  focal?: string | null;
+}
+
 export interface CaptureImage {
   url: string;
   alt: string;
@@ -25,6 +36,8 @@ export interface CaptureImage {
   author?: string | null;
   /** 单图级原页链接（如该照片详情页）；为空时后端回退来源链接。 */
   source_url?: string | null;
+  /** 来源页面里读到的拍摄参数；仅在图片站照片页提供。 */
+  exif?: CaptureExif | null;
 }
 
 export interface CaptureArticle {

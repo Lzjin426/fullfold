@@ -55,6 +55,79 @@ pub(crate) struct PendingSelection {
     pub quote: String,
 }
 
+/// 纯净阅读左侧浮动目录的一条标题。
+#[derive(Clone, Debug)]
+pub(crate) struct TocEntry {
+    /// 标题级别：1 / 2。
+    pub level: u8,
+    /// 去掉行内标记后的标题文字。
+    pub title: String,
+    /// 标题块在 TextView 分块列表里的下标；点击跳转与滚动高亮都靠它。
+    pub block_ix: usize,
+}
+
+/// 从正文 Markdown 提取一/二级标题目录；无标题或解析失败返回空。
+///
+/// 必须用与 TextView 相同的 `markdown`（mdast）解析器与 GFM + 数学构造：
+/// TextView 的虚拟列表一个顶层节点一行，`block_ix` 才能直接与
+/// `ListState::logical_scroll_top` 对应。
+fn extract_toc(markdown: &str) -> Vec<TocEntry> {
+    use gpui_kit::component::text::markdown_ast::{self, Node};
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        markdown::to_mdast(markdown, &options)
+    }))
+    .ok()
+    .and_then(|result| result.ok());
+    let Some(Node::Root(root)) = parsed else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (ix, node) in root.children.iter().enumerate() {
+        let Node::Heading(heading) = node else {
+            continue;
+        };
+        if !(1..=2).contains(&heading.depth) {
+            continue;
+        }
+        let title = heading_text(&heading.children)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if title.is_empty() {
+            continue;
+        }
+        out.push(TocEntry {
+            level: heading.depth,
+            title,
+            block_ix: ix,
+        });
+    }
+    out
+}
+
+fn heading_text(nodes: &[gpui_kit::component::text::markdown_ast::Node]) -> String {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let mut out = String::new();
+    for node in nodes {
+        match node {
+            Node::Text(text) => out.push_str(&text.value),
+            Node::InlineCode(code) => out.push_str(&code.value),
+            Node::InlineMath(math) => out.push_str(&math.value),
+            Node::Image(image) => out.push_str(&image.alt),
+            Node::Break(_) => out.push(' '),
+            other => {
+                if let Some(children) = other.children() {
+                    out.push_str(&heading_text(children));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 阅读区的两种呈现：打磨过的纯净正文，或原生内嵌的离线网页快照。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ReaderViewMode {
@@ -95,6 +168,14 @@ pub(crate) struct ClipReaderState {
     pub hl_sync_pending: bool,
     /// 正文本地动图 URI -> 静态首帧缓存路径（避免 GPUI 全帧解码）。
     pub image_overrides: HashMap<String, PathBuf>,
+    /// 正文一/二级标题目录；空表示没有标题，不显示目录。
+    pub toc: Vec<TocEntry>,
+    /// 当前章节下标（按滚动位置跟随）；None 表示还在首个标题之前。
+    pub toc_current: Option<usize>,
+    /// 宽窗口下用户主动收起左侧钉住的目录。
+    pub toc_dock_collapsed: bool,
+    /// 窄窗口下点开目录触发器后的临时悬浮层；点击条目或关闭后复位。
+    pub toc_flyout: bool,
 }
 
 /// 划词高亮与批注的轻量撤销/重做栈。
@@ -173,6 +254,10 @@ impl ClipReaderState {
             hl_history: HighlightHistory::default(),
             hl_sync_pending: false,
             image_overrides: HashMap::new(),
+            toc: Vec::new(),
+            toc_current: None,
+            toc_dock_collapsed: false,
+            toc_flyout: false,
         }
     }
 
@@ -556,6 +641,40 @@ impl AppView {
         // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
         crate::math::load_fonts(cx);
         let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
+        // 目录条目与 TextView 共用同一解析器；滚动时用列表首行块下标反推当前章节。
+        let toc = extract_toc(&md);
+        if let Some(clip) = &mut self.clip_reader {
+            clip.toc = toc;
+            clip.toc_current = None;
+        }
+        {
+            let weak = cx.weak_entity();
+            tv.read(cx).list_state().set_scroll_handler(
+                move |event: &gpui_kit::ListScrollEvent, _window, cx: &mut gpui_kit::App| {
+                    let _ = weak.update(cx, |this: &mut AppView, cx| {
+                        let Some(clip) = &mut this.clip_reader else {
+                            return;
+                        };
+                        let next = clip
+                            .toc
+                            .iter()
+                            .rposition(|entry| entry.block_ix <= event.visible_range.start);
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_toc_scroll_start = Some(event.visible_range.start);
+                        }
+                        if next != clip.toc_current {
+                            clip.toc_current = next;
+                            #[cfg(feature = "devtools")]
+                            {
+                                this.dev_dirty = true;
+                            }
+                            cx.notify();
+                        }
+                    });
+                },
+            );
+        }
         // 解析提交与否决定挂载时的首次高亮同步能否命中：记下挂起态，
         // 观察回调在解析落地（渲染源与正文一致）后再补一次同步。
         let markdown_for_sub = md.clone();
@@ -1153,6 +1272,10 @@ impl AppView {
     pub fn toggle_clip_focus(&mut self, cx: &mut Context<Self>) {
         self.clip_focus_mode = !self.clip_focus_mode;
         self.layout_sig = (255, 0, 0, 0, false);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
         cx.notify();
     }
 
@@ -2052,6 +2175,27 @@ impl AppView {
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
 
+        // TextView 的滚轮滚动由 ScrollBounce 直接改滚动锚，不触发 ListState 的
+        // scroll_handler；每帧读一次逻辑滚动位置，把目录高亮对齐到首个可见块。
+        if let Some(tv) = &tv_state {
+            let top = tv.read(cx).list_state().logical_scroll_top().item_ix;
+            let mut changed = false;
+            if let Some(clip) = &mut self.clip_reader {
+                let next = clip.toc.iter().rposition(|entry| entry.block_ix <= top);
+                if next != clip.toc_current {
+                    clip.toc_current = next;
+                    changed = true;
+                }
+            }
+            if changed {
+                #[cfg(feature = "devtools")]
+                {
+                    self.dev_dirty = true;
+                }
+                cx.notify();
+            }
+        }
+
         // 兜底同步一次选区（解决快拖/双击在 paint 之后才写出 selected_source_range 的帧差）
         if let Some(clip) = &mut self.clip_reader {
             if clip.sync_sel_frames > 0 {
@@ -2293,7 +2437,243 @@ impl AppView {
             col = col.child(reader_view);
         }
 
+        // 左侧浮动目录：只在纯净阅读且正文有一/二级标题时出现。
+        let sidebar = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.sidebar_spring.value.max(0.0)
+        };
+        let feed = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.content_w
+        };
+        let inspector = if self.inspector_state.collapsed() {
+            0.0
+        } else {
+            self.inspector_spring.value.max(0.0)
+        };
+        let mut pane_w = crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector);
+        if self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.annotations_open)
+            .unwrap_or(false)
+        {
+            pane_w -= 276.0;
+        }
+        if let Some(toc) = self.render_toc(pane_w, cx) {
+            col = col.child(toc);
+        }
+
         col
+    }
+
+    /// 阅读区左侧浮动目录：宽窗口钉在正文左槽、窄窗口由触发器悬浮打开。
+    fn render_toc(&mut self, pane_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const TOC_W: f32 = 196.0;
+        const MARGIN: f32 = 12.0;
+        const HEAD_H: f32 = 28.0;
+        const ITEM_H: f32 = 26.0;
+
+        let p = self.palette;
+        let clip = self.clip_reader.as_ref()?;
+        if clip.toc.is_empty() {
+            return None;
+        }
+        let toc = clip.toc.clone();
+        let current = clip.toc_current;
+        let max_article_w: f32 = match self.settings.reader_width.as_str() {
+            "narrow" => 620.0,
+            "wide" => 880.0,
+            _ => 740.0,
+        };
+        // 正文居中后左侧留白能否完整放下一列目录（12 外边距 + 196 面板）；
+        // 放不下时只显示触发器，点开才以悬浮层盖在正文上，避免常驻遮挡。
+        let docked = ((pane_w - (max_article_w + 56.0)) * 0.5) >= TOC_W + MARGIN;
+        let open = if docked {
+            !clip.toc_dock_collapsed
+        } else {
+            clip.toc_flyout
+        };
+
+        if !open {
+            // 窄窗触发器贴左缘的细长胶囊：落在正文 28px 内边距里，不压字。
+            return Some(
+                div()
+                    .id("toc:trigger")
+                    .absolute()
+                    .left(px(3.))
+                    .top(px(140.))
+                    .w(px(20.))
+                    .h(px(48.))
+                    .rounded(px(10.))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.divider)
+                    .shadow(pill_shadow(p.is_dark))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .child(icon_el(IconName::PanelLeft, 13., p.text_secondary))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(clip) = &mut this.clip_reader {
+                            if docked {
+                                clip.toc_dock_collapsed = false;
+                            } else {
+                                clip.toc_flyout = true;
+                            }
+                        }
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_dirty = true;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let max_h = (self.viewport_h - 52.0 - 74.0 - 30.0).max(140.0);
+        let header = h_flex()
+            .h(px(HEAD_H))
+            .px(px(8.))
+            .gap(px(6.))
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_tertiary)
+                    .child("目录"),
+            )
+            .child(
+                div()
+                    .id("toc:close")
+                    .w(px(20.))
+                    .h(px(20.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .child(icon_el(IconName::X, 11., p.text_tertiary))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(clip) = &mut this.clip_reader {
+                            if docked {
+                                clip.toc_dock_collapsed = true;
+                            } else {
+                                clip.toc_flyout = false;
+                            }
+                        }
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_dirty = true;
+                        }
+                        cx.notify();
+                    })),
+            );
+
+        let mut list = v_flex()
+            .id("toc:list")
+            .flex_1()
+            .min_h(px(0.))
+            .gap(px(1.))
+            .overflow_y_scrollbar();
+        for (ix, entry) in toc.iter().enumerate() {
+            let active = current == Some(ix);
+            let indent = if entry.level >= 2 { 14.0 } else { 0.0 };
+            let mut row = div()
+                .id(format!("toc:item:{ix}"))
+                .h(px(ITEM_H))
+                .w_full()
+                .pl(px(8.0 + indent))
+                .pr(px(8.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(if active { p.accent } else { p.text_secondary })
+                .when(active, |d| {
+                    d.font_weight(FontWeight::MEDIUM).bg(alpha_mul(
+                        p.accent,
+                        if p.is_dark { 0.18 } else { 0.09 },
+                    ))
+                })
+                .when(!active, |d| d.hover(|s| s.bg(alpha_mul(p.hover, 0.8))))
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .text_ellipsis()
+                        .child(entry.title.clone()),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toc_goto(ix, cx);
+                }));
+            #[cfg(feature = "devtools")]
+            if ix == 0 {
+                row = row.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.toc_first_item.clone(),
+                ));
+            }
+            list = list.child(row);
+        }
+
+        let mut panel = v_flex()
+            .id("toc:panel")
+            .absolute()
+            .left(px(MARGIN))
+            .top(px(12.))
+            .w(px(TOC_W))
+            .max_h(px(max_h))
+            .rounded(px(10.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.divider)
+            .shadow(popup_shadow(p.is_dark))
+            .p(px(6.))
+            .occlude()
+            .child(header)
+            .child(list);
+        #[cfg(feature = "devtools")]
+        {
+            panel = panel.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.toc_panel.clone(),
+            ));
+        }
+        Some(panel.into_any_element())
+    }
+
+    /// 点击目录：把对应标题滚到视口顶部并乐观高亮，滚动回调随后校准。
+    fn toc_goto(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(clip) = &mut self.clip_reader else {
+            return;
+        };
+        let Some(entry) = clip.toc.get(ix).cloned() else {
+            return;
+        };
+        clip.toc_current = Some(ix);
+        clip.toc_flyout = false;
+        let tv = clip.tv_state.clone();
+        if let Some(tv) = tv {
+            // 直接按块下标把标题对齐到视口顶部：reveal_range 只保证「可见」，
+            // 从下方点的标题会停在屏幕底部，不符合目录跳转的预期。
+            let list = tv.read(cx).list_state().clone();
+            list.scroll_to(gpui_kit::ListOffset {
+                item_ix: entry.block_ix,
+                offset_in_item: px(0.),
+            });
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
     }
 
     /// 窗口根层悬浮划词标注条（Cubox 风格双层紧凑胶囊：上层 5 色点 + 下层高亮/批注/复制，零页面抖动）。
@@ -3739,5 +4119,44 @@ mod tests {
         let dark = highlight_hsla("blue", true);
         assert!(light.a >= 0.40);
         assert!(dark.a >= 0.35);
+    }
+
+    #[::core::prelude::v1::test]
+    fn toc_extracts_h1_h2_with_block_indices_and_source_ranges() {
+        let md = "# 第一章\n\n正文。\n\n## 1.1 小节\n\n更多正文。\n\n### 三级不收录\n\n```\n# 代码里的井号\n```\n\n## 第二章 `代码` 与 [链接](https://example.com)\n";
+        let toc = extract_toc(md);
+        assert_eq!(toc.len(), 3, "只收一/二级标题");
+        assert_eq!(toc[0].level, 1);
+        assert_eq!(toc[0].title, "第一章");
+        assert_eq!(toc[0].block_ix, 0);
+        assert_eq!(toc[1].level, 2);
+        assert_eq!(toc[1].title, "1.1 小节");
+        // 块下标 = 顶层节点序号：标题、段落、标题、段落、标题(三级)、代码块、标题(二级)
+        assert_eq!(toc[1].block_ix, 2);
+        assert_eq!(toc[2].title, "第二章 代码 与 链接");
+        assert_eq!(toc[2].block_ix, 6);
+        assert_eq!(toc[2].level, 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn toc_empty_or_headingless_markdown_yields_nothing() {
+        assert!(extract_toc("").is_empty());
+        assert!(extract_toc("只有正文，没有标题。\n\n### 三级开头也不算一级二级？\n").is_empty());
+        // 代码块里的 # 不会被当成标题。
+        assert!(extract_toc("```\n# not a heading\n```\n").is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn toc_scroll_boundary_picks_last_heading_at_or_before_top() {
+        let toc = extract_toc("# A\n\n正文\n\n## B\n\n正文\n\n## C\n\n正文\n");
+        assert_eq!(toc.len(), 3);
+        // 与滚动回调相同的规则：块下标 <= 视口首块的最后一个标题。
+        let current = |first_block: usize| {
+            toc.iter()
+                .rposition(|entry| entry.block_ix <= first_block)
+        };
+        assert_eq!(current(0), Some(0));
+        assert_eq!(current(toc[1].block_ix), Some(1));
+        assert_eq!(current(toc[2].block_ix + 1), Some(2));
     }
 }

@@ -1,7 +1,7 @@
 //! 内容区：全出血纯白画廊、真瀑布流（按 BAND 唯一分桶）、等高行、列表、
 //! 拖拽归类源、右键菜单、无遮罩悬浮搜索、已选筛选条、回收站常驻操作栏与缩略图密度浮岛。
 
-use crate::api::{ItemKind, ItemSummary};
+use crate::api::{ItemId, ItemKind, ItemSummary};
 use crate::bg::Job;
 use crate::fake::{fmt_date_cn, fmt_size};
 use crate::motion::overlay_frame;
@@ -17,8 +17,9 @@ use crate::ui::metrics::{self, menu as menu_metrics};
 use crate::ui::skeleton;
 use crate::ui::widgets::*;
 use crate::{
-    AppSpace, AppView, DragItems, DragThumbGhost, NavSel, PopupKind, Sort, ViewMode,
-    CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X, MASONRY_BAND, TOP_BANNER_EXTRA_H, TOP_SAFE_H,
+    AppSpace, AppView, DragItems, DragThumbGhost, MarqueeDrag, MarqueeState, NavSel, PopupKind,
+    Sort, ViewMode, CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X, MASONRY_BAND,
+    TOP_BANNER_EXTRA_H, TOP_SAFE_H,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -155,28 +156,82 @@ impl AppView {
             return area;
         }
 
-        // 统一在容器层承接空白区点击：取消选中 + 失焦搜索条（保留结果）+ 关闭右键菜单
+        // 统一在容器层承接空白区按下：框选锚点 + 取消选中 + 失焦搜索条（保留结果）+ 关闭右键菜单。
+        // 拖拽超过阈值后由 `on_grid_drag_move` 接管，实时框选经过的卡片。
         let grid_area = div()
+            .id("gallery-grid-area")
             .relative()
             .flex_1()
             .min_h(px(0.))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.context_menu = None;
                     if this.search_open {
                         this.dismiss_search_bar(window, cx);
                     }
                     this.grid_focus.focus(window, cx);
-                    if !this.selection.is_empty() {
+                    // 框选只用于图库网格；剪藏流保持原有的「点空白清选区」。
+                    let additive =
+                        ev.modifiers.control || ev.modifiers.platform || ev.modifiers.shift;
+                    this.marquee = None;
+                    this.marquee_anchor = (this.space == AppSpace::Gallery)
+                        .then(|| (ev.position, if additive { this.selection.clone() } else { Vec::new() }));
+                    if !additive && !this.selection.is_empty() {
                         this.selection.clear();
                         this.load_selection();
                         cx.notify();
                     }
                 }),
             )
+            .on_drag(MarqueeDrag, |_, _, _, cx| cx.new(|_| EmptyDragGhost))
+            .on_drag_move::<MarqueeDrag>(cx.listener(
+                |this, ev: &DragMoveEvent<MarqueeDrag>, _, cx| {
+                    this.on_grid_drag_move(ev, cx);
+                },
+            ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_marquee(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_marquee(cx)),
+            )
+            .on_mouse_move(
+                cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    // 在窗口外松开等收不到 mouse_up 的情况下，靠下一次悬停移动收尾。
+                    if this.marquee_anchor.is_some()
+                        && ev.pressed_button != Some(MouseButton::Left)
+                    {
+                        this.finish_marquee(cx);
+                    }
+                }),
+            )
             .child(grid)
             .child(Scrollbar::vertical(&self.list_handle).viewport_from_layout());
+        let grid_area = {
+            let mut area = grid_area;
+            if let Some(m) = self.marquee.as_ref().filter(|m| m.active) {
+                let x0 = m.start.x.min(m.current.x) - m.bounds.origin.x;
+                let y0 = m.start.y.min(m.current.y) - m.bounds.origin.y;
+                let w = (m.start.x.max(m.current.x) - m.start.x.min(m.current.x)).max(px(1.));
+                let h = (m.start.y.max(m.current.y) - m.start.y.min(m.current.y)).max(px(1.));
+                area = area.child(
+                    div()
+                        .absolute()
+                        .left(x0)
+                        .top(y0)
+                        .w(w)
+                        .h(h)
+                        .rounded(px(4.))
+                        .bg(alpha_mul(p.accent, 0.10))
+                        .border_1()
+                        .border_color(alpha_mul(p.accent, 0.85)),
+                );
+            }
+            area
+        };
 
         let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
         let mut body = v_flex()
@@ -278,6 +333,10 @@ impl AppView {
                                 this.reset_scroll_pending = true;
                                 this.layout_sig = (255, 0, 0, 0, false);
                                 this.save_preferences();
+                                #[cfg(feature = "devtools")]
+                                {
+                                    this.dev_dirty = true;
+                                }
                                 this.grid_focus.focus(window, cx);
                             }
                             cx.notify();
@@ -1411,7 +1470,7 @@ impl AppView {
         let exit_w = (self.tile_w * exit.scale).max(1.0);
         let exit_h = (height * exit.scale).max(1.0);
         let exit_dx = (self.tile_w - exit_w) * 0.5;
-        div()
+        let mut tile = div()
             .id(format!("tile-{id}"))
             .relative()
             .w(px(exit_w))
@@ -1479,7 +1538,14 @@ impl AppView {
                     cx.stop_propagation();
                     this.on_tile_right_click(ix, ev.position, window, cx);
                 }),
-            )
+            );
+        #[cfg(feature = "devtools")]
+        if ix == 0 {
+            tile = tile.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.gallery_tile_first.clone(),
+            ));
+        }
+        tile
     }
 
     fn list_row(
@@ -2411,5 +2477,246 @@ mod tests {
         assert!((cell * 6.0 - 248.0).abs() < 0.01, "六格等宽铺满可用宽度");
         assert!(cell >= 24.0, "格子不能小于色块本身");
         assert_eq!(color_cell_width(60.0), 24.0, "极窄窗口仍保证色块放得下");
+    }
+
+    #[::core::prelude::v1::test]
+    fn marquee_rows_hits_only_intersecting_tiles() {
+        // 3 列 × 200px 卡片、行高 202 + 12 gap、顶部安全区 56。
+        let layout = MarqueeLayout {
+            mode: ViewMode::Rows,
+            cols: 3,
+            tile_w: 200.0,
+            avail_w: 624.0,
+            tile_scale: 240.0,
+            top_h: TOP_SAFE_H,
+        };
+        let row_h = (240.0f32 * 0.84).round() + GRID_GAP;
+        // 只框第 0 行的第 0、1 两张卡。
+        let hits = marquee_index_hits(&layout, 9, 0.0, TOP_SAFE_H, 410.0, TOP_SAFE_H + 60.0);
+        assert_eq!(hits, vec![0, 1]);
+        // 框住第 1 行整行 → 3、4、5。
+        let y = TOP_SAFE_H + row_h;
+        let hits = marquee_index_hits(&layout, 9, 0.0, y, 624.0, y + 100.0);
+        assert_eq!(hits, vec![3, 4, 5]);
+        // 空库 / 零面积选框不命中。
+        assert!(marquee_index_hits(&layout, 0, 0.0, 0.0, 500.0, 500.0).is_empty());
+        assert!(marquee_index_hits(&layout, 9, 100.0, TOP_SAFE_H, 100.0, TOP_SAFE_H).is_empty());
+        // 调用方把视口 y 加上滚动偏移后传入内容坐标；
+        // 视口里框住滚动后第 1 行的 10px 窄条，换算后应只命中该行首卡。
+        let hits = marquee_index_hits(&layout, 9, 0.0, y, 100.0, y + 10.0);
+        assert_eq!(hits, vec![3]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn marquee_list_mode_works_single_column() {
+        let layout = MarqueeLayout {
+            mode: ViewMode::List,
+            cols: 1,
+            tile_w: 624.0,
+            avail_w: 624.0,
+            tile_scale: 240.0,
+            top_h: TOP_SAFE_H,
+        };
+        // 列表每行 48px：框第 0..2 行。
+        let hits = marquee_index_hits(&layout, 5, 0.0, TOP_SAFE_H + 10.0, 624.0, TOP_SAFE_H + 100.0);
+        assert_eq!(hits, vec![0, 1, 2]);
+        // 越过尾部不越界。
+        let hits = marquee_index_hits(&layout, 2, 0.0, TOP_SAFE_H, 624.0, 9999.0);
+        assert_eq!(hits, vec![0, 1]);
+    }
+}
+
+/// 框选拖拽的影子视图：选框本身画在网格容器上，不需要跟手缩略图。
+struct EmptyDragGhost;
+
+impl Render for EmptyDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// 框选几何参数：与 `rebuild_rows` 里的布局常量一一对应。
+#[derive(Clone, Copy)]
+pub(crate) struct MarqueeLayout {
+    pub mode: ViewMode,
+    pub cols: usize,
+    pub tile_w: f32,
+    pub avail_w: f32,
+    pub tile_scale: f32,
+    pub top_h: f32,
+}
+
+fn rect_intersects(x: f32, y: f32, w: f32, h: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    x < x1 && x + w > x0 && y < y1 && y + h > y0
+}
+
+/// 行/列表模式的框选命中（内容坐标）；瀑布流由调用方按卡片矩形单独处理。
+fn marquee_index_hits(
+    layout: &MarqueeLayout,
+    items_len: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> Vec<usize> {
+    if items_len == 0 || x1 <= x0 || y1 <= y0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    match layout.mode {
+        ViewMode::Rows => {
+            let cols = layout.cols.max(1);
+            let gap = GRID_GAP;
+            let row_tile_h = (layout.tile_scale * 0.84).clamp(130.0, 260.0).round();
+            let row_h = row_tile_h + gap;
+            let first_row = (((y0 - layout.top_h) / row_h).floor().max(0.0)) as usize;
+            let last_row = (((y1 - layout.top_h) / row_h).ceil().max(0.0)) as usize;
+            for r in first_row..=last_row {
+                let ry = layout.top_h + r as f32 * row_h;
+                if !rect_intersects(0.0, ry, layout.avail_w, row_tile_h, x0, y0, x1, y1) {
+                    continue;
+                }
+                for c in 0..cols {
+                    let ix = r * cols + c;
+                    if ix >= items_len {
+                        break;
+                    }
+                    let cx0 = c as f32 * (layout.tile_w + gap);
+                    if rect_intersects(cx0, ry, layout.tile_w, row_tile_h, x0, y0, x1, y1) {
+                        out.push(ix);
+                    }
+                }
+            }
+        }
+        ViewMode::List => {
+            let first = (((y0 - layout.top_h) / 48.0).floor().max(0.0)) as usize;
+            let last = (((y1 - layout.top_h) / 48.0).ceil().max(0.0)) as usize;
+            for r in first..=last {
+                if r >= items_len {
+                    break;
+                }
+                let ry = layout.top_h + r as f32 * 48.0;
+                if rect_intersects(0.0, ry, layout.avail_w, 48.0, x0, y0, x1, y1) {
+                    out.push(r);
+                }
+            }
+        }
+        ViewMode::Waterfall => {}
+    }
+    out
+}
+
+impl AppView {
+    /// 框选拖拽：把窗口坐标换算成内容坐标，实时选中与选框相交的卡片。
+    pub(crate) fn on_grid_drag_move(
+        &mut self,
+        ev: &DragMoveEvent<MarqueeDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.space != AppSpace::Gallery || self.items.is_empty() {
+            return;
+        }
+        let Some((anchor, base)) = self.marquee_anchor.clone() else {
+            return;
+        };
+        let bounds = ev.bounds;
+        let pos = ev.event.position;
+        let width = bounds.size.width.as_f32().max(1.0);
+        let height = bounds.size.height.as_f32().max(1.0);
+        // 视口本地坐标（夹在网格区域内），再叠加滚动偏移得到内容坐标。
+        let local = |p: Point<Pixels>| {
+            (
+                (p.x - bounds.origin.x).as_f32().clamp(0.0, width),
+                (p.y - bounds.origin.y).as_f32().clamp(0.0, height),
+            )
+        };
+        let (sx, sy) = local(anchor);
+        let (px_, py) = local(pos);
+        let scroll_top = (-self.list_handle.offset().y.as_f32()).max(0.0);
+        let x0 = sx.min(px_);
+        let x1 = sx.max(px_);
+        let y0 = sy.min(py) + scroll_top;
+        let y1 = sy.max(py) + scroll_top;
+
+        let hits = self.marquee_hit_ids(x0, y0, x1, y1);
+        let base_set: std::collections::HashSet<&str> =
+            base.iter().map(String::as_str).collect();
+        let hit_set: std::collections::HashSet<&str> =
+            hits.iter().map(String::as_str).collect();
+        // 按条目顺序生成选区，工具条与检查器等既有逻辑拿到的顺序保持稳定。
+        let next: Vec<ItemId> = self
+            .items
+            .iter()
+            .filter(|item| {
+                base_set.contains(item.id.as_str()) || hit_set.contains(item.id.as_str())
+            })
+            .map(|item| item.id.clone())
+            .collect();
+        let changed = next != self.selection;
+        self.selection = next;
+        self.marquee = Some(MarqueeState {
+            start: anchor,
+            current: pos,
+            bounds,
+            active: true,
+        });
+        if changed {
+            #[cfg(feature = "devtools")]
+            {
+                self.dev_dirty = true;
+            }
+            cx.notify();
+        }
+    }
+
+    /// 结束框选：把实时选区同步给检查器/工具条等下游，只发一次后台 Job。
+    pub(crate) fn finish_marquee(&mut self, cx: &mut Context<Self>) {
+        let was_active = self.marquee.as_ref().map(|m| m.active).unwrap_or(false);
+        self.marquee = None;
+        self.marquee_anchor = None;
+        if was_active {
+            self.load_selection();
+            #[cfg(feature = "devtools")]
+            {
+                self.dev_dirty = true;
+            }
+            cx.notify();
+        }
+    }
+
+    /// 框选命中测试：矩形使用内容坐标（y 已含滚动偏移）。
+    fn marquee_hit_ids(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<ItemId> {
+        if self.items.is_empty() || x1 <= x0 || y1 <= y0 {
+            return Vec::new();
+        }
+        let top_h = TOP_SAFE_H
+            + if self.has_top_banner() {
+                TOP_BANNER_EXTRA_H
+            } else {
+                0.0
+            };
+        let layout = MarqueeLayout {
+            mode: self.view_mode,
+            cols: self.cols,
+            tile_w: self.tile_w,
+            avail_w: self.avail_w,
+            tile_scale: self.tile_scale,
+            top_h,
+        };
+        let indices = match self.view_mode {
+            ViewMode::Waterfall => self
+                .mason
+                .iter()
+                .filter(|card| {
+                    rect_intersects(card.x, card.y, self.tile_w, card.h, x0, y0, x1, y1)
+                })
+                .map(|card| card.ix)
+                .collect(),
+            _ => marquee_index_hits(&layout, self.items.len(), x0, y0, x1, y1),
+        };
+        indices
+            .into_iter()
+            .filter_map(|ix| self.items.get(ix).map(|item| item.id.clone()))
+            .collect()
     }
 }

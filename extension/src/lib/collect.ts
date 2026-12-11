@@ -17,6 +17,8 @@ export interface CollectedPageImage {
   sourceUrl?: string;
   /** 弹窗缩略图地址（不参与下载），默认回退到 url。 */
   previewUrl?: string;
+  /** 来源页面里读到的拍摄参数（如图片站照片页）。 */
+  exif?: import('./types').CaptureExif;
 }
 
 export interface CollectPageImagesResult {

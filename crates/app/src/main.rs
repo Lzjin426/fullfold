@@ -95,6 +95,23 @@ pub(crate) struct PaneDrag {
     pub start_w: f32,
 }
 
+/// 图库空白区按下后拖出的框选状态（坐标均为窗口坐标）。
+#[derive(Clone)]
+pub(crate) struct MarqueeState {
+    /// 鼠标按下的起点。
+    pub start: Point<Pixels>,
+    /// 当前鼠标位置。
+    pub current: Point<Pixels>,
+    /// 网格视口（承接按下的容器）的窗口矩形。
+    pub bounds: Bounds<Pixels>,
+    /// 已越过拖拽阈值、选框正在生效。
+    pub active: bool,
+}
+
+/// 框选拖拽载荷：只作类型标记，真实坐标在 `AppView::marquee` 里维护。
+#[derive(Clone, Copy)]
+pub(crate) struct MarqueeDrag;
+
 // ---------- 基础枚举 ----------
 
 /// 顶层工作空间：彻底分离「网页剪藏（三栏阅读）」与「图库（瀑布流素材库）」。
@@ -761,6 +778,10 @@ pub(crate) struct AppView {
     pub space_hold_opened_at: Option<Instant>,
 
     pub list_handle: VirtualListScrollHandle,
+    /// 图库框选：本次空白区按下后拖出的选框；None 表示未在框选。
+    pub marquee: Option<MarqueeState>,
+    /// 空白区按下时的锚点与组合键基线；拖拽真正开始时转成 `marquee`。
+    pub marquee_anchor: Option<(Point<Pixels>, Vec<ItemId>)>,
     pub sidebar_w: f32,
     pub clip_feed_w: f32,
     pub pane_drag: Option<PaneDrag>,
@@ -779,6 +800,9 @@ pub(crate) struct AppView {
     /// 仅 devtools 构建：界面状态已变化、待触发一次节流状态重写。
     #[cfg(feature = "devtools")]
     pub dev_dirty: bool,
+    /// 仅 devtools 构建：阅读正文列表最近一次滚动回调的首个可见块下标。
+    #[cfg(feature = "devtools")]
+    pub dev_toc_scroll_start: Option<usize>,
 
     pub layout_sig: (u8, usize, usize, u32, bool),
     pub mason: Rc<Vec<CardPos>>,
@@ -1058,6 +1082,8 @@ impl AppView {
             hovered_gallery_item: None,
             space_hold_opened_at: None,
             list_handle: VirtualListScrollHandle::new(),
+            marquee: None,
+            marquee_anchor: None,
             sidebar_w,
             clip_feed_w,
             pane_drag: None,
@@ -1071,6 +1097,8 @@ impl AppView {
             dev_scale: 1.0,
             #[cfg(feature = "devtools")]
             dev_dirty: false,
+            #[cfg(feature = "devtools")]
+            dev_toc_scroll_start: None,
             layout_sig: (255, 0, 0, 0, false),
             mason: Rc::new(Vec::new()),
             mason_bands: Rc::new(Vec::new()),
@@ -2977,6 +3005,10 @@ impl AppView {
     }
 
     pub fn load_selection(&mut self) {
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
         self.exif_open = false;
         self.sel_item = None;
         self.sel_items.clear();

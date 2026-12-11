@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseUnsplash,
+  parseUnsplashExif,
   unsplashPageKind,
   unsplashSiteAdapter,
 } from '../src/lib/sites/unsplash';
@@ -227,5 +228,80 @@ describe('Unsplash 适配', () => {
     const parsed = parseUnsplash(document, 'https://unsplash.com/photos/x-SamLee12345');
     expect(parsed?.author).toBe('Sam Lee');
     document.head.innerHTML = '';
+  });
+
+  it('照片页从内联状态读取拍摄参数，并随收图载荷透传', async () => {
+    // 真实 Unsplash 页面把照片 JSON 序列化进内联 script，引号是 \" 转义的。
+    const rsc = `window.__DATA__={"photo":{"id":"Bkci_8qcdvQ","slug":"snow-capped-mountains","exif":{\\"make\\":\\"Canon\\",\\"model\\":\\"Canon EOS 5D Mark III\\",\\"name\\":\\"Canon, EOS 5D Mark III\\",\\"exposure_time\\":\\"1/200\\",\\"aperture\\":\\"22\\",\\"focal_length\\":\\"50.0\\",\\"iso\\":640}}};`;
+    setBody(`
+      <main data-testid="photos-route">
+        <img width="6200" height="4100" alt="snow capped mountains"
+          src="https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?q=80&w=3200">
+      </main>
+      <script>${rsc}</script>`);
+    const url = 'https://unsplash.com/photos/snow-capped-mountains-Bkci_8qcdvQ';
+    const parsed = parseUnsplash(document, url);
+    expect(parsed?.exif).toEqual({
+      camera: 'Canon EOS 5D Mark III',
+      lens: null,
+      aperture: 'f/22',
+      shutter: '1/200 s',
+      iso: 640,
+      focal: '50 mm',
+    });
+    const collected = await unsplashSiteAdapter.collectImages?.(document, window, url, {});
+    expect(collected?.images[0]?.exif).toEqual(parsed?.exif);
+  });
+
+  it('内联状态缺失时仅回退相机型号详情行；图集页不带参数', () => {
+    setBody(`
+      <main data-testid="photos-route">
+        <img width="4000" height="3000" src="https://images.unsplash.com/photo-dom-SamLee12345?w=2000">
+        <div class="detailsContainer-c57bOx">
+          <span class="individualDetailContainer-W80Zpw">
+            <svg><desc lang="en-US">Camera</desc></svg>
+            <span class="detailLabel-kTSiIH"><button>Canon, EOS 5D Mark III</button></span>
+          </span>
+        </div>
+      </main>`);
+    const parsed = parseUnsplash(document, 'https://unsplash.com/photos/x-SamLee12345');
+    expect(parsed?.exif).toEqual({
+      camera: 'Canon, EOS 5D Mark III',
+      lens: null,
+      aperture: null,
+      shutter: null,
+      iso: null,
+      focal: null,
+    });
+
+    setBody(`
+      <figure>
+        <img src="https://images.unsplash.com/photo-a?w=1200">
+        <a href="/photos/a">A</a>
+      </figure>`);
+    const gallery = parseUnsplash(document, 'https://unsplash.com/s/photos/mountain');
+    expect(gallery?.kind).toBe('gallery');
+    expect(gallery?.exif).toBeNull();
+  });
+
+  it('曝光时间兼容小数秒与 f/x 前缀，页面干扰值不误判', () => {
+    setBody(`
+      <main data-testid="photos-route">
+        <img width="3000" height="2000" src="https://images.unsplash.com/photo-fmt-ABCDEFGHIJK?w=1600">
+      </main>
+      <script>window.__S__={"photo":{"id":"ABCDEFGHIJK","exif":{"make":null,"model":"Fujifilm X-T5","exposure_time":"0.004","aperture":"f/2.8","focal_length":"23","iso":null}}};</script>`);
+    const exif = parseUnsplashExif(
+      document,
+      'https://unsplash.com/photos/fmt-ABCDEFGHIJK',
+      document.body,
+    );
+    expect(exif).toEqual({
+      camera: 'Fujifilm X-T5',
+      lens: null,
+      aperture: 'f/2.8',
+      shutter: '1/250 s',
+      iso: null,
+      focal: '23 mm',
+    });
   });
 });

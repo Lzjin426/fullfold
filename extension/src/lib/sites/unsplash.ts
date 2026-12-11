@@ -19,6 +19,16 @@ export interface UnsplashItem {
   alt: string;
 }
 
+/** 照片页里的拍摄参数；字段形态与桌面端 EXIF 摘要一致。 */
+export interface UnsplashExif {
+  camera: string | null;
+  lens: string | null;
+  aperture: string | null;
+  shutter: string | null;
+  iso: number | null;
+  focal: string | null;
+}
+
 const PHOTO_PATH_RE = /^\/photos\/[^/]+/;
 const PROFILE_IMAGE_RE = /\/profile-|placeholder|avatar/i;
 /// 照片页 Related 瀑布流/推荐位：即使没有 masonry 标记也不能当主图。
@@ -205,9 +215,153 @@ function photoAuthorFromMeta(doc: Document): string | null {
   return null;
 }
 
+/** 把页面内联状态里的 `exif` 对象（字段值为字符串）转成可展示的拍摄参数。 */
+interface RawPhotoExif {
+  make: string | null;
+  model: string | null;
+  exposureTime: string | null;
+  aperture: string | null;
+  focalLength: string | null;
+  iso: number | null;
+}
+
+function unescapeJsonish(value: string): string {
+  return value
+    .replace(/\\"/g, '"')
+    .replace(/\\\//g, '/')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+function exifString(body: string, key: string): string | null {
+  const match = body.match(new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`));
+  if (!match) return null;
+  const text = unescapeJsonish(match[1]);
+  return text && text.toLowerCase() !== 'null' ? text : null;
+}
+
+function exifNumber(body: string, key: string): number | null {
+  const match = body.match(new RegExp(`"${key}"\\s*:\\s*(\\d+)`));
+  return match ? Number(match[1]) : null;
+}
+
+function rawExifFromBody(body: string): RawPhotoExif {
+  return {
+    make: exifString(body, 'make'),
+    model: exifString(body, 'model'),
+    exposureTime: exifString(body, 'exposure_time'),
+    aperture: exifString(body, 'aperture'),
+    focalLength: exifString(body, 'focal_length'),
+    iso: exifNumber(body, 'iso'),
+  };
+}
+
+/**
+ * 从页面内联状态（Next/RSC 里序列化的照片 JSON）读取当前照片的 exif。
+ * Unsplash 把器材信息放在 `\"exif\":{\"make\":…}` 这类转义 JSON 里；
+ * 相关推荐的照片对象可能带各自的 exif，用当前照片 ID 就近匹配主照片。
+ */
+function photoExifFromScripts(doc: Document, pageUrl: string): RawPhotoExif | null {
+  const pageId = photoIdFromPage(pageUrl);
+  let fallback: RawPhotoExif | null = null;
+  for (const script of Array.from(doc.querySelectorAll('script'))) {
+    const text = script.textContent ?? '';
+    if (!text.includes('exif')) continue;
+    const normalized = text.replace(/\\"/g, '"');
+    const re = /"exif"\s*:\s*\{([^}]*)\}/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(normalized))) {
+      const raw = rawExifFromBody(match[1]);
+      const any = raw.make || raw.model || raw.exposureTime || raw.aperture || raw.focalLength || raw.iso;
+      if (!any) continue;
+      if (pageId) {
+        const context = normalized.slice(Math.max(0, match.index - 20000), match.index);
+        if (context.includes(pageId)) return raw;
+      }
+      fallback ??= raw;
+    }
+  }
+  return fallback;
+}
+
+/** 照片详情里的相机行（图标 `<desc>Camera</desc>` 后的文字）作为兜底。 */
+function photoCameraFromDom(scope: Element): string | null {
+  for (const desc of Array.from(scope.querySelectorAll('desc'))) {
+    if ((desc.textContent ?? '').trim().toLowerCase() !== 'camera') continue;
+    const container = desc.closest('[class*="individualDetail"]') ?? desc.parentElement;
+    // textContent 会带上 SVG 里的 `<desc>Camera</desc>` 无障碍文本，去掉后再用。
+    const text = (container?.textContent ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^camera\s+/i, '');
+    if (text && text.length <= 80) return text;
+  }
+  return null;
+}
+
+function trimShot(value: string): string {
+  return value.replace(/\.0+$/, '').trim();
+}
+
+function formatAperture(value: string | null): string | null {
+  if (!value) return null;
+  const text = value.trim();
+  if (!text || text.toLowerCase() === 'null') return null;
+  return text.toLowerCase().startsWith('f/') ? text : `f/${trimShot(text.replace(/^f\//i, ''))}`;
+}
+
+function formatShutter(value: string | null): string | null {
+  if (!value) return null;
+  const text = value.trim();
+  if (!text) return null;
+  if (text.includes('/')) return `${text.replace(/\s+/g, '')} s`;
+  const seconds = Number(text);
+  if (!Number.isFinite(seconds) || seconds <= 0) return text.endsWith('s') ? text : `${text} s`;
+  if (seconds >= 1) return `${trimShot(String(seconds))} s`;
+  return `1/${Math.round(1 / seconds)} s`;
+}
+
+function formatFocal(value: string | null): string | null {
+  if (!value) return null;
+  const text = value.trim();
+  if (!text) return null;
+  if (/mm$/i.test(text)) return text;
+  return `${trimShot(text)} mm`;
+}
+
+function cameraFromMakeModel(make: string | null, model: string | null): string | null {
+  const m = make?.trim() ?? '';
+  const d = model?.trim() ?? '';
+  if (!m) return d || null;
+  if (!d) return m;
+  if (d.toLowerCase().startsWith(m.toLowerCase())) return d;
+  return `${m} ${d}`;
+}
+
+/** 照片页拍摄参数：优先内联状态，相机型号再回退详情行；全空时返回 null。 */
+export function parseUnsplashExif(
+  doc: Document,
+  pageUrl: string,
+  scope: Element,
+): UnsplashExif | null {
+  if (unsplashPageKind(pageUrl) !== 'photo') return null;
+  const raw = photoExifFromScripts(doc, pageUrl);
+  const camera = cameraFromMakeModel(raw?.make ?? null, raw?.model ?? null) ?? photoCameraFromDom(scope);
+  const exif: UnsplashExif = {
+    camera,
+    lens: null,
+    aperture: formatAperture(raw?.aperture ?? null),
+    shutter: formatShutter(raw?.exposureTime ?? null),
+    iso: raw?.iso ?? null,
+    focal: formatFocal(raw?.focalLength ?? null),
+  };
+  return Object.values(exif).some((value) => value !== null && value !== '')
+    ? exif
+    : null;
+}
+
 /** 是否处于 Related 区域或指向其它照片页的链接里（含无 masonry 标记的推荐位）。 */
-function isRelatedPhotoImage(img: Element, pageUrl: string): boolean {
-  if (img.closest(RELATED_PHOTO_SELECTOR)) return true;
+function isRelatedPhotoImage(img: Element, pageUrl: string): boolean {  if (img.closest(RELATED_PHOTO_SELECTOR)) return true;
   const link = img.closest('a[href*="/photos/"]');
   if (!link) return false;
   try {
@@ -342,6 +496,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
   title: string;
   author: string | null;
   description: string;
+  exif: UnsplashExif | null;
 } | null {
   const kind = unsplashPageKind(pageUrl);
   if (!kind) return null;
@@ -394,6 +549,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
       title,
       author: resolvedAuthor,
       description: textOf(scope.querySelector('figcaption, [data-testid="photo-description"]')),
+      exif: parseUnsplashExif(doc, pageUrl, scope),
     };
   }
 
@@ -422,6 +578,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
     title: textOf(scope.querySelector('h1')) || doc.title || 'Unsplash',
     author: null,
     description: '',
+    exif: null,
   };
 }
 
@@ -498,6 +655,8 @@ export const unsplashSiteAdapter: SiteAdapter = {
       author: item.author ?? undefined,
       sourceUrl: item.sourceUrl ?? undefined,
       previewUrl: item.previewUrl,
+      // 照片页主图的拍摄参数（Unsplash 原图多为剥离 EXIF 的压缩图）。
+      ...(parsed.kind === 'photo' && parsed.exif ? { exif: parsed.exif } : {}),
     }));
     return {
       pageUrl: url,

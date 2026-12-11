@@ -58,6 +58,41 @@ struct WireImage {
     author: Option<String>,
     #[serde(default)]
     source_url: Option<String>,
+    #[serde(default)]
+    exif: Option<WireExif>,
+}
+
+/// 来源页面提取的拍摄参数（Unsplash 等图片站）。
+#[derive(Debug, Default, Deserialize)]
+struct WireExif {
+    #[serde(default)]
+    camera: Option<String>,
+    #[serde(default)]
+    lens: Option<String>,
+    #[serde(default)]
+    taken_at: Option<String>,
+    #[serde(default)]
+    iso: Option<u32>,
+    #[serde(default)]
+    aperture: Option<String>,
+    #[serde(default)]
+    shutter: Option<String>,
+    #[serde(default)]
+    focal: Option<String>,
+}
+
+impl WireExif {
+    fn into_exif(self) -> fullfold_core::Exif {
+        fullfold_core::Exif {
+            camera: self.camera,
+            lens: self.lens,
+            taken_at: self.taken_at,
+            iso: self.iso,
+            aperture: self.aperture,
+            shutter: self.shutter,
+            focal: self.focal,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -141,6 +176,7 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
                 data_base64: image.data_base64,
                 author: image.author,
                 source_url: image.source_url,
+                exif: image.exif.map(WireExif::into_exif),
             })
             .collect(),
         article,

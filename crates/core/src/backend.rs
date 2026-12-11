@@ -251,10 +251,24 @@ impl Backend for Fullfold {
 
     fn exif(&self, id: &ItemId) -> Result<Exif> {
         let located = self.locate(id)?;
-        let Some(original) = source_image(&located.dir) else {
-            return Ok(empty_exif());
-        };
-        Ok(meta::read_exif(&original))
+        let mut exif = source_image(&located.dir)
+            .map(|original| meta::read_exif(&original))
+            .unwrap_or_default();
+        // 图片站（如 Unsplash）下载的原图常被剥掉 EXIF：
+        // 用页面里提取并随条目落盘的拍摄参数补齐文件缺失的字段。
+        if let Ok(stored) = read_item_json(&located.dir)
+            && let Some(page_exif) = stored.exif.as_ref().filter(|e| !e.is_empty())
+        {
+            let page = page_exif.to_api();
+            exif.camera = exif.camera.or(page.camera);
+            exif.lens = exif.lens.or(page.lens);
+            exif.taken_at = exif.taken_at.or(page.taken_at);
+            exif.iso = exif.iso.or(page.iso);
+            exif.aperture = exif.aperture.or(page.aperture);
+            exif.shutter = exif.shutter.or(page.shutter);
+            exif.focal = exif.focal.or(page.focal);
+        }
+        Ok(exif)
     }
 
     fn import(
@@ -1054,6 +1068,7 @@ impl Fullfold {
             failed_images: Vec::new(),
             failed_images_dismissed: false,
             deleted_at: None,
+            exif: None,
         };
 
         let mut moved = false;
@@ -1212,6 +1227,11 @@ impl Fullfold {
             failed_images: Vec::new(),
             failed_images_dismissed: false,
             deleted_at: None,
+            exif: image
+                .exif
+                .as_ref()
+                .map(crate::model::ItemExif::from_api)
+                .filter(|exif| !exif.is_empty()),
         };
 
         let mut moved = false;
@@ -1414,6 +1434,7 @@ impl Fullfold {
                 failed_images,
                 failed_images_dismissed: false,
                 deleted_at: None,
+                exif: None,
             };
 
             atomic_write(
@@ -1665,18 +1686,6 @@ fn original_file(item_dir: &Path) -> Option<PathBuf> {
         }
     }
     first_file
-}
-
-fn empty_exif() -> Exif {
-    Exif {
-        camera: None,
-        lens: None,
-        taken_at: None,
-        iso: None,
-        aperture: None,
-        shutter: None,
-        focal: None,
-    }
 }
 
 /// 单图级原页优先；为空时回退整个来源页（保持旧行为）。

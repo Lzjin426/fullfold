@@ -482,6 +482,9 @@ pub struct CaptureImage {
     pub author: Option<String>,
     /// 可选：单图级原页链接（如该照片详情页），为空时回退来源链接。
     pub source_url: Option<String>,
+    /// 可选：来源页面里读到的拍摄参数（如 Unsplash 照片页）；
+    /// 原图文件没有 EXIF 时用它兜底展示。
+    pub exif: Option<Exif>,
 }
 
 /// 扩展提取出的文章正文。

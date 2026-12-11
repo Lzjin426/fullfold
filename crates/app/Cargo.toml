@@ -32,6 +32,8 @@ quick-xml = "0.37"
 # 阅读区动图静态首帧：与 core 共用同一 image 版本与 GIF/WebP 解码器。
 # Quiet 只复制 jpeg/jpg/png/gif/webp/bmp，其余格式导出前要转成 PNG。
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+# 阅读目录：与 TextView 相同的 mdast 解析器，保证标题块下标与渲染列表一一对应。
+markdown = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", default-features = false, features = [
