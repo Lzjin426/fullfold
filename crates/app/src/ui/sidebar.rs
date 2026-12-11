@@ -1197,38 +1197,27 @@ impl AppView {
             .overflow_y_scroll()
             .track_scroll(&scroll);
         if let Some(release) = release {
-            for highlight in release.highlights {
+            // 更新卡只列标题，最多 4 条；完整说明留在设置里的版本历史。
+            for highlight in crate::whats_new::card_highlights(release) {
                 list = list.child(
-                    v_flex()
-                        .gap(px(1.))
+                    h_flex()
+                        .items_start()
+                        .gap(px(6.))
                         .child(
-                            h_flex()
-                                .items_start()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(11.5))
-                                        .line_height(relative(1.45))
-                                        .text_color(p.text_tertiary)
-                                        .child("·"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .line_height(relative(1.45))
-                                        .text_color(p.text_secondary)
-                                        .child(highlight.title),
-                                ),
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.5))
+                                .line_height(relative(1.45))
+                                .text_color(p.text_tertiary)
+                                .child("·"),
                         )
                         .child(
                             div()
-                                .pl(px(12.))
-                                .text_size(px(11.))
-                                .line_height(relative(1.5))
-                                .text_color(p.text_tertiary)
-                                .child(highlight.detail),
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_height(relative(1.45))
+                                .text_color(p.text_secondary)
+                                .child(highlight.title),
                         ),
                 );
             }

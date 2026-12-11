@@ -98,6 +98,15 @@ pub const RELEASES: &[Release] = &[
     },
 ];
 
+/// 侧栏更新卡最多展示的亮点条数；设置页版本历史不受此限。
+pub const CARD_HIGHLIGHT_LIMIT: usize = 4;
+
+/// 侧栏更新卡要展示的亮点：只取前几条标题，详细说明留给设置里的版本历史。
+pub fn card_highlights(release: &Release) -> &[Highlight] {
+    let len = release.highlights.len().min(CARD_HIGHLIGHT_LIMIT);
+    &release.highlights[..len]
+}
+
 /// 当前编译版本对应的高亮条目；未登记时返回 `None`（卡片会保持安静）。
 pub fn current_release() -> Option<&'static Release> {
     release_for(env!("CARGO_PKG_VERSION"))
@@ -313,6 +322,27 @@ mod tests {
                 assert!(!highlight.detail.trim().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn card_caps_highlights_at_four_and_keeps_titles_in_order() {
+        for release in RELEASES {
+            let shown = card_highlights(release);
+            assert!(
+                shown.len() <= CARD_HIGHLIGHT_LIMIT,
+                "更新卡最多 {} 条，版本 {} 展示了 {} 条",
+                CARD_HIGHLIGHT_LIMIT,
+                release.version,
+                shown.len()
+            );
+            let expected = &release.highlights[..shown.len()];
+            assert_eq!(shown, expected, "按原有顺序截取前几条");
+        }
+        let with_five = RELEASES
+            .iter()
+            .find(|release| release.highlights.len() > CARD_HIGHLIGHT_LIMIT)
+            .expect("至少有一个版本登记了超过 4 条亮点，才能验证上限生效");
+        assert_eq!(card_highlights(with_five).len(), CARD_HIGHLIGHT_LIMIT);
     }
 
     #[test]
