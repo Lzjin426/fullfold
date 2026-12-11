@@ -151,6 +151,19 @@ describe('collectPageImages', () => {
     ]);
   });
 
+  it('普通页面图不受统计像素文件名规则误杀（pixels-camera / tracking-shots）', async () => {
+    document.body.innerHTML = `
+      <img src="https://cdn.example.com/pixels-camera.jpg" alt="相机样片">
+      <img src="https://cdn.example.com/tracking-shots.jpg" alt="追拍照片">
+      <img src="https://cdn.example.com/transparent-bg.png" alt="透明底素材">`;
+    const result = await collectPageImages({ scroll: false });
+    expect(result.images.map((img) => img.url)).toEqual([
+      'https://cdn.example.com/pixels-camera.jpg',
+      'https://cdn.example.com/tracking-shots.jpg',
+      'https://cdn.example.com/transparent-bg.png',
+    ]);
+  });
+
   it('已有 srcset 优先级不回退：srcset 最大候选仍压过 data-* 候选', async () => {
     document.body.innerHTML = `
       <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="

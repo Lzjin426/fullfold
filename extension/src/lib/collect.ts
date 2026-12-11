@@ -154,7 +154,9 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
 
   const isJunk = (url: string): boolean => TRACKING_HOST_RE.test(url) || TRACKING_PATH_RE.test(url);
 
-  const adopt = (img: Element): void => {
+  // URL 级统计像素规则只作用于 noscript 回退图：普通页面图是用户眼前可见的内容，
+  // 文件名里带 pixel/tracking/transparent 字样的正常照片不能被静默漏收。
+  const adopt = (img: Element, fromNoscript = false): void => {
     const image = img as HTMLImageElement;
     const rect = img.getBoundingClientRect();
     const width = Math.round(image.naturalWidth || rect.width || 0);
@@ -187,7 +189,8 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     else if (!current && dataSrc) chosen = dataSrc;
     else chosen = current || dataSrc;
 
-    if (!chosen || isJunk(chosen)) return;
+    if (!chosen) return;
+    if (fromNoscript && isJunk(chosen)) return;
     add(chosen, (image.alt || '').trim(), captionOf(img), width, height);
   };
 
@@ -222,7 +225,7 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     }
   };
   for (const noscript of Array.from(document.querySelectorAll('noscript'))) {
-    for (const inner of readNoscriptImages(noscript)) adopt(inner);
+    for (const inner of readNoscriptImages(noscript)) adopt(inner, true);
   }
 
   // background-image 收集
