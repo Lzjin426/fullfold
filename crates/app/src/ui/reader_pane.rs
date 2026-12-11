@@ -187,6 +187,10 @@ pub(crate) struct ClipReaderState {
     pub image_overrides: HashMap<String, PathBuf>,
     /// 当前文章的正文 Markdown 扩展（公式 + 图片版位），随 TextView 一起重建。
     pub tv_extensions: Option<MarkdownExtensions>,
+    /// 版位扩展固化的内容列宽；None 表示当前文章没有可预留版位的图片。
+    pub ext_width: Option<f32>,
+    /// 列宽防抖重建的代数号：只有最后一次计划的重建会生效。
+    pub width_rebuild_gen: u64,
     /// 正文一至三级标题目录；空表示没有标题，不显示目录。
     pub toc: Vec<TocEntry>,
     /// 当前章节下标（按滚动位置跟随）；None 表示还在首个标题之前。
@@ -283,6 +287,8 @@ impl ClipReaderState {
             hl_sync_pending: false,
             image_overrides: HashMap::new(),
             tv_extensions: None,
+            ext_width: None,
+            width_rebuild_gen: 0,
             toc: Vec::new(),
             toc_current: None,
             toc_hovered: false,
@@ -463,6 +469,7 @@ impl AppView {
         clip.markdown = markdown;
         clip.image_overrides = image_overrides;
         clip.tv_extensions = None;
+        clip.ext_width = None;
         clip.error = error;
         clip.loading = false;
         clip.tv_state = None;
@@ -489,6 +496,7 @@ impl AppView {
         clip.markdown = None;
         clip.image_overrides.clear();
         clip.tv_extensions = None;
+        clip.ext_width = None;
         clip.tv_state = None;
         clip._tv_sub = None;
         clip.error = Some(message);
@@ -704,26 +712,83 @@ impl AppView {
     }
 
     /// 当前文章的正文 Markdown 扩展：公式排版 + 按 `inline_images` 预留图片版位。
-    /// 尺寸在重建 TextView 时按当前内容列宽固化，图片解码前后块高保持一致。
-    fn reader_markdown_extensions(&self) -> MarkdownExtensions {
+    /// 返回扩展与固化的内容列宽（没有可预留图片时第二项为 `None`）。
+    fn reader_markdown_extensions(
+        &self,
+        content_w: f32,
+    ) -> (MarkdownExtensions, Option<f32>) {
         let base = crate::math::extensions();
         let Some(clip) = &self.clip_reader else {
-            return base;
+            return (base, None);
         };
         let inline = clip
             .item
             .as_ref()
             .map(|item| item.inline_images.as_slice())
             .unwrap_or(&[]);
-        let sizes = crate::reader_images::reserved_sizes(inline, self.reader_content_width());
+        let sizes = crate::reader_images::reserved_sizes(inline, content_w);
         if sizes.is_empty() {
-            return base;
+            return (base, None);
         }
         let resolver = crate::reader_images::ReaderImageResolver::new(
             clip.dir.clone(),
             clip.image_overrides.clone(),
         );
-        base.plugin(crate::reader_images::SizedImagePlugin::new(sizes, resolver))
+        (
+            base.plugin(crate::reader_images::SizedImagePlugin::new(sizes, resolver)),
+            Some(content_w),
+        )
+    }
+
+    /// 内容列宽变化后按新宽度防抖重建版位扩展：扩展 revision 触发一次重解析，
+    /// 块数不变，列表按锚点重测，滚动位置与正在读的内容保持不动。
+    fn maybe_reschedule_reader_width_rebuild(&mut self, content_w: f32, cx: &mut Context<Self>) {
+        let Some(clip) = &mut self.clip_reader else {
+            return;
+        };
+        if clip.tv_state.is_none() {
+            return;
+        }
+        let Some(built_w) = clip.ext_width else {
+            return;
+        };
+        if (content_w - built_w).abs() < 8.0 {
+            return;
+        }
+        clip.width_rebuild_gen = clip.width_rebuild_gen.wrapping_add(1);
+        let generation = clip.width_rebuild_gen;
+        let bg = cx.background_executor().clone();
+        let task = cx.spawn(async move |this, cx| {
+            bg.timer(std::time::Duration::from_millis(180)).await;
+            let _ = this.update(cx, |app, cx| {
+                let stale = app.clip_reader.as_ref().map(|c| c.width_rebuild_gen)
+                    != Some(generation);
+                if stale {
+                    return;
+                }
+                app.rebuild_reader_extensions(cx);
+            });
+        });
+        task.detach();
+    }
+
+    /// 按当前内容列宽重建版位扩展（不动 TextView 本体与滚动锚）。
+    fn rebuild_reader_extensions(&mut self, cx: &mut Context<Self>) {
+        if self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.tv_state.as_ref())
+            .is_none()
+        {
+            return;
+        }
+        let content_w = self.reader_content_width();
+        let (extensions, ext_width) = self.reader_markdown_extensions(content_w);
+        if let Some(clip) = &mut self.clip_reader {
+            clip.tv_extensions = Some(extensions);
+            clip.ext_width = ext_width;
+        }
+        cx.notify();
     }
 
     fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
@@ -737,7 +802,8 @@ impl AppView {
         };
         // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
         crate::math::load_fonts(cx);
-        let extensions = self.reader_markdown_extensions();
+        let (extensions, ext_width) =
+            self.reader_markdown_extensions(self.reader_content_width());
         let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
         // 目录条目与 TextView 共用同一解析器；滚动时用列表首行块下标反推当前章节。
         let toc = extract_toc(&md);
@@ -834,6 +900,7 @@ impl AppView {
             clip.tv_state = Some(tv);
             clip._tv_sub = Some(sub);
             clip.tv_extensions = Some(extensions);
+            clip.ext_width = ext_width;
             clip.pending_sel = None;
             clip.hl_sync_pending = true;
         }
@@ -2271,6 +2338,10 @@ impl AppView {
         // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
         // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
         let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
+        // 图片版位按内容列宽固化；列宽明显变化（改排版宽度、开关批注栏、缩放窗口）
+        // 时防抖重建一次版位扩展，图片不越界且块高稳定。
+        let content_w = (pane_w - pad_l - pad_r).max(0.0);
+        self.maybe_reschedule_reader_width_rebuild(content_w, cx);
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
 

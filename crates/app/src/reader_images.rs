@@ -6,6 +6,10 @@
 //! 固定显示版位（宽度不超过内容列宽、保持纵横比），通过 Markdown 行内扩展
 //! 在图片解码前就先画出等高占位框；解码完成后图片只在框内出现，不再改变
 //! 块高与滚动位置。
+//!
+//! 已知范围：只接管 `item.json` 的 `inline_images` 记录过的 `![…](html 目标)`；
+//! 远程占位图、引用式图片、正文再引用的封面等没有尺寸记录的图片仍走
+//! TextView 原生测量（解码后块高仍会变化）。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -173,7 +177,8 @@ impl MarkdownPlugin for SizedImagePlugin {
             .object_fit(ObjectFit::Contain)
             .w(px(data.width))
             .h(px(data.height));
-        Some(InlineElement::new(element))
+        // 与原生图片的居中基线一致：图文同段时文字不沉到图片底线。
+        Some(InlineElement::new(element).with_baseline(px(data.height / 2.0)))
     }
 }
 
@@ -271,6 +276,37 @@ mod tests {
             sized_image_data(&sizes, &second.children[0]).is_none(),
             "没有尺寸记录的图片必须回退给 TextView 原生测量"
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn recorded_sizes_cover_every_image_referenced_by_the_content() {
+        // item.json 的 inline_images.path 与 content.md 引用的图片目标一一对应：
+        // 全部引用都必须命中版位表，否则解码时仍会逐张撑高块。
+        let markdown = concat!(
+            "![a](files/inline/aa.jpg)\n\n",
+            "![b](files/inline/bb.png \"标题\")\n\n",
+            "段落文字 ![c](files/inline/cc.webp) 结尾\n",
+        );
+        let images = vec![
+            inline("files/inline/aa.jpg", 1600, 900),
+            inline("files/inline/bb.png", 640, 480),
+            inline("files/inline/cc.webp", 900, 1600),
+        ];
+        let sizes = reserved_sizes(&images, 684.0);
+        let mut refs = Vec::new();
+        for event in pulldown_cmark::Parser::new(markdown) {
+            if let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) = event
+            {
+                refs.push(dest_url.trim().to_string());
+            }
+        }
+        assert_eq!(refs.len(), 3);
+        for dest in &refs {
+            assert!(
+                sizes.contains_key(dest.as_str()),
+                "正文引用的图片必须命中尺寸表: {dest}"
+            );
+        }
     }
 
     #[::core::prelude::v1::test]
