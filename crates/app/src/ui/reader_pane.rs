@@ -2668,12 +2668,10 @@ impl AppView {
             div()
                 .absolute()
                 .left(px(10.))
-                .top(px(0.))
-                .bottom(px(0.))
+                .top(px(12.))
                 .w(px(card_w))
                 .flex()
                 .flex_col()
-                .justify_center()
                 .items_start()
                 .child(zone)
                 .into_any_element(),
