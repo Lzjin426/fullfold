@@ -2225,6 +2225,8 @@ impl AppView {
         // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
         // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
         let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
+        // 阅读面板在窗口中的左缘（分栏分隔条净宽 0，与渲染同源）：留白点按守卫用。
+        let pane_x0 = sidebar + feed;
 
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
@@ -2427,7 +2429,12 @@ impl AppView {
                 .pb(px(28.))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        // 只响应正文列内的按下：左右留白点按不写拖选锚点、不清旧悬浮条。
+                        let lx = ev.position.x.as_f32() - pane_x0;
+                        if lx < pad_l || lx > pane_w - pad_r {
+                            return;
+                        }
                         // 记录拖选起点并收起旧悬浮条
                         if let Some(c) = &mut this.clip_reader {
                             c.sel_anchor_pos = Some(ev.position);
