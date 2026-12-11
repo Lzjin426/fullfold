@@ -48,8 +48,13 @@ pub(crate) fn looks_like_svg(bytes: &[u8]) -> bool {
     if text.starts_with("<svg") {
         return true;
     }
-    if text.starts_with("<?xml") || text.starts_with("<!--") || text.starts_with("<!DOCTYPE") {
-        return text.to_ascii_lowercase().contains("<svg");
+    let lower = text.to_ascii_lowercase();
+    if text.starts_with("<?xml") || text.starts_with("<!--") {
+        return lower.contains("<svg");
+    }
+    if text.starts_with("<!DOCTYPE") {
+        // 只认 SVG 的 DOCTYPE：普通 HTML 文档里出现内联 <svg> 不能误判。
+        return lower.contains("<!doctype svg");
     }
     false
 }
@@ -184,6 +189,10 @@ mod tests {
         assert!(!looks_like_svg(b"\x89PNG\r\n\x1a\n"));
         assert!(!looks_like_svg(b"<?xml version=\"1.0\"?><note/>"));
         assert!(!looks_like_svg(b"<!DOCTYPE html><html></html>"));
+        // 普通 HTML 里内联 <svg> 不能被当成 SVG 文件。
+        assert!(!looks_like_svg(
+            b"<!DOCTYPE html><html><body><svg></svg></body></html>"
+        ));
     }
 
     #[test]
@@ -210,6 +219,26 @@ mod tests {
             .expect("decode png");
         assert_eq!((decoded.width(), decoded.height()), (1024, 512));
         assert!(!render.palette.is_empty(), "色板不能为空");
+    }
+
+    #[test]
+    fn translucent_svg_palette_keeps_true_color() {
+        // tiny-skia 输出预乘 alpha：若不解预乘直接提色板，红色会被乘成暗红。
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
+        let render = rasterize_svg(svg).expect("rasterize");
+        let color = render.palette.iter().find_map(|hex| {
+            let value = hex.strip_prefix('#')?;
+            Some((
+                u8::from_str_radix(&value[0..2], 16).ok()?,
+                u8::from_str_radix(&value[2..4], 16).ok()?,
+                u8::from_str_radix(&value[4..6], 16).ok()?,
+            ))
+        });
+        let (red, green, blue) = color.expect("色板不能为空");
+        assert!(
+            red > 200 && green < 40 && blue < 40,
+            "半透明像素色板应保持直通颜色，实际 #{red:02X}{green:02X}{blue:02X}"
+        );
     }
 
     #[test]
