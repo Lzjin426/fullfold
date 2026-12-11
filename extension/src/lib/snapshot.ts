@@ -149,20 +149,38 @@ function noscriptSource(img: Element): string {
   return '';
 }
 
-/** srcset 候选：兼容 "url 1x, url2 2x" 与 "url 400w, url2 800w"；data: 占位不参与。 */
+/**
+ * srcset 候选：兼容绝对/相对地址、"url 400w, url2 800w" 与含逗号的 data: URL。
+ * 按候选逐个扫描（URL 到空白或候选逗号为止），data: 候选不参与下载。
+ */
 function srcsetCandidates(value: string): Array<{ url: string; weight: number }> {
   const out: Array<{ url: string; weight: number }> = [];
-  // 按「下一个候选是 URL」的逗号切分，URL 查询串里的逗号不会被切碎。
-  for (const part of value.split(/,(?=\s*(?:https?:|\/\/|\/|\.{1,2}\/))/i)) {
-    const tokens = part.trim().split(/\s+/);
-    const url = tokens.shift() ?? '';
-    if (!url || /^data:/i.test(url)) continue;
-    let weight = 1;
-    for (const token of tokens) {
-      const match = /^(\d+(?:\.\d+)?)(w|x)$/.exec(token);
-      if (!match) continue;
-      weight = match[2] === 'w' ? Number(match[1]) : Number(match[1]) * 10000;
+  let i = 0;
+  while (i < value.length) {
+    while (i < value.length && /[\s,]/.test(value[i])) i += 1;
+    if (i >= value.length) break;
+    const isData = /^data:/i.test(value.slice(i, i + 5));
+    const start = i;
+    while (i < value.length && !/\s/.test(value[i])) {
+      // data: URL 允许内含逗号，只在普通 URL 上把逗号视为下一个候选。
+      if (!isData && value[i] === ',') break;
+      i += 1;
     }
+    let url = value.slice(start, i);
+    let weight = 1;
+    if (i < value.length && /\s/.test(value[i])) {
+      while (i < value.length && /\s/.test(value[i])) i += 1;
+      const descriptorStart = i;
+      while (i < value.length && value[i] !== ',') i += 1;
+      for (const token of value.slice(descriptorStart, i).trim().split(/\s+/)) {
+        const match = /^(\d+(?:\.\d+)?)(w|x)$/.exec(token);
+        if (!match) continue;
+        weight = match[2] === 'w' ? Number(match[1]) : Number(match[1]) * 10000;
+      }
+    }
+    if (i < value.length && value[i] === ',') i += 1;
+    url = url.replace(/,+$/, '');
+    if (!url || /^data:/i.test(url)) continue;
     out.push({ url, weight });
   }
   return out;
@@ -186,13 +204,16 @@ function srcsetSource(img: Element): string {
  * 图片地址优先级：已真实加载的 currentSrc 优先；其次 src / data-* 懒加载属性；
  * 再从 img srcset 与 picture>source srcset 里取最大候选；最后才看相邻
  * `<noscript><img>` 的回退地址。
+ * data: 占位（含 1×1 PNG/JPEG）只有在该图没有真实 srcset 候选时才保留。
  */
 function preferredImageSource(img: Element, live?: Element | null): string {
   const currentSrc = ((live as HTMLImageElement | null)?.currentSrc ?? '').trim();
   if (currentSrc && !PLACEHOLDER_SRC_RE.test(currentSrc)) return currentSrc;
   const lazy = lazySource(live ?? img);
-  if (lazy && !PLACEHOLDER_SRC_RE.test(lazy)) return lazy;
-  return srcsetSource(img) || noscriptSource(img) || lazy;
+  const srcset = srcsetSource(img);
+  const lazyUsable = !!lazy && !PLACEHOLDER_SRC_RE.test(lazy);
+  if (lazyUsable && (!/^data:/i.test(lazy) || !srcset)) return lazy;
+  return srcset || noscriptSource(img) || lazy;
 }
 
 /** 把 CSS 里的相对 url() 解析成绝对地址，并和下载清单共用同一升级结果。 */

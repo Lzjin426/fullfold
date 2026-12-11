@@ -285,6 +285,54 @@ describe('高保真离线快照', () => {
     expect(snapshot.html).toContain('src="https://cdn.example.com/best-1200.jpg"');
     expect(snapshot.images).toContain('https://cdn.example.com/best-1200.jpg');
   });
+
+  it('srcset 使用相对地址时仍选取最大候选', () => {
+    document.open();
+    document.write(`<html><head><base href="https://example.com/post"></head><body>
+      <img class="relative-photo" src="data:image/svg+xml;base64,AAAA"
+        srcset="photo-400.jpg 400w, photo-800.jpg 800w" alt="相对候选">
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://example.com/photo-800.jpg"');
+    expect(snapshot.images).toEqual(['https://example.com/photo-800.jpg']);
+  });
+
+  it('data:image/png 占位在有真实 srcset 时让位给真实候选', () => {
+    document.open();
+    document.write(`<html><body>
+      <img class="png-placeholder" src="data:image/png;base64,iVBORw0KGgo="
+        srcset="https://cdn.example.com/real-640.jpg 640w, https://cdn.example.com/real-1280.jpg 1280w"
+        alt="PNG 占位">
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/real-1280.jpg"');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/real-1280.jpg']);
+  });
+
+  it('没有 srcset 的纯内联 data:image/png 原样保留', () => {
+    document.open();
+    document.write(`<html><body>
+      <img class="inline-png" src="data:image/png;base64,iVBORw0KGgo=" alt="内联图">
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+    expect(snapshot.images).toEqual([]);
+  });
+
+  it('srcset 里的 data: 候选被跳过，后续真实候选仍能解析', () => {
+    document.open();
+    document.write(`<html><body>
+      <img class="mixed-candidates" alt="混合候选"
+        srcset="data:image/png;base64,AAAA 1x, https://cdn.example.com/after-data.jpg 2x">
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/after-data.jpg"');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/after-data.jpg']);
+  });
 });
 
 describe('正文剪藏附带快照', () => {
