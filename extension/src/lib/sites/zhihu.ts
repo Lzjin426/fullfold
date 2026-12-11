@@ -1,0 +1,531 @@
+/**
+ * 知乎专项适配：问题页 / 回答页（zhihu.com/question/…）与专栏（zhuanlan.zhihu.com/p/…）。
+ *
+ * - 正文懒加载图优先取 `data-original` / `data-actualsrc` 里的原图地址，
+ *   `src` 常是 svg 占位，不能当真；zhimg 图床统一升级到 `_r` 原图；
+ * - 公式是 `www.zhihu.com/equation?tex=…` 的渲染图（img.eeimg），按正文图片保留，
+ *   不受小图标尺寸过滤影响；
+ * - 头像（`_s` / `_xl` 等尺寸后缀）与图标类小图一律不进正文、快照与下载清单；
+ * - 输出标准 Markdown（问题标题 + 描述 + 各回答主体）与可离线打开的整栏快照。
+ */
+import Defuddle from 'defuddle/full';
+import type { ArticleExtraction, ExtractedArticle } from '../article';
+import type { CollectedPageImage } from '../collect';
+import { attachSiteSnapshot } from './socialSnapshot';
+import { buildZhihuSnapshotDocument } from './zhihuSnapshot';
+import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
+
+export type ZhihuPageKind = 'question' | 'answer' | 'column';
+
+/** 单页最多收的回答数：问题页回答无限，超出会让 Markdown / 快照失控。 */
+export const MAX_ZHIHU_ANSWERS = 30;
+
+/** 知乎正文懒加载真实地址属性（在通用 data-* 之上再给 data-original 最高优先级）。 */
+const ZHIHU_LAZY_ATTRS = ['data-original', 'data-actualsrc', 'data-src', 'data-original-src'];
+
+const ZHIHU_IMG_DROP_ATTRS = [
+  'srcset',
+  'sizes',
+  'loading',
+  'data-original',
+  'data-actualsrc',
+  'data-src',
+  'data-original-src',
+  'data-original-token',
+  'data-default-watermark-src',
+  'data-rawwidth',
+  'data-rawheight',
+  'data-size',
+  'data-watermark',
+  'data-thumbnail',
+  'data-pin',
+];
+
+/** 头像 / 操作条 / 推荐流的容器：这些区域里的图片不是正文配图。 */
+const ZHIHU_JUNK_CONTAINERS = [
+  '.Avatar',
+  '.AuthorInfo',
+  '.UserLink',
+  '.ContentItem-actions',
+  '.RichContent-actions',
+  '.Comments-container',
+  '.Comment',
+  '.Recommendations',
+  '.Recommendation',
+  '.Pc-feedAd',
+  '.Question-sideColumn',
+  '.GlobalSideBar',
+  '.AppHeader',
+  '.Sticky',
+  '.MoreAnswers',
+].join(', ');
+
+function textOf(el: Element | null): string {
+  return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function metaContent(doc: Document, selector: string): string {
+  return (doc.querySelector(selector)?.getAttribute('content') ?? '').trim();
+}
+
+function absoluteUrl(raw: string, base: string): string {
+  const value = raw.trim();
+  if (!value) return value;
+  if (/^(data:|blob:|javascript:)/i.test(value)) return value;
+  try {
+    return new URL(value, base).href;
+  } catch {
+    return value;
+  }
+}
+
+function dedupe(values: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const value of values) {
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
+export function isZhihuUrl(url: string): boolean {
+  try {
+    return /(^|\.)zhihu\.com$/i.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** 只接管内容页：问题 / 回答 / 专栏；首页、搜索与个人页回退通用提取。 */
+export function zhihuPageKind(url: string): ZhihuPageKind | null {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (host === 'zhuanlan.zhihu.com') {
+      return /^\/p\/\d+/.test(u.pathname) ? 'column' : null;
+    }
+    if (host !== 'www.zhihu.com') return null;
+    if (!/^\/question\/\d+/.test(u.pathname)) return null;
+    return /\/answer\/\d+/.test(u.pathname) ? 'answer' : 'question';
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 公式渲染图：`/equation?tex=` 地址或带 eeimg 类/属性。
+ * 它们普遍很小，必须优先于小图标过滤判定。
+ */
+export function isZhihuFormulaImage(img: Element): boolean {
+  if (img.getAttribute('eeimg') !== null) return true;
+  if (/\beeimg\b/.test(img.getAttribute('class') ?? '')) return true;
+  const src = `${img.getAttribute('src') ?? ''} ${img.getAttribute('data-original') ?? ''}`;
+  return /\/equation\?/i.test(src);
+}
+
+/**
+ * 知乎图床升级：把 `_720w` / `_b` / `_l` 等尺寸后缀统一换成 `_r` 原图；
+ * 公式与其它域名原样返回。
+ */
+export function upgradeZhihuImageUrl(raw: string): string {
+  try {
+    const normalized = raw.startsWith('//') ? `https:${raw}` : raw;
+    const u = new URL(normalized);
+    if (/(^|\.)zhimg\.com$/i.test(u.hostname)) {
+      u.protocol = 'https:';
+      u.pathname = u.pathname.replace(/_(?:\d+w|[lbsm]|xl|xs|is|hd)\.(jpe?g|png|gif|webp)$/i, '_r.$1');
+    }
+    return u.href;
+  } catch {
+    return raw;
+  }
+}
+
+function isZhihuAvatarUrl(url: string): boolean {
+  // 头像尺寸后缀（_s / _xs / _xl / _is）只出现在个人头像路径上；正文图是 _r / 数字w。
+  return /(?:^|\/)v2-[0-9a-f]+_(?:s|xs|xl|is)\.[a-z]+$/i.test(url) || /\/(?:avatar|icon)\//i.test(url);
+}
+
+/** 头像 / 操作区 / 图标类小图：不是正文配图（公式提前放行）。 */
+export function isZhihuJunkImage(img: Element): boolean {
+  if (isZhihuFormulaImage(img)) return false;
+  if (img.closest(ZHIHU_JUNK_CONTAINERS)) return true;
+  // 逐个 URL 判定，不能把多个属性拼成一个字符串（尾部空格会破坏后缀锚点）。
+  for (const attr of ['src', 'data-original', 'data-actualsrc']) {
+    const value = (img.getAttribute(attr) ?? '').trim();
+    if (value && isZhihuAvatarUrl(value)) return true;
+  }
+  const width = Number(img.getAttribute('width') ?? 0);
+  const height = Number(img.getAttribute('height') ?? 0);
+  // 仅当两个尺寸都明确且都很小（≤32px）时才当图标；未知尺寸一律保留。
+  if (width > 0 && height > 0 && width <= 32 && height <= 32) return true;
+  return false;
+}
+
+/** 单张图片取真实地址：data-original 原图 > data-actualsrc > data-src > src。 */
+export function zhihuImageUrl(img: Element, base: string): string | null {
+  if (isZhihuFormulaImage(img)) {
+    const src = absoluteUrl(img.getAttribute('src') ?? '', base);
+    return /^https?:/i.test(src) ? upgradeZhihuImageUrl(src) : null;
+  }
+  for (const attr of ZHIHU_LAZY_ATTRS) {
+    const value = (img.getAttribute(attr) ?? '').trim();
+    if (!value || /^(data:|blob:)/i.test(value)) continue;
+    return upgradeZhihuImageUrl(absoluteUrl(value, base));
+  }
+  const src = (img.getAttribute('src') ?? '').trim();
+  if (!src || /^(data:|blob:)/i.test(src)) return null;
+  return upgradeZhihuImageUrl(absoluteUrl(src, base));
+}
+
+/** 正文图片绝对化 + 去噪；返回收集到的图片地址（文档顺序、去重）。 */
+export function hydrateZhihuImages(root: Element, base: string): string[] {
+  const out: string[] = [];
+  for (const img of Array.from(root.querySelectorAll('img'))) {
+    if (isZhihuJunkImage(img)) {
+      img.remove();
+      continue;
+    }
+    const url = zhihuImageUrl(img, base);
+    if (!url || !/^https?:/i.test(url)) {
+      img.remove();
+      continue;
+    }
+    img.setAttribute('src', url);
+    for (const attr of ZHIHU_IMG_DROP_ATTRS) img.removeAttribute(attr);
+    if (!img.getAttribute('alt')) img.setAttribute('alt', '');
+    out.push(url);
+  }
+  return dedupe(out);
+}
+
+/** `发布于 2024-05-01 12:00` / `编辑于 2024 年 5 月 1 日` → `YYYY-MM-DD`。 */
+export function zhihuDate(raw: string): string | null {
+  const match = raw.match(/(\d{4})\s*(?:[-/.年])\s*(\d{1,2})\s*(?:[-/.月])\s*(\d{1,2})/);
+  if (!match) return null;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function cleanZhihuUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.search = '';
+    u.hash = '';
+    return u.href;
+  } catch {
+    return raw.split('#')[0]!.split('?')[0]!;
+  }
+}
+
+export interface ZhihuAnswerBlock {
+  author: string | null;
+  publishedAt: string | null;
+  /** 回答 RichText 主体（活 DOM 节点，克隆由调用方负责）。 */
+  content: Element;
+}
+
+export interface ZhihuContent {
+  kind: ZhihuPageKind;
+  title: string;
+  author: string | null;
+  publishedAt: string | null;
+  /** 问题描述（.QuestionRichText）。 */
+  detail: Element | null;
+  answers: ZhihuAnswerBlock[];
+}
+
+function answerIdFromUrl(url: string): string | null {
+  const match = url.match(/\/answer\/(\d+)/);
+  return match ? match[1] : null;
+}
+
+/** 解析问题页 / 回答页 / 专栏正文模型；找不到正文返回 null。 */
+export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent | null {
+  const kind = zhihuPageKind(pageUrl);
+  if (!kind) return null;
+  if (kind === 'column') {
+    const content = doc.querySelector(
+      '.Post-RichTextContainer .RichText, .Post-RichText, article .RichText',
+    );
+    if (!content) return null;
+    const title =
+      textOf(doc.querySelector('h1.Post-Title')) ||
+      metaContent(doc, 'meta[property="og:title"]') ||
+      doc.title.replace(/\s*-\s*知乎\s*$/i, '').trim();
+    const author =
+      textOf(doc.querySelector('.Post-Author .AuthorInfo-name')) ||
+      textOf(doc.querySelector('.AuthorInfo-name')) ||
+      null;
+    const publishedAt = zhihuDate(textOf(doc.querySelector('.ContentItem-time')));
+    return {
+      kind,
+      title: title || '知乎专栏',
+      author,
+      publishedAt,
+      detail: null,
+      answers: [{ author, publishedAt, content }],
+    };
+  }
+
+  const targetId = kind === 'answer' ? answerIdFromUrl(pageUrl) : null;
+  const items = Array.from(doc.querySelectorAll('.List-item.AnswerItem, .AnswerItem'));
+  const answers: ZhihuAnswerBlock[] = [];
+  for (const item of items) {
+    const content = item.querySelector('.RichText');
+    if (!content) continue;
+    if (targetId) {
+      const itemId = item.getAttribute('itemid') ?? item.getAttribute('name') ?? '';
+      if (itemId && itemId !== targetId) continue;
+    }
+    answers.push({
+      author: textOf(item.querySelector('.AuthorInfo-name')) || null,
+      publishedAt: zhihuDate(textOf(item.querySelector('.ContentItem-time'))),
+      content,
+    });
+    if (answers.length >= MAX_ZHIHU_ANSWERS) break;
+  }
+  if (answers.length === 0) {
+    // 改版后个别回答页不再套 AnswerItem：整页只有一个 RichText 时直接用它。
+    const single = doc.querySelector('.QuestionAnswer-content .RichText, main .RichText');
+    if (single) answers.push({ author: null, publishedAt: null, content: single });
+  }
+  const title =
+    textOf(doc.querySelector('h1.QuestionHeader-title')) ||
+    metaContent(doc, 'meta[property="og:title"]') ||
+    doc.title.replace(/\s*-\s*知乎\s*$/i, '').trim();
+  if (!title && answers.length === 0) return null;
+  return {
+    kind,
+    title: title || '知乎',
+    author: answers[0]?.author ?? null,
+    publishedAt: answers[0]?.publishedAt ?? null,
+    detail: doc.querySelector('.QuestionRichText .RichText, .QuestionRichText'),
+    answers,
+  };
+}
+
+/**
+ * 把问题/回答主体装进独立文档交给 Defuddle：每个块先克隆、清洗、图片绝对化，
+ * 不直接改活页面；`removeSmallImages: false` 保住公式图。
+ */
+function defuddleContent(
+  doc: Document,
+  base: string,
+  content: ZhihuContent,
+): { markdown: string; html: string; images: string[] } {
+  const holder = doc.implementation.createHTMLDocument('知乎');
+  const baseEl = holder.createElement('base');
+  baseEl.setAttribute('href', base);
+  holder.head.appendChild(baseEl);
+  const wrap = holder.createElement('div');
+  wrap.setAttribute('id', 'fullfold-zhihu-content');
+  holder.body.appendChild(wrap);
+
+  const images: string[] = [];
+  const adoptBlock = (live: Element, containerClass: string): Element => {
+    const clone = live.cloneNode(true) as Element;
+    images.push(...hydrateZhihuImages(clone, base));
+    const section = holder.createElement('div');
+    section.setAttribute('class', containerClass);
+    section.appendChild(holder.adoptNode(clone));
+    wrap.appendChild(section);
+    return section;
+  };
+
+  if (content.kind === 'column') {
+    if (content.title) {
+      const h1 = holder.createElement('h1');
+      h1.setAttribute('class', 'Post-Title');
+      h1.textContent = content.title;
+      wrap.appendChild(h1);
+    }
+    for (const answer of content.answers) adoptBlock(answer.content, 'Post-RichText');
+  } else {
+    if (content.title) {
+      const h1 = holder.createElement('h1');
+      h1.setAttribute('class', 'QuestionHeader-title');
+      h1.textContent = content.title;
+      wrap.appendChild(h1);
+    }
+    if (content.detail) adoptBlock(content.detail, 'QuestionRichText');
+    for (const answer of content.answers) {
+      if (answer.author) {
+        const line = holder.createElement('p');
+        line.setAttribute('class', 'fullfold-zhihu-author');
+        line.textContent = `${answer.author}${answer.publishedAt ? ` · ${answer.publishedAt}` : ''}`;
+        wrap.appendChild(line);
+      }
+      adoptBlock(answer.content, 'RichText AnswerItem');
+    }
+  }
+
+  try {
+    const defuddle = new Defuddle(holder, {
+      url: pageUrlOf(base),
+      contentSelector: '#fullfold-zhihu-content',
+      separateMarkdown: true,
+      useAsync: false,
+      removeHiddenElements: false,
+      removeSmallImages: false,
+      removeContentPatterns: false,
+      standardize: true,
+    });
+    const result = defuddle.parse();
+    return {
+      markdown: (result.contentMarkdown ?? '').trim(),
+      html: (result.content ?? '').trim(),
+      images: dedupe(images),
+    };
+  } catch {
+    return { markdown: '', html: '', images: dedupe(images) };
+  }
+}
+
+function pageUrlOf(base: string): string {
+  try {
+    const u = new URL(base);
+    u.search = '';
+    u.hash = '';
+    return u.href;
+  } catch {
+    return base;
+  }
+}
+
+/** Markdown 兜底：Defuddle 失败时按块输出纯文本，标题仍保留。 */
+function plainMarkdown(content: ZhihuContent): string {
+  const parts: string[] = [];
+  if (content.title) parts.push(`# ${content.title}`, '');
+  if (content.detail) {
+    const detail = textOf(content.detail);
+    if (detail) parts.push(detail, '');
+  }
+  for (const answer of content.answers) {
+    if (answer.author) parts.push(`## ${answer.author}`);
+    parts.push(textOf(answer.content), '');
+  }
+  return parts.join('\n').trim();
+}
+
+function renderZhihuArticle(
+  doc: Document,
+  pageUrl: string,
+  content: ZhihuContent,
+): ExtractedArticle {
+  const base = doc.baseURI || pageUrl;
+  const built = defuddleContent(doc, base, content);
+  let markdown = built.markdown;
+  if (!markdown) markdown = plainMarkdown(content);
+  const text = markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/[#>*_`]/g, ' ').replace(/\s+/g, ' ').trim();
+  const publishedAt =
+    content.kind === 'column' ? content.publishedAt : content.answers[0]?.publishedAt ?? null;
+  return {
+    title: content.title || '知乎',
+    author: content.author,
+    published_at: publishedAt ?? null,
+    excerpt: text.slice(0, 120) || null,
+    site: 'zhihu.com',
+    cover: built.images[0] ?? null,
+    markdown,
+    html: built.html,
+    text,
+    inlineImages: built.images,
+    wordCount: markdown.length,
+    sourceUrl: cleanZhihuUrl(pageUrl),
+  };
+}
+
+function collectZhihuImageUrls(doc: Document, pageUrl: string, content: ZhihuContent): string[] {
+  const base = doc.baseURI || pageUrl;
+  const urls: string[] = [];
+  if (content.detail) {
+    const detail = content.detail.cloneNode(true) as Element;
+    urls.push(...hydrateZhihuImages(detail, base));
+  }
+  for (const answer of content.answers) {
+    const clone = answer.content.cloneNode(true) as Element;
+    urls.push(...hydrateZhihuImages(clone, base));
+  }
+  return dedupe(urls);
+}
+
+export const zhihuSiteAdapter: SiteAdapter = {
+  id: 'zhihu',
+  siteLabel: '知乎',
+  matchUrl: (url) => zhihuPageKind(url) !== null,
+  probe: (doc, url): SiteProbeResult | null => {
+    const kind = zhihuPageKind(url);
+    if (!kind) return null;
+    const content = parseZhihuContent(doc, url);
+    if (!content || content.answers.length === 0) {
+      return {
+        siteId: 'zhihu',
+        siteLabel: '知乎',
+        pageKind: kind,
+        badgeText: '已识别：知乎',
+        description: '还没读取到正文，请等页面加载完成后再剪藏。',
+        preferredTab: 'article',
+      };
+    }
+    const badge =
+      kind === 'column'
+        ? '已识别：知乎专栏文章'
+        : kind === 'answer'
+          ? '已识别：知乎回答'
+          : `已识别：知乎问题（${content.answers.length} 个回答）`;
+    return {
+      siteId: 'zhihu',
+      siteLabel: '知乎',
+      pageKind: kind,
+      badgeText: badge,
+      description: '正文原图与公式一起保存，头像与推荐流不进正文；切到「页面图片」可单独收图。',
+      preferredTab: 'article',
+      imageCountHint: collectZhihuImageUrls(doc, url, content).length,
+    };
+  },
+  extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
+    const kind = zhihuPageKind(url);
+    if (!kind) return { ok: false, error: '不是可识别的知乎内容页。' };
+    const content = parseZhihuContent(doc, url);
+    if (!content || content.answers.length === 0) {
+      return { ok: false, error: '没能读取到知乎正文，请等页面加载完成后再试。' };
+    }
+    const article = renderZhihuArticle(doc, url, content);
+    try {
+      attachSiteSnapshot(article, buildZhihuSnapshotDocument(doc, url, content));
+    } catch (error) {
+      // 快照失败只影响「网页快照」视图，纯净阅读与存图照旧。
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`[fullfold] 知乎快照生成失败，仅保留纯净阅读：${detail}`);
+    }
+    return { ok: true, article };
+  },
+  collectImages: async (doc, _win, url): Promise<SiteCollectedImages | null> => {
+    const content = parseZhihuContent(doc, url);
+    if (!content) return null;
+    const images = collectZhihuImageUrls(doc, url, content);
+    if (images.length === 0) return null;
+    const collected: CollectedPageImage[] = images.map((imageUrl) => ({
+      url: imageUrl,
+      alt: content.title,
+      caption: content.author ? `作者：${content.author}` : '',
+      width: 0,
+      height: 0,
+      author: content.author ?? undefined,
+      sourceUrl: cleanZhihuUrl(url),
+      previewUrl: imageUrl,
+    }));
+    return {
+      pageUrl: url,
+      pageTitle: content.title,
+      author: content.author,
+      sourceUrl: cleanZhihuUrl(url),
+      images: collected,
+    };
+  },
+};
