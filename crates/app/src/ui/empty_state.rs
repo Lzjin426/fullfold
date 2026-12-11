@@ -456,6 +456,7 @@ fn primary_button(
                             "图片",
                             &[
                                 "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico",
+                                "svg",
                             ],
                         )
                         .pick_files()

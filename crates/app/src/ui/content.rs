@@ -45,7 +45,7 @@ const POPUP_COLORS: [(&str, &str); 12] = [
     ("#171717", "黑"),
 ];
 
-const POPUP_EXTS: [&str; 7] = ["jpg", "png", "webp", "gif", "bmp", "tiff", "ico"];
+const POPUP_EXTS: [&str; 8] = ["jpg", "png", "webp", "gif", "bmp", "tiff", "ico", "svg"];
 
 /// 主色网格固定列数：12 色排成整齐对称的 6 × 2 两行。
 const POPUP_COLOR_COLS: usize = 6;
@@ -2278,7 +2278,7 @@ impl AppView {
                                             "图片",
                                             &[
                                                 "jpg", "jpeg", "png", "webp", "gif", "bmp",
-                                                "tif", "tiff", "ico",
+                                                "tif", "tiff", "ico", "svg",
                                             ],
                                         )
                                         .pick_files()
