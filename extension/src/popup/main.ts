@@ -611,6 +611,9 @@ function articleLabel(): string {
   if (site.siteId === 'xiaohongshu') return '保存小红书笔记';
   if (site.siteId === 'bilibili') return '保存整页文章';
   if (site.siteId === 'unsplash') return '保存作品卡';
+  if (site.siteId === 'zhihu') return '保存知乎内容';
+  if (site.siteId === 'weibo') return site.pageKind === 'video' ? '保存微博文字' : '保存微博';
+  if (site.siteId === 'pinterest') return '保存 Pinterest 图片';
   if (site.siteId === 'wechat') {
     return site.pageKind === 'picture' ? '保存公众号图片帖' : '保存公众号文章';
   }
@@ -1376,6 +1379,9 @@ function siteSavedLabel(): string {
   if (site?.siteId === 'xiaohongshu') return '已保存小红书笔记';
   if (site?.siteId === 'bilibili') return '已保存哔哩哔哩文章';
   if (site?.siteId === 'unsplash') return '已保存 Unsplash 作品';
+  if (site?.siteId === 'zhihu') return '已保存知乎内容';
+  if (site?.siteId === 'weibo') return '已保存微博';
+  if (site?.siteId === 'pinterest') return '已保存 Pinterest';
   if (site?.siteId === 'wechat') {
     return site.pageKind === 'picture' ? '已保存公众号图片帖' : '已保存公众号文章';
   }
