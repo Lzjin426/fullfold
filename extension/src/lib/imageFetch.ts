@@ -59,6 +59,26 @@ export function refererForImage(imageUrl: string, pageUrl: string): string {
     if (hostMatches(host, 'unsplash.com')) {
       return 'https://unsplash.com/';
     }
+    // 微博图床（含 orj 原图）走微博主站 Referer。
+    if (hostMatches(host, 'sinaimg.cn')) {
+      return 'https://weibo.com/';
+    }
+    // Pinterest 图床三级子域（i.pinimg.com 等）统一主站 Referer。
+    if (hostMatches(host, 'pinimg.com')) {
+      return 'https://www.pinterest.com/';
+    }
+    // 掘金正文图床（p3-juejin.byteimg.com 等字节 CDN）。
+    if (hostMatches(host, 'juejin.cn') || hostMatches(host, 'byteimg.com')) {
+      return 'https://juejin.cn/';
+    }
+    // CSDN 图床（img-blog.csdnimg.cn）与站内资源。
+    if (hostMatches(host, 'csdn.net') || hostMatches(host, 'csdnimg.cn')) {
+      return 'https://blog.csdn.net/';
+    }
+    // 少数派图床（cdn.sspai.com / cdnfile.sspai.com）。
+    if (hostMatches(host, 'sspai.com')) {
+      return 'https://sspai.com/';
+    }
   } catch {
     // fall through
   }
@@ -146,6 +166,45 @@ export function unsplashFallbackUrls(rawUrl: string): string[] {
     out.push(fourK.href);
     if (fourK.href !== u.href) out.push(u.href);
     return Array.from(new Set(out)).filter((url) => url !== rawUrl);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 微博图床：适配器已把缩略尺寸段升级成 `orj` 原图；个别老图 `orj` 不存在时
+ * 退回 `large`（服务端存量大图）再试一次。
+ */
+export function weiboFallbackUrls(rawUrl: string): string[] {
+  try {
+    const u = new URL(rawUrl);
+    if (!/(^|\.)sinaimg\.cn$/i.test(u.hostname)) return [];
+    const parts = u.pathname.split('/');
+    if (parts.length < 3) return [];
+    if (parts[1].toLowerCase() !== 'orj') return [];
+    const next = new URL(u.href);
+    const nextParts = next.pathname.split('/');
+    nextParts[1] = 'large';
+    next.pathname = nextParts.join('/');
+    return [next.href];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Pinterest 图床：`/originals/` 原图可能超过单图 12MB 预算或未生成，
+ * 失败时退回 736x 大图（宽 736，视觉库展示足够）。
+ */
+export function pinterestFallbackUrls(rawUrl: string): string[] {
+  try {
+    const u = new URL(rawUrl);
+    if (!/(^|\.)pinimg\.com$/i.test(u.hostname)) return [];
+    const segments = u.pathname.split('/').filter(Boolean);
+    if (segments.length < 2 || segments[0].toLowerCase() !== 'originals') return [];
+    const next = new URL(u.href);
+    next.pathname = `/${['736x', ...segments.slice(1)].join('/')}`;
+    return [next.href];
   } catch {
     return [];
   }
@@ -397,7 +456,13 @@ async function fetchOneImageDataUrlOnce(url: string): Promise<string | null> {
 async function fetchOneImageDataUrl(url: string): Promise<string | null> {
   const first = await fetchOneImageDataUrlOnce(url);
   if (first) return first;
-  for (const fallback of [...wechatFallbackUrls(url), ...unsplashFallbackUrls(url)]) {
+  const fallbacks = [
+    ...wechatFallbackUrls(url),
+    ...unsplashFallbackUrls(url),
+    ...weiboFallbackUrls(url),
+    ...pinterestFallbackUrls(url),
+  ];
+  for (const fallback of fallbacks) {
     const retry = await fetchOneImageDataUrlOnce(fallback);
     if (retry) return retry;
   }
@@ -412,6 +477,11 @@ export async function installPreviewRefererRules(): Promise<void> {
     ['biliimg.com', 'https://www.bilibili.com/'],
     ['xhscdn.com', 'https://www.xiaohongshu.com/'],
     ['xiaohongshu.com', 'https://www.xiaohongshu.com/'],
+    ['sinaimg.cn', 'https://weibo.com/'],
+    ['pinimg.com', 'https://www.pinterest.com/'],
+    ['byteimg.com', 'https://juejin.cn/'],
+    ['csdnimg.cn', 'https://blog.csdn.net/'],
+    ['sspai.com', 'https://sspai.com/'],
     ...WECHAT_IMAGE_HOSTS.map(
       (domain): [string, string] => [domain, 'https://mp.weixin.qq.com/'],
     ),

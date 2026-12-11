@@ -221,6 +221,51 @@ describe('高保真离线快照', () => {
     expect(snapshot.html).not.toContain('srcset');
     expect(snapshot.images).toEqual(['https://cdn.example.com/pic-1280.jpg']);
   });
+
+  it('noscript 文本形态里的回退图：占位 img 换真图并进入下载清单', () => {
+    document.open();
+    // 浏览器启用脚本时 noscript 内容是文本节点（标签以实体形式存在）。
+    document.write(`<html><body>
+      <article>
+        <img class="lazy-fallback" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="懒加载图">
+        <noscript>&lt;img src="https://cdn.example.com/noscript-real.jpg"&gt;</noscript>
+      </article>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/noscript-real.jpg"');
+    expect(snapshot.html).not.toContain('data:image/gif');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/noscript-real.jpg']);
+  });
+
+  it('只在 noscript 里出现的图也补进下载清单（正文图照常优先）', () => {
+    document.open();
+    document.write(`<html><body>
+      <article>
+        <img src="https://cdn.example.com/visible.jpg">
+        <noscript>&lt;img src="https://cdn.example.com/noscript-hi-res.jpg"&gt;</noscript>
+      </article>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    // 正文已能显示的图不被 noscript 覆盖，但高清回退版本也一并入库。
+    expect(snapshot.html).toContain('src="https://cdn.example.com/visible.jpg"');
+    expect(snapshot.images).toContain('https://cdn.example.com/visible.jpg');
+    expect(snapshot.images).toContain('https://cdn.example.com/noscript-hi-res.jpg');
+  });
+
+  it('srcset 候选仍优先于 noscript 回退，不回退既有优先级', () => {
+    document.open();
+    document.write(`<html><body>
+      <img class="priority" src="data:image/svg+xml;base64,AAAA"
+        srcset="https://cdn.example.com/best-1200.jpg 1200w">
+      <noscript>&lt;img src="https://cdn.example.com/noscript-lower.jpg"&gt;</noscript>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/best-1200.jpg"');
+    expect(snapshot.images).toContain('https://cdn.example.com/best-1200.jpg');
+  });
 });
 
 describe('正文剪藏附带快照', () => {

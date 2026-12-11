@@ -10,6 +10,7 @@
  */
 
 import { upgradeImageUrl } from './imageFetch';
+import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
 import { SWEEP_OVERLAY_ATTR } from './snapshotSweep';
 import { isWechatUiAsset, sanitizeWechatSnapshot } from './sites/wechatSnapshot';
 import { isWechatUrl } from './sites/wechatUrl';
@@ -42,7 +43,7 @@ export interface SnapshotOptions {
 
 const DEFAULT_MAX_CSS_BYTES = 8 * 1024 * 1024;
 
-const LAZY_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-lazy-src', 'data-url'];
+const LAZY_ATTRS = LAZY_IMAGE_ATTRS;
 const URL_ATTRIBUTES = new Set([
   'href',
   'src',
@@ -80,7 +81,7 @@ function absoluteUrl(value: string | null | undefined, base: string): string | n
 }
 
 /** 懒加载占位图：微信未进入视口时 `src/currentSrc` 就是这类 data: 占位，不能盖掉真实 `data-src`。 */
-const PLACEHOLDER_SRC_RE = /^(data:image\/(svg|gif)|about:blank)/i;
+const PLACEHOLDER_SRC_RE = /^(data:image\/(svg|gif|png)|about:blank)/i;
 
 function lazySource(img: Element): string {
   const current = (img.getAttribute('src') ?? '').trim();
@@ -90,6 +91,58 @@ function lazySource(img: Element): string {
     if (candidate) return candidate;
   }
   return current;
+}
+
+/**
+ * 解析 `<noscript>` 里的回退图片。浏览器启用脚本时 noscript 内容只是文本节点：
+ * 原始标签形态下 `textContent` 直接就是 `<img …>`；少数页面写成实体（`&lt;img`），
+ * 先解码再解析（`innerHTML` 取回来是转义形式，不能直接当标签解析）。jsdom 等环境
+ * 可能已解析成真实节点，直接取。返回节点挂在独立惰性文档里，不参与活页面配对。
+ */
+function noscriptImages(noscript: Element, doc: Document): Element[] {
+  const direct = Array.from(noscript.querySelectorAll('img'));
+  if (direct.length > 0) return direct;
+  let markup = (noscript.textContent ?? '').trim();
+  if (!markup) return [];
+  if (!/<img[\s>]/i.test(markup) && /&lt;img[\s>]/i.test(markup)) {
+    markup = markup
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/gi, '&');
+  }
+  if (!/<img[\s>]/i.test(markup)) return [];
+  try {
+    const holder = doc.implementation.createHTMLDocument('');
+    holder.body.innerHTML = markup;
+    return Array.from(holder.body.querySelectorAll('img'));
+  } catch {
+    return [];
+  }
+}
+
+/** 与 img 相邻（前后兄弟或同父）的 noscript 回退图里可用的真实地址。 */
+function noscriptSource(img: Element): string {
+  const doc = img.ownerDocument;
+  if (!doc) return '';
+  const inner: Element[] = [];
+  for (const sibling of [img.previousElementSibling, img.nextElementSibling]) {
+    if (sibling && sibling.tagName.toLowerCase() === 'noscript') {
+      inner.push(...noscriptImages(sibling, doc));
+    }
+  }
+  const parent = img.parentElement;
+  if (parent) {
+    for (const node of Array.from(parent.children)) {
+      if (node.tagName.toLowerCase() === 'noscript') inner.push(...noscriptImages(node, doc));
+    }
+  }
+  for (const candidate of inner) {
+    const url = srcsetSource(candidate) || lazySource(candidate);
+    if (url && !PLACEHOLDER_SRC_RE.test(url)) return url;
+  }
+  return '';
 }
 
 /** srcset 候选：兼容 "url 1x, url2 2x" 与 "url 400w, url2 800w"；data: 占位不参与。 */
@@ -127,14 +180,15 @@ function srcsetSource(img: Element): string {
 
 /**
  * 图片地址优先级：已真实加载的 currentSrc 优先；其次 src / data-* 懒加载属性；
- * 最后从 img srcset 与 picture>source srcset 里取最大候选。
+ * 再从 img srcset 与 picture>source srcset 里取最大候选；最后才看相邻
+ * `<noscript><img>` 的回退地址。
  */
 function preferredImageSource(img: Element, live?: Element | null): string {
   const currentSrc = ((live as HTMLImageElement | null)?.currentSrc ?? '').trim();
   if (currentSrc && !PLACEHOLDER_SRC_RE.test(currentSrc)) return currentSrc;
   const lazy = lazySource(live ?? img);
   if (lazy && !PLACEHOLDER_SRC_RE.test(lazy)) return lazy;
-  return srcsetSource(img) || lazy;
+  return srcsetSource(img) || noscriptSource(img) || lazy;
 }
 
 /** 把 CSS 里的相对 url() 解析成绝对地址，并和下载清单共用同一升级结果。 */
@@ -677,6 +731,19 @@ export function buildSnapshotDocument(
     for (const attr of LAZY_ATTRS) el.removeAttribute(attr);
     if (!el.getAttribute('alt')) el.setAttribute('alt', '');
     imageCandidates.push({ el, url: resolved });
+  }
+
+  // `<noscript><img>` 回退里的真实地址也补进下载清单：正文占位图已按上面规则
+  // 换成正图时通常是同一 URL（自动去重）；页面只在 noscript 里保留高清版时也能一并入库。
+  for (const noscript of Array.from(clone.querySelectorAll('noscript'))) {
+    if (!noscript.isConnected) continue;
+    for (const inner of noscriptImages(noscript, clone)) {
+      const raw = srcsetSource(inner) || lazySource(inner);
+      const resolved = raw ? absoluteUrl(raw, base) : null;
+      const upgraded = resolved ? upgradeImageUrl(resolved) : null;
+      if (!upgraded || upgraded.startsWith('data:') || skipImage(upgraded)) continue;
+      extraImages.push(upgraded);
+    }
   }
 
   for (const video of Array.from(clone.querySelectorAll('video'))) {

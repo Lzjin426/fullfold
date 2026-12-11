@@ -133,12 +133,28 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     return text.slice(0, 500);
   };
 
-  for (const img of Array.from(document.images)) {
+  // 必须与 lib/lazyAttrs.ts 的 LAZY_IMAGE_ATTRS 保持一致（本函数会被序列化注入页面，
+  // 不能用模块作用域常量，只能在函数体内内联一份）。
+  const LAZY_ATTRS = [
+    'data-src',
+    'data-actualsrc',
+    'data-original',
+    'data-lazy-src',
+    'data-url',
+    'data-echo',
+    'data-lazyload',
+    'data-original-src',
+    'data-full-src',
+    'data-hi-res-src',
+  ];
+
+  const adopt = (img: Element): void => {
+    const image = img as HTMLImageElement;
     const rect = img.getBoundingClientRect();
-    const width = Math.round(img.naturalWidth || rect.width || 0);
-    const height = Math.round(img.naturalHeight || rect.height || 0);
+    const width = Math.round(image.naturalWidth || rect.width || 0);
+    const height = Math.round(image.naturalHeight || rect.height || 0);
     // 过滤 1×1 跟踪像素
-    if (width > 0 && height > 0 && width <= 2 && height <= 2) continue;
+    if (width > 0 && height > 0 && width <= 2 && height <= 2) return;
 
     let best = largestFromSrcset(img.getAttribute('srcset'));
     const picture = img.closest('picture');
@@ -149,21 +165,54 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
       }
     }
 
-    const current = absolute(img.currentSrc || img.src);
-    const dataSrc =
-      absolute(img.getAttribute('data-src')) ||
-      absolute(img.getAttribute('data-actualsrc')) ||
-      absolute(img.getAttribute('data-original')) ||
-      absolute(img.getAttribute('data-lazy-src')) ||
-      absolute(img.getAttribute('data-url'));
+    const current = absolute(image.currentSrc || img.getAttribute('src'));
+    let dataSrc = '';
+    for (const attr of LAZY_ATTRS) {
+      dataSrc = absolute(img.getAttribute(attr));
+      if (dataSrc) break;
+    }
 
     let chosen = '';
     if (best) chosen = best.url;
     else if (!current && dataSrc) chosen = dataSrc;
     else chosen = current || dataSrc;
 
-    if (!chosen) continue;
-    add(chosen, (img.alt || '').trim(), captionOf(img), width, height);
+    if (!chosen) return;
+    add(chosen, (image.alt || '').trim(), captionOf(img), width, height);
+  };
+
+  for (const img of Array.from(document.images)) adopt(img);
+
+  /**
+   * `<noscript><img src="真实地址"></noscript>` 是许多懒加载站点的原图回退。
+   * 浏览器启用脚本时 noscript 内容只是文本节点：原始标签形态下 textContent
+   * 直接就是 `<img …>`；少数页面把标签写成实体（`&lt;img`），先解码再解析。
+   * jsdom 等环境可能已解析成真实节点，直接取即可。
+   */
+  const readNoscriptImages = (noscript: Element): Element[] => {
+    const direct = Array.from(noscript.querySelectorAll('img'));
+    if (direct.length > 0) return direct;
+    let markup = (noscript.textContent || '').trim();
+    if (!markup) return [];
+    if (!/<img[\s>]/i.test(markup) && /&lt;img[\s>]/i.test(markup)) {
+      markup = markup
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/gi, '&');
+    }
+    if (!/<img[\s>]/i.test(markup)) return [];
+    try {
+      const holder = document.implementation.createHTMLDocument('');
+      holder.body.innerHTML = markup;
+      return Array.from(holder.body.querySelectorAll('img'));
+    } catch {
+      return [];
+    }
+  };
+  for (const noscript of Array.from(document.querySelectorAll('noscript'))) {
+    for (const inner of readNoscriptImages(noscript)) adopt(inner);
   }
 
   // background-image 收集

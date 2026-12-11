@@ -11,7 +11,7 @@ import {
 import { shouldShowSitePanel, shouldShowSiteToggle } from '../src/lib/selection';
 
 describe('站点注册表与图床工具', () => {
-  it('四个站点按 URL 唯一路由，普通网页零命中回退 Defuddle', () => {
+  it('站点按 URL 唯一路由，普通网页零命中回退 Defuddle', () => {
     expect(findAdapter('https://x.com/a/status/1')?.id).toBe('x');
     expect(findAdapter('https://unsplash.com/photos/a')?.id).toBe('unsplash');
     expect(findAdapter('https://www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b')?.id).toBe('xiaohongshu');
@@ -20,6 +20,14 @@ describe('站点注册表与图床工具', () => {
     expect(findAdapter('https://www.bilibili.com/video/BV1xx411c7mD')).toBeNull();
     expect(findAdapter('https://www.bilibili.com/bangumi/play/ep123456')).toBeNull();
     expect(findAdapter('https://example.com/post')).toBeNull();
+    // 新批次：知乎 / 微博 / Pinterest 只接管内容页
+    expect(findAdapter('https://www.zhihu.com/question/123/answer/456')?.id).toBe('zhihu');
+    expect(findAdapter('https://zhuanlan.zhihu.com/p/654321')?.id).toBe('zhihu');
+    expect(findAdapter('https://www.zhihu.com/people/a')).toBeNull();
+    expect(findAdapter('https://m.weibo.cn/detail/5012345678901234')?.id).toBe('weibo');
+    expect(findAdapter('https://weibo.com/u/1234567890')).toBeNull();
+    expect(findAdapter('https://www.pinterest.com/pin/123456789012345678/')?.id).toBe('pinterest');
+    expect(findAdapter('https://www.pinterest.com/alice/') === null).toBe(true);
     // X 子域排除规则保持原样
     expect(findAdapter('https://developer.x.com/docs')).toBeNull();
   });
@@ -33,6 +41,28 @@ describe('站点注册表与图床工具', () => {
     );
     expect(refererForImage('https://images.unsplash.com/photo-1', 'https://example.com')).toBe(
       'https://unsplash.com/',
+    );
+    // 微博 / Pinterest / 掘金 / CSDN / 少数派图床各用主站 Referer（含防伪域边界）
+    expect(refererForImage('https://wx1.sinaimg.cn/orj/abc.jpg', 'https://example.com')).toBe(
+      'https://weibo.com/',
+    );
+    expect(refererForImage('https://i.pinimg.com/originals/a.jpg', 'https://example.com')).toBe(
+      'https://www.pinterest.com/',
+    );
+    expect(refererForImage('https://p3-juejin.byteimg.com/tos-cn-i/a.jpg', 'https://example.com')).toBe(
+      'https://juejin.cn/',
+    );
+    expect(refererForImage('https://img-blog.csdnimg.cn/a.png', 'https://example.com')).toBe(
+      'https://blog.csdn.net/',
+    );
+    expect(refererForImage('https://cdn.sspai.com/a.jpg', 'https://example.com')).toBe(
+      'https://sspai.com/',
+    );
+    expect(refererForImage('https://evil-sinaimg.cn/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
+    );
+    expect(refererForImage('https://evil-pinimg.com/a.jpg', 'https://example.com/post')).toBe(
+      'https://example.com/post',
     );
     // 微信图床与头像域都固定用公众号 Referer（含防伪域边界）
     expect(refererForImage('https://mmbiz.qpic.cn/a.jpg', 'https://example.com')).toBe(

@@ -12,6 +12,7 @@
 
 import Defuddle from 'defuddle/full';
 import { upgradeImageUrl } from './imageFetch';
+import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
 import { buildSnapshotDocument } from './snapshot';
 import { warmPageForSnapshot } from './snapshotSweep';
 import { findAdapter } from './sites/registry';
@@ -66,7 +67,7 @@ export interface ExtractedArticle {
 
 export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
 
-const LAZY_SRC_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-lazy-src', 'data-url'];
+const LAZY_SRC_ATTRS = LAZY_IMAGE_ATTRS;
 const FLEX_OR_GRID_RE = /^(?:inline-)?(?:flex|grid)$/i;
 const CJK_TRAILING_PUNCT_RE = /^[、，。；：！？）》】」』]/;
 const CJK_LEADING_PUNCT_RE = /[、，。（《【「『]$/;
@@ -387,6 +388,10 @@ export async function extractArticleFromLiveDocumentAsync(
     }
     // B 站专栏与图文动态靠懒加载出图，快照前静默扫一遍才能拍到全部配图。
     if (siteAdapter.id === 'bilibili') {
+      await warmPageForSnapshot(liveDoc, win);
+    }
+    // Pinterest 图板是无限滚动网格：扫一遍尽量把已进入视口附近的 pin 图补齐。
+    if (siteAdapter.id === 'pinterest' && probe?.pageKind === 'board') {
       await warmPageForSnapshot(liveDoc, win);
     }
     return siteAdapter.extractArticle(
@@ -1822,7 +1827,8 @@ export function extractInlineImages(html: string, pageUrl: string): string[] {
   const urls: string[] = [];
   const seen = new Set<string>();
   if (typeof DOMParser === 'undefined') {
-    const regex = /<img\b[^>]*\b(?:src|data-src|data-actualsrc|data-original)=["']([^"']+)["']/gi;
+    const regex =
+      /<img\b[^>]*\b(?:src|data-src|data-actualsrc|data-original|data-lazy-src|data-echo|data-url)=["']([^"']+)["']/gi;
     let m: RegExpExecArray | null;
     while ((m = regex.exec(html)) !== null) {
       const resolved = absolutize(m[1], pageUrl);

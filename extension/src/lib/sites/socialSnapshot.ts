@@ -13,6 +13,7 @@
 
 import type { SnapshotDocument } from '../snapshot';
 import type { ExtractedArticle } from '../article';
+import { LAZY_IMAGE_ATTRS } from '../lazyAttrs';
 
 /** 兜底排版：只在原页样式缺失时兜底，类名全部带 fullfold- 前缀避免和站点样式打架。 */
 export const SOCIAL_SNAPSHOT_FALLBACK_CSS = `
@@ -63,7 +64,7 @@ export function safeSnapshotUrl(raw: string | null | undefined, base: string): s
 }
 
 /** 图片懒加载属性，按优先级从真实地址排到占位地址。 */
-const IMAGE_SOURCE_ATTRS = ['src', 'data-src', 'data-original', 'data-actualsrc', 'data-lazy-src'];
+const IMAGE_SOURCE_ATTRS: readonly string[] = ['src', ...LAZY_IMAGE_ATTRS];
 
 /**
  * 依次尝试 src 与常见懒加载属性，取第一个可用的 http(s) 地址。
@@ -99,7 +100,7 @@ export function absolutizeSnapshotImages(
     img.removeAttribute('srcset');
     img.removeAttribute('sizes');
     img.removeAttribute('loading');
-    for (const attr of ['data-src', 'data-original', 'data-actualsrc', 'data-lazy-src']) {
+    for (const attr of LAZY_IMAGE_ATTRS) {
       img.removeAttribute(attr);
     }
     if (!resolved) {
