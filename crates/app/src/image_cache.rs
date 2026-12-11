@@ -20,15 +20,29 @@ pub(crate) const IMAGE_BUDGET_BYTES: usize = 112 * 1024 * 1024;
 pub(crate) const IMAGE_ENTRY_CAP: usize = 640;
 
 struct Entry {
-    item: ImageCacheItem,
+    /// 仅测试构造的假条目为 `None`（不持有 GPUI 图片句柄）。
+    item: Option<ImageCacheItem>,
     bytes: usize,
+}
+
+fn drop_entry_image(entry: Entry, window: &mut Window, cx: &mut App) {
+    if let Some(item) = entry.item
+        && let Some(Ok(image)) = item.get()
+    {
+        cx.drop_image(image, Some(window));
+    }
 }
 
 /// 按字节预算淘汰的图片缓存。
 pub(crate) struct BudgetedImageCache {
     entries: HashMap<Resource, Entry>,
-    /// 队首最久未使用，队尾最近使用。
+    /// 队首最久未使用，队尾最近使用；只含普通条目，钉住的超大图不在其中。
     order: VecDeque<Resource>,
+    /// 单张解码后就超过整体预算的大图（如 46 MP 原图约 178 MB）。它无法与任何
+    /// 其他条目同时装进预算：若参与 LRU 淘汰，其他缩略图一加载就会把它挤出缓存，
+    /// 每帧都触发整图重新解码，预览大图时主图反复消失、整页闪动。这里把它钉住，
+    /// 预算只约束其余条目；显式 `release`（关闭预览/切图）或更新的大图到来时替换。
+    pinned: Option<Resource>,
     bytes: usize,
     budget: usize,
     entry_cap: usize,
@@ -43,6 +57,7 @@ impl BudgetedImageCache {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            pinned: None,
             bytes: 0,
             budget,
             entry_cap: entry_cap.max(1),
@@ -52,19 +67,61 @@ impl BudgetedImageCache {
     /// 释放全部图片（切换图库时调用），避免旧库纹理与位图滞留。
     pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut App) {
         for (_, entry) in self.entries.drain() {
-            if let Some(Ok(image)) = entry.item.get() {
-                cx.drop_image(image, Some(window));
-            }
+            drop_entry_image(entry, window, cx);
         }
         self.order.clear();
+        self.pinned = None;
         self.bytes = 0;
     }
 
     fn touch(&mut self, resource: &Resource) {
+        if self.pinned.as_ref() == Some(resource) {
+            return;
+        }
         if let Some(pos) = self.order.iter().position(|k| k == resource) {
             self.order.remove(pos);
         }
         self.order.push_back(resource.clone());
+    }
+
+    /// 移除一个条目并归还记账，不释放纹理（由调用方用 `drop_entry_image` 释放）。
+    fn remove_entry(&mut self, resource: &Resource) -> Option<Entry> {
+        if self.pinned.as_ref() == Some(resource) {
+            self.pinned = None;
+        }
+        self.order.retain(|key| key != resource);
+        let entry = self.entries.remove(resource)?;
+        self.bytes = self.bytes.saturating_sub(entry.bytes);
+        Some(entry)
+    }
+
+    /// 钉住一张超预算大图；返回被替换掉的旧超大图（由调用方释放）。
+    fn pin(&mut self, resource: &Resource) -> Option<Entry> {
+        if self.pinned.as_ref() == Some(resource) {
+            return None;
+        }
+        let previous = self.pinned.take().and_then(|old| self.remove_entry(&old));
+        self.order.retain(|key| key != resource);
+        self.pinned = Some(resource.clone());
+        previous
+    }
+
+    fn is_oversize_entry(&self, resource: &Resource) -> bool {
+        self.entries
+            .get(resource)
+            .is_some_and(|entry| entry.bytes > self.budget)
+    }
+
+    fn pinned_bytes(&self) -> usize {
+        self.pinned
+            .as_ref()
+            .and_then(|resource| self.entries.get(resource))
+            .map_or(0, |entry| entry.bytes)
+    }
+
+    fn should_evict(&self) -> bool {
+        let evictable = self.bytes.saturating_sub(self.pinned_bytes());
+        should_evict(evictable, self.order.len(), self.budget, self.entry_cap)
     }
 
     /// 解码后位图的字节数（BGRA，4 字节/像素，多帧求和）。
@@ -77,24 +134,23 @@ impl BudgetedImageCache {
         })
     }
 
-    fn should_evict(&self) -> bool {
-        should_evict(self.bytes, self.entries.len(), self.budget, self.entry_cap)
-    }
-
     /// 立刻释放一个资源（灯箱关闭/切图时调用），返回是否命中缓存。
-    pub(crate) fn release(&mut self, resource: &Resource, window: &mut Window, cx: &mut App) -> bool {
-        let Some(entry) = self.entries.remove(resource) else {
+    pub(crate) fn release(
+        &mut self,
+        resource: &Resource,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(entry) = self.remove_entry(resource) else {
             return false;
         };
-        self.bytes = self.bytes.saturating_sub(entry.bytes);
-        self.order.retain(|key| key != resource);
-        if let Some(Ok(image)) = entry.item.get() {
-            cx.drop_image(image, Some(window));
-        }
+        drop_entry_image(entry, window, cx);
         true
     }
 
-    fn trim(&mut self, window: &mut Window, cx: &mut App) {
+    /// 按预算淘汰普通条目（钉住的大图不参与），返回被移除的条目交给调用方释放。
+    fn take_evictions(&mut self) -> Vec<Entry> {
+        let mut evicted = Vec::new();
         // 正常滚动时每次淘汰都是常数级；上限保护避免异常输入下的长时间循环。
         let mut guard = self.entries.len().saturating_mul(2) + 8;
         while self.should_evict() && guard > 0 {
@@ -102,13 +158,16 @@ impl BudgetedImageCache {
             let Some(resource) = self.order.pop_front() else {
                 break;
             };
-            let Some(entry) = self.entries.remove(&resource) else {
-                continue;
-            };
-            self.bytes = self.bytes.saturating_sub(entry.bytes);
-            if let Some(Ok(image)) = entry.item.get() {
-                cx.drop_image(image, Some(window));
+            if let Some(entry) = self.remove_entry(&resource) {
+                evicted.push(entry);
             }
+        }
+        evicted
+    }
+
+    fn trim(&mut self, window: &mut Window, cx: &mut App) {
+        for entry in self.take_evictions() {
+            drop_entry_image(entry, window, cx);
         }
     }
 }
@@ -120,40 +179,92 @@ impl ImageCache for BudgetedImageCache {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-        if let Some(entry) = self.entries.get_mut(resource) {
-            let loaded = entry.item.use_image(window);
-            if entry.bytes == 0 {
-                if let Some(Ok(image)) = &loaded {
-                    entry.bytes = Self::estimate(image);
-                    self.bytes = self.bytes.saturating_add(entry.bytes);
-                }
+        let mut replaced = Vec::new();
+        let loaded = if let Some(entry) = self.entries.get_mut(resource) {
+            let loaded = entry.item.as_ref().and_then(|item| item.use_image(window));
+            if entry.bytes == 0
+                && let Some(Ok(image)) = &loaded
+            {
+                entry.bytes = Self::estimate(image);
+                self.bytes = self.bytes.saturating_add(entry.bytes);
             }
-            self.touch(resource);
-            self.trim(window, cx);
-            return loaded;
-        }
-
-        let item = ImageCacheItem::new(resource, cx);
-        let loaded = item.use_image(window);
-        let bytes = match &loaded {
-            Some(Ok(image)) => Self::estimate(image),
-            _ => 0,
+            loaded
+        } else {
+            let item = ImageCacheItem::new(resource, cx);
+            let loaded = item.use_image(window);
+            let bytes = match &loaded {
+                Some(Ok(image)) => Self::estimate(image),
+                _ => 0,
+            };
+            self.bytes = self.bytes.saturating_add(bytes);
+            self.entries.insert(
+                resource.clone(),
+                Entry {
+                    item: Some(item),
+                    bytes,
+                },
+            );
+            loaded
         };
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.entries.insert(resource.clone(), Entry { item, bytes });
-        self.touch(resource);
+
+        if self.is_oversize_entry(resource) {
+            if let Some(previous) = self.pin(resource) {
+                replaced.push(previous);
+            }
+        } else {
+            self.touch(resource);
+        }
+        for entry in replaced {
+            drop_entry_image(entry, window, cx);
+        }
         self.trim(window, cx);
         loaded
     }
 }
 
-/// 是否需要继续淘汰：超出字节预算（至少保留一个条目）或超出条目上限。
-fn should_evict(bytes: usize, len: usize, budget: usize, entry_cap: usize) -> bool {
-    (bytes > budget && len > 1) || len > entry_cap
+/// 是否需要继续淘汰：可淘汰字节超出预算，或可淘汰条目超出上限。
+/// 钉住的超大图不在可淘汰集合里，不计入这两个数。
+fn should_evict(
+    evictable_bytes: usize,
+    evictable_len: usize,
+    budget: usize,
+    entry_cap: usize,
+) -> bool {
+    (evictable_bytes > budget && evictable_len > 0) || evictable_len > entry_cap
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use gpui_kit::Resource;
+
+    impl super::BudgetedImageCache {
+        /// 测试专用：跳过 GPUI 图片句柄，直接按已知解码字节数插入一个条目，
+        /// 走与 `load` 相同的钉住/淘汰规则。
+        fn insert_fake(&mut self, path: &str, bytes: usize) -> Resource {
+            let resource = Resource::from(PathBuf::from(path));
+            self.entries
+                .insert(resource.clone(), super::Entry { item: None, bytes });
+            self.bytes = self.bytes.saturating_add(bytes);
+            if self.is_oversize_entry(&resource) {
+                self.pin(&resource);
+            } else {
+                self.touch(&resource);
+            }
+            self.take_evictions();
+            resource
+        }
+
+        fn contains(&self, resource: &Resource) -> bool {
+            self.entries.contains_key(resource)
+        }
+
+        fn pinned_resource(&self) -> Option<&Resource> {
+            self.pinned.as_ref()
+        }
+    }
+
     // 注意：父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，遮蔽内置 `#[test]`。
     // 因此测试模块不使用 `use super::*`，全部走 `super::` 限定路径。
     #[test]
@@ -161,8 +272,8 @@ mod tests {
         assert!(!super::should_evict(0, 0, 8, 16));
         assert!(!super::should_evict(8, 1, 8, 16));
         assert!(super::should_evict(9, 2, 8, 16));
-        // 单张超大图无法被自身预算容纳时仍保留，避免当前帧反复解码。
-        assert!(!super::should_evict(4096, 1, 8, 16));
+        // 单张超过预算的大图会被钉住、不进入可淘汰集合，由专门的用例覆盖。
+        assert!(!super::should_evict(0, 0, 8, 16));
     }
 
     #[test]
@@ -172,5 +283,51 @@ mod tests {
         let cache = super::BudgetedImageCache::with_limits(usize::MAX, 2);
         assert_eq!(cache.entry_cap, 2);
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn oversize_original_survives_later_thumbnail_loads() {
+        // 46 MP 原图解码约 178 MB，超过 112 MB 整体预算：必须钉住。
+        // 否则每来一张缩略图都会把它挤出缓存，预览大图时反复重解码（主图不显示）。
+        let mut cache = super::BudgetedImageCache::with_limits(112 * 1024 * 1024, 640);
+        let original = cache.insert_fake("/lib/original.jpg", 178 * 1024 * 1024);
+        assert_eq!(cache.pinned_resource(), Some(&original));
+
+        let thumb = cache.insert_fake("/lib/thumb-128.jpg", 64 * 1024);
+        assert!(
+            cache.contains(&original),
+            "超大原图被缩略图挤出缓存，会导致预览每帧重新解码"
+        );
+        assert!(cache.contains(&thumb));
+    }
+
+    #[test]
+    fn newer_oversize_replaces_older_one() {
+        let mut cache = super::BudgetedImageCache::with_limits(112 * 1024 * 1024, 640);
+        let first = cache.insert_fake("/lib/a.jpg", 178 * 1024 * 1024);
+        let second = cache.insert_fake("/lib/b.jpg", 200 * 1024 * 1024);
+        assert!(!cache.contains(&first));
+        assert!(cache.contains(&second));
+        assert_eq!(cache.pinned_resource(), Some(&second));
+    }
+
+    #[test]
+    fn normal_entries_still_evicted_by_budget() {
+        let mut cache = super::BudgetedImageCache::with_limits(100, 640);
+        let a = cache.insert_fake("/lib/a.jpg", 60);
+        let b = cache.insert_fake("/lib/b.jpg", 60);
+        assert!(!cache.contains(&a), "普通条目仍须按 LRU 压回预算");
+        assert!(cache.contains(&b));
+        assert_eq!(cache.bytes, 60);
+    }
+
+    #[test]
+    fn removing_pinned_entry_clears_pin() {
+        let mut cache = super::BudgetedImageCache::with_limits(100, 8);
+        let big = cache.insert_fake("/lib/big.jpg", 200);
+        assert!(cache.remove_entry(&big).is_some());
+        assert_eq!(cache.pinned_resource(), None);
+        assert_eq!(cache.bytes, 0);
+        assert!(!cache.should_evict());
     }
 }
