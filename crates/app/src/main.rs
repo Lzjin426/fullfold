@@ -4230,6 +4230,10 @@ impl AppView {
 
         let api = update::api_url();
         let current = env!("CARGO_PKG_VERSION").to_string();
+        // 开启「自动更新」时：发现新版直接后台下载 + 校验 + 静默安装，无需用户点击；
+        // 关闭时只提示，胶囊右侧「更新」作为手动入口。
+        let auto_download =
+            crate::edition::current().auto_update_enabled(self.settings.auto_check_updates);
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let _ = tx.send_blocking(update::check(&api, &current, target));
@@ -4240,7 +4244,6 @@ impl AppView {
             };
             let _ = this.update(cx, |this, cx| {
                 this.update_state = match result {
-                    // 只提示，不自动开下载：用户点侧栏胶囊右侧的「更新」后才开始。
                     Ok(Some(offer)) => update::State::Available(offer),
                     Ok(None) => update::State::Current,
                     Err(e) => {
@@ -4251,11 +4254,7 @@ impl AppView {
                         }
                     }
                 };
-                // 自动化 / E2E 专用：无头环境没法点侧栏胶囊，设此变量后自动开始下载。
-                // 真实用户永远走胶囊右侧「更新」按钮。
-                if matches!(this.update_state, update::State::Available(_))
-                    && std::env::var_os("FULLFOLD_UPDATE_AUTODOWNLOAD").is_some()
-                {
+                if auto_download && matches!(this.update_state, update::State::Available(_)) {
                     this.download_update(cx);
                 }
                 cx.notify();
