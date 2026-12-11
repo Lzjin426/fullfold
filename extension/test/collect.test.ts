@@ -151,6 +151,19 @@ describe('collectPageImages', () => {
     ]);
   });
 
+  it('noscript 里只有回退地址的正常图不被像素文件名误杀，beacon/spacer 仍拦截', async () => {
+    document.body.innerHTML = `
+      <noscript><img src="https://cdn.example.com/pixels-camera.jpg" alt="相机样片"></noscript>
+      <noscript><img src="https://cdn.example.com/tracking-shots.jpg" alt="追拍照片"></noscript>
+      <noscript><img src="https://cdn.example.com/beacon.gif"></noscript>
+      <noscript><img src="https://cdn.example.com/spacer-transparent.png"></noscript>`;
+    const result = await collectPageImages({ scroll: false });
+    expect(result.images.map((img) => img.url)).toEqual([
+      'https://cdn.example.com/pixels-camera.jpg',
+      'https://cdn.example.com/tracking-shots.jpg',
+    ]);
+  });
+
   it('普通页面图不受统计像素文件名规则误杀（pixels-camera / tracking-shots）', async () => {
     document.body.innerHTML = `
       <img src="https://cdn.example.com/pixels-camera.jpg" alt="相机样片">

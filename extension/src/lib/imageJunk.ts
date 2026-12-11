@@ -16,3 +16,16 @@ export function isJunkImageUrl(url: string): boolean {
   if (!url) return true;
   return TRACKING_IMAGE_RE.test(url) || TRACKING_PIXEL_PATH_RE.test(url);
 }
+
+/**
+ * noscript 回退图专用的更严格规则：文件名只认 1×1 / spacer / beacon。
+ * `pixel` / `tracking` / `transparent` 这类词开头的文件名可能是正常照片
+ * （如 pixels-camera.jpg、tracking-shots.jpg），不能按像素名误杀。
+ */
+export const NOSCRIPT_PIXEL_PATH_RE =
+  /\/(?:1x1|spacer|beacon)[^/]*\.(?:gif|png|jpe?g|webp|avif)(?:[?#]|$)/i;
+
+export function isNoscriptJunkImageUrl(url: string): boolean {
+  if (!url) return true;
+  return TRACKING_IMAGE_RE.test(url) || NOSCRIPT_PIXEL_PATH_RE.test(url);
+}

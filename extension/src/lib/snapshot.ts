@@ -10,7 +10,7 @@
  */
 
 import { upgradeImageUrl } from './imageFetch';
-import { isJunkImageUrl } from './imageJunk';
+import { isNoscriptJunkImageUrl } from './imageJunk';
 import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
 import { SWEEP_OVERLAY_ATTR } from './snapshotSweep';
 import { isWechatUiAsset, sanitizeWechatSnapshot } from './sites/wechatSnapshot';
@@ -143,7 +143,7 @@ function noscriptSource(img: Element): string {
     const url = srcsetSource(candidate) || lazySource(candidate);
     if (!url || PLACEHOLDER_SRC_RE.test(url)) continue;
     // 追踪像素常藏在 noscript 回退里（如 Meta Pixel 的 1×1），不能进快照下载清单。
-    if (isJunkImageUrl(url) || isTinyElement(candidate)) continue;
+    if (isNoscriptJunkImageUrl(url) || isTinyElement(candidate)) continue;
     return url;
   }
   return '';
@@ -748,7 +748,7 @@ export function buildSnapshotDocument(
       const resolved = raw ? absoluteUrl(raw, base) : null;
       const upgraded = resolved ? upgradeImageUrl(resolved) : null;
       if (!upgraded || upgraded.startsWith('data:') || skipImage(upgraded)) continue;
-      if (isJunkImageUrl(upgraded)) continue;
+      if (isNoscriptJunkImageUrl(upgraded)) continue;
       extraImages.push(upgraded);
     }
   }

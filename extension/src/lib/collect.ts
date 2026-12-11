@@ -149,8 +149,10 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
   ];
   const TRACKING_HOST_RE =
     /(?:^|\/\/|\.)(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|connect\.facebook\.net|facebook\.com\/tr|bat\.bing\.com|px\.ads\.linkedin\.com|ct\.pinterest\.com|analytics\.tiktok\.com|sc-static\.net|pixel\.wp\.com|stats\.wp\.com|hm\.baidu\.com|s\.go-mpulse\.net)\b/i;
+  // 与 lib/imageJunk.ts 的 NOSCRIPT_PIXEL_PATH_RE 一致：只认 1×1 / spacer / beacon，
+  // pixels-camera.jpg 一类正常照片名不能被当成像素。
   const TRACKING_PATH_RE =
-    /\/(?:1x1|spacer|beacon|transparent|tracking|pixel)[^/]*\.(?:gif|png|jpe?g|webp|avif)(?:[?#]|$)/i;
+    /\/(?:1x1|spacer|beacon)[^/]*\.(?:gif|png|jpe?g|webp|avif)(?:[?#]|$)/i;
 
   const isJunk = (url: string): boolean => TRACKING_HOST_RE.test(url) || TRACKING_PATH_RE.test(url);
 

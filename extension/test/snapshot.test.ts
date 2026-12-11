@@ -260,11 +260,17 @@ describe('高保真离线快照', () => {
       <article>
         <img src="https://cdn.example.com/body.jpg">
         <noscript>&lt;img height="1" width="1" src="https://www.facebook.com/tr?id=1"&gt;</noscript>
+        <noscript>&lt;img src="https://cdn.example.com/beacon.gif"&gt;</noscript>
+        <noscript>&lt;img src="https://cdn.example.com/pixels-camera.jpg"&gt;</noscript>
       </article>
     </body></html>`);
     document.close();
     const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
-    expect(snapshot.images).toEqual(['https://cdn.example.com/body.jpg']);
+    // 正常回退图保留；1×1 统计像素与 beacon 一律剔除。
+    expect(snapshot.images).toEqual([
+      'https://cdn.example.com/body.jpg',
+      'https://cdn.example.com/pixels-camera.jpg',
+    ]);
   });
 
   it('srcset 候选仍优先于 noscript 回退，不回退既有优先级', () => {
