@@ -150,8 +150,8 @@ function noscriptSource(img: Element): string {
 }
 
 /**
- * srcset 候选：兼容绝对/相对地址、"url 400w, url2 800w" 与含逗号的 data: URL。
- * 按候选逐个扫描（URL 到空白或候选逗号为止），data: 候选不参与下载。
+ * srcset 候选：按 HTML 规范扫描，URL 取到空白为止（允许查询串内含逗号，如 `?resize=300,200`），
+ * 候选分隔只认 URL 或描述符末尾的逗号；data: 候选不参与下载。
  */
 function srcsetCandidates(value: string): Array<{ url: string; weight: number }> {
   const out: Array<{ url: string; weight: number }> = [];
@@ -159,27 +159,26 @@ function srcsetCandidates(value: string): Array<{ url: string; weight: number }>
   while (i < value.length) {
     while (i < value.length && /[\s,]/.test(value[i])) i += 1;
     if (i >= value.length) break;
-    const isData = /^data:/i.test(value.slice(i, i + 5));
     const start = i;
-    while (i < value.length && !/\s/.test(value[i])) {
-      // data: URL 允许内含逗号，只在普通 URL 上把逗号视为下一个候选。
-      if (!isData && value[i] === ',') break;
-      i += 1;
-    }
+    while (i < value.length && !/\s/.test(value[i])) i += 1;
     let url = value.slice(start, i);
     let weight = 1;
-    if (i < value.length && /\s/.test(value[i])) {
-      while (i < value.length && /\s/.test(value[i])) i += 1;
-      const descriptorStart = i;
-      while (i < value.length && value[i] !== ',') i += 1;
-      for (const token of value.slice(descriptorStart, i).trim().split(/\s+/)) {
+    if (url.endsWith(',')) {
+      url = url.replace(/,+$/, '');
+    } else {
+      while (i < value.length) {
+        while (i < value.length && /\s/.test(value[i])) i += 1;
+        if (i >= value.length) break;
+        const tokenStart = i;
+        while (i < value.length && !/\s/.test(value[i])) i += 1;
+        let token = value.slice(tokenStart, i);
+        const ends = token.endsWith(',');
+        if (ends) token = token.replace(/,+$/, '');
         const match = /^(\d+(?:\.\d+)?)(w|x)$/.exec(token);
-        if (!match) continue;
-        weight = match[2] === 'w' ? Number(match[1]) : Number(match[1]) * 10000;
+        if (match) weight = match[2] === 'w' ? Number(match[1]) : Number(match[1]) * 10000;
+        if (ends) break;
       }
     }
-    if (i < value.length && value[i] === ',') i += 1;
-    url = url.replace(/,+$/, '');
     if (!url || /^data:/i.test(url)) continue;
     out.push({ url, weight });
   }

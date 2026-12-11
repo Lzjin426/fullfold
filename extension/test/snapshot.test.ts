@@ -298,6 +298,19 @@ describe('高保真离线快照', () => {
     expect(snapshot.images).toEqual(['https://example.com/photo-800.jpg']);
   });
 
+  it('srcset URL 查询串里的逗号不会被拆成新候选', () => {
+    document.open();
+    document.write(`<html><head><base href="https://example.com/post"></head><body>
+      <img class="comma-photo" src="data:image/svg+xml;base64,AAAA"
+        srcset="https://cdn.example.com/photo.jpg?resize=300,200 300w, https://cdn.example.com/photo.jpg?resize=800,600 800w"
+        alt="查询串含逗号">
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/photo.jpg?resize=800,600"');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/photo.jpg?resize=800,600']);
+  });
+
   it('data:image/png 占位在有真实 srcset 时让位给真实候选', () => {
     document.open();
     document.write(`<html><body>
