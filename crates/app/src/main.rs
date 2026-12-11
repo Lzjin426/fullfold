@@ -5117,6 +5117,8 @@ impl AppView {
         if self.overlay.is_some() {
             let mode = self.overlay.as_ref().map(|ov| ov.mode);
             // 空格统一走纯状态机：按住/长按连发吞掉；快看图片再按关闭。
+            // 预览层的空格一律消费：GPUI 未消费的可打印键会落到 macOS 输入上下文，
+            // 触发系统提示音（详情层不响应动作，但同样要吞掉事件）。
             if key == "space" && matches!(mode, Some(PreviewMode::Detail | PreviewMode::QuickLook)) {
                 let action = crate::ui::detail_view::space_press_action(
                     mode,
@@ -5129,6 +5131,7 @@ impl AppView {
                 if let crate::ui::detail_view::SpacePress::CloseQuickLook = action {
                     self.close_preview();
                 }
+                cx.stop_propagation();
                 cx.notify();
                 return;
             }
@@ -5303,30 +5306,34 @@ impl AppView {
         }
 
         // 5.7 图库空格：优先已选，其次当前悬停卡片；短按/长按由 key_up 收尾。
+        // 空格属于预览交互，无论最终是否打开快看（无目标、长按连发等）都由应用消费：
+        // GPUI 未消费的可打印键会落到 macOS 输入上下文，触发系统提示音。
         if self.space == AppSpace::Gallery
             && key == "space"
             && self.overlay.is_none()
-            && !ev.is_held
             && !cmd
             && !mods.shift
             && !mods.alt
         {
-            let selected = self
-                .selection
-                .first()
-                .and_then(|id| self.items.iter().position(|item| &item.id == id));
-            if let crate::ui::detail_view::SpacePress::Open(ix) =
-                crate::ui::detail_view::space_press_action(
-                    None,
-                    selected,
-                    self.hovered_gallery_item,
-                    self.items.len(),
-                    ev.is_held,
-                    self.space_hold_opened_at.is_some(),
-                )
-            {
-                self.open_quicklook_from_gallery(ix, window, cx);
-                cx.notify();
+            cx.stop_propagation();
+            if !ev.is_held {
+                let selected = self
+                    .selection
+                    .first()
+                    .and_then(|id| self.items.iter().position(|item| &item.id == id));
+                if let crate::ui::detail_view::SpacePress::Open(ix) =
+                    crate::ui::detail_view::space_press_action(
+                        None,
+                        selected,
+                        self.hovered_gallery_item,
+                        self.items.len(),
+                        ev.is_held,
+                        self.space_hold_opened_at.is_some(),
+                    )
+                {
+                    self.open_quicklook_from_gallery(ix, window, cx);
+                    cx.notify();
+                }
             }
             return;
         }
