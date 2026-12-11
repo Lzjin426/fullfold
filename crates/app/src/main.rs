@@ -48,7 +48,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::component::{h_flex, Theme, ThemeMode, VirtualListScrollHandle};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use api::*;
@@ -853,10 +852,6 @@ pub(crate) struct AppView {
 
     /// 软件更新状态（检查 / 下载校验 / 安装 / 重启）。
     pub update_state: update::State,
-    /// 本次会话是否手动收起了更新提示胶囊。
-    pub update_pill_dismissed: bool,
-    /// 正在下载时的取消令牌：胶囊上的 × = 「本次稍后」，取消后不安装。
-    pub update_cancel: Option<update::CancelFlag>,
     /// 侧栏底部「新版本亮点」卡片是否可见（一次性、不持久化）。
     pub whats_new_open: bool,
     /// 更新卡内部滚动位置：用于按真实溢出/触底动态显示底部渐隐。
@@ -1166,8 +1161,6 @@ impl AppView {
             frame_dts: VecDeque::with_capacity(240),
             frames_since_report: 0,
             update_state: demo_update.unwrap_or(update::State::Idle),
-            update_pill_dismissed: false,
-            update_cancel: None,
             whats_new_open: false,
             whats_new_scroll: ScrollHandle::new(),
             whats_new_measured: false,
@@ -4247,10 +4240,8 @@ impl AppView {
             };
             let _ = this.update(cx, |this, cx| {
                 this.update_state = match result {
-                    Ok(Some(offer)) => {
-                        this.update_pill_dismissed = false;
-                        update::State::Available(offer)
-                    }
+                    // 只提示，不自动开下载：用户点侧栏胶囊右侧的「更新」后才开始。
+                    Ok(Some(offer)) => update::State::Available(offer),
                     Ok(None) => update::State::Current,
                     Err(e) => {
                         if manual {
@@ -4260,10 +4251,10 @@ impl AppView {
                         }
                     }
                 };
-                // Quiet 式：发现新版后直接开始后台下载与静默安装，胶囊只做安静提示；
-                // 用户可在下载过程中点 × 取消（本次稍后，不安装）。
+                // 自动化 / E2E 专用：无头环境没法点侧栏胶囊，设此变量后自动开始下载。
+                // 真实用户永远走胶囊右侧「更新」按钮。
                 if matches!(this.update_state, update::State::Available(_))
-                    && !this.update_pill_dismissed
+                    && std::env::var_os("FULLFOLD_UPDATE_AUTODOWNLOAD").is_some()
                 {
                     this.download_update(cx);
                 }
@@ -4273,14 +4264,12 @@ impl AppView {
         .detach();
     }
 
-    /// 后台下载安装包并按 `SHA256SUMS.txt` 校验；进度事件实时回传胶囊，× 可取消。
+    /// 后台下载安装包并按 `SHA256SUMS.txt` 校验；进度事件实时回传侧栏胶囊。
     pub fn download_update(&mut self, cx: &mut Context<Self>) {
         let update::State::Available(offer) = self.update_state.clone() else {
             return;
         };
-        self.update_pill_dismissed = false;
         let cancel = update::CancelFlag::new();
-        self.update_cancel = Some(cancel.clone());
         self.update_state = update::State::Downloading {
             offer: offer.clone(),
             received: 0,
@@ -4338,31 +4327,13 @@ impl AppView {
         }
     }
 
-    /// 下载结束：取消 = 本次稍后；失败 = 胶囊可查看详情；成功 = 自动静默安装。
+    /// 下载结束：失败让侧栏胶囊可查看详情；成功直接进入静默安装。
     fn finish_download(
         &mut self,
         offer: update::Offer,
         result: std::result::Result<PathBuf, String>,
         cx: &mut Context<Self>,
     ) {
-        let cancelled = self
-            .update_cancel
-            .as_ref()
-            .map(|cancel| cancel.is_cancelled())
-            .unwrap_or(false);
-        self.update_cancel = None;
-        let cancelled_error = result
-            .as_ref()
-            .err()
-            .map(|error| error.as_str() == update::CANCELLED)
-            .unwrap_or(false);
-        if cancelled || cancelled_error {
-            // 「本次稍后」：保留安装包状态可重试，但本次会话不再弹胶囊。
-            self.update_state = update::State::Available(offer);
-            self.update_pill_dismissed = true;
-            cx.notify();
-            return;
-        }
         match result {
             Ok(path) => self.begin_auto_install(offer.version, path, cx),
             Err(error) => {
@@ -4493,165 +4464,6 @@ impl AppView {
             let _ = this.update(cx, |_, cx| cx.quit());
         })
         .detach();
-    }
-
-    /// 胶囊上的 ×：下载 / 校验阶段取消并收起（本次稍后）；安装开始后不再响应取消。
-    fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
-        if let Some(cancel) = &self.update_cancel {
-            cancel.cancel();
-        }
-        self.update_pill_dismissed = true;
-        cx.notify();
-    }
-
-    /// 阅读区当前是否处于「网页快照」显示模式（剪藏空间 + 文章 + 有离线快照 + 快照视图）。
-    fn is_snapshot_mode(&self) -> bool {
-        let Some(clip) = self.clip_reader.as_ref() else {
-            return false;
-        };
-        self.space == AppSpace::Clips
-            && clip.view_mode == ui::reader_pane::ReaderViewMode::Snapshot
-            && clip.snapshot.is_some()
-            && clip
-                .item
-                .as_ref()
-                .is_some_and(|i| i.kind == ItemKind::Article)
-    }
-
-    /// 主窗口 Quiet 式更新胶囊：中性灰底、淡边框、无阴影，单一主色只用于细进度条。
-    ///
-    /// 状态流：发现新版 → 正在下载（细进度 + 百分比）→ 校验中 → 正在安装 → 即将重启；
-    /// 失败时胶囊本身变成「打开安装包」的可点击兜底。`×` 在下载/校验阶段表示
-    /// 「本次稍后」（取消下载、不安装），安装开始后不再提供。
-    fn render_update_pill(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        if self.update_pill_dismissed {
-            return None;
-        }
-        let in_snapshot = self.is_snapshot_mode();
-        // 网页快照全屏专注模式下不显示更新胶囊，避免打扰阅读或遮挡原生快照。
-        if in_snapshot && self.clip_focus_mode {
-            return None;
-        }
-        let model = update::pill_model(&self.update_state)?;
-        let p = self.palette;
-        let hover = self.hover_value("update:pill");
-        let actionable = !matches!(
-            self.update_state,
-            update::State::Installing { .. } | update::State::Restarting { .. }
-        );
-        let bg = if p.is_dark {
-            crate::palette::mix(p.raised, p.sidebar, 0.45 + hover * 0.3)
-        } else {
-            crate::palette::mix(p.sidebar, p.canvas, 0.35 + hover * 0.25)
-        };
-        let action = model.action.clone();
-        let mut pill = div()
-            .id("update:pill")
-            .absolute()
-            .w(px(264.))
-            .rounded(px(10.))
-            .bg(bg)
-            .border_1()
-            .border_color(p.border)
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .h(px(30.))
-                    // 动作区与 × 是并列的两个点击区：避免点关闭时同时触发下载/打开文件夹。
-                    .child({
-                        let mut body = div()
-                            .id("update:pill:body")
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text_secondary)
-                            .child(model.text);
-                        if actionable {
-                            body = body.cursor_pointer().on_click(
-                                cx.listener(move |this, _: &ClickEvent, _, cx| match &action {
-                                    update::PillAction::Download => this.download_update(cx),
-                                    update::PillAction::OpenSettings => {
-                                        this.open_settings(
-                                            ui::settings_modal::SettingsTab::General,
-                                            cx,
-                                        );
-                                    }
-                                    update::PillAction::Reveal(path) => {
-                                        update::reveal_installer(path);
-                                        cx.notify();
-                                    }
-                                }),
-                            );
-                        }
-                        body
-                    })
-                    .when(model.dismissible, |d| {
-                        d.child(
-                            div()
-                                .id("update:pill:close")
-                                .w(px(16.))
-                                .h(px(16.))
-                                .rounded(px(8.))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .child(ui::widgets::icon_el(IconName::X, 9., p.text_tertiary))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    if matches!(
-                                        this.update_state,
-                                        update::State::Downloading { .. }
-                                            | update::State::Verifying { .. }
-                                    ) {
-                                        this.cancel_update_download(cx);
-                                    } else {
-                                        this.update_pill_dismissed = true;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    }),
-            )
-            .when_some(model.progress, |d, fraction| {
-                let fill_w: f32 = (240.0 * fraction.clamp(0.0, 1.0)).max(1.0);
-                d.child(
-                    div()
-                        .mx(px(12.))
-                        .mb(px(7.))
-                        .h(px(2.))
-                        .rounded(px(1.))
-                        .bg(p.divider)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(fill_w))
-                                .rounded(px(1.))
-                                .bg(crate::palette::alpha_mul(p.accent, 0.72)),
-                        ),
-                )
-            })
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("update:pill", if *h { 1. } else { 0. });
-                cx.notify();
-            }));
-        if in_snapshot {
-            // 网页快照模式：放在左侧栏/中栏左下角（底部 44px 栏之上），完全避开右侧快照区。
-            pill = pill.bottom(px(52.)).left(px(14.));
-        } else {
-            // 右下角安全区：避开顶栏按钮与阅读器底部工具条（BOTTOM_SAFE_H = 72）。
-            pill = pill.bottom(px(84.)).right(px(18.));
-        }
-        Some(pill.into_any_element())
     }
 
     pub fn reset_pane_widths(&mut self, cx: &mut Context<Self>) {
@@ -4887,19 +4699,12 @@ impl AppView {
         let is_article = item
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(false);
-        let update_pill_active =
-            !self.update_pill_dismissed && self.update_state.pill_active();
         let typography = clip.map(|c| c.typography_open).unwrap_or(false);
         let hover_tip = crate::snapshot_webview::should_render_reader_hover_tip(
             mode_snapshot,
             typography,
             self.popup.is_some(),
         ) && self.hover_intent.open_key().is_some();
-        let update_pill = crate::snapshot_webview::update_pill_overlaps_snapshot(
-            update_pill_active,
-            mode_snapshot,
-            self.clip_focus_mode,
-        );
         let input = crate::snapshot_webview::OcclusionInput {
             space_clips: self.space == AppSpace::Clips,
             mode_snapshot,
@@ -4921,7 +4726,6 @@ impl AppView {
             bottom_folder: clip.map(|c| c.bottom_folder_open).unwrap_or(false),
             notices: !self.notices.cards.is_empty(),
             hover_tip,
-            update_pill,
             selection_popover: clip
                 .map(|c| {
                     c.view_mode == ui::reader_pane::ReaderViewMode::Clean
@@ -6022,7 +5826,6 @@ impl Render for AppView {
         };
         let inspector = self.render_inspector(window, cx);
         let notice_layers = self.render_notice_layers(cx);
-        let update_pill = self.render_update_pill(cx);
         let sel_popover = self.render_selection_popover(cx);
         let root_popup = self.render_root_popup(window, cx);
         let ctx_menu = self.render_context_menu(window, cx);
@@ -6197,7 +6000,6 @@ impl Render for AppView {
                 .size_full()
                 .relative()
                 .child(root)
-                .children(update_pill)
                 .children(root_popup)
                 .children(drag)
                 .children(ctx_menu)
@@ -6216,7 +6018,6 @@ impl Render for AppView {
             .size_full()
             .relative()
             .child(root)
-            .children(update_pill)
             .children(sel_popover)
             .children(root_popup)
             .children(drag)

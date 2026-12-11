@@ -427,20 +427,6 @@ impl State {
                 | State::Restarting { .. }
         )
     }
-
-    /// 当前是否有需要展示在角落胶囊上的状态。
-    pub fn pill_active(&self) -> bool {
-        matches!(
-            self,
-            State::Available(_)
-                | State::Downloading { .. }
-                | State::Verifying { .. }
-                | State::Installing { .. }
-                | State::Restarting { .. }
-                | State::InstallFailed { .. }
-                | State::Failed(_)
-        )
-    }
 }
 
 // ---------- 胶囊展示模型 ----------
@@ -456,14 +442,14 @@ pub enum PillAction {
     Reveal(PathBuf),
 }
 
-/// Quiet 式更新胶囊的展示数据（纯函数生成，便于单测各状态文案与进度）。
+/// 侧栏底部 32px 更新胶囊的展示数据（纯函数生成，便于单测各状态文案与进度）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PillModel {
     pub text: String,
     /// 细进度条的填充比例（0..=1）；`None` 表示该状态不显示进度条。
     pub progress: Option<f32>,
-    /// 是否展示 `×`（点击视为「本次稍后」；安装 / 重启阶段不可取消）。
-    pub dismissible: bool,
+    /// 右侧动作文字（如「更新」「打开安装包」）。
+    pub trailing: Option<String>,
     pub action: PillAction,
 }
 
@@ -486,64 +472,66 @@ pub fn progress_percent(received: u64, total: Option<u64>) -> Option<u32> {
     })
 }
 
-/// 把更新状态映射成 Quiet 胶囊；`None` 表示不展示胶囊（静默状态）。
+/// 把更新状态映射成侧栏底部胶囊；`None` 表示不展示（静默状态）。
+///
+/// 进度只用胶囊内的 2px 细线表达，文案不再带百分比；失败与「已下载待手动安装」
+/// 都给出右侧「打开安装包」兜底。
 pub fn pill_model(state: &State) -> Option<PillModel> {
     match state {
         State::Available(offer) => Some(PillModel {
             text: format!("发现新版本 v{}", offer.version),
             progress: None,
-            dismissible: true,
+            trailing: Some("更新".to_string()),
             action: PillAction::Download,
         }),
         State::Downloading {
             offer,
             received,
             total,
-        } => {
-            let percent = progress_percent(*received, *total);
-            let text = match percent {
-                Some(p) => format!("正在下载 v{} · {p}%", offer.version),
-                None => format!("正在下载 v{}…", offer.version),
-            };
-            Some(PillModel {
-                text,
-                progress: Some(download_progress(*received, *total).unwrap_or(0.0)),
-                dismissible: true,
-                action: PillAction::OpenSettings,
-            })
-        }
+        } => Some(PillModel {
+            text: format!("正在下载 v{}", offer.version),
+            progress: Some(download_progress(*received, *total).unwrap_or(0.0)),
+            trailing: None,
+            action: PillAction::OpenSettings,
+        }),
         State::Verifying { offer } => Some(PillModel {
             text: format!("正在校验 v{}…", offer.version),
-            // 校验阶段已下载完毕：细线整条点亮，但不用彩色强调。
+            // 校验阶段已下载完毕：细线整条点亮。
             progress: Some(1.0),
-            dismissible: true,
+            trailing: None,
             action: PillAction::OpenSettings,
         }),
         State::Installing { version, .. } => Some(PillModel {
             text: format!("正在安装 v{version}…"),
             progress: None,
-            dismissible: false,
+            trailing: None,
             action: PillAction::OpenSettings,
         }),
         State::Restarting { .. } => Some(PillModel {
             text: "即将重启…".to_string(),
             progress: None,
-            dismissible: false,
+            trailing: None,
             action: PillAction::OpenSettings,
         }),
-        State::InstallFailed { version, path, .. } => Some(PillModel {
-            text: format!("v{version} 更新未完成 · 打开安装包"),
+        State::Ready { version, path } => Some(PillModel {
+            text: format!("v{version} 已下载"),
             progress: None,
-            dismissible: true,
+            trailing: Some("打开安装包".to_string()),
+            action: PillAction::Reveal(path.clone()),
+        }),
+        State::InstallFailed { version, path, .. } => Some(PillModel {
+            text: format!("v{version} 更新未完成"),
+            progress: None,
+            trailing: Some("打开安装包".to_string()),
             action: PillAction::Reveal(path.clone()),
         }),
         State::Failed(_) => Some(PillModel {
-            text: "更新失败 · 查看详情".to_string(),
+            text: "更新失败".to_string(),
             progress: None,
-            dismissible: true,
+            trailing: Some("查看详情".to_string()),
             action: PillAction::OpenSettings,
         }),
-        State::Idle | State::Checking | State::Current | State::Ready { .. } => None,
+        State::Idle | State::Checking | State::Current => None,
     }
 }
 
@@ -823,6 +811,8 @@ impl CancelFlag {
         Self::default()
     }
 
+    /// 取消下载（当前侧栏 UI 不提供取消入口，保留给单测与后续入口）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
@@ -1384,8 +1374,8 @@ mod tests {
         let available = State::Available(offer.clone());
         let model = pill_model(&available).expect("发现新版应展示胶囊");
         assert_eq!(model.text, "发现新版本 v0.0.4");
+        assert_eq!(model.trailing.as_deref(), Some("更新"));
         assert_eq!(model.action, PillAction::Download);
-        assert!(model.dismissible);
         assert!(model.progress.is_none());
 
         let downloading = State::Downloading {
@@ -1394,14 +1384,18 @@ mod tests {
             total: Some(10_000),
         };
         let model = pill_model(&downloading).unwrap();
-        assert_eq!(model.text, "正在下载 v0.0.4 · 42%");
+        // 文案不带百分比：进度只由胶囊内 2px 细线表达。
+        assert_eq!(model.text, "正在下载 v0.0.4");
+        assert!(model.trailing.is_none());
         assert!((model.progress.unwrap() - 0.42).abs() < 0.001);
-        assert!(model.dismissible, "下载中允许 × 稍后");
 
         let verifying = State::Verifying {
             offer: offer.clone(),
         };
-        assert_eq!(pill_model(&verifying).unwrap().text, "正在校验 v0.0.4…");
+        let model = pill_model(&verifying).unwrap();
+        assert_eq!(model.text, "正在校验 v0.0.4…");
+        assert_eq!(model.progress, Some(1.0));
+        assert!(model.trailing.is_none());
 
         let installing = State::Installing {
             version: "0.0.4".to_string(),
@@ -1409,12 +1403,24 @@ mod tests {
         };
         let model = pill_model(&installing).unwrap();
         assert_eq!(model.text, "正在安装 v0.0.4…");
-        assert!(!model.dismissible, "安装开始后不能再取消");
+        assert!(model.trailing.is_none());
 
         let restarting = State::Restarting {
             version: "0.0.4".to_string(),
         };
         assert_eq!(pill_model(&restarting).unwrap().text, "即将重启…");
+
+        let ready = State::Ready {
+            version: "0.0.4".to_string(),
+            path: PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"),
+        };
+        let model = pill_model(&ready).unwrap();
+        assert_eq!(model.text, "v0.0.4 已下载");
+        assert_eq!(model.trailing.as_deref(), Some("打开安装包"));
+        assert_eq!(
+            model.action,
+            PillAction::Reveal(PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"))
+        );
 
         let failed = State::InstallFailed {
             version: "0.0.4".to_string(),
@@ -1422,19 +1428,23 @@ mod tests {
             message: "被拦截".to_string(),
         };
         let model = pill_model(&failed).unwrap();
-        assert!(model.text.contains("打开安装包"), "{}", model.text);
+        assert_eq!(model.text, "v0.0.4 更新未完成");
+        assert_eq!(model.trailing.as_deref(), Some("打开安装包"));
         assert_eq!(
             model.action,
             PillAction::Reveal(PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"))
         );
 
+        // 检查 / 下载失败：可点进设置页查看详情。
+        let model = pill_model(&State::Failed("网络错误".into())).unwrap();
+        assert_eq!(model.text, "更新失败");
+        assert_eq!(model.trailing.as_deref(), Some("查看详情"));
+        assert_eq!(model.action, PillAction::OpenSettings);
+
         // 静默状态不展示胶囊。
         assert!(pill_model(&State::Idle).is_none());
         assert!(pill_model(&State::Checking).is_none());
         assert!(pill_model(&State::Current).is_none());
-        assert!(pill_model(&State::Failed("网络错误".into())).is_some());
-        assert!(State::Idle.pill_active() == false);
-        assert!(downloading.pill_active());
         assert!(installing.is_busy());
         assert!(!available.is_busy());
     }
