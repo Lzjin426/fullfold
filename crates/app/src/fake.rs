@@ -796,13 +796,14 @@ impl Backend for FakeBackend {
     }
 
     fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder> {
+        let color = normalize_folder_color(color)?;
         let mut data = self.data.lock().unwrap();
         let folder = data
             .folders
             .iter_mut()
             .find(|f| &f.id == id)
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
-        folder.color = color.map(|c| c.to_ascii_uppercase());
+        folder.color = color;
         Ok(folder.clone())
     }
 
@@ -867,5 +868,42 @@ impl Backend for FakeBackend {
         Err(CoreError::Unsupported(
             "FakeBackend 不支持 Quiet 导出".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FakeBackend;
+    use crate::api::{Backend, CoreError};
+
+    #[test]
+    fn set_folder_color_rejects_invalid_values_and_normalizes() {
+        let backend = FakeBackend::new_seeded(1);
+        let folder = backend.create_folder("配色", None).unwrap();
+
+        let updated = backend
+            .set_folder_color(&folder.id, Some("#3b82f6"))
+            .unwrap();
+        assert_eq!(updated.color.as_deref(), Some("#3B82F6"), "写入时统一大写");
+
+        let err = backend
+            .set_folder_color(&folder.id, Some("#zzzzzz"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Unsupported(_)),
+            "FakeBackend 必须与真后端一样拒绝非法颜色"
+        );
+
+        let after = backend
+            .folders()
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == folder.id)
+            .unwrap();
+        assert_eq!(
+            after.color.as_deref(),
+            Some("#3B82F6"),
+            "拒绝后不能改掉已有颜色"
+        );
     }
 }

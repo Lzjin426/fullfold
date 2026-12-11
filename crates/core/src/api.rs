@@ -794,3 +794,20 @@ pub trait Backend {
     /// 库目录被外部改动后重建索引；启动时索引缺失也会调用。
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()>;
 }
+
+/// 归一文件夹图标颜色：`None` 恢复默认；`Some` 必须是 `#RRGGBB`，统一存大写。
+pub fn normalize_folder_color(color: Option<&str>) -> Result<Option<String>> {
+    let Some(color) = color else {
+        return Ok(None);
+    };
+    let color = color.trim();
+    let valid = color.len() == 7
+        && color.starts_with('#')
+        && color[1..].chars().all(|c| c.is_ascii_hexdigit());
+    if !valid {
+        return Err(CoreError::Unsupported(format!(
+            "文件夹颜色必须是 #RRGGBB：{color}"
+        )));
+    }
+    Ok(Some(color.to_ascii_uppercase()))
+}

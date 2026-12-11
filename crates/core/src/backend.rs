@@ -14,7 +14,7 @@ use crate::api::{
     ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, Exif, Filter, Folder, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietExport, QuietMarkdownExport,
-    Result, ScopeFilter, Sort, TagCount,
+    Result, ScopeFilter, Sort, TagCount, normalize_folder_color,
 };
 use crate::article;
 use crate::capture;
@@ -843,7 +843,7 @@ impl Backend for Fullfold {
 
     fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder> {
         let _guard = self.write_guard()?;
-        let color = valid_folder_color(color)?;
+        let color = normalize_folder_color(color)?;
         let mut library = self.lib_mut()?;
         if library.folder(id).is_none() {
             return Err(CoreError::NotFound(format!("文件夹 {id}")));
@@ -1560,23 +1560,6 @@ fn valid_folder_name(name: &str) -> Result<String> {
         return Err(CoreError::Unsupported("文件夹名过长".to_string()));
     }
     Ok(name.to_string())
-}
-
-/// `None` 恢复默认；否则必须是 `#RRGGBB`，统一存大写。
-fn valid_folder_color(color: Option<&str>) -> Result<Option<String>> {
-    let Some(color) = color else {
-        return Ok(None);
-    };
-    let color = color.trim();
-    let valid = color.len() == 7
-        && color.starts_with('#')
-        && color[1..].chars().all(|c| c.is_ascii_hexdigit());
-    if !valid {
-        return Err(CoreError::Unsupported(format!(
-            "文件夹颜色必须是 #RRGGBB：{color}"
-        )));
-    }
-    Ok(Some(color.to_ascii_uppercase()))
 }
 
 fn apply_patch(item: &mut ItemJson, patch: &Patch, library: &LibraryJson) -> Result<()> {
