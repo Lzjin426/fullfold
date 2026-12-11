@@ -567,6 +567,14 @@ pub fn run_windows_helper(job: &HelperJob) -> i32 {
     1
 }
 
+/// 非 Windows 平台的兜底实现：`main.rs` 对 `start_windows_install` 的调用是无条件的，
+/// 而真正的安装助手只在 Windows 上存在；这里返回说明性错误，保证 macOS / Linux 可编译。
+/// 非 Windows 平台不会走到这里：`plan_auto_install` 只在 Windows 返回 `WindowsInstaller`。
+#[cfg(not(target_os = "windows"))]
+pub fn start_windows_install(_version: &str, _installer: &Path) -> Result<(), String> {
+    Err("当前平台不支持 Windows 安装器".to_string())
+}
+
 /// 把当前可执行文件复制成临时目录里的更新助手并启动；返回后调用方应展示
 /// 「即将重启」并退出主进程，让安装器可以替换文件。
 #[cfg(target_os = "windows")]
