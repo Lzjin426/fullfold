@@ -222,6 +222,24 @@ pub(crate) fn key_label(key: Key, mac: bool) -> &'static str {
     }
 }
 
+/// 组合键提示文案（菜单行、弹窗角标等）：macOS「⌘C」/ 其他「Ctrl+C」。
+pub(crate) fn combo_label(key: &str, mac: bool) -> String {
+    if mac {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
+
+/// 删除键提示文案：macOS「⌫」/ 其他「Del」。
+pub(crate) fn delete_label(mac: bool) -> &'static str {
+    if mac {
+        "⌫"
+    } else {
+        "Del"
+    }
+}
+
 /// 行是否命中搜索词：操作名与按键（含备用键）都不区分大小写地包含即可。
 pub(crate) fn item_matches(item: &ShortcutItem, query: &str) -> bool {
     let query = query.trim().to_lowercase();
@@ -607,7 +625,8 @@ mod tests {
     // 注意：这里不能 `use super::*`，否则会把 `gpui_kit::*` 里的 GPUI 测试宏
     // 带进来遮住 Rust 自带的 `#[test]`（展开会无限递归）。只导入纯数据部分。
     use super::{
-        filtered_groups, is_current_space, key_label, Key, ShortcutItem, SpaceTag, GROUPS,
+        combo_label, delete_label, filtered_groups, is_current_space, key_label, Key, ShortcutItem,
+        SpaceTag, GROUPS,
     };
     use crate::AppSpace;
 
@@ -662,6 +681,17 @@ mod tests {
         assert_eq!(key_label(Key::Mod, true), "⌘");
         assert_eq!(key_label(Key::Shift, false), "Shift");
         assert_eq!(key_label(Key::Char("E"), true), "E");
+    }
+
+    #[test]
+    fn combo_and_delete_hints_follow_platform() {
+        // 菜单与弹窗里的组合键提示不能把 macOS 符号写死给 Windows 用户。
+        assert_eq!(combo_label("C", true), "⌘C");
+        assert_eq!(combo_label("C", false), "Ctrl+C");
+        assert_eq!(combo_label(",", true), "⌘,");
+        assert_eq!(combo_label(",", false), "Ctrl+,");
+        assert_eq!(delete_label(true), "⌫");
+        assert_eq!(delete_label(false), "Del");
     }
 
     #[test]

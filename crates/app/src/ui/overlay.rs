@@ -12,11 +12,13 @@ use crate::palette::{
     FOLDER_COLORS, alpha_mul, folder_color, hex_to_hsla, inner_border_radius, mix, RADIUS_DIALOG,
 };
 use crate::ui::dialog::{dialog_meta, dialog_validate_for_state, DialogValidation};
+use crate::ui::detail_view::zoom_label;
 use crate::ui::menu::{
     folder_menu_plan, item_menu_plan, menu_folder_list, menu_item, menu_panel, menu_section,
     open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry, MenuPanel, SelectionSummary,
 };
 use crate::ui::metrics::{self, menu as menu_metrics};
+use crate::ui::shortcuts::{combo_label, delete_label};
 use crate::ui::widgets::*;
 use crate::{AppView, ContextMenuKind, NavSel};
 use gpui_kit::assets::IconName;
@@ -96,17 +98,20 @@ impl AppView {
         let body_h = (card_h - header_h).max(120.0);
 
         let asset = self.preview_asset_state(index);
-        let fit_label = if actual {
-            "适应窗口 (Ctrl+0)"
-        } else {
-            "实际大小 (Ctrl+0)"
-        };
-        let fit_label = if cfg!(target_os = "macos") {
-            fit_label.replace("Ctrl+0", "⌘0")
-        } else {
-            fit_label.to_string()
-        };
-        let zoom_pct = (zoom * 100.0).round().max(1.0) as u32;
+        let mac = cfg!(target_os = "macos");
+        let fit_label = format!(
+            "{} ({})",
+            if actual { "适应窗口" } else { "实际大小" },
+            combo_label("0", mac)
+        );
+        // 「适应」模式的倍率是相对适配比例，不是真实像素百分比：
+        // 药丸在适应态显示「适应」（或真实像素比），1:1 才显示 100%。
+        let max_w = (card_w - 24.0).max(120.0);
+        let max_h = (body_h - 24.0).max(100.0);
+        let img_w = item.width.max(1) as f32;
+        let img_h = item.height.max(1) as f32;
+        let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
+        let zoom_text = zoom_label(actual, zoom, fit);
         let close_key = "ql:close";
         let expand_key = "ql:expand";
         let prev_key = "ql:prev";
@@ -162,7 +167,7 @@ impl AppView {
                     .child(
                         div()
                             .id("ql:zoom-pill")
-                            .h(px(24.))
+                            .h(px(28.))
                             .px(px(6.))
                             .rounded(px(6.))
                             .flex()
@@ -170,7 +175,7 @@ impl AppView {
                             .cursor_pointer()
                             .text_size(px(11.5))
                             .text_color(p.text_secondary)
-                            .child(format!("{zoom_pct}%"))
+                            .child(zoom_text)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 if let Some(ov) = &mut this.overlay {
                                     ov.actual = false;
@@ -189,7 +194,7 @@ impl AppView {
                     .child(
                         div()
                             .id("ql:fit")
-                            .h(px(24.))
+                            .h(px(28.))
                             .px(px(6.))
                             .rounded(px(6.))
                             .flex()
@@ -235,11 +240,6 @@ impl AppView {
         };
         // 只有图片放大溢出时才允许拖拽。
         let can_pan = {
-            let max_w = (card_w - 24.0).max(120.0);
-            let max_h = (body_h - 24.0).max(100.0);
-            let img_w = item.width.max(1) as f32;
-            let img_h = item.height.max(1) as f32;
-            let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
             let scale = if actual { zoom } else { fit * zoom };
             img_w * scale > card_w + 0.5 || img_h * scale > body_h + 0.5
         };
@@ -300,11 +300,6 @@ impl AppView {
                 }),
             );
 
-        let max_w = (card_w - 24.0).max(120.0);
-        let max_h = (body_h - 24.0).max(100.0);
-        let img_w = item.width.max(1) as f32;
-        let img_h = item.height.max(1) as f32;
-        let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
         let scale = if actual { zoom } else { fit * zoom };
         let block_w = (img_w * scale).max(40.0);
         let block_h = (img_h * scale).max(40.0);
@@ -973,11 +968,12 @@ impl AppView {
                         let ids = sel_ids.clone();
                         let copy_article = primary_kind == Some(ItemKind::Article) && n == 1;
                         let key = "ctx:copy";
+                        let copy_hint = combo_label("C", cfg!(target_os = "macos"));
                         let item = menu_item(
                             key,
                             IconName::Copy,
                             label,
-                            Some("⌘C"),
+                            Some(copy_hint.as_str()),
                             false,
                             &p,
                             self.hover_value(key),
@@ -1149,7 +1145,7 @@ impl AppView {
                             key,
                             IconName::Trash,
                             label,
-                            Some("⌫"),
+                            Some(delete_label(cfg!(target_os = "macos"))),
                             true,
                             &p,
                             self.hover_value(key),
@@ -1168,7 +1164,7 @@ impl AppView {
                             key,
                             IconName::Trash,
                             "彻底删除…",
-                            Some("⌫"),
+                            Some(delete_label(cfg!(target_os = "macos"))),
                             true,
                             &p,
                             self.hover_value(key),

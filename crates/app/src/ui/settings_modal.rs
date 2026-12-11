@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::palette::{alpha_mul, inner_border_radius, transparent, Palette};
+use crate::ui::shortcuts::combo_label;
 use crate::ui::widgets::*;
 use crate::update::{self, State as UpdateState};
 use crate::{AppSpace, AppView, ThemePref};
@@ -273,7 +274,7 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
-                            .child("⌘,"),
+                            .child(combo_label(",", cfg!(target_os = "macos"))),
                     ),
             );
 

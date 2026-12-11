@@ -3337,19 +3337,20 @@ impl AppView {
         if let Some(inp) = tag_input {
             tags_row = tags_row.child(div().w(px(150.)).child(Input::new(&inp).small()));
         } else {
+            // 与检查器标签区的「+」胶囊钮同形态，不再单独用文字链。
             tags_row = tags_row.child(
                 div()
                     .id("rp:add-tag-btn")
+                    .w(px(24.))
                     .h(px(24.))
-                    .px(px(8.))
-                    .rounded(px(6.))
+                    .rounded(px(12.))
+                    .bg(p.subtle)
                     .flex()
                     .items_center()
+                    .justify_center()
                     .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .hover(|s| s.bg(p.hover).text_color(p.text_secondary))
-                    .child("添加标签…")
+                    .hover(|s| s.bg(p.hover))
+                    .child(icon_el(IconName::Plus, 12., p.text_secondary))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.start_bottom_tag_input(window, cx);
                     })),

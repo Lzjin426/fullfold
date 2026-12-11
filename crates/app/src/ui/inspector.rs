@@ -709,7 +709,9 @@ impl AppView {
                 .p(px(10.))
                 .gap(px(7.))
                 .rounded(px(crate::palette::RADIUS_CARD))
-                .bg(p.subtle)
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.card_border)
                 .child(self.detail_row("类型", "网页文章".into()))
                 .child(self.detail_row(
                     "状态",
@@ -750,7 +752,9 @@ impl AppView {
                 .p(px(10.))
                 .gap(px(7.))
                 .rounded(px(crate::palette::RADIUS_CARD))
-                .bg(p.subtle)
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.card_border)
                 .child(self.detail_row("类型", item.ext.to_uppercase()));
             // 图片也可能带作者（Unsplash/小红书等）：非空才占一行，空白不浪费高度。
             if let Some(author) = image_author(item.author.as_deref()) {
@@ -811,7 +815,9 @@ impl AppView {
                     .p(px(10.))
                     .gap(px(6.))
                     .rounded(px(crate::palette::RADIUS_CARD))
-                    .bg(p.subtle);
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.card_border);
                 let mut any = false;
                 if let Some(v) = &exif.camera {
                     any = true;

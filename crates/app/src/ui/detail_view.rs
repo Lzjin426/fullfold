@@ -96,6 +96,19 @@ pub(crate) fn filmstrip_window(len: usize, current: usize, radius: usize) -> Ran
     start..start + count
 }
 
+/// 缩放药丸文案：适应模式不再把「相对适配比例的倍率」冒充像素百分比——
+/// 基准倍率显示「适应」，手动缩放后显示相对原图的真实像素比；
+/// 只有 1:1 模式才显示真实倍率（zoom = 1.0 → 100%）。
+pub(crate) fn zoom_label(actual: bool, zoom: f32, fit: f32) -> String {
+    if actual {
+        format!("{}%", (zoom * 100.0).round().max(1.0) as u32)
+    } else if (zoom - 1.0).abs() <= 0.005 {
+        "适应".to_string()
+    } else {
+        format!("{}%", (fit * zoom * 100.0).round().max(1.0) as u32)
+    }
+}
+
 impl AppView {
     /// QuickLook/Detail 共用的原图内容：就绪图、加载提示、真实丢失兜底、示范色卡。
     pub(crate) fn preview_asset_card(
@@ -320,7 +333,15 @@ impl AppView {
                 this.delete_current_preview_item(cx);
             }));
 
-        let zoom_pct = (zoom * 100.0).round().max(1.0) as u32;
+        let detail_h = self.viewport_h.max(300.0);
+        let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
+        let canvas_w = (self.content_w - 1.0).max(240.0);
+        let img_w = item.width.max(1) as f32;
+        let img_h = item.height.max(1) as f32;
+        let max_w = (canvas_w - 112.0).max(120.0);
+        let max_h = (canvas_h - 72.0).max(100.0);
+        let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
+        let zoom_text = zoom_label(actual, zoom, fit);
         let zoom_out = self
             .detail_icon_button("detail:zoom-out", IconName::ZoomOut, false, false, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -332,7 +353,7 @@ impl AppView {
             }));
         let zoom_pill = div()
             .id("detail:zoom-pill")
-            .h(px(24.))
+            .h(px(28.))
             .px(px(6.))
             .rounded(px(6.))
             .flex()
@@ -340,7 +361,7 @@ impl AppView {
             .cursor_pointer()
             .text_size(px(11.5))
             .text_color(p.text_secondary)
-            .child(format!("{zoom_pct}%"))
+            .child(zoom_text)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 if let Some(ov) = &mut this.overlay {
                     ov.actual = false;
@@ -427,21 +448,13 @@ impl AppView {
                     .child(inspector_btn),
             );
 
-        let detail_h = self.viewport_h.max(300.0);
         let stage_bg = if p.is_dark {
             mix(p.canvas, p.raised, 0.55)
         } else {
             p.canvas
         };
-        let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
-        let canvas_w = (self.content_w - 1.0).max(240.0);
         // 只有放大到超过画布才允许拖拽。
         let can_pan = {
-            let img_w = item.width.max(1) as f32;
-            let img_h = item.height.max(1) as f32;
-            let max_w = (canvas_w - 112.0).max(120.0);
-            let max_h = (canvas_h - 72.0).max(100.0);
-            let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
             let scale = if actual { zoom } else { fit * zoom };
             img_w * scale > canvas_w + 0.5 || img_h * scale > canvas_h + 0.5
         };
@@ -501,13 +514,6 @@ impl AppView {
                 }),
             );
 
-        let img_w = item.width.max(1) as f32;
-        let img_h = item.height.max(1) as f32;
-        let pad_x = 56.0;
-        let pad_y = 36.0;
-        let max_w = (canvas_w - pad_x * 2.0).max(120.0);
-        let max_h = (canvas_h - pad_y * 2.0).max(100.0);
-        let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
         let scale = if actual { zoom } else { fit * zoom };
         let block_w = (img_w * scale).max(40.0);
         let block_h = (img_h * scale).max(40.0);
@@ -739,7 +745,7 @@ impl AppView {
         let hover = self.hover_value(key);
         div()
             .id(key)
-            .h(px(24.))
+            .h(px(28.))
             .px(px(7.))
             .rounded(px(6.))
             .flex()
@@ -752,9 +758,10 @@ impl AppView {
             } else {
                 FontWeight::NORMAL
             })
-            .text_color(if active { p.text } else { p.text_secondary })
+            // 激活态与图标钮、标签胶囊同一套：accent_soft 浅底 + accent 文字。
+            .text_color(if active { p.accent } else { p.text_secondary })
             .bg(if active {
-                p.raised
+                p.accent_soft
             } else {
                 alpha_mul(p.hover, hover)
             })
@@ -769,8 +776,8 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{
-        detail_toolbar_pads, filmstrip_window, space_press_action, space_release_action, SpacePress,
-        SpaceRelease,
+        detail_toolbar_pads, filmstrip_window, space_press_action, space_release_action,
+        zoom_label, SpacePress, SpaceRelease,
     };
     use crate::PreviewMode;
     use std::time::{Duration, Instant};
@@ -838,6 +845,17 @@ mod tests {
         // macOS：侧栏收起时红绿灯侵入左侧，安全区为 84px；展开后至少 14px。
         assert_eq!(detail_toolbar_pads(true, 0.0, true), (84.0, 14.0));
         assert_eq!(detail_toolbar_pads(true, 224.0, true), (14.0, 14.0));
+    }
+
+    #[test]
+    fn zoom_label_distinguishes_fit_from_actual_pixels() {
+        // 适应态：基准倍率显示「适应」，不再冒充 100%；手动缩放显示真实像素比。
+        assert_eq!(zoom_label(false, 1.0, 0.31), "适应");
+        assert_eq!(zoom_label(false, 2.0, 0.31), "62%");
+        // 只有 1:1 模式才显示真实倍率百分比。
+        assert_eq!(zoom_label(true, 1.0, 0.31), "100%");
+        assert_eq!(zoom_label(true, 2.0, 0.31), "200%");
+        assert_eq!(zoom_label(true, 0.9, 0.31), "90%");
     }
 
     #[test]
