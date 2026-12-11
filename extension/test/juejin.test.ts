@@ -82,6 +82,17 @@ describe('掘金适配', () => {
     expect(code.textContent).toBe('npm test');
   });
 
+  it('有编辑器 UI 但没有语言标签时，回退沿用 code 上的 language 类', () => {
+    document.body.innerHTML = `
+      <pre id="pre"><div class="code-block-extension-header"><div class="render">复制</div></div><code class="language-js">console.log(1);</code></pre>`;
+    const pre = document.querySelector('#pre')!;
+    normalizeJuejinCodeBlock(pre);
+    expect(pre.querySelector('.code-block-extension-header')).toBeNull();
+    const code = pre.querySelector('code')!;
+    expect(code.className).toBe('language-js');
+    expect(code.textContent).toBe('console.log(1);');
+  });
+
   it('懒加载图片回退 data-src，签名参数原样保留', () => {
     document.body.innerHTML = `<img id="lazy" src="data:image/gif;base64,AA" data-src="${SIGNED_IMAGE}">`;
     expect(juejinImageUrl(document.querySelector('#lazy')!, ARTICLE_URL)).toBe(SIGNED_IMAGE);
