@@ -190,6 +190,37 @@ describe('高保真离线快照', () => {
     expect(snapshot.html).not.toContain('a@2x.jpg');
     expect(snapshot.images).toEqual(['https://cdn.example.com/a.jpg']);
   });
+
+  it('懒加载图只有 srcset 没有真实 src 时，从最大候选还原并进入下载清单', () => {
+    document.open();
+    document.write(`<html><body>
+      <img class="lazy-photo" src="data:image/svg+xml;base64,AAAA"
+        srcset="https://cdn.example.com/lazy-400.jpg 400w, https://cdn.example.com/lazy-800.jpg 800w"
+        alt="懒加载图">
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/lazy-800.jpg"');
+    expect(snapshot.html).not.toContain('srcset');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/lazy-800.jpg']);
+  });
+
+  it('picture>source 的 srcset 在 img 无地址时也能还原并保持清单一致', () => {
+    document.open();
+    document.write(`<html><body>
+      <picture>
+        <source srcset="https://cdn.example.com/pic-640.webp 640w" type="image/webp">
+        <source srcset="https://cdn.example.com/pic-1280.jpg 1280w">
+        <img class="picture-photo" alt="响应式配图">
+      </picture>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.html).toContain('src="https://cdn.example.com/pic-1280.jpg"');
+    expect(snapshot.html).not.toContain('<source');
+    expect(snapshot.html).not.toContain('srcset');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/pic-1280.jpg']);
+  });
 });
 
 describe('正文剪藏附带快照', () => {

@@ -92,6 +92,51 @@ function lazySource(img: Element): string {
   return current;
 }
 
+/** srcset 候选：兼容 "url 1x, url2 2x" 与 "url 400w, url2 800w"；data: 占位不参与。 */
+function srcsetCandidates(value: string): Array<{ url: string; weight: number }> {
+  const out: Array<{ url: string; weight: number }> = [];
+  // 按「下一个候选是 URL」的逗号切分，URL 查询串里的逗号不会被切碎。
+  for (const part of value.split(/,(?=\s*(?:https?:|\/\/|\/|\.{1,2}\/))/i)) {
+    const tokens = part.trim().split(/\s+/);
+    const url = tokens.shift() ?? '';
+    if (!url || /^data:/i.test(url)) continue;
+    let weight = 1;
+    for (const token of tokens) {
+      const match = /^(\d+(?:\.\d+)?)(w|x)$/.exec(token);
+      if (!match) continue;
+      weight = match[2] === 'w' ? Number(match[1]) : Number(match[1]) * 10000;
+    }
+    out.push({ url, weight });
+  }
+  return out;
+}
+
+/** img 自身与所在 picture>source 的最大 srcset 候选：未滚动到的懒加载图常常只留 srcset。 */
+function srcsetSource(img: Element): string {
+  const picture = img.closest('picture');
+  const entries = [
+    ...srcsetCandidates(img.getAttribute('srcset') ?? ''),
+    ...Array.from(picture?.querySelectorAll('source') ?? []).flatMap((source) =>
+      srcsetCandidates(source.getAttribute('srcset') ?? ''),
+    ),
+  ];
+  if (entries.length === 0) return '';
+  entries.sort((a, b) => b.weight - a.weight);
+  return entries[0].url;
+}
+
+/**
+ * 图片地址优先级：已真实加载的 currentSrc 优先；其次 src / data-* 懒加载属性；
+ * 最后从 img srcset 与 picture>source srcset 里取最大候选。
+ */
+function preferredImageSource(img: Element, live?: Element | null): string {
+  const currentSrc = ((live as HTMLImageElement | null)?.currentSrc ?? '').trim();
+  if (currentSrc && !PLACEHOLDER_SRC_RE.test(currentSrc)) return currentSrc;
+  const lazy = lazySource(live ?? img);
+  if (lazy && !PLACEHOLDER_SRC_RE.test(lazy)) return lazy;
+  return srcsetSource(img) || lazy;
+}
+
 /** 把 CSS 里的相对 url() 解析成绝对地址，并和下载清单共用同一升级结果。 */
 function rewriteCssUrls(css: string, base: string): string {
   return css.replace(
@@ -326,7 +371,7 @@ export function buildSnapshotDocument(
   const blockedStylesheets: string[] = [];
   const composed = typeof options.bodyHtml === 'string';
   // 微信页面样式表里带整套评论表情雪碧图（.we-emoji__*，128×128），
-  // 它们是隐藏 UI 装饰，不是文章配图：既不进下载清单，也不该占用 200 张名额。
+  // 它们是隐藏 UI 装饰，不是文章配图：既不进下载清单，也不该占用 500 张名额。
   const skipImage = isWechatSnapshotPage(pageUrl) ? isWechatUiAsset : () => false;
   // 克隆节点与活页面的对应关系：净化后只给仍保留的节点补算背景图。
   const liveByClone = new Map<Element, Element>();
@@ -355,7 +400,7 @@ export function buildSnapshotDocument(
   const extraImages: string[] = [];
   const cssSeen = new Set<string>();
   // 样式表里的背景图只作为最低优先级补充；活页面可见元素/内联样式/poster 优先，
-  // 避免未使用的图标雪碧图挤占 200 张名额。
+  // 避免未使用的图标雪碧图挤占 500 张名额。
   const cssBackgroundImages: string[] = [];
   const bundledHrefs = new Set<string>();
   let readableInlineSheets = 0;
@@ -493,7 +538,7 @@ export function buildSnapshotDocument(
   if (composed) {
     // 组合式正文里的图片已经是切片/平台模块写入的绝对地址，直接收进下载清单。
     for (const el of Array.from(clone.querySelectorAll('img'))) {
-      const raw = absoluteUrl(lazySource(el), base);
+      const raw = absoluteUrl(preferredImageSource(el), base);
       const resolved = raw ? upgradeImageUrl(raw) : null;
       if (!resolved) continue;
       if (skipImage(resolved)) {
@@ -528,7 +573,8 @@ export function buildSnapshotDocument(
       const liveSrc = (live?.currentSrc ?? '').trim();
       // 未滚入视口时 currentSrc 是 1×1 data: 占位，不能当成「已加载的真实图」。
       const usingLive = !!liveSrc && !PLACEHOLDER_SRC_RE.test(liveSrc);
-      const preferred = usingLive ? liveSrc : lazySource(live ?? el);
+      // currentSrc 为空时继续看 data-*，最后从 srcset / picture>source 还原懒加载图。
+      const preferred = preferredImageSource(el, live ?? null);
       const raw = absoluteUrl(preferred, base);
       const resolved = raw ? upgradeImageUrl(raw) : null;
       if (skipImage(resolved ?? '')) {
@@ -578,7 +624,7 @@ export function buildSnapshotDocument(
   options.sanitize?.(clone, base);
 
   // 背景图必须等平台净化之后再收集：被删掉的推荐/广告/评论节点里的背景图不能
-  // 混进下载清单，否则会白占 200 张名额。内联样式统一改成绝对地址。
+  // 混进下载清单，否则会白占 500 张名额。内联样式统一改成绝对地址。
   for (const el of Array.from(clone.querySelectorAll('[style]'))) {
     if (!el.isConnected) continue;
     const style = el.getAttribute('style') ?? '';
@@ -617,7 +663,7 @@ export function buildSnapshotDocument(
   const knownImageNodes = new Set(imageCandidates.map((item) => item.el));
   for (const el of Array.from(clone.querySelectorAll('img'))) {
     if (knownImageNodes.has(el)) continue;
-    const raw = absoluteUrl(lazySource(el), base);
+    const raw = absoluteUrl(preferredImageSource(el), base);
     const resolved = raw ? upgradeImageUrl(raw) : null;
     if (!resolved || resolved.startsWith('data:')) continue;
     if (skipImage(resolved)) {
