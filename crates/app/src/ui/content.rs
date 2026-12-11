@@ -1096,8 +1096,7 @@ impl AppView {
         let site = site_name(item.source_url.as_deref()).unwrap_or_else(|| "文章".into());
         let date_short = fmt_relative_date(item.added_at);
         let meta_line = format!("{site} · {date_short}");
-        let drag_payload = self.make_drag_payload(&id, &item.title);
-        let accent = p.accent;
+        let drag_payload = self.make_drag_payload(&id);
         let cover_bg = item
             .palette
             .first()
@@ -1110,14 +1109,21 @@ impl AppView {
         let card_w = (self.avail_w * exit.scale).max(1.0);
         let exit_dx = (self.avail_w - card_w) * 0.5;
 
-        // 幽灵优先复用缩略图本体（与图库同一套），无缩略图才退回标题药丸。
+        // 剪藏卡片幽灵＝0.9× 小卡片（封面 + 两行标题 + 来源·时间），
+        // 锚点与图库图片本体幽灵共用 drag_ghost_geometry。
         let drag_thumb = thumb.clone();
         let ghost_cache = self.image_cache.clone();
-        let ghost_bg = cover_bg;
+        let ghost_body_bg = p.raised;
         let ghost_border = p.card_border;
+        let ghost_text = p.text;
+        let ghost_muted = p.text_tertiary;
         let ghost_badge = p.badge;
+        let ghost_shadow = hsla(0., 0., 0., if p.is_dark { 0.34 } else { 0.14 });
         let ghost_src_w = self.avail_w;
         let ghost_src_h = card_h;
+        let ghost_cover_h = cover_h;
+        let ghost_title = item.title.clone();
+        let ghost_meta = meta_line.clone();
 
         let card_bg = if selected {
             alpha_mul(p.accent, if p.is_dark { 0.16 } else { 0.09 })
@@ -1165,30 +1171,32 @@ impl AppView {
                     this.on_tile_right_click(ix, ev.position, window, cx);
                 }),
             )
-            .on_drag(drag_payload, move |drag, offset, _, cx| {
-                let ghost = if let Some(path) = drag_thumb.clone() {
-                    let (w, h, pad_x, pad_y) =
-                        crate::drag_ghost_geometry(ghost_src_w, ghost_src_h);
-                    crate::ItemDragGhost::Thumb(crate::DragThumbGhost {
-                        w,
-                        h,
-                        pad_x,
-                        pad_y,
-                        radius: 10.,
-                        thumb: Some(path),
-                        bg: ghost_bg,
-                        border: ghost_border,
-                        badge: ghost_badge,
-                        count: drag.ids.len(),
-                        image_cache: ghost_cache.clone(),
-                    })
-                } else {
-                    crate::ItemDragGhost::Pill(crate::DragGhost {
-                        label: drag.label.clone(),
-                        icon: IconName::BookOpen,
-                        accent,
-                        pad: crate::drag_pill_pad(offset),
-                    })
+            .on_drag(drag_payload, move |drag, _offset, _, cx| {
+                let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(ghost_src_w, ghost_src_h);
+                let cover_frac = crate::card_ghost_cover_frac(
+                    show_thumb,
+                    drag_thumb.is_some(),
+                    ghost_cover_h,
+                    ghost_src_h,
+                );
+                let ghost = crate::DragCardGhost {
+                    w,
+                    h,
+                    pad_x,
+                    pad_y,
+                    radius: 10.,
+                    cover_frac,
+                    thumb: drag_thumb.clone(),
+                    body_bg: ghost_body_bg,
+                    border: ghost_border,
+                    text: ghost_text,
+                    muted: ghost_muted,
+                    badge: ghost_badge,
+                    shadow: ghost_shadow,
+                    title: ghost_title.clone(),
+                    meta: ghost_meta.clone(),
+                    count: drag.ids.len(),
+                    image_cache: ghost_cache.clone(),
                 };
                 cx.new(move |_| ghost)
             });
@@ -1311,21 +1319,14 @@ impl AppView {
         }
     }
 
-    fn make_drag_payload(&self, id: &str, title: &str) -> DragItems {
+    fn make_drag_payload(&self, id: &str) -> DragItems {
         if self.selection.len() > 1 && self.selection.iter().any(|s| s == id) {
             DragItems {
                 ids: self.selection.clone(),
-                label: format!("移动 {} 项素材", self.selection.len()),
             }
         } else {
-            let short = if title.chars().count() > 12 {
-                format!("{}…", title.chars().take(12).collect::<String>())
-            } else {
-                title.to_string()
-            };
             DragItems {
                 ids: vec![id.to_string()],
-                label: short,
             }
         }
     }
@@ -1360,7 +1361,7 @@ impl AppView {
 
         let size_text = format!("{}×{}", item.width, item.height);
         let thumb = self.thumb_for(&id, 512);
-        let drag_payload = self.make_drag_payload(&id, &item.title);
+        let drag_payload = self.make_drag_payload(&id);
         let drag_thumb = thumb.clone();
         let ghost_cache = self.image_cache.clone();
         let drag_bg = placeholder_bg;
@@ -1631,7 +1632,7 @@ impl AppView {
             .map(|c| hex_to_hsla(c))
             .unwrap_or(p.subtle);
         let thumb = self.thumb_for(&id, 512);
-        let drag_payload = self.make_drag_payload(&id, &item.title);
+        let drag_payload = self.make_drag_payload(&id);
         let drag_thumb = thumb.clone();
         let ghost_cache = self.image_cache.clone();
         let drag_bg = thumb_color;

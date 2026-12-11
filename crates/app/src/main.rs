@@ -47,7 +47,7 @@ use chrono::Local;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollbarHandle;
-use gpui_kit::component::{h_flex, Theme, ThemeMode, VirtualListScrollHandle};
+use gpui_kit::component::{h_flex, v_flex, Theme, ThemeMode, VirtualListScrollHandle};
 use gpui_kit::*;
 
 use api::*;
@@ -311,7 +311,6 @@ pub(crate) enum EditField {
 #[derive(Clone)]
 pub(crate) struct DragItems {
     pub ids: Vec<ItemId>,
-    pub label: String,
 }
 
 /// 侧栏文件夹拖拽载荷：调整父子层级。
@@ -364,25 +363,10 @@ impl DragGhost {
     }
 }
 
-/// 素材拖拽幽灵统一入口：有缩略图时画缩略图本体（与图库同一套几何），
-/// 没有可用缩略图时退化为贴光标的标题药丸；剪藏卡片按缩略图可用性切换。
-pub(crate) enum ItemDragGhost {
-    Thumb(DragThumbGhost),
-    Pill(DragGhost),
-}
-
-impl Render for ItemDragGhost {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        match self {
-            ItemDragGhost::Thumb(g) => g.body().into_any_element(),
-            ItemDragGhost::Pill(g) => g.body().into_any_element(),
-        }
-    }
-}
-
 /// 素材拖拽幽灵几何：幽灵取源盒的 90% 并在盒内居中（四周各内缩 5%）。
 /// gpui-pre 把预览左上角锚定在源元素原点，因此该内缩让幽灵正好覆盖源盒
 /// 中央 90% 区域，按压点在幽灵内的相对位置全程不变，起拖无跳变、移动跟手。
+/// 图库图片本体幽灵与剪藏卡片幽灵共用这一套锚点。
 pub(crate) fn drag_ghost_geometry(src_w: f32, src_h: f32) -> (f32, f32, f32, f32) {
     (src_w * 0.9, src_h * 0.9, src_w * 0.05, src_h * 0.05)
 }
@@ -392,6 +376,148 @@ pub(crate) fn drag_ghost_geometry(src_w: f32, src_h: f32) -> (f32, f32, f32, f32
 /// 移动时幽灵与光标保持恒定相对位置。
 pub(crate) fn drag_pill_pad(cursor: Point<Pixels>) -> Point<Pixels> {
     cursor + point(px(16.), px(8.))
+}
+
+/// 剪藏卡片幽灵的封面条高度占比：只有「有封面且缩略图就绪」才画封面条，
+/// 否则整张幽灵退化为标题卡（封面占比 0）。
+pub(crate) fn card_ghost_cover_frac(
+    has_cover: bool,
+    thumb_ready: bool,
+    cover_h: f32,
+    card_h: f32,
+) -> f32 {
+    if has_cover && thumb_ready && card_h > 0.0 {
+        (cover_h / card_h).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// 剪藏卡片拖拽幽灵：一张缩小版文章卡片（封面缩略图 + 两行标题 + 来源·时间）。
+/// 与图库图片本体幽灵共用 `drag_ghost_geometry` 锚点，起拖无跳变、移动跟手。
+pub(crate) struct DragCardGhost {
+    /// 可见幽灵尺寸（原卡片 × 0.9）
+    pub w: f32,
+    pub h: f32,
+    /// 补偿位移：让幽灵居中覆盖原卡片在源元素盒中的位置
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub radius: f32,
+    /// 封面条占幽灵高度的比例；0 = 无封面标题卡
+    pub cover_frac: f32,
+    pub thumb: Option<PathBuf>,
+    pub body_bg: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub badge: Hsla,
+    pub shadow: Hsla,
+    pub title: String,
+    pub meta: String,
+    pub count: usize,
+    /// 缩略图走有界缓存，拖拽时也不碰全局无界资产缓存。
+    pub image_cache: Entity<image_cache::BudgetedImageCache>,
+}
+
+impl Render for DragCardGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.body()
+    }
+}
+
+impl DragCardGhost {
+    fn body(&mut self) -> impl IntoElement {
+        let cover_h = self.h * self.cover_frac;
+        let mut card = v_flex()
+            .relative()
+            .w(px(self.w))
+            .h(px(self.h))
+            .rounded(px(self.radius))
+            .bg(self.body_bg)
+            .border_1()
+            .border_color(self.border)
+            .overflow_hidden()
+            .shadow(vec![BoxShadow {
+                color: self.shadow,
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(20.),
+                spread_radius: px(0.),
+                inset: false,
+            }]);
+        if let Some(path) = self.thumb.as_ref().filter(|_| cover_h > 0.5) {
+            card = card.child(
+                div()
+                    .w_full()
+                    .h(px(cover_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(
+                        img(path.as_path())
+                            .size_full()
+                            .rounded_t(px(crate::palette::inner_border_radius(self.radius, 1.0)))
+                            .object_fit(ObjectFit::Cover)
+                            .image_cache(&self.image_cache),
+                    ),
+            );
+        }
+        card = card.child(
+            v_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .px(px(8.))
+                .py(px(6.))
+                .gap(px(2.))
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(relative(1.3))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.text)
+                        .line_clamp(2)
+                        .child(self.title.clone()),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .items_center()
+                        .min_w(px(0.))
+                        .child(ui::widgets::icon_el(IconName::Globe, 9.5, self.muted))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(self.muted)
+                                .text_ellipsis()
+                                .child(self.meta.clone()),
+                        ),
+                ),
+        );
+        if self.count > 1 {
+            card = card.child(
+                div()
+                    .absolute()
+                    .top(px(6.))
+                    .right(px(6.))
+                    .h(px(18.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .bg(self.badge)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(hsla(0., 0., 1., 0.92))
+                            .child(self.count.to_string()),
+                    ),
+            );
+        }
+        #[cfg(feature = "devtools")]
+        {
+            card = card.child(crate::devtools::drag_ghost_probe());
+        }
+        div().pl(px(self.pad_x)).pt(px(self.pad_y)).child(card)
+    }
 }
 
 /// 素材拖拽幽灵：缩略图本体（替代旧文字药丸）。
@@ -6586,7 +6712,7 @@ mod theme_tests {
 
 #[cfg(test)]
 mod drag_ghost_tests {
-    use super::{drag_ghost_geometry, drag_pill_pad};
+    use super::{card_ghost_cover_frac, drag_ghost_geometry, drag_pill_pad};
     use gpui_kit::{point, px};
 
     fn approx(a: f32, b: f32) -> bool {
@@ -6633,5 +6759,21 @@ mod drag_ghost_tests {
             point(px(56.), px(88.))
         );
         assert_eq!(drag_pill_pad(point(px(0.), px(0.))), point(px(16.), px(8.)));
+    }
+
+    /// 剪藏卡片幽灵：只有「有封面且缩略图就绪」才画封面条，否则退化为标题卡。
+    #[test]
+    fn card_ghost_cover_only_when_thumb_ready() {
+        // 有封面 + 缩略图就绪：封面条占比 = 封面高 / 卡片高。
+        assert!(approx(
+            card_ghost_cover_frac(true, true, 126., 190.),
+            126. / 190.
+        ));
+        // 无封面 / 缩略图未就绪 / 卡片高为 0：一律标题卡。
+        assert_eq!(card_ghost_cover_frac(false, true, 126., 190.), 0.);
+        assert_eq!(card_ghost_cover_frac(true, false, 126., 190.), 0.);
+        assert_eq!(card_ghost_cover_frac(true, true, 126., 0.), 0.);
+        // 异常封面高被夹到 [0, 1]。
+        assert_eq!(card_ghost_cover_frac(true, true, 400., 190.), 1.);
     }
 }
