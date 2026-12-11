@@ -3,6 +3,7 @@ import { X_THREAD_PREF_KEY } from './lib/x';
 import type { ExtractedArticle } from './lib/article';
 import { probeBridge, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
+import { captureSiteIcon } from './lib/siteIcon';
 import {
   articleImageOverflowNotice,
   articleImageStats,
@@ -293,7 +294,9 @@ async function sendExtractedArticle(
   options: { deferSuccess?: boolean } = {},
 ): Promise<{ report: CaptureReport; imagesSent: number } | null> {
   const tabId = tab.id ?? null;
-  const rawPayload = buildExtractedArticlePayload(article, page, tab);
+  // 站点图标失败不影响文章保存，只是条目里没有图标。
+  const siteIcon = await captureSiteIcon(tab.favIconUrl);
+  const rawPayload = buildExtractedArticlePayload(article, page, tab, { siteIcon });
   await showSaving(`正在本地化 ${rawPayload.images.length} 张配图与快照…`, tabId);
   const { payload } = await enrichPayloadWithImageBytes(rawPayload, rawPayload.source.url);
   const report = await sendOrQueue(payload, label, tabId, options);

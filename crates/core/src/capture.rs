@@ -24,6 +24,8 @@ pub(crate) const MAX_ARTICLE_IMAGES: usize = 500;
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 /// 文章 HTML 上限。
 pub(crate) const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
+/// 站点图标上限：扩展已压成 64×64 PNG，这里只防御异常载荷。
+pub(crate) const MAX_SITE_ICON_BYTES: usize = 256 * 1024;
 
 /// 下载或解码后的图片。
 #[derive(Clone)]
@@ -267,6 +269,31 @@ fn image_ext(format: ImageFormat) -> Option<&'static str> {
         ImageFormat::Ico => Some("ico"),
         _ => None,
     }
+}
+
+/// 解码扩展上传的站点图标（PNG data URL 或裸 Base64）；任何异常都返回 `None`。
+/// 只接受能正常解码的 PNG，避免把任意字节写进 `files/site-icon.png`。
+pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
+    let payload = raw.trim();
+    let data = if let Some(rest) = payload.strip_prefix("data:") {
+        let (meta, data) = rest.split_once(";base64,")?;
+        if !meta.to_ascii_lowercase().starts_with("image/png") {
+            return None;
+        }
+        data
+    } else {
+        payload
+    };
+    let bytes = decode_base64(data)?;
+    if bytes.is_empty() || bytes.len() > MAX_SITE_ICON_BYTES {
+        return None;
+    }
+    let format = image::guess_format(&bytes).ok()?;
+    if format != ImageFormat::Png {
+        return None;
+    }
+    image::load_from_memory_with_format(&bytes, format).ok()?;
+    Some(bytes)
 }
 
 

@@ -10,7 +10,7 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter,
-    ImportSource, ItemKind, ItemStatus, Patch, Sort, Fullfold,
+    ImportSource, InlineImage, ItemKind, ItemStatus, Patch, Sort, Fullfold,
 };
 
 fn filter() -> Filter {
@@ -286,6 +286,32 @@ fn article_capture_cleans_searches_and_exports_quiet() {
     assert_eq!(json["author"], "作者甲");
     assert_eq!(json["reading_min"], 6);
     assert!(json["cover"].as_str().unwrap().starts_with("files/cover."));
+
+    // 内联图片解码后的宽高必须随条目落盘，路径与 content.md 引用完全一致。
+    let inline_rel = format!(
+        "files/inline/{}",
+        inline_files[0].file_name().unwrap().to_string_lossy()
+    );
+    assert_eq!(
+        item.inline_images,
+        vec![InlineImage {
+            path: inline_rel.clone(),
+            width: 12,
+            height: 12,
+        }],
+        "内联图片尺寸应写进 item.json 的可选字段"
+    );
+    assert!(
+        markdown.contains(&inline_rel),
+        "content.md 引用路径必须与 inline_images 的 path 完全一致"
+    );
+    let stored_inline = json["inline_images"]
+        .as_array()
+        .expect("item.json 应含 inline_images");
+    assert_eq!(stored_inline.len(), 1);
+    assert_eq!(stored_inline[0]["path"], inline_rel);
+    assert_eq!(stored_inline[0]["width"], 12);
+    assert_eq!(stored_inline[0]["height"], 12);
 
     let mut search = filter();
     search.text = "独特正文短语".to_string();
@@ -709,4 +735,125 @@ fn clear_failed_images_patch_clears_and_persists_after_reopen() {
     let json = read_json(&dir);
     assert_eq!(json["failed_images"], serde_json::json!([]));
     assert_eq!(json["failed_images_dismissed"], serde_json::json!(true));
+}
+
+#[test]
+fn legacy_item_json_without_inline_images_stays_readable() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let report = backend
+        .save_capture(&article_payload(&server), &mut |_| {})
+        .unwrap();
+    let id = report.items[0].clone();
+    let dir = dir_of(&library, &id);
+
+    // 模拟旧版本写入的 item.json：删掉新增的可选字段。
+    let mut json = read_json(&dir);
+    json.as_object_mut().unwrap().remove("inline_images");
+    fs::write(dir.join("item.json"), serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+
+    let item = backend.item(&id).unwrap();
+    assert!(
+        item.inline_images.is_empty(),
+        "缺少 inline_images 的旧条目必须能读成空表"
+    );
+}
+
+fn to_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[test]
+fn article_capture_saves_site_icon_and_ignores_invalid_icon() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+
+    let mut payload = article_payload(&server);
+    payload.site_icon = Some(format!(
+        "data:image/png;base64,{}",
+        to_base64(&png(64, 64, [10, 20, 30, 255]))
+    ));
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.site_icon.as_deref(), Some("files/site-icon.png"));
+    let dir = dir_of(&library, &id);
+    assert!(dir.join("files/site-icon.png").is_file());
+    let json = read_json(&dir);
+    assert_eq!(json["site_icon"], "files/site-icon.png");
+
+    // 损坏/非 PNG 的图标：文章照常入库，只是没有图标文件与字段。
+    let mut bad = article_payload(&server);
+    bad.source.url = "https://example.com/other-post".to_string();
+    bad.site_icon = Some("data:image/png;base64,bm90LWEtcG5n".to_string());
+    let report = backend.save_capture(&bad, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1, "图标无效不能拖垮文章捕获");
+    let bad_id = report.items[0].clone();
+    let bad_item = backend.item(&bad_id).unwrap();
+    assert_eq!(bad_item.site_icon, None);
+    let bad_dir = dir_of(&library, &bad_id);
+    assert!(!bad_dir.join("files/site-icon.png").is_file());
+    assert!(
+        read_json(&bad_dir).get("site_icon").is_none(),
+        "没有图标时 item.json 不应出现空字段"
+    );
+}
+
+#[test]
+fn page_summary_exposes_site_icon_and_hides_missing_file() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let mut payload = article_payload(&server);
+    payload.site_icon = Some(format!(
+        "data:image/png;base64,{}",
+        to_base64(&png(64, 64, [1, 2, 3, 255]))
+    ));
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+
+    let page = backend.query(&filter(), Sort::AddedDesc, 0, 10).unwrap();
+    let summary = page.items.iter().find(|item| item.id == id).unwrap();
+    let icon = summary
+        .site_icon
+        .as_ref()
+        .expect("采集到图标时摘要应带绝对路径");
+    assert!(
+        icon.is_absolute(),
+        "摘要里的站点图标必须是绝对路径：{}",
+        icon.display()
+    );
+    assert!(icon.ends_with("files/site-icon.png"), "{}", icon.display());
+    assert!(icon.is_file());
+
+    // 文件被删掉后，下一次查询回退为 None（界面显示地球图标）。
+    fs::remove_file(icon).unwrap();
+    let page = backend.query(&filter(), Sort::AddedDesc, 0, 10).unwrap();
+    let summary = page.items.iter().find(|item| item.id == id).unwrap();
+    assert_eq!(summary.site_icon, None);
 }

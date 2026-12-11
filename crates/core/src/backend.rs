@@ -234,7 +234,18 @@ impl Backend for Fullfold {
 
     fn query(&self, filter: &Filter, sort: Sort, offset: usize, limit: usize) -> Result<Page> {
         let library = self.lib()?;
-        self.db()?.query(filter, sort, offset, limit, &library)
+        let mut page = self.db()?.query(filter, sort, offset, limit, &library)?;
+        // 站点图标按查询时点解析绝对路径（`files/...` 相对条目目录）；
+        // 文件已缺失的条目回退地球图标。
+        for item in &mut page.items {
+            if let Some(relative) = item.site_icon.take() {
+                let absolute = item_dir(&self.root, item.added_at, &item.id).join(relative);
+                if absolute.is_file() {
+                    item.site_icon = Some(absolute);
+                }
+            }
+        }
+        Ok(page)
     }
 
     fn item(&self, id: &ItemId) -> Result<Item> {
@@ -1089,6 +1100,8 @@ impl Fullfold {
             reading_min: 0,
             duration_ms: 0,
             cover: None,
+            inline_images: Vec::new(),
+            site_icon: None,
             read: true,
             read_progress: 0.0,
             highlights: Vec::new(),
@@ -1248,6 +1261,8 @@ impl Fullfold {
             reading_min: 0,
             duration_ms: 0,
             cover: None,
+            inline_images: Vec::new(),
+            site_icon: None,
             read: false,
             read_progress: 0.0,
             highlights: Vec::new(),
@@ -1352,6 +1367,19 @@ impl Fullfold {
 
         let result = (|| -> Result<()> {
             fs::create_dir_all(staging.join("files"))?;
+            // 站点图标尽力保存：解码或写入失败都不影响文章入库。
+            let site_icon = payload
+                .site_icon
+                .as_deref()
+                .and_then(capture::decode_site_icon)
+                .and_then(|bytes| {
+                    let path = staging.join("files").join("site-icon.png");
+                    atomic_write(&path, &bytes)
+                        .ok()
+                        .map(|_| "files/site-icon.png".to_string())
+                });
+            // 内联图片的真实像素尺寸：阅读器据此预留版位，避免图片解码后跳页。
+            let mut inline_images: Vec<crate::model::ItemInlineImage> = Vec::new();
             for (idx, image) in payload.images.iter().enumerate() {
                 let key = capture_image_key(idx, image);
                 let outcome = resolved
@@ -1375,6 +1403,15 @@ impl Fullfold {
                             atomic_write(&path, &downloaded.bytes)?;
                         }
                         add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
+                        if relative.starts_with("files/inline/")
+                            && !inline_images.iter().any(|saved| saved.path == relative)
+                        {
+                            inline_images.push(crate::model::ItemInlineImage {
+                                path: relative.clone(),
+                                width: downloaded.width,
+                                height: downloaded.height,
+                            });
+                        }
                         if relative.starts_with("files/cover.") && cover.is_none() {
                             cover = Some((relative, downloaded));
                         }
@@ -1455,6 +1492,8 @@ impl Fullfold {
                 reading_min,
                 duration_ms: 0,
                 cover: cover_rel,
+                inline_images,
+                site_icon,
                 read: false,
                 read_progress: 0.0,
                 highlights: Vec::new(),

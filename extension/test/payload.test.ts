@@ -3,6 +3,7 @@ import {
   articleImageOverflowNotice,
   articleImageStats,
   buildArticlePayload,
+  buildExtractedArticlePayload,
   buildImagesPayload,
   checkPayloadLimits,
   MAX_ARTICLE_IMAGES,
@@ -165,5 +166,33 @@ describe('capture 载荷构建', () => {
     expect(articleImageOverflowNotice(12, 12)).toBe('');
   });
 
+  it('文章载荷带上站点图标，未提供时不留字段', () => {
+    const article = {
+      title: '示例文章',
+      author: null,
+      published_at: null,
+      excerpt: null,
+      site: 'example.com',
+      cover: null,
+      markdown: '# 示例文章',
+      html: '<p>正文</p>',
+      text: '正文',
+      inlineImages: [],
+      wordCount: 2,
+    };
+    const withIcon = buildExtractedArticlePayload(
+      article,
+      { url: 'https://example.com/post', title: '示例文章' },
+      {},
+      { siteIcon: 'data:image/png;base64,iVBORw==' },
+    );
+    expect(withIcon.site_icon).toBe('data:image/png;base64,iVBORw==');
+    const plain = buildExtractedArticlePayload(
+      article,
+      { url: 'https://example.com/post', title: '示例文章' },
+      {},
+      { siteIcon: null },
+    );
+    expect(plain.site_icon).toBeUndefined();
   });
 });

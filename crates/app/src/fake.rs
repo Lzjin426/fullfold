@@ -294,6 +294,11 @@ impl FakeBackend {
                 reading_min: 0,
                 duration_ms: 0,
                 cover: None,
+                inline_images: Vec::new(),
+                // 约三分之一素材带站点图标，用于界面两态演示；图标指向仓库内的占位资源。
+                site_icon: rng
+                    .chance(35)
+                    .then(|| "files/site-icon.png".to_string()),
                 read: false,
                 read_progress: 0.0,
                 highlights: Vec::new(),
@@ -354,6 +359,8 @@ impl FakeBackend {
                 reading_min: 0,
                 duration_ms: 0,
                 cover: None,
+                inline_images: Vec::new(),
+                site_icon: None,
                 read: false,
                 read_progress: 0.0,
                 highlights: Vec::new(),
@@ -527,6 +534,17 @@ impl Backend for FakeBackend {
                 read: i.read,
                 highlight_count: i.highlights.len(),
                 has_cover: i.cover.is_some(),
+                site_icon: i
+                    .site_icon
+                    .as_ref()
+                    .map(|_| {
+                        // 假数据没有真实图库，用仓库内图标演示「有站点图标」状态。
+                        PathBuf::from(concat!(
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/../../assets/icons/fullfold-512.png"
+                        ))
+                    })
+                    .filter(|path| path.is_file()),
             })
             .collect();
         Ok(Page { items, total })

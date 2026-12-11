@@ -124,6 +124,7 @@ fn main() {
         tags: vec!["液态玻璃".into(), "设计系统".into()],
         folders: vec![f_design.id.clone()],
         note: "侧栏单层低透明 + 全屏自动回退实色".into(),
+        site_icon: None,
     };
     backend.save_capture(&art4, &mut |_| {}).unwrap();
 
@@ -165,6 +166,7 @@ fn main() {
         tags: vec!["网页剪藏".into(), "Defuddle".into()],
         folders: vec![f_read.id.clone()],
         note: String::new(),
+        site_icon: None,
     };
     backend.save_capture(&art3, &mut |_| {}).unwrap();
 
@@ -208,6 +210,7 @@ fn main() {
         tags: vec!["GPUI".into(), "Rust".into()],
         folders: vec![f_arch.id.clone()],
         note: String::new(),
+        site_icon: None,
     };
     backend.save_capture(&art2, &mut |_| {}).unwrap();
 
@@ -260,6 +263,7 @@ fn main() {
         tags: vec!["Local-First".into(), "GPUI".into(), "架构".into()],
         folders: vec![f_arch.id.clone()],
         note: "Fullfold 核心设计理念备忘".into(),
+        site_icon: None,
     };
     let rep1 = backend.save_capture(&art1, &mut |_| {}).unwrap();
     let lead_id = rep1.items[0].clone();

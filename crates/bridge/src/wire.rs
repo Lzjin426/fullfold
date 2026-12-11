@@ -20,6 +20,8 @@ pub(crate) struct CaptureBody {
     folders: Vec<String>,
     #[serde(default)]
     note: String,
+    #[serde(default)]
+    site_icon: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -183,5 +185,6 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
         tags: body.tags,
         folders: body.folders,
         note: body.note,
+        site_icon: body.site_icon,
     })
 }

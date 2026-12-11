@@ -1,7 +1,7 @@
 //! SQLite（FTS5）可重建索引。删掉 `index.db` 后由 `item.json` 全量重建。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
@@ -16,7 +16,7 @@ use crate::model::{ItemJson, LibraryJson, read_item_json};
 use crate::palette::{COLOR_MATCH_DISTANCE_SQ, parse_hex};
 use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
 
-const SCHEMA_VERSION: &str = "5";
+const SCHEMA_VERSION: &str = "6";
 
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
@@ -95,6 +95,7 @@ impl Index {
                 read INTEGER NOT NULL DEFAULT 0,
                 highlight_count INTEGER NOT NULL DEFAULT 0,
                 has_cover INTEGER NOT NULL DEFAULT 0,
+                site_icon TEXT,
                 palette TEXT NOT NULL DEFAULT '',
                 search TEXT NOT NULL DEFAULT '',
                 article_text TEXT NOT NULL DEFAULT ''
@@ -195,6 +196,7 @@ impl Index {
         let mut has_read = false;
         let mut has_hl = false;
         let mut has_cover = false;
+        let mut has_site_icon = false;
         let mut has_duration = false;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
         for name in rows {
@@ -204,11 +206,18 @@ impl Index {
                 "read" => has_read = true,
                 "highlight_count" => has_hl = true,
                 "has_cover" => has_cover = true,
+                "site_icon" => has_site_icon = true,
                 "duration_ms" => has_duration = true,
                 _ => {}
             }
         }
-        Ok(has_kind && has_article_text && has_read && has_hl && has_cover && has_duration)
+        Ok(has_kind
+            && has_article_text
+            && has_read
+            && has_hl
+            && has_cover
+            && has_site_icon
+            && has_duration)
     }
 
     /// 索引是否处于「重建中」状态。
@@ -404,7 +413,7 @@ impl Index {
                 added_at=?8, favorite=?9, deleted_at=?10, original_filename=?11,
                 source_path=?12, source_url=?13, palette=?14, search=?15, status=?16,
                 kind=?17, source_url_norm=?18, author=?19, excerpt=?20, reading_min=?21,
-                read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25
+                read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25, site_icon=?26
              WHERE id=?1",
             params![
                 item.id,
@@ -432,6 +441,7 @@ impl Index {
                 item.highlights.len() as i64,
                 has_cover,
                 item.duration_ms as i64,
+                item.site_icon,
             ],
         )?;
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
@@ -787,7 +797,8 @@ impl Index {
         let page_sql = format!(
             "SELECT i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
                     i.favorite, i.palette, i.source_url, i.author, i.excerpt,
-                    i.reading_min, i.read, i.highlight_count, i.has_cover, i.duration_ms
+                    i.reading_min, i.read, i.highlight_count, i.has_cover, i.duration_ms,
+                    i.site_icon
              FROM items i WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?"
         );
         let mut page_values = values.clone();
@@ -819,6 +830,7 @@ impl Index {
                 read: row.get::<_, i64>(14)? != 0,
                 highlight_count: row.get::<_, i64>(15)? as usize,
                 has_cover: row.get::<_, i64>(16)? != 0,
+                site_icon: row.get::<_, Option<String>>(18)?.map(PathBuf::from),
                 duration_ms: row.get::<_, i64>(17)?.max(0) as u64,
             })
         })?;
@@ -930,9 +942,10 @@ impl<'a> ItemInserter<'a> {
                 id, title, note, ext, width, height, bytes, added_at, favorite,
                 status, kind, deleted_at, sha256, original_filename, source_path,
                 source_url, source_url_norm, author, excerpt, reading_min,
-                read, highlight_count, has_cover, palette, search, article_text, duration_ms
+                read, highlight_count, has_cover, palette, search, article_text, duration_ms,
+                site_icon
              ) VALUES(
-                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28
              )",
             params![
                 item.id,
@@ -962,6 +975,7 @@ impl<'a> ItemInserter<'a> {
                 search,
                 truncate_text(article_text),
                 item.duration_ms as i64,
+                item.site_icon,
             ],
         )?;
         self.conn

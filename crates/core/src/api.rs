@@ -209,6 +209,19 @@ pub struct ItemSummary {
     pub highlight_count: usize,
     /// 文章是否有本地封面图。
     pub has_cover: bool,
+    /// 站点图标绝对路径；没有采集到或文件已缺失时为 `None`。
+    pub site_icon: Option<PathBuf>,
+}
+
+/// 文章内联图片的本地文件与像素尺寸；阅读器用它预留版位，避免图片解码后跳页。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InlineImage {
+    /// 相对库根的路径，例如 `files/inline/abc.webp`，与 `content.md` 引用完全一致。
+    pub path: String,
+    /// 像素宽。
+    pub width: u32,
+    /// 像素高。
+    pub height: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +275,10 @@ pub struct Item {
     pub duration_ms: u64,
     /// 文章封面相对路径，例如 `files/cover.jpg`。
     pub cover: Option<String>,
+    /// 文章内联图片的本地路径与像素尺寸，供阅读器预留版位。
+    pub inline_images: Vec<InlineImage>,
+    /// 站点图标相对路径，例如 `files/site-icon.png`；旧条目或采集失败为 `None`。
+    pub site_icon: Option<String>,
     /// 是否已读。
     pub read: bool,
     /// 阅读进度（0.0–1.0）。
@@ -529,6 +546,8 @@ pub struct CapturePayload {
     pub folders: Vec<FolderId>,
     /// 可选：剪藏时顺手写的备注。
     pub note: String,
+    /// 可选：扩展压缩好的站点图标（64×64 PNG data URL 或裸 Base64），仅文章捕获使用。
+    pub site_icon: Option<String>,
 }
 
 /// 捕获结果。

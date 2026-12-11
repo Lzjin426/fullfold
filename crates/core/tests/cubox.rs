@@ -100,6 +100,7 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
         tags: vec!["Design".to_string(), "X".to_string()],
         folders: vec![fld.id.clone()],
         note: "重点参考子菜单三角容差".to_string(),
+        site_icon: None,
     };
     let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
     assert_eq!(report.accepted, 1);

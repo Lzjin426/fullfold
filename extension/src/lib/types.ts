@@ -70,6 +70,8 @@ export interface ArticleCapturePayload {
   tags?: string[];
   folders?: string[];
   note?: string;
+  /** 站点图标（64×64 PNG data URL）；采集失败时缺省。 */
+  site_icon?: string;
 }
 
 export type CapturePayload = ImagesCapturePayload | ArticleCapturePayload;

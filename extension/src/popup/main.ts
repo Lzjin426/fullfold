@@ -22,6 +22,7 @@ import {
 } from '../lib/tabExtract';
 import type { ExtractedArticle } from '../lib/article';
 import { enrichPayloadWithImageBytes, fetchPreviewThumbnails, upgradeImageUrl } from '../lib/imageFetch';
+import { captureSiteIcon } from '../lib/siteIcon';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
 import {
@@ -1340,7 +1341,12 @@ async function sendExtractedArticle(
   label: string,
   options: { deferSuccess?: boolean } = {},
 ): Promise<{ report: CaptureReport; imagesSent: number } | null> {
-  const rawPayload = buildExtractedArticlePayload(article, page, tab, currentCaptureOptions());
+  // 站点图标失败不影响文章保存，只是条目里没有图标。
+  const siteIcon = await captureSiteIcon(tab.favIconUrl);
+  const rawPayload = buildExtractedArticlePayload(article, page, tab, {
+    ...currentCaptureOptions(),
+    siteIcon,
+  });
 
   let finalPayload = rawPayload;
   if (rawPayload.images.length > 0) {

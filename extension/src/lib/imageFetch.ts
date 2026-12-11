@@ -356,6 +356,9 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   return `data:${mime};base64,${btoa(binary)}`;
 }
 
+/** 暴露给站点图标等调用方：Blob → data URL（非图片 MIME 统一按 PNG）。 */
+export { blobToDataUrl };
+
 async function fetchOneImageDataUrlOnce(url: string): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);

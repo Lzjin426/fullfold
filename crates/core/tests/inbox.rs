@@ -161,16 +161,20 @@ fn old_item_json_without_status_and_v1_index_upgrade() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, "5");
+    assert_eq!(version, "6");
     let mut has_status = false;
+    let mut has_site_icon = false;
     let mut stmt = conn.prepare("PRAGMA table_info(items)").unwrap();
     let rows = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();
     for name in rows {
-        if name.unwrap() == "status" {
-            has_status = true;
+        match name.unwrap().as_str() {
+            "status" => has_status = true,
+            "site_icon" => has_site_icon = true,
+            _ => {}
         }
     }
     assert!(has_status, "重建后的 items 表应有 status 列");
+    assert!(has_site_icon, "重建后的 items 表应有 site_icon 列");
 }
 
 #[test]

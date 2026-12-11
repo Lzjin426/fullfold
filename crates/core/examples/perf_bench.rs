@@ -612,6 +612,7 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
         tags: vec!["阅读".into()],
         folders: Vec::new(),
         note: String::new(),
+        site_icon: None,
     };
     let started = Instant::now();
     let report = backend

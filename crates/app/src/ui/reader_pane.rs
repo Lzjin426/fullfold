@@ -3823,6 +3823,8 @@ mod tests {
             reading_min: 0,
             duration_ms: 0,
             cover: None,
+            inline_images: Vec::new(),
+            site_icon: None,
             read: false,
             read_progress: 0.0,
             highlights: Vec::new(),

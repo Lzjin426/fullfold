@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{
-    CoreError, Folder, FolderId, Highlight, Item, ItemId, ItemKind, ItemStatus, Result,
+    CoreError, Folder, FolderId, Highlight, InlineImage, Item, ItemId, ItemKind, ItemStatus, Result,
     ScopeFilter,
 };
 use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3339_to_ms};
@@ -64,6 +64,12 @@ pub(crate) struct ItemJson {
     pub duration_ms: u64,
     #[serde(default)]
     pub cover: Option<String>,
+    /// 文章内联图片的本地路径与像素尺寸；旧条目没有该字段时按空表读取。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline_images: Vec<ItemInlineImage>,
+    /// 站点图标相对路径（如 `files/site-icon.png`）；采集失败或旧条目为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_icon: Option<String>,
     #[serde(default)]
     pub read: bool,
     #[serde(default)]
@@ -80,6 +86,24 @@ pub(crate) struct ItemJson {
     /// 来源页面提取的拍摄参数（Unsplash 等图片站）；原图无 EXIF 时的兜底。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exif: Option<ItemExif>,
+}
+
+/// `item.json` 里的内联图片尺寸；字段与 `api::InlineImage` 一一对应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ItemInlineImage {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ItemInlineImage {
+    pub(crate) fn to_api(&self) -> InlineImage {
+        InlineImage {
+            path: self.path.clone(),
+            width: self.width,
+            height: self.height,
+        }
+    }
 }
 
 /// `item.json` 里的页面拍摄参数；字段与 `api::Exif` 一一对应。
@@ -221,6 +245,8 @@ impl ItemJson {
             reading_min: self.reading_min,
             duration_ms: self.duration_ms,
             cover: self.cover.clone(),
+            inline_images: self.inline_images.iter().map(ItemInlineImage::to_api).collect(),
+            site_icon: self.site_icon.clone(),
             read: self.read,
             read_progress: self.read_progress.clamp(0.0, 1.0),
             highlights: self.highlights.clone(),
