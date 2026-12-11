@@ -40,6 +40,11 @@ describe('imageFetch AVIF 转码', () => {
     expect(shouldTranscodeImage('', null)).toBe(false);
   });
 
+  it('SVG 不再转码：原文件交给桌面端保留并生成派生 PNG', () => {
+    expect(shouldTranscodeImage('image/svg+xml', null)).toBe(false);
+    expect(shouldTranscodeImage('text/plain', null)).toBe(false);
+  });
+
   it('转码结果为 WebP 时优先采用，体积为零则退回 PNG', async () => {
     const blob = new Blob([ftypBytes('avif')], { type: 'image/avif' });
     const webp = await transcodeImageBlob(blob, {

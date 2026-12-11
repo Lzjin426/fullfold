@@ -11,6 +11,7 @@
  */
 
 import Defuddle from 'defuddle/full';
+import { rasterizeInlineSvgs, type SvgRasterizer } from './inlineSvg';
 import { upgradeImageUrl } from './imageFetch';
 import { isJunkImageUrl } from './imageJunk';
 import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
@@ -367,6 +368,8 @@ export interface LiveXOptions {
   prefs?: Record<string, boolean>;
   /** 主世界只读状态快照（小红书 / B 站 SPA 数据）。 */
   siteMainWorld?: Record<string, unknown> | null;
+  /** 测试注入用的内联 SVG 栅格化实现；缺省用 canvas 版默认实现。 */
+  rasterizeSvg?: SvgRasterizer;
 }
 
 /**
@@ -404,8 +407,37 @@ export async function extractArticleFromLiveDocumentAsync(
     );
   }
   if (!isXUrl(pageUrl)) {
+    const contentType = liveDoc.contentType || '';
+    if (contentType && !/^text\/html|application\/xhtml/i.test(contentType)) {
+      return { ok: false, error: `不支持的内容类型：${contentType}` };
+    }
     await warmPageForSnapshot(liveDoc, win);
-    return extractArticleFromLiveDocument(liveDoc, win);
+    const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl);
+    // 内联 <svg> 在 Defuddle 前用 canvas 栅格化成 PNG <img>，
+    // 纯净阅读（Markdown → 本地图片）才能看到矢量插图；快照仍保留原始 SVG。
+    let replacements: ReadonlyMap<string, string> | undefined;
+    try {
+      const stats = await rasterizeInlineSvgs(
+        preparedDoc,
+        liveDoc,
+        options.rasterizeSvg,
+      );
+      if (stats.replaced > 0 || stats.skipped > 0) {
+        console.info(
+          `[fullfold] 内联 SVG 栅格化：替换 ${stats.replaced}，跳过 ${stats.skipped}`,
+        );
+      }
+      replacements = stats.replacements;
+    } catch {
+      // 栅格化失败不影响正文提取，保留原始 SVG。
+    }
+    return extractFromPreparedDocument(
+      liveDoc,
+      preparedDoc,
+      pageUrl,
+      liveDoc.title || '',
+      replacements,
+    );
   }
 
   const pageTitle = liveDoc.title || '';
@@ -743,13 +775,24 @@ export function extractArticleFromLiveDocument(
     }
 
     const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl);
-    const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle);
-    if (result.ok) attachSnapshot(result.article, liveDoc, pageUrl);
-    return result;
+    return extractFromPreparedDocument(liveDoc, preparedDoc, pageUrl, pageTitle);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { ok: false, error: `正文提取失败：${detail}` };
   }
+}
+
+/** 对已准备好的克隆文档运行 Defuddle 并挂上整页快照（快照始终取活文档）。 */
+function extractFromPreparedDocument(
+  liveDoc: Document,
+  preparedDoc: Document,
+  pageUrl: string,
+  pageTitle: string,
+  replacements?: ReadonlyMap<string, string>,
+): ArticleExtraction {
+  const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements);
+  if (result.ok) attachSnapshot(result.article, liveDoc, pageUrl);
+  return result;
 }
 
 type PageMetadata = Pick<ExtractedArticle, 'title' | 'author' | 'published_at' | 'site'>;
@@ -839,6 +882,7 @@ function runDefuddleOnDocument(
   doc: Document,
   pageUrl: string,
   pageTitle: string,
+  replacements?: ReadonlyMap<string, string>,
 ): ArticleExtraction {
   // 在 Defuddle 之前解析文档基准 URL 并采集 <main> 内紧跟主 </article> 的文末相关推荐/延伸阅读块，
   // 避免 Defuddle 只保留 <article> 时遗漏 “You might also enjoy / 您可能也会喜欢” 等延伸阅读列表。
@@ -860,6 +904,16 @@ function runDefuddleOnDocument(
   let text = htmlToText(html);
   const rawMarkdown = (result.contentMarkdown ?? '').trim() || text;
   let markdown = normalizeMarkdownImageUrls(cleanupBrokenMarkdownBreaks(rawMarkdown), pageUrl);
+
+  // 内联 SVG 先以占位 URL 过 Defuddle（data URL 会被 removeSmallImages 剔除），
+  // 解析完成后换回 PNG data URL，正文与 HTML 都能拿到真实图片。
+  if (replacements && replacements.size > 0) {
+    for (const [placeholder, dataUrl] of replacements) {
+      html = html.split(placeholder).join(dataUrl);
+      markdown = markdown.split(placeholder).join(dataUrl);
+    }
+    text = htmlToText(html);
+  }
   let wordCount = typeof result.wordCount === 'number' ? result.wordCount : 0;
 
   if (
@@ -1814,37 +1868,59 @@ function isDecorationOrTrackingImage(img: Element, url: string): boolean {
   return false;
 }
 
+/** 内联 SVG 栅格化产物只认 PNG data URL；其余 data: 地址照旧跳过。 */
+const DATA_PNG_PREFIX = 'data:image/png;base64,';
+/** 与 inlineSvg 栅格化预算一致：单页 data 图数量与累计字符上限。 */
+const MAX_DATA_URL_IMAGES = 20;
+const MAX_DATA_URL_CHARS_TOTAL = 600_000;
+
 export function extractInlineImages(html: string, pageUrl: string): string[] {
   const urls: string[] = [];
   const seen = new Set<string>();
+  let dataCount = 0;
+  let dataChars = 0;
+  const push = (url: string | null, img?: Element): void => {
+    if (!url || seen.has(url)) return;
+    if (url.startsWith('data:')) {
+      if (dataCount >= MAX_DATA_URL_IMAGES) return;
+      if (dataChars + url.length > MAX_DATA_URL_CHARS_TOTAL) return;
+      dataCount += 1;
+      dataChars += url.length;
+    } else {
+      if (img && isDecorationOrTrackingImage(img, url)) return;
+      if (isJunkImageUrl(url)) return;
+    }
+    seen.add(url);
+    urls.push(url);
+  };
+  const collectable = (raw: string | null | undefined): string | null => {
+    const value = (raw ?? '').trim();
+    if (!value) return null;
+    if (value.startsWith('data:')) {
+      return value.startsWith(DATA_PNG_PREFIX) ? value : null;
+    }
+    const resolved = absolutize(value, pageUrl);
+    return resolved ? upgradeImageUrl(resolved) : null;
+  };
   if (typeof DOMParser === 'undefined') {
     const regex =
       /<img\b[^>]*\b(?:src|data-src|data-actualsrc|data-original|data-lazy-src|data-echo|data-url)=["']([^"']+)["']/gi;
     let m: RegExpExecArray | null;
     while ((m = regex.exec(html)) !== null) {
-      const resolved = absolutize(m[1], pageUrl);
-      if (!resolved) continue;
-      const upgraded = upgradeImageUrl(resolved);
-      if (isJunkImageUrl(upgraded) || seen.has(upgraded)) continue;
-      seen.add(upgraded);
-      urls.push(upgraded);
+      push(collectable(m[1]));
     }
     return urls;
   }
   const doc = new DOMParser().parseFromString(html, 'text/html');
   for (const img of Array.from(doc.querySelectorAll('img'))) {
-    let resolved = absolutize(img.getAttribute('src'), pageUrl);
+    let resolved = collectable(img.getAttribute('src'));
     if (!resolved) {
       for (const attr of LAZY_SRC_ATTRS) {
-        resolved = absolutize(img.getAttribute(attr), pageUrl);
+        resolved = collectable(img.getAttribute(attr));
         if (resolved) break;
       }
     }
-    if (!resolved) continue;
-    const upgraded = upgradeImageUrl(resolved);
-    if (isDecorationOrTrackingImage(img, upgraded) || seen.has(upgraded)) continue;
-    seen.add(upgraded);
-    urls.push(upgraded);
+    push(resolved, img);
   }
   return urls;
 }

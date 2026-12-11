@@ -69,7 +69,13 @@ describe('文章提取（Defuddle）', () => {
       '<p><img src="/a.jpg"><img src="/a.jpg"><img src="https://cdn.example.com/b.jpg"><img src="data:image/png;base64,AAA="></p>',
       'https://example.com/posts/test',
     );
-    expect(urls).toEqual(['https://example.com/a.jpg', 'https://cdn.example.com/b.jpg']);
+    // PNG data URL 是内联 <svg> 栅格化的产物，一并进入下载清单；
+    // 其它 data: 类型（GIF/SVG 占位等）仍被跳过。
+    expect(urls).toEqual([
+      'https://example.com/a.jpg',
+      'https://cdn.example.com/b.jpg',
+      'data:image/png;base64,AAA=',
+    ]);
   });
 
   it('hydrateLazyImagesInHtml 还原微信 data-src 与知乎 data-actualsrc', () => {

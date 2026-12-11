@@ -292,12 +292,8 @@ async function clearRefererRules(ruleIds: number[]): Promise<void> {
 
 function needsTranscode(mime: string): boolean {
   const lower = mime.toLowerCase();
-  return (
-    lower.includes('avif') ||
-    lower.includes('heic') ||
-    lower.includes('heif') ||
-    lower.includes('svg')
-  );
+  // SVG 不转码：原文件交给桌面端保留，并由核心用 resvg 生成 PNG 派生图。
+  return lower.includes('avif') || lower.includes('heic') || lower.includes('heif');
 }
 
 /**
@@ -360,7 +356,7 @@ async function defaultEncode(
 }
 
 /**
- * 把 AVIF / HEIC / SVG 等桌面端可能解不动的格式重编码为 WebP（体积更小），
+ * 把 AVIF / HEIC 等桌面端可能解不动的格式重编码为 WebP（体积更小），
  * 浏览器不支持 WebP 编码时退回 PNG；环境缺少解码/编码能力时返回 null 优雅跳过。
  */
 export async function transcodeImageBlob(
