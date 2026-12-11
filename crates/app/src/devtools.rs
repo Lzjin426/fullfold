@@ -63,6 +63,18 @@ pub(crate) struct RectSlots {
     pub inspector_preview: RectSlot,
     /// 图库专属色板区块；剪藏文章不渲染，槽位保持 None。
     pub inspector_palette: RectSlot,
+    /// 「导出到 Quiet」弹窗外壳与关键控件：供真实点击 E2E 使用。
+    pub quiet_dialog: RectSlot,
+    pub quiet_lib_select: RectSlot,
+    pub quiet_search: RectSlot,
+    pub quiet_new_folder: RectSlot,
+    pub quiet_folder_list: RectSlot,
+    pub quiet_opt_hl: RectSlot,
+    pub quiet_opt_open: RectSlot,
+    pub quiet_submit: RectSlot,
+    pub quiet_cancel: RectSlot,
+    pub quiet_xml: RectSlot,
+    pub quiet_close: RectSlot,
 }
 
 /// devtools 运行时枢纽：状态文件、命令文件、矩形探针与节流写盘状态。
@@ -337,6 +349,24 @@ pub(crate) fn apply_after_list(
         }
     }
 
+    // 真窗口 E2E：启动后直接打开「导出到 Quiet」，后续全部走真实鼠标/键盘路径。
+    if let Some(mode) = value(&spec, "quiet") {
+        if matches!(
+            mode.to_ascii_lowercase().as_str(),
+            "open" | "1" | "true" | "first"
+        ) {
+            let id = app
+                .selection
+                .first()
+                .cloned()
+                .or_else(|| app.items.first().map(|item| item.id.clone()));
+            if let Some(id) = id {
+                app.open_quiet_export_dialog(vec![id], window, cx);
+                cx.notify();
+            }
+        }
+    }
+
     let state = value(&spec, "state").or_else(|| {
         std::env::var("FULLFOLD_DEVTOOLS_STATE")
             .ok()
@@ -585,6 +615,24 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "search_open": app.search_open,
         "welcome_open": app.welcome.is_some(),
         "welcome_can_cancel": app.welcome.as_ref().map(|w| w.can_cancel),
+        "quiet_open": app.quiet_dialog.is_some(),
+        "quiet_exporting": app.quiet_dialog.as_ref().map(|q| q.exporting),
+        "quiet_library": app.quiet_dialog.as_ref().map(|q| q.selected_lib.clone()),
+        "quiet_folder": app.quiet_dialog.as_ref().map(|q| q.selected_folder.clone()),
+        "quiet_search": app.quiet_dialog.as_ref().map(|q| q.search_text.clone()),
+        "quiet_highlight": app.quiet_dialog.as_ref().map(|q| q.include_highlights),
+        "quiet_open_after": app.quiet_dialog.as_ref().map(|q| q.open_after),
+        "quiet_lib_menu": app.quiet_dialog.as_ref().map(|q| q.lib_menu_open),
+        "quiet_folder_count": app.quiet_dialog.as_ref().map(|q| q.folders.len()),
+        "quiet_libraries": app
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.libraries.iter().map(|l| l.name.clone()).collect::<Vec<_>>())
+            .unwrap_or_default(),
+        "quiet_error": app
+            .quiet_dialog
+            .as_ref()
+            .and_then(|q| q.error.clone()),
         "counts": {
             "all": counts.all,
             "inbox": counts.inbox,
@@ -607,6 +655,17 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "reader_pane": rect_json(&rects.reader_pane),
             "inspector_preview": rect_json(&rects.inspector_preview),
             "inspector_palette": rect_json(&rects.inspector_palette),
+            "quiet_dialog": rect_json(&rects.quiet_dialog),
+            "quiet_lib_select": rect_json(&rects.quiet_lib_select),
+            "quiet_search": rect_json(&rects.quiet_search),
+            "quiet_new_folder": rect_json(&rects.quiet_new_folder),
+            "quiet_folder_list": rect_json(&rects.quiet_folder_list),
+            "quiet_opt_hl": rect_json(&rects.quiet_opt_hl),
+            "quiet_opt_open": rect_json(&rects.quiet_opt_open),
+            "quiet_submit": rect_json(&rects.quiet_submit),
+            "quiet_cancel": rect_json(&rects.quiet_cancel),
+            "quiet_xml": rect_json(&rects.quiet_xml),
+            "quiet_close": rect_json(&rects.quiet_close),
         },
         "dev_action_error": app.devtools_hub.action_error,
     });
