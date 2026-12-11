@@ -5,6 +5,7 @@ import { isOlder } from '../lib/version';
 import type { BridgeFolder, CapturePayload, CaptureReport } from '../lib/types';
 import {
   articleImageOverflowNotice,
+  articleImageQueuedNotice,
   articleImageStats,
   buildExtractedArticlePayload,
   buildImagesPayload,
@@ -1343,13 +1344,15 @@ async function sendExtractedArticle(
   tab: chrome.tabs.Tab,
   label: string,
   options: { deferSuccess?: boolean } = {},
-): Promise<{ report: CaptureReport; imagesSent: number } | null> {
+): Promise<{ report: CaptureReport; imagesSent: number; overflow: string } | null> {
   // 站点图标失败不影响文章保存，只是条目里没有图标。
   const siteIcon = await captureSiteIcon(tab.favIconUrl);
   const rawPayload = buildExtractedArticlePayload(article, page, tab, {
     ...currentCaptureOptions(),
     siteIcon,
   });
+  const stats = articleImageStats(article);
+  const overflow = articleImageOverflowNotice(stats.total, rawPayload.images.length);
 
   let finalPayload = rawPayload;
   if (rawPayload.images.length > 0) {
@@ -1371,7 +1374,14 @@ async function sendExtractedArticle(
     finalPayload = enriched.payload;
   }
   const sent = await doCapture(finalPayload, label, options);
-  return sent.report ? { report: sent.report, imagesSent: finalPayload.images.length } : null;
+  // 离线队列路径同样要提示超限：载荷已被截断，只暂存前 N 张。
+  const queuedNote = articleImageQueuedNotice(stats.total, finalPayload.images.length);
+  if (queuedNote && sent.outcome === 'queued' && state.op?.type === 'warn') {
+    setOp({ ...state.op, detail: `${state.op.detail} ${queuedNote}` });
+  }
+  return sent.report
+    ? { report: sent.report, imagesSent: finalPayload.images.length, overflow }
+    : null;
 }
 
 function siteSavedLabel(): string {
@@ -1414,7 +1424,6 @@ async function saveArticleFlow(
   if (!page.extraction.ok) {
     return { kind: 'extract_failed', error: page.extraction.error };
   }
-  const stats = articleImageStats(page.extraction.article);
   const sent = await sendExtractedArticle(page.extraction.article, page, tab, label);
   if (!sent) return { kind: 'not_saved' };
 
@@ -1427,8 +1436,7 @@ async function saveArticleFlow(
   if (imagesSaved > 0) parts.push(`图片 ${imagesSaved}`);
   if (imagesFailed > 0) parts.push(`图片失败 ${imagesFailed}`);
   // 图片总数超上限与下载失败是两种原因：这里单独给出可解释的超限文案。
-  const overflow = articleImageOverflowNotice(stats.total, sent.imagesSent);
-  if (overflow) parts.push(overflow);
+  if (sent.overflow) parts.push(sent.overflow);
   return { kind: 'saved', duplicate: false, detail: parts.join('，') };
 }
 

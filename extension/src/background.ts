@@ -6,6 +6,7 @@ import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUr
 import { captureSiteIcon } from './lib/siteIcon';
 import {
   articleImageOverflowNotice,
+  articleImageQueuedNotice,
   articleImageStats,
   buildExtractedArticlePayload,
   buildImagesPayload,
@@ -228,7 +229,7 @@ async function sendOrQueue(
   payload: CapturePayload,
   label: string,
   tabId: number | null,
-  options: { deferSuccess?: boolean } = {},
+  options: { deferSuccess?: boolean; note?: string } = {},
 ): Promise<CaptureReport | null> {
   const delivered = await deliverCaptureWithReport(payload, label, tabId, {
     loadToken,
@@ -291,7 +292,7 @@ async function sendExtractedArticle(
   page: { url: string; title: string },
   tab: chrome.tabs.Tab,
   label: string,
-  options: { deferSuccess?: boolean } = {},
+  options: { deferSuccess?: boolean; note?: string } = {},
 ): Promise<{ report: CaptureReport; imagesSent: number } | null> {
   const tabId = tab.id ?? null;
   // 站点图标失败不影响文章保存，只是条目里没有图标。
@@ -329,6 +330,8 @@ async function saveExtractedArticle(
   const stats = articleImageStats(page.extraction.article);
   const sent = await sendExtractedArticle(page.extraction.article, page, tab, label, {
     deferSuccess: true,
+    // 离线队列同样要能看到超限信息，避免静默只暂存前 N 张。
+    note: articleImageQueuedNotice(stats.total, stats.kept),
   });
   if (!sent) return { kind: 'not_saved' };
 

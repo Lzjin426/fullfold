@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { deliverCapture } from '../src/lib/captureFlow';
+import { deliverCapture, deliverCaptureWithReport } from '../src/lib/captureFlow';
 import type { DeliverDeps } from '../src/lib/captureFlow';
 import type { CapturePayload } from '../src/lib/types';
 
@@ -85,6 +85,21 @@ describe('deliverCapture：后台保存投递', () => {
     expect((notice as { sub?: string }).sub).toContain('3 条');
     expect(ok).toBe(false);
     expect(tabId).toBe(7);
+  });
+
+  it('离线队列提示可并入图片超限说明', async () => {
+    const { deps, announce } = makeDeps({
+      probeBridge: async () => ({ ok: false }),
+    });
+
+    const result = await deliverCaptureWithReport(payload, '已保存文章', 7, deps, {
+      note: '本页共 644 张图片，超出单篇 500 张上限，仅前 500 张进入待同步队列',
+    });
+
+    expect(result.outcome).toBe('queued');
+    const notice = announce.mock.calls[0]![0] as { sub?: string };
+    expect(notice.sub).toContain('本页共 644 张图片');
+    expect(notice.sub).toContain('仅前 500 张进入待同步队列');
   });
 
   it('配对失效时清 token 并提示重新配对', async () => {

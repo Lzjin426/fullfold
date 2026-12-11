@@ -37,6 +37,8 @@ export interface DeliverDeps {
 export interface DeliverOptions {
   /** 送达后先不发成功提示，由调用方补上后续步骤的结果再发 */
   deferSuccess?: boolean;
+  /** 需要并入「离线队列」提示的补充说明（如图片超出单篇上限）。 */
+  note?: string;
 }
 
 export interface DeliverResult {
@@ -82,6 +84,7 @@ export async function deliverCaptureWithReport(
     const count = await deps.enqueueOffline(payload, label);
     await deps.afterQueue();
     const notice = offlineQueuedNotice(count);
+    if (options.note) notice.sub = `${notice.sub} ${options.note}`;
     await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
     return { outcome: 'queued' };
   }
@@ -92,6 +95,7 @@ export async function deliverCaptureWithReport(
       const count = await deps.enqueueOffline(payload, label);
       await deps.afterQueue();
       const notice = offlineQueuedNotice(count);
+      if (options.note) notice.sub = `${notice.sub} ${options.note}`;
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
       return { outcome: 'queued' };
     }

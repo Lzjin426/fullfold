@@ -422,6 +422,24 @@ describe('弹窗：保存结果语义', () => {
     expect(text).not.toContain('图片失败');
   });
 
+  it('离线暂存时同样提示文章图片超限，且与下载失败区分', async () => {
+    const inline = Array.from(
+      { length: 501 },
+      (_, i) => `https://cdn.example.com/queued-${i}.jpg`,
+    );
+    const control = newControl({ articleInlineImages: inline });
+    await loadPopup(control);
+    control.healthOffline = true;
+    click('save-article-btn');
+    await vi.waitFor(
+      () => {
+        const warn = document.querySelector('.alert-card.warn')?.textContent ?? '';
+        expect(warn).toContain('本页共 501 张图片');
+      },
+      { timeout: 20000 },
+    );
+    const text = document.querySelector('.alert-card.warn')?.textContent ?? '';
+    expect(text).toContain('超出单篇 500 张上限，仅前 500 张进入待同步队列');
     expect(text).not.toContain('图片失败');
   });
 });

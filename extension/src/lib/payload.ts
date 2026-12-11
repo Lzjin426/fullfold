@@ -119,6 +119,12 @@ export function articleImageOverflowNotice(total: number, kept: number): string 
   return `本页共 ${total} 张图片，超出单篇 ${MAX_ARTICLE_IMAGES} 张上限，已保存 ${kept} 张`;
 }
 
+/** 超出单篇上限且进入离线队列时的提示文案；未超限返回空串。 */
+export function articleImageQueuedNotice(total: number, kept: number): string {
+  if (total <= kept) return '';
+  return `本页共 ${total} 张图片，超出单篇 ${MAX_ARTICLE_IMAGES} 张上限，仅前 ${kept} 张进入待同步队列`;
+}
+
 export function buildArticlePayload(
   source: CaptureSource,
   extracted: ExtractedArticle,

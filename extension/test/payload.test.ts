@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   articleImageOverflowNotice,
+  articleImageQueuedNotice,
   articleImageStats,
   buildArticlePayload,
   buildExtractedArticlePayload,
@@ -152,6 +153,11 @@ describe('capture 载荷构建', () => {
     expect(MAX_PAGE_IMAGES).toBe(50);
   });
 
+  it('离线队列的超限文案与成功文案区分', () => {
+    expect(articleImageQueuedNotice(644, 500)).toBe(
+      '本页共 644 张图片，超出单篇 500 张上限，仅前 500 张进入待同步队列',
+    );
+    expect(articleImageQueuedNotice(10, 10)).toBe('');
   });
 
   it('候选图片超限时给出「总数 / 上限 / 已保存」文案，未超限为空', () => {
