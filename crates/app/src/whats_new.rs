@@ -26,6 +26,31 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.0.4",
+        highlights: &[
+            Highlight {
+                title: "自动更新更省心",
+                detail: "校验后静默安装并自动重启，侧栏底部胶囊六态提示进度，开启自动更新即自动下载新版。",
+            },
+            Highlight {
+                title: "更新失败有记录",
+                detail: "安装失败与待手动安装状态落盘，不会对同一版本反复自动重试。",
+            },
+            Highlight {
+                title: "阅读目录刻度条",
+                detail: "纯净阅读左缘以刻度条就地展开目录，滚动高亮跟随、窄窗自动收起，刻度间距不再溢出。",
+            },
+            Highlight {
+                title: "按钮与开关统一",
+                detail: "按主界面标准收编按钮与开关，视觉与交互在全应用保持一致。",
+            },
+            Highlight {
+                title: "旧版插件有提醒",
+                detail: "按浏览器识别并提醒升级扩展，启动轻提示、弹窗与设置列表三处可见。",
+            },
+        ],
+    },
+    Release {
         version: "0.0.3",
         highlights: &[
             Highlight {
