@@ -143,6 +143,11 @@ impl AppSpace {
     }
 }
 
+/// 落盘失败后的补偿任务：改色是唯一先改 UI 再写盘的操作，失败时必须重拉文件夹校正乐观值。
+fn folder_resync_job_after_failure(what: &str, scope: ScopeFilter) -> Option<Job> {
+    (what == "set_folder_color").then_some(Job::Folders(Some(scope)))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewMode {
     Waterfall,
@@ -2569,6 +2574,10 @@ impl AppView {
                 }
                 Err(e) => {
                     self.pending_deleted_folder = None;
+                    // 改色失败：本地乐观值还没落盘，重拉盘上状态让侧栏回滚。
+                    if let Some(job) = folder_resync_job_after_failure(what, self.space.scope()) {
+                        self.bg.send(job);
+                    }
                     self.notify_important(
                         "op-failed",
                         "操作未完成",
@@ -6975,5 +6984,24 @@ mod drag_ghost_tests {
             crate::palette::inner_border_radius(super::DRAG_GHOST_RADIUS, 1.0),
             9.
         ));
+    }
+}
+
+#[cfg(test)]
+mod folder_color_tests {
+    // 不能 `use super::*`：会把 `gpui_kit::*` 里的测试宏带进来遮住 `#[test]`。
+    use super::{Job, ScopeFilter, folder_resync_job_after_failure};
+
+    #[test]
+    fn failed_ops_only_resync_folders_for_color_changes() {
+        assert!(matches!(
+            folder_resync_job_after_failure("set_folder_color", ScopeFilter::Gallery),
+            Some(Job::Folders(Some(ScopeFilter::Gallery)))
+        ));
+        assert!(
+            folder_resync_job_after_failure("rename_folder", ScopeFilter::Clips).is_none(),
+            "其它失败操作没有乐观值，不该重拉文件夹"
+        );
+        assert!(folder_resync_job_after_failure("trash", ScopeFilter::Clips).is_none());
     }
 }
