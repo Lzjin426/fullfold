@@ -107,15 +107,31 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         match state {
-            PreviewAssetState::Ready(path) => div()
-                .size_full()
-                .child(
-                    img(path.as_path())
+            PreviewAssetState::Ready { path, underlay } => {
+                let mut card = div().relative().size_full();
+                // 原图纹理解码出第一帧前，先放大显示 512 缩略图占位；
+                // 原图就绪后盖住它，点开大图立即有画面，随后变清晰。
+                if let Some(underlay) = underlay {
+                    card = card.child(
+                        img(underlay)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .rounded(px(radius))
+                            .object_fit(ObjectFit::Contain)
+                            .image_cache(&self.image_cache),
+                    );
+                }
+                card.child(
+                    img(path)
+                        .absolute()
+                        .inset_0()
                         .size_full()
                         .rounded(px(radius))
                         .object_fit(ObjectFit::Contain)
                         .image_cache(&self.image_cache),
-                ),
+                )
+            }
             PreviewAssetState::Loading => v_flex()
                 .size_full()
                 .items_center()
@@ -512,7 +528,7 @@ impl AppView {
         let asset = self.preview_asset_state(index);
         // 真实图片自己铺满整块；只有加载/缺失/示范态才需要占位底色，
         // 否则外层直角底色会从图片圆角外缘透出来。
-        let image_bg = if matches!(&asset, PreviewAssetState::Ready(_)) {
+        let image_bg = if matches!(&asset, PreviewAssetState::Ready { .. }) {
             crate::palette::transparent()
         } else {
             mix(

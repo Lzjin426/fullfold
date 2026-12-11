@@ -310,7 +310,7 @@ impl AppView {
         let block_h = (img_h * scale).max(40.0);
         // 只有非 Ready 态才铺占位底色；真实图片自己就是整块内容，
         // 外层再垫直角底色会在圆角外缘渗出四角。
-        let image_bg = if matches!(&asset, crate::PreviewAssetState::Ready(_)) {
+        let image_bg = if matches!(&asset, crate::PreviewAssetState::Ready { .. }) {
             crate::palette::transparent()
         } else {
             mix(c0, c1, 0.25)

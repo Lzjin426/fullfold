@@ -470,10 +470,21 @@ pub(crate) enum PreviewMode {
 /// 预览原图的加载态：真实文件缺失时给兜底卡，示范库直接给色卡，绝不无限等待。
 #[derive(Clone, Debug)]
 pub(crate) enum PreviewAssetState {
-    Ready(PathBuf),
+    /// 原图（或动图首帧）就绪。`underlay` 是图库网格的 512 缩略图：原图纹理还在解码时
+    /// 先由它占住主图区域（放大显示），解码出第一帧后原图无缝盖上去，
+    /// 避免点开大图后先露一段灰底。
+    Ready {
+        path: PathBuf,
+        underlay: Option<PathBuf>,
+    },
     Loading,
     Missing(String),
     Placeholder,
+}
+
+/// 首帧垫底的缩略图：与主图路径不同才需要垫底（主图本身就是缩略图时跳过）。
+pub(crate) fn preview_underlay(path: &std::path::Path, thumb: Option<PathBuf>) -> Option<PathBuf> {
+    thumb.filter(|thumb| thumb != path)
 }
 
 pub(crate) struct PreviewState {
@@ -3396,7 +3407,7 @@ impl AppView {
         self.orig_cache
             .get(&id)
             .cloned()
-            .or_else(|| self.thumbs.get(&id, 1024))
+            .or_else(|| self.thumbs.get(&id, 512))
     }
 
     /// QuickLook/Detail 共用的原图加载入口：动图走 1024 静态首帧，静态图优先原图。
@@ -3411,7 +3422,10 @@ impl AppView {
                 return PreviewAssetState::Placeholder;
             }
             if let Some(path) = self.thumb_for(&id, 1024) {
-                return PreviewAssetState::Ready(path);
+                return PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                };
             }
             if self.thumbs.failed(&id, 1024) {
                 return PreviewAssetState::Missing("动图首帧缩略图生成失败".into());
@@ -3421,19 +3435,25 @@ impl AppView {
         if let Some(reason) = self.orig_failed.get(&id) {
             return PreviewAssetState::Missing(reason.clone());
         }
-        if let Some(path) = self.orig_cache.get(&id) {
-            return PreviewAssetState::Ready(path.clone());
+        if let Some(path) = self.orig_cache.get(&id).cloned() {
+            // 原图可能还在后台解码出第一帧：先放大垫上图库网格已解码的 512 缩略图，
+            // 解码完成后原图盖住它，点开即有画面（不额外触发 1024 缩略图的全图解码）。
+            let underlay = preview_underlay(&path, self.thumb_for(&id, 512));
+            return PreviewAssetState::Ready { path, underlay };
         }
         if self.fake_backend {
             return PreviewAssetState::Placeholder;
         }
-        // 原图未就绪时先展示已有 1024 缩略图，同时只发一次原图请求。
-        let thumb = self.thumb_for(&id, 1024);
+        // 原图未就绪时先展示图库已有的 512 缩略图，同时只发一次原图请求。
+        let thumb = self.thumb_for(&id, 512);
         if !self.orig_pending.contains(&id) && !self.orig_failed.contains_key(&id) {
             let _ = self.original_for_preview(&id);
         }
         match thumb {
-            Some(path) => PreviewAssetState::Ready(path),
+            Some(path) => PreviewAssetState::Ready {
+                path,
+                underlay: None,
+            },
             None => PreviewAssetState::Loading,
         }
     }
@@ -6174,11 +6194,28 @@ mod selection_tests {
     // 不能 `use super::*`：会把 `gpui_kit::*` 里的测试宏带进来遮住 `#[test]`。
     use super::{
         original_needs_request, preview_index_after_refresh, preview_target_after_removal,
-        selection_all_archived, ItemId, ItemStatus,
+        preview_underlay, selection_all_archived, ItemId, ItemStatus,
     };
 
     fn ids(list: &[&str]) -> Vec<ItemId> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn preview_underlay_uses_thumbnail_only_when_it_differs() {
+        let original = std::path::PathBuf::from("/lib/files/original.jpg");
+        // 缩略图与主图不同：垫底，先出低清首帧。
+        assert_eq!(
+            preview_underlay(
+                &original,
+                Some(std::path::PathBuf::from("/lib/cache/thumb-512.jpg"))
+            ),
+            Some(std::path::PathBuf::from("/lib/cache/thumb-512.jpg"))
+        );
+        // 没有缩略图：不垫底（维持原加载提示/兜底逻辑）。
+        assert_eq!(preview_underlay(&original, None), None);
+        // 主图本身就是缩略图（动图首帧等）：不重复垫同一张。
+        assert_eq!(preview_underlay(&original, Some(original.clone())), None);
     }
 
     #[test]
