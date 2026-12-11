@@ -11,7 +11,7 @@
  */
 
 import Defuddle from 'defuddle/full';
-import { rasterizeInlineSvgs, type SvgRasterizer } from './inlineSvg';
+import { LIVE_SVG_INDEX_ATTR, rasterizeInlineSvgs, type SvgRasterizer } from './inlineSvg';
 import { upgradeImageUrl } from './imageFetch';
 import { isJunkImageUrl } from './imageJunk';
 import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
@@ -139,11 +139,18 @@ export function prepareLiveDocumentClone(
     const count = Math.min(origEls.length, cloneEls.length);
     const flexGridBrs: Element[] = [];
     const hiddenEls: Element[] = [];
+    // 克隆阶段会删除隐藏元素；给 SVG 打上活文档序号，栅格化时按序号找回真实布局尺寸。
+    let liveSvgIndex = 0;
 
     for (let i = 0; i < count; i += 1) {
       const origEl = origEls[i];
       const cloneEl = cloneEls[i];
       const tag = origEl.tagName.toLowerCase();
+
+      if (tag === 'svg') {
+        cloneEl.setAttribute(LIVE_SVG_INDEX_ATTR, String(liveSvgIndex));
+        liveSvgIndex += 1;
+      }
 
       // 1. 懒加载图片还原 + 真实渲染尺寸回填（供 Defuddle removeSmallImages 精准判断）
       if (tag === 'img') {
@@ -431,13 +438,19 @@ export async function extractArticleFromLiveDocumentAsync(
     } catch {
       // 栅格化失败不影响正文提取，保留原始 SVG。
     }
-    return extractFromPreparedDocument(
-      liveDoc,
-      preparedDoc,
-      pageUrl,
-      liveDoc.title || '',
-      replacements,
-    );
+    // 与同步入口一致的兜底：克隆/提取阶段的异常转成可读的失败文案。
+    try {
+      return extractFromPreparedDocument(
+        liveDoc,
+        preparedDoc,
+        pageUrl,
+        liveDoc.title || '',
+        replacements,
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { ok: false, error: `正文提取失败：${detail}` };
+    }
   }
 
   const pageTitle = liveDoc.title || '';

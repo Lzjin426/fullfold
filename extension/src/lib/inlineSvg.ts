@@ -54,6 +54,12 @@ export interface InlineSvgStats {
 /** 过 Defuddle 用的占位地址：保留 .invalid 保留域，永远不会被真正请求。 */
 const PLACEHOLDER_BASE = 'https://inline-svg.fullfold.invalid/';
 
+/**
+ * 克隆文档里每张 SVG 携带的活文档序号：prepareLiveDocumentClone 按活文档顺序写，
+ * 克隆阶段删除隐藏元素后仍能精确找回对应的活元素（布局尺寸不串位）。
+ */
+export const LIVE_SVG_INDEX_ATTR = 'data-fullfold-live-svg';
+
 function parsePixelValue(raw: string | null | undefined): number | null {
   const match = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i.exec(raw ?? '');
   if (!match) return null;
@@ -166,16 +172,20 @@ export async function rasterizeInlineSvgs(
   rasterize: SvgRasterizer = defaultRasterizeSvg,
   limits: InlineSvgLimits = INLINE_SVG_LIMITS,
 ): Promise<InlineSvgStats> {
-  const cloneSvgs = Array.from(cloneDoc.querySelectorAll('svg'));
+  const cloneRoot = cloneDoc.body ?? cloneDoc;
+  const cloneSvgs = Array.from(cloneRoot.querySelectorAll('svg'));
   const replacements = new Map<string, string>();
   if (cloneSvgs.length === 0) return { replaced: 0, skipped: 0, replacements };
-  const liveSvgs = liveDoc ? Array.from(liveDoc.querySelectorAll('svg')) : [];
+  const liveRoot = liveDoc ? (liveDoc.body ?? liveDoc) : null;
+  const liveSvgs = liveRoot ? Array.from(liveRoot.querySelectorAll('svg')) : [];
   let replaced = 0;
   let skipped = 0;
   let totalChars = 0;
   for (let i = 0; i < cloneSvgs.length; i += 1) {
     const cloneSvg = cloneSvgs[i];
-    const liveSvg = liveSvgs[i] ?? null;
+    // 克隆阶段会删除隐藏元素，按下标配对会串位；以克隆节点上的活序号为准。
+    const liveIndex = Number.parseInt(cloneSvg.getAttribute(LIVE_SVG_INDEX_ATTR) ?? '', 10);
+    const liveSvg = Number.isInteger(liveIndex) ? (liveSvgs[liveIndex] ?? null) : null;
     if (replaced >= limits.maxCount || totalChars >= limits.maxTotalDataUrlChars) {
       skipped += 1;
       continue;

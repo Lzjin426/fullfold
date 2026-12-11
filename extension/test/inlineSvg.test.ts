@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-import { JSDOM } from 'jsdom';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   INLINE_SVG_LIMITS,
   rasterizeInlineSvgs,
   renderedSvgSize,
 } from '../src/lib/inlineSvg';
-import { extractArticleFromLiveDocumentAsync, extractInlineImages } from '../src/lib/article';
+import {
+  extractArticleFromLiveDocumentAsync,
+  extractInlineImages,
+  prepareLiveDocumentClone,
+} from '../src/lib/article';
 
 function docFrom(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html');
@@ -14,13 +17,17 @@ function docFrom(html: string): Document {
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
 
+afterEach(() => {
+  // 活文档相关用例共用 jsdom 全局 document，跑完恢复干净页面。
+  document.body.innerHTML = '';
+});
+
 describe('rasterizeInlineSvgs', () => {
   it('把正文里的大 SVG 换成占位 <img>，并登记占位→PNG 映射', async () => {
     const clone = docFrom(
       '<body><p>前</p><svg width="800" height="600" aria-label="结构图"><rect/></svg><p>后</p></body>',
     );
-    const live = docFrom('<body><svg width="800" height="600"><rect/></svg></body>');
-    const stats = await rasterizeInlineSvgs(clone, live, async () => ({
+    const stats = await rasterizeInlineSvgs(clone, null, async () => ({
       dataUrl: PNG,
       width: 800,
       height: 600,
@@ -63,6 +70,25 @@ describe('rasterizeInlineSvgs', () => {
     live.getBoundingClientRect = () =>
       ({ width: 720, height: 480, top: 0, left: 0, right: 720, bottom: 480, x: 0, y: 0 }) as DOMRect;
     expect(renderedSvgSize(live, svg)).toEqual({ width: 720, height: 480 });
+  });
+
+  it('克隆删除隐藏 SVG 后，内容 SVG 仍按活文档序号配对尺寸', async () => {
+    // 活文档里前面有一个 display:none 的图标；克隆阶段它会被删除。
+    // 若按下标配对，内容 SVG 会错拿图标的布局尺寸。
+    document.body.innerHTML =
+      '<svg style="display:none" width="16" height="16"></svg><svg width="800" height="600"></svg>';
+    const liveSvgCount = document.body.querySelectorAll('svg').length;
+    expect(liveSvgCount).toBe(2);
+    const clone = prepareLiveDocumentClone(document, window, 'https://example.com/post');
+    expect(clone.body.querySelectorAll('svg').length).toBe(1);
+
+    let pairedWidth: string | null = 'unset';
+    const stats = await rasterizeInlineSvgs(clone, document, async (_svg, liveSvg) => {
+      pairedWidth = liveSvg?.getAttribute('width') ?? null;
+      return { dataUrl: PNG, width: 800, height: 600 };
+    });
+    expect(stats.replaced).toBe(1);
+    expect(pairedWidth).toBe('800');
   });
 
   it('单页超过 20 个后只替换前 20 个', async () => {
@@ -108,16 +134,14 @@ describe('rasterizeInlineSvgs', () => {
 
 describe('内联 SVG 与 Defuddle 全链路', () => {
   it('占位 URL 过 Defuddle 后回填为 PNG data URL，进入 Markdown 与图片清单', async () => {
-    const html = [
-      '<!doctype html><html><head><title>图解页</title></head><body><article>',
-      '<h1>图解</h1><p>这是足够长的正文段落，用来通过 Defuddle 的正文识别。</p>',
+    document.title = '图解页';
+    document.body.innerHTML = [
+      '<article><h1>图解</h1>',
+      '<p>这是足够长的正文段落，用来通过 Defuddle 的正文识别。</p>',
       '<svg width="800" height="600"><rect width="800" height="600" fill="red"/></svg>',
-      '<p>结尾段落同样保持完整。</p>',
-      '</article></body></html>',
+      '<p>结尾段落同样保持完整。</p></article>',
     ].join('');
-    const dom = new JSDOM(html, { url: 'https://example.com/post' });
-    const win = dom.window as unknown as Window;
-    const page = await extractArticleFromLiveDocumentAsync(dom.window.document, win, {
+    const page = await extractArticleFromLiveDocumentAsync(document, window, {
       rasterizeSvg: async () => ({ dataUrl: PNG, width: 800, height: 600 }),
     });
     expect(page.ok).toBe(true);
