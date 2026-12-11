@@ -9,7 +9,7 @@
     <main class="app">
       <header class="ext-header">
         <div class="ext-brand">
-          <span class="brand-icon" aria-hidden="true">F</span>
+          <img class="brand-app" src="icons/32.png" alt="" width="20" height="20" />
           <span>Fullfold</span>
         </div>
         <div class="header-right">
@@ -73,30 +73,30 @@
             </button>
           </div>
 
-<section id="site-panel" class="card-box x-panel hidden" aria-label="站点专项剪藏">
-              <div class="x-head">
-                <span id="site-badge" class="x-tag">已识别：X 推文</span>
-                <span id="site-count" class="x-count"></span>
+          <section id="site-panel" class="card-box site-panel hidden" aria-label="站点专项剪藏">
+            <div class="site-head">
+              <span id="site-badge" class="site-tag">已识别：X 推文</span>
+              <span id="site-count" class="site-count"></span>
+            </div>
+            <div id="site-desc" class="site-desc">保存时会自动补齐同作者长串。</div>
+            <div id="site-progress" class="site-progress hidden">
+              <div id="site-progress-fill" class="site-progress-fill" style="width: 0%"></div>
+            </div>
+            <div id="site-toggle-row" class="site-toggle-row">
+              <div class="site-toggle-text">
+                <div id="site-toggle-label" class="site-toggle-label">自动展开长帖并补全长串</div>
+                <div id="site-toggle-hint" class="site-toggle-hint">剪藏时顺手轻滚到底（上限 30 条）</div>
               </div>
-              <div id="site-desc" class="x-desc">保存时会自动补齐同作者长串。</div>
-              <div id="site-progress" class="x-progress hidden">
-                <div id="site-progress-fill" class="x-progress-fill" style="width: 0%"></div>
-              </div>
-              <div id="site-toggle-row" class="x-toggle-row">
-                <div class="x-toggle-text">
-                  <div id="site-toggle-label" class="x-toggle-label">自动展开长帖并补全长串</div>
-                  <div id="site-toggle-hint" class="x-toggle-hint">剪藏时顺手轻滚到底（上限 30 条）</div>
-                </div>
-                <button
-                  id="site-toggle"
-                  class="x-switch on"
-                  type="button"
-                  role="switch"
-                  aria-checked="true"
-                  aria-label="自动展开长帖并补全长串"
-                ></button>
-              </div>
-            </section>
+              <button
+                id="site-toggle"
+                class="site-switch on"
+                type="button"
+                role="switch"
+                aria-checked="true"
+                aria-label="自动展开长帖并补全长串"
+              ></button>
+            </div>
+          </section>
 
           <section id="article-pane" class="pane" role="tabpanel" aria-labelledby="tab-article">
             <div class="page-card">
@@ -123,21 +123,13 @@
                 </label>
               </div>
               <div id="tag-chips" class="chips hidden"></div>
-              <button id="save-selection-btn" class="btn-primary hidden" type="button">
-                <span id="save-selection-label">保存选中部分</span>
-                <span class="kbd">Alt+Shift+S</span>
-              </button>
               <button id="save-article-btn" class="btn-primary" type="button">
+                <svg class="btn-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 2.2v7.4m0 0 2.8-2.8M8 9.6 5.2 6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                  <path d="M2.6 10.6v1.6a1.8 1.8 0 0 0 1.8 1.8h7.2a1.8 1.8 0 0 0 1.8-1.8v-1.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
                 <span id="save-article-label">保存整页文章与快照</span>
                 <span class="kbd">Alt+Shift+S</span>
-              </button>
-              <button
-                id="full-page-btn"
-                class="tiny-ghost full-page-btn hidden"
-                type="button"
-                title="放弃选区，改为保存整页文章"
-              >
-                切换至整页保存
               </button>
             </div>
           </section>

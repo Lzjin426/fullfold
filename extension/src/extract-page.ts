@@ -3,17 +3,14 @@
  * 在活页面上下文直接运行 `defuddle/full`，完整保留 `getComputedStyle` 与 `styleSheets` 能力。
  *
  * 导出的函数通过 IIFE 全局 `__FULLFOLD_EXTRACTOR__` 暴露给 tabExtract.ts。
- * X 页面额外提供异步入口：先展开折叠长帖、轻滚补全长串，再输出标准 Markdown；
- * 选区剪藏只读当前选区，不触发任何滚动。
+ * X 页面额外提供异步入口：先展开折叠长帖、轻滚补全长串，再输出标准 Markdown。
  */
 
 import {
   extractArticleFromLiveDocument,
   extractArticleFromLiveDocumentAsync,
-  extractSelectionFromLiveDocument,
   type ArticleExtraction,
   type LiveXOptions,
-  type SelectionExtraction,
 } from './lib/article';
 import { detectXPageKind, type XPageKind, type XProgress } from './lib/x';
 import { collectPageImages, type CollectOptions, type CollectPageImagesResult } from './lib/collect';
@@ -24,12 +21,6 @@ export interface LivePageExtractOutput {
   url: string;
   title: string;
   extraction: ArticleExtraction;
-}
-
-export interface LiveSelectionExtractOutput {
-  url: string;
-  title: string;
-  extraction: SelectionExtraction;
 }
 
 interface ProgressHolder {
@@ -70,28 +61,25 @@ export function probeSitePage(mainWorld?: Record<string, unknown> | null): SiteP
 }
 
 /**
- * 页面图片收集入口：站点适配器命中且实现了精准收图时优先走它；
- * 选区模式与普通页面直接回退通用 collectPageImages，绝不混入站点逻辑。
+ * 页面图片收集入口：站点适配器命中且实现了精准收图时优先走它，否则回退通用 collectPageImages。
  */
 export async function collectCurrentPageImages(
   options: CollectOptions & { mainWorld?: Record<string, unknown> | null } = {},
 ): Promise<CollectPageImagesResult> {
   const url = location.href;
-  if (!options.selectionOnly) {
-    const adapter = findAdapter(url);
-    if (adapter?.collectImages) {
-      try {
-        const result = await adapter.collectImages(document, window, url, options);
-        if (result && result.images.length > 0) {
-          return {
-            pageUrl: result.pageUrl || url,
-            pageTitle: result.pageTitle || document.title,
-            images: result.images,
-          };
-        }
-      } catch {
-        // 站点解析失败安静回退通用扫图
+  const adapter = findAdapter(url);
+  if (adapter?.collectImages) {
+    try {
+      const result = await adapter.collectImages(document, window, url, options);
+      if (result && result.images.length > 0) {
+        return {
+          pageUrl: result.pageUrl || url,
+          pageTitle: result.pageTitle || document.title,
+          images: result.images,
+        };
       }
+    } catch {
+      // 站点解析失败安静回退通用扫图
     }
   }
   return collectPageImages(options);
@@ -105,14 +93,3 @@ export function probeXPage(): { kind: XPageKind | null } {
   return { kind: detectXPageKind(document, location.href) };
 }
 
-/**
- * 只提取当前页面选中的部分；无选区时返回 `noSelection: true`，由调用方决定是否退回整页。
- * 这里绝不调用 X 长串采集，所以划选剪藏不会滚动或改动用户的页面。
- */
-export function extractSelection(): LiveSelectionExtractOutput {
-  return {
-    url: location.href,
-    title: document.title,
-    extraction: extractSelectionFromLiveDocument(document, window),
-  };
-}

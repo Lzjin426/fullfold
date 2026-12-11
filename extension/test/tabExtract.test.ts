@@ -2,9 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LivePageExtractOutput } from '../src/extract-page';
 import {
   collectImagesFromTab,
-  detectSelectionInTab,
   extractArticleFromTab,
-  extractSelectionFromTab,
   isCapturablePage,
   probeSiteInTab,
   probeXPage,
@@ -95,18 +93,13 @@ describe('标签页提取调用器（tabExtract）', () => {
     expect(await collectImagesFromTab(1, 'https://example.com/post')).toBeNull();
   });
 
-  it('collectImagesFromTab：选区模式不读主世界，普通模式在 B 站专栏读主世界', async () => {
+  it('collectImagesFromTab：B 站专栏读取主世界快照并传入收图参数', async () => {
     mockChrome(async (options) => {
       if (isInject(options)) return [{ result: undefined }];
       if (options.world === 'MAIN') return [{ result: { view: 'bili' } }];
       return [{ result: { frameUrl: BILI_ARTICLE, pageTitle: '专栏', images: [], videos: [] } }];
     });
-    await collectImagesFromTab(1, BILI_ARTICLE, { selectionOnly: true });
-    expect(executeScript).toHaveBeenCalledTimes(2);
-    expect(executeScript.mock.calls.some(([options]) => options.world === 'MAIN')).toBe(false);
-
-    executeScript.mockClear();
-    await collectImagesFromTab(2, BILI_ARTICLE);
+    await collectImagesFromTab(1, BILI_ARTICLE);
     expect(executeScript.mock.calls.some(([options]) => options.world === 'MAIN')).toBe(true);
     // 最后一次调用应带上主世界快照。
     const last = executeScript.mock.calls.at(-1)?.[0] as { args?: Array<Record<string, unknown>> };
@@ -153,48 +146,6 @@ describe('标签页提取调用器（tabExtract）', () => {
     const missing = await extractArticleFromTab(1);
     expect(missing.url).toBe('');
     expect(missing.extraction).toMatchObject({ ok: false });
-  });
-
-  it('extractSelectionFromTab：区分「注入失败」「提取器未就绪」「没有结果」', async () => {
-    mockChrome(async () => {
-      throw new Error('protected');
-    });
-    const protectedPage = await extractSelectionFromTab(1);
-    expect(protectedPage.extraction).toMatchObject({ ok: false, noSelection: false });
-    expect((protectedPage.extraction as { error: string }).error).toContain('无法在当前页面');
-
-    mockChrome(async (options) => {
-      if (isInject(options)) return [{ result: undefined }];
-      return [{ result: { url: 'https://example.com', title: '旧标签页', notReady: true } }];
-    });
-    const notReady = await extractSelectionFromTab(1);
-    expect(notReady.url).toBe('https://example.com');
-    expect((notReady.extraction as { error: string }).error).toContain('刷新页面');
-
-    mockChrome(async (options) => {
-      if (isInject(options)) return [{ result: undefined }];
-      return [{ result: undefined }];
-    });
-    expect((await extractSelectionFromTab(1)).extraction).toMatchObject({ ok: false });
-
-    const selection = {
-      url: 'https://example.com/post',
-      title: '选区',
-      extraction: { ok: true, article: { markdown: '选中文字' } },
-    } as unknown as LivePageExtractOutput;
-    mockChrome(async (options) => {
-      if (isInject(options)) return [{ result: undefined }];
-      return [{ result: selection }];
-    });
-    await expect(extractSelectionFromTab(1)).resolves.toEqual(selection);
-  });
-
-  it('detectSelectionInTab：注入失败按没有选区处理', async () => {
-    mockChrome(async () => [{ result: { hasSelection: true, chars: 12 } }]);
-    await expect(detectSelectionInTab(1)).resolves.toEqual({ hasSelection: true, chars: 12 });
-
-    executeScript.mockRejectedValueOnce(new Error('protected'));
-    await expect(detectSelectionInTab(1)).resolves.toEqual({ hasSelection: false, chars: 0 });
   });
 
   it('probeSiteInTab：非适配器零注入；适配器返回探测结果，异常按 null', async () => {

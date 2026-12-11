@@ -42,7 +42,6 @@ interface Control {
   /** 是否预置已配对令牌，默认 true。 */
   hasToken?: boolean;
   pageUrl?: string;
-  hasSelection?: boolean;
   siteProbe?: Record<string, unknown> | null;
   xTweetBody?: unknown;
   /** 按推文 ID 返回不同的 syndication 响应 */
@@ -116,9 +115,6 @@ function installChrome(control: Control): void {
       }): Promise<Array<{ result?: unknown }>> => {
         const source = String(opts.func ?? '');
         if (opts.files) return [{ result: true }];
-        if (source.includes('hasSelection')) {
-          return [{ result: { hasSelection: Boolean(control.hasSelection), chars: 12 } }];
-        }
         if (source.includes('probeSitePage')) {
           return [{ result: control.siteProbe ?? null }];
         }
@@ -415,7 +411,7 @@ describe('弹窗：显示连到的桌面端版本', () => {
 });
 
 describe('弹窗：三站点主动适配', () => {
-  it('Unsplash 照片页无选区自动切「页面图片」并显示识别条', async () => {
+  it('Unsplash 照片页自动切「页面图片」并显示识别条', async () => {
     const control = newControl({
       pageUrl: 'https://unsplash.com/photos/abc',
       images: pageImages(1),
@@ -435,26 +431,6 @@ describe('弹窗：三站点主动适配', () => {
     expect(document.getElementById('site-badge')?.textContent).toContain('Unsplash');
     await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(1), { timeout: 4000 });
     expect(control.scanCalls).toBe(1);
-  });
-
-  it('Unsplash 有选区时不切页签，保存选中部分优先且收起站点面板', async () => {
-    const control = newControl({
-      pageUrl: 'https://unsplash.com/photos/abc',
-      hasSelection: true,
-      siteProbe: {
-        siteId: 'unsplash',
-        siteLabel: 'Unsplash',
-        pageKind: 'photo',
-        badgeText: '已识别：Unsplash 照片',
-        description: '已换取无裁切高清原图。',
-        preferredTab: 'images',
-      },
-    });
-    await loadPopup(control);
-    await vi.waitFor(() => expect(document.getElementById('site-panel')?.classList.contains('hidden')).toBe(true), { timeout: 4000 });
-    expect(document.getElementById('tab-article')?.classList.contains('active')).toBe(true);
-    expect(document.getElementById('save-selection-btn')?.classList.contains('hidden')).toBe(false);
-    expect(control.scanCalls).toBe(0);
   });
 
   it('X 长串页展示「自动展开长帖」开关并持久化 xAutoExpandThread', async () => {
@@ -529,16 +505,6 @@ describe('弹窗：审查回归', () => {
     click('toggle-all');
     expect(document.querySelectorAll('.img-card.selected')).toHaveLength(2);
     expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
-  });
-
-  it('选区字数在切页后保留', async () => {
-    const control = newControl({ hasSelection: true });
-    await loadPopup(control);
-    expect(document.getElementById('save-selection-label')?.textContent).toBe('保存选中部分（约 12 字）');
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(6), { timeout: 4000 });
-    click('tab-article');
-    expect(document.getElementById('save-selection-label')?.textContent).toBe('保存选中部分（约 12 字）');
   });
 
 });
