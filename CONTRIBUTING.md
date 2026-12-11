@@ -107,7 +107,26 @@ python scripts/check.py --skip-extension  # 纯 Rust 改动，跳过扩展测试
 
 启用钩子（推荐）：`git config core.hooksPath scripts/hooks`；关闭：`git config --unset core.hooksPath`。
 
-### 3.1 真窗口冒烟（`scripts/smoke_gui.py`）
+### 3.1 日常验证与提交前门禁
+
+日常改一个模块时，验证只针对改动范围，不必每次都跑全套：
+
+```sh
+cargo build -p fullfold-app                      # 编完整程序，界面与功能一样不少
+cargo test -p fullfold-app reader_pane::          # 只跑相关模块的测试
+cargo check -p fullfold-core                      # 只要类型通过，可以更省
+```
+
+合并与推送前，必须跑一次完整门禁，不得用 `--fast`、`--skip-extension` 或只跑相关测试代替：
+
+```sh
+python scripts/check.py
+```
+
+- 第一次全量构建慢是正常的；后续增量只重编改动过的 crate。
+- 同一台机器上同时有多个 worktree 时，各自 `target/` 会重复编译依赖：把 `CARGO_TARGET_DIR` 指向同一个目录、并配置 sccache 作为 `rustc-wrapper`，就能共用编译产物（代价是同时编译会排队等锁，适合一次只跑一个构建的场合）。
+
+### 3.2 真窗口冒烟（`scripts/smoke_gui.py`）
 
 - 需要**已解锁的交互桌面**且窗口能拿到前台；锁屏、远程会话或前台被抢占会判失败。
 - Windows 还需 Pillow（`pip install pillow`）；macOS 需 Xcode CLT，窗口置前依赖辅助功能权限。
