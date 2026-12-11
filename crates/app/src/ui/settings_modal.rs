@@ -1374,7 +1374,7 @@ impl AppView {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
-                                    .child("本版新变化"),
+                                    .child("版本新变化"),
                             )
                             .child(
                                 div()
@@ -1388,7 +1388,7 @@ impl AppView {
                     .child(
                         small_button(
                             "set:upd:whatsnew",
-                            "查看本版新变化",
+                            "查看版本新变化",
                             whatsnew_hover,
                             false,
                         )

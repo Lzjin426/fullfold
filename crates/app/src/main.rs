@@ -1218,7 +1218,7 @@ impl AppView {
         app
     }
 
-    /// 「设置 → 软件更新 → 查看本版新变化」：关设置、退出专注阅读、展开侧栏并重新唤出同一张卡片。
+    /// 「设置 → 软件更新 → 查看版本新变化」：关设置、退出专注阅读、展开侧栏并重新唤出同一张卡片。
     pub fn reveal_whats_new(&mut self, cx: &mut Context<Self>) {
         self.close_settings();
         self.context_menu = None;
