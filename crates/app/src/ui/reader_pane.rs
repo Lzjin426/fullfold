@@ -7,7 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState, TextViewStyle};
+use gpui_kit::component::text::{
+    MarkdownExtensions, RangeHighlight, TextView, TextViewState, TextViewStyle,
+};
 use gpui_kit::component::{h_flex, v_flex, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -183,6 +185,8 @@ pub(crate) struct ClipReaderState {
     pub hl_sync_pending: bool,
     /// 正文本地动图 URI -> 静态首帧缓存路径（避免 GPUI 全帧解码）。
     pub image_overrides: HashMap<String, PathBuf>,
+    /// 当前文章的正文 Markdown 扩展（公式 + 图片版位），随 TextView 一起重建。
+    pub tv_extensions: Option<MarkdownExtensions>,
     /// 正文一至三级标题目录；空表示没有标题，不显示目录。
     pub toc: Vec<TocEntry>,
     /// 当前章节下标（按滚动位置跟随）；None 表示还在首个标题之前。
@@ -278,6 +282,7 @@ impl ClipReaderState {
             hl_history: HighlightHistory::default(),
             hl_sync_pending: false,
             image_overrides: HashMap::new(),
+            tv_extensions: None,
             toc: Vec::new(),
             toc_current: None,
             toc_hovered: false,
@@ -457,6 +462,7 @@ impl AppView {
         clip.snapshot = snapshot;
         clip.markdown = markdown;
         clip.image_overrides = image_overrides;
+        clip.tv_extensions = None;
         clip.error = error;
         clip.loading = false;
         clip.tv_state = None;
@@ -482,6 +488,7 @@ impl AppView {
         clip.snapshot = None;
         clip.markdown = None;
         clip.image_overrides.clear();
+        clip.tv_extensions = None;
         clip.tv_state = None;
         clip._tv_sub = None;
         clip.error = Some(message);
@@ -654,6 +661,71 @@ impl AppView {
         task.detach();
     }
 
+    /// 阅读正文列几何：(面板宽, 内容列最大宽, 紧凑侧距, 是否紧凑, 面板左缘)。
+    fn reader_pane_geometry(&self) -> (f32, f32, f32, bool, f32) {
+        let max_w: f32 = match self.settings.reader_width.as_str() {
+            "narrow" => 620.0,
+            "wide" => 880.0,
+            _ => 740.0,
+        };
+        let sidebar = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.sidebar_spring.value.max(0.0)
+        };
+        let feed = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.content_w
+        };
+        // 与真实布局同源：信息栏宽度按弹簧当前值取（inspector.rs 以 spring.value 设宽）。
+        // 收起动画期间弹簧尚未归零，若按 collapsed() 立即取 0 会把面板估宽，正文短暂变窄。
+        let inspector = self.inspector_spring.value.max(0.0);
+        let mut pane_w = crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector);
+        if self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.annotations_open)
+            .unwrap_or(false)
+        {
+            pane_w -= 276.0;
+        }
+        let compact = pane_w < 780.0;
+        let side_pad = if compact { 220.0 } else { 28.0 };
+        // 阅读面板在窗口中的左缘（分栏分隔条净宽 0，与渲染同源）：留白点按守卫用。
+        (pane_w, max_w, side_pad, compact, sidebar + feed)
+    }
+
+    /// 正文实际可用的文字宽度（面板宽减去左右内边距）。
+    fn reader_content_width(&self) -> f32 {
+        let (pane_w, max_w, side_pad, _, _) = self.reader_pane_geometry();
+        let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
+        (pane_w - pad_l - pad_r).max(0.0)
+    }
+
+    /// 当前文章的正文 Markdown 扩展：公式排版 + 按 `inline_images` 预留图片版位。
+    /// 尺寸在重建 TextView 时按当前内容列宽固化，图片解码前后块高保持一致。
+    fn reader_markdown_extensions(&self) -> MarkdownExtensions {
+        let base = crate::math::extensions();
+        let Some(clip) = &self.clip_reader else {
+            return base;
+        };
+        let inline = clip
+            .item
+            .as_ref()
+            .map(|item| item.inline_images.as_slice())
+            .unwrap_or(&[]);
+        let sizes = crate::reader_images::reserved_sizes(inline, self.reader_content_width());
+        if sizes.is_empty() {
+            return base;
+        }
+        let resolver = crate::reader_images::ReaderImageResolver::new(
+            clip.dir.clone(),
+            clip.image_overrides.clone(),
+        );
+        base.plugin(crate::reader_images::SizedImagePlugin::new(sizes, resolver))
+    }
+
     fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
         let Some(md) = self
             .clip_reader
@@ -665,6 +737,7 @@ impl AppView {
         };
         // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
         crate::math::load_fonts(cx);
+        let extensions = self.reader_markdown_extensions();
         let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
         // 目录条目与 TextView 共用同一解析器；滚动时用列表首行块下标反推当前章节。
         let toc = extract_toc(&md);
@@ -760,6 +833,7 @@ impl AppView {
         if let Some(clip) = &mut self.clip_reader {
             clip.tv_state = Some(tv);
             clip._tv_sub = Some(sub);
+            clip.tv_extensions = Some(extensions);
             clip.pending_sel = None;
             clip.hl_sync_pending = true;
         }
@@ -2189,45 +2263,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let max_w: f32 = match self.settings.reader_width.as_str() {
-            "narrow" => 620.0,
-            "wide" => 880.0,
-            _ => 740.0,
-        };
+        // 目录刻度条贴阅读区左缘；窄窗为目录卡预留左槽，正文列右移。
+        let (pane_w, max_w, side_pad, compact, pane_x0) = self.reader_pane_geometry();
         let font_size = self.settings.reader_font_size.clamp(13, 22) as f32;
         let line_height = (self.settings.reader_line_height.clamp(145, 215) as f32) / 100.0;
 
-        // 目录刻度条贴阅读区左缘；窄窗为目录卡预留左槽，正文列右移。
-        let sidebar = if self.clip_focus_mode {
-            0.0
-        } else {
-            self.sidebar_spring.value.max(0.0)
-        };
-        let feed = if self.clip_focus_mode {
-            0.0
-        } else {
-            self.content_w
-        };
-        // 与真实布局同源：信息栏宽度按弹簧当前值取（inspector.rs 以 spring.value 设宽）。
-        // 收起动画期间弹簧尚未归零，若按 collapsed() 立即取 0 会把面板估宽，正文短暂变窄。
-        let inspector = self.inspector_spring.value.max(0.0);
-        let mut pane_w = crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector);
-        if self
-            .clip_reader
-            .as_ref()
-            .map(|c| c.annotations_open)
-            .unwrap_or(false)
-        {
-            pane_w -= 276.0;
-        }
-        let compact = pane_w < 780.0;
-        let side_pad = if compact { 220.0 } else { 28.0 };
         // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
         // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
         let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
-        // 阅读面板在窗口中的左缘（分栏分隔条净宽 0，与渲染同源）：留白点按守卫用。
-        let pane_x0 = sidebar + feed;
-
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
 
@@ -2411,12 +2454,18 @@ impl AppView {
 
         // 状态化虚拟滚动 Markdown 正文（高亮条已移至窗口根层 absolute 悬浮，彻底零抖动）
         if let Some(state) = tv_state {
-            let image_dir = dir.clone();
-            let image_overrides = self
+            // 图片版位扩展与 TextView 的 image_source 共用同一份来源解析：
+            // 预处理映射优先（动图首帧、超大静态图副本、远程图占位图都走这里；
+            // 远程地址必须命中，否则会落到 GPUI 的 NullHttpClient 变成空白）。
+            let (image_overrides, tv_extensions) = self
                 .clip_reader
                 .as_ref()
-                .map(|c| c.image_overrides.clone())
+                .map(|c| (c.image_overrides.clone(), c.tv_extensions.clone()))
                 .unwrap_or_default();
+            let image_resolver = crate::reader_images::ReaderImageResolver::new(
+                dir.clone(),
+                image_overrides,
+            );
             let base_url = source_url_for_links.clone();
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
             // 滚动条（TextView 内建）画在 TextView 自身右缘：列拉满面板让滚动条贴住
@@ -2475,31 +2524,15 @@ impl AppView {
                         .scrollable(true)
                         .selectable(true)
                         .style(tv_style)
-                        .markdown_extensions(crate::math::extensions())
+                        .markdown_extensions(
+                            tv_extensions.unwrap_or_else(crate::math::extensions),
+                        )
                         .size_full()
                         .pl(px(pad_l))
                         .pr(px(pad_r))
                         .text_size(px(font_size))
                         .line_height(relative(line_height))
-                        .image_source(move |uri: &SharedUri| {
-                            let dest = uri.to_string();
-                            // 预处理映射优先：动图首帧、超大静态图副本、远程图占位图都走这里。
-                            // 远程地址必须在这里命中，否则会落到 GPUI 的 NullHttpClient 变成空白。
-                            if let Some(static_frame) = image_overrides.get(dest.as_str()) {
-                                return ImageSource::from(static_frame.clone());
-                            }
-                            if dest.contains("://") {
-                                return ImageSource::from(dest);
-                            }
-                            match &image_dir {
-                                // 本地图片先 percent-decode（%20 等），并校验 canonical 路径仍在文章目录内。
-                                Some(dir) => match crate::reader_frames::safe_local_join(dir, &dest) {
-                                    Some(path) => ImageSource::from(path),
-                                    None => ImageSource::from(dest),
-                                },
-                                None => ImageSource::from(dest),
-                            }
-                        })
+                        .image_source(move |uri: &SharedUri| image_resolver.source(uri.as_ref()))
                         .on_link_click(move |url: &SharedString, _, _, cx| {
                             if let Some(target) = resolve_link_url(url.as_ref(), base_url.as_deref())
                             {
