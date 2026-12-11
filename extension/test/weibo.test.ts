@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest';
+import { weiboFallbackUrls } from '../src/lib/imageFetch';
+import { findAdapter } from '../src/lib/sites/registry';
+import {
+  cleanWeiboUrl,
+  isWeiboAvatarUrl,
+  parseWeiboPost,
+  upgradeWeiboImageUrl,
+  weiboDate,
+  weiboDetailUrl,
+  weiboImageUrl,
+  weiboSiteAdapter,
+} from '../src/lib/sites/weibo';
+
+const MOBILE_URL = 'https://m.weibo.cn/detail/5012345678901234';
+const DESKTOP_URL = 'https://weibo.com/1234567890/Oabc123xyz';
+
+function mobileFixture(): string {
+  return `
+    <div class="card m-panel card9">
+      <div class="weibo-top">
+        <span class="m-text-cut">示例博主的微博</span>
+        <div class="m-detail-header"><span class="time">2024-05-01 12:00</span></div>
+      </div>
+      <div class="weibo-text">今天拍的照片<br>第二段文案</div>
+      <div class="m-img-box">
+        <img src="https://wx1.sinaimg.cn/orj360/abc001.jpg">
+        <img src="https://wx2.sinaimg.cn/mw690/abc002.jpg">
+        <img src="https://tva1.sinaimg.cn/crop.0.0.180.180.180/avatar.jpg">
+      </div>
+      <div class="m-detail-ft">赞 转发 评论</div>
+      <div class="card-comment">评论内容 <img src="https://wx3.sinaimg.cn/orj360/comment.jpg"></div>
+      <div class="card-comment">推荐 <img src="https://wx3.sinaimg.cn/orj360/recommend.jpg"></div>
+    </div>`;
+}
+
+describe('微博适配', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '<title>示例博主的微博 - 微博</title>';
+  });
+
+  it('只接管单条微博详情页，列表与主页回退通用路径', () => {
+    expect(weiboDetailUrl(MOBILE_URL)).toBe(true);
+    expect(weiboDetailUrl(DESKTOP_URL)).toBe(true);
+    expect(weiboDetailUrl('https://m.weibo.cn/status/5012345678901234')).toBe(true);
+    expect(weiboDetailUrl('https://weibo.com/detail/5012345678901234')).toBe(true);
+    expect(weiboDetailUrl('https://weibo.com/')).toBe(false);
+    expect(weiboDetailUrl('https://weibo.com/u/1234567890')).toBe(false);
+    expect(findAdapter(MOBILE_URL)?.id).toBe('weibo');
+    expect(findAdapter(DESKTOP_URL)?.id).toBe('weibo');
+    expect(findAdapter('https://weibo.com/u/1234567890')).toBeNull();
+    expect(findAdapter('https://evil-weibo.com/detail/1')).toBeNull();
+  });
+
+  it('图床升级到 orj 原图，large/original 保持不动，头像主机识别正确', () => {
+    expect(upgradeWeiboImageUrl('//wx1.sinaimg.cn/orj360/abc.jpg')).toBe(
+      'https://wx1.sinaimg.cn/orj/abc.jpg',
+    );
+    expect(upgradeWeiboImageUrl('https://wx2.sinaimg.cn/mw690/abc.jpg')).toBe(
+      'https://wx2.sinaimg.cn/orj/abc.jpg',
+    );
+    expect(upgradeWeiboImageUrl('https://wx2.sinaimg.cn/thumbnail/abc.jpg')).toBe(
+      'https://wx2.sinaimg.cn/orj/abc.jpg',
+    );
+    expect(upgradeWeiboImageUrl('https://wx2.sinaimg.cn/large/abc.jpg')).toBe(
+      'https://wx2.sinaimg.cn/large/abc.jpg',
+    );
+    expect(upgradeWeiboImageUrl('https://cdn.example.com/orj360/x.jpg')).toBe(
+      'https://cdn.example.com/orj360/x.jpg',
+    );
+    expect(isWeiboAvatarUrl('https://tva1.sinaimg.cn/crop.0.0.180.180.180/a.jpg')).toBe(true);
+    expect(isWeiboAvatarUrl('https://tvax2.sinaimg.cn/a.jpg')).toBe(true);
+    expect(isWeiboAvatarUrl('https://wx1.sinaimg.cn/orj/abc.jpg')).toBe(false);
+    // orj 原图失败后由桥抓取层退回 large
+    expect(weiboFallbackUrls('https://wx1.sinaimg.cn/orj/abc.jpg')).toEqual([
+      'https://wx1.sinaimg.cn/large/abc.jpg',
+    ]);
+    expect(weiboFallbackUrls('https://wx1.sinaimg.cn/large/abc.jpg')).toEqual([]);
+    expect(weiboFallbackUrls('https://cdn.example.com/orj/abc.jpg')).toEqual([]);
+  });
+
+  it('m.weibo.cn 图集：取 orj 原图并排除头像/评论/推荐区', async () => {
+    document.body.innerHTML = mobileFixture();
+    const post = parseWeiboPost(document, MOBILE_URL);
+    expect(post?.kind).toBe('post');
+    expect(post?.author).toBe('示例博主');
+    expect(post?.publishedAt).toBe('2024-05-01');
+    expect(post?.text).toContain('今天拍的照片');
+    expect(post?.text).toContain('第二段文案');
+    expect(post?.images).toEqual([
+      'https://wx1.sinaimg.cn/orj/abc001.jpg',
+      'https://wx2.sinaimg.cn/orj/abc002.jpg',
+    ]);
+
+    const result = await weiboSiteAdapter.extractArticle(document, window, MOBILE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('https://wx1.sinaimg.cn/orj/abc001.jpg');
+    expect(result.article.markdown).toContain('https://wx2.sinaimg.cn/orj/abc002.jpg');
+    // 旧行为：缩略尺寸原样落盘；新行为必须拿到 orj 原图
+    expect(result.article.markdown).not.toContain('orj360');
+    expect(result.article.markdown).not.toContain('mw690');
+    expect(result.article.markdown).not.toContain('avatar');
+    expect(result.article.markdown).not.toContain('comment.jpg');
+    expect(result.article.snapshotHtml).toContain('https://wx1.sinaimg.cn/orj/abc001.jpg');
+    expect(result.article.snapshotHtml).not.toContain('m-detail-ft');
+    expect(result.article.snapshotHtml).not.toContain('评论内容');
+
+    const collected = await weiboSiteAdapter.collectImages?.(document, window, MOBILE_URL, {});
+    expect(collected?.images.map((img) => img.url)).toHaveLength(2);
+    const probe = weiboSiteAdapter.probe(document, MOBILE_URL);
+    expect(probe?.imageCountHint).toBe(2);
+  });
+
+  it('视频帖维持文字：不抓封面、快照不留播放器', async () => {
+    document.body.innerHTML = `
+      <div class="card9">
+        <div class="weibo-top"><span class="m-text-cut">视频博主</span></div>
+        <div class="weibo-text">视频文案仍然保留</div>
+        <div class="m-video"><img src="https://wx1.sinaimg.cn/large/video-cover.jpg"></div>
+        <video poster="https://wx1.sinaimg.cn/large/video-poster.jpg"></video>
+      </div>`;
+    const post = parseWeiboPost(document, MOBILE_URL);
+    expect(post?.kind).toBe('video');
+    expect(post?.images).toEqual([]);
+    const result = await weiboSiteAdapter.extractArticle(document, window, MOBILE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('视频文案仍然保留');
+    expect(result.article.markdown).not.toContain('video-cover');
+    expect(result.article.inlineImages).toHaveLength(0);
+    expect(result.article.snapshotHtml ?? '').not.toContain('video-cover');
+    expect(result.article.snapshotHtml ?? '').not.toContain('<video');
+  });
+
+  it('桌面端 weibo.com 详情页：正文与 large 原图可用', async () => {
+    document.body.innerHTML = `
+      <article>
+        <div class="wbpro-feed-content">桌面端微博正文，图文混排。</div>
+        <div class="picture"><img src="https://wx1.sinaimg.cn/large/desk001.jpg"></div>
+      </article>`;
+    const post = parseWeiboPost(document, DESKTOP_URL);
+    expect(post?.text).toBe('桌面端微博正文，图文混排。');
+    expect(post?.images).toEqual(['https://wx1.sinaimg.cn/large/desk001.jpg']);
+    const result = await weiboSiteAdapter.extractArticle(document, window, DESKTOP_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.sourceUrl).toBe(DESKTOP_URL);
+  });
+
+  it('单图工具函数：日期/URL 清洗/非法来源', () => {
+    expect(weiboDate('2024-05-01 12:00')).toBe('2024-05-01');
+    expect(weiboDate('5月1日 12:00')).toMatch(/^\d{4}-05-01$/);
+    expect(weiboDate('今天 12:00')).toBe(new Date().toISOString().slice(0, 10));
+    expect(weiboDate('昨天')).toBeNull();
+    expect(cleanWeiboUrl(`${MOBILE_URL}?jumpfrom=weibocom&luicode=10000011`)).toBe(MOBILE_URL);
+    document.body.innerHTML = mobileFixture();
+    const outside = document.querySelector('.card-comment img');
+    // 底层取图函数只认图床/头像规则；评论区的排除由 scope 级过滤负责（上面用例已断言）。
+    expect(weiboImageUrl(outside!, 'https://m.weibo.cn/')).toBe(
+      'https://wx3.sinaimg.cn/orj/comment.jpg',
+    );
+    const avatar = document.querySelector('.m-img-box img[src*="tva1"]');
+    expect(weiboImageUrl(avatar!, 'https://m.weibo.cn/')).toBeNull();
+  });
+});
