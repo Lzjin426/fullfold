@@ -2222,6 +2222,9 @@ impl AppView {
         }
         let compact = pane_w < 780.0;
         let side_pad = if compact { 220.0 } else { 28.0 };
+        // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
+        // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
+        let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
 
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
@@ -2299,12 +2302,11 @@ impl AppView {
             .items_center()
             .overflow_hidden();
 
-        // 标题与元信息区（不随滚动丢弃层级，紧凑置顶）
+        // 标题与元信息区（不随滚动丢弃层级，紧凑置顶）；宽度与正文共用 pad_l/pad_r。
         let mut head_box = v_flex()
             .w_full()
-            .max_w(px(max_w))
-            .pl(px(side_pad))
-            .pr(px(28.))
+            .pl(px(pad_l))
+            .pr(px(pad_r))
             .pt(px(22.))
             .pb(px(12.))
             .gap(px(6.))
@@ -2417,8 +2419,7 @@ impl AppView {
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
             // 滚动条（TextView 内建）画在 TextView 自身右缘：列拉满面板让滚动条贴住
             // 阅读面板右缘；左右内边距保持正文排版宽度与居中列一致（内边距进 padding box，
-            // 不影响 inset_0 覆盖的滚动条槽位）。
-            let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
+            // 不影响 inset_0 覆盖的滚动条槽位）。内边距与标题区共用同一计算。
             let reader_view = div()
                 .flex_1()
                 .min_h(px(0.))
@@ -4209,6 +4210,8 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn reader_column_pads_preserve_centered_text_geometry() {
+        // 标题区与正文共用这对内边距（同一 reader_column_pads 调用）；
+        // 下面按「内容盒宽度 + 左缘」两个不变量断言其与旧居中 max_w 列逐点一致。
         // 面板宽于正文列：内边距吃掉两侧居中槽位后，排版宽度仍等于原先居中列。
         // 覆盖紧凑档（side_pad=220）与居中槽位叠加的组合，防止两段逻辑脱钩。
         for (pane, max_w, side_pad) in [
@@ -4226,6 +4229,8 @@ mod tests {
             );
             // 文字块与居中列位置一致：左内边距 = 居中偏移 + side_pad。
             assert!((l - ((pane - max_w) * 0.5 + side_pad)).abs() < 0.01);
+            // 两侧槽位等宽：标题与正文共用这对内边距后仍与原居中列对称。
+            assert!(((l - side_pad) - (r - 28.0)).abs() < 0.01);
         }
         // 面板窄于正文列：不加槽位，回到原左右内边距，排版宽度随面板收缩。
         let (l, r) = reader_column_pads(600.0, 740.0, 220.0);
