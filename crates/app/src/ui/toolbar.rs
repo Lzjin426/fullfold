@@ -189,7 +189,6 @@ impl AppView {
                     p.text_secondary,
                 ),
                 NavSel::Archived => (IconName::Archive, p.text_secondary),
-                NavSel::Favorites => (IconName::Star, rgb(0xF59E0B).into()),
                 NavSel::Highlighted => (IconName::Highlighter, p.accent),
                 NavSel::Uncategorized => (IconName::Folder, p.text_secondary),
                 NavSel::Untagged => (IconName::Tag, p.text_secondary),

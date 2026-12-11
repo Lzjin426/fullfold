@@ -1741,7 +1741,7 @@ impl AppView {
             );
         }
 
-        // ---------- 底部常驻快捷归类栏（标签 + 收藏夹） ----------
+        // ---------- 底部常驻快捷归类栏（标签 + 文件夹） ----------
         if let Some(item) = item_opt {
             outer = outer.child(self.render_reader_bottom_bar(&item, window, cx));
         }
@@ -2992,7 +2992,7 @@ impl AppView {
                         .p(px(8.))
                         .text_size(px(12.))
                         .text_color(p.text_tertiary)
-                        .child("暂无收藏夹，可在左侧栏新建"),
+                        .child("暂无文件夹，可在左侧栏新建"),
                 );
             } else {
                 for f in folders {

@@ -1242,12 +1242,6 @@ impl AppView {
             .unwrap_or(base);
         let placeholder_bg = mix(base, second, 0.25);
 
-        let fav_alpha = if item.favorite { 0.96 } else { hover };
-        let fav_color: Hsla = if item.favorite {
-            rgb(0xF59E0B).into()
-        } else {
-            white()
-        };
         let size_text = format!("{}×{}", item.width, item.height);
         let thumb = self.thumb_for(&id, 512);
         let drag_payload = self.make_drag_payload(&id, &item.title);
@@ -1385,31 +1379,6 @@ impl AppView {
                             inset: false,
                         }])
                         .child(icon_el(IconName::Check, 11., white())),
-                )
-            })
-            .when(fav_alpha > 0.01, |d| {
-                let fav_id = id.clone();
-                d.child(
-                    div()
-                        .id(format!("fav-{id}"))
-                        .absolute()
-                        .top(px(8.))
-                        .right(px(8.))
-                        .w(px(24.))
-                        .h(px(24.))
-                        .rounded(px(12.))
-                        .bg(p.badge)
-                        .opacity(fav_alpha)
-                        .occlude()
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon_el(IconName::Star, 12., fav_color))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.toggle_favorite_for(vec![fav_id.clone()], cx);
-                        })),
                 )
             })
             .when(hover > 0.02 && !is_article, |d| {
@@ -1597,9 +1566,6 @@ impl AppView {
                     .text_ellipsis()
                     .child(item.title.clone()),
             )
-            .when(item.favorite, |d| {
-                d.child(icon_el(IconName::Star, 13., rgb(0xF59E0B).into()))
-            })
             .child(
                 div()
                     .w(px(104.))

@@ -246,10 +246,8 @@ impl AppView {
         let total = self.items.len();
         let title = item.title.clone();
         let counter = format!("{} / {}", index + 1, total);
-        let id_fav = item.id.clone();
         let id_copy = item.id.clone();
         let id_reveal = item.id.clone();
-        let favorite = item.favorite;
 
         let back = self
             .detail_icon_button("detail:back", IconName::ChevronLeft, false, false, cx)
@@ -303,17 +301,6 @@ impl AppView {
                     ov.pan = point(px(0.), px(0.));
                 }
                 cx.notify();
-            }));
-        let fav_btn = self
-            .detail_icon_button(
-                "detail:fav",
-                IconName::Star,
-                favorite,
-                false,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.toggle_favorite_for(vec![id_fav.clone()], cx);
             }));
         let copy_btn = self
             .detail_icon_button("detail:copy", IconName::Copy, false, false, cx)
@@ -397,7 +384,6 @@ impl AppView {
             .child(actual_btn)
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(p.divider));
         center_tools = center_tools
-            .child(fav_btn)
             .child(copy_btn)
             .child(reveal_btn)
             .child(delete_btn);

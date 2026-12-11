@@ -2,7 +2,7 @@
 //! - 浏览器扩展：本地桥状态、6 位配对码、有效倒计时、一键复制/重新生成、打开扩展目录
 //! - 外观与通用：浅色 / 深色 / 跟随系统、默认打开空间、重置分栏宽度
 //! - 阅读器：字号、行距、版心宽度 + 即时排版预览
-//! - 连接：Quiet.md CLI 状态与默认导出偏好 + 当前 Fullfold 库目录与切换
+//! - 连接：Quiet.md CLI 状态与默认导出偏好 + 当前 Fullfold 库目录
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -1195,7 +1195,6 @@ impl AppView {
         let check_hover = self.hover_value("set:upd:check");
         let dl_hover = self.hover_value("set:upd:download");
         let reveal_hover = self.hover_value("set:upd:reveal");
-        let whatsnew_hover = self.hover_value("set:upd:whatsnew");
         let busy = matches!(state, UpdateState::Checking | UpdateState::Downloading(_));
 
         let green = if p.is_dark {
@@ -1272,6 +1271,105 @@ impl AppView {
                 .text_color(fg)
                 .child(label.to_string())
         };
+
+        // 版本历史：Quiet 式「每版一张卡」，点开才展开该版内容，由用户自行查看。
+        let mut version_cards = v_flex().gap(px(6.));
+        for release in crate::whats_new::RELEASES {
+            let expanded = self.version_history_open == Some(release.version);
+            let is_current = release.version == version;
+            version_cards = version_cards.child(
+                v_flex()
+                    .id(format!("set:ver:{}", release.version))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.divider)
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .id(format!("set:ver:toggle:{}", release.version))
+                            .h(px(40.))
+                            .px(px(10.))
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(p.hover))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child(format!("v{}", release.version)),
+                            )
+                            .when(is_current, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(99.))
+                                        .bg(p.accent_soft)
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.accent)
+                                        .child("当前版本"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(format!("{} 项更新", release.highlights.len())),
+                            )
+                            .child(icon_el(
+                                if expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                },
+                                13.,
+                                p.text_tertiary,
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.version_history_open =
+                                    if this.version_history_open == Some(release.version) {
+                                        None
+                                    } else {
+                                        Some(release.version)
+                                    };
+                                cx.notify();
+                            })),
+                    )
+                    .when(expanded, |d| {
+                        d.child(
+                            v_flex()
+                                .px(px(10.))
+                                .pb(px(10.))
+                                .pt(px(2.))
+                                .gap(px(7.))
+                                .children(release.highlights.iter().map(|highlight| {
+                                    v_flex()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_secondary)
+                                                .child(highlight.title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .line_height(relative(1.5))
+                                                .text_color(p.text_tertiary)
+                                                .child(highlight.detail),
+                                        )
+                                })),
+                        )
+                    }),
+            );
+        }
 
         v_flex()
             .rounded(px(crate::palette::RADIUS_CARD))
@@ -1461,46 +1559,26 @@ impl AppView {
             )
             .child(sep(&p))
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
+                v_flex()
+                    .gap(px(8.))
                     .child(
                         v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
-                                    .child("版本新变化"),
+                                    .child("版本历史"),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
-                                    .child(format!(
-                                        "在左侧栏底部重新查看 v{version} 的更新亮点，不另开弹窗"
-                                    )),
+                                    .child("每版一张卡，点开查看该版本更新内容"),
                             ),
                     )
-                    .child(
-                        small_button(
-                            "set:upd:whatsnew",
-                            "查看版本新变化",
-                            whatsnew_hover,
-                            false,
-                        )
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:upd:whatsnew", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.reveal_whats_new(cx);
-                        })),
-                    ),
+                    .child(version_cards),
             )
     }
 
@@ -2021,7 +2099,6 @@ impl AppView {
             .map(|r| r.display().to_string())
             .unwrap_or_else(|| "请选择或新建一个本地库目录".to_string());
         let open_lib_hover = self.hover_value("set:conn:open-lib");
-        let switch_lib_hover = self.hover_value("set:conn:switch-lib");
         let lib_root_click = lib_root.clone();
 
         // 名称/路径与操作按钮同一行，保持连接中心清爽。
@@ -2097,43 +2174,7 @@ impl AppView {
                                     }
                                 })),
                         )
-                    })
-                    .child(
-                        h_flex()
-                            .id("set:conn:switch-lib")
-                            .h(px(28.))
-                            .px(px(11.))
-                            .rounded(px(crate::palette::RADIUS_CONTROL))
-                            .bg(if switch_lib_hover > 0.01 {
-                                p.hover
-                            } else {
-                                p.raised
-                            })
-                            .border_1()
-                            .border_color(p.border)
-                            .items_center()
-                            .gap(px(5.))
-                            .cursor_pointer()
-                            .child(icon_el(IconName::Folders, 13., p.text_secondary))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(p.text)
-                                    .child("切换 / 新建库"),
-                            )
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target(
-                                    "set:conn:switch-lib",
-                                    if *h { 1. } else { 0. },
-                                );
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.close_settings();
-                                this.open_welcome(true);
-                                cx.notify();
-                            })),
-                    ),
+                    }),
             );
 
         // ---- AI 与命令行（第一波 fullfold-cli 的 cli_enabled 总开关） ----

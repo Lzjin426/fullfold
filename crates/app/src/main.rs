@@ -155,7 +155,6 @@ pub(crate) enum NavSel {
     Unread,
     Inbox,
     Archived,
-    Favorites,
     Highlighted,
     Uncategorized,
     Untagged,
@@ -175,7 +174,8 @@ impl NavSel {
             "unread" | "未读" => Some((NavSel::Unread, false, false)),
             "inbox" | "收件箱" => Some((NavSel::Inbox, false, false)),
             "archived" | "archive" | "归档" => Some((NavSel::Archived, false, false)),
-            "favorites" | "starred" | "星标" => Some((NavSel::Favorites, false, false)),
+            // 「收藏 / 星标」导航已从界面移除，旧配置安全回退到「全部」。
+            "favorites" | "starred" | "星标" => Some((NavSel::All, false, false)),
             "highlighted" | "标注" => Some((NavSel::Highlighted, false, false)),
             "unfiled" | "uncategorized" | "未分类" => Some((NavSel::All, true, false)),
             "untagged" | "未标签" | "未打标签" => Some((NavSel::All, false, true)),
@@ -222,7 +222,7 @@ pub struct NavSnap {
     untagged: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ThemePref {
     Light,
     Dark,
@@ -237,6 +237,29 @@ impl ThemePref {
             ThemePref::System => "system",
         }
     }
+
+    /// 侧栏主题钮的下一个目标档位：跳过与当前实际外观相同的档位。
+    ///
+    /// 深色系统下当前为「深色」时，下一档「跟随系统」仍是深色，旧循环会让
+    /// 第一次点击毫无视觉变化（Mac 用户实测「点两次才切换」）。这里保证每次
+    /// 点击都落到视觉上不同的档位；「跟随系统」仍可在设置里显式选择。
+    fn next_visible(self, dark_now: bool, system_dark: bool) -> ThemePref {
+        let order = [ThemePref::Light, ThemePref::Dark, ThemePref::System];
+        let start = order.iter().position(|pref| *pref == self).unwrap_or(0);
+        for step in 1..=order.len() {
+            let candidate = order[(start + step) % order.len()];
+            let candidate_dark = match candidate {
+                ThemePref::Light => false,
+                ThemePref::Dark => true,
+                ThemePref::System => system_dark,
+            };
+            if candidate_dark != dark_now {
+                return candidate;
+            }
+        }
+        order[(start + 1) % order.len()]
+    }
+
     fn from_str(s: &str) -> Self {
         match s {
             "dark" => ThemePref::Dark,
@@ -266,7 +289,7 @@ pub(crate) enum EditField {
 
 // ---------- 拖拽载荷与幽灵视图 ----------
 
-/// 库内素材拖拽载荷：单选或多选整组拖到侧栏文件夹 / 标签 / 收藏 / 回收站。
+/// 库内素材拖拽载荷：单选或多选整组拖到侧栏文件夹 / 标签 / 回收站。
 #[derive(Clone)]
 pub(crate) struct DragItems {
     pub ids: Vec<ItemId>,
@@ -859,6 +882,8 @@ pub(crate) struct AppView {
     pub whats_new_scroll: ScrollHandle,
     /// 更新卡是否已完成首帧高度测量（测量后补一帧，决定初始渐隐）。
     pub whats_new_measured: bool,
+    /// 设置「版本历史」里当前展开的版本卡；`None` 表示全部收起。
+    pub version_history_open: Option<&'static str>,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
     pub conn_quiet_open: bool,
     /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
@@ -1114,6 +1139,7 @@ impl AppView {
             whats_new_open: false,
             whats_new_scroll: ScrollHandle::new(),
             whats_new_measured: false,
+            version_history_open: None,
             conn_quiet_open: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
@@ -1228,30 +1254,6 @@ impl AppView {
             app.open_welcome(false);
         }
         app
-    }
-
-    /// 「设置 → 软件更新 → 查看版本新变化」：关设置、退出专注阅读、展开侧栏并重新唤出同一张卡片。
-    pub fn reveal_whats_new(&mut self, cx: &mut Context<Self>) {
-        self.close_settings();
-        self.context_menu = None;
-        self.popup = None;
-        let plan = whats_new::reveal_plan(self.clip_focus_mode, self.sidebar_collapsed);
-        let sidebar_changed = self.sidebar_collapsed != plan.sidebar_collapsed;
-        self.clip_focus_mode = plan.clip_focus_mode;
-        self.sidebar_collapsed = plan.sidebar_collapsed;
-        self.sidebar_spring.set(self.sidebar_w);
-        self.whats_new_scroll.set_offset(point(px(0.), px(0.)));
-        self.whats_new_measured = false;
-        self.whats_new_open = true;
-        let current = env!("CARGO_PKG_VERSION").to_string();
-        let version_changed = self.settings.last_seen_version.as_deref() != Some(current.as_str());
-        if version_changed {
-            self.settings.last_seen_version = Some(current);
-        }
-        if version_changed || sidebar_changed {
-            self.save_preferences();
-        }
-        cx.notify();
     }
 
     /// 收起侧栏底部更新卡片（本次会话内不再出现，版本已提前记入已读）。
@@ -2139,7 +2141,7 @@ impl AppView {
             }
             Msg::Patched { id, result } => match result {
                 Ok(item) => {
-                    // 同步更新单选详情、多选列表与画廊卡片（确保星标/标题立即同步）
+                    // 同步更新单选详情、多选列表与画廊卡片（确保标题立即同步）
                     if matches!(&self.sel_item, Some((cur, _, _)) if cur == &id) {
                         let exif = self.sel_item.as_ref().and_then(|(_, _, e)| e.clone());
                         self.sel_item = Some((id.clone(), item.clone(), exif));
@@ -2521,7 +2523,6 @@ impl AppView {
                 NavSel::Unread
                     | NavSel::Inbox
                     | NavSel::Archived
-                    | NavSel::Favorites
                     | NavSel::Highlighted
                     | NavSel::Uncategorized
                     | NavSel::Untagged
@@ -2708,7 +2709,7 @@ impl AppView {
             NavSel::Archived => status != ItemStatus::Archived,
             NavSel::Trash => false,
             NavSel::Inbox => status != ItemStatus::Inbox,
-            // 「全部 / 收藏 / 未读 / 文件夹 / 标签」等视图都排除已归档条目。
+            // 「全部 / 未读 / 文件夹 / 标签」等视图都排除已归档条目。
             _ => status == ItemStatus::Archived,
         };
         if leaves_view {
@@ -2745,54 +2746,6 @@ impl AppView {
                 self.undo_status = None;
                 self.show_notice(toast);
             }
-        }
-        cx.notify();
-    }
-
-    pub fn toggle_favorite_for(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
-        if ids.is_empty() {
-            return;
-        }
-        let all_fav = ids.iter().all(|id| {
-            self.items
-                .iter()
-                .find(|i| &i.id == id)
-                .map(|i| i.favorite)
-                .unwrap_or(false)
-        });
-        let next = !all_fav;
-        // 乐观更新本地视图星标
-        {
-            let list = Rc::make_mut(&mut self.items);
-            for it in list.iter_mut() {
-                if ids.contains(&it.id) {
-                    it.favorite = next;
-                }
-            }
-        }
-        if let Some((cur_id, cur_item, _)) = &mut self.sel_item {
-            if ids.contains(cur_id) {
-                cur_item.favorite = next;
-            }
-        }
-        if let Some(clip) = &mut self.clip_reader {
-            if let Some(it) = &mut clip.item {
-                if ids.contains(&it.id) {
-                    it.favorite = next;
-                }
-            }
-        }
-        let patch = Patch {
-            favorite: Some(next),
-            ..Default::default()
-        };
-        if ids.len() == 1 {
-            self.bg.send(Job::Patch {
-                id: ids[0].clone(),
-                patch,
-            });
-        } else {
-            self.bg.send(Job::PatchMany { ids, patch });
         }
         cx.notify();
     }
@@ -2972,7 +2925,6 @@ impl AppView {
             NavSel::Unread => filter.unread = true,
             NavSel::Inbox => filter.inbox = true,
             NavSel::Archived => filter.archived = true,
-            NavSel::Favorites => filter.favorite = true,
             NavSel::Highlighted => filter.has_highlights = true,
             NavSel::Uncategorized => filter.uncategorized = true,
             NavSel::Untagged => filter.untagged = true,
@@ -3829,7 +3781,6 @@ impl AppView {
             NavSel::Unread => "未读".into(),
             NavSel::Inbox => "收件箱".into(),
             NavSel::Archived => "归档".into(),
-            NavSel::Favorites => "星标".into(),
             NavSel::Highlighted => "标注".into(),
             NavSel::Uncategorized => "未分类".into(),
             NavSel::Untagged => "未标签".into(),
@@ -4335,11 +4286,13 @@ impl AppView {
     }
 
     pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
-        let next = match self.theme_pref {
-            ThemePref::Light => ThemePref::Dark,
-            ThemePref::Dark => ThemePref::System,
-            ThemePref::System => ThemePref::Light,
-        };
+        let system_dark = !matches!(
+            cx.window_appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let next = self
+            .theme_pref
+            .next_visible(self.palette.is_dark, system_dark);
         self.set_theme_pref(next, cx);
     }
 
@@ -5163,14 +5116,7 @@ impl AppView {
                         "left" => self.preview_step(-1, cx),
                         "right" => self.preview_step(1, cx),
                         "f" if !cmd => {
-                            if let Some(id) = self
-                                .overlay
-                                .as_ref()
-                                .and_then(|ov| self.items.get(ov.index))
-                                .map(|i| i.id.clone())
-                            {
-                                self.toggle_favorite_for(vec![id], cx);
-                            }
+                            // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
                         }
                         "c" if cmd => {
                             if let Some(id) = self
@@ -5217,14 +5163,7 @@ impl AppView {
                             }
                         }
                         "f" if !cmd => {
-                            if let Some(id) = self
-                                .overlay
-                                .as_ref()
-                                .and_then(|ov| self.items.get(ov.index))
-                                .map(|i| i.id.clone())
-                            {
-                                self.toggle_favorite_for(vec![id], cx);
-                            }
+                            // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
                         }
                         "c" if cmd => {
                             if let Some(id) = self
@@ -5471,14 +5410,6 @@ impl AppView {
                     self.search_open = true;
                     let fh = self.search.read(cx).focus_handle(cx);
                     fh.focus(window, cx);
-                }
-            }
-            "f" if !cmd => {
-                // 剪藏下阅读区可能开着文章而选区为空：先与阅读栏对齐再切星标。
-                self.sync_clip_selection_with_reader();
-                if !self.selection.is_empty() {
-                    let ids = self.selection.clone();
-                    self.toggle_favorite_for(ids, cx);
                 }
             }
             "e" if !cmd && !mods.alt && !mods.shift => {
@@ -6378,5 +6309,58 @@ mod nav_legacy_tests {
         assert!(matches!(nav, NavSel::Inbox));
         assert!(!uncategorized && !untagged);
         assert!(NavSel::from_saved_label("no-such-nav").is_none());
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::ThemePref;
+
+    fn resolved(pref: ThemePref, system_dark: bool) -> bool {
+        match pref {
+            ThemePref::Light => false,
+            ThemePref::Dark => true,
+            ThemePref::System => system_dark,
+        }
+    }
+
+    #[test]
+    fn cycle_skips_system_step_when_it_looks_identical() {
+        // 深色系统 + 深色：下一档 System 仍是深色，必须直接切到 Light。
+        assert_eq!(ThemePref::Dark.next_visible(true, true), ThemePref::Light);
+        // 浅色系统 + 深色：System 变成浅色，正是可见的一次切换。
+        assert_eq!(
+            ThemePref::Dark.next_visible(true, false),
+            ThemePref::System
+        );
+        assert_eq!(ThemePref::System.next_visible(true, true), ThemePref::Light);
+        assert_eq!(
+            ThemePref::System.next_visible(false, false),
+            ThemePref::Dark
+        );
+        assert_eq!(ThemePref::Light.next_visible(false, true), ThemePref::Dark);
+        assert_eq!(ThemePref::Light.next_visible(false, false), ThemePref::Dark);
+    }
+
+    #[test]
+    fn every_single_click_changes_appearance() {
+        for (current, dark_now) in [
+            (ThemePref::Light, false),
+            (ThemePref::Dark, true),
+            (ThemePref::System, false),
+            (ThemePref::System, true),
+        ] {
+            for system_dark in [false, true] {
+                if resolved(current, system_dark) != dark_now {
+                    continue;
+                }
+                let next = current.next_visible(dark_now, system_dark);
+                assert_ne!(
+                    resolved(next, system_dark),
+                    dark_now,
+                    "{current:?}（system_dark={system_dark}）一次点击必须产生可见变化"
+                );
+            }
+        }
     }
 }

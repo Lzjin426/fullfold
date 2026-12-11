@@ -83,21 +83,6 @@ pub fn release_for(version: &str) -> Option<&'static Release> {
     RELEASES.iter().find(|release| release.version == version)
 }
 
-/// 手动唤出更新卡时的侧栏目标状态：专注阅读与收起状态都必须让位。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RevealPlan {
-    pub clip_focus_mode: bool,
-    pub sidebar_collapsed: bool,
-}
-
-/// 唤出更新卡时强制退出专注阅读并展开侧栏，保证卡片真的看得见。
-pub fn reveal_plan(_clip_focus_mode: bool, _sidebar_collapsed: bool) -> RevealPlan {
-    RevealPlan {
-        clip_focus_mode: false,
-        sidebar_collapsed: false,
-    }
-}
-
 /// 全新安装：既没有历史库，也没有上次打开的库路径。
 ///
 /// 只看 `recent` 会把「上次库路径失效、重新选库」的老用户误判成新装，
@@ -193,14 +178,6 @@ mod tests {
             !is_fresh_install(true, Some("C:\\Users\\a\\Library")),
             "上次库路径还在时，重选库不能被当成新装"
         );
-    }
-
-    #[test]
-    fn focus_mode_reveal_restores_sidebar() {
-        let plan = reveal_plan(true, true);
-        assert!(!plan.clip_focus_mode, "专注阅读必须退出，否则侧栏宽度为 0");
-        assert!(!plan.sidebar_collapsed, "收起状态必须展开");
-        assert_eq!(reveal_plan(false, false), plan);
     }
 
     #[test]

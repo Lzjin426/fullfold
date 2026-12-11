@@ -76,11 +76,6 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
                 alt: &[],
             },
             ShortcutItem {
-                label: "切换星标",
-                keys: &[k("F")],
-                alt: &[],
-            },
-            ShortcutItem {
                 label: "移入回收站",
                 keys: &[k("Del")],
                 alt: &[],

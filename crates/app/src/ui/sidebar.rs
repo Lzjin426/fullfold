@@ -371,8 +371,6 @@ impl AppView {
             let fg = if selected { p.text } else { row_text_default };
             let icon_fg = if selected {
                 p.text
-            } else if target == NavSel::Favorites {
-                rgb(0xF59E0B).into()
             } else {
                 p.text_secondary
             };
@@ -380,7 +378,6 @@ impl AppView {
                 NavSel::Unread => Some(self.counts.unread),
                 NavSel::Inbox => Some(self.counts.inbox),
                 NavSel::All => Some(self.counts.all),
-                NavSel::Favorites => Some(self.counts.favorite),
                 NavSel::Highlighted => Some(self.counts.highlighted),
                 NavSel::Uncategorized => Some(self.counts.uncategorized),
                 NavSel::Archived => Some(self.counts.archived),
@@ -1003,9 +1000,15 @@ impl AppView {
                                         this.set_hover_target("nav:theme", if *h { 1. } else { 0. });
                                         cx.notify();
                                     }))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.cycle_theme(cx);
-                                    })),
+                                    // macOS 把「激活非前台窗口」的首次点击标记为聚焦点击
+                                    // （first_mouse），按 down 立即处理，避免等待 click 配对时
+                                    // 因窗口激活触发的重绘而丢掉这一次切换。
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            this.cycle_theme(cx);
+                                        }),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1048,7 +1051,6 @@ impl AppView {
             .map(|release| release.version)
             .unwrap_or(env!("CARGO_PKG_VERSION"));
         let close_hover = self.hover_value("whatsnew:close");
-        let link_hover = self.hover_value("whatsnew:link");
         // 最高占侧栏 46%，长清单在卡内滚动，导航区自动让出高度。
         let max_h = (self.viewport_h * 0.46).clamp(190.0, 340.0);
         let scroll = self.whats_new_scroll.clone();
@@ -1138,7 +1140,7 @@ impl AppView {
                     .text_size(px(11.))
                     .line_height(relative(1.5))
                     .text_color(p.text_tertiary)
-                    .child("这一版还没有整理更新亮点，可以去完整历史里看看。"),
+                    .child("这一版还没有整理更新亮点。"),
             );
         }
 
@@ -1203,29 +1205,6 @@ impl AppView {
                     ),
             )
             .child(body)
-            .child(
-                div()
-                    .id("whatsnew:link")
-                    .flex_shrink_0()
-                    .pt(px(2.))
-                    .text_size(px(11.))
-                    .text_color(if link_hover > 0.01 {
-                        p.accent
-                    } else {
-                        p.text_tertiary
-                    })
-                    .cursor_pointer()
-                    .child("查看完整历史 ↗")
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("whatsnew:link", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.bg
-                            .send(Job::OpenUrl(crate::whats_new::RELEASES_URL.to_string()));
-                        cx.notify();
-                    })),
-            )
     }
 }
 

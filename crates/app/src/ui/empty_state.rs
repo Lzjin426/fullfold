@@ -67,7 +67,7 @@ pub enum EmptyScene {
     EmptyArchive,
     /// 加载 / 扫描失败
     LoadError,
-    /// 其余视图（未读、收藏等）
+    /// 其余视图（未读等）
     Generic,
 }
 
@@ -86,7 +86,7 @@ pub struct EmptyContext<'a> {
 /// 场景判定纯函数。
 ///
 /// 优先顺序：错误态 → 搜索/筛选 → 回收站 → 文件夹 → 标签 → 归档 → 首次空库 →
-/// 收件箱 → 兜底。首次空库只在对“全部/未读/收藏”等通用导航成立，
+/// 收件箱 → 兜底。首次空库只在对“全部/未读”等通用导航成立，
 /// 避免在回收站里给出导入引导。
 pub fn classify_empty_state(ctx: &EmptyContext<'_>) -> EmptyScene {
     if ctx.load_error.is_some() {
@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn generic_nav_falls_back() {
-        let c = ctx(&NavSel::Favorites, 10, "", 0, None);
+        let c = ctx(&NavSel::Unread, 10, "", 0, None);
         assert_eq!(classify_empty_state(&c), EmptyScene::Generic);
     }
 

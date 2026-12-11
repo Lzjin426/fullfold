@@ -2,10 +2,10 @@
 //!
 //! - 两个空间都是右侧正常分栏：展开时挤开主内容区，绝不悬浮遮挡。
 //! - 单选：预览图、圆角一体式色带（左键复制 HEX / 右键搜相似色）、快捷输出条（复制/Finder/外部打开/导出）、
-//!   标题与收藏、真正多行自动增高备注、标签与树形文件夹（点主体跳转筛选、点 × 移除归属，绝不误删）、
+//!   标题、真正多行自动增高备注、标签与树形文件夹（点主体跳转筛选、点 × 移除归属，绝不误删）、
 //!   可编辑/可打开来源链接、极淡圆角属性卡片、EXIF 折叠。
 //!   文章条目不显示图库专属色带，也没有封面时不再渲染空灰框。
-//! - 多选：真实缩略图叠卡、总体积统计、批量收藏/复制/导出/删除、原子批量标签与文件夹归属。
+//! - 多选：真实缩略图叠卡、总体积统计、批量复制/导出/删除、原子批量标签与文件夹归属。
 //! - 统一弹窗创建/重命名/删除确认方法。
 
 use crate::api::{Folder, ItemStatus, Patch};
@@ -195,7 +195,6 @@ impl AppView {
                         ),
                 );
             } else {
-                let ids_fav = self.selection.clone();
                 let ids_copy = self.selection.clone();
                 let ids_exp = self.selection.clone();
                 let ids_del = self.selection.clone();
@@ -207,16 +206,6 @@ impl AppView {
                     .child(
                         h_flex()
                             .gap(px(6.))
-                            .child(
-                                self.insp_action_btn("multi:fav", IconName::Star, "收藏", false)
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("multi:fav", if *h { 1. } else { 0. });
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.toggle_favorite_for(ids_fav.clone(), cx);
-                                    })),
-                            )
                             .child(
                                 self.insp_action_btn("multi:copy", IconName::Copy, "复制", false)
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -533,12 +522,8 @@ impl AppView {
             col = col.child(pal_block);
         }
 
-        // 标题 + 收藏星标
+        // 标题（点击就地编辑）
         {
-            let fav = item.favorite;
-            let fav_key = "insp:fav";
-            let fav_hover = self.hover_value(fav_key);
-            let fav_id = item.id.clone();
             let title_block = if matches!(
                 self.editing.as_ref().map(|e| e.field),
                 Some(EditField::Title)
@@ -572,36 +557,7 @@ impl AppView {
                 h_flex()
                     .gap(px(8.))
                     .items_start()
-                    .child(title_block)
-                    .child(
-                        div()
-                            .id(fav_key)
-                            .w(px(26.))
-                            .h(px(26.))
-                            .rounded(px(7.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(alpha_mul(p.hover, fav_hover))
-                            .child(icon_el(
-                                IconName::Star,
-                                15.,
-                                if fav {
-                                    rgb(0xF59E0B).into()
-                                } else {
-                                    p.text_tertiary
-                                },
-                            ))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("insp:fav", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.toggle_favorite_for(vec![fav_id.clone()], cx);
-                            })),
-                    ),
+                    .child(title_block),
             );
         }
 
@@ -758,7 +714,7 @@ impl AppView {
             info_card = info_card
                 .child(self.detail_row("划词标注", format!("{} 条", item.highlights.len())))
                 .child(self.detail_row("正文大小", fmt_size(item.bytes)))
-                .child(self.detail_row("收藏于", fmt_datetime_cn(item.added_at)));
+                .child(self.detail_row("添加于", fmt_datetime_cn(item.added_at)));
             if !item.failed_images.is_empty() {
                 info_card = info_card.child(self.detail_row(
                     "未本地化图",

@@ -506,7 +506,6 @@ fn nav_name(nav: &crate::NavSel) -> &'static str {
         crate::NavSel::Unread => "unread",
         crate::NavSel::Inbox => "inbox",
         crate::NavSel::Archived => "archived",
-        crate::NavSel::Favorites => "favorites",
         crate::NavSel::Highlighted => "highlighted",
         crate::NavSel::Uncategorized => "uncategorized",
         crate::NavSel::Untagged => "untagged",
