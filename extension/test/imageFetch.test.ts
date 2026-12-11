@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  enrichPayloadWithImageBytes,
+  fetchPreviewThumbnails,
   shouldTranscodeImage,
   sniffImageFormat,
   transcodeImageBlob,
 } from '../src/lib/imageFetch';
+import type { CapturePayload } from '../src/lib/types';
 
 /** 构造最小 ISOBMFF 文件头：size + 'ftyp' + major brand。 */
 function ftypBytes(brand: string, compatible: string[] = []): Uint8Array<ArrayBuffer> {
@@ -73,5 +76,88 @@ describe('imageFetch AVIF 转码', () => {
         },
       }),
     ).toBeNull();
+  });
+});
+
+describe('DNR Referer 规则并发隔离', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('缩略图预览与保存期图片本地化并发安装规则时不共享 ID、不互相清除', async () => {
+    const hostById = new Map<number, string>();
+    const conflicts: number[] = [];
+    const chromeStub = {
+      declarativeNetRequest: {
+        RuleActionType: { MODIFY_HEADERS: 'modifyHeaders' },
+        HeaderOperation: { SET: 'set' },
+        ResourceType: {
+          XMLHTTPREQUEST: 'xmlhttprequest',
+          IMAGE: 'image',
+          OTHER: 'other',
+        },
+        updateSessionRules: async (opts: {
+          removeRuleIds?: number[];
+          addRules?: Array<{ id: number; condition: { requestDomains: string[] } }>;
+        }) => {
+          for (const id of opts.removeRuleIds ?? []) hostById.delete(id);
+          for (const rule of opts.addRules ?? []) {
+            const host = rule.condition.requestDomains[0];
+            const existing = hostById.get(rule.id);
+            if (existing && existing !== host) conflicts.push(rule.id);
+            hostById.set(rule.id, host);
+          }
+        },
+      },
+    };
+    vi.stubGlobal('chrome', chromeStub);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fakeFetch = async () => {
+      await gate;
+      return new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    };
+
+    const previews = fetchPreviewThumbnails(
+      ['https://preview.example.com/thumb.jpg'],
+      'https://page.example.com/post',
+      { fetch: fakeFetch, createObjectUrl: () => 'blob:preview-thumb' },
+    );
+    const payload: CapturePayload = {
+      kind: 'images',
+      source: {
+        url: 'https://page.example.com/post',
+        title: '并发规则测试',
+        site: 'page.example.com',
+        author: null,
+        published_at: null,
+        excerpt: null,
+      },
+      images: [
+        {
+          url: 'https://capture.example.com/real.jpg',
+          alt: '',
+          caption: '',
+          width: 1,
+          height: 1,
+          role: 'cover',
+        },
+      ],
+    };
+    const capture = enrichPayloadWithImageBytes(payload, 'https://page.example.com/post');
+
+    await vi.waitFor(() => expect(hostById.size).toBeGreaterThanOrEqual(2), { timeout: 4000 });
+    release();
+    await Promise.all([previews, capture]);
+
+    expect(conflicts, '两个在途安装不能复用同一个规则 ID').toEqual([]);
+    // 各自清除后不应残留规则。
+    expect(hostById.size).toBe(0);
   });
 });

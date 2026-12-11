@@ -4,7 +4,23 @@ const MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_TOTAL_BASE64_BYTES = 36 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
 const CONCURRENCY = 4;
-const DNR_RULE_BASE_ID = 47800;
+/**
+ * 会话规则 ID 分配器：预览缩略图与保存期图片本地化会并发安装 Referer 规则，
+ * 固定 `47800 + idx` 会让双方规则互相覆盖，并在先结束的一方 finally 里被误删。
+ * 这里给每次安装分配全局唯一 ID，清除时只影响自己的规则。
+ */
+const DNR_RULE_ID_MIN = 100_000;
+const DNR_RULE_ID_SPAN = 1_000_000;
+let nextDnrRuleId = DNR_RULE_ID_MIN;
+
+function allocateDnrRuleIds(count: number): number[] {
+  const ids: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    ids.push(nextDnrRuleId);
+    nextDnrRuleId = DNR_RULE_ID_MIN + ((nextDnrRuleId - DNR_RULE_ID_MIN + 1) % DNR_RULE_ID_SPAN);
+  }
+  return ids;
+}
 /** 常驻会话规则段：仅供扩展自身（tabIds [-1]）预览 B 站/小红书图床，绝不碰普通网页。 */
 export const PREVIEW_RULE_BASE_ID = 47900;
 export const PREVIEW_RULE_MAX_ID = 47949;
@@ -232,12 +248,11 @@ async function installRefererRules(
   if (hostReferer.size === 0) return [];
 
   const rules: chrome.declarativeNetRequest.Rule[] = [];
-  const ruleIds: number[] = [];
+  const ruleIds = allocateDnrRuleIds(hostReferer.size);
   let idx = 0;
   for (const [host, referer] of hostReferer.entries()) {
-    const id = DNR_RULE_BASE_ID + idx;
+    const id = ruleIds[idx];
     idx += 1;
-    ruleIds.push(id);
     rules.push({
       id,
       priority: 1,
