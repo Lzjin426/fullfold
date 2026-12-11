@@ -1,0 +1,146 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest';
+import { pinterestFallbackUrls } from '../src/lib/imageFetch';
+import { findAdapter } from '../src/lib/sites/registry';
+import {
+  cleanPinterestUrl,
+  parsePinterestContent,
+  pinterestPageKind,
+  pinterestPinId,
+  pinterestSiteAdapter,
+  upgradePinterestImageUrl,
+} from '../src/lib/sites/pinterest';
+
+const PIN_URL = 'https://www.pinterest.com/pin/123456789012345678/';
+const BOARD_URL = 'https://www.pinterest.com/alice/home-decor/';
+
+/** pin 详情：主图 236x、头像 75x75_RS、og:image 兜底。 */
+function pinFixture(): string {
+  return `
+    <head>
+      <meta property="og:image" content="https://i.pinimg.com/236x/aa/bb/cc/og-image.jpg">
+      <meta property="og:title" content="北欧风客厅灵感">
+      <meta property="og:description" content="来自页面的描述文本">
+    </head>
+    <body>
+      <h1>北欧风客厅灵感</h1>
+      <div data-testid="pin-closeup">
+        <div data-testid="pin-closeup-image">
+          <img src="https://i.pinimg.com/236x/ab/cd/ef/abcdef123456.jpg" alt="客厅">
+        </div>
+      </div>
+      <div data-testid="truncated-description">暖色木质与浅灰布艺的组合。</div>
+      <div data-testid="creator-profile-name">Alice</div>
+      <img src="https://i.pinimg.com/75x75_RS/aa/bb/cc/avatar.jpg" alt="头像">
+      <div data-testid="related-pins">
+        <img src="https://i.pinimg.com/474x/11/22/33/related.jpg">
+      </div>
+    </body>`;
+}
+
+/** 图板页：网格里多张 pin 缩略图 + 重复 + 头像。 */
+function boardFixture(): string {
+  return `
+    <h1>家居装饰</h1>
+    <div data-testid="grid">
+      <div data-testid="pin"><img src="https://i.pinimg.com/474x/aa/11/22/pin1.jpg"></div>
+      <div data-testid="pin"><img src="https://i.pinimg.com/564x/bb/33/44/pin2.jpg"></div>
+      <div data-testid="pin"><img src="https://i.pinimg.com/236x/aa/11/22/pin1.jpg"></div>
+      <div data-testid="pin"><img src="https://i.pinimg.com/75x75_RS/cc/55/66/user-avatar.jpg"></div>
+    </div>`;
+}
+
+describe('Pinterest 适配', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  it('只接管 pin 详情与图板页，保留路径与地区域名规则', () => {
+    expect(pinterestPageKind(PIN_URL)).toBe('pin');
+    expect(pinterestPageKind(BOARD_URL)).toBe('board');
+    expect(pinterestPageKind('https://www.pinterest.co.uk/alice/board/')).toBe('board');
+    expect(pinterestPageKind('https://www.pinterest.com/search/pins/')).toBeNull();
+    expect(pinterestPageKind('https://www.pinterest.com/ideas/')).toBeNull();
+    expect(pinterestPageKind('https://www.pinterest.com/alice/')).toBeNull();
+    expect(findAdapter(PIN_URL)?.id).toBe('pinterest');
+    expect(findAdapter(BOARD_URL)?.id).toBe('pinterest');
+    expect(findAdapter('https://www.pinterest.com/alice/')).toBeNull();
+    expect(findAdapter('https://evil-pinterest.com/pin/1/')).toBeNull();
+    expect(pinterestPinId(PIN_URL)).toBe('123456789012345678');
+  });
+
+  it('pinimg 升级到 originals；头像与 75x75 小图不进清单', () => {
+    expect(upgradePinterestImageUrl('https://i.pinimg.com/236x/ab/cd/ef/a.jpg')).toBe(
+      'https://i.pinimg.com/originals/ab/cd/ef/a.jpg',
+    );
+    expect(upgradePinterestImageUrl('https://i.pinimg.com/736x/ab/cd/ef/a.jpg')).toBe(
+      'https://i.pinimg.com/originals/ab/cd/ef/a.jpg',
+    );
+    expect(upgradePinterestImageUrl('//i.pinimg.com/originals/ab/cd/ef/a.jpg')).toBe(
+      'https://i.pinimg.com/originals/ab/cd/ef/a.jpg',
+    );
+    expect(upgradePinterestImageUrl('https://cdn.example.com/236x/a.jpg')).toBe(
+      'https://cdn.example.com/236x/a.jpg',
+    );
+    // 原图失败时桥抓取层退回 736x，单图 12MB / 总 36MB 预算不变
+    expect(pinterestFallbackUrls('https://i.pinimg.com/originals/ab/cd/ef/a.jpg')).toEqual([
+      'https://i.pinimg.com/736x/ab/cd/ef/a.jpg',
+    ]);
+    expect(pinterestFallbackUrls('https://i.pinimg.com/736x/ab/cd/ef/a.jpg')).toEqual([]);
+    expect(pinterestFallbackUrls('https://cdn.example.com/originals/a.jpg')).toEqual([]);
+  });
+
+  it('pin 页：主图/og 图升级原图，头像与无关推荐图不混入', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = pinFixture();
+    const content = parsePinterestContent(document, PIN_URL);
+    expect(content?.title).toBe('北欧风客厅灵感');
+    expect(content?.description).toBe('暖色木质与浅灰布艺的组合。');
+    expect(content?.author).toBe('Alice');
+    expect(content?.images[0]).toBe('https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg');
+    expect(content?.images).not.toContain('https://i.pinimg.com/originals/aa/bb/cc/avatar.jpg');
+    expect(content?.images.every((url) => !url.includes('75x75'))).toBe(true);
+
+    const result = await pinterestSiteAdapter.extractArticle(document, window, PIN_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.cover).toBe('https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg');
+    expect(result.article.markdown).toContain('暖色木质与浅灰布艺的组合。');
+    // 旧行为：236x 缩略图直接入库；新行为必须升级 originals
+    expect(result.article.markdown).not.toContain('236x');
+    expect(result.article.snapshotHtml).toContain(
+      'https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg',
+    );
+    expect(result.article.snapshotHtml).not.toContain('avatar.jpg');
+  });
+
+  it('图板页：按网格顺序收齐 pin 原图并去重', async () => {
+    document.body.innerHTML = boardFixture();
+    const content = parsePinterestContent(document, BOARD_URL);
+    expect(content?.kind).toBe('board');
+    expect(content?.images).toEqual([
+      'https://i.pinimg.com/originals/aa/11/22/pin1.jpg',
+      'https://i.pinimg.com/originals/bb/33/44/pin2.jpg',
+    ]);
+    expect(content?.title).toBe('家居装饰');
+    const collected = await pinterestSiteAdapter.collectImages?.(document, window, BOARD_URL, {});
+    expect(collected?.images.map((img) => img.url)).toEqual(content?.images);
+    const probe = pinterestSiteAdapter.probe(document, BOARD_URL);
+    expect(probe?.badgeText).toContain('2 张');
+    const result = await pinterestSiteAdapter.extractArticle(document, window, BOARD_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).toContain('https://i.pinimg.com/originals/aa/11/22/pin1.jpg');
+    expect(result.article.markdown).toContain('https://i.pinimg.com/originals/bb/33/44/pin2.jpg');
+    expect(result.article.snapshotHtml).toContain('https://i.pinimg.com/originals/bb/33/44/pin2.jpg');
+    expect(cleanPinterestUrl(`${PIN_URL}?nic=1`)).toBe(PIN_URL);
+  });
+
+  it('登录墙 / 空页面返回明确失败而不是空载荷', async () => {
+    const empty = await pinterestSiteAdapter.extractArticle(document, window, PIN_URL, {});
+    expect(empty.ok).toBe(false);
+    const probe = pinterestSiteAdapter.probe(document, PIN_URL);
+    expect(probe?.description).toContain('等待页面加载');
+  });
+});

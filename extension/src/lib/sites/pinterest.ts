@@ -1,0 +1,334 @@
+/**
+ * Pinterest 专项适配：pin 详情页与图板（board）页。
+ *
+ * - 图片统一升级到 pinimg 的 `/originals/` 原图（236x / 474x / 736x 等尺寸目录替换）；
+ * - 视觉库主力来源：图板页按网格顺序收齐全部 pin 图，pin 页取大图与描述；
+ * - 原图超过单图 12MB 或未生成时由桥抓取层退回 736x（`pinterestFallbackUrls`），
+ *   单图 12MB / 总 36MB 预算不变；
+ * - 头像（/avatars/）与 75×75 图标不进清单；输出 Markdown + 可离线打开的快照。
+ */
+import type { ArticleExtraction, ExtractedArticle } from '../article';
+import type { CollectedPageImage } from '../collect';
+import { attachSiteSnapshot } from './socialSnapshot';
+import { buildPinterestSnapshotDocument } from './pinterestSnapshot';
+import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
+
+export type PinterestPageKind = 'pin' | 'board';
+
+/** 保留路径段：这些不是用户名/图板名，不能当 board 页接管。 */
+const RESERVED_SEGMENTS = new Set([
+  'pin',
+  'ideas',
+  'search',
+  'explore',
+  'settings',
+  'business',
+  'today',
+  'following',
+  'categories',
+  'topics',
+  'resource',
+  'login',
+  'signup',
+  'password',
+  'notifications',
+  'messages',
+  'news',
+  'reports',
+  'jobs',
+  'about',
+  'v3',
+  'csrf',
+  '_',
+  '_saved',
+  'pins',
+  'followers',
+]);
+
+export function isPinterestHost(host: string): boolean {
+  const value = host.toLowerCase();
+  return (
+    value === 'pinterest.com' ||
+    /(^|\.)pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?$/.test(value)
+  );
+}
+
+export function isPinterestUrl(url: string): boolean {
+  try {
+    return isPinterestHost(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function pinterestPageKind(url: string): PinterestPageKind | null {
+  try {
+    const u = new URL(url);
+    if (!isPinterestHost(u.hostname)) return null;
+    if (/^\/pin\/\d+/.test(u.pathname)) return 'pin';
+    const segments = u.pathname.split('/').filter(Boolean);
+    if (segments.length === 2) {
+      const user = (segments[0] ?? '').toLowerCase();
+      const board = (segments[1] ?? '').toLowerCase();
+      if (!RESERVED_SEGMENTS.has(user) && !RESERVED_SEGMENTS.has(board)) return 'board';
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function pinterestPinId(url: string): string | null {
+  const match = url.match(/\/pin\/(\d+)/);
+  return match ? match[1] ?? null : null;
+}
+
+/** 缩略尺寸目录：236x / 474x / 736x / 75x75_RS 等；替换为 originals。 */
+const PIN_SIZE_DIR_RE = /^(?:\d+x\d*(?:_RS)?|\d+x)$/i;
+
+export function upgradePinterestImageUrl(raw: string): string {
+  try {
+    const normalized = raw.startsWith('//') ? `https:${raw}` : raw;
+    const u = new URL(normalized);
+    if (!/(^|\.)pinimg\.com$/i.test(u.hostname)) return u.href;
+    u.protocol = 'https:';
+    const parts = u.pathname.split('/');
+    if (parts.length >= 3 && PIN_SIZE_DIR_RE.test(parts[1] ?? '')) {
+      parts[1] = 'originals';
+      u.pathname = parts.join('/');
+    }
+    return u.href;
+  } catch {
+    return raw;
+  }
+}
+
+function isPinterestJunkUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (!/(^|\.)pinimg\.com$/i.test(u.hostname)) return true;
+    // 头像（/avatars/）与 75×75 小图（_RS 图标）不是 pin 素材。
+    if (/\/avatars?\//i.test(u.pathname)) return true;
+    if (/^\/75x75(?:_RS)?\//i.test(u.pathname)) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function textOf(el: Element | null): string {
+  return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function metaContent(doc: Document, selector: string): string {
+  return (doc.querySelector(selector)?.getAttribute('content') ?? '').trim();
+}
+
+function absoluteUrl(raw: string, base: string): string {
+  const value = raw.trim();
+  if (!value) return value;
+  if (/^(data:|blob:|javascript:)/i.test(value)) return value;
+  try {
+    return new URL(value, base).href;
+  } catch {
+    return value;
+  }
+}
+
+/** 单张 pin 图的真实地址：src / srcset 首选，升级 originals；垃圾图返回 null。 */
+function pinImageUrl(img: Element, base: string): string | null {
+  const candidates = [
+    img.getAttribute('src'),
+    img.getAttribute('data-src'),
+  ];
+  const srcset = img.getAttribute('srcset');
+  if (srcset) {
+    for (const part of srcset.split(',')) {
+      const url = part.trim().split(/\s+/)[0];
+      if (url) candidates.push(url);
+    }
+  }
+  for (const raw of candidates) {
+    const value = (raw ?? '').trim();
+    if (!value || /^(data:|blob:)/i.test(value)) continue;
+    const resolved = absoluteUrl(value, base);
+    if (isPinterestJunkUrl(resolved)) continue;
+    return upgradePinterestImageUrl(resolved);
+  }
+  return null;
+}
+
+export interface PinterestContent {
+  kind: PinterestPageKind;
+  title: string;
+  description: string;
+  author: string | null;
+  images: string[];
+  pinId: string | null;
+}
+
+/** pin 页：大图 + 描述 + 作者；图板页：网格里的全部 pin 图（按 DOM 顺序）。 */
+export function parsePinterestContent(doc: Document, pageUrl: string): PinterestContent | null {
+  const kind = pinterestPageKind(pageUrl);
+  if (!kind) return null;
+  const base = doc.baseURI || pageUrl;
+  const images: string[] = [];
+  const pushImage = (img: Element): void => {
+    const url = pinImageUrl(img, base);
+    if (url && !images.includes(url)) images.push(url);
+  };
+  if (kind === 'pin') {
+    // 主图容器优先，其次 og:image，最后整页扫描。
+    for (const img of Array.from(
+      doc.querySelectorAll(
+        '[data-testid="pin-closeup-image"] img, [data-testid="closeup-image"] img, [data-testid="pin-closeup"] img',
+      ),
+    )) {
+      pushImage(img);
+    }
+    const og = metaContent(doc, 'meta[property="og:image"]');
+    if (og) {
+      const resolved = absoluteUrl(og, base);
+      if (!isPinterestJunkUrl(resolved)) {
+        const upgraded = upgradePinterestImageUrl(resolved);
+        if (!images.includes(upgraded)) images.push(upgraded);
+      }
+    }
+    for (const img of Array.from(doc.querySelectorAll('img'))) pushImage(img);
+  } else {
+    const grid = Array.from(
+      doc.querySelectorAll(
+        '[data-testid="board-feed"] img, [data-testid="grid"] img, [data-testid="pin"] img',
+      ),
+    );
+    const scope = grid.length > 0 ? grid : Array.from(doc.querySelectorAll('img'));
+    for (const img of scope) pushImage(img);
+  }
+  if (images.length === 0) return null;
+
+  const title =
+    textOf(doc.querySelector('h1')) ||
+    metaContent(doc, 'meta[property="og:title"]') ||
+    doc.title.replace(/\s*[-|]\s*Pinterest\s*$/i, '').trim();
+  const description =
+    textOf(
+      doc.querySelector(
+        '[data-testid="truncated-description"], [data-testid="pin-closeup-description"], [data-testid="closeup-description"]',
+      ),
+    ) || metaContent(doc, 'meta[property="og:description"]');
+  const author =
+    textOf(
+      doc.querySelector(
+        '[data-testid="creator-profile-name"], [data-testid="creator-profile-link"] span, [data-testid="pin-author"]',
+      ),
+    ) || null;
+  return {
+    kind,
+    title: title || description.slice(0, 40) || (kind === 'pin' ? 'Pinterest 图片' : 'Pinterest 图板'),
+    description,
+    author,
+    images,
+    pinId: kind === 'pin' ? pinterestPinId(pageUrl) : null,
+  };
+}
+
+export function cleanPinterestUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.search = '';
+    u.hash = '';
+    return u.href;
+  } catch {
+    return raw.split('#')[0]!.split('?')[0]!;
+  }
+}
+
+function renderPinterest(content: PinterestContent, pageUrl: string): ExtractedArticle {
+  const parts: string[] = [];
+  if (content.description) parts.push(content.description, '');
+  for (const url of content.images) parts.push(`![](${url})`, '');
+  const markdown = parts.join('\n').trim();
+  return {
+    title: content.title,
+    author: content.author,
+    published_at: null,
+    excerpt: content.description.slice(0, 120) || null,
+    site: 'pinterest.com',
+    cover: content.images[0] ?? null,
+    markdown,
+    html: '',
+    text: markdown,
+    inlineImages: content.images,
+    wordCount: markdown.length,
+    sourceUrl: cleanPinterestUrl(pageUrl),
+  };
+}
+
+export const pinterestSiteAdapter: SiteAdapter = {
+  id: 'pinterest',
+  siteLabel: 'Pinterest',
+  matchUrl: (url) => pinterestPageKind(url) !== null,
+  probe: (doc, url): SiteProbeResult | null => {
+    const kind = pinterestPageKind(url);
+    if (!kind) return null;
+    const content = parsePinterestContent(doc, url);
+    if (!content) {
+      return {
+        siteId: 'pinterest',
+        siteLabel: 'Pinterest',
+        pageKind: kind,
+        badgeText: '已识别：Pinterest',
+        description: '还没读取到图片，请等待页面加载完成后再剪藏。',
+        preferredTab: 'images',
+      };
+    }
+    return {
+      siteId: 'pinterest',
+      siteLabel: 'Pinterest',
+      pageKind: kind,
+      badgeText:
+        kind === 'pin'
+          ? '已识别：Pinterest 图片'
+          : `已识别：Pinterest 图板（${content.images.length} 张）`,
+      description:
+        kind === 'pin'
+          ? '保存原图与描述；切到「页面图片」可单独收图。'
+          : '按图板顺序收齐全部 pin 原图，适合批量入库视觉素材。',
+      preferredTab: 'images',
+      imageCountHint: content.images.length,
+    };
+  },
+  extractArticle: async (doc, _win, url): Promise<ArticleExtraction> => {
+    const content = parsePinterestContent(doc, url);
+    if (!content) return { ok: false, error: '没能读取到 Pinterest 图片，请等页面加载完成后再试。' };
+    const article = renderPinterest(content, url);
+    try {
+      attachSiteSnapshot(article, buildPinterestSnapshotDocument(doc, url, content));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`[fullfold] Pinterest 快照生成失败，仅保留纯净阅读：${detail}`);
+    }
+    return { ok: true, article };
+  },
+  collectImages: async (doc, _win, url): Promise<SiteCollectedImages | null> => {
+    const content = parsePinterestContent(doc, url);
+    if (!content) return null;
+    const images: CollectedPageImage[] = content.images.map((imageUrl) => ({
+      url: imageUrl,
+      alt: content.title,
+      caption: content.author ? `作者：${content.author}` : '',
+      width: 0,
+      height: 0,
+      author: content.author ?? undefined,
+      sourceUrl: cleanPinterestUrl(url),
+      previewUrl: imageUrl,
+    }));
+    return {
+      pageUrl: url,
+      pageTitle: content.title,
+      author: content.author,
+      sourceUrl: cleanPinterestUrl(url),
+      images,
+    };
+  },
+};
