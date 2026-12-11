@@ -498,11 +498,11 @@ impl AppView {
             None if connected => Some("插件版本未知（可能是旧版）".to_string()),
             None => None,
         };
-        let extension_update_hint = extension_version.as_deref().and_then(|known| {
-            let bundled = bundled_extension_version?;
-            crate::extension_version::should_prompt_update(Some(known), Some(bundled))
-                .then(|| (known.to_string(), bundled.to_string()))
-        });
+        let extension_update_hint = crate::extension_version::update_hint(
+            extension_version.as_deref(),
+            bundled_extension_version,
+            connected,
+        );
 
         let (code, expires_left, used) = match &self.bridge {
             Some(handle) => {
@@ -608,64 +608,82 @@ impl AppView {
                 )
             });
 
-        let update_hint_card = extension_update_hint.map(|(known, bundled)| {
-            let link_hover = self.hover_value("set:ext:update-link");
-            let link_color = if link_hover > 0.01 {
-                p.accent
-            } else {
-                p.text_tertiary
-            };
-            v_flex()
-                .rounded(px(crate::palette::RADIUS_CARD))
-                .bg(p.subtle)
-                .border_1()
-                .border_color(p.divider)
-                .p(px(14.))
-                .gap(px(8.))
-                .child(
-                    h_flex()
-                        .items_center()
+        let update_hint_card = match extension_update_hint {
+            crate::extension_version::UpdateHint::None => None,
+            hint => {
+                use crate::extension_version::UpdateHint;
+                let title = match (hint, extension_version.as_deref(), bundled_extension_version) {
+                    (UpdateHint::Older, Some(known), Some(bundled)) => {
+                        format!("浏览器插件有新版本（v{known} → v{bundled}）")
+                    }
+                    (UpdateHint::UnknownVersion, _, Some(bundled)) => {
+                        format!("浏览器里的插件可能是旧版（最新 v{bundled}）")
+                    }
+                    _ => "浏览器插件可能需要更新".to_string(),
+                };
+                let link_hover = self.hover_value("set:ext:update-link");
+                let link_color = if link_hover > 0.01 {
+                    p.accent
+                } else {
+                    p.text_tertiary
+                };
+                Some(
+                    v_flex()
+                        .rounded(px(crate::palette::RADIUS_CARD))
+                        .bg(p.subtle)
+                        .border_1()
+                        .border_color(p.divider)
+                        .p(px(14.))
                         .gap(px(8.))
-                        .child(icon_el(IconName::Info, 14., p.accent))
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text)
-                                .child(format!("浏览器插件有新版本（v{known} → v{bundled}）")),
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon_el(IconName::Info, 14., p.accent))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text)
+                                        .child(title),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .gap(px(4.))
+                                .text_size(px(11.5))
+                                .text_color(p.text_secondary)
+                                .child("1. 去 GitHub Releases 下载 fullfold-extension-chromium-*.zip")
+                                .child("2. 解压并覆盖原来加载的插件文件夹")
+                                .child("3. 打开 chrome://extensions，点插件卡片上的刷新"),
+                        )
+                        .child(
+                            h_flex()
+                                .id("set:ext:update-link")
+                                .items_center()
+                                .gap(px(5.))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(link_color)
+                                .child(icon_el(IconName::ExternalLink, 12., link_color))
+                                .child("打开 Releases 页面")
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target(
+                                        "set:ext:update-link",
+                                        if *h { 1. } else { 0. },
+                                    );
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.bg.send(crate::bg::Job::OpenUrl(
+                                        crate::whats_new::RELEASES_URL.to_string(),
+                                    ));
+                                    cx.notify();
+                                })),
                         ),
                 )
-                .child(
-                    v_flex()
-                        .gap(px(4.))
-                        .text_size(px(11.5))
-                        .text_color(p.text_secondary)
-                        .child("1. 去 GitHub Releases 下载 fullfold-extension-chromium-*.zip")
-                        .child("2. 解压并覆盖原来加载的插件文件夹")
-                        .child("3. 打开 chrome://extensions，点插件卡片上的刷新"),
-                )
-                .child(
-                    h_flex()
-                        .id("set:ext:update-link")
-                        .items_center()
-                        .gap(px(5.))
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .text_color(link_color)
-                        .child(icon_el(IconName::ExternalLink, 12., link_color))
-                        .child("打开 Releases 页面")
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("set:ext:update-link", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.bg.send(crate::bg::Job::OpenUrl(
-                                crate::whats_new::RELEASES_URL.to_string(),
-                            ));
-                            cx.notify();
-                        })),
-                )
-        });
+            }
+        };
 
         let copy_hover = self.hover_value("set:pair:copy");
         let regen_hover = self.hover_value("set:pair:regen");

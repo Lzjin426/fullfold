@@ -47,6 +47,34 @@ pub(crate) fn should_prompt_update(known: Option<&str>, bundled: Option<&str>) -
     }
 }
 
+/// 设置页要展示的插件更新提示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateHint {
+    /// 不需要提示（版本相同/更新、内置版本未知或解析失败）。
+    None,
+    /// 已配对但从未收到版本头：多半是升级前、不带版本头的旧插件。
+    UnknownVersion,
+    /// 已知版本比内置最新版旧。
+    Older,
+}
+
+/// 更新提示决策：版本明显更旧 → `Older`；配过对却拿不到版本 → `UnknownVersion`；
+/// 其余（相同/更新/内置版本不可用）一律不提示。
+pub(crate) fn update_hint(known: Option<&str>, bundled: Option<&str>, paired: bool) -> UpdateHint {
+    match (known, bundled) {
+        (Some(known), Some(bundled)) => {
+            if should_prompt_update(Some(known), Some(bundled)) {
+                UpdateHint::Older
+            } else {
+                UpdateHint::None
+            }
+        }
+        // manifest 解析失败（bundled 为 None）时保持安静，不给出无目标版本的提示。
+        (None, Some(_)) if paired => UpdateHint::UnknownVersion,
+        _ => UpdateHint::None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -75,7 +103,7 @@ mod tests {
 
     #[test]
     fn update_prompt_only_when_known_is_older() {
-        // 未知（旧插件不带版本头）不提示。
+        // 未知（旧插件不带版本头）不参与数字比较，但不等于“不提示”。
         assert!(!super::should_prompt_update(None, Some("0.2.1")));
         // 更旧 → 提示。
         assert!(super::should_prompt_update(Some("0.2.0"), Some("0.2.1")));
@@ -89,6 +117,47 @@ mod tests {
         assert!(!super::should_prompt_update(Some("0.2.0"), None));
         assert!(!super::should_prompt_update(Some("0.2.0"), Some("latest")));
         assert!(!super::should_prompt_update(Some("bad"), Some("0.2.1")));
+    }
+
+    #[test]
+    fn update_hint_covers_unknown_older_equal_and_newer() {
+        // 未知 + 已配对：提示可能是旧版（升级前的插件不带版本头）。
+        assert_eq!(
+            super::update_hint(None, Some("0.2.1"), true),
+            super::UpdateHint::UnknownVersion
+        );
+        // 未知但从未配对：不打扰。
+        assert_eq!(
+            super::update_hint(None, Some("0.2.1"), false),
+            super::UpdateHint::None
+        );
+        // 明显更旧：给出带版本号的升级提示。
+        assert_eq!(
+            super::update_hint(Some("0.2.0"), Some("0.2.1"), true),
+            super::UpdateHint::Older
+        );
+        assert_eq!(
+            super::update_hint(Some("0.1.9"), Some("0.2.1"), false),
+            super::UpdateHint::Older
+        );
+        // 相同 / 更新：不提示。
+        assert_eq!(
+            super::update_hint(Some("0.2.1"), Some("0.2.1"), true),
+            super::UpdateHint::None
+        );
+        assert_eq!(
+            super::update_hint(Some("0.2.2"), Some("0.2.1"), true),
+            super::UpdateHint::None
+        );
+        // 内置版本解析失败：安全降级，任何情况都不提示。
+        assert_eq!(
+            super::update_hint(None, None, true),
+            super::UpdateHint::None
+        );
+        assert_eq!(
+            super::update_hint(Some("0.2.0"), Some("latest"), true),
+            super::UpdateHint::None
+        );
     }
 
     #[test]
