@@ -30,7 +30,7 @@ export interface SnapshotOptions {
   fallbackCss?: string;
   /** 覆盖离线快照的 <title>（组合式快照用文章标题，避免标签页仍是站点原题）。 */
   documentTitle?: string;
-  /** 是否收录样式表里的 background-image，默认 true；社交平台关闭以守住 200 张图片上限。 */
+  /** 是否收录样式表里的 background-image，默认 true；社交平台关闭以守住 500 张图片上限。 */
   includeCssBackgrounds?: boolean;
   /** 是否补收活页面元素的计算背景图，默认 true；社交平台关闭。 */
   includeLiveBackgrounds?: boolean;

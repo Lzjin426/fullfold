@@ -256,7 +256,7 @@ export function removeSnapshotNodes(root: ParentNode, selectors: string[]): numb
 
 /**
  * 把站点快照挂到文章上，并把快照图片并入下载清单。
- * 正文/主帖配图排在前面，先占满 200 张文章图片名额，头像等辅助图排后面。
+ * 正文/主帖配图排在前面，先占满 500 张文章图片名额，头像等辅助图排后面。
  */
 export function attachSiteSnapshot(
   article: ExtractedArticle,

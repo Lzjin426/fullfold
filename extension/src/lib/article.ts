@@ -808,7 +808,7 @@ function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: s
 
 /**
  * 把已生成的快照挂到文章上，并把快照图片并入 `inlineImages`。
- * 正文配图 / 主帖配图优先占用 200 张名额，头像与导航图排在后面。
+ * 正文配图 / 主帖配图优先占用 500 张名额，头像与导航图排在后面。
  */
 export function attachSnapshotDocument(
   article: ExtractedArticle,

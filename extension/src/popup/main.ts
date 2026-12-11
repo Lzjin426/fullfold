@@ -4,6 +4,8 @@ import { checkUrl, fetchStatus, manifestVersion, pairBridge, probeBridge, sendCa
 import { isOlder } from '../lib/version';
 import type { BridgeFolder, CapturePayload, CaptureReport } from '../lib/types';
 import {
+  articleImageOverflowNotice,
+  articleImageStats,
   buildExtractedArticlePayload,
   buildImagesPayload,
   checkPayloadLimits,
@@ -1338,6 +1340,7 @@ async function saveArticleFlow(
   if (!page.extraction.ok) {
     return { kind: 'extract_failed', error: page.extraction.error };
   }
+  const stats = articleImageStats(page.extraction.article);
   const sent = await sendExtractedArticle(page.extraction.article, page, tab, label);
   if (!sent) return { kind: 'not_saved' };
 
@@ -1349,6 +1352,9 @@ async function saveArticleFlow(
   if (sent.report.duplicates > 0) parts.push(`重复 ${sent.report.duplicates}`);
   if (imagesSaved > 0) parts.push(`图片 ${imagesSaved}`);
   if (imagesFailed > 0) parts.push(`图片失败 ${imagesFailed}`);
+  // 图片总数超上限与下载失败是两种原因：这里单独给出可解释的超限文案。
+  const overflow = articleImageOverflowNotice(stats.total, sent.imagesSent);
+  if (overflow) parts.push(overflow);
   return { kind: 'saved', duplicate: false, detail: parts.join('，') };
 }
 

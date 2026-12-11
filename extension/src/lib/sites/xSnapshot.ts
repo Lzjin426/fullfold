@@ -97,7 +97,7 @@ function topmost(elements: Element[]): Element[] {
 
 /**
  * X 的配图容器同时用 `<img>` 和 `background-image` 指向同一张图。
- * 两处都升级成 orig，后面的清单去重才能只下载一份，不会把 200 张名额腰斩。
+ * 两处都升级成 orig，后面的清单去重才能只下载一份，不会把 500 张名额腰斩。
  */
 function upgradeXBackgrounds(root: ParentNode, base: string): void {
   for (const el of Array.from(root.querySelectorAll('[style]'))) {

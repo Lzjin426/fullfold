@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  articleImageOverflowNotice,
+  articleImageStats,
   buildArticlePayload,
   buildImagesPayload,
   checkPayloadLimits,
@@ -71,21 +73,26 @@ describe('capture 载荷构建', () => {
     expect(payload.article.reading_min).toBe(1);
   });
 
-  it('正文配图优先占满 200 张，超出部分截断', () => {
+  it('正文配图优先占满 500 张，超出部分截断', () => {
     const payload = buildArticlePayload(sourceFromPage('https://example.com/a', '文章'), {
       markdown: '# 标题',
       html: '<h1>标题</h1>',
       text: '标题',
       cover: 'https://example.com/cover.jpg',
-      inlineImages: Array.from({ length: 250 }, (_, i) => `https://example.com/i-${i}.jpg`),
+      inlineImages: Array.from(
+        { length: MAX_ARTICLE_IMAGES + 1 },
+        (_, i) => `https://example.com/i-${i}.jpg`,
+      ),
     });
     expect(payload.images).toHaveLength(MAX_ARTICLE_IMAGES);
     expect(payload.images[0]).toEqual({ url: 'https://example.com/cover.jpg', role: 'cover' });
     expect(payload.images[1]).toEqual({ url: 'https://example.com/i-0.jpg', role: 'inline' });
-    expect(payload.images.at(-1)?.url).toBe('https://example.com/i-198.jpg');
+    expect(payload.images.at(-1)?.url).toBe(
+      `https://example.com/i-${MAX_ARTICLE_IMAGES - 2}.jpg`,
+    );
   });
 
-  it('页面批量存图仍严格限制 50 张，文章图片单独放宽到 200 张', () => {
+  it('页面批量存图仍严格限制 50 张，文章图片单独放宽到 500 张', () => {
     const pageImages = Array.from({ length: 51 }, (_, i) => ({
       url: `https://example.com/p-${i}.jpg`,
       alt: '',
@@ -100,12 +107,15 @@ describe('capture 载荷构建', () => {
       html: '<h1>标题</h1>',
       text: '标题',
       cover: null,
-      inlineImages: Array.from({ length: 201 }, (_, i) => `https://example.com/a-${i}.jpg`),
+      inlineImages: Array.from(
+        { length: MAX_ARTICLE_IMAGES + 1 },
+        (_, i) => `https://example.com/a-${i}.jpg`,
+      ),
     });
     expect(article.images).toHaveLength(MAX_ARTICLE_IMAGES);
   });
 
-  it('checkPayloadLimits 按载荷类型分别拦 51 张页面图与 201 张文章图', () => {
+  it('checkPayloadLimits 按载荷类型分别拦 51 张页面图与 501 张文章图', () => {
     const source = sourceFromPage('https://example.com', 't');
     const page = buildImagesPayload(source, []);
     page.images = Array.from({ length: 51 }, (_, i) => ({ url: `https://example.com/p-${i}.jpg`, alt: '', caption: '', width: 1, height: 1, role: 'cover' }));
@@ -113,8 +123,8 @@ describe('capture 载荷构建', () => {
     const article = buildArticlePayload(source, {
       markdown: '# x', html: '<p>x</p>', text: 'x', cover: null, inlineImages: [],
     });
-    article.images = Array.from({ length: 201 }, (_, i) => ({ url: `https://example.com/a-${i}.jpg`, role: 'inline' }));
-    expect(checkPayloadLimits(article)).toContain('200');
+    article.images = Array.from({ length: MAX_ARTICLE_IMAGES + 1 }, (_, i) => ({ url: `https://example.com/a-${i}.jpg`, role: 'inline' }));
+    expect(checkPayloadLimits(article)).toContain('500');
   });
 
   it('checkPayloadLimits 拦住超过 1MB 的 markdown', () => {
@@ -133,5 +143,27 @@ describe('capture 载荷构建', () => {
       { url: 'https://example.com/a.jpg', alt: '', caption: '', width: 1, height: 1 },
     ]);
     expect(checkPayloadLimits(payload)).toBeNull();
+  });
+
+  it('候选图片超限时给出「总数 / 上限 / 已保存」文案，未超限为空', () => {
+    const extracted = {
+      markdown: '# x',
+      html: '<p>x</p>',
+      text: 'x',
+      cover: 'https://example.com/cover.jpg',
+      inlineImages: Array.from(
+        { length: MAX_ARTICLE_IMAGES + 143 },
+        (_, i) => `https://example.com/over-${i}.jpg`,
+      ),
+    };
+    const stats = articleImageStats(extracted);
+    expect(stats.total).toBe(MAX_ARTICLE_IMAGES + 144);
+    expect(stats.kept).toBe(MAX_ARTICLE_IMAGES);
+    expect(articleImageOverflowNotice(stats.total, stats.kept)).toBe(
+      `本页共 ${MAX_ARTICLE_IMAGES + 144} 张图片，超出单篇 ${MAX_ARTICLE_IMAGES} 张上限，已保存 ${MAX_ARTICLE_IMAGES} 张`,
+    );
+    expect(articleImageOverflowNotice(12, 12)).toBe('');
+  });
+
   });
 });

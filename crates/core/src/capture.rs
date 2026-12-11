@@ -19,7 +19,7 @@ pub(crate) const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 /// 页面批量存图数量上限（既有契约，不能随文章快照放宽）。
 pub(crate) const MAX_PAGE_IMAGES: usize = 50;
 /// 文章/整页快照图片数量上限。
-pub(crate) const MAX_ARTICLE_IMAGES: usize = 200;
+pub(crate) const MAX_ARTICLE_IMAGES: usize = 500;
 /// 文章 Markdown 上限。
 pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 /// 文章 HTML 上限。

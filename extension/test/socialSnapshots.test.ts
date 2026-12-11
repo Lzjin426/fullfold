@@ -679,7 +679,7 @@ describe('哔哩哔哩离线快照', () => {
   });
 });
 
-describe('快照图片与 200 张上限的联动', () => {
+describe('快照图片与 500 张上限的联动', () => {
   it('正文/主帖图优先，快照补充图排在后面且不重复', () => {
     const article: ExtractedArticle = {
       title: '文章',

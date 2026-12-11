@@ -144,7 +144,7 @@ fn limits_bad_json_unknown_kind_and_bad_token() {
     assert_eq!(status, 413);
     assert_eq!(body["error"], "too_many_images");
 
-    // 文章图片上限 200：201 张返回 too_many_images，而不是沿用页面批量 50 张。
+    // 文章图片上限 500：501 张返回 too_many_images，而不是沿用页面批量 50 张。
     let mut many_article = Vec::new();
     for index in 0..=fullfold_bridge::MAX_ARTICLE_IMAGES {
         many_article.push(json!({"url": format!("https://example.com/{index}.jpg")}));

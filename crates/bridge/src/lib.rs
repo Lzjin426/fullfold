@@ -48,7 +48,7 @@ pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// 页面批量存图数量上限（既有契约，不能随文章快照放宽）。
 pub const MAX_PAGE_IMAGES: usize = 50;
 /// 文章/整页快照图片数量上限。
-pub const MAX_ARTICLE_IMAGES: usize = 200;
+pub const MAX_ARTICLE_IMAGES: usize = 500;
 /// 兼容旧调用：文章图片数量上限。
 pub const MAX_IMAGES: usize = MAX_ARTICLE_IMAGES;
 /// 文章 Markdown 上限：1MB。

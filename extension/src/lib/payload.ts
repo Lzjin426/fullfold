@@ -10,7 +10,7 @@ import type { CollectedPageImage } from './collect';
 import type { ExtractedArticle as PageArticle } from './article';
 
 export const MAX_PAGE_IMAGES = 50;
-export const MAX_ARTICLE_IMAGES = 200;
+export const MAX_ARTICLE_IMAGES = 500;
 /** @deprecated 旧名称仅用于页面批量存图；文章图片请用 MAX_ARTICLE_IMAGES。 */
 export const MAX_IMAGES_PER_CAPTURE = MAX_PAGE_IMAGES;
 export const MAX_BODY_BYTES = 64 * 1024 * 1024;
@@ -81,23 +81,48 @@ export interface ExtractedArticle {
   inlineImages: string[];
 }
 
+/** 文章图片候选计划：先封面后正文图，去重后截断到单篇上限。 */
+export interface ArticleImagePlan {
+  /** 去重后的全部候选（截断前）。 */
+  all: Array<{ url: string; role: ImageRole }>;
+  /** 实际进入载荷的前 N 张。 */
+  kept: Array<{ url: string; role: ImageRole }>;
+}
+
+export function planArticleImages(extracted: ExtractedArticle): ArticleImagePlan {
+  const all: Array<{ url: string; role: ImageRole }> = [];
+  const seen = new Set<string>();
+  const add = (rawUrl: string, role: ImageRole): void => {
+    const hashAt = rawUrl.indexOf('#');
+    const url = hashAt >= 0 ? rawUrl.slice(0, hashAt) : rawUrl;
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    all.push({ url, role });
+  };
+
+  if (extracted.cover) add(extracted.cover, 'cover');
+  for (const url of extracted.inlineImages) add(url, 'inline');
+  return { all, kept: all.slice(0, MAX_ARTICLE_IMAGES) };
+}
+
+/** 单篇候选图片与上限：`total` 为去重后总数，`kept` 为实际保留数。 */
+export function articleImageStats(extracted: ExtractedArticle): { total: number; kept: number } {
+  const plan = planArticleImages(extracted);
+  return { total: plan.all.length, kept: plan.kept.length };
+}
+
+/** 图片超出单篇上限的提示文案；未超限返回空串。与「下载失败」是不同原因。 */
+export function articleImageOverflowNotice(total: number, kept: number): string {
+  if (total <= kept) return '';
+  return `本页共 ${total} 张图片，超出单篇 ${MAX_ARTICLE_IMAGES} 张上限，已保存 ${kept} 张`;
+}
+
 export function buildArticlePayload(
   source: CaptureSource,
   extracted: ExtractedArticle,
   options?: CaptureOptions,
 ): ArticleCapturePayload {
-  const images: ArticlePayloadImage[] = [];
-  const seen = new Set<string>();
-  const add = (rawUrl: string, role: ImageRole): void => {
-    const hashAt = rawUrl.indexOf('#');
-    const url = hashAt >= 0 ? rawUrl.slice(0, hashAt) : rawUrl;
-    if (!url || seen.has(url) || images.length >= MAX_ARTICLE_IMAGES) return;
-    seen.add(url);
-    images.push({ url, role });
-  };
-
-  if (extracted.cover) add(extracted.cover, 'cover');
-  for (const url of extracted.inlineImages) add(url, 'inline');
+  const images: ArticlePayloadImage[] = planArticleImages(extracted).kept;
 
   const payload: ArticleCapturePayload = {
     kind: 'article',

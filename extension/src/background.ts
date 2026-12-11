@@ -4,6 +4,8 @@ import type { ExtractedArticle } from './lib/article';
 import { probeBridge, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
 import {
+  articleImageOverflowNotice,
+  articleImageStats,
   buildExtractedArticlePayload,
   buildImagesPayload,
   checkPayloadLimits,
@@ -321,6 +323,7 @@ async function saveExtractedArticle(
   if (!page.extraction.ok) {
     return { kind: 'extract_failed', error: page.extraction.error };
   }
+  const stats = articleImageStats(page.extraction.article);
   const sent = await sendExtractedArticle(page.extraction.article, page, tab, label, {
     deferSuccess: true,
   });
@@ -337,6 +340,9 @@ async function saveExtractedArticle(
   if (sent.report.duplicates > 0) parts.push(`重复 ${sent.report.duplicates}`);
   if (imagesSaved > 0) parts.push(`图片 ${imagesSaved}`);
   if (imagesFailed > 0) parts.push(`图片失败 ${imagesFailed}`);
+  // 超限与下载失败分开说明：超出单篇上限的图片根本没进载荷。
+  const overflow = articleImageOverflowNotice(stats.total, sent.imagesSent);
+  if (overflow) parts.push(overflow);
   const detail = parts.join('，');
   await announce(
     captureSuccessNotice(label, `${detail}，可在桌面端收件箱查看。`),

@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAX_ARTICLE_IMAGES } from '../src/lib/payload';
 
 const popupPath = ['popup.html', 'extension/popup.html']
   .map((p) => resolve(process.cwd(), p))
@@ -45,11 +46,15 @@ interface Control {
   pairStatus?: number;
   /** 是否预置已配对令牌，默认 true。 */
   hasToken?: boolean;
+  /** 图片抓取（缩略图/本地化）返回的状态码；403 模拟防盗链拦截。 */
+  imageStatus?: number;
   pageUrl?: string;
   siteProbe?: Record<string, unknown> | null;
   xTweetBody?: unknown;
   /** 按推文 ID 返回不同的 syndication 响应 */
   xTweetBodies?: Record<string, unknown>;
+  /** 覆盖文章提取结果里的 inlineImages（用于验证超限提示）。 */
+  articleInlineImages?: string[];
 }
 
 const articleOutput = {
@@ -140,7 +145,23 @@ function installChrome(control: Control): void {
           ];
         }
         if (source.includes('readMainWorldState')) return [{ result: null }];
-        if (source.includes('extractCurrentPage')) return [{ result: articleOutput }];
+        if (source.includes('extractCurrentPage')) {
+          if (!control.articleInlineImages) return [{ result: articleOutput }];
+          return [
+            {
+              result: {
+                ...articleOutput,
+                extraction: {
+                  ok: true as const,
+                  article: {
+                    ...articleOutput.extraction.article,
+                    inlineImages: control.articleInlineImages,
+                  },
+                },
+              },
+            },
+          ];
+        }
         if (source.includes('__FULLFOLD_EXTRACTOR__')) return [{ result: true }];
         return [{ result: null }];
       },
@@ -339,6 +360,26 @@ describe('弹窗：保存结果语义', () => {
     expect(warnText).toContain('离线队列');
     expect(warnText).toContain('单次最多 50 张');
     expect(document.querySelector('.alert-card.ok')).toBeNull();
+  });
+
+  it('文章候选图片超过单篇上限时，结果卡明确说明总数与已保存张数', async () => {
+    const inline = Array.from(
+      { length: MAX_ARTICLE_IMAGES + 1 },
+      (_, i) => `https://cdn.example.com/over-${i}.jpg`,
+    );
+    const control = newControl({ articleInlineImages: inline });
+    await loadPopup(control);
+    click('save-article-btn');
+    await vi.waitFor(
+      () => {
+        const ok = document.querySelector('.alert-card.ok')?.textContent ?? '';
+        expect(ok).toContain(`本页共 ${MAX_ARTICLE_IMAGES + 1} 张图片`);
+      },
+      { timeout: 20000 },
+    );
+    const text = document.querySelector('.alert-card.ok')?.textContent ?? '';
+    expect(text).toContain(`超出单篇 ${MAX_ARTICLE_IMAGES} 张上限，已保存 ${MAX_ARTICLE_IMAGES} 张`);
+    expect(text).not.toContain('图片失败');
   });
 });
 
