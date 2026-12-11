@@ -10,9 +10,8 @@
  * 3. 其余网页交给浏览器原生版 `defuddle/full` 提取干净 HTML + Markdown + 元数据。
  */
 
-import Defuddle, { createMarkdownContent } from 'defuddle/full';
+import Defuddle from 'defuddle/full';
 import { upgradeImageUrl } from './imageFetch';
-import { detectPageSelection } from './selection';
 import { buildSnapshotDocument } from './snapshot';
 import { warmPageForSnapshot } from './snapshotSweep';
 import { findAdapter } from './sites/registry';
@@ -66,15 +65,6 @@ export interface ExtractedArticle {
 }
 
 export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
-
-/**
- * 选区提取结果：失败分支用 `noSelection` 区分"页面没有选区"（调用方应退回整页）与"提取失败"。
- */
-export type SelectionExtraction =
-  | { ok: true; article: ExtractedArticle }
-  | { ok: false; noSelection: boolean; error: string };
-
-export const NO_SELECTION_ERROR = '当前页面没有选中内容。';
 
 const LAZY_SRC_ATTRS = ['data-src', 'data-actualsrc', 'data-original', 'data-lazy-src', 'data-url'];
 const FLEX_OR_GRID_RE = /^(?:inline-)?(?:flex|grid)$/i;
@@ -756,206 +746,9 @@ export function extractArticleFromLiveDocument(
   }
 }
 
-/**
- * 在目标标签页内只提取用户选中的部分（保留格式、链接与图片）：
- * - 每个 Range 的 `cloneContents()` 依次拼进同一个容器，不改动真实页面 DOM；
- * - 还原懒加载图片、把 img src / a href 补全为绝对地址；
- * - 用 Defuddle 的 `createMarkdownContent` 转 Markdown；
- * - 标题、作者、发布时间、站点等元数据仍从整页取，正文换成选区内容。
- * X / Twitter 专用提取器只服务整页，这里不走。
- */
-export function extractSelectionFromLiveDocument(
-  liveDoc: Document,
-  win: Window,
-): SelectionExtraction {
-  try {
-    const selectionInfo = detectPageSelection(liveDoc, win);
-    const selection = win.getSelection();
-    if (!selectionInfo.hasSelection || !selection) {
-      return { ok: false, noSelection: true, error: NO_SELECTION_ERROR };
-    }
-
-    const pageUrl = win.location?.href || liveDoc.URL || '';
-    const baseUrl = liveDoc.baseURI || pageUrl;
-
-    // 容器放在无浏览上下文的惰性文档里：后续 hydrate / promote 写 src 时不会让页面真实发起图片请求。
-    // URL 补全全部显式使用 baseUrl，不依赖惰性文档自身的 base URL。
-    const inertDoc = liveDoc.implementation.createHTMLDocument('');
-    const container = inertDoc.createElement('div');
-    inertDoc.body.appendChild(container);
-    for (let i = 0; i < selection.rangeCount; i += 1) {
-      const range = selection.getRangeAt(i);
-      const fragment = inertDoc.importNode(range.cloneContents(), true);
-      container.appendChild(fragment);
-    }
-    container.querySelectorAll('script, style, noscript, template').forEach((node) => node.remove());
-    hydrateLazyImagesInRoot(container, baseUrl);
-    promoteSrcsetInRoot(container, baseUrl);
-    absolutizeLinksInRoot(container, baseUrl);
-
-    const html = container.innerHTML.trim();
-    const text = htmlToText(html);
-    const inlineImages = extractInlineImages(html, baseUrl);
-    const isBlankSelection = !text && inlineImages.length === 0;
-    if (isBlankSelection) {
-      return { ok: false, noSelection: true, error: NO_SELECTION_ERROR };
-    }
-
-    const rawMarkdown = createMarkdownContent(html, pageUrl).trim() || text;
-    const markdown = normalizeMarkdownImageUrls(cleanupBrokenMarkdownBreaks(rawMarkdown), baseUrl);
-    const meta = readPageMetadata(liveDoc, pageUrl);
-
-    return {
-      ok: true,
-      article: {
-        ...meta,
-        excerpt: clean(text.slice(0, 200)),
-        cover: inlineImages[0] ?? null,
-        markdown,
-        html,
-        text,
-        inlineImages,
-        wordCount: text.replace(/\s+/g, '').length,
-      },
-    };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return { ok: false, noSelection: false, error: `选区提取失败：${detail}` };
-  }
-}
-
-/**
- * 把 img srcset / data-srcset 中最大宽度的候选补全为绝对地址后写回 src，并移除 srcset 与 <picture> 下的 <source>。
- * 否则 `createMarkdownContent` 会优先原样输出 srcset 里的（可能是相对的）地址，与 inlineImages 对不上。
- */
-function promoteSrcsetInRoot(root: Element, baseUrl: string): void {
-  for (const img of Array.from(root.querySelectorAll('img'))) {
-    // srcset 解析不出可用候选（如 data: 懒加载占位）时，再尝试 data-srcset
-    const best =
-      largestSrcsetCandidate(img.getAttribute('srcset'), baseUrl) ??
-      largestSrcsetCandidate(img.getAttribute('data-srcset'), baseUrl);
-    if (best) img.setAttribute('src', upgradeImageUrl(best));
-    img.removeAttribute('srcset');
-    img.removeAttribute('data-srcset');
-  }
-  root.querySelectorAll('picture source').forEach((source) => source.remove());
-}
-
-const SRCSET_WS_RE = /[ \t\n\f\r]/;
-
-/**
- * 按 WHATWG srcset 解析算法拆分候选，兼容 Substack / Cloudinary 等路径里带逗号的 URL 与逗号后无空格的紧凑写法：
- * 1. 跳过前导空白与逗号；
- * 2. URL 一直读到空白为止；URL 以逗号结尾时去掉尾逗号，视为无描述符候选结束（如 `a.jpg, b.jpg 2x`）；
- * 3. 否则描述符一直读到括号外的第一个逗号为止。
- * 描述符原样返回（已 trim），合法性由 `srcsetDescriptorScore` 判断。
- */
-export function parseSrcset(input: string): Array<{ url: string; descriptor: string }> {
-  const candidates: Array<{ url: string; descriptor: string }> = [];
-  const length = input.length;
-  let i = 0;
-
-  while (true) {
-    // 跳过空白与逗号
-    while (i < length && (SRCSET_WS_RE.test(input[i]) || input[i] === ',')) i += 1;
-    if (i >= length) return candidates;
-
-    // URL 读到空白
-    let start = i;
-    while (i < length && !SRCSET_WS_RE.test(input[i])) i += 1;
-    let url = input.slice(start, i);
-    let descriptor = '';
-
-    if (url.endsWith(',')) {
-      // 尾逗号 = 无描述符候选结束
-      url = url.replace(/,+$/, '');
-    } else {
-      // 描述符读到括号外的逗号
-      start = i;
-      let depth = 0;
-      while (i < length && (depth > 0 || input[i] !== ',')) {
-        const ch = input[i];
-        if (ch === '(') depth += 1;
-        else if (ch === ')' && depth > 0) depth -= 1;
-        i += 1;
-      }
-      descriptor = input.slice(start, i).trim();
-    }
-
-    if (url) candidates.push({ url, descriptor });
-  }
-}
-
-/** 从 srcset 里挑宽度（无 w 描述符时按像素密度）最大的候选，返回绝对地址；没有可用候选返回 null */
-function largestSrcsetCandidate(srcset: string | null, baseUrl: string): string | null {
-  if (!srcset) return null;
-  let bestUrl: string | null = null;
-  let bestScore = -1;
-  for (const { url: rawUrl, descriptor } of parseSrcset(srcset)) {
-    const url = absolutize(rawUrl, baseUrl);
-    if (!url) continue;
-    const score = srcsetDescriptorScore(descriptor);
-    if (score === null) continue;
-    if (score > bestScore) {
-      bestScore = score;
-      bestUrl = url;
-    }
-  }
-  return bestUrl;
-}
-
-/**
- * 描述符打分：宽度（如 1200w）整体优先于像素密度（如 2x）；空描述符视为隐式 1x；
- * 高度描述符（如 600h）忽略；出现任何无法识别的 token 返回 null（该候选无效）。
- */
-function srcsetDescriptorScore(descriptor: string): number | null {
-  const tokens = descriptor.split(/\s+/).filter(Boolean);
-  let score = 1;
-  for (const token of tokens) {
-    if (/^\d+h$/.test(token)) continue;
-    const width = /^\d+w$/.test(token) ? parseInt(token, 10) : 0;
-    if (width > 0) {
-      score = 1_000_000 + width;
-      continue;
-    }
-    if (/^(?:\d+(?:\.\d+)?|\.\d+)x$/.test(token)) {
-      score = parseFloat(token);
-      continue;
-    }
-    return null;
-  }
-  return score;
-}
-
-function absolutizeLinksInRoot(root: Element, baseUrl: string): void {
-  for (const link of Array.from(root.querySelectorAll('a[href]'))) {
-    const resolved = absolutize(link.getAttribute('href'), baseUrl);
-    if (resolved) link.setAttribute('href', resolved);
-  }
-}
-
 type PageMetadata = Pick<ExtractedArticle, 'title' | 'author' | 'published_at' | 'site'>;
 
-/**
- * 对整页克隆跑一遍 Defuddle 只取元数据（标题 / 作者 / 发布时间 / 站点），失败时退回 document.title 与域名。
- */
-function readPageMetadata(liveDoc: Document, pageUrl: string): PageMetadata {
-  const fallback: PageMetadata = {
-    title: (liveDoc.title || '').trim(),
-    author: null,
-    published_at: null,
-    site: hostnameOf(pageUrl),
-  };
-  try {
-    const cloneDoc = liveDoc.cloneNode(true) as Document;
-    const result = new Defuddle(cloneDoc, { url: pageUrl, useAsync: false }).parse();
-    return metadataFromDefuddle(result, pageUrl, fallback.title);
-  } catch {
-    return fallback;
-  }
-}
-
-/** 整页与选区提取共用的 Defuddle 元数据映射，保证两条路径的标题 / 作者 / 发布时间 / 站点口径一致 */
+/** 整页提取的 Defuddle 元数据映射，统一标题 / 作者 / 发布时间 / 站点口径 */
 function metadataFromDefuddle(
   result: ReturnType<Defuddle['parse']>,
   pageUrl: string,

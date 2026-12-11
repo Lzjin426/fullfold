@@ -1,10 +1,9 @@
-import { extractArticleFromTab, extractSelectionFromTab, isCapturablePage } from './lib/tabExtract';
+import { extractArticleFromTab, isCapturablePage } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
 import type { ExtractedArticle } from './lib/article';
 import { probeBridge, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
 import {
-  buildArticlePayload,
   buildExtractedArticlePayload,
   buildImagesPayload,
   checkPayloadLimits,
@@ -24,11 +23,9 @@ import type { Notice } from './lib/notify';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
 import { SWEEP_OVERLAY_MESSAGE } from './lib/snapshotSweep';
-import { hasUsableSelectionText } from './lib/selection';
 
 const MENU_SAVE_IMAGE = 'fullfold-save-image';
 const MENU_SAVE_ARTICLE = 'fullfold-save-article';
-const MENU_SAVE_SELECTION = 'fullfold-save-selection';
 const OFFLINE_ALARM = 'fullfold-flush-offline';
 const UNSUPPORTED_PAGE_ERROR = '当前页面不支持保存文章（仅支持 http/https 网页）。';
 
@@ -50,11 +47,6 @@ function ensureMenus(): Promise<void> {
               id: MENU_SAVE_ARTICLE,
               title: '存入 Fullfold（保存整页文章）',
               contexts: ['page'],
-            });
-            chrome.contextMenus.create({
-              id: MENU_SAVE_SELECTION,
-              title: '存入 Fullfold（保存选中片段）',
-              contexts: ['selection'],
             });
             resolve();
           });
@@ -85,8 +77,6 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     void handleSaveImage(info.srcUrl, tab);
   } else if (info.menuItemId === MENU_SAVE_ARTICLE) {
     void handleSaveArticle(tab);
-  } else if (info.menuItemId === MENU_SAVE_SELECTION && info.selectionText) {
-    void handleSaveSelection(info.selectionText, tab, info.frameId);
   }
 });
 
@@ -94,7 +84,7 @@ chrome.commands.onCommand.addListener((command) => {
   if (command !== 'save-article') return;
   void chrome.tabs.query({ active: true, currentWindow: true }).then((tabs) => {
     const tab = tabs[0];
-    if (tab?.id) void handleSaveShortcut(tab);
+    if (tab?.id) void handleSaveArticle(tab);
   });
 });
 
@@ -292,9 +282,7 @@ async function failWith(raw: unknown, tabId: number | null, prefix = ''): Promis
   await fail(captureFailureNotice(reason), `${prefix}${reason}`, tabId);
 }
 
-/**
- * 把提取好的文章（整页或选区）构建为载荷、本地化图片并发送。
- */
+/** 把提取好的整页文章构建为载荷、本地化图片并发送。 */
 async function sendExtractedArticle(
   article: ExtractedArticle,
   page: { url: string; title: string },
@@ -310,21 +298,19 @@ async function sendExtractedArticle(
   return report ? { report, imagesSent: payload.images.length } : null;
 }
 
-/** 整页与选区提取结果的共同形状。 */
+/** 整页提取结果形状。 */
 type ExtractedPage = {
   url: string;
   title: string;
-  extraction:
-    | { ok: true; article: ExtractedArticle }
-    | { ok: false; error: string; noSelection?: boolean };
+  extraction: { ok: true; article: ExtractedArticle } | { ok: false; error: string };
 };
 
 type SaveOutcome =
-  | { kind: 'extract_failed'; error: string; noSelection: boolean }
+  | { kind: 'extract_failed'; error: string }
   | { kind: 'not_saved' }
   | { kind: 'saved'; duplicate: boolean; detail: string };
 
-/** 整页 / 选区共用的保存流程：提取 → 本地化配图 → 发送并提示结果。 */
+/** 整页文章保存流程：提取 → 本地化配图 → 发送并提示结果。 */
 async function saveExtractedArticle(
   tab: chrome.tabs.Tab,
   tabId: number,
@@ -333,11 +319,7 @@ async function saveExtractedArticle(
 ): Promise<SaveOutcome> {
   const page = await extract();
   if (!page.extraction.ok) {
-    return {
-      kind: 'extract_failed',
-      error: page.extraction.error,
-      noSelection: page.extraction.noSelection === true,
-    };
+    return { kind: 'extract_failed', error: page.extraction.error };
   }
   const sent = await sendExtractedArticle(page.extraction.article, page, tab, label, {
     deferSuccess: true,
@@ -391,83 +373,6 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
   } catch (error) {
     await failWith(error, tabId, '保存文章失败：');
   }
-}
-
-/**
- * 快捷键：有选区存选区，否则存整页；有选区但提取失败时直接报错，不静默改存整页。
- */
-async function handleSaveShortcut(tab: chrome.tabs.Tab): Promise<void> {
-  const tabId = tab.id ?? null;
-  try {
-    if (!tab.id || !isCapturablePage(tab.url)) {
-      await failWith(UNSUPPORTED_PAGE_ERROR, null);
-      return;
-    }
-    const id = tab.id;
-    await showSaving('正在检查选中内容…', tabId);
-    const result = await saveExtractedArticle(tab, id, '已保存选中部分', () =>
-      extractSelectionFromTab(id),
-    );
-    if (result.kind !== 'extract_failed') return;
-    if (!result.noSelection) {
-      await failWith(result.error, tabId);
-      return;
-    }
-    await handleSaveArticle(tab);
-  } catch (error) {
-    await failWith(error, tabId, '保存失败：');
-  }
-}
-
-/**
- * 右键"保存选中片段"：优先走富文本选区提取（保留格式、链接、图片），
- * 选区位于子 frame、无选区或提取失败时回退为纯文本引用块。
- */
-async function handleSaveSelection(
-  selectionText: string,
-  tab: chrome.tabs.Tab,
-  frameId: number | undefined,
-): Promise<void> {
-  if (!hasUsableSelectionText(selectionText)) return;
-  const tabId = tab.id ?? null;
-  try {
-    const isSubframeSelection = frameId !== undefined && frameId !== 0;
-    const savedRich = !isSubframeSelection && (await trySaveRichSelection(tab));
-    if (savedRich) return;
-    await savePlainSelection(selectionText, tab);
-  } catch (error) {
-    await failWith(error, tabId, '保存片段失败：');
-  }
-}
-
-/** 返回 true 表示富文本选区流程已有结果；false 表示需要回退纯文本 */
-async function trySaveRichSelection(tab: chrome.tabs.Tab): Promise<boolean> {
-  const tabId = tab.id;
-  if (!tabId || !isCapturablePage(tab.url)) return false;
-  await showSaving('正在提取选中部分…', tabId);
-  const result = await saveExtractedArticle(tab, tabId, '已保存片段', async () => {
-    const page = await extractSelectionFromTab(tabId).catch(() => null);
-    return page ?? { url: '', title: '', extraction: { ok: false as const, error: '选区提取失败' } };
-  });
-  return result.kind !== 'extract_failed';
-}
-
-async function savePlainSelection(selectionText: string, tab: chrome.tabs.Tab): Promise<void> {
-  const text = selectionText.trim();
-  if (!text) return;
-  const pageUrl = tab.url || '';
-  const pageTitle = tab.title || '网页摘录';
-  const source = sourceFromPage(pageUrl, pageTitle);
-  source.excerpt = text.slice(0, 200);
-  const md = `> ${text.replace(/\n/g, '\n> ')}\n`;
-  const payload = buildArticlePayload(source, {
-    markdown: md,
-    html: `<blockquote><p>${text.replace(/</g, '&lt;')}</p></blockquote>`,
-    text,
-    cover: null,
-    inlineImages: [],
-  });
-  await sendOrQueue(payload, '已保存片段', tab.id ?? null);
 }
 
 let badgeTimer: ReturnType<typeof setTimeout> | undefined;

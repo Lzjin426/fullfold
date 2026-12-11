@@ -95,12 +95,9 @@ describe('站点注册表与图床工具', () => {
     ).toBe('https://evil-mmbiz.qpic.cn/a/640?wx_fmt=jpeg&tp=webp');
   });
 
-  it('选区模式一律收起站点面板，Unsplash 图页仍可见识别条', () => {
-    expect(shouldShowSitePanel({ hasSite: true, tabView: 'images', mode: 'page' })).toBe(true);
-    expect(shouldShowSitePanel({ hasSite: true, tabView: 'article', mode: 'selection' })).toBe(
-      false,
-    );
-    expect(shouldShowSitePanel({ hasSite: false, tabView: 'article', mode: 'page' })).toBe(false);
+  it('识别到站点即显示识别条，图片页签不显示文章专用开关', () => {
+    expect(shouldShowSitePanel({ hasSite: true })).toBe(true);
+    expect(shouldShowSitePanel({ hasSite: false })).toBe(false);
     expect(shouldShowSiteToggle({ hasToggle: true, tabView: 'article' })).toBe(true);
     expect(shouldShowSiteToggle({ hasToggle: true, tabView: 'images' })).toBe(false);
   });

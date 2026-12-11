@@ -13,9 +13,7 @@ import type { CaptureOptions } from '../lib/payload';
 import type { CollectedPageImage } from '../lib/collect';
 import {
   collectImagesFromTab,
-  detectSelectionInTab,
   extractArticleFromTab,
-  extractSelectionFromTab,
   isCapturablePage,
   probeSiteInTab,
 } from '../lib/tabExtract';
@@ -39,8 +37,6 @@ import { X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
 type TabView = 'article' | 'images';
 type CardKind = 'ok' | 'warn' | 'err' | 'info';
-/** selection：打开弹窗时页面有选区，只保存选中部分；page：整页（可从 selection 单向切到 page） */
-type CaptureMode = 'selection' | 'page';
 
 type OpState =
   | { type: 'saving'; title: string; detail: string; progress: number | null }
@@ -67,7 +63,6 @@ interface State {
   tags: string[];
   busy: boolean;
   tabView: TabView;
-  mode: CaptureMode;
   conn: ConnState;
   connNote: string;
   /** 当前探测到的桌面端版本（正式版 / 开发版 / 老桌面端未知）。 */
@@ -87,8 +82,6 @@ interface State {
   xExpand: boolean;
   /** X 提取过程状态，用于面板进度条。 */
   xProgress: XProgress | null;
-  /** 打开弹窗时选区字符数；切页/重绘后仍保留「约 N 字」 */
-  selectionChars: number;
 }
 
 const state: State = {
@@ -109,7 +102,6 @@ const state: State = {
   tags: [],
   busy: false,
   tabView: 'article',
-  mode: 'page',
   conn: 'checking',
   connNote: '',
   edition: 'unknown',
@@ -123,7 +115,6 @@ const state: State = {
   xKind: null,
   xExpand: true,
   xProgress: null,
-  selectionChars: 0,
 };
 
 const MAX_SHOWN = 80;
@@ -170,12 +161,9 @@ const els = {
   siteProgress: el<HTMLDivElement>('site-progress'),
   siteProgressFill: el<HTMLDivElement>('site-progress-fill'),
   siteToggle: el<HTMLButtonElement>('site-toggle'),
-  saveSelectionBtn: el<HTMLButtonElement>('save-selection-btn'),
   saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
   siteToggleLabel: el<HTMLDivElement>('site-toggle-label'),
   siteToggleHint: el<HTMLDivElement>('site-toggle-hint'),
-  saveSelectionLabel: el<HTMLSpanElement>('save-selection-label'),
-  fullPageBtn: el<HTMLButtonElement>('full-page-btn'),
   footerLib: el<HTMLSpanElement>('footer-lib'),
   unpairBtn: el<HTMLButtonElement>('unpair-btn'),
 };
@@ -482,11 +470,8 @@ function xProgressWidth(progress: XProgress | null): number {
 }
 
 function renderSitePanel(): void {
-  // 选区模式不走站点整页提取，面板与开关一起收起，避免误导
   const show = shouldShowSitePanel({
     hasSite: Boolean(state.site),
-    tabView: state.tabView,
-    mode: state.mode,
   });
   els.sitePanel.classList.toggle('hidden', !show);
   const toggle = state.site?.toggle;
@@ -603,15 +588,9 @@ function updateControls(): void {
   els.recheckBtn.disabled = state.busy || state.checking;
   els.unpairBtn.classList.toggle('hidden', !state.token);
   els.unpairBtn.disabled = state.busy;
-  const inSelectionMode = state.mode === 'selection';
-  els.scanMoreBtn.disabled = blocked || inSelectionMode;
+  els.scanMoreBtn.disabled = blocked;
   els.toggleAllBtn.disabled = blocked || state.images.length === 0;
   els.saveArticleBtn.disabled = blocked;
-  els.saveSelectionBtn.disabled = blocked;
-  els.fullPageBtn.disabled = state.busy;
-  els.saveSelectionBtn.classList.toggle('hidden', !inSelectionMode);
-  els.fullPageBtn.classList.toggle('hidden', !inSelectionMode);
-  els.saveArticleBtn.classList.toggle('hidden', inSelectionMode);
   els.saveImagesBtn.disabled = blocked || state.selected.size === 0;
 
   const selectedCount = state.selected.size;
@@ -619,9 +598,7 @@ function updateControls(): void {
   const imagesLabel = photoOnly ? '保存高清原图' : '保存所选图片';
   els.saveImagesBtn.textContent = selectedCount > 0 ? `${imagesLabel}（${selectedCount}）` : imagesLabel;
 
-  const selectionSuffix = inSelectionMode && state.selectionChars > 0 ? `（约 ${state.selectionChars} 字）` : '';
   els.saveArticleLabel.textContent = articleLabel();
-  if (els.saveSelectionLabel) els.saveSelectionLabel.textContent = `保存选中部分${selectionSuffix}`;
 
   const shownImages = state.images.slice(0, MAX_SHOWN);
   const hasAny = shownImages.length > 0;
@@ -799,9 +776,7 @@ function renderGrid(): void {
       state.scanError
         ? '没能读取这个页面的图片，点提示里的「立即重试」再试一次。'
         : state.scanned
-          ? state.mode === 'selection'
-            ? '选区内没有可保存的图片（在「剪藏文章」里点「切换至整页保存」可扫描整页）。'
-            : '没有发现可保存的图片（data:/blob: 媒体与跟踪像素已忽略）。'
+          ? '没有发现可保存的图片（data:/blob: 媒体与跟踪像素已忽略）。'
           : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
     );
     updateControls();
@@ -1078,7 +1053,6 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
   try {
     const result = await collectImagesFromTab(tab.id, tab.url, {
       scroll: options.scroll,
-      selectionOnly: state.mode === 'selection',
     });
     if (!result) throw new Error('无法读取页面图片，请刷新后重试。');
     state.images = result.images;
@@ -1248,7 +1222,7 @@ async function handleSaveImages(): Promise<void> {
 }
 
 /**
- * 把提取好的文章（整页或选区）构建为载荷、本地化配图并发送。
+ * 把提取好的整页文章构建为载荷、本地化配图并发送。
  */
 async function sendExtractedArticle(
   article: ExtractedArticle,
@@ -1297,34 +1271,27 @@ function warnUnsupportedPage(): void {
   setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
 }
 
-/** 提取页面/选区的结果形状。 */
+/** 提取页面的结果形状。 */
 type ExtractedPage = {
   url: string;
   title: string;
-  extraction:
-    | { ok: true; article: ExtractedArticle }
-    | { ok: false; error: string; noSelection?: boolean };
+  extraction: { ok: true; article: ExtractedArticle } | { ok: false; error: string };
 };
 
 type SaveOutcome =
-  | { kind: 'extract_failed'; error: string; noSelection: boolean }
+  | { kind: 'extract_failed'; error: string }
   | { kind: 'not_saved' }
   | { kind: 'saved'; duplicate: boolean; detail: string };
 
-/** 整页 / 选区共用：提取 → 本地化配图 → 发送，并把结果整理成可展示的数量文案。 */
+/** 整页文章：提取 → 本地化配图 → 发送，并把结果整理成可展示的数量文案。 */
 async function saveArticleFlow(
   tab: chrome.tabs.Tab,
-  _tabId: number,
   label: string,
   extract: () => Promise<ExtractedPage>,
 ): Promise<SaveOutcome> {
   const page = await extract();
   if (!page.extraction.ok) {
-    return {
-      kind: 'extract_failed',
-      error: page.extraction.error,
-      noSelection: page.extraction.noSelection === true,
-    };
+    return { kind: 'extract_failed', error: page.extraction.error };
   }
   const sent = await sendExtractedArticle(page.extraction.article, page, tab, label);
   if (!sent) return { kind: 'not_saved' };
@@ -1361,7 +1328,6 @@ async function handleSaveArticle(): Promise<void> {
     });
     const result = await saveArticleFlow(
       tab,
-      tab.id,
       siteSavedLabel(),
       async () => {
         const page = await extractArticleFromTab(
@@ -1433,98 +1399,6 @@ async function handleSaveArticle(): Promise<void> {
   }
 }
 
-async function handleSaveSelection(): Promise<void> {
-  if (state.busy) return;
-  const tab = state.tab;
-  if (!tab?.id || !isCapturablePage(tab.url)) {
-    warnUnsupportedPage();
-    return;
-  }
-
-  state.retry = handleSaveSelection;
-  setBusy(true);
-  let selectionLost = false;
-  try {
-    setOp({
-      type: 'saving',
-      title: '正在提取选中部分…',
-      detail: '只保存你在页面上选中的内容。',
-      progress: null,
-    });
-    const result = await saveArticleFlow(
-      tab,
-      tab.id,
-      '已保存选中部分',
-      () => extractSelectionFromTab(tab.id as number),
-    );
-    if (result.kind === 'extract_failed') {
-      if (result.noSelection) selectionLost = true;
-      else failWith(result.error, '没能提取选中部分');
-      return;
-    }
-    if (result.kind === 'not_saved') return;
-    if (result.duplicate) {
-      setOp({ type: 'info', title: '已保存选中部分', detail: '文章已存在，未重复写入。' });
-    } else {
-      setOp({ type: 'success', title: '已保存选中部分', detail: `${result.detail}，已写入 Fullfold。` }, 6500);
-    }
-  } catch (error) {
-    failWith(error);
-  } finally {
-    if (selectionLost) {
-      state.mode = 'page';
-      resetFullPageState();
-    }
-    setBusy(false);
-  }
-
-  if (!selectionLost) return;
-  renderGrid();
-  renderSitePanel();
-  renderBanners();
-  if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
-  setOp({
-    type: 'warn',
-    title: '页面上已没有选中内容',
-    detail: '已切换为整页模式，确认后可保存整页文章。',
-  });
-}
-
-/** 切回整页时作废旧选区态与失败重试，避免「立即重试」误跑选区保存 */
-function resetFullPageState(): void {
-  state.images = [];
-  state.selected.clear();
-  state.scanned = false;
-  state.scanError = false;
-  state.retry = null;
-  state.selectionChars = 0;
-  if (state.op?.type === 'failed') state.op = null;
-}
-
-/** 选区模式 → 整页模式（本次弹窗会话内单向切换）；图片列表作废，回到图片页时按整页重扫 */
-function switchToFullPage(): void {
-  if (state.mode === 'page') return;
-  state.mode = 'page';
-  resetFullPageState();
-  renderGrid();
-  // 回到整页模式后 X 面板重新可见
-  renderSitePanel();
-  renderBanners();
-  if (state.tabView === 'images' && !state.scanned && !state.scanning) void scanImages({ scroll: false });
-}
-
-async function detectCaptureMode(): Promise<void> {
-  const tabId = state.tab?.id;
-  if (!tabId || !capturable()) return;
-  const info = await detectSelectionInTab(tabId);
-  if (!info.hasSelection) return;
-  state.mode = 'selection';
-  state.selectionChars = info.chars;
-  updateControls();
-  // X 识别可能先完成并显示面板，这里必须同步收起，否则选区模式下会残留
-  renderSitePanel();
-}
-
 function handleToggleAll(): void {
   const images = state.images.slice(0, MAX_SHOWN);
   const hasAny = images.length > 0;
@@ -1559,11 +1433,6 @@ function bindEvents(): void {
     renderSitePanel();
     void chrome.storage.local.set({ [toggle.prefKey]: next }).catch(() => undefined);
   });
-  els.saveSelectionBtn.addEventListener('click', () => void handleSaveSelection());
-  els.fullPageBtn.addEventListener('click', () => {
-    if (state.busy) return;
-    switchToFullPage();
-  });
 }
 
 async function init(): Promise<void> {
@@ -1585,11 +1454,9 @@ async function init(): Promise<void> {
   }
 
   renderAll();
-  // 先判选区再识别站点：有选区时站点自动切图页绝不抢走「保存选中部分」。
-  await detectCaptureMode();
   await Promise.all([detectSitePage(), refreshBridgeState()]);
-  // Unsplash 照片/图集：无选区时自动切到「页面图片」，由 switchTab 触发一次不滚动扫描。
-  if (state.mode === 'page' && state.site?.preferredTab === 'images') {
+  // Unsplash 照片/图集：自动切到「页面图片」，由 switchTab 触发一次不滚动扫描。
+  if (state.site?.preferredTab === 'images') {
     await switchTab('images');
   }
 }

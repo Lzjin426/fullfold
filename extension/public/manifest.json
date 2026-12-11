@@ -43,7 +43,7 @@
         "default": "Alt+Shift+S",
         "mac": "Alt+Shift+S"
       },
-      "description": "一键保存到 Fullfold（有选区时只保存选中部分，否则保存整页文章）"
+      "description": "一键保存整页文章与快照到 Fullfold"
     }
   }
 }

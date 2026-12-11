@@ -34,15 +34,12 @@ export interface CollectOptions {
    * 只有用户明确点击「滚动扫更多图」时，才传 true。
    */
   scroll?: boolean;
-  /** 只收集当前选区内的图片（同时跳过自动滚动），默认 false */
-  selectionOnly?: boolean;
 }
 
 export async function collectPageImages(options: CollectOptions = {}): Promise<CollectPageImagesResult> {
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-  const selectionOnly = options.selectionOnly === true;
-  const shouldScroll = options.scroll === true && !selectionOnly;
+  const shouldScroll = options.scroll === true;
   if (shouldScroll) {
     const viewport = window.innerHeight || 800;
     const step = Math.max(240, Math.floor(viewport * 0.85));
@@ -61,12 +58,6 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
 
   const base = document.baseURI || location.href;
 
-  // 选区模式下只保留被选区完整包含的元素；无选区或折叠选区时 containsNode 恒为 false，一张也不收
-  const scopeSelection = selectionOnly ? window.getSelection() : null;
-  const withinScope = (node: Element): boolean => {
-    if (!selectionOnly) return true;
-    return Boolean(scopeSelection?.containsNode(node, false));
-  };
   const out: CollectedPageImage[] = [];
   const seen = new Map<string, number>();
 
@@ -143,7 +134,6 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
   };
 
   for (const img of Array.from(document.images)) {
-    if (!withinScope(img)) continue;
     const rect = img.getBoundingClientRect();
     const width = Math.round(img.naturalWidth || rect.width || 0);
     const height = Math.round(img.naturalHeight || rect.height || 0);
@@ -181,7 +171,6 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
   const limit = Math.min(all.length, 20000);
   for (let i = 0; i < limit; i += 1) {
     const el = all[i] as Element;
-    if (!withinScope(el)) continue;
     const computed = getComputedStyle(el).backgroundImage;
     const inline = (el as HTMLElement).style ? (el as HTMLElement).style.backgroundImage : '';
     const bg = computed && computed !== 'none' ? computed : inline;

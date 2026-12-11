@@ -115,7 +115,7 @@ export function buildArticlePayload(
 }
 
 /**
- * 把提取好的文章（整页或选区）构建为文章载荷：页面地址 / 标题优先取提取结果，缺失时退回标签页信息；
+ * 把提取好的整页文章构建为文章载荷：页面地址 / 标题优先取提取结果，缺失时退回标签页信息；
  * 标题、站点、作者、发布时间、摘要用文章元数据覆盖。载荷的 `source.url` 即本地化配图时的页面地址。
  */
 export function buildExtractedArticlePayload(
@@ -133,7 +133,7 @@ export function buildExtractedArticlePayload(
   source.author = article.author;
   source.published_at = article.published_at;
   source.excerpt = article.excerpt;
-  // 优先使用整页高保真快照；选区剪藏、旧页面或快照失败时退回正文片段。
+  // 优先使用整页高保真快照；旧页面或快照失败时退回正文片段。
   const html = article.snapshotHtml || article.html;
   return buildArticlePayload(source, { ...article, html }, options);
 }
