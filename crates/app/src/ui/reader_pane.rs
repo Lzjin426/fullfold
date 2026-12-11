@@ -55,10 +55,10 @@ pub(crate) struct PendingSelection {
     pub quote: String,
 }
 
-/// 纯净阅读左侧浮动目录的一条标题。
+/// 纯净阅读左缘刻度条的一条标题。
 #[derive(Clone, Debug)]
 pub(crate) struct TocEntry {
-    /// 标题级别：1 / 2。
+    /// 标题级别：1 / 2 / 3。
     pub level: u8,
     /// 去掉行内标记后的标题文字。
     pub title: String,
@@ -66,7 +66,7 @@ pub(crate) struct TocEntry {
     pub block_ix: usize,
 }
 
-/// 从正文 Markdown 提取一/二级标题目录；无标题或解析失败返回空。
+/// 从正文 Markdown 提取一至三级标题目录；无标题或解析失败返回空。
 ///
 /// 必须用与 TextView 相同的 `markdown`（mdast）解析器与 GFM + 数学构造：
 /// TextView 的虚拟列表一个顶层节点一行，`block_ix` 才能直接与
@@ -89,7 +89,7 @@ fn extract_toc(markdown: &str) -> Vec<TocEntry> {
         let Node::Heading(heading) = node else {
             continue;
         };
-        if !(1..=2).contains(&heading.depth) {
+        if !(1..=3).contains(&heading.depth) {
             continue;
         }
         let title = heading_text(&heading.children)
@@ -168,14 +168,23 @@ pub(crate) struct ClipReaderState {
     pub hl_sync_pending: bool,
     /// 正文本地动图 URI -> 静态首帧缓存路径（避免 GPUI 全帧解码）。
     pub image_overrides: HashMap<String, PathBuf>,
-    /// 正文一/二级标题目录；空表示没有标题，不显示目录。
+    /// 正文一至三级标题目录；空表示没有标题，不显示目录。
     pub toc: Vec<TocEntry>,
     /// 当前章节下标（按滚动位置跟随）；None 表示还在首个标题之前。
     pub toc_current: Option<usize>,
-    /// 宽窗口下用户主动收起左侧钉住的目录。
-    pub toc_dock_collapsed: bool,
-    /// 窄窗口下点开目录触发器后的临时悬浮层；点击条目或关闭后复位。
-    pub toc_flyout: bool,
+    /// 鼠标悬停在左缘刻度条 / 目录卡上。
+    pub toc_hovered: bool,
+    /// 点击刻度固定目录（触屏 / 键盘路径），移出后仍保持展开。
+    pub toc_pinned: bool,
+    /// Esc / 点卡片外临时压下；指针重新进入刻度条后复位。
+    pub toc_dismissed: bool,
+}
+
+impl ClipReaderState {
+    /// 目录当前是否可见：悬停展开或点击固定，且未被 Esc / 外点临时压下。
+    pub(crate) fn toc_open(&self) -> bool {
+        (self.toc_hovered || self.toc_pinned) && !self.toc_dismissed
+    }
 }
 
 /// 划词高亮与批注的轻量撤销/重做栈。
@@ -256,8 +265,9 @@ impl ClipReaderState {
             image_overrides: HashMap::new(),
             toc: Vec::new(),
             toc_current: None,
-            toc_dock_collapsed: false,
-            toc_flyout: false,
+            toc_hovered: false,
+            toc_pinned: false,
+            toc_dismissed: false,
         }
     }
 
@@ -2172,6 +2182,34 @@ impl AppView {
         let font_size = self.settings.reader_font_size.clamp(13, 22) as f32;
         let line_height = (self.settings.reader_line_height.clamp(145, 215) as f32) / 100.0;
 
+        // 目录刻度条贴阅读区左缘；窄窗为目录卡预留左槽，正文列右移。
+        let sidebar = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.sidebar_spring.value.max(0.0)
+        };
+        let feed = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.content_w
+        };
+        let inspector = if self.inspector_state.collapsed() {
+            0.0
+        } else {
+            self.inspector_spring.value.max(0.0)
+        };
+        let mut pane_w = crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector);
+        if self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.annotations_open)
+            .unwrap_or(false)
+        {
+            pane_w -= 276.0;
+        }
+        let compact = pane_w < 780.0;
+        let side_pad = if compact { 220.0 } else { 28.0 };
+
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
 
@@ -2252,7 +2290,8 @@ impl AppView {
         let mut head_box = v_flex()
             .w_full()
             .max_w(px(max_w))
-            .px(px(28.))
+            .pl(px(side_pad))
+            .pr(px(28.))
             .pt(px(22.))
             .pb(px(12.))
             .gap(px(6.))
@@ -2344,6 +2383,15 @@ impl AppView {
 
         col = col.child(head_box);
 
+        // 正文舞台：目录刻度条覆盖在阅读区左缘，不随正文滚动。
+        let mut body = v_flex()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .items_center()
+            .overflow_hidden();
+
         // 状态化虚拟滚动 Markdown 正文（高亮条已移至窗口根层 absolute 悬浮，彻底零抖动）
         if let Some(state) = tv_state {
             let image_dir = dir.clone();
@@ -2359,7 +2407,8 @@ impl AppView {
                 .min_h(px(0.))
                 .w_full()
                 .max_w(px(max_w))
-                .px(px(28.))
+                .pl(px(side_pad))
+                .pr(px(28.))
                 .pb(px(28.))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2434,47 +2483,21 @@ impl AppView {
                             }
                         }),
                 );
-            col = col.child(reader_view);
+            body = body.child(reader_view);
         }
 
-        // 左侧浮动目录：只在纯净阅读且正文有一/二级标题时出现。
-        let sidebar = if self.clip_focus_mode {
-            0.0
-        } else {
-            self.sidebar_spring.value.max(0.0)
-        };
-        let feed = if self.clip_focus_mode {
-            0.0
-        } else {
-            self.content_w
-        };
-        let inspector = if self.inspector_state.collapsed() {
-            0.0
-        } else {
-            self.inspector_spring.value.max(0.0)
-        };
-        let mut pane_w = crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector);
-        if self
-            .clip_reader
-            .as_ref()
-            .map(|c| c.annotations_open)
-            .unwrap_or(false)
-        {
-            pane_w -= 276.0;
+        if let Some(toc) = self.render_toc(compact, cx) {
+            body = body.child(toc);
         }
-        if let Some(toc) = self.render_toc(pane_w, cx) {
-            col = col.child(toc);
-        }
+        col = col.child(body);
 
         col
     }
 
-    /// 阅读区左侧浮动目录：宽窗口钉在正文左槽、窄窗口由触发器悬浮打开。
-    fn render_toc(&mut self, pane_w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        const TOC_W: f32 = 196.0;
-        const MARGIN: f32 = 12.0;
-        const HEAD_H: f32 = 28.0;
-        const ITEM_H: f32 = 26.0;
+    /// 阅读区左缘刻度条：悬停时原位展开为目录卡；刻度、卡片与高亮共用同一份正文解析结果。
+    fn render_toc(&mut self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const ITEM_H: f32 = 30.0;
+        const CARD_PAD: f32 = 6.0;
 
         let p = self.palette;
         let clip = self.clip_reader.as_ref()?;
@@ -2483,129 +2506,84 @@ impl AppView {
         }
         let toc = clip.toc.clone();
         let current = clip.toc_current;
-        let max_article_w: f32 = match self.settings.reader_width.as_str() {
-            "narrow" => 620.0,
-            "wide" => 880.0,
-            _ => 740.0,
-        };
-        // 正文居中后左侧留白能否完整放下一列目录（12 外边距 + 196 面板）；
-        // 放不下时只显示触发器，点开才以悬浮层盖在正文上，避免常驻遮挡。
-        let docked = ((pane_w - (max_article_w + 56.0)) * 0.5) >= TOC_W + MARGIN;
-        let open = if docked {
-            !clip.toc_dock_collapsed
-        } else {
-            clip.toc_flyout
-        };
+        let open = clip.toc_open();
 
-        if !open {
-            // 窄窗触发器贴左缘的细长胶囊：落在正文 28px 内边距里，不压字。
-            return Some(
-                div()
-                    .id("toc:trigger")
-                    .absolute()
-                    .left(px(3.))
-                    .top(px(140.))
-                    .w(px(20.))
-                    .h(px(48.))
-                    .rounded(px(10.))
-                    .bg(p.raised)
-                    .border_1()
-                    .border_color(p.divider)
-                    .shadow(pill_shadow(p.is_dark))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
-                    .child(icon_el(IconName::PanelLeft, 13., p.text_secondary))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(clip) = &mut this.clip_reader {
-                            if docked {
-                                clip.toc_dock_collapsed = false;
-                            } else {
-                                clip.toc_flyout = true;
-                            }
-                        }
-                        #[cfg(feature = "devtools")]
-                        {
-                            this.dev_dirty = true;
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
+        let card_w = if compact { 168.0 } else { 240.0 };
+        let max_card_h = (self.viewport_h - 260.0).clamp(200.0, 460.0);
+        let card_h = ((toc.len() as f32) * ITEM_H + CARD_PAD * 2.0).min(max_card_h);
+        // 标题很多时压缩刻度间距，保证整列始终落在阅读区高度内。
+        let max_rail_h = (self.viewport_h - 300.0).clamp(140.0, 460.0);
+        let tick_slot = (max_rail_h / toc.len() as f32).min(10.0).max(4.0);
+        let rail_h = tick_slot * toc.len() as f32;
 
-        let max_h = (self.viewport_h - 52.0 - 74.0 - 30.0).max(140.0);
-        let header = h_flex()
-            .h(px(HEAD_H))
-            .px(px(8.))
-            .gap(px(6.))
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_tertiary)
-                    .child("目录"),
-            )
-            .child(
-                div()
-                    .id("toc:close")
-                    .w(px(20.))
-                    .h(px(20.))
-                    .rounded(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
-                    .child(icon_el(IconName::X, 11., p.text_tertiary))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(clip) = &mut this.clip_reader {
-                            if docked {
-                                clip.toc_dock_collapsed = true;
-                            } else {
-                                clip.toc_flyout = false;
-                            }
-                        }
-                        #[cfg(feature = "devtools")]
-                        {
-                            this.dev_dirty = true;
-                        }
-                        cx.notify();
-                    })),
-            );
+        let idle = alpha_mul(p.text, 0.14);
+        let active = p.text;
 
-        let mut list = v_flex()
-            .id("toc:list")
-            .flex_1()
-            .min_h(px(0.))
-            .gap(px(1.))
-            .overflow_y_scrollbar();
+        let mut rail = v_flex().id("toc:rail").relative().w(px(28.)).h(px(rail_h));
         for (ix, entry) in toc.iter().enumerate() {
-            let active = current == Some(ix);
-            let indent = if entry.level >= 2 { 14.0 } else { 0.0 };
-            let mut row = div()
-                .id(format!("toc:item:{ix}"))
-                .h(px(ITEM_H))
+            let len = match entry.level {
+                1 => 20.0,
+                2 => 14.0,
+                _ => 9.0,
+            };
+            let is_current = current == Some(ix);
+            let tick = div()
+                .id(format!("toc:tick:{ix}"))
+                .h(px(tick_slot))
                 .w_full()
-                .pl(px(8.0 + indent))
-                .pr(px(8.))
-                .rounded(px(6.))
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(if active { p.accent } else { p.text_secondary })
-                .when(active, |d| {
-                    d.font_weight(FontWeight::MEDIUM).bg(alpha_mul(
-                        p.accent,
-                        if p.is_dark { 0.18 } else { 0.09 },
-                    ))
-                })
-                .when(!active, |d| d.hover(|s| s.bg(alpha_mul(p.hover, 0.8))))
+                .child(
+                    div()
+                        .w(px(len))
+                        .h(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(if is_current { active } else { idle }),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(clip) = &mut this.clip_reader {
+                        clip.toc_pinned = !clip.toc_pinned;
+                        clip.toc_dismissed = false;
+                    }
+                    #[cfg(feature = "devtools")]
+                    {
+                        this.dev_dirty = true;
+                    }
+                    cx.notify();
+                }));
+            rail = rail.child(tick);
+        }
+
+        let mut list = v_flex()
+            .id("toc:list")
+            .w_full()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scrollbar();
+        for (ix, entry) in toc.iter().enumerate() {
+            let is_current = current == Some(ix);
+            let indent = match entry.level {
+                2 => 14.0,
+                3 => 28.0,
+                _ => 0.0,
+            };
+            let mut row = div()
+                .id(format!("toc:item:{ix}"))
+                .relative()
+                .h(px(ITEM_H))
+                .w_full()
+                .flex_shrink_0()
+                .pl(px(8.0 + indent))
+                .pr(px(8.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .text_color(if is_current { p.accent } else { p.text_secondary })
+                .when(is_current, |d| d.font_weight(FontWeight::MEDIUM))
+                .when(!is_current, |d| d.hover(|s| s.bg(alpha_mul(p.hover, 0.8))))
                 .child(
                     div()
                         .min_w(px(0.))
@@ -2624,29 +2602,82 @@ impl AppView {
             list = list.child(row);
         }
 
-        let mut panel = v_flex()
-            .id("toc:panel")
-            .absolute()
-            .left(px(MARGIN))
-            .top(px(12.))
-            .w(px(TOC_W))
-            .max_h(px(max_h))
-            .rounded(px(10.))
+        let card = v_flex()
+            .id("toc:card")
+            .relative()
+            .w_full()
+            .h(px(card_h))
+            .rounded(px(12.0))
             .bg(p.raised)
             .border_1()
-            .border_color(p.divider)
+            .border_color(p.border)
             .shadow(popup_shadow(p.is_dark))
-            .p(px(6.))
-            .occlude()
-            .child(header)
+            .p(px(CARD_PAD))
             .child(list);
         #[cfg(feature = "devtools")]
-        {
-            panel = panel.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.toc_panel.clone(),
+        let card = card.child(crate::devtools::rect_probe(
+            self.devtools_hub.rects.toc_panel.clone(),
+        ));
+
+        let (zone_w, zone_h) = if open {
+            (card_w, card_h)
+        } else {
+            (28.0, rail_h)
+        };
+        let mut zone = div()
+            .id("toc:zone")
+            .w(px(zone_w))
+            .h(px(zone_h))
+            .flex_shrink_0()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if let Some(clip) = &mut this.clip_reader {
+                    clip.toc_hovered = *hovered;
+                    clip.toc_dismissed = false;
+                }
+                #[cfg(feature = "devtools")]
+                {
+                    this.dev_dirty = true;
+                }
+                cx.notify();
+            }))
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                if let Some(clip) = &mut this.clip_reader {
+                    if clip.toc_pinned || clip.toc_hovered {
+                        clip.toc_pinned = false;
+                        clip.toc_hovered = false;
+                        clip.toc_dismissed = true;
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_dirty = true;
+                        }
+                        cx.notify();
+                    }
+                }
+            }));
+        zone = if open {
+            zone.child(card)
+        } else {
+            #[cfg(feature = "devtools")]
+            let rail = rail.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.toc_rail.clone(),
             ));
-        }
-        Some(panel.into_any_element())
+            zone.child(rail)
+        };
+
+        Some(
+            div()
+                .absolute()
+                .left(px(10.))
+                .top(px(0.))
+                .bottom(px(0.))
+                .w(px(card_w))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_start()
+                .child(zone)
+                .into_any_element(),
+        )
     }
 
     /// 点击目录：把对应标题滚到视口顶部并乐观高亮，滚动回调随后校准。
@@ -2658,7 +2689,6 @@ impl AppView {
             return;
         };
         clip.toc_current = Some(ix);
-        clip.toc_flyout = false;
         let tv = clip.tv_state.clone();
         if let Some(tv) = tv {
             // 直接按块下标把标题对齐到视口顶部：reveal_range 只保证「可见」，
@@ -4122,10 +4152,10 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn toc_extracts_h1_h2_with_block_indices_and_source_ranges() {
-        let md = "# 第一章\n\n正文。\n\n## 1.1 小节\n\n更多正文。\n\n### 三级不收录\n\n```\n# 代码里的井号\n```\n\n## 第二章 `代码` 与 [链接](https://example.com)\n";
+    fn toc_extracts_h1_h2_h3_with_block_indices_and_plain_titles() {
+        let md = "# 第一章\n\n正文。\n\n## 1.1 小节\n\n更多正文。\n\n### 1.1.1 三级小节\n\n```\n# 代码里的井号\n```\n\n## 第二章 `代码` 与 [链接](https://example.com)\n";
         let toc = extract_toc(md);
-        assert_eq!(toc.len(), 3, "只收一/二级标题");
+        assert_eq!(toc.len(), 4, "一至三级标题全部收录");
         assert_eq!(toc[0].level, 1);
         assert_eq!(toc[0].title, "第一章");
         assert_eq!(toc[0].block_ix, 0);
@@ -4133,15 +4163,48 @@ mod tests {
         assert_eq!(toc[1].title, "1.1 小节");
         // 块下标 = 顶层节点序号：标题、段落、标题、段落、标题(三级)、代码块、标题(二级)
         assert_eq!(toc[1].block_ix, 2);
-        assert_eq!(toc[2].title, "第二章 代码 与 链接");
-        assert_eq!(toc[2].block_ix, 6);
-        assert_eq!(toc[2].level, 2);
+        assert_eq!(toc[2].level, 3);
+        assert_eq!(toc[2].title, "1.1.1 三级小节");
+        assert_eq!(toc[2].block_ix, 4);
+        assert_eq!(toc[3].title, "第二章 代码 与 链接");
+        assert_eq!(toc[3].block_ix, 6);
+        assert_eq!(toc[3].level, 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn toc_entries_match_all_body_headings_in_document_order() {
+        let md = "# 一\n\n正文\n\n## 二\n\n正文\n\n### 三\n\n正文\n\n#### 四级不收录\n\n正文\n\n## 四\n";
+        let toc = extract_toc(md);
+        let heading_lines: Vec<&str> = md
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                let hashes = line.chars().take_while(|c| *c == '#').count();
+                (1..=3).contains(&hashes) && line[hashes..].starts_with(' ')
+            })
+            .collect();
+        assert_eq!(
+            toc.len(),
+            heading_lines.len(),
+            "目录条目数必须等于正文一至三级标题数"
+        );
+        let toc_titles: Vec<&str> = toc.iter().map(|e| e.title.as_str()).collect();
+        let body_titles: Vec<&str> = heading_lines
+            .iter()
+            .map(|line| line.trim_start_matches('#').trim())
+            .collect();
+        assert_eq!(toc_titles, body_titles, "标题文字必须逐字取自正文");
+        assert_eq!(
+            toc.iter().map(|e| e.level).collect::<Vec<_>>(),
+            vec![1, 2, 3, 2]
+        );
     }
 
     #[::core::prelude::v1::test]
     fn toc_empty_or_headingless_markdown_yields_nothing() {
         assert!(extract_toc("").is_empty());
-        assert!(extract_toc("只有正文，没有标题。\n\n### 三级开头也不算一级二级？\n").is_empty());
+        assert!(extract_toc("只有正文，没有标题。\n\n#### 四级不收录\n").is_empty());
+        assert_eq!(extract_toc("### 三级标题会被收录\n").len(), 1);
         // 代码块里的 # 不会被当成标题。
         assert!(extract_toc("```\n# not a heading\n```\n").is_empty());
     }
