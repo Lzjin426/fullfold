@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fullfold 组件预览（主界面标准）</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #e9e9ec;
+    color: #1d1d1f;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 1680px; margin: 0 auto; padding: 28px 24px 60px; }
+  .page-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+  .page-head h1 { font-size: 20px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  .page-head p { margin: 0; font-size: 12.5px; color: #4e4e55; }
+  .page-head code { font-size: 11.5px; background: rgba(0,0,0,.06); border-radius: 5px; padding: 2px 6px; }
+  .themes { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 1180px) { .themes { grid-template-columns: 1fr; } }
+
+  .pane { border-radius: 20px; overflow: hidden; border: 1px solid var(--border); background: var(--canvas); color: var(--text); box-shadow: var(--shadow-popup); }
+  .pane.light {
+    --canvas:#ffffff; --sidebar:#f4f4f6; --raised:#ffffff;
+    --subtle:rgba(0,0,0,.042); --hover:rgba(0,0,0,.056); --active:rgba(0,0,0,.082);
+    --text:#1d1d1f; --text2:#4e4e55; --text3:#82828a;
+    --accent:#2f7cf6; --accent-soft:rgba(47,124,246,.13); --danger:#e5484d;
+    --divider:rgba(0,0,0,.075); --border:rgba(0,0,0,.095); --card-border:rgba(0,0,0,.055);
+    --badge:rgba(15,15,15,.64); --glass-pill:rgba(255,255,255,.80);
+    --seg-trough:rgba(0,0,0,.095); --seg-thumb:rgba(255,255,255,.92);
+    --seg-thumb-border:rgba(0,0,0,.08); --seg-trough-border:rgba(0,0,0,.08);
+    --sidebar-active:rgba(0,0,0,.085); --sidebar-muted:#43434a; --sidebar-section:#5f5f67;
+    --ink:#1d1d1f; --ink-fg:#ffffff;
+    --shadow-pill:0 1px 2px rgba(0,0,0,.04), 0 4px 14px rgba(0,0,0,.08);
+    --shadow-card:0 1px 1.5px rgba(0,0,0,.030), 0 1px 2px rgba(0,0,0,.018);
+    --shadow-popup:0 2px 6px rgba(0,0,0,.06), 0 12px 36px rgba(0,0,0,.14);
+    --shadow-thumb:0 1px 3px rgba(0,0,0,.12), 0 .5px 1px rgba(0,0,0,.08);
+    --shadow-lift:0 6px 20px rgba(0,0,0,.11);
+    --scrim:rgba(0,0,0,.24);
+  }
+  .pane.dark {
+    --canvas:#141416; --sidebar:#1c1c1e; --raised:#252528;
+    --subtle:rgba(255,255,255,.06); --hover:rgba(255,255,255,.085); --active:rgba(255,255,255,.13);
+    --text:#f5f5f7; --text2:#a6a6ad; --text3:#74747c;
+    --accent:#409cff; --accent-soft:rgba(64,156,255,.18); --danger:#ff5a5f;
+    --divider:rgba(255,255,255,.085); --border:rgba(255,255,255,.13); --card-border:rgba(255,255,255,.075);
+    --badge:rgba(13,13,13,.72); --glass-pill:rgba(40,40,44,.78);
+    --seg-trough:rgba(0,0,0,.34); --seg-thumb:rgba(255,255,255,.22);
+    --seg-thumb-border:rgba(255,255,255,.18); --seg-trough-border:rgba(255,255,255,.09);
+    --sidebar-active:rgba(255,255,255,.14); --sidebar-muted:#a6a6ad; --sidebar-section:#74747c;
+    --ink:#f5f5f7; --ink-fg:#141416;
+    --shadow-pill:0 1px 2px rgba(0,0,0,.28), 0 4px 14px rgba(0,0,0,.36);
+    --shadow-card:0 1px 2px rgba(0,0,0,.30);
+    --shadow-popup:0 2px 6px rgba(0,0,0,.35), 0 12px 36px rgba(0,0,0,.45);
+    --shadow-thumb:0 1px 4px rgba(0,0,0,.38);
+    --shadow-lift:0 6px 20px rgba(0,0,0,.32);
+    --scrim:rgba(0,0,0,.48);
+  }
+  .pane-head { padding: 18px 22px 14px; border-bottom: 1px solid var(--divider); background: var(--canvas); }
+  .pane-head h2 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+  .pane-head .sub { font-size: 11.5px; color: var(--text3); }
+  .token-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .token { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--text2); background: var(--subtle); border: 1px solid var(--card-border); border-radius: 999px; padding: 3px 8px; }
+  .token i { width: 10px; height: 10px; border-radius: 5px; border: 1px solid var(--card-border); display: inline-block; }
+
+  .section { padding: 18px 22px 20px; border-bottom: 1px solid var(--divider); }
+  .section:last-child { border-bottom: 0; }
+  .section h3 { margin: 0 0 2px; font-size: 12.5px; font-weight: 600; }
+  .source { font-size: 10.5px; color: var(--text3); margin-bottom: 14px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .row + .row { margin-top: 10px; }
+  .demo { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+  .demo .cap { font-size: 10px; color: var(--text3); }
+  .surface { background: var(--canvas); border-radius: 12px; }
+  .surface-sidebar { background: var(--sidebar); border-radius: 12px; padding: 10px; }
+
+  /* ---------- 按钮 ---------- */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; font-family: inherit; cursor: default; white-space: nowrap; }
+  .btn-primary { height: 30px; padding: 0 13px; border-radius: 8px; background: var(--ink); color: var(--ink-fg); font-size: 12.5px; font-weight: 500; }
+  .btn-secondary { height: 30px; padding: 0 13px; border-radius: 8px; background: var(--raised); color: var(--text2); border: 1px solid var(--border); font-size: 12.5px; }
+  .btn-danger { height: 30px; padding: 0 13px; border-radius: 8px; background: var(--danger); color: #fff; font-size: 12.5px; font-weight: 500; }
+  .btn-danger-soft { height: 24px; padding: 0 8px; border-radius: 12px; background: rgba(229,72,77,.12); color: var(--danger); font-size: 11.5px; font-weight: 500; }
+  .pane.dark .btn-danger-soft { background: rgba(255,90,95,.12); }
+  .btn-disabled { opacity: .38; }
+  .icon-btn { width: 28px; height: 26px; border-radius: 13px; background: transparent; color: var(--text2); }
+  .icon-btn.hover { background: var(--hover); }
+  .icon-btn.active { background: var(--accent-soft); color: var(--accent); }
+  .icon-btn.disabled { color: var(--text3); opacity: .45; }
+  .icon-btn svg { width: 15px; height: 15px; }
+  .reader-btn { width: 30px; height: 28px; border-radius: 8px; background: transparent; color: var(--text2); }
+  .reader-btn.hover { background: var(--hover); }
+  .reader-btn.active { background: var(--accent-soft); color: var(--accent); }
+  .reader-btn svg { width: 15px; height: 15px; }
+  .empty-primary { height: 32px; padding: 0 14px; border-radius: 16px; background: var(--accent); color: #fff; font-size: 12.5px; font-weight: 500; }
+  .empty-secondary { height: 32px; padding: 0 13px; border-radius: 16px; background: rgba(0,0,0,.02); color: var(--text2); border: 1px solid rgba(0,0,0,.085); font-size: 12.5px; }
+  .pane.dark .empty-secondary { background: var(--subtle); border-color: rgba(255,255,255,.117); }
+  .badge-warn { font-size: 9.5px; color: var(--danger); border: 1px solid rgba(229,72,77,.35); border-radius: 999px; padding: 1px 6px; margin-left: 4px; }
+  .pane.dark .badge-warn { border-color: rgba(255,90,95,.4); }
+
+  /* ---------- 卡片 ---------- */
+  .card-grid { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .tile { width: 172px; height: 140px; border-radius: 10px; background: var(--raised); border: 1px solid var(--card-border); box-shadow: var(--shadow-card); overflow: hidden; position: relative; }
+  .tile .art { position: absolute; inset: 0; border-radius: 9px; background: linear-gradient(135deg,#f3c6a5 0%,#d9a7c7 48%,#8bb6e8 100%); }
+  .pane.dark .tile .art { background: linear-gradient(135deg,#7a5a48 0%,#5d4459 48%,#3e5b7d 100%); }
+  .tile:hover, .tile.lift { box-shadow: var(--shadow-lift); }
+  .tile.selected { border: 2px solid var(--accent); border-radius: 12px; background: var(--canvas); padding: 2.5px; width: 177px; height: 145px; box-shadow: none; }
+  .tile.selected .art { border-radius: 8px; border: 1px solid var(--card-border); }
+  .check-badge { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; border-radius: 10px; background: var(--accent); border: 1px solid rgba(255,255,255,.9); box-shadow: 0 2px 6px rgba(0,0,0,.16); display: flex; align-items: center; justify-content: center; color: #fff; }
+  .check-badge svg { width: 11px; height: 11px; }
+  .size-badge { position: absolute; bottom: 7px; right: 7px; height: 18px; padding: 0 6px; border-radius: 6px; background: var(--badge); color: rgba(255,255,255,.92); font-size: 10px; display: flex; align-items: center; }
+  .update-card { width: 268px; padding: 10px 10px 8px; border-radius: 12px; background: var(--raised); border: 1px solid var(--card-border); box-shadow: var(--shadow-card); }
+  .update-card .hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .update-card .hd strong { font-size: 12.5px; font-weight: 500; color: var(--text); }
+  .update-card .close { width: 22px; height: 22px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--text3); }
+  .update-card .close:hover { background: var(--hover); }
+  .update-card ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+  .update-card li { display: grid; gap: 1px; }
+  .update-card .t { font-size: 11.5px; font-weight: 500; color: var(--text2); line-height: 1.45; }
+  .update-card .d { font-size: 11px; color: var(--text3); line-height: 1.5; padding-left: 12px; }
+
+  /* ---------- 列表行 ---------- */
+  .list { width: 300px; display: grid; gap: 1px; padding: 10px; background: var(--sidebar); border-radius: 12px; }
+  .srow { height: 31px; padding: 0 10px; border-radius: 8px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--sidebar-muted); }
+  .srow .ic { width: 15px; display: inline-flex; justify-content: center; color: var(--text2); }
+  .srow .ic svg { width: 15px; height: 15px; }
+  .srow .count { margin-left: auto; font-size: 12px; color: var(--sidebar-section); }
+  .srow.hover { background: var(--hover); }
+  .srow.selected { background: var(--sidebar-active); color: var(--text); font-weight: 500; }
+  .srow.selected .ic { color: var(--text); }
+  .grow { height: 46px; padding: 0 10px; border-radius: 9px; display: flex; align-items: center; gap: 12px; }
+  .grow .thumb { width: 34px; height: 34px; border-radius: 6px; border: 1px solid var(--card-border); background: linear-gradient(135deg,#cfd9e8,#e7d8c9); }
+  .grow .title { flex: 1; min-width: 0; font-size: 13px; color: var(--text); }
+  .grow .meta { width: 74px; font-size: 12px; color: var(--text3); }
+  .grow.sel { background: var(--accent-soft); }
+  .grow.sel .title { font-weight: 500; }
+
+  /* ---------- 药丸 ---------- */
+  .pill { height: 22px; padding: 0 7px; border-radius: 999px; background: var(--subtle); color: var(--text2); font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px; }
+  .pill svg { width: 10px; height: 10px; color: var(--text3); }
+  .chip { height: 24px; padding: 0 8px; border-radius: 999px; background: var(--subtle); border: 1px solid var(--border); color: var(--text2); font-size: 11.5px; display: inline-flex; align-items: center; }
+  .chip.on { background: var(--text); border-color: var(--text); color: var(--canvas); }
+  .status { height: 20px; padding: 0 8px; border-radius: 999px; background: var(--hover); color: var(--text3); font-size: 10.5px; font-weight: 500; display: inline-flex; align-items: center; }
+  .kbd { height: 18px; padding: 0 5px; border-radius: 4px; background: var(--raised); border: 1px solid var(--border); color: var(--text2); font-size: 10px; display: inline-flex; align-items: center; }
+
+  /* ---------- 输入 ---------- */
+  .field { width: 300px; height: 36px; padding: 0 10px; border-radius: 8px; background: var(--subtle); border: 1px solid var(--border); display: flex; align-items: center; gap: 8px; color: var(--text3); font-size: 12.5px; }
+  .field svg { width: 14px; height: 14px; }
+  .field.focus { background: var(--canvas); border-color: var(--accent); color: var(--text2); }
+  .field.error { background: var(--canvas); border-color: var(--danger); color: var(--text2); }
+  .err-line { margin-top: 6px; font-size: 11.5px; color: var(--danger); display: flex; gap: 5px; align-items: center; }
+  .err-line svg { width: 12px; height: 12px; }
+
+  /* ---------- 开关 / 分段 ---------- */
+  .switch { width: 36px; height: 20px; border-radius: 999px; padding: 2px; display: flex; align-items: center; background: var(--border); }
+  .switch.on { background: var(--accent); justify-content: flex-end; }
+  .switch .knob { width: 16px; height: 16px; border-radius: 8px; background: #fff; }
+  .seg { height: 30px; padding: 2px; border-radius: 10px; background: var(--seg-trough); border: 1px solid var(--seg-trough-border); box-shadow: inset 0 1px 2px rgba(0,0,0,.06); display: flex; gap: 2px; width: 260px; }
+  .pane.dark .seg { box-shadow: inset 0 1px 2px rgba(0,0,0,.35); }
+  .seg .tab { flex: 1; height: 100%; border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 12px; color: var(--sidebar-muted); }
+  .seg .tab svg { width: 13px; height: 13px; }
+  .seg .tab.on { background: var(--seg-thumb); border: 1px solid var(--seg-thumb-border); box-shadow: var(--shadow-thumb); color: var(--text); font-weight: 500; }
+  .seg .tab.on svg { color: var(--accent); }
+
+  /* ---------- 对话框 ---------- */
+  .dialog { width: 340px; border-radius: 20px; background: var(--raised); border: 1px solid var(--border); box-shadow: var(--shadow-popup); overflow: hidden; }
+  .dialog .head { padding: 16px 16px 12px 18px; display: flex; align-items: center; gap: 10px; }
+  .dialog .icon-badge { width: 30px; height: 30px; border-radius: 8px; background: var(--subtle); border: 1px solid var(--divider); color: var(--text2); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .dialog .icon-badge svg { width: 15px; height: 15px; }
+  .dialog .titles { flex: 1; min-width: 0; display: grid; gap: 2px; }
+  .dialog .titles strong { font-size: 14px; font-weight: 600; }
+  .dialog .titles span { font-size: 11.5px; color: var(--text3); }
+  .dialog .x { width: 26px; height: 26px; border-radius: 7px; color: var(--text3); display: flex; align-items: center; justify-content: center; }
+  .dialog .x:hover { background: var(--hover); }
+  .dialog .body { padding: 2px 18px 16px; }
+  .dialog .foot { padding: 11px 18px; background: var(--subtle); border-top: 1px solid var(--divider); display: flex; align-items: center; justify-content: space-between; gap: 10px; border-radius: 0 0 19px 19px; }
+  .dialog .hint { font-size: 11px; color: var(--text3); display: flex; align-items: center; gap: 6px; }
+  .dialog .actions { display: flex; gap: 8px; }
+
+  /* ---------- Toast / 通知 ---------- */
+  .toast { height: 40px; padding: 0 8px; border-radius: 14px; background: var(--raised); border: 1px solid var(--border); box-shadow: var(--shadow-popup); display: flex; align-items: center; gap: 8px; width: 320px; }
+  .toast .tile { width: 24px; height: 24px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; position: static; box-shadow: none; border: 0; }
+  .toast .tile svg { width: 14px; height: 14px; }
+  .toast .txt { flex: 1; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toast .undo { height: 28px; padding: 0 10px; border-radius: 8px; background: rgba(47,124,246,.12); color: var(--accent); font-size: 12.5px; font-weight: 500; display: flex; align-items: center; }
+  .pane.dark .toast .undo { background: rgba(64,156,255,.14); }
+  .notice { width: 300px; padding: 12px; border-radius: 16px; background: var(--raised); border: 1px solid var(--border); box-shadow: var(--shadow-popup); display: grid; gap: 6px; }
+  .notice .nhead { display: flex; align-items: center; gap: 8px; }
+  .notice .nicon { width: 24px; height: 24px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; }
+  .notice .nicon svg { width: 14px; height: 14px; }
+  .notice .ntitle { flex: 1; font-size: 13px; font-weight: 600; }
+  .notice .nclose { width: 24px; height: 24px; border-radius: 8px; color: var(--text3); display: flex; align-items: center; justify-content: center; }
+  .notice .nclose:hover { background: var(--hover); }
+  .notice .nbody { padding-left: 32px; font-size: 12px; line-height: 1.4; color: var(--text2); }
+  .notice .naction { justify-self: end; height: 26px; padding: 0 10px; border-radius: 8px; background: rgba(47,124,246,.10); color: var(--accent); font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; }
+  .pane.dark .notice .naction { background: rgba(64,156,255,.12); }
+
+  /* ---------- 空状态 ---------- */
+  .empty { width: 340px; padding: 26px 16px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px; }
+  .empty .glyph { width: 64px; height: 64px; border-radius: 14px; background: var(--subtle); border: 1px solid var(--divider); color: var(--text3); display: flex; align-items: center; justify-content: center; margin-bottom: 9px; }
+  .empty .glyph svg { width: 30px; height: 30px; }
+  .empty h4 { margin: 0; font-size: 15px; font-weight: 500; color: var(--text2); }
+  .empty p { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text3); max-width: 280px; }
+  .empty .acts { display: flex; gap: 6px; margin-top: 9px; }
+
+  .footnote { padding: 16px 22px 18px; font-size: 10.5px; line-height: 1.6; color: var(--text3); background: var(--subtle); }
+  .footnote b { color: var(--text2); font-weight: 500; }
+  svg { display: block; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="page-head">
+    <h1>Fullfold 组件预览 · 主界面标准</h1>
+    <p>色值来自 <code>palette.rs</code>；尺寸与用法来自主界面四个样板文件。左浅右深并排，无外部依赖。</p>
+  </div>
+
+  <div class="themes">
+    <!-- ================= 浅色 ================= -->
+    <section class="pane light" aria-label="浅色主题">
+      <div class="pane-head">
+        <h2>浅色 Light</h2>
+        <div class="sub">Palette::light() · 画布 #FFFFFF · 侧栏 #F4F4F6 · 强调 #2F7CF6</div>
+        <div class="token-strip">
+          <span class="token"><i style="background:#fff"></i>canvas #FFFFFF</span>
+          <span class="token"><i style="background:#f4f4f6"></i>sidebar #F4F4F6</span>
+          <span class="token"><i style="background:#1d1d1f"></i>text #1D1D1F</span>
+          <span class="token"><i style="background:#82828a"></i>tertiary #82828A</span>
+          <span class="token"><i style="background:#2f7cf6"></i>accent #2F7CF6</span>
+          <span class="token"><i style="background:#e5484d"></i>danger #E5484D</span>
+        </div>
+      </div>
+
+      <!-- 按钮 -->
+      <div class="section">
+        <h3>01 · 按钮</h3>
+        <div class="source">标准：对话框按钮 30 高 / 圆角 8（overlay.rs:1693-1742）；图标胶囊 28×26 / 圆角 13（toolbar.rs:51-74）；阅读器工具 30×28 / 圆角 8（reader_pane.rs:1282-1313）</div>
+        <div class="row">
+          <div class="demo"><span class="btn btn-primary">创建</span><span class="cap">主按钮（墨黑）</span></div>
+          <div class="demo"><span class="btn btn-secondary">取消</span><span class="cap">次按钮</span></div>
+          <div class="demo"><span class="btn btn-danger">确认删除</span><span class="cap">危险主按钮</span></div>
+          <div class="demo"><span class="btn btn-danger-soft">彻底删除</span><span class="cap">危险浅底（横幅）</span></div>
+          <div class="demo"><span class="btn btn-primary btn-disabled">创建</span><span class="cap">禁用 38%</span></div>
+        </div>
+        <div class="row">
+          <div class="demo"><span class="btn icon-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><span class="cap">默认</span></div>
+          <div class="demo"><span class="btn icon-btn hover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><span class="cap">悬停</span></div>
+          <div class="demo"><span class="btn icon-btn active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg></span><span class="cap">激活（accent_soft）</span></div>
+          <div class="demo"><span class="btn icon-btn disabled"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg></span><span class="cap">禁用</span></div>
+          <div class="demo"><span class="btn reader-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg></span><span class="cap">阅读器工具</span></div>
+          <div class="demo"><span class="btn reader-btn hover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg></span><span class="cap">阅读器悬停</span></div>
+        </div>
+        <div class="row">
+          <div class="demo"><span class="btn empty-primary">导入图片<span class="badge-warn">圆角待收编</span></span><span class="cap">空状态主按钮现状：32 / 16（empty_state.rs:411）</span></div>
+          <div class="demo"><span class="btn empty-secondary">连接扩展</span><span class="cap">空状态次按钮现状：32 / 16</span></div>
+        </div>
+      </div>
+
+      <!-- 卡片 -->
+      <div class="section">
+        <h3>02 · 卡片</h3>
+        <div class="source">标准：实底 + 1px 防融边 + 贴地阴影（content.rs:1473-1497、sidebar.rs:1147-1160）</div>
+        <div class="card-grid">
+          <div class="demo">
+            <div class="tile"><div class="art"></div><span class="size-badge">2400×1600</span></div>
+            <span class="cap">图库卡 10 / card_border / card_shadow</span>
+          </div>
+          <div class="demo">
+            <div class="tile lift"><div class="art"></div><span class="size-badge">2400×1600</span></div>
+            <span class="cap">悬停：0 6 20 黑 11%</span>
+          </div>
+          <div class="demo">
+            <div class="tile selected">
+              <div class="art"></div>
+              <span class="check-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m4 12 5 5L20 6"/></svg></span>
+            </div>
+            <span class="cap">选中 12 / 2px accent / 内垫 2.5</span>
+          </div>
+          <div class="demo">
+            <div class="update-card">
+              <div class="hd"><strong>新版本 v0.0.3</strong><span class="close"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></span></div>
+              <ul>
+                <li><span class="t">· 图库框选多选</span><span class="d">拖出选框实时选中经过的卡片</span></li>
+                <li><span class="t">· 阅读浮动目录</span><span class="d">点击对齐标题，滚动高亮跟随</span></li>
+              </ul>
+            </div>
+            <span class="cap">侧栏更新卡 12 / card_border / card_shadow</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 列表行 -->
+      <div class="section">
+        <h3>03 · 列表行</h3>
+        <div class="source">标准：侧栏行 31 高 / 左 10 / 圆角 8 / 图标槽 15 / 文字 13 / 计数 12（sidebar.rs:49-78）；图库列表行 46 高 / 34 缩略图（content.rs:1596-1648）</div>
+        <div class="row">
+          <div class="demo">
+            <div class="list">
+              <div class="srow"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>收件箱<span class="count">12</span></div>
+              <div class="srow hover"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></svg></span>全部<span class="count">128</span></div>
+              <div class="srow selected"><span class="ic" style="color:#F59E0B"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></span>灵感<span class="count">36</span></div>
+              <div class="srow"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12h14M12 5v14"/></svg></span># 待读<span class="count">8</span></div>
+            </div>
+            <span class="cap">默认 / 悬停 / 选中（sidebar_active）</span>
+          </div>
+          <div class="demo">
+            <div class="surface" style="width:340px">
+              <div class="grow"><div class="thumb"></div><span class="title">城市夜景参考图.jpg</span><span class="meta">4032 × 3024</span></div>
+              <div class="grow sel"><div class="thumb"></div><span class="title">Unsplash 光影素材.png</span><span class="meta">文章 · 8 分钟</span></div>
+            </div>
+            <span class="cap">图库列表行 46 / 圆角 9（9 为现状，待收编为 8）</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 药丸 -->
+      <div class="section">
+        <h3>04 · 药丸 / 标签 / 徽标</h3>
+        <div class="source">标准：RADIUS_PILL 999（content.rs:57-85、reader_pane.rs:3262-3291）；键帽 18 / 圆角 4（overlay.rs:1656-1682）</div>
+        <div class="row">
+          <div class="demo"><span class="pill"># 灵感 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 6 12 12M18 6 6 18"/></svg></span><span class="cap">标签药丸 22 / 999</span></div>
+          <div class="demo"><span class="chip">JPG</span><span class="cap">筛选胶囊 24 / 999</span></div>
+          <div class="demo"><span class="chip on">未分类</span><span class="cap">选中：text 实底 / canvas 字</span></div>
+          <div class="demo"><span class="status">即将支持</span><span class="cap">状态胶囊 20 / 999（现状有 99 写法）</span></div>
+          <div class="demo"><span class="kbd">Esc</span><span class="cap">键帽 18 / 4</span></div>
+        </div>
+      </div>
+
+      <!-- 输入 -->
+      <div class="section">
+        <h3>05 · 输入框</h3>
+        <div class="source">标准：36 高 / 左右 10 / 圆角 8；默认 subtle + border，聚焦 canvas + accent，错误 canvas + danger（overlay.rs:1575-1601）</div>
+        <div class="row">
+          <div class="demo">
+            <div class="field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>输入文件夹名称…</span></div>
+            <span class="cap">默认</span>
+          </div>
+          <div class="demo">
+            <div class="field focus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>机械设计</span></div>
+            <span class="cap">聚焦</span>
+          </div>
+          <div class="demo">
+            <div>
+              <div class="field error"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 9v4m0 4h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z"/></svg><span>a/b</span></div>
+              <div class="err-line"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></svg>名称不能包含斜杠</div>
+            </div>
+            <span class="cap">错误</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 开关 -->
+      <div class="section">
+        <h3>06 · 开关</h3>
+        <div class="source">现状：36×20，轨道圆角 10（settings_modal.rs:106-125）或 999（quiet_modal.rs:222-235），滑块 16 / 8；建议统一 999 + RADIUS_CONTROL</div>
+        <div class="row">
+          <div class="demo"><span class="switch on"><span class="knob"></span></span><span class="cap">开（accent）</span></div>
+          <div class="demo"><span class="switch"><span class="knob"></span></span><span class="cap">关（border）</span></div>
+        </div>
+      </div>
+
+      <!-- 分段 -->
+      <div class="section">
+        <h3>07 · 分段控件</h3>
+        <div class="source">标准：空间切换 30 高 / 内边距 2 / 外 10 / 内 8；seg_trough + seg_thumb + 两种阴影（sidebar.rs:241-349）</div>
+        <div class="row">
+          <div class="demo">
+            <div class="seg">
+              <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="M9 3v18"/></svg>剪藏</div>
+              <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>图库</div>
+            </div>
+            <span class="cap">选中滑块 8 / seg_thumb / seg_thumb_shadow</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 对话框 -->
+      <div class="section">
+        <h3>08 · 对话框</h3>
+        <div class="source">标准：384 宽（此处等比 340）/ RADIUS_DIALOG 20 / raised + border + popup_shadow；头 16-18、脚 11、按钮 30 / 8（overlay.rs:1437-1882）</div>
+        <div class="row">
+          <div class="dialog">
+            <div class="head">
+              <span class="icon-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6M9 14h6"/></svg></span>
+              <span class="titles"><strong>新建文件夹</strong><span>将创建在图库根目录</span></span>
+              <span class="x"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></span>
+            </div>
+            <div class="body">
+              <div class="field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>输入文件夹名称…</span></div>
+            </div>
+            <div class="foot">
+              <span class="hint"><span class="kbd">↩</span>创建<span class="kbd">Esc</span>取消</span>
+              <span class="actions"><span class="btn btn-secondary">取消</span><span class="btn btn-primary">创建</span></span>
+            </div>
+          </div>
+          <div class="demo" style="gap:10px">
+            <span class="cap">遮罩：浅 24% / 深 48%（overlay.rs:1875-1880）</span>
+            <span class="cap">设置 / 快捷键 / 导出当前用 0.48 遮罩，待统一</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Toast / 通知 -->
+      <div class="section">
+        <h3>09 · Toast / 通知</h3>
+        <div class="source">Toast：40 高 / RADIUS_TOAST 14（notifications.rs:354-425）；通知卡：336 宽 / p12 / RADIUS_NOTIFICATION 16（notifications.rs:429-554）</div>
+        <div class="row">
+          <div class="toast">
+            <span class="tile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 5 5L20 7"/></svg></span>
+            <span class="txt">已移入回收站（3 项）</span>
+            <span class="undo">撤销</span>
+          </div>
+          <div class="notice">
+            <div class="nhead">
+              <span class="nicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></svg></span>
+              <span class="ntitle">扩展连接已断开</span>
+              <span class="nclose"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></span>
+            </div>
+            <span class="nbody">浏览器扩展超过 10 分钟未上报心跳。</span>
+            <span class="naction">连接设置</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 空状态 -->
+      <div class="section">
+        <h3>10 · 空状态</h3>
+        <div class="source">现状：整页 15/12.5、卡片 13/11.5、行内 12.5/11.5；按钮 32（卡片内 28）/ 圆角 16（empty_state.rs:547-597、411-544）</div>
+        <div class="row">
+          <div class="empty">
+            <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>
+            <h4>图库还是空的</h4>
+            <p>从浏览器剪藏图片，或把本地图片导入进来。所有素材都保存在你自己的磁盘上。</p>
+            <span class="acts"><span class="btn empty-primary">导入图片</span><span class="btn empty-secondary">连接浏览器扩展</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="footnote"><b>收编提示</b>：本页混排了「主界面标准」与「现状待收编」两类样例，待收编项已单独标注（空状态按钮 16、列表行 9、状态胶囊 99、开关圆角 10）。其余未标注的组件均按 DESIGN_SYSTEM.md 的档位绘制。</div>
+    </section>
+
+    <!-- ================= 深色 ================= -->
+    <section class="pane dark" aria-label="深色主题">
+      <div class="pane-head">
+        <h2>深色 Dark</h2>
+        <div class="sub">Palette::dark() · 画布 #141416 · 侧栏 #1C1C1E · 强调 #409CFF</div>
+        <div class="token-strip">
+          <span class="token"><i style="background:#141416"></i>canvas #141416</span>
+          <span class="token"><i style="background:#1c1c1e"></i>sidebar #1C1C1E</span>
+          <span class="token"><i style="background:#252528"></i>raised #252528</span>
+          <span class="token"><i style="background:#f5f5f7"></i>text #F5F5F7</span>
+          <span class="token"><i style="background:#74747c"></i>tertiary #74747C</span>
+          <span class="token"><i style="background:#409cff"></i>accent #409CFF</span>
+          <span class="token"><i style="background:#ff5a5f"></i>danger #FF5A5F</span>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>01 · 按钮</h3>
+        <div class="source">主按钮在深色翻转：浅墨底 + 深色字（dialog.rs:290-310）</div>
+        <div class="row">
+          <div class="demo"><span class="btn btn-primary">创建</span><span class="cap">主按钮（浅墨）</span></div>
+          <div class="demo"><span class="btn btn-secondary">取消</span><span class="cap">次按钮</span></div>
+          <div class="demo"><span class="btn btn-danger">确认删除</span><span class="cap">危险主按钮</span></div>
+          <div class="demo"><span class="btn btn-danger-soft">彻底删除</span><span class="cap">危险浅底</span></div>
+          <div class="demo"><span class="btn btn-primary btn-disabled">创建</span><span class="cap">禁用 38%</span></div>
+        </div>
+        <div class="row">
+          <div class="demo"><span class="btn icon-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><span class="cap">默认</span></div>
+          <div class="demo"><span class="btn icon-btn hover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span><span class="cap">悬停</span></div>
+          <div class="demo"><span class="btn icon-btn active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg></span><span class="cap">激活</span></div>
+          <div class="demo"><span class="btn icon-btn disabled"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg></span><span class="cap">禁用</span></div>
+          <div class="demo"><span class="btn reader-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg></span><span class="cap">阅读器工具</span></div>
+          <div class="demo"><span class="btn reader-btn hover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg></span><span class="cap">阅读器悬停</span></div>
+        </div>
+        <div class="row">
+          <div class="demo"><span class="btn empty-primary">导入图片<span class="badge-warn">圆角待收编</span></span><span class="cap">空状态主按钮现状</span></div>
+          <div class="demo"><span class="btn empty-secondary">连接扩展</span><span class="cap">空状态次按钮现状</span></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>02 · 卡片</h3>
+        <div class="source">深色卡片阴影加重（card_shadow 30%），悬停抬起 32%</div>
+        <div class="card-grid">
+          <div class="demo">
+            <div class="tile"><div class="art"></div><span class="size-badge">2400×1600</span></div>
+            <span class="cap">图库卡 10</span>
+          </div>
+          <div class="demo">
+            <div class="tile lift"><div class="art"></div><span class="size-badge">2400×1600</span></div>
+            <span class="cap">悬停抬起 0 6 20 黑 32%</span>
+          </div>
+          <div class="demo">
+            <div class="tile selected">
+              <div class="art"></div>
+              <span class="check-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="m4 12 5 5L20 6"/></svg></span>
+            </div>
+            <span class="cap">选中 12 / 2px accent</span>
+          </div>
+          <div class="demo">
+            <div class="update-card">
+              <div class="hd"><strong>新版本 v0.0.3</strong><span class="close"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></span></div>
+              <ul>
+                <li><span class="t">· 图库框选多选</span><span class="d">拖出选框实时选中经过的卡片</span></li>
+                <li><span class="t">· 阅读浮动目录</span><span class="d">点击对齐标题，滚动高亮跟随</span></li>
+              </ul>
+            </div>
+            <span class="cap">侧栏更新卡 12</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>03 · 列表行</h3>
+        <div class="source">深色选中行用白 14% 叠层（sidebar_active）</div>
+        <div class="row">
+          <div class="demo">
+            <div class="list">
+              <div class="srow"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>收件箱<span class="count">12</span></div>
+              <div class="srow hover"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></svg></span>全部<span class="count">128</span></div>
+              <div class="srow selected"><span class="ic" style="color:#F59E0B"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></span>灵感<span class="count">36</span></div>
+              <div class="srow"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 12h14M12 5v14"/></svg></span># 待读<span class="count">8</span></div>
+            </div>
+            <span class="cap">默认 / 悬停 / 选中</span>
+          </div>
+          <div class="demo">
+            <div class="surface" style="width:340px">
+              <div class="grow"><div class="thumb"></div><span class="title">城市夜景参考图.jpg</span><span class="meta">4032 × 3024</span></div>
+              <div class="grow sel"><div class="thumb"></div><span class="title">Unsplash 光影素材.png</span><span class="meta">文章 · 8 分钟</span></div>
+            </div>
+            <span class="cap">图库列表行 46 / 圆角 9（待收编）</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>04 · 药丸 / 标签 / 徽标</h3>
+        <div class="source">筛选选中在深色是 text（近白）实底 + canvas 字</div>
+        <div class="row">
+          <div class="demo"><span class="pill"># 灵感 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 6 12 12M18 6 6 18"/></svg></span><span class="cap">标签药丸 22 / 999</span></div>
+          <div class="demo"><span class="chip">JPG</span><span class="cap">筛选胶囊 24 / 999</span></div>
+          <div class="demo"><span class="chip on">未分类</span><span class="cap">选中反色</span></div>
+          <div class="demo"><span class="status">即将支持</span><span class="cap">状态胶囊 20</span></div>
+          <div class="demo"><span class="kbd">Esc</span><span class="cap">键帽 18 / 4</span></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>05 · 输入框</h3>
+        <div class="source">深色输入壳同样 36 / 8；聚焦 accent、错误 danger</div>
+        <div class="row">
+          <div class="demo">
+            <div class="field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>输入文件夹名称…</span></div>
+            <span class="cap">默认</span>
+          </div>
+          <div class="demo">
+            <div class="field focus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>机械设计</span></div>
+            <span class="cap">聚焦</span>
+          </div>
+          <div class="demo">
+            <div>
+              <div class="field error"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 9v4m0 4h.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z"/></svg><span>a/b</span></div>
+              <div class="err-line"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></svg>名称不能包含斜杠</div>
+            </div>
+            <span class="cap">错误</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>06 · 开关</h3>
+        <div class="source">开 accent / 关 border；滑块纯白</div>
+        <div class="row">
+          <div class="demo"><span class="switch on"><span class="knob"></span></span><span class="cap">开</span></div>
+          <div class="demo"><span class="switch"><span class="knob"></span></span><span class="cap">关</span></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>07 · 分段控件</h3>
+        <div class="source">深色凹槽黑 34%、滑块白 22%、描边白 18%</div>
+        <div class="row">
+          <div class="demo">
+            <div class="seg">
+              <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="M9 3v18"/></svg>剪藏</div>
+              <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>图库</div>
+            </div>
+            <span class="cap">选中滑块 8</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>08 · 对话框</h3>
+        <div class="source">同一 20 壳；深色遮罩 48%</div>
+        <div class="row">
+          <div class="dialog">
+            <div class="head">
+              <span class="icon-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6M9 14h6"/></svg></span>
+              <span class="titles"><strong>新建文件夹</strong><span>将创建在图库根目录</span></span>
+              <span class="x"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></span>
+            </div>
+            <div class="body">
+              <div class="field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span>输入文件夹名称…</span></div>
+            </div>
+            <div class="foot">
+              <span class="hint"><span class="kbd">↩</span>创建<span class="kbd">Esc</span>取消</span>
+              <span class="actions"><span class="btn btn-secondary">取消</span><span class="btn btn-primary">创建</span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>09 · Toast / 通知</h3>
+        <div class="source">深色投影加重 3–4 倍，圆角不变</div>
+        <div class="row">
+          <div class="toast">
+            <span class="tile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 12 5 5L20 7"/></svg></span>
+            <span class="txt">已移入回收站（3 项）</span>
+            <span class="undo">撤销</span>
+          </div>
+          <div class="notice">
+            <div class="nhead">
+              <span class="nicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></svg></span>
+              <span class="ntitle">扩展连接已断开</span>
+              <span class="nclose"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></span>
+            </div>
+            <span class="nbody">浏览器扩展超过 10 分钟未上报心跳。</span>
+            <span class="naction">连接设置</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>10 · 空状态</h3>
+        <div class="source">深色标题 text_secondary / 说明 text_tertiary</div>
+        <div class="row">
+          <div class="empty">
+            <span class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>
+            <h4>图库还是空的</h4>
+            <p>从浏览器剪藏图片，或把本地图片导入进来。所有素材都保存在你自己的磁盘上。</p>
+            <span class="acts"><span class="btn empty-primary">导入图片</span><span class="btn empty-secondary">连接浏览器扩展</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="footnote"><b>深色要点</b>：卡片与通知的投影加重；半透明叠层（subtle / hover / active）统一用白色透明度，不再混黑；正文与图标层次靠 text / text_secondary / text_tertiary 三级拉开。</div>
+    </section>
+  </div>
+</div>
+</body>
+</html>
