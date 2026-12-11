@@ -792,6 +792,7 @@ impl Backend for Fullfold {
             name,
             parent: parent.cloned(),
             scope: effective_scope,
+            color: None,
         };
         let mut next = library.clone();
         next.folders.push(record.clone());
@@ -801,6 +802,7 @@ impl Backend for Fullfold {
             id: record.id,
             name: record.name,
             parent: record.parent,
+            color: record.color,
             item_count: 0,
         })
     }
@@ -823,6 +825,30 @@ impl Backend for Fullfold {
             id: record.id,
             name: record.name,
             parent: record.parent,
+            color: record.color,
+            item_count: self.folder_count(id)?,
+        })
+    }
+
+    fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder> {
+        let _guard = self.write_guard()?;
+        let color = valid_folder_color(color)?;
+        let mut library = self.lib_mut()?;
+        if library.folder(id).is_none() {
+            return Err(CoreError::NotFound(format!("文件夹 {id}")));
+        }
+        let mut next = library.clone();
+        let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
+        record.color = color;
+        let record = record.clone();
+        write_library(&self.library_path, &next)?;
+        *library = next;
+        drop(library);
+        Ok(Folder {
+            id: record.id,
+            name: record.name,
+            parent: record.parent,
+            color: record.color,
             item_count: self.folder_count(id)?,
         })
     }
@@ -888,6 +914,7 @@ impl Backend for Fullfold {
             id: record.id,
             name: record.name,
             parent: record.parent,
+            color: record.color,
             item_count: self.folder_count(id)?,
         })
     }
@@ -1494,6 +1521,23 @@ fn valid_folder_name(name: &str) -> Result<String> {
         return Err(CoreError::Unsupported("文件夹名过长".to_string()));
     }
     Ok(name.to_string())
+}
+
+/// `None` 恢复默认；否则必须是 `#RRGGBB`，统一存大写。
+fn valid_folder_color(color: Option<&str>) -> Result<Option<String>> {
+    let Some(color) = color else {
+        return Ok(None);
+    };
+    let color = color.trim();
+    let valid = color.len() == 7
+        && color.starts_with('#')
+        && color[1..].chars().all(|c| c.is_ascii_hexdigit());
+    if !valid {
+        return Err(CoreError::Unsupported(format!(
+            "文件夹颜色必须是 #RRGGBB：{color}"
+        )));
+    }
+    Ok(Some(color.to_ascii_uppercase()))
 }
 
 fn apply_patch(item: &mut ItemJson, patch: &Patch, library: &LibraryJson) -> Result<()> {

@@ -431,6 +431,7 @@ pub(crate) enum MenuEntry {
     Purge,
     NewSubfolder,
     RenameFolder,
+    FolderColor,
     MoveToRoot,
     DeleteFolder,
     DeleteTag,
@@ -555,13 +556,17 @@ pub(crate) fn item_menu_plan(
     vec![open, copy, organize, danger]
 }
 
-/// 文件夹右键菜单：整理操作一组，删除单独一组并用 danger 色。
+/// 文件夹右键菜单：整理操作、颜色选择各成一组，删除单独一组并用 danger 色。
 pub(crate) fn folder_menu_plan(is_child: bool) -> Vec<Vec<MenuEntry>> {
     let mut actions = vec![MenuEntry::NewSubfolder, MenuEntry::RenameFolder];
     if is_child {
         actions.push(MenuEntry::MoveToRoot);
     }
-    vec![actions, vec![MenuEntry::DeleteFolder]]
+    vec![
+        actions,
+        vec![MenuEntry::FolderColor],
+        vec![MenuEntry::DeleteFolder],
+    ]
 }
 
 pub(crate) fn tag_menu_plan() -> Vec<Vec<MenuEntry>> {
@@ -602,6 +607,7 @@ mod tests {
                 MenuEntry::Purge => "彻底删除…".into(),
                 MenuEntry::NewSubfolder => "新建子文件夹…".into(),
                 MenuEntry::RenameFolder => "重命名…".into(),
+                MenuEntry::FolderColor => "文件夹颜色".into(),
                 MenuEntry::MoveToRoot => "移至根目录".into(),
                 MenuEntry::DeleteFolder => "删除文件夹…".into(),
                 MenuEntry::DeleteTag => "删除标签…".into(),
@@ -694,6 +700,16 @@ mod tests {
             ]
         );
         assert_eq!(plan.len(), 4, "四块：打开/导出、复制/定位、整理、危险");
+    }
+
+    #[::core::prelude::v1::test]
+    fn folder_menu_offers_color_picker_before_delete() {
+        let root = folder_menu_plan(false);
+        assert_eq!(root.len(), 3, "整理 / 颜色 / 删除三块");
+        assert_eq!(root[1], vec![MenuEntry::FolderColor]);
+        let child = folder_menu_plan(true);
+        assert_eq!(child[1], vec![MenuEntry::FolderColor]);
+        assert!(labels(&child).contains(&"文件夹颜色".to_string()));
     }
 
     #[::core::prelude::v1::test]

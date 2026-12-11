@@ -321,6 +321,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             parent: parent.map(str::to_string),
+            color: None,
             item_count: 0,
         }
     }

@@ -90,11 +90,13 @@ pub fn for_command(command: &str) -> Option<&'static str> {
   fullfold-cli folder list [--space <clips|gallery|all>]
   fullfold-cli folder create <名称> [--parent <id|名称>] [--space <clips|gallery>]
   fullfold-cli folder rename <id|名称> <新名称>
+  fullfold-cli folder color <id|名称> <#RRGGBB|default>
   fullfold-cli folder delete <id|名称>
   fullfold-cli folder add <文件夹 id|名称> <id…>
   fullfold-cli folder remove <文件夹 id|名称> <id…>
 
 删除文件夹不会删除条目。
+颜色只接受 #RRGGBB，color default 恢复默认哈希色。
 ",
         "archive" => "\
 用法：fullfold-cli archive <id…>

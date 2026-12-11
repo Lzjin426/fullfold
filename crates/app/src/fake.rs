@@ -188,16 +188,16 @@ impl FakeBackend {
             .unwrap_or(1_760_000_000_000);
 
         let folders = vec![
-            Folder { id: "fld_01".into(), name: "灵感".into(), parent: None, item_count: 0 },
-            Folder { id: "fld_02".into(), name: "旅行".into(), parent: None, item_count: 0 },
-            Folder { id: "fld_03".into(), name: "日本".into(), parent: Some("fld_02".into()), item_count: 0 },
-            Folder { id: "fld_04".into(), name: "欧洲".into(), parent: Some("fld_02".into()), item_count: 0 },
-            Folder { id: "fld_05".into(), name: "设计参考".into(), parent: None, item_count: 0 },
-            Folder { id: "fld_06".into(), name: "UI".into(), parent: Some("fld_05".into()), item_count: 0 },
-            Folder { id: "fld_07".into(), name: "品牌".into(), parent: Some("fld_05".into()), item_count: 0 },
-            Folder { id: "fld_08".into(), name: "摄影".into(), parent: None, item_count: 0 },
-            Folder { id: "fld_09".into(), name: "海报".into(), parent: None, item_count: 0 },
-            Folder { id: "fld_10".into(), name: "截图".into(), parent: None, item_count: 0 },
+            Folder { id: "fld_01".into(), name: "灵感".into(), parent: None, color: None, item_count: 0 },
+            Folder { id: "fld_02".into(), name: "旅行".into(), parent: None, color: None, item_count: 0 },
+            Folder { id: "fld_03".into(), name: "日本".into(), parent: Some("fld_02".into()), color: None, item_count: 0 },
+            Folder { id: "fld_04".into(), name: "欧洲".into(), parent: Some("fld_02".into()), color: None, item_count: 0 },
+            Folder { id: "fld_05".into(), name: "设计参考".into(), parent: None, color: None, item_count: 0 },
+            Folder { id: "fld_06".into(), name: "UI".into(), parent: Some("fld_05".into()), color: None, item_count: 0 },
+            Folder { id: "fld_07".into(), name: "品牌".into(), parent: Some("fld_05".into()), color: None, item_count: 0 },
+            Folder { id: "fld_08".into(), name: "摄影".into(), parent: None, color: None, item_count: 0 },
+            Folder { id: "fld_09".into(), name: "海报".into(), parent: None, color: None, item_count: 0 },
+            Folder { id: "fld_10".into(), name: "截图".into(), parent: None, color: None, item_count: 0 },
         ];
         let leaf_folders = [
             "fld_01", "fld_03", "fld_04", "fld_06", "fld_07", "fld_08", "fld_09", "fld_10",
@@ -759,6 +759,7 @@ impl Backend for FakeBackend {
             id,
             name: name.to_string(),
             parent: parent.cloned(),
+            color: None,
             item_count: 0,
         };
         data.folders.push(folder.clone());
@@ -773,6 +774,17 @@ impl Backend for FakeBackend {
             .find(|f| &f.id == id)
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
         folder.name = name.to_string();
+        Ok(folder.clone())
+    }
+
+    fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder> {
+        let mut data = self.data.lock().unwrap();
+        let folder = data
+            .folders
+            .iter_mut()
+            .find(|f| &f.id == id)
+            .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        folder.color = color.map(|c| c.to_ascii_uppercase());
         Ok(folder.clone())
     }
 

@@ -1942,6 +1942,7 @@ impl AppView {
                                 id: f.id,
                                 name: f.name,
                                 parent: f.parent,
+                                color: f.color,
                             })
                             .collect();
                     }
@@ -2359,6 +2360,7 @@ impl AppView {
                             id: fld.id.clone(),
                             name: fld.name.clone(),
                             parent: fld.parent.clone(),
+                            color: fld.color.clone(),
                         })
                         .collect();
                 }

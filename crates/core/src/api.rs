@@ -304,6 +304,8 @@ pub struct Folder {
     pub name: String,
     /// 父文件夹 ID。
     pub parent: Option<FolderId>,
+    /// 自定义图标颜色 `#RRGGBB`；`None` 表示按 id 哈希取色。
+    pub color: Option<String>,
     /// 含子文件夹、排除归档与回收站的条目数。
     pub item_count: usize,
 }
@@ -758,6 +760,8 @@ pub trait Backend {
     }
     /// 重命名文件夹。
     fn rename_folder(&self, id: &FolderId, name: &str) -> Result<Folder>;
+    /// 设置文件夹图标颜色：`None` 恢复默认哈希色，只接受 `#RRGGBB`。
+    fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder>;
     /// 只删文件夹，不删图。
     fn delete_folder(&self, id: &FolderId) -> Result<()>;
     /// 移动文件夹。

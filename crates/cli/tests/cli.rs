@@ -273,6 +273,34 @@ fn read_returns_markdown_highlights_and_respects_max_chars() {
 }
 
 #[test]
+fn folder_color_validates_and_persists() {
+    let fixture = Fixture::new(true);
+    let created = fixture.json(&["folder", "create", "配色", "--json"]);
+    assert_eq!(created["folder"]["color"], Value::Null, "新文件夹默认无自定义色");
+
+    let set = fixture.json(&["folder", "color", "配色", "#3b82f6", "--json"]);
+    assert_eq!(set["folder"]["color"], "#3B82F6", "写入时统一大写");
+
+    let reopened = fixture.open();
+    let folders = reopened.folders().unwrap();
+    assert_eq!(
+        folders.iter().find(|f| f.name == "配色").unwrap().color.as_deref(),
+        Some("#3B82F6"),
+        "颜色应随 library.json 持久化"
+    );
+
+    let listed = fixture.json(&["folder", "list", "--json"]);
+    assert_eq!(listed["folders"][0]["color"], "#3B82F6");
+
+    let reset = fixture.json(&["folder", "color", "配色", "default", "--json"]);
+    assert_eq!(reset["folder"]["color"], Value::Null, "default 恢复默认色");
+
+    let bad = fixture.run(&["folder", "color", "配色", "#12345"]);
+    assert_eq!(bad.status.code(), Some(6), "非法色值按 unsupported 退出");
+    assert!(stderr(&bad).contains("#RRGGBB"));
+}
+
+#[test]
 fn import_tag_folder_note_and_archive() {
     let fixture = Fixture::new(true);
     let image_path = fixture._dir.path().join("新图.png");

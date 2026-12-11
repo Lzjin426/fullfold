@@ -312,6 +312,9 @@ pub(crate) struct FolderRecord {
     pub parent: Option<FolderId>,
     #[serde(default)]
     pub scope: ScopeFilter,
+    /// 自定义图标颜色 `#RRGGBB`；`None` 表示按 id 哈希取色。
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 impl LibraryJson {
@@ -411,6 +414,7 @@ impl LibraryJson {
                 id: record.id.clone(),
                 name: record.name.clone(),
                 parent: record.parent.clone(),
+                color: record.color.clone(),
                 item_count: counts
                     .iter()
                     .find(|(id, _)| id == &record.id)

@@ -67,6 +67,8 @@ pub struct BridgeFolder {
     pub name: String,
     /// 父文件夹 ID。
     pub parent: Option<String>,
+    /// 自定义图标颜色 `#RRGGBB`；`None` 表示按 id 哈希取色。
+    pub color: Option<String>,
 }
 
 /// 桥暴露给 app 的库状态。

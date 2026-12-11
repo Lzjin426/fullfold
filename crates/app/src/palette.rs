@@ -431,14 +431,15 @@ pub fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
 
 /// "#RRGGBB" -> Hsla；解析失败返回中性灰。
 pub fn hex_to_hsla(hex: &str) -> Hsla {
-    let h = hex.trim_start_matches('#');
-    if h.len() != 6 {
-        return c(0x808080);
+    parse_hex_rgb(hex).unwrap_or_else(|| c(0x808080))
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<Hsla> {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
     }
-    match u32::from_str_radix(h, 16) {
-        Ok(v) => c(v),
-        Err(_) => c(0x808080),
-    }
+    u32::from_str_radix(h, 16).ok().map(c)
 }
 
 /// 文件夹图标颜色：按 id 哈希取明快 8 色盘。
@@ -448,6 +449,13 @@ pub fn folder_color(id: &str) -> Hsla {
         h = h.wrapping_mul(131).wrapping_add(b as u32);
     }
     c(FOLDER_COLORS[(h as usize) % FOLDER_COLORS.len()])
+}
+
+/// 文件夹图标颜色：自定义合法 `#RRGGBB` 优先，否则按 id 哈希回退。
+pub fn folder_tint(custom: Option<&str>, id: &str) -> Hsla {
+    custom
+        .and_then(parse_hex_rgb)
+        .unwrap_or_else(|| folder_color(id))
 }
 
 #[cfg(test)]
@@ -460,6 +468,37 @@ mod tests {
         assert!(!build_supports_glass(22620)); // 22H2 前一个 build
         assert!(build_supports_glass(22621)); // Windows 11 22H2 起
         assert!(build_supports_glass(26100)); // Windows 11 24H2
+    }
+
+    mod folder_colors {
+        use super::super::{Hsla, c, folder_color, folder_tint, hex_to_hsla};
+
+        fn assert_same(actual: Hsla, expected: Hsla) {
+            assert_eq!(
+                (actual.h, actual.s, actual.l, actual.a),
+                (expected.h, expected.s, expected.l, expected.a)
+            );
+        }
+
+        #[test]
+        fn custom_color_wins_and_falls_back_to_hash() {
+            assert_same(
+                folder_tint(Some("#3B82F6"), "fld_01"),
+                hex_to_hsla("#3B82F6"),
+            );
+            assert_same(
+                folder_tint(Some("not-a-color"), "fld_01"),
+                folder_color("fld_01"),
+            );
+            assert_same(folder_tint(None, "fld_01"), folder_color("fld_01"));
+        }
+
+        #[test]
+        fn hex_parser_rejects_non_hex_digits() {
+            assert_same(hex_to_hsla("+FFFFF"), c(0x808080));
+            assert_same(hex_to_hsla("#GGGGGG"), c(0x808080));
+            assert_same(hex_to_hsla(" #ff8800 "), hex_to_hsla("#FF8800"));
+        }
     }
 
     mod glass {

@@ -140,6 +140,7 @@ fn folder_json(folders: &[Folder], folder: &Folder) -> Value {
         "name": folder.name,
         "parent": folder.parent,
         "path": folder_path(folders, &folder.id),
+        "color": folder.color,
         "item_count": folder.item_count,
     })
 }
@@ -975,18 +976,19 @@ fn split_tags(value: &str) -> Vec<String> {
 fn folder(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
     let Some(action) = rest.next() else {
         return Err(CliError::Usage(
-            "folder 需要子命令：list / create / rename / delete / add / remove".to_string(),
+            "folder 需要子命令：list / create / rename / color / delete / add / remove".to_string(),
         ));
     };
     match action.as_str() {
         "list" => folder_list(backend, json, rest),
         "create" => folder_create(backend, json, rest),
         "rename" => folder_rename(backend, json, rest),
+        "color" => folder_color(backend, json, rest),
         "delete" => folder_delete(backend, json, rest),
         "add" => folder_link(backend, json, rest, true),
         "remove" => folder_link(backend, json, rest, false),
         other => Err(CliError::Usage(format!(
-            "未知 folder 子命令：{other}（可用 list / create / rename / delete / add / remove）"
+            "未知 folder 子命令：{other}（可用 list / create / rename / color / delete / add / remove）"
         ))),
     }
 }
@@ -1120,6 +1122,42 @@ fn folder_rename(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
         return output::print_json(&json!({"ok": true, "folder": folder_json(&folders, &renamed)}));
     }
     println!("已重命名为：{} ({})", renamed.name, renamed.id);
+    Ok(())
+}
+
+fn folder_color(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
+    let mut positionals = Vec::new();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            positionals.extend(rest.rest());
+            break;
+        }
+        if arg.starts_with('-') {
+            return Err(CliError::Usage(format!("未知选项：{arg}")));
+        }
+        positionals.push(arg);
+    }
+    if positionals.len() != 2 {
+        return Err(CliError::Usage(
+            "用法：fullfold-cli folder color <id|名称> <#RRGGBB|default>".to_string(),
+        ));
+    }
+    let all = backend.folders()?;
+    let id = resolve_folder(backend, &all, &positionals[0])?;
+    let color = if positionals[1].eq_ignore_ascii_case("default") {
+        None
+    } else {
+        Some(positionals[1].as_str())
+    };
+    let updated = backend.set_folder_color(&id, color)?;
+    if json {
+        let folders = backend.folders()?;
+        return output::print_json(&json!({"ok": true, "folder": folder_json(&folders, &updated)}));
+    }
+    match &updated.color {
+        Some(color) => println!("已设置文件夹「{}」的颜色：{}", updated.name, color),
+        None => println!("已恢复文件夹「{}」的默认颜色", updated.name),
+    }
     Ok(())
 }
 

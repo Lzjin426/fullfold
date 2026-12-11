@@ -43,6 +43,7 @@ impl StatusProvider for HarnessProvider {
                 id: folder.id,
                 name: folder.name,
                 parent: folder.parent,
+                color: folder.color,
             })
             .collect();
         let tags = self

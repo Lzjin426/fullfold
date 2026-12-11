@@ -8,7 +8,9 @@
 use crate::api::{Folder, ItemKind};
 use crate::bg::Job;
 use crate::motion::overlay_frame;
-use crate::palette::{alpha_mul, folder_color, hex_to_hsla, inner_border_radius, mix, RADIUS_DIALOG};
+use crate::palette::{
+    FOLDER_COLORS, alpha_mul, folder_color, hex_to_hsla, inner_border_radius, mix, RADIUS_DIALOG,
+};
 use crate::ui::dialog::{dialog_meta, dialog_validate_for_state, DialogValidation};
 use crate::ui::menu::{
     folder_menu_plan, item_menu_plan, menu_folder_list, menu_item, menu_panel, menu_section,
@@ -1281,6 +1283,93 @@ impl AppView {
                         }));
                         panel.push(item, menu_metrics::ROW_H);
                     }
+                    MenuEntry::FolderColor => {
+                        let current = self
+                            .folders
+                            .iter()
+                            .find(|f| f.id == id)
+                            .and_then(|f| f.color.clone());
+                        // 标题行右侧放「恢复默认」，把整行宽度留给下方 8 个色块。
+                        let reset_key = "ctx:f:color:default";
+                        let reset_hover = self.hover_value(reset_key);
+                        let id_reset = id.clone();
+                        panel.push(
+                            h_flex()
+                                .flex_shrink_0()
+                                .h(px(menu_metrics::SECTION_H))
+                                .px(px(menu_metrics::ROW_PAD_X))
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(menu_metrics::SECTION_FONT))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text_tertiary)
+                                        .child("文件夹颜色"),
+                                )
+                                .child(
+                                    div()
+                                        .id(reset_key)
+                                        .text_size(px(11.))
+                                        .text_color(mix(p.text_tertiary, p.text, reset_hover))
+                                        .when(current.is_none(), |d| d.text_color(p.text))
+                                        .cursor_pointer()
+                                        .child("恢复默认")
+                                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                            this.set_hover_target(
+                                                "ctx:f:color:default",
+                                                if *h { 1. } else { 0. },
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.apply_folder_color(id_reset.clone(), None, cx);
+                                        })),
+                                ),
+                            menu_metrics::SECTION_H,
+                        );
+                        let mut swatches = h_flex()
+                            .flex_shrink_0()
+                            .h(px(menu_metrics::ROW_H))
+                            .px(px(menu_metrics::ROW_PAD_X))
+                            .gap(px(4.))
+                            .items_center();
+                        for hex in FOLDER_COLORS {
+                            let value = format!("#{hex:06X}");
+                            let active = current.as_deref() == Some(value.as_str());
+                            let value_click = value.clone();
+                            let id_click = id.clone();
+                            swatches = swatches.child(
+                                div()
+                                    .id(format!("ctx:f:color:{value}"))
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .flex_shrink_0()
+                                    .rounded(px(8.))
+                                    .bg(hex_to_hsla(&value))
+                                    .border_2()
+                                    .border_color(if active {
+                                        p.text
+                                    } else {
+                                        alpha_mul(p.text, 0.0)
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.border_color(p.text_secondary))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.apply_folder_color(
+                                                id_click.clone(),
+                                                Some(value_click.clone()),
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                            );
+                        }
+                        panel.push(swatches, menu_metrics::ROW_H);
+                    }
                     MenuEntry::DeleteFolder => {
                         let id_del = id.clone();
                         let name_del = name.clone();
@@ -1308,6 +1397,22 @@ impl AppView {
                 }
             }
         }
+    }
+
+    /// 设置文件夹图标颜色：先本地立即生效，后台落盘后由文件夹刷新统一校正。
+    fn apply_folder_color(
+        &mut self,
+        id: crate::api::FolderId,
+        color: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        let color = color.map(|c| c.to_ascii_uppercase());
+        if let Some(folder) = self.folders.iter_mut().find(|f| f.id == id) {
+            folder.color = color.clone();
+        }
+        self.bg.send(Job::SetFolderColor { id, color });
+        cx.notify();
     }
 
     pub fn render_context_menu(

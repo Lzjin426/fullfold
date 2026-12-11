@@ -7,7 +7,7 @@
 use crate::api::Folder;
 use crate::bg::Job;
 use crate::fake::fmt_num;
-use crate::palette::{alpha_mul, folder_color, mix, transparent};
+use crate::palette::{alpha_mul, folder_tint, mix, transparent};
 use crate::ui::widgets::*;
 use crate::update;
 use crate::{
@@ -485,19 +485,26 @@ impl AppView {
         }
 
         // 构建可折叠的文件夹树
-        let mut tree: Vec<(String, String, usize, usize, bool)> = Vec::new();
+        let mut tree: Vec<(String, String, usize, usize, bool, Option<String>)> = Vec::new();
         fn walk(
             folders: &[Folder],
             collapsed: &std::collections::HashSet<String>,
             parent: Option<&str>,
             depth: usize,
-            out: &mut Vec<(String, String, usize, usize, bool)>,
+            out: &mut Vec<(String, String, usize, usize, bool, Option<String>)>,
         ) {
             for f in folders.iter().filter(|f| f.parent.as_deref() == parent) {
                 let has_children = folders
                     .iter()
                     .any(|c| c.parent.as_deref() == Some(f.id.as_str()));
-                out.push((f.id.clone(), f.name.clone(), depth, f.item_count, has_children));
+                out.push((
+                    f.id.clone(),
+                    f.name.clone(),
+                    depth,
+                    f.item_count,
+                    has_children,
+                    f.color.clone(),
+                ));
                 if has_children && !collapsed.contains(&f.id) {
                     walk(folders, collapsed, Some(f.id.as_str()), depth + 1, out);
                 }
@@ -515,13 +522,13 @@ impl AppView {
                     .child("点右侧 + 新建文件夹"),
             );
         } else {
-            for (id, name, depth, count, has_children) in &tree {
+            for (id, name, depth, count, has_children, color) in &tree {
                 let key = format!("nav:folder:{id}");
                 let selected = nav == NavSel::Folder(id.clone());
                 let hover = self.hover_value(&key);
                 let target = NavSel::Folder(id.clone());
                 let indent = *depth as f32 * 14.0;
-                let tint = folder_color(id);
+                let tint = folder_tint(color.as_deref(), id);
                 let fg = if selected { p.text } else { row_text_default };
                 let is_collapsed = self.collapsed_folders.contains(id);
 

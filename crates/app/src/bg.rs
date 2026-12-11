@@ -63,6 +63,10 @@ pub enum Job {
         id: FolderId,
         name: String,
     },
+    SetFolderColor {
+        id: FolderId,
+        color: Option<String>,
+    },
     DeleteFolder(FolderId),
     MoveFolder {
         id: FolderId,
@@ -455,6 +459,19 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "rename_folder",
+                    result,
+                });
+            }
+            Job::SetFolderColor { id, color } => {
+                let result = match &self.backend {
+                    Some(b) => b
+                        .set_folder_color(&id, color.as_deref())
+                        .map(|_| ())
+                        .map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "set_folder_color",
                     result,
                 });
             }
