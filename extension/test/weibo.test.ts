@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { weiboFallbackUrls } from '../src/lib/imageFetch';
 import { findAdapter } from '../src/lib/sites/registry';
 import {
@@ -158,13 +158,16 @@ describe('微博适配', () => {
 
   it('单图工具函数：日期/URL 清洗/非法来源', () => {
     expect(weiboDate('2024-05-01 12:00')).toBe('2024-05-01');
-    expect(weiboDate('5月1日 12:00')).toMatch(/^\d{4}-05-01$/);
-    // 「今天」必须记本地日期：UTC 换算会在凌晨把日期串成前一天。
-    const now = new Date();
-    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate(),
-    ).padStart(2, '0')}`;
-    expect(weiboDate('今天 12:00')).toBe(localToday);
+    // 「今天」必须记本地日期：用假时钟固定在本地 00:30，非 UTC 时区下 UTC 日期必然不同，
+    // 旧实现（toISOString）会把日期串成前一天/后一天，这个断言能真实区分新旧行为。
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2024, 5, 15, 0, 30, 0));
+      expect(weiboDate('今天 12:00')).toBe('2024-06-15');
+      expect(weiboDate('6月15日 12:00')).toBe('2024-06-15');
+    } finally {
+      vi.useRealTimers();
+    }
     expect(weiboDate('昨天')).toBeNull();
     expect(cleanWeiboUrl(`${MOBILE_URL}?jumpfrom=weibocom&luicode=10000011`)).toBe(MOBILE_URL);
     document.body.innerHTML = mobileFixture();
