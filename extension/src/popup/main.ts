@@ -615,6 +615,9 @@ function articleLabel(): string {
   if (site.siteId === 'zhihu') return '保存知乎内容';
   if (site.siteId === 'weibo') return site.pageKind === 'video' ? '保存微博文字' : '保存微博';
   if (site.siteId === 'pinterest') return '保存 Pinterest 图片';
+  if (site.siteId === 'sspai') return '保存少数派文章';
+  if (site.siteId === 'juejin') return '保存掘金文章';
+  if (site.siteId === 'csdn') return '保存 CSDN 文章';
   if (site.siteId === 'wechat') {
     return site.pageKind === 'picture' ? '保存公众号图片帖' : '保存公众号文章';
   }
@@ -1392,6 +1395,9 @@ function siteSavedLabel(): string {
   if (site?.siteId === 'zhihu') return '已保存知乎内容';
   if (site?.siteId === 'weibo') return '已保存微博';
   if (site?.siteId === 'pinterest') return '已保存 Pinterest';
+  if (site?.siteId === 'sspai') return '已保存少数派文章';
+  if (site?.siteId === 'juejin') return '已保存掘金文章';
+  if (site?.siteId === 'csdn') return '已保存 CSDN 文章';
   if (site?.siteId === 'wechat') {
     return site.pageKind === 'picture' ? '已保存公众号图片帖' : '已保存公众号文章';
   }

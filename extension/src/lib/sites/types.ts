@@ -14,7 +14,10 @@ export type SiteId =
   | 'zhihu'
   | 'weibo'
   | 'pinterest'
-  | 'feishu';
+  | 'feishu'
+  | 'sspai'
+  | 'juejin'
+  | 'csdn';
 
 export interface SiteToggleSpec {
   prefKey: string;

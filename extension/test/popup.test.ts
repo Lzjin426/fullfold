@@ -602,6 +602,55 @@ describe('弹窗：三站点主动适配', () => {
   });
 });
 
+describe('弹窗：轻量文章站', () => {
+  it('少数派 / 掘金 / CSDN 识别条与保存按钮各用自己的文案', async () => {
+    const cases = [
+      {
+        pageUrl: 'https://sspai.com/post/93614',
+        siteId: 'sspai',
+        siteLabel: '少数派',
+        badge: '已识别：少数派文章',
+        label: '保存少数派文章',
+      },
+      {
+        pageUrl: 'https://juejin.cn/post/7706346256684023846',
+        siteId: 'juejin',
+        siteLabel: '掘金',
+        badge: '已识别：掘金文章',
+        label: '保存掘金文章',
+      },
+      {
+        pageUrl: 'https://blog.csdn.net/alice/article/details/170871183',
+        siteId: 'csdn',
+        siteLabel: 'CSDN',
+        badge: '已识别：CSDN文章',
+        label: '保存 CSDN 文章',
+      },
+    ];
+    for (const item of cases) {
+      const control = newControl({
+        pageUrl: item.pageUrl,
+        siteProbe: {
+          siteId: item.siteId,
+          siteLabel: item.siteLabel,
+          pageKind: 'article',
+          badgeText: item.badge,
+          description: '保存干净正文、原图与离线原排版快照。',
+          preferredTab: 'article',
+          imageCountHint: 2,
+        },
+      });
+      await loadPopup(control);
+      await vi.waitFor(
+        () => expect(document.getElementById('site-badge')?.textContent).toBe(item.badge),
+        { timeout: 4000 },
+      );
+      expect(document.getElementById('save-article-label')?.textContent).toBe(item.label);
+      expect(document.getElementById('site-panel')?.classList.contains('hidden')).toBe(false);
+    }
+  });
+});
+
 describe('弹窗：审查回归', () => {
   it('纯图片页全选可以取消、再全选；关闭态也不失效', async () => {
     const control = newControl({ images: pageImages(2) });
