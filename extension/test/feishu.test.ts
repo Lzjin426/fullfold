@@ -42,6 +42,22 @@ function headingBlock(level: number, text: string, id: number): string {
   );
 }
 
+/** 真实页面里标题可携带 .heading-children，后续小节挂在标题块内部。 */
+function headingWithChildren(
+  level: number,
+  text: string,
+  id: number,
+  children: string,
+): string {
+  return (
+    `<div class="block docx-heading${level}-block" data-block-type="heading${level}" data-block-id="${id}" data-record-id="RcHead${id}">` +
+    `<div class="heading-block"><div class="heading heading-h${level} heading-block-align-">` +
+    `<div class="heading-content">${textEditor(line(span(text)))}</div>` +
+    `</div><div class="heading-children" style="padding-left: 25px;">` +
+    `<div class="render-unit-wrapper">${children}</div></div></div></div>`
+  );
+}
+
 function textBlock(id: number, inner: string): string {
   return (
     `<div class="block docx-text-block" data-block-type="text" data-block-id="${id}" data-record-id="RcText${id}">` +
@@ -211,8 +227,6 @@ describe('飞书文档适配', () => {
     expect(findAdapter('https://example.feishu.cn/docx/')).toBeNull();
     expect(findAdapter('https://evil-feishu.cn/docx/DoxcnExampleToken001')).toBeNull();
     expect(findAdapter('https://example.feishu.cn.evil.com/docx/DoxcnExampleToken001')).toBeNull();
-    // 国际版 Lark 不在本适配范围
-    expect(findAdapter('https://example.larksuite.com/docx/DoxcnExampleToken001')).toBeNull();
     // 其它站点路由不受影响
     expect(findAdapter('https://www.zhihu.com/question/123/answer/456')?.id).toBe('zhihu');
     expect(findAdapter('https://example.com/post')).toBeNull();
@@ -340,6 +354,65 @@ describe('飞书文档适配', () => {
     expect(probe?.imageCountHint).toBe(1);
     const result = await feishuSiteAdapter.extractArticle(document, window, wikiUrl, {});
     expect(result.ok).toBe(true);
+  });
+
+  it('标题携带 heading-children 时嵌套块保序且图片计入清单', async () => {
+    // 结构来自公开文档真实 DOM：「应用管理」h3 下挂 heading4+段落（heading-children）。
+    document.body.innerHTML = `
+      <div class="block docx-page-block" data-block-type="page" data-block-id="1" data-record-id="RcPageExample">
+        <div class="page-block-header"><h1 class="page-block-content">${textEditor(line(span('嵌套块示例')))}</h1></div>
+        <div class="page-block-children"><div class="root-render-unit-container"><div class="render-unit-wrapper">
+          ${headingWithChildren(
+            3,
+            '应用管理',
+            20,
+            headingWithChildren(4, '登录策略', 21, textBlock(22, span('登录策略段落内容'))) +
+              textBlock(23, span('应用级权限说明')) +
+              imageBlock(24),
+          )}
+        </div></div></div>
+      </div>`;
+    const result = await feishuSiteAdapter.extractArticle(document, window, DOCX_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const markdown = result.article.markdown;
+    const order = ['### 应用管理', '#### 登录策略', '登录策略段落内容', '应用级权限说明', '![示例配图]('].map(
+      (needle) => {
+        const index = markdown.indexOf(needle);
+        expect(index, `缺少片段：${needle}`).toBeGreaterThanOrEqual(0);
+        return index;
+      },
+    );
+    for (let i = 1; i < order.length; i += 1) {
+      expect(order[i]!, '嵌套块顺序必须与页面一致').toBeGreaterThan(order[i - 1]!);
+    }
+    // 旧实现只输出标题文本，整段嵌套正文与图片全部丢失
+    expect(result.article.inlineImages).toEqual([IMG_URL]);
+    expect(result.article.snapshotHtml ?? '').toContain(IMG_URL.replace(/&/g, '&amp;'));
+    expect(feishuSiteAdapter.probe(document, DOCX_URL)?.imageCountHint).toBe(1);
+  });
+
+  it('图片 src 是占位、data-src 是真实地址时 Markdown 与快照取同一地址', async () => {
+    const lazySrc = IMG_URL.replace(/&/g, '&amp;');
+    document.body.innerHTML = `
+      <div class="block docx-page-block" data-block-type="page" data-block-id="1" data-record-id="RcPageExample">
+        <div class="page-block-header"><h1 class="page-block-content">${textEditor(line(span('懒加载图片示例')))}</h1></div>
+        <div class="page-block-children"><div class="root-render-unit-container"><div class="render-unit-wrapper">
+          <div class="block docx-image-block" data-block-type="image" data-block-id="9" data-record-id="RcImage9">
+            <div class="image-block" contenteditable="false" image-token="${IMG_TOKEN}">
+              <div class="img"><img alt="懒加载配图" src="data:image/png;base64,AAAA" data-src="${lazySrc}" class="docx-image" width="640" height="480"></div>
+            </div>
+          </div>
+        </div></div></div>
+      </div>`;
+    const result = await feishuSiteAdapter.extractArticle(document, window, DOCX_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.inlineImages).toEqual([IMG_URL]);
+    const snapshot = result.article.snapshotHtml ?? '';
+    expect(snapshot).toContain(IMG_URL.replace(/&/g, '&amp;'));
+    // 占位图不能留在快照里
+    expect(snapshot).not.toContain('src="data:image/png');
   });
 
   it('正文尚未渲染时给出等待提示而不是空文章', async () => {

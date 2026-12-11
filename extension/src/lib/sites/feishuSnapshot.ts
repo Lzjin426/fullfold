@@ -8,11 +8,13 @@
  */
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
+import { LAZY_IMAGE_ATTRS } from '../lazyAttrs';
 import type { FeishuDocModel } from './feishu';
 import {
   SOCIAL_SNAPSHOT_FALLBACK_CSS,
   absolutizeSnapshotLinks,
   buildSnapshotShell,
+  firstSnapshotImageUrl,
   removeSnapshotNodes,
 } from './socialSnapshot';
 
@@ -59,17 +61,6 @@ const FEISHU_SNAPSHOT_EXTRA_CSS = `
 .fullfold-snapshot .code-block-header-btn{all:unset;font-size:12px}
 `;
 
-function absoluteSnapshotUrl(raw: string, base: string): string | null {
-  const value = raw.trim();
-  if (!value || /^(data:|blob:|about:)/i.test(value)) return null;
-  try {
-    const url = new URL(value, base);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
-  } catch {
-    return null;
-  }
-}
-
 /** 生成飞书文档离线快照。返回 null 表示页面上没有 docx 主栏。 */
 export function buildFeishuSnapshotDocument(
   doc: Document,
@@ -83,8 +74,16 @@ export function buildFeishuSnapshotDocument(
   removeSnapshotNodes(clone, FEISHU_SNAPSHOT_NOISE);
 
   for (const img of Array.from(clone.querySelectorAll('img'))) {
-    const resolved = absoluteSnapshotUrl(img.getAttribute('src') ?? '', base);
-    for (const attr of ['srcset', 'sizes', 'loading', 'crossorigin', 'data-src', 'draggable']) {
+    // 与正文提取共用同一优先级：src（跳过 data:/blob: 占位）→ 常见懒加载 data-*。
+    const resolved = firstSnapshotImageUrl((attr) => img.getAttribute(attr), base);
+    for (const attr of [
+      'srcset',
+      'sizes',
+      'loading',
+      'crossorigin',
+      'draggable',
+      ...LAZY_IMAGE_ATTRS,
+    ]) {
       img.removeAttribute(attr);
     }
     if (!resolved) {

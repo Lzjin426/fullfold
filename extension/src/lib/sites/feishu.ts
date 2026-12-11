@@ -332,7 +332,13 @@ function renderBlock(
       .map((line) => line.trim())
       .filter(Boolean)
       .join(' ');
-    return text ? `${'#'.repeat(Number(heading[1]))} ${text}` : '';
+    // 真实页面里标题可携带 .heading-children（后续小节挂在标题下），必须递归保序。
+    const nested = childBlocks(block)
+      .map((child) => renderBlock(child, depth, base, images))
+      .filter(Boolean)
+      .join('\n\n');
+    const headingLine = text ? `${'#'.repeat(Number(heading[1]))} ${text}` : '';
+    return [headingLine, nested].filter(Boolean).join('\n\n');
   }
   if (type === 'text') {
     return zoneLines(zoneOf(block), base).join('\n').replace(/\n{3,}/g, '\n\n').trim();

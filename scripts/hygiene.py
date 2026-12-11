@@ -59,11 +59,14 @@ FULLSTOP_ALLOW = {
     "crates/core/examples/gen_showcase_lib.rs",
 }
 
-# 飞书站点适配器与测试必须匹配平台域名；仅这些文件放行「域名文本」，
-# 其它文件出现飞书链接仍按私人协作链接拦截，密钥规则在所有文件继续生效。
-PRIVATE_DOMAIN_ALLOW = {
-    "extension/src/lib/sites/feishu.ts",
-    "extension/test/feishu.test.ts",
+# 飞书站点适配器与测试必须匹配平台域名；按「域名 → 文件」放行对应域名的文本，
+# 其它文件出现飞书链接仍按私人协作链接拦截，其它私人域名在任何文件都不放行，
+# 密钥规则在所有文件继续生效。
+PRIVATE_DOMAIN_ALLOW: dict[str, set[str]] = {
+    "feishu" + ".cn": {
+        "extension/src/lib/sites/feishu.ts",
+        "extension/test/feishu.test.ts",
+    },
 }
 
 # ---- 规则字面量全部拼接生成：本脚本自身被扫描时不会命中自己 ----
@@ -181,7 +184,7 @@ def check_secrets(text: str, rel_path: str = "") -> list[str]:
             problems.append(f"{label}：{match.group(0)[:24]}…")
     lowered = text.lower()
     for domain in PRIVATE_DOMAINS:
-        if domain in lowered and rel_path not in PRIVATE_DOMAIN_ALLOW:
+        if domain in lowered and rel_path not in PRIVATE_DOMAIN_ALLOW.get(domain, set()):
             problems.append(f"私人协作链接域名：{domain}")
     return problems
 
@@ -1029,6 +1032,14 @@ def self_test() -> int:
     expect(
         "飞书适配文件仍拦截密钥",
         has(check_secrets, "sk-" + "a" * 24, "extension/src/lib/sites/feishu.ts"),
+    )
+    expect(
+        "飞书适配文件仍拦截其它私人域名",
+        has(
+            check_secrets,
+            "https://" + "notion" + ".so/x",
+            "extension/src/lib/sites/feishu.ts",
+        ),
     )
     expect("放行普通 URL", not has(check_secrets, "https://github.com/x/y"))
     expect("放行磁盘相关普通词", not has(check_secrets, "disk-usage-report"))
