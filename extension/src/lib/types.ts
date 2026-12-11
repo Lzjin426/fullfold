@@ -86,6 +86,8 @@ export interface BridgeHealth {
   protocol: number;
   /** 桌面端身份标签："release"（正式版）或 "dev"（开发版）；老桌面端没有该字段。 */
   edition?: string;
+  /** 桌面端内置的最新插件版本；用来提示当前插件是否落后，老桌面端没有该字段。 */
+  extension_version?: string | null;
   library: string | null;
   inbox: number;
 }

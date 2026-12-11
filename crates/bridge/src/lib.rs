@@ -6,6 +6,7 @@
 
 #![deny(missing_docs)]
 
+mod extension_reports;
 mod http;
 mod pairing;
 mod token;
@@ -20,6 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub use extension_reports::{
+    load_extension_reports, reports_path, ExtensionBrowserReport, ExtensionInfo,
+};
 pub use pairing::PairCodeState;
 pub use fullfold_core::{CapturePayload, CaptureReport};
 
@@ -78,18 +82,6 @@ pub struct BridgeStatus {
     pub tags: Vec<String>,
 }
 
-/// 最近一次连接的浏览器插件信息。
-///
-/// 插件在每个请求头里带 `X-Fullfold-Extension: <manifest 版本>`；不带头的老插件
-/// 连上来时保持 `None`，协议本身不变（向后兼容）。
-#[derive(Debug, Clone, Default)]
-pub struct ExtensionInfo {
-    /// 最近一次上报的插件清单版本；从未收到过该头时为 `None`。
-    pub version: Option<String>,
-    /// 最近一次收到版本头的时间。
-    pub seen_at: Option<std::time::SystemTime>,
-}
-
 /// app 侧状态提供者；每次 health/status/check 请求都会调用。
 pub trait StatusProvider: Send + Sync {
     /// 返回当前库与收件箱数。
@@ -127,12 +119,16 @@ pub struct BridgeConfig {
     pub pair_code_ttl: Duration,
     /// 桌面端身份标签：`"release"` 或 `"dev"`，经 `/v1/health` 暴露给扩展显示。
     pub edition: String,
+    /// 软件内置的最新插件版本，经 `/v1/health` 暴露给插件判断自己是否落后。
+    pub extension_version: Option<String>,
     /// 捕获请求发送端；app 持有接收端。
     pub capture_tx: Sender<CaptureRequest>,
     /// 库与收件箱状态。
     pub status: Arc<dyn StatusProvider>,
     /// token 持久化路径；无库时为 `None`（只在内存）。
     pub token_path: Option<PathBuf>,
+    /// 插件版本上报的持久化路径（app 配置目录）；`None` 时只保存在内存。
+    pub extension_reports_path: Option<PathBuf>,
     /// 端口探测范围（含两端）：正式版默认 47800–47809，开发版传 47810–47819。
     pub port_range: (u16, u16),
     /// 测试可覆盖绑定地址；`None` 时在 `port_range` 内探测。
@@ -150,9 +146,11 @@ impl BridgeConfig {
             pair_code: pair_code.into(),
             pair_code_ttl: DEFAULT_PAIR_CODE_TTL,
             edition: "release".to_string(),
+            extension_version: None,
             capture_tx,
             status,
             token_path: None,
+            extension_reports_path: None,
             port_range: (PORT_RANGE_START, PORT_RANGE_END),
             bind_addr: None,
         }
@@ -187,6 +185,18 @@ impl BridgeConfig {
         self.edition = edition.into();
         self
     }
+
+    /// 设置软件内置的最新插件版本（app 传编译期 manifest 版本）；插件弹窗据此提示升级。
+    pub fn with_extension_version(mut self, version: Option<String>) -> Self {
+        self.extension_version = version;
+        self
+    }
+
+    /// 设置插件版本上报的持久化路径（app 配置目录，与用户图库无关）。
+    pub fn with_extension_reports_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.extension_reports_path = Some(path.into());
+        self
+    }
 }
 
 /// 桥启动后的控制句柄。drop 时停止 accept 线程。
@@ -195,7 +205,7 @@ pub struct BridgeHandle {
     pair: Arc<Mutex<PairState>>,
     pair_ttl: Duration,
     status: Arc<dyn StatusProvider>,
-    extension: Arc<Mutex<ExtensionInfo>>,
+    extension: Arc<Mutex<extension_reports::ExtensionRegistry>>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
@@ -239,12 +249,12 @@ impl BridgeHandle {
         self.status.status()
     }
 
-    /// 最近一次连接的浏览器插件版本与时间；从未上报过时 `version` 为 `None`。
+    /// 各浏览器的最近插件版本与连接时间；从未上报过的浏览器不出现在列表里。
     pub fn extension_info(&self) -> ExtensionInfo {
         self.extension
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+            .info()
     }
 
     /// 停止 accept 循环；可重复调用。
@@ -274,13 +284,16 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         config.pair_code_ttl,
     )));
     let stop = Arc::new(AtomicBool::new(false));
-    let extension = Arc::new(Mutex::new(ExtensionInfo::default()));
+    let extension = Arc::new(Mutex::new(extension_reports::ExtensionRegistry::load(
+        config.extension_reports_path.clone(),
+    )));
     let state = http::ServerState {
         pair: pair.clone(),
         tokens: token_store,
         status: config.status.clone(),
         capture_tx: config.capture_tx,
         edition: config.edition,
+        extension_version: config.extension_version,
         extension: extension.clone(),
     };
     let stop_thread = stop.clone();
@@ -381,11 +394,90 @@ pub enum BridgeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
     use std::sync::Arc;
     use std::sync::mpsc::channel;
+    use std::time::Duration;
 
     fn status() -> Arc<dyn StatusProvider> {
         Arc::new(|| BridgeStatus::default())
+    }
+
+    /// 测试用最小 HTTP/1.1 客户端：发一整段请求并读回整个响应。
+    fn http_request(addr: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).expect("连接桥失败");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn bridge_records_each_browser_and_exposes_bundled_version() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let reports_path = extension_reports::reports_path(dir.path());
+        let (tx, _rx) = channel();
+        let config = BridgeConfig::new("123456", tx, status())
+            .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .with_extension_reports_path(reports_path.clone())
+            .with_extension_version(Some("0.2.1".to_string()));
+        let handle = start(config).expect("启动桥失败");
+        let addr = handle.addr();
+
+        let health = http_request(
+            addr,
+            "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            health.contains("\"extension_version\":\"0.2.1\""),
+            "health 必须暴露内置插件版本：{health}"
+        );
+
+        let pair_body = r#"{"code":"123456"}"#;
+        let pair = http_request(
+            addr,
+            &format!(
+                "POST /v1/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pair_body}",
+                pair_body.len()
+            ),
+        );
+        let body = pair.split_once("\r\n\r\n").expect("配对响应缺少 body").1;
+        let token = serde_json::from_str::<serde_json::Value>(body).unwrap()["token"]
+            .as_str()
+            .expect("配对响应缺少 token")
+            .to_string();
+
+        let chrome = http_request(
+            addr,
+            &format!(
+                "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Fullfold-Extension: 0.2.0\r\nX-Fullfold-Browser: chrome\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert!(chrome.starts_with("HTTP/1.1 200"), "status 失败：{chrome}");
+        // 不带头的老插件按 User-Agent 归类；版本较新，不能覆盖 Chrome 的旧版本。
+        let edge = http_request(
+            addr,
+            &format!(
+                "GET /v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nX-Fullfold-Extension: 0.2.1\r\nUser-Agent: Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0\r\nConnection: close\r\n\r\n"
+            ),
+        );
+        assert!(edge.starts_with("HTTP/1.1 200"), "status 失败：{edge}");
+
+        let info = handle.extension_info();
+        assert_eq!(info.browsers.len(), 2, "两个浏览器必须分别记录");
+        assert_eq!(info.browsers["chrome"].version.as_deref(), Some("0.2.0"));
+        assert_eq!(info.browsers["edge"].version.as_deref(), Some("0.2.1"));
+
+        // 版本变化立即落盘，供下次启动的提示判定。
+        let persisted = extension_reports::load_extension_reports(&reports_path);
+        assert_eq!(persisted.len(), 2);
+        assert!(persisted
+            .iter()
+            .any(|report| report.browser == "chrome" && report.version.as_deref() == Some("0.2.0")));
     }
 
     #[test]
@@ -414,13 +506,22 @@ mod tests {
         let config = BridgeConfig::new("123456", tx, status());
         assert_eq!(config.port_range, (PORT_RANGE_START, PORT_RANGE_END));
         assert_eq!(config.edition, "release");
+        assert_eq!(config.extension_version, None);
+        assert_eq!(config.extension_reports_path, None);
 
         let (tx, _rx) = channel();
         let config = BridgeConfig::new("123456", tx, status())
             .with_port_range(DEV_PORT_RANGE_START, DEV_PORT_RANGE_END)
-            .with_edition("dev");
+            .with_edition("dev")
+            .with_extension_version(Some("0.2.1".to_string()))
+            .with_extension_reports_path(std::path::PathBuf::from("/tmp/reports.json"));
         assert_eq!(config.port_range, (DEV_PORT_RANGE_START, DEV_PORT_RANGE_END));
         assert_eq!(config.edition, "dev");
+        assert_eq!(config.extension_version.as_deref(), Some("0.2.1"));
+        assert_eq!(
+            config.extension_reports_path.as_deref(),
+            Some(std::path::Path::new("/tmp/reports.json"))
+        );
     }
 
     #[test]

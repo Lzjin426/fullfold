@@ -107,6 +107,8 @@ impl Toast {
 pub enum NoticeAction {
     RetryRescan,
     OpenConnections,
+    /// 打开「设置 → 浏览器扩展」，查看插件升级步骤与各浏览器版本。
+    OpenExtension,
 }
 
 #[derive(Debug, Clone)]
@@ -448,10 +450,32 @@ impl AppView {
                 let action_label = match card.action {
                     Some(NoticeAction::RetryRescan) => Some("重试扫描"),
                     Some(NoticeAction::OpenConnections) => Some("连接设置"),
+                    Some(NoticeAction::OpenExtension) => Some("插件设置"),
                     None => None,
                 };
                 let card_id = card.id;
                 let action = card.action;
+                let mut close_button = div()
+                    .id(("notice-close", card_id))
+                    .w(px(24.))
+                    .h(px(24.))
+                    .rounded(px(RADIUS_CONTROL))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .child(icon_el(IconName::X, 12., p.text_tertiary))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.notices.remove_card_id(card_id);
+                        cx.notify();
+                    }));
+                #[cfg(feature = "devtools")]
+                if card.key == "extension-update" {
+                    close_button = close_button.child(crate::devtools::rect_probe(
+                        self.devtools_hub.rects.notice_close.clone(),
+                    ));
+                }
                 let mut card_el = v_flex()
                     .id(("notice-card", card_id))
                     .w_full()
@@ -490,23 +514,7 @@ impl AppView {
                                     .text_ellipsis()
                                     .child(card.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .id(("notice-close", card_id))
-                                    .w(px(24.))
-                                    .h(px(24.))
-                                    .rounded(px(RADIUS_CONTROL))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(p.hover))
-                                    .child(icon_el(IconName::X, 12., p.text_tertiary))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.notices.remove_card_id(card_id);
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(close_button),
                     )
                     .child(
                         div()
@@ -517,36 +525,44 @@ impl AppView {
                             .child(card.body.clone()),
                     );
                 if let Some(label) = action_label {
+                    let mut action_button = div()
+                        .id(("notice-action", card_id))
+                        .h(px(26.))
+                        .px(px(10.))
+                        .rounded(px(RADIUS_CONTROL))
+                        .bg(alpha_mul(p.accent, 0.10))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(12.))
+                        .text_color(p.accent)
+                        .child(label)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.notices.remove_card_id(card_id);
+                            match action {
+                                Some(NoticeAction::RetryRescan) => {
+                                    this.bg.send(Job::Rescan);
+                                    this.show_notice("正在重新扫描图库…".into());
+                                }
+                                Some(NoticeAction::OpenConnections) => {
+                                    this.open_settings(SettingsTab::Connections, cx);
+                                }
+                                Some(NoticeAction::OpenExtension) => {
+                                    this.open_settings(SettingsTab::Extension, cx);
+                                }
+                                None => {}
+                            }
+                            cx.notify();
+                        }));
+                    #[cfg(feature = "devtools")]
+                    if card.key == "extension-update" {
+                        action_button = action_button.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.notice_action.clone(),
+                        ));
+                    }
                     card_el = card_el.child(
-                        h_flex().justify_end().pt(px(2.)).child(
-                            div()
-                                .id(("notice-action", card_id))
-                                .h(px(26.))
-                                .px(px(10.))
-                                .rounded(px(RADIUS_CONTROL))
-                                .bg(alpha_mul(p.accent, 0.10))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(12.))
-                                .text_color(p.accent)
-                                .child(label)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.notices.remove_card_id(card_id);
-                                    match action {
-                                        Some(NoticeAction::RetryRescan) => {
-                                            this.bg.send(Job::Rescan);
-                                            this.show_notice("正在重新扫描图库…".into());
-                                        }
-                                        Some(NoticeAction::OpenConnections) => {
-                                            this.open_settings(SettingsTab::Connections, cx);
-                                        }
-                                        None => {}
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                        h_flex().justify_end().pt(px(2.)).child(action_button),
                     );
                 }
                 stack = stack.child(card_el);

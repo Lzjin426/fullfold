@@ -11,19 +11,20 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::extension_reports::{normalize_browser_id, sanitize_version, ExtensionRegistry};
 use crate::pairing::{PairCheck, PairState};
 use crate::token::{TokenStore, generate_token};
 use crate::wire::{self, WireError};
 use crate::{
-    CaptureReport, CaptureRequest, ExtensionInfo, MAX_BODY_BYTES, PROTOCOL_VERSION, StatusProvider,
+    CaptureReport, CaptureRequest, MAX_BODY_BYTES, PROTOCOL_VERSION, StatusProvider,
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub(crate) const CAPTURE_REPLY_TIMEOUT: Duration = Duration::from_secs(90);
 /// 插件版本头：`X-Fullfold-Extension: <manifest version>`。
 const EXTENSION_VERSION_HEADER: &str = "x-fullfold-extension";
-/// 版本串长度上限：正常是 `0.2.1` 这类短串，超长按异常忽略。
-const MAX_EXTENSION_VERSION_LEN: usize = 32;
+/// 浏览器标识头：`X-Fullfold-Browser: chrome|edge|firefox|safari|ego`；旧插件没有该头。
+const EXTENSION_BROWSER_HEADER: &str = "x-fullfold-browser";
 
 #[derive(Clone)]
 pub(crate) struct ServerState {
@@ -32,7 +33,9 @@ pub(crate) struct ServerState {
     pub status: Arc<dyn StatusProvider>,
     pub capture_tx: Sender<CaptureRequest>,
     pub edition: String,
-    pub extension: Arc<Mutex<ExtensionInfo>>,
+    /// 软件内置的最新插件版本；`/v1/health` 暴露给插件判断是否落后。
+    pub extension_version: Option<String>,
+    pub extension: Arc<Mutex<ExtensionRegistry>>,
 }
 
 pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicBool>) {
@@ -161,6 +164,7 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
             "app": "fullfold",
             "protocol": PROTOCOL_VERSION,
             "edition": state.edition,
+            "extension_version": state.extension_version,
             "library": status.library,
             "inbox": status.inbox,
         }),
@@ -329,21 +333,46 @@ pub(crate) fn authorized(headers: &[(String, String)], tokens: &TokenStore) -> b
     scheme.eq_ignore_ascii_case("bearer") && tokens.contains(token.trim())
 }
 
-/// 记录扩展在请求头里上报的插件版本；没有该头（旧扩展）时保留上一次的值。
+/// 记录扩展上报的插件版本与浏览器；没有版本头（旧扩展）时保留该浏览器之前的版本。
 fn record_extension(headers: &[(String, String)], state: &ServerState) {
-    let Some(version) = header(headers, EXTENSION_VERSION_HEADER) else {
-        return;
-    };
-    let version = version.trim();
-    if version.is_empty() || version.len() > MAX_EXTENSION_VERSION_LEN {
-        return;
-    }
-    let mut info = state
+    let version = header(headers, EXTENSION_VERSION_HEADER).and_then(sanitize_version);
+    let browser = browser_of(headers);
+    let mut registry = state
         .extension
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    info.version = Some(version.to_string());
-    info.seen_at = Some(std::time::SystemTime::now());
+    registry.record(&browser, version.as_deref(), std::time::SystemTime::now());
+}
+
+/// 浏览器标识：优先扩展自带的 `X-Fullfold-Browser`，缺失时按 User-Agent 归类，
+/// 都识别不了时记为 `other`（仍会出现在设置页，不丢失连接记录）。
+fn browser_of(headers: &[(String, String)]) -> String {
+    header(headers, EXTENSION_BROWSER_HEADER)
+        .and_then(normalize_browser_id)
+        .or_else(|| header(headers, "user-agent").and_then(browser_from_ua))
+        .unwrap_or_else(|| "other".to_string())
+}
+
+/// 从 User-Agent 识别浏览器；Edge/Opera 等 Chromium 内核浏览器的 UA 也含 `Chrome/`，
+/// 因此必须先匹配各自特征再落到 Chrome，Safari 最后兜底。
+fn browser_from_ua(ua: &str) -> Option<String> {
+    let ua = ua.to_ascii_lowercase();
+    let id = if ua.contains("ego/") {
+        "ego"
+    } else if ua.contains("edg/") || ua.contains("edga/") || ua.contains("edgios/") {
+        "edge"
+    } else if ua.contains("firefox/") {
+        "firefox"
+    } else if ua.contains("opr/") {
+        "opera"
+    } else if ua.contains("chrome/") || ua.contains("chromium/") {
+        "chrome"
+    } else if ua.contains("safari/") {
+        "safari"
+    } else {
+        return None;
+    };
+    Some(id.to_string())
 }
 
 /// 读请求行与 header；任何路由都拒绝 `Transfer-Encoding`（只支持 `Content-Length`）。
@@ -472,7 +501,7 @@ fn write_no_content(stream: &mut TcpStream) -> std::io::Result<()> {
 
 fn cors_headers() -> &'static str {
     "Access-Control-Allow-Origin: *\r\n\
-     Access-Control-Allow-Headers: Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension\r\n\
+     Access-Control-Allow-Headers: Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser\r\n\
      Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
      Access-Control-Allow-Private-Network: true\r\n\
      Cache-Control: no-store\r\n"
@@ -493,5 +522,59 @@ fn reason(status: u16) -> &'static str {
         429 => "Too Many Requests",
         500 => "Internal Server Error",
         _ => "Error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+        (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    const EDGE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+        (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+    const FIREFOX_UA: &str =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
+    const SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+        AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+
+    #[test]
+    fn explicit_browser_header_wins_and_is_normalized() {
+        let h = headers(&[("x-fullfold-browser", " Chrome "), ("user-agent", EDGE_UA)]);
+        assert_eq!(browser_of(&h), "chrome");
+        let h = headers(&[("x-fullfold-browser", "ego")]);
+        assert_eq!(browser_of(&h), "ego");
+        // 非法标识不采信，回退 UA。
+        let h = headers(&[("x-fullfold-browser", "../evil"), ("user-agent", FIREFOX_UA)]);
+        assert_eq!(browser_of(&h), "firefox");
+    }
+
+    #[test]
+    fn user_agent_fallback_recognizes_known_browsers() {
+        assert_eq!(browser_from_ua(CHROME_UA).as_deref(), Some("chrome"));
+        assert_eq!(browser_from_ua(EDGE_UA).as_deref(), Some("edge"));
+        assert_eq!(browser_from_ua(FIREFOX_UA).as_deref(), Some("firefox"));
+        assert_eq!(browser_from_ua(SAFARI_UA).as_deref(), Some("safari"));
+        assert_eq!(
+            browser_from_ua("Mozilla/5.0 Ego/1.2 Chrome/131.0.0.0").as_deref(),
+            Some("ego")
+        );
+        assert_eq!(browser_from_ua("curl/8.0"), None);
+        assert_eq!(browser_of(&headers(&[("user-agent", "curl/8.0")])), "other");
+        assert_eq!(browser_of(&[]), "other");
+    }
+
+    #[test]
+    fn version_header_is_trimmed_and_bounded() {
+        assert_eq!(sanitize_version(" 0.2.1 "), Some("0.2.1".to_string()));
+        assert_eq!(sanitize_version("   "), None);
+        assert_eq!(sanitize_version(&"9".repeat(33)), None);
     }
 }

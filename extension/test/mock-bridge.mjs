@@ -31,8 +31,29 @@ function sendJson(res, status, body) {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
     'Cache-Control': 'no-store',
+    // 与真桥 crates/bridge/src/http.rs 的 CORS 头保持一致：浏览器扩展页
+    // （chrome-extension://…）跨源访问 127.0.0.1 必须先过预检。
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers':
+      'Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Private-Network': 'true',
+    Connection: 'close',
   });
   res.end(payload);
+}
+
+function sendNoContent(res) {
+  res.writeHead(204, {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers':
+      'Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Private-Network': 'true',
+    Connection: 'close',
+    'Content-Length': '0',
+  });
+  res.end();
 }
 
 function listen(server, port) {
@@ -98,6 +119,7 @@ export async function startMockBridge(options = {}) {
   let itemSeq = 0;
   const protocol = options.protocol ?? 3;
   const edition = options.edition ?? 'release';
+  const extensionVersion = options.extensionVersion ?? null;
 
   function logCapture(record) {
     console.log(`\n[mock] ── 收到捕获 #${captures.length}（kind=${record.kind}） ──`);
@@ -108,11 +130,16 @@ export async function startMockBridge(options = {}) {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const pathname = url.pathname;
 
+    if (req.method === 'OPTIONS') {
+      return sendNoContent(res);
+    }
+
     if (req.method === 'GET' && pathname === '/v1/health') {
       return sendJson(res, 200, {
         app: 'fullfold',
         protocol,
         edition,
+        ...(extensionVersion ? { extension_version: extensionVersion } : {}),
         library,
         inbox,
       });
@@ -207,10 +234,12 @@ if (invoked && invoked.toLowerCase() === self.toLowerCase()) {
   const portArg = flag('--port');
   const codeArg = flag('--code');
   const libraryArg = args.includes('--no-library') ? null : flag('--library');
+  const extensionVersionArg = flag('--extension-version');
   const bridge = await startMockBridge({
     port: portArg ? Number(portArg) : undefined,
     code: codeArg,
     ...(libraryArg !== undefined ? { library: libraryArg } : {}),
+    ...(extensionVersionArg ? { extensionVersion: extensionVersionArg } : {}),
   });
   console.log('\n[mock] Fullfold mock bridge 已启动');
   console.log(`[mock] 地址: http://127.0.0.1:${bridge.port}`);

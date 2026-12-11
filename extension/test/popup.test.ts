@@ -37,6 +37,10 @@ interface Control {
   healthDelay: number;
   /** /v1/health 返回的 edition 字段；不设置表示老桌面端（没有该字段）。 */
   healthEdition?: string;
+  /** /v1/health 返回的 extension_version；不设置表示老桌面端（没有该字段）。 */
+  healthExtensionVersion?: string;
+  /** 插件清单版本；默认 0.2.1。 */
+  manifestVersion?: string;
   /** /v1/pair 返回的状态码；401 模拟配对码错误。 */
   pairStatus?: number;
   /** 是否预置已配对令牌，默认 true。 */
@@ -106,6 +110,7 @@ function installChrome(control: Control): void {
     runtime: {
       getURL: (path: string) => path,
       sendMessage: async () => ({ synced: 0, remaining: 0 }),
+      getManifest: () => ({ version: control.manifestVersion ?? '0.2.1' }),
     },
     scripting: {
       executeScript: async (opts: {
@@ -155,6 +160,9 @@ function installChrome(control: Control): void {
         library: '灵感剪藏库',
         inbox: 2,
         ...(control.healthEdition ? { edition: control.healthEdition } : {}),
+        ...(control.healthExtensionVersion
+          ? { extension_version: control.healthExtensionVersion }
+          : {}),
       });
     }
     if (url.includes('/v1/pair')) {
@@ -507,4 +515,54 @@ describe('弹窗：审查回归', () => {
     expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
   });
 
+});
+
+describe('弹窗：插件新版提示', () => {
+  it('桌面端内置版本更新时显示提示，可关闭且本次会话不再出现', async () => {
+    const control = newControl({
+      healthExtensionVersion: '0.2.2',
+      manifestVersion: '0.2.1',
+    });
+    await loadPopup(control);
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+          '插件有新版本 v0.2.2',
+        ),
+      { timeout: 4000 },
+    );
+    const close = document.querySelector('#banner-slot .alert-close') as HTMLButtonElement | null;
+    expect(close).not.toBeNull();
+    close!.click();
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain(
+          '插件有新版本',
+        ),
+      { timeout: 2000 },
+    );
+    // 重新检测也不会再冒出来（本次弹窗会话已关闭）。
+    click('recheck-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接'),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+  });
+
+  it('版本相同、插件更新或老桌面端没有版本字段都不提示', async () => {
+    // 相同版本。
+    await loadPopup(newControl({ healthExtensionVersion: '0.2.1' }));
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+
+    document.body.innerHTML = '';
+    // 本地插件比桌面端内置版本还新。
+    await loadPopup(newControl({ healthExtensionVersion: '0.2.0', manifestVersion: '0.2.1' }));
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+
+    document.body.innerHTML = '';
+    // 老桌面端：health 没有 extension_version。
+    await loadPopup(newControl());
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
+  });
 });

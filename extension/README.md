@@ -15,7 +15,10 @@ Manifest V3 + TypeScript + Vite 的 Chrome/Edge 扩展，配合 Fullfold 桌面�
   （开发版 Fullfold Dev，正式版没开时才连），`GET /v1/health` 确认
   `app: "fullfold"`；其余请求带 `Authorization: Bearer <token>`，调 `/v1/status` 与
   `/v1/capture`，错误码按契约映射（400/401/409/413/422/500）。请求头附带
-  `X-Fullfold-Extension: <manifest 版本>`，桌面端据此在设置页提醒旧版插件。
+  `X-Fullfold-Extension: <manifest 版本>` 与 `X-Fullfold-Browser: <浏览器标识>`
+  （chrome / edge / firefox / safari / ego …，旧桥按 User-Agent 兜底），桌面端按浏览器
+  分别记录版本与最近连接时间，并在设置页与启动时提醒落后于内置版本的浏览器。
+  `/v1/health` 的 `extension_version` 是桌面端内置的最新插件版本，弹窗据此提示升级。
 
 ## 目录结构
 

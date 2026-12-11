@@ -6,6 +6,7 @@ import type {
   CaptureReport,
   CheckUrlResult,
 } from './types';
+import { detectBrowser } from './browser';
 const HOST = '127.0.0.1';
 
 /** 契约 §1：正式版端口 47800–47809。 */
@@ -75,10 +76,15 @@ export function manifestVersion(): string | undefined {
   }
 }
 
-/** 桌面端据此在设置页提醒旧版插件；拿不到版本时不发该头。 */
+/**
+ * 桌面端据此在设置页提醒旧版插件；拿不到版本时不发该头。
+ * 浏览器标识让桥按浏览器分别记录版本（Chrome 更新后不会掩盖 Edge 的旧版）。
+ */
 function extensionHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'X-Fullfold-Browser': detectBrowser() };
   const version = manifestVersion();
-  return version ? { 'X-Fullfold-Extension': version } : {};
+  if (version) headers['X-Fullfold-Extension'] = version;
+  return headers;
 }
 
 function urlFor(port: number, path: string): string {
