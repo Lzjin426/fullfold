@@ -9,6 +9,7 @@ use crate::bg::Job;
 use crate::fake::fmt_num;
 use crate::palette::{alpha_mul, folder_color, mix, transparent};
 use crate::ui::widgets::*;
+use crate::update;
 use crate::{
     AppSpace, AppView, ContextMenu, ContextMenuKind, DragFolder, DragGhost, DragItems, NavSel,
     PopupKind,
@@ -922,6 +923,11 @@ impl AppView {
             inner = inner.child(self.render_whats_new_card(window, cx));
         }
 
+        // —— 更新入口：主题/设置按钮正上方的 32px 胶囊（发现新版才出现） ——
+        if let Some(entry) = self.render_update_entry(cx) {
+            inner = inner.child(div().px(px(10.)).pb(px(6.)).child(entry));
+        }
+
         // —— 底部极简栏：库切换 + 主题切钮 + 设置入口 ——
         {
             let key = "nav:library";
@@ -1041,6 +1047,115 @@ impl AppView {
         }
 
         outer.child(inner)
+    }
+
+    /// 侧栏底部 32px 更新胶囊：发现新版时淡蓝底 + 蓝字 + 右侧「更新」；下载开始后
+    /// 自动收敛为中性胶囊，只在胶囊内保留 2px 细进度；校验 / 安装 / 重启同款中性样式；
+    /// 失败或待手动安装时整体可点，打开安装包位置。深浅色均无阴影 / 渐变 / 发光。
+    fn render_update_entry(&mut self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let model = update::pill_model(&self.update_state)?;
+        let p = self.palette;
+        let available = matches!(self.update_state, update::State::Available(_));
+        let actionable = !matches!(
+            self.update_state,
+            update::State::Installing { .. } | update::State::Restarting { .. }
+        );
+        let hover = self.hover_value("update:entry");
+        let (available_bg, available_fg) = if p.is_dark {
+            (
+                alpha_mul(hsla(217. / 360., 0.90, 0.58, 1.), 0.22),
+                hsla(216. / 360., 1.0, 0.80, 1.),
+            )
+        } else {
+            (rgb(0xE8F0FE).into(), rgb(0x1B53CF).into())
+        };
+        let (bg, fg) = if available {
+            (mix(available_bg, available_fg, hover * 0.08), available_fg)
+        } else {
+            let neutral = if p.is_dark {
+                mix(p.raised, p.sidebar, 0.50 + hover * 0.2)
+            } else {
+                mix(p.sidebar, p.canvas, 0.42 + hover * 0.2)
+            };
+            (neutral, p.text_secondary)
+        };
+        let action = model.action.clone();
+        let mut capsule = div()
+            .id("update:entry")
+            .relative()
+            .h(px(32.))
+            .w_full()
+            .rounded(px(16.))
+            .bg(bg)
+            .when(!available, |d| d.border_1().border_color(p.border))
+            .flex()
+            .items_center()
+            .px(px(12.))
+            .gap(px(8.))
+            .when(actionable, |d| {
+                d.cursor_pointer().on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| match &action {
+                        update::PillAction::Download => this.download_update(cx),
+                        update::PillAction::OpenSettings => {
+                            this.open_settings(
+                                crate::ui::settings_modal::SettingsTab::General,
+                                cx,
+                            );
+                        }
+                        update::PillAction::Reveal(path) => {
+                            update::reveal_installer(path);
+                            cx.notify();
+                        }
+                    },
+                ))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(model.text),
+            )
+            .when_some(model.trailing, |d, trailing| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if available { available_fg } else { p.text_tertiary })
+                        .child(trailing),
+                )
+            })
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("update:entry", if *h { 1. } else { 0. });
+                cx.notify();
+            }));
+        if let Some(fraction) = model.progress {
+            capsule = capsule.child(
+                div()
+                    .absolute()
+                    .left(px(12.))
+                    .right(px(12.))
+                    .bottom(px(5.))
+                    .h(px(2.))
+                    .rounded(px(1.))
+                    .overflow_hidden()
+                    .bg(alpha_mul(p.divider, 0.8))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(fraction.clamp(0.0, 1.0)))
+                            .rounded(px(1.))
+                            .bg(alpha_mul(p.accent, 0.72)),
+                    ),
+            );
+        }
+        Some(capsule.into_any_element())
     }
 
     /// 侧栏底部「新版本亮点」卡片：内嵌、可滚动、带底部渐隐，绝不遮挡正文。

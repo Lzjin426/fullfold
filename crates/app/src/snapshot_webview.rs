@@ -314,7 +314,6 @@ pub(crate) struct OcclusionInput {
     pub bottom_folder: bool,
     pub notices: bool,
     pub hover_tip: bool,
-    pub update_pill: bool,
     /// 划词浮层（高亮/批注气泡）可见时必须隐藏，否则会被原生子窗口盖住。
     pub selection_popover: bool,
 }
@@ -344,7 +343,6 @@ pub(crate) fn should_show_webview(input: &OcclusionInput) -> bool {
         || input.bottom_folder
         || input.notices
         || input.hover_tip
-        || input.update_pill
         || input.selection_popover)
 }
 
@@ -359,18 +357,6 @@ pub(crate) fn should_render_reader_hover_tip(
     popup_open: bool,
 ) -> bool {
     !mode_snapshot && !typography_open && !popup_open
-}
-
-/// 更新提示胶囊是否会与网页快照区域重叠。
-///
-/// 网页快照模式下：非专注三栏/双栏把胶囊放在左侧栏/中栏左下角（不与右侧快照重叠），
-/// 全屏专注阅读隐藏该胶囊；因此在快照模式下永远不与快照区域重叠。
-pub(crate) fn update_pill_overlaps_snapshot(
-    pill_active: bool,
-    mode_snapshot: bool,
-    _focus_mode: bool,
-) -> bool {
-    pill_active && !mode_snapshot
 }
 
 /// 可选诊断日志：只有设置环境变量 `FULLFOLD_WEBVIEW_LOG` 时才写
@@ -1685,7 +1671,7 @@ mod tests {
         };
         assert!(should_show_webview(&base));
         // 每个遮挡开关单独打开都必须隐藏
-        let toggles: [(&str, fn(&mut OcclusionInput)); 16] = [
+        let toggles: [(&str, fn(&mut OcclusionInput)); 15] = [
             ("welcome", |i| i.welcome = true),
             ("settings", |i| i.settings = true),
             ("shortcuts", |i| i.shortcuts = true),
@@ -1700,7 +1686,6 @@ mod tests {
             ("bottom_folder", |i| i.bottom_folder = true),
             ("notices", |i| i.notices = true),
             ("hover_tip", |i| i.hover_tip = true),
-            ("update_pill", |i| i.update_pill = true),
             ("selection_popover", |i| i.selection_popover = true),
         ];
         for (label, set) in toggles {
@@ -1886,18 +1871,12 @@ mod tests {
     }
 
     #[test]
-    fn hover_tip_and_update_pill_never_occlude_snapshot_mode() {
+    fn hover_tip_is_suppressed_in_snapshot_mode() {
         // 顶栏向下悬停气泡在快照模式下必须被抑制，避免鼠标移过顶栏图标时整页闪白。
         assert!(should_render_reader_hover_tip(false, false, false));
         assert!(!should_render_reader_hover_tip(true, false, false));
         assert!(!should_render_reader_hover_tip(false, true, false));
         assert!(!should_render_reader_hover_tip(false, false, true));
-
-        // 更新胶囊在快照模式下改放左侧栏/中栏或专注隐藏，绝不与右侧快照重叠。
-        assert!(update_pill_overlaps_snapshot(true, false, false));
-        assert!(!update_pill_overlaps_snapshot(true, true, false));
-        assert!(!update_pill_overlaps_snapshot(true, true, true));
-        assert!(!update_pill_overlaps_snapshot(false, false, false));
     }
 
     #[test]

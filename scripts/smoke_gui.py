@@ -236,9 +236,9 @@ def isolated_env(
         "FULLFOLD_DEVTOOLS_CMD",
         "FULLFOLD_UPDATE_API",
         "FULLFOLD_UPDATE_AUTODOWNLOAD",
+        "FULLFOLD_UPDATE_SCENE",
     ):
         env.pop(key, None)
-
     # 每个场景独立配置目录：前一个场景改过的主题/检查器/窗口状态不会串到下一个。
     base = work / "scenes" / scene
     home = base / "home"
