@@ -60,8 +60,13 @@ afterEach(() => {
 });
 
 describe('插件版本上报', () => {
-  it('status / check / capture 请求都带 X-Fullfold-Extension 清单版本', async () => {
+  it('status / check / capture 请求都带 X-Fullfold-Extension 清单版本与浏览器标识', async () => {
     stubManifest('0.2.1');
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      vendor: 'Google Inc.',
+    });
     const calls: CapturedCall[] = [];
     stubFetch(calls);
 
@@ -75,6 +80,7 @@ describe('插件版本上报', () => {
     expect(calls).toHaveLength(3);
     for (const call of calls) {
       expect(call.headers['X-Fullfold-Extension']).toBe('0.2.1');
+      expect(call.headers['X-Fullfold-Browser']).toBe('chrome');
       expect(call.headers['Authorization']).toBe('Bearer token-a');
     }
   });
@@ -89,11 +95,18 @@ describe('插件版本上报', () => {
 
   it('读不到清单版本（非扩展环境）时不发版本头，请求照常成功', async () => {
     stubManifest(undefined);
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      vendor: 'Google Inc.',
+    });
     const calls: CapturedCall[] = [];
     stubFetch(calls);
     const status = await fetchStatus(47800, 'token-a');
     expect(status.ok).toBe(true);
     expect(calls[0]?.headers['X-Fullfold-Extension']).toBeUndefined();
+    // 浏览器标识不依赖清单版本，仍然上报，保证桥能按浏览器归类。
+    expect(calls[0]?.headers['X-Fullfold-Browser']).toBe('chrome');
     expect(manifestVersion()).toBeUndefined();
   });
 

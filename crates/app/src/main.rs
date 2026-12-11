@@ -915,6 +915,8 @@ pub(crate) struct AppView {
     pub pair_conn_at: Option<Instant>,
     /// 桥的 StatusProvider 共享快照（库 ID + 收件箱数）。
     pub bridge_status: std::sync::Arc<std::sync::Mutex<fullfold_bridge::BridgeStatus>>,
+    /// 启动时读到的按浏览器插件上报（桥未启动时设置页仍有内容可展示）。
+    pub extension_reports: Vec<fullfold_bridge::ExtensionBrowserReport>,
     /// 文章卡元数据缓存；`None` 表示加载失败（不再重试）。
     pub article_meta: HashMap<ItemId, Option<ArticleMeta>>,
     pub article_meta_pending: HashSet<ItemId>,
@@ -1030,6 +1032,8 @@ impl AppView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let bg = Bg::start();
         let settings = settings::load();
+        // 启动提示要在桥启动前就能判定：先读上次会话按浏览器记录（只含版本与时间）。
+        let extension_reports = extension_version::load_reports();
         // 「透明玻璃效果」用户开关：在主题/首帧之前生效，palette 的玻璃函数统一读取它。
         crate::palette::set_translucent_glass(settings.translucent_glass);
         let fake = std::env::var("FULLFOLD_FAKE").ok().as_deref() == Some("1");
@@ -1242,6 +1246,7 @@ impl AppView {
             bridge_status: std::sync::Arc::new(std::sync::Mutex::new(
                 fullfold_bridge::BridgeStatus::default(),
             )),
+            extension_reports,
             article_meta: HashMap::new(),
             article_meta_pending: HashSet::new(),
             undo_trash: None,
@@ -1336,6 +1341,8 @@ impl AppView {
         }
         // 启动时自动检查更新：12h 节流、离线静默、性能基准模式跳过。
         app.schedule_auto_update_check(cx);
+        // 浏览器插件版本：任一浏览器落后就安静提示一次（同一批版本只提示一次）。
+        app.maybe_show_extension_update_hint();
 
         // 内嵌快照里的外链：常驻等待，收到即交给系统浏览器。
         // 不能依赖 tick_animations 轮询——画面静止时 GPUI 不出帧，点击会没有反应。
@@ -1800,10 +1807,18 @@ impl AppView {
                 backend: shared_backend,
             });
         let (port_start, port_end) = crate::edition::bridge_port_range();
-        let config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
+        let mut config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
             .with_token_path(fullfold_bridge::token_path_for(root))
             .with_port_range(port_start, port_end)
-            .with_edition(crate::edition::current().tag());
+            .with_edition(crate::edition::current().tag())
+            .with_extension_version(
+                crate::extension_version::bundled_version().map(str::to_string),
+            );
+        // 插件版本按浏览器持久化在配置目录（正式版 `fullfold`，开发版 `fullfold-dev`），
+        // 不写用户图库；下次启动的旧插件提醒据此判定。
+        if let Some(path) = crate::extension_version::reports_path() {
+            config = config.with_extension_reports_path(path);
+        }
         match fullfold_bridge::start(config) {
             Ok(handle) => {
                 println!("BRIDGE listening on {}", handle.addr());
@@ -2573,6 +2588,39 @@ impl AppView {
     }
 
     /// 重要异常 / 不可忽略反馈：右上角持久通知卡，绝不自动消失。
+    /// 启动提示：上次会话记录的任一浏览器插件版本落后于内置最新版时，弹一枚可关闭的
+    /// 轻提示（点击进「设置 → 浏览器扩展」）。同一批（浏览器, 版本）只提示一次；
+    /// 插件升级或桌面端内置版本变化后才会再次提示。
+    fn maybe_show_extension_update_hint(&mut self) {
+        // 演示 / 性能基准 / 假后端保持安静，与「新版本亮点」的既有逻辑一致。
+        if self.is_fake || self.perf_on || self.showcase_scene.is_some() {
+            return;
+        }
+        let Some(bundled) = extension_version::bundled_version() else {
+            return;
+        };
+        let Some(signature) = extension_version::startup_prompt(
+            &self.extension_reports,
+            Some(bundled),
+            self.settings.extension_prompted.as_deref(),
+        ) else {
+            return;
+        };
+        let outdated =
+            extension_version::outdated_browsers(&self.extension_reports, Some(bundled));
+        let summary = extension_version::outdated_summary(&outdated);
+        // 先记签名再展示：即使这一帧没渲染出来，也不会在下次启动重复打扰。
+        self.settings.extension_prompted = Some(signature);
+        settings::save(&self.settings);
+        self.notify_important(
+            "extension-update",
+            "浏览器插件有新版本",
+            format!("{summary} 低于内置 v{bundled}，点击「插件设置」查看升级步骤。"),
+            false,
+            Some(ui::notifications::NoticeAction::OpenExtension),
+        );
+    }
+
     pub fn notify_important(
         &mut self,
         key: impl Into<String>,

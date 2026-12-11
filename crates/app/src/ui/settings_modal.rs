@@ -487,22 +487,103 @@ impl AppView {
         let connected = self.pair_connected;
         let bridge_addr = self.bridge.as_ref().map(|h| h.addr().to_string());
         let bridge_error = self.bridge_error.clone();
-        // 扩展在每个桥请求里带清单版本；未知只对已配对用户提示（旧插件）。
-        let extension_version = self
-            .bridge
-            .as_ref()
-            .and_then(|handle| handle.extension_info().version);
-        let bundled_extension_version = crate::extension_version::bundled_version();
-        let extension_version_line = match &extension_version {
-            Some(version) => Some(format!("插件版本：v{version}（最近连接）")),
-            None if connected => Some("插件版本未知（可能是旧版）".to_string()),
-            None => None,
+        // 优先用桥的实时记录（本会话刚连接过），桥未启动时回退到启动时读到的持久化记录。
+        let mut reports: Vec<fullfold_bridge::ExtensionBrowserReport> = match &self.bridge {
+            Some(handle) => handle.extension_info().browsers.into_values().collect(),
+            None => self.extension_reports.clone(),
         };
-        let extension_update_hint = crate::extension_version::update_hint(
-            extension_version.as_deref(),
+        reports.sort_by(|a, b| b.seen_at.cmp(&a.seen_at));
+        let bundled_extension_version = crate::extension_version::bundled_version();
+        // 任一浏览器落后就算旧；已更新的浏览器不能掩盖另一个。
+        let outdated_browsers = crate::extension_version::outdated_browsers(
+            &reports,
             bundled_extension_version,
-            connected,
         );
+        let outdated_summary = crate::extension_version::outdated_summary(&outdated_browsers);
+
+        // 按浏览器分组的版本列表：浏览器名 + 插件版本 + 最近连接时间，旧的标出来。
+        let now = std::time::SystemTime::now();
+        let browser_list = if reports.is_empty() {
+            None
+        } else {
+            let mut list = v_flex().gap(px(2.));
+            for (index, report) in reports.iter().enumerate() {
+                if index > 0 {
+                    list = list.child(sep(&p));
+                }
+                let label = crate::extension_version::browser_label(&report.browser);
+                let older = crate::extension_version::should_prompt_update(
+                    report.version.as_deref(),
+                    bundled_extension_version,
+                );
+                let unknown = report.version.is_none() && bundled_extension_version.is_some();
+                let stale = older || unknown;
+                let version_text = match report.version.as_deref() {
+                    Some(version) => format!("v{version}"),
+                    None => "版本未知".to_string(),
+                };
+                let age = crate::extension_version::seen_age(now, report.seen_at);
+                let dot = if stale {
+                    hsla(38. / 360., 0.85, 0.50, 1.)
+                } else {
+                    hsla(142. / 360., 0.65, 0.45, 1.)
+                };
+                let stale_text = hsla(38. / 360., 0.85, 0.40, 1.);
+                let mut row = h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(8.))
+                            .h(px(8.))
+                            .flex_shrink_0()
+                            .rounded(px(4.))
+                            .bg(dot),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(if stale { stale_text } else { p.text_secondary })
+                            .child(version_text),
+                    );
+                if stale {
+                    row = row.child(
+                        div()
+                            .px(px(7.))
+                            .py(px(1.))
+                            .rounded(px(99.))
+                            .bg(hsla(38. / 360., 0.85, 0.50, 0.14))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(stale_text)
+                            .child(if older { "需更新" } else { "可能是旧版" }),
+                    );
+                }
+                list = list.child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap(px(12.))
+                        .py(px(5.))
+                        .child(row)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .child(format!("最近连接 {age}")),
+                        ),
+                );
+            }
+            Some(list)
+        };
 
         let (code, expires_left, used) = match &self.bridge {
             Some(handle) => {
@@ -582,12 +663,34 @@ impl AppView {
                             .child(if connected { "已配对扩展" } else { "待配对" }),
                     ),
             )
-            .when_some(extension_version_line, |d, line| {
+            .when_some(browser_list, |d, list| {
+                d.child(sep(&p))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text_secondary)
+                                    .child("浏览器插件"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(format!("{} 个浏览器上报过版本", reports.len())),
+                            ),
+                    )
+                    .child(list)
+            })
+            .when(reports.is_empty() && connected, |d| {
                 d.child(
                     div()
                         .text_size(px(11.5))
                         .text_color(p.text_secondary)
-                        .child(line),
+                        .child("还没有收到插件版本（旧插件可能不带版本信息）"),
                 )
             })
             .when_some(bridge_error, |d, err| {
@@ -608,18 +711,22 @@ impl AppView {
                 )
             });
 
-        let update_hint_card = match extension_update_hint {
-            crate::extension_version::UpdateHint::None => None,
-            hint => {
-                use crate::extension_version::UpdateHint;
-                let title = match (hint, extension_version.as_deref(), bundled_extension_version) {
-                    (UpdateHint::Older, Some(known), Some(bundled)) => {
-                        format!("浏览器插件有新版本（v{known} → v{bundled}）")
+        let update_hint_card = match bundled_extension_version {
+            Some(bundled) if !outdated_browsers.is_empty() => {
+                let title = match outdated_browsers.as_slice() {
+                    [browser] => {
+                        let label = crate::extension_version::browser_label(&browser.browser);
+                        match &browser.version {
+                            Some(version) => {
+                                format!("{label} 插件有新版本（v{version} → v{bundled}）")
+                            }
+                            None => format!("{label} 里的插件可能是旧版（最新 v{bundled}）"),
+                        }
                     }
-                    (UpdateHint::UnknownVersion, _, Some(bundled)) => {
-                        format!("浏览器里的插件可能是旧版（最新 v{bundled}）")
-                    }
-                    _ => "浏览器插件可能需要更新".to_string(),
+                    browsers => format!(
+                        "有 {} 个浏览器的插件需要更新（最新 v{bundled}）",
+                        browsers.len()
+                    ),
                 };
                 let link_hover = self.hover_value("set:ext:update-link");
                 let link_color = if link_hover > 0.01 {
@@ -648,6 +755,14 @@ impl AppView {
                                         .child(title),
                                 ),
                         )
+                        .when(outdated_browsers.len() > 1, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.text_secondary)
+                                    .child(outdated_summary),
+                            )
+                        })
                         .child(
                             v_flex()
                                 .gap(px(4.))
@@ -683,6 +798,7 @@ impl AppView {
                         ),
                 )
             }
+            _ => None,
         };
 
         let copy_hover = self.hover_value("set:pair:copy");

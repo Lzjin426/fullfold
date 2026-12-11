@@ -88,6 +88,9 @@ pub(crate) struct RectSlots {
     pub quiet_xml: RectSlot,
     pub quiet_close: RectSlot,
 
+    /// 旧插件启动提示的「插件设置」动作与关闭按钮（真实点击 E2E）。
+    pub notice_action: RectSlot,
+    pub notice_close: RectSlot,
 }
 
 /// devtools 运行时枢纽：状态文件、命令文件、矩形探针与节流写盘状态。
@@ -255,6 +258,28 @@ fn popup_name(kind: PopupKind) -> &'static str {
     }
 }
 
+/// 设置页签名称（截图与 E2E 用）。
+fn settings_tab(name: &str) -> Option<crate::ui::settings_modal::SettingsTab> {
+    use crate::ui::settings_modal::SettingsTab;
+    match name.to_ascii_lowercase().as_str() {
+        "extension" | "ext" | "browser" | "browsers" => Some(SettingsTab::Extension),
+        "general" | "appearance" => Some(SettingsTab::General),
+        "reader" | "reading" => Some(SettingsTab::Reader),
+        "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
+        _ => None,
+    }
+}
+
+fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static str {
+    use crate::ui::settings_modal::SettingsTab;
+    match tab {
+        SettingsTab::Extension => "extension",
+        SettingsTab::General => "general",
+        SettingsTab::Reader => "reader",
+        SettingsTab::Connections => "connections",
+    }
+}
+
 /// 列表就绪后按顺序执行筛选 / 打开 / 主题 / 检查器 / 预览 / 菜单 / 弹窗；只执行一次。
 pub(crate) fn apply_after_list(
     app: &mut AppView,
@@ -380,6 +405,12 @@ pub(crate) fn apply_after_list(
             app.open_popup(kind, anchor_left);
             cx.notify();
         }
+    }
+
+    // 设置弹窗：直接打开指定页签（多浏览器插件列表等截图证据）。
+    if let Some(tab) = value(&spec, "settings").and_then(|name| settings_tab(&name)) {
+        app.open_settings(tab, cx);
+        cx.notify();
     }
 
     // 真窗口 E2E：启动后直接打开「导出到 Quiet」，后续全部走真实鼠标/键盘路径。
@@ -548,6 +579,13 @@ fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context
                 app.set_theme_pref(pref, cx);
                 acted = true;
             }
+            // 打开设置页签（`seq=<n>;settings=extension`），供真实点击前后的截图核对。
+            "settings" => {
+                if let Some(tab) = settings_tab(value) {
+                    app.open_settings(tab, cx);
+                    acted = true;
+                }
+            }
             _ => {}
         }
     }
@@ -611,6 +649,37 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         })
         .collect();
     let rects = &app.devtools_hub.rects;
+    // 浏览器插件版本（设置页与启动提示的证据）：实时桥优先，桥未启动时用启动时读到的记录。
+    let extension_reports: Vec<fullfold_bridge::ExtensionBrowserReport> = match &app.bridge {
+        Some(handle) => handle.extension_info().browsers.into_values().collect(),
+        None => app.extension_reports.clone(),
+    };
+    let bundled_extension = crate::extension_version::bundled_version();
+    let outdated_extensions =
+        crate::extension_version::outdated_browsers(&extension_reports, bundled_extension);
+    let extension_json = serde_json::json!({
+        "bundled": bundled_extension,
+        "prompted": app.settings.extension_prompted,
+        "browsers": extension_reports
+            .iter()
+            .map(|report| serde_json::json!({
+                "browser": report.browser.clone(),
+                "version": report.version.clone(),
+                "seen_at": report
+                    .seen_at
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+            }))
+            .collect::<Vec<_>>(),
+        "outdated": outdated_extensions
+            .iter()
+            .map(|browser| serde_json::json!({
+                "browser": browser.browser.clone(),
+                "version": browser.version.clone(),
+            }))
+            .collect::<Vec<_>>(),
+    });
     let body = serde_json::json!({
         "phase": phase,
         "pid": std::process::id(),
@@ -620,6 +689,15 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "total": app.total,
         "nav": nav_name(&app.nav),
         "opened": opened,
+        "settings_open": app.settings_tab.is_some(),
+        "settings_tab": app.settings_tab.map(settings_tab_name),
+        "notices": app
+            .notices
+            .cards
+            .iter()
+            .map(|card| card.key.clone())
+            .collect::<Vec<_>>(),
+        "extension": extension_json,
         "clip_reader": clip.map(|c| c.id.clone()),
         "reader_item": displayed,
         "reader_article": clip
@@ -714,6 +792,8 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "quiet_cancel": rect_json(&rects.quiet_cancel),
             "quiet_xml": rect_json(&rects.quiet_xml),
             "quiet_close": rect_json(&rects.quiet_close),
+            "notice_action": rect_json(&rects.notice_action),
+            "notice_close": rect_json(&rects.notice_close),
 
         },
         "dev_action_error": app.devtools_hub.action_error,

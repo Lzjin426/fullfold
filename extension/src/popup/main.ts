@@ -1,6 +1,7 @@
 import './popup.css';
 
-import { checkUrl, fetchStatus, pairBridge, probeBridge, sendCapture } from '../lib/bridge';
+import { checkUrl, fetchStatus, manifestVersion, pairBridge, probeBridge, sendCapture } from '../lib/bridge';
+import { isOlder } from '../lib/version';
 import type { BridgeFolder, CapturePayload, CaptureReport } from '../lib/types';
 import {
   buildExtractedArticlePayload,
@@ -69,6 +70,10 @@ interface State {
   edition: BridgeEdition;
   library: string | null;
   inbox: number;
+  /** 桌面端内置的最新插件版本；老桌面端 / 未连上时为 null。 */
+  bundledExtension: string | null;
+  /** 本次弹窗会话里用户关掉了「插件有新版本」提示。 */
+  updateHintDismissed: boolean;
   offlineCount: number;
   op: OpState | null;
   retry: (() => Promise<void>) | null;
@@ -107,6 +112,8 @@ const state: State = {
   edition: 'unknown',
   library: null,
   inbox: 0,
+  bundledExtension: null,
+  updateHintDismissed: false,
   offlineCount: 0,
   op: null,
   retry: null,
@@ -381,8 +388,37 @@ function renderBanners(): void {
   } else {
     const conn = connectionCard();
     if (conn) cards.push(conn);
+    const update = extensionUpdateCard();
+    if (update) cards.push(update);
   }
   els.bannerSlot.replaceChildren(...cards);
+}
+
+/**
+ * 桌面端内置版本比当前插件新时给一条可关闭提示；关闭只在本次弹窗会话生效。
+ * 版本相同/更新、老桌面端不带版本号、清单版本读不到时都不显示。
+ */
+function extensionUpdateCard(): HTMLElement | null {
+  if (state.updateHintDismissed) return null;
+  const current = manifestVersion();
+  const latest = state.bundledExtension;
+  if (!current || !latest || !isOlder(current, latest)) return null;
+  const card = alertCard(
+    'info',
+    `插件有新版本 v${latest}`,
+    `当前 v${current}。去桌面端「设置 → 浏览器扩展」按步骤更新，再回到扩展管理页点刷新。`,
+  );
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'alert-close';
+  close.setAttribute('aria-label', '关闭提示');
+  close.textContent = '×';
+  close.addEventListener('click', () => {
+    state.updateHintDismissed = true;
+    renderBanners();
+  });
+  card.append(close);
+  return card;
 }
 
 /* ------------------------------------------------------------------ */
@@ -409,8 +445,7 @@ function setConnBadge(): void {
 }
 
 function footerText(): string {
-  const label = editionLabel(state.edition);
-  switch (state.conn) {
+  const label = editionLabel(state.edition);  switch (state.conn) {
     case 'ready':
       return state.library
         ? `${label} · 当前库：${state.library} · 收件箱 ${state.inbox}`
@@ -806,6 +841,12 @@ async function refreshOfflineCount(): Promise<void> {
   state.offlineCount = queue.length;
 }
 
+/** 从 health 读取桌面端内置插件版本；字段缺失或为空时返回 null（老桌面端）。 */
+function bundledExtensionOf(health: { extension_version?: string | null }): string | null {
+  const version = health.extension_version;
+  return typeof version === 'string' && version.trim().length > 0 ? version.trim() : null;
+}
+
 async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   return tabs[0] ?? null;
@@ -838,6 +879,7 @@ async function refreshBridgeState(): Promise<void> {
   if (!probe.ok) {
     state.port = null;
     state.edition = 'unknown';
+    state.bundledExtension = null;
     state.conn = 'not_running';
     state.connNote = '';
     renderAll();
@@ -845,6 +887,7 @@ async function refreshBridgeState(): Promise<void> {
   }
   state.port = probe.port;
   state.edition = editionOf(probe.health);
+  state.bundledExtension = bundledExtensionOf(probe.health);
 
   if (!state.token) {
     state.conn = 'unpaired';
@@ -944,6 +987,7 @@ async function handlePair(): Promise<void> {
       return;
     }
     state.edition = editionOf(probe.health);
+    state.bundledExtension = bundledExtensionOf(probe.health);
     const result = await pairBridge(probe.port, code);
     if (!result.ok) {
       const detail =
@@ -1127,6 +1171,7 @@ async function doCapture(
   }
   state.port = probe.port;
   state.edition = editionOf(probe.health);
+  state.bundledExtension = bundledExtensionOf(probe.health);
 
   const result = await sendCapture(probe.port, token, payload);
   if (!result.ok) {
