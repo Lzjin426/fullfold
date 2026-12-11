@@ -188,3 +188,32 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
         site_icon: body.site_icon,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn article_body(images: usize) -> Vec<u8> {
+        let images: Vec<serde_json::Value> = (0..images)
+            .map(|index| serde_json::json!({"url": format!("https://example.com/{index}.jpg")}))
+            .collect();
+        serde_json::to_vec(&serde_json::json!({
+            "kind": "article",
+            "source": {"url": "https://example.com/post"},
+            "article": {"markdown": "# x", "html": "", "text": "", "reading_min": 1},
+            "images": images
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn article_accepts_exactly_500_images_and_rejects_501() {
+        // 字面量边界：恰好 500 张必须通过，501 张必须拒绝（不能只依赖常量循环）。
+        let payload = parse_capture(&article_body(500)).expect("恰好 500 张必须通过");
+        assert_eq!(payload.images.len(), 500);
+        assert!(matches!(
+            parse_capture(&article_body(501)),
+            Err(WireError::TooLarge("too_many_images"))
+        ));
+    }
+}

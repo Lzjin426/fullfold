@@ -2,7 +2,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_ARTICLE_IMAGES } from '../src/lib/payload';
 
 const popupPath = ['popup.html', 'extension/popup.html']
   .map((p) => resolve(process.cwd(), p))
@@ -405,7 +404,7 @@ describe('弹窗：保存结果语义', () => {
 
   it('文章候选图片超过单篇上限时，结果卡明确说明总数与已保存张数', async () => {
     const inline = Array.from(
-      { length: MAX_ARTICLE_IMAGES + 1 },
+      { length: 501 },
       (_, i) => `https://cdn.example.com/over-${i}.jpg`,
     );
     const control = newControl({ articleInlineImages: inline });
@@ -414,12 +413,15 @@ describe('弹窗：保存结果语义', () => {
     await vi.waitFor(
       () => {
         const ok = document.querySelector('.alert-card.ok')?.textContent ?? '';
-        expect(ok).toContain(`本页共 ${MAX_ARTICLE_IMAGES + 1} 张图片`);
+        expect(ok).toContain('本页共 501 张图片');
       },
       { timeout: 20000 },
     );
     const text = document.querySelector('.alert-card.ok')?.textContent ?? '';
-    expect(text).toContain(`超出单篇 ${MAX_ARTICLE_IMAGES} 张上限，已保存 ${MAX_ARTICLE_IMAGES} 张`);
+    expect(text).toContain('超出单篇 500 张上限，已保存 500 张');
+    expect(text).not.toContain('图片失败');
+  });
+
     expect(text).not.toContain('图片失败');
   });
 });

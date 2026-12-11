@@ -146,6 +146,14 @@ describe('capture 载荷构建', () => {
     expect(checkPayloadLimits(payload)).toBeNull();
   });
 
+  it('文章图片上限固定为 500，页面批量仍为 50', () => {
+    // 字面量断言：换回旧值 200 时必须失败，不能只靠常量互相引用。
+    expect(MAX_ARTICLE_IMAGES).toBe(500);
+    expect(MAX_PAGE_IMAGES).toBe(50);
+  });
+
+  });
+
   it('候选图片超限时给出「总数 / 上限 / 已保存」文案，未超限为空', () => {
     const extracted = {
       markdown: '# x',
