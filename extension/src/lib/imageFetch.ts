@@ -11,7 +11,8 @@ const CONCURRENCY = 4;
  */
 const DNR_RULE_ID_MIN = 100_000;
 const DNR_RULE_ID_SPAN = 1_000_000;
-let nextDnrRuleId = DNR_RULE_ID_MIN;
+// popup 与 service worker 是独立上下文，随机起点降低会话级规则 ID 撞号概率。
+let nextDnrRuleId = DNR_RULE_ID_MIN + Math.floor(Math.random() * DNR_RULE_ID_SPAN);
 
 function allocateDnrRuleIds(count: number): number[] {
   const ids: number[] = [];
