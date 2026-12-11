@@ -8,10 +8,10 @@ import {
   normalizeJuejinCodeBlock,
 } from '../src/lib/sites/juejin';
 
-const ARTICLE_URL = 'https://juejin.cn/post/7706346256684023846';
+const ARTICLE_URL = 'https://juejin.cn/post/7123456789012345678';
 
 const SIGNED_IMAGE =
-  'https://p9-xtjj-sign.byteimg.com/tos-cn-i-73owjymdk6/2985f552ac314c54a236e8db5c85f6f5~tplv-73owjymdk6-jj-mark-v1:0:0:0:0.awebp?rk3s=f64ab15b&x-expires=1797326121&x-signature=xboU6B%2FfCcFC9xoYnpAve1x8rms%3D';
+  'https://p9-xtjj-sign.byteimg.com/tos-cn-i-example/example-image~tplv-example.awebp?rk3s=example&x-expires=4102444800&x-signature=EXAMPLESIGNATURE%3D';
 
 function articleFixture(): string {
   return `
@@ -19,11 +19,11 @@ function articleFixture(): string {
     <div class="view-container">
       <div class="main-area article-area">
         <article>
-          <h1 class="article-title">为什么越来越多人用 AI Gateway？</h1>
-          <div class="author-info-block"><div class="author-name"><a class="jj-link username" href="/user/1/posts">苏三说技术</a></div></div>
+          <h1 class="article-title">示例文章：网关重试的三种取舍</h1>
+          <div class="author-info-block"><div class="author-name"><a class="jj-link username" href="/user/1/posts">alice</a></div></div>
           <time datetime="2026-11-10T08:00:00.000Z" class="time">2026-11-10</time>
           <div class="article-viewer markdown-body">
-            <p>大家好，我是苏三。</p>
+            <p>大家好，这是一段示例正文。</p>
             <h2>问题背景</h2>
             <p><img src="${SIGNED_IMAGE}" alt="图片" loading="lazy" class="medium-zoom-image"></p>
             <pre><div class="code-block-extension-header"><div class="code-block-extension-headerLeft"><div class="code-block-extension-foldBtn"><svg viewBox="0 0 24 24"><path d="M0 0"></path></svg></div><span class="code-block-extension-lang">bash</span></div><div class="code-block-extension-headerRight"><div class="render">复制</div></div></div><code>curl https://api.example.com/v1/chat \\
@@ -38,21 +38,21 @@ function articleFixture(): string {
         <div class="article-catalog catalog-block">目录</div>
       </div>
     </div>
-    <div class="comment-list-box"><div class="comment-item">评论区示例内容</div></div>
-    <div class="main-footer">© 掘金</div>`;
+    <div class="comment-list-box"><div class="comment-item">示例评论内容</div></div>
+    <div class="main-footer">示例站页脚</div>`;
 }
 
 describe('掘金适配', () => {
   beforeEach(() => {
     document.head.innerHTML = `
-      <title>为什么越来越多人用 AI Gateway？前言 大家好，我是苏三 - 掘金</title>
+      <title>示例文章：网关重试的三种取舍 大家好，这是一段示例正文 - 掘金</title>
       <link rel="canonical" href="${ARTICLE_URL}">`;
     document.body.innerHTML = '';
   });
 
   it('只接管 /post/<id> 文章页，沸点/小册/课程列表回退通用路径', () => {
     expect(isJuejinArticleUrl(ARTICLE_URL)).toBe(true);
-    expect(isJuejinArticleUrl('https://juejin.cn/post/7706346256684023846/')).toBe(true);
+    expect(isJuejinArticleUrl('https://juejin.cn/post/7123456789012345678/')).toBe(true);
     expect(isJuejinArticleUrl('https://juejin.cn/')).toBe(false);
     expect(isJuejinArticleUrl('https://juejin.cn/pins/1')).toBe(false);
     expect(isJuejinArticleUrl('https://juejin.cn/book/1')).toBe(false);
@@ -73,6 +73,15 @@ describe('掘金适配', () => {
     expect(code.textContent).toBe('const a = 1;\nconsole.log(a);');
   });
 
+  it('没有编辑器 UI 的原生 pre>code 原样保留语言类（旧行为会把语言类清掉）', () => {
+    document.body.innerHTML = `<pre id="plain"><code class="language-bash">npm test</code></pre>`;
+    const pre = document.querySelector('#plain')!;
+    normalizeJuejinCodeBlock(pre);
+    const code = pre.querySelector('code')!;
+    expect(code.className).toBe('language-bash');
+    expect(code.textContent).toBe('npm test');
+  });
+
   it('懒加载图片回退 data-src，签名参数原样保留', () => {
     document.body.innerHTML = `<img id="lazy" src="data:image/gif;base64,AA" data-src="${SIGNED_IMAGE}">`;
     expect(juejinImageUrl(document.querySelector('#lazy')!, ARTICLE_URL)).toBe(SIGNED_IMAGE);
@@ -89,12 +98,12 @@ describe('掘金适配', () => {
     if (!result.ok) return;
     const { article } = result;
     // 标题取 h1，不能用被正文摘要污染的 document.title
-    expect(article.title).toBe('为什么越来越多人用 AI Gateway？');
-    expect(article.author).toBe('苏三说技术');
+    expect(article.title).toBe('示例文章：网关重试的三种取舍');
+    expect(article.author).toBe('alice');
     expect(article.published_at).toBe('2026-11-10');
     expect(article.site).toBe('juejin.cn');
 
-    const intro = article.markdown.indexOf('大家好，我是苏三');
+    const intro = article.markdown.indexOf('大家好，这是一段示例正文');
     const h2 = article.markdown.indexOf('## 问题背景');
     const image = article.markdown.indexOf(SIGNED_IMAGE);
     const fence = article.markdown.indexOf('```bash');
@@ -112,22 +121,22 @@ describe('掘金适配', () => {
     expect(article.markdown).not.toContain('复制');
     expect(article.markdown).not.toContain('作者名片');
     expect(article.markdown).not.toContain('目录');
-    expect(article.markdown).not.toContain('评论区示例内容');
+    expect(article.markdown).not.toContain('示例评论内容');
     expect(article.markdown).not.toContain('本文已结束');
     expect(article.inlineImages).toEqual([SIGNED_IMAGE]);
 
     // 快照 HTML 序列化会把查询串里的 & 写成 &amp;，按关键参数断言
-    expect(article.snapshotHtml).toContain('x-expires=1797326121');
-    expect(article.snapshotHtml).toContain('x-signature=xboU6B%2FfCcFC9xoYnpAve1x8rms%3D');
-    expect(article.snapshotHtml).toContain('大家好，我是苏三');
+    expect(article.snapshotHtml).toContain('x-expires=4102444800');
+    expect(article.snapshotHtml).toContain('x-signature=EXAMPLESIGNATURE%3D');
+    expect(article.snapshotHtml).toContain('大家好，这是一段示例正文');
     expect(article.snapshotHtml).toContain('curl https://api.example.com/v1/chat');
     expect(article.snapshotHtml).not.toContain('main-header');
     expect(article.snapshotHtml).not.toContain('article-sidebar');
-    expect(article.snapshotHtml).not.toContain('评论区示例内容');
+    expect(article.snapshotHtml).not.toContain('示例评论内容');
     expect(article.snapshotHtml).not.toContain('code-block-extension-header');
 
     const collected = await juejinSiteAdapter.collectImages?.(document, window, ARTICLE_URL, {});
     expect(collected?.images.map((img) => img.url)).toEqual([SIGNED_IMAGE]);
-    expect(collected?.author).toBe('苏三说技术');
+    expect(collected?.author).toBe('alice');
   });
 });

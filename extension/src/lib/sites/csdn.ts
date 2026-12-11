@@ -70,6 +70,8 @@ const csdnConfig: ArticleSiteConfig = {
     '.csdn-toolbar',
     '#toolbarBox',
     '#csdn-blog-sidebar',
+    '.blog_container_aside',
+    '.csdn-side-toolbar',
     '.article-aside-container',
     '.layout-sidebar-aside',
     '.recommend-box',

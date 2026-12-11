@@ -24,9 +24,16 @@ export function isJuejinArticleUrl(url: string): boolean {
 export function normalizeJuejinCodeBlock(pre: Element): void {
   const header = pre.querySelector('.code-block-extension-header');
   const codeEl = pre.querySelector('code');
-  if (!header && !codeEl) return;
-  const language = (pre.querySelector('.code-block-extension-lang')?.textContent ?? '').trim();
-  const codeText = ((codeEl ?? pre).textContent ?? '')
+  // 没有编辑器 UI 的原生 pre>code 交给 Defuddle，保留原有语言类。
+  if (!header) return;
+  if (!codeEl) {
+    header.remove();
+    return;
+  }
+  const language =
+    (pre.querySelector('.code-block-extension-lang')?.textContent ?? '').trim() ||
+    (/language-([\w+#.-]+)/.exec(codeEl.getAttribute('class') ?? '')?.[1] ?? '');
+  const codeText = (codeEl.textContent ?? '')
     .replace(/\u00a0/g, ' ')
     .replace(/^\n+/, '')
     .replace(/\n+$/, '');

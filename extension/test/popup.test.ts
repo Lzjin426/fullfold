@@ -606,21 +606,21 @@ describe('弹窗：轻量文章站', () => {
   it('少数派 / 掘金 / CSDN 识别条与保存按钮各用自己的文案', async () => {
     const cases = [
       {
-        pageUrl: 'https://sspai.com/post/93614',
+        pageUrl: 'https://sspai.com/post/123456',
         siteId: 'sspai',
         siteLabel: '少数派',
         badge: '已识别：少数派文章',
         label: '保存少数派文章',
       },
       {
-        pageUrl: 'https://juejin.cn/post/7706346256684023846',
+        pageUrl: 'https://juejin.cn/post/7123456789012345678',
         siteId: 'juejin',
         siteLabel: '掘金',
         badge: '已识别：掘金文章',
         label: '保存掘金文章',
       },
       {
-        pageUrl: 'https://blog.csdn.net/alice/article/details/170871183',
+        pageUrl: 'https://blog.csdn.net/alice/article/details/123456789',
         siteId: 'csdn',
         siteLabel: 'CSDN',
         badge: '已识别：CSDN文章',
