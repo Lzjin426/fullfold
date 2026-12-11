@@ -24,27 +24,54 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 
 /// 内置版本亮点。发版前必须为 `Cargo.toml` 的当前版本补一条，
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
-pub const RELEASES: &[Release] = &[Release {
-    version: "0.0.2",
-    highlights: &[
-        Highlight {
-            title: "检查器一键开关",
-            detail: "图库默认展开并记住偏好，剪藏时自动收起，不挡正文。",
-        },
-        Highlight {
-            title: "统一快捷键",
-            detail: "E 归档、Shift+E 导出，按 ? 随时呼出快捷键速查卡。",
-        },
-        Highlight {
-            title: "X 帖子与长文章",
-            detail: "长串自动补齐、引用与卡片完整保留，原图直存更清晰。",
-        },
-        Highlight {
-            title: "Windows 一键安装",
-            detail: "向导装完即用，更新检查自动认领安装包并核对文件完整。",
-        },
-    ],
-}];
+pub const RELEASES: &[Release] = &[
+    Release {
+        version: "0.0.3",
+        highlights: &[
+            Highlight {
+                title: "看图更快更稳",
+                detail: "空格速看、双击进详情，超大原图先出低清首帧再补高清，不再空白、闪动或响提示音。",
+            },
+            Highlight {
+                title: "多平台剪藏",
+                detail: "X、小红书、B 站与微信公众号深度适配，正文、原图与整页离线快照一次存全。",
+            },
+            Highlight {
+                title: "Quiet 四色高亮",
+                detail: "划词按黄绿蓝粉四色原位写入 Quiet，文字批注自动落到对应段落。",
+            },
+            Highlight {
+                title: "侧栏更清爽",
+                detail: "主导航精简为收件箱/全部/归档，回收站移到底部，新增未分类与未标签筛选。",
+            },
+            Highlight {
+                title: "开发版不串台",
+                detail: "Fullfold Dev 独立配置、日志与端口且不自动更新；插件会标明连到正式版还是开发版。",
+            },
+        ],
+    },
+    Release {
+        version: "0.0.2",
+        highlights: &[
+            Highlight {
+                title: "检查器一键开关",
+                detail: "图库默认展开并记住偏好，剪藏时自动收起，不挡正文。",
+            },
+            Highlight {
+                title: "统一快捷键",
+                detail: "E 归档、Shift+E 导出，按 ? 随时呼出快捷键速查卡。",
+            },
+            Highlight {
+                title: "X 帖子与长文章",
+                detail: "长串自动补齐、引用与卡片完整保留，原图直存更清晰。",
+            },
+            Highlight {
+                title: "Windows 一键安装",
+                detail: "向导装完即用，更新检查自动认领安装包并核对文件完整。",
+            },
+        ],
+    },
+];
 
 /// 当前编译版本对应的高亮条目；未登记时返回 `None`（卡片会保持安静）。
 pub fn current_release() -> Option<&'static Release> {
@@ -236,11 +263,20 @@ mod tests {
 
     #[test]
     fn multi_version_jump_shows_latest_release_only() {
-        let t = decide(Some("0.0.0"), "0.0.3", false, false, false);
+        let t = decide(
+            Some("0.0.0"),
+            env!("CARGO_PKG_VERSION"),
+            false,
+            false,
+            false,
+        );
         assert!(t.show);
         // 卡片数据只取当前版本这一条，不逐版回放。
-        assert!(release_for("0.0.3").is_none());
-        assert_eq!(current_release().map(|r| r.version), Some(env!("CARGO_PKG_VERSION")));
+        assert!(release_for("0.0.0").is_none());
+        assert_eq!(
+            current_release().map(|r| r.version),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
     }
 
     #[test]

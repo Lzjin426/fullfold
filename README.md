@@ -156,15 +156,16 @@ scripts/      # Self-check gates, real-window smoke, dual-platform packaging (se
 
 ## Recent updates
 
+- **0.0.3** (Dec 11, 2026): multi-platform clipping, four-colour Quiet highlights, a quick-look and detail gallery, and a clean split between the release and dev editions, plus a polish pass.
+  - **More sites**: X long posts and threads, Xiaohongshu notes, Bilibili columns/dynamics, and WeChat articles/picture posts now bring back full text and original images.
+  - **Offline snapshots**: X, Xiaohongshu, Bilibili and WeChat pages are saved as full offline snapshots that keep images and layout.
+  - **Gallery**: press Space for a quick look and double-click for the detail view; huge originals show a low-res first frame and then sharpen, with no blanks, flicker or system beep.
+  - **Quiet highlights**: four-colour in-place highlights and text annotations land on the right blocks when exporting to Quiet.
+  - **Sidebar**: inbox / all / archive up top, trash at the bottom, plus uncategorized and untagged filters.
+  - **Dev edition**: Fullfold Dev keeps its own settings, logs and bridge ports, never auto-updates, and never opens the release library by accident.
+  - **Extension & pairing**: the settings page shows the extension version and suggests upgrades, a wrong pairing code no longer locks you out, and the popup says whether it is connected to the release or dev build.
+  - **Windows**: a one-click installer (per-user, uninstall keeps your library) joins the portable zip.
 - **0.0.2** (Dec 8, 2026): web snapshots in the reader, a translucent Windows sidebar, math typesetting, a bundled CLI with an AI skill, plus a broad polish pass across the UI and update experience.
-  - **Web snapshots**: captured articles can be read as full offline page snapshots in the reader (WebView2 on Windows, WKWebView on macOS), with stable scrolling and overlays that no longer cover content.
-  - **Quiet export**: rebuilt the export dialog, fixed multi-library switching, inline images and formulas, and validated the whole flow against the real CLI.
-  - **Windows**: native translucent (Acrylic) sidebar on Windows 11 22H2+; first-run library setup now uses a split full-window layout.
-  - **Reading & images**: inline and block math typesetting with KaTeX; much lower image memory with crisper full-page offline snapshots.
-  - **CLI & AI**: every install ships `fullfold-cli` and an AI skill package for headless search, import, tagging and export.
-  - **Settings & updates**: a glass toggle, a connections center, a CLI switch, and a checksum-verified update downloader.
-  - **Extension & details**: the extension popup now matches the desktop look with clear states everywhere; unified empty states, skeleton waits and card motion.
-  - **Performance**: a reproducible 10k-library benchmark suite with a macOS baseline.
 - **0.0.1** (Dec 4, 2026): the first public release: native three-pane web clipping and a visual gallery, a browser capture extension, Quiet export, and macOS / Windows / Linux builds.
 
 Full notes for each version are on [Releases](https://github.com/Lzjin426/fullfold/releases).
