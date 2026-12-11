@@ -21,6 +21,8 @@ pub(crate) enum Key {
     /// 平台主修饰键：Windows/Linux 显示 Ctrl，macOS 显示 ⌘。
     Mod,
     Shift,
+    /// 删除键：macOS 显示 ⌫，Windows/Linux 显示 Del。
+    Delete,
     /// 普通字符键（字母、符号、方向键等）。
     Char(&'static str),
 }
@@ -77,7 +79,7 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutItem {
                 label: "移入回收站",
-                keys: &[k("Del")],
+                keys: &[Key::Delete],
                 alt: &[],
             },
         ],
@@ -218,6 +220,7 @@ pub(crate) fn key_label(key: Key, mac: bool) -> &'static str {
             }
         }
         Key::Shift => "Shift",
+        Key::Delete => delete_label(mac),
         Key::Char(c) => c,
     }
 }
@@ -680,7 +683,22 @@ mod tests {
         assert_eq!(key_label(Key::Mod, false), "Ctrl");
         assert_eq!(key_label(Key::Mod, true), "⌘");
         assert_eq!(key_label(Key::Shift, false), "Shift");
+        assert_eq!(key_label(Key::Delete, false), "Del");
+        assert_eq!(key_label(Key::Delete, true), "⌫");
         assert_eq!(key_label(Key::Char("E"), true), "E");
+    }
+
+    #[test]
+    fn trash_shortcut_row_uses_platform_delete_label() {
+        // 速查表「移入回收站」不能写死 Char("Del")：macOS 键帽应显示 ⌫。
+        let item = GROUPS
+            .iter()
+            .flat_map(|g| g.items)
+            .find(|i| i.label == "移入回收站")
+            .expect("移入回收站行");
+        assert_eq!(item.keys, &[Key::Delete]);
+        assert_eq!(key_label(item.keys[0], true), "⌫");
+        assert_eq!(key_label(item.keys[0], false), "Del");
     }
 
     #[test]
