@@ -290,7 +290,7 @@ impl ThemePref {
 pub(crate) enum PopupKind {
     Filter,
     ImportMenu,
-    /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML、信息面板开关。
+    /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML。信息面板开关只在阅读顶栏。
     ReaderMore,
     /// 阅读区通用「分享 / 导出」多目标菜单。
     ReaderShare,

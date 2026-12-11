@@ -10,8 +10,8 @@ use crate::site_name;
 use crate::ui::card_exit::ExitVisual;
 use crate::ui::empty_state::{classify_empty_state, EmptyContext, EmptyStateSpec};
 use crate::ui::menu::{
-    est_text_width, list_natural_height, menu_choice_item, menu_item, menu_item_checked,
-    menu_panel, menu_section, wrapped_height,
+    est_text_width, list_natural_height, menu_choice_item, menu_item, menu_panel, menu_section,
+    wrapped_height,
 };
 use crate::ui::metrics::{self, menu as menu_metrics};
 use crate::ui::skeleton;
@@ -87,6 +87,28 @@ fn filter_chip_shell(
 /// 主色网格每格宽度：可用宽度六等分，色块在格内居中，两行严格对齐。
 fn color_cell_width(avail_w: f32) -> f32 {
     (avail_w / POPUP_COLOR_COLS as f32).max(24.0)
+}
+
+/// 阅读区「更多」菜单条目。
+///
+/// 信息面板开关只保留在阅读顶栏（`rp:inspector`）与 Ctrl/Cmd+I：
+/// 这个菜单里绝不能再放第二个可勾选开关，否则同一个面板会出现两个同时
+/// 高亮的入口（已在真机上确认过一次重复）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReaderMoreEntry {
+    Snapshot,
+    CopyMarkdown,
+    CopyHtml,
+}
+
+fn reader_more_entries(has_snapshot: bool) -> Vec<ReaderMoreEntry> {
+    let mut entries = Vec::with_capacity(3);
+    if has_snapshot {
+        entries.push(ReaderMoreEntry::Snapshot);
+    }
+    entries.push(ReaderMoreEntry::CopyMarkdown);
+    entries.push(ReaderMoreEntry::CopyHtml);
+    entries
 }
 
 impl AppView {
@@ -2223,71 +2245,47 @@ impl AppView {
                 menu.block();
                 let clip = self.clip_reader.as_ref();
                 let snapshot = clip.and_then(|c| c.snapshot.clone());
-                let clip_id = clip.map(|c| c.id.clone());
-                if let Some(path) = snapshot {
-                    let key = String::from("pop:reader:snapshot");
-                    let hover = self.hover_value(&key);
-                    let row = menu_item(
-                        &key,
-                        IconName::Globe,
-                        "打开离线网页快照",
-                        None,
-                        false,
-                        &p,
-                        hover,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.close_popup();
-                        this.bg.send(Job::OpenPath(path.clone()));
-                        this.show_notice("已在浏览器打开离线快照".into());
-                        cx.notify();
-                    }));
-                    menu.push(row, menu_metrics::ROW_H);
-                }
-                for (key, icon, label, html) in [
-                    ("pop:reader:copy-md", IconName::Copy, "复制 Markdown", false),
-                    (
-                        "pop:reader:copy-html",
-                        IconName::ClipboardPaste,
-                        "复制 HTML",
-                        true,
-                    ),
-                ] {
+                for entry in reader_more_entries(snapshot.is_some()) {
+                    let (key, icon, label) = match entry {
+                        ReaderMoreEntry::Snapshot => {
+                            ("pop:reader:snapshot", IconName::Globe, "打开离线网页快照")
+                        }
+                        ReaderMoreEntry::CopyMarkdown => {
+                            ("pop:reader:copy-md", IconName::Copy, "复制 Markdown")
+                        }
+                        ReaderMoreEntry::CopyHtml => {
+                            ("pop:reader:copy-html", IconName::ClipboardPaste, "复制 HTML")
+                        }
+                    };
                     let hover = self.hover_value(key);
-                    let row = menu_item(key, icon, label, None, false, &p, hover, cx).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.close_popup();
-                            if html {
-                                this.clip_reader_copy_html(cx);
-                            } else {
+                    let row = menu_item(key, icon, label, None, false, &p, hover, cx);
+                    let row = match entry {
+                        ReaderMoreEntry::Snapshot => {
+                            let Some(path) = snapshot.clone() else {
+                                continue;
+                            };
+                            row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                this.bg.send(Job::OpenPath(path.clone()));
+                                this.show_notice("已在浏览器打开离线快照".into());
+                                cx.notify();
+                            }))
+                        }
+                        ReaderMoreEntry::CopyMarkdown => {
+                            row.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
                                 this.clip_reader_copy_markdown(cx);
-                            }
-                        }),
-                    );
+                            }))
+                        }
+                        ReaderMoreEntry::CopyHtml => {
+                            row.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                this.clip_reader_copy_html(cx);
+                            }))
+                        }
+                    };
                     menu.push(row, menu_metrics::ROW_H);
                 }
-                {
-                    let key = String::from("pop:reader:details");
-                    let hover = self.hover_value(&key);
-                    let on = !self.inspector_state.collapsed();
-                    let row = menu_item_checked(
-                        &key,
-                        IconName::PanelRight,
-                        "信息面板",
-                        on,
-                        &p,
-                        hover,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_popup();
-                        this.toggle_inspector();
-                        cx.notify();
-                    }));
-                    menu.push(row, menu_metrics::ROW_H);
-                }
-                let _ = clip_id;
             }
             PopupKind::ReaderShare => {
                 menu.block();
@@ -2477,6 +2475,23 @@ mod tests {
         assert!((cell * 6.0 - 248.0).abs() < 0.01, "六格等宽铺满可用宽度");
         assert!(cell >= 24.0, "格子不能小于色块本身");
         assert_eq!(color_cell_width(60.0), 24.0, "极窄窗口仍保证色块放得下");
+    }
+
+    #[::core::prelude::v1::test]
+    fn reader_more_menu_keeps_one_inspector_entry_point() {
+        // 信息面板只能有阅读顶栏一个开关；「更多」菜单不得再出现第二个可勾选项。
+        assert_eq!(
+            reader_more_entries(false),
+            vec![ReaderMoreEntry::CopyMarkdown, ReaderMoreEntry::CopyHtml]
+        );
+        assert_eq!(
+            reader_more_entries(true),
+            vec![
+                ReaderMoreEntry::Snapshot,
+                ReaderMoreEntry::CopyMarkdown,
+                ReaderMoreEntry::CopyHtml
+            ]
+        );
     }
 
     #[::core::prelude::v1::test]

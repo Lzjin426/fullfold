@@ -34,6 +34,50 @@ pub(crate) fn show_inspector_preview(mode: Option<crate::PreviewMode>) -> bool {
     mode != Some(crate::PreviewMode::Detail)
 }
 
+/// 多选操作按钮的最小可读宽度：「完成整理」4 个汉字 + 图标 + 内边距约 75，
+/// 取 84 留出字体回退余量。
+const INSP_ACTION_MIN_W: f32 = 84.0;
+const INSP_ACTION_GAP: f32 = 6.0;
+
+/// 多选操作按钮按面板可用宽度均衡分行：返回每行按钮数。
+///
+/// 每行按钮的最小总宽都不超过可用宽度，因此任何窗口宽度下都不会横向溢出、
+/// 裁掉最右侧按钮；行内由 `flex_1` 均分剩余宽度。
+fn balanced_action_rows(count: usize, avail_w: f32) -> Vec<usize> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut per_row = 1usize;
+    while (per_row + 1) as f32 * INSP_ACTION_MIN_W + per_row as f32 * INSP_ACTION_GAP
+        <= avail_w + 0.01
+    {
+        per_row += 1;
+    }
+    let row_count = count.div_ceil(per_row);
+    let base = count / row_count;
+    let extra = count % row_count;
+    (0..row_count)
+        .map(|i| base + usize::from(i < extra))
+        .collect()
+}
+
+/// 把操作按钮按均衡分行包成行元素；`flex_wrap` 兜底字体异常变宽的极端情况。
+fn wrapped_action_rows(buttons: Vec<Stateful<Div>>) -> Vec<Div> {
+    let mut buttons = buttons.into_iter();
+    let avail = (crate::INSPECTOR_W - 32.0).max(INSP_ACTION_MIN_W);
+    let mut rows = Vec::new();
+    for row_len in balanced_action_rows(buttons.len(), avail) {
+        let mut row = h_flex().gap(px(INSP_ACTION_GAP)).flex_wrap();
+        for _ in 0..row_len {
+            if let Some(btn) = buttons.next() {
+                row = row.child(btn);
+            }
+        }
+        rows.push(row);
+    }
+    rows
+}
+
 fn open_url_in_browser(url: &str) {
     let trimmed = url.trim();
     if trimmed.is_empty() {
@@ -168,32 +212,28 @@ impl AppView {
             if self.nav == NavSel::Trash {
                 let ids_restore = self.selection.clone();
                 let ids_purge = self.selection.clone();
-                col = col.child(
-                    h_flex()
-                        .gap(px(6.))
-                        .child(
-                            self.insp_action_btn("multi:restore", IconName::RotateCcw, "恢复", false)
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target("multi:restore", if *h { 1. } else { 0. });
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.bg.send(Job::Restore(ids_restore.clone()));
-                                    this.show_notice("已恢复选中素材".into());
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            self.insp_action_btn("multi:purge", IconName::Trash, "彻底删除", true)
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target("multi:purge", if *h { 1. } else { 0. });
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.open_confirm_purge_dialog(ids_purge.clone(), cx);
-                                })),
-                        ),
-                );
+                for row in wrapped_action_rows(vec![
+                    self.insp_action_btn("multi:restore", IconName::RotateCcw, "恢复", false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("multi:restore", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::Restore(ids_restore.clone()));
+                            this.show_notice("已恢复选中素材".into());
+                            cx.notify();
+                        })),
+                    self.insp_action_btn("multi:purge", IconName::Trash, "彻底删除", true)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("multi:purge", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_confirm_purge_dialog(ids_purge.clone(), cx);
+                        })),
+                ]) {
+                    col = col.child(row);
+                }
             } else {
                 let ids_copy = self.selection.clone();
                 let ids_exp = self.selection.clone();
@@ -202,120 +242,101 @@ impl AppView {
                 let ids_arch = self.selection.clone();
                 let ids_unarch = self.selection.clone();
                 let n_status = self.selection.len();
+                let mut actions = vec![
+                    self.insp_action_btn("multi:copy", IconName::Copy, "复制", false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("multi:copy", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _cx| {
+                            this.bg.send(Job::CopyItems(ids_copy.clone()));
+                        })),
+                    self.insp_action_btn("multi:exp", IconName::Download, "导出", false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("multi:exp", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.export_items(ids_exp.clone(), cx);
+                        })),
+                ];
+                if self.nav == NavSel::Inbox {
+                    actions.push(
+                        self.insp_action_btn("multi:file", IconName::Check, "完成整理", false)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("multi:file", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener({
+                                let ids = ids_file.clone();
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.set_status_for(
+                                        ids.clone(),
+                                        ItemStatus::Filed,
+                                        format!("已整理 {n_status} 项"),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    );
+                    actions.push(
+                        self.insp_action_btn("multi:archive", IconName::Archive, "归档", false)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("multi:archive", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener({
+                                let ids = ids_arch.clone();
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.set_status_for(
+                                        ids.clone(),
+                                        ItemStatus::Archived,
+                                        format!("已归档 {n_status} 项"),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    );
+                }
+                if self.nav == NavSel::Archived {
+                    actions.push(
+                        self.insp_action_btn(
+                            "multi:unarchive",
+                            IconName::ArchiveRestore,
+                            "取消归档",
+                            false,
+                        )
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("multi:unarchive", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener({
+                            let ids = ids_unarch.clone();
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.set_status_for(
+                                    ids.clone(),
+                                    ItemStatus::Filed,
+                                    format!("已取消归档 {n_status} 项"),
+                                    cx,
+                                );
+                            }
+                        })),
+                    );
+                }
+                actions.push(
+                    self.insp_action_btn("multi:del", IconName::Trash, "删除", true)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("multi:del", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.trash_items(ids_del.clone(), cx);
+                        })),
+                );
+                for row in wrapped_action_rows(actions) {
+                    col = col.child(row);
+                }
                 col = col
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .child(
-                                self.insp_action_btn("multi:copy", IconName::Copy, "复制", false)
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("multi:copy", if *h { 1. } else { 0. });
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _cx| {
-                                        this.bg.send(Job::CopyItems(ids_copy.clone()));
-                                    })),
-                            )
-                            .child(
-                                self.insp_action_btn("multi:exp", IconName::Download, "导出", false)
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("multi:exp", if *h { 1. } else { 0. });
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.export_items(ids_exp.clone(), cx);
-                                    })),
-                            )
-                            .when(self.nav == NavSel::Inbox, |d| {
-                                d.child(
-                                    self.insp_action_btn(
-                                        "multi:file",
-                                        IconName::Check,
-                                        "完成整理",
-                                        false,
-                                    )
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("multi:file", if *h { 1. } else { 0. });
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener({
-                                        let ids = ids_file.clone();
-                                        move |this, _: &ClickEvent, _, cx| {
-                                            this.set_status_for(
-                                                ids.clone(),
-                                                ItemStatus::Filed,
-                                                format!("已整理 {n_status} 项"),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                                )
-                                .child(
-                                    self.insp_action_btn(
-                                        "multi:archive",
-                                        IconName::Archive,
-                                        "归档",
-                                        false,
-                                    )
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target(
-                                            "multi:archive",
-                                            if *h { 1. } else { 0. },
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener({
-                                        let ids = ids_arch.clone();
-                                        move |this, _: &ClickEvent, _, cx| {
-                                            this.set_status_for(
-                                                ids.clone(),
-                                                ItemStatus::Archived,
-                                                format!("已归档 {n_status} 项"),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                                )
-                            })
-                            .when(self.nav == NavSel::Archived, |d| {
-                                d.child(
-                                    self.insp_action_btn(
-                                        "multi:unarchive",
-                                        IconName::ArchiveRestore,
-                                        "取消归档",
-                                        false,
-                                    )
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target(
-                                            "multi:unarchive",
-                                            if *h { 1. } else { 0. },
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener({
-                                        let ids = ids_unarch.clone();
-                                        move |this, _: &ClickEvent, _, cx| {
-                                            this.set_status_for(
-                                                ids.clone(),
-                                                ItemStatus::Filed,
-                                                format!("已取消归档 {n_status} 项"),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                                )
-                            })
-                            .child(
-                                self.insp_action_btn("multi:del", IconName::Trash, "删除", true)
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target("multi:del", if *h { 1. } else { 0. });
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.trash_items(ids_del.clone(), cx);
-                                    })),
-                            ),
-                    )
                     .child(self.render_tags_section(true, window, cx))
                     .child(self.render_folders_section(true, window, cx));
             }
@@ -405,7 +426,8 @@ impl AppView {
             let id_finder = item.id.clone();
             let id_open = item.id.clone();
             let id_export = item.id.clone();
-            let mut actions = h_flex().gap(px(5.));
+            // 四项在固定面板宽度内本就能一行放下；flex_wrap 兜底极窄动画帧与字体异常。
+            let mut actions = h_flex().gap(px(5.)).flex_wrap();
             if !is_article {
                 actions = actions.child(
                     self.insp_action_btn("insp:act:copy", IconName::Copy, "复制", false)
@@ -1906,6 +1928,28 @@ mod tests {
         assert_eq!(image_author(Some("Jane Doe")), Some("Jane Doe"));
         assert_eq!(image_author(Some("   ")), None);
         assert_eq!(image_author(None), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn multi_action_rows_never_overflow_the_panel() {
+        // 面板 308、左右各 16 内边距 → 可用 276。
+        let avail = crate::INSPECTOR_W - 32.0;
+        assert_eq!(balanced_action_rows(5, avail), vec![3, 2], "收件箱五项分两行");
+        assert_eq!(balanced_action_rows(4, avail), vec![2, 2], "归档四项均衡两行");
+        assert_eq!(balanced_action_rows(3, avail), vec![3], "全部三项单行");
+        assert_eq!(balanced_action_rows(2, avail), vec![2], "回收站两项单行");
+        assert_eq!(balanced_action_rows(0, avail), Vec::<usize>::new());
+        // 任意可用宽度下，每行最小总宽都不超过该行宽度（硬断言：不横向裁切）。
+        for width in 84..=500 {
+            let avail = width as f32;
+            let rows = balanced_action_rows(5, avail);
+            assert_eq!(rows.iter().sum::<usize>(), 5, "按钮不能丢");
+            for &n in &rows {
+                let need = n as f32 * INSP_ACTION_MIN_W
+                    + (n.saturating_sub(1)) as f32 * INSP_ACTION_GAP;
+                assert!(need <= avail + 0.01, "avail={avail} row={n} 需要 {need}");
+            }
+        }
     }
 
     #[::core::prelude::v1::test]
