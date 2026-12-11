@@ -237,13 +237,18 @@ impl Backend for Fullfold {
         let library = self.lib()?;
         let mut page = self.db()?.query(filter, sort, offset, limit, &library)?;
         // 站点图标按查询时点解析绝对路径（`files/...` 相对条目目录）；
-        // 文件已缺失的条目回退地球图标。
+        // 回收站条目已移到 `.fullfold/trash/<id>`，两处都找不到则回退地球图标。
         for item in &mut page.items {
             if let Some(relative) = item.site_icon.take() {
-                let absolute = item_dir(&self.root, item.added_at, &item.id).join(relative);
-                if absolute.is_file() {
-                    item.site_icon = Some(absolute);
-                }
+                let canonical = item_dir(&self.root, item.added_at, &item.id).join(&relative);
+                let trashed = self.meta_dir.join("trash").join(&item.id).join(&relative);
+                item.site_icon = if canonical.is_file() {
+                    Some(canonical)
+                } else if trashed.is_file() {
+                    Some(trashed)
+                } else {
+                    None
+                };
             }
         }
         Ok(page)

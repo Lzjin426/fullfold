@@ -857,3 +857,35 @@ fn page_summary_exposes_site_icon_and_hides_missing_file() {
     let summary = page.items.iter().find(|item| item.id == id).unwrap();
     assert_eq!(summary.site_icon, None);
 }
+
+#[test]
+fn page_summary_resolves_trashed_site_icon() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let mut payload = article_payload(&server);
+    payload.site_icon = Some(format!(
+        "data:image/png;base64,{}",
+        to_base64(&png(64, 64, [4, 5, 6, 255]))
+    ));
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    backend.trash(&[id.clone()]).unwrap();
+
+    let mut filter = filter();
+    filter.trashed = true;
+    let page = backend.query(&filter, Sort::AddedDesc, 0, 10).unwrap();
+    let summary = page.items.iter().find(|item| item.id == id).unwrap();
+    let icon = summary
+        .site_icon
+        .as_ref()
+        .expect("回收站条目也应解析站点图标");
+    assert!(icon.is_file(), "{}", icon.display());
+    assert!(
+        icon.components()
+            .any(|component| component.as_os_str() == "trash"),
+        "回收站图标应指向 .fullfold/trash：{}",
+        icon.display()
+    );
+}
