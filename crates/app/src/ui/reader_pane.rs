@@ -3936,6 +3936,7 @@ mod tests {
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,
+            render: None,
             read: false,
             read_progress: 0.0,
             highlights: Vec::new(),

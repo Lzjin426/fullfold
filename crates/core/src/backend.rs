@@ -25,6 +25,7 @@ use crate::model::{
     set_deleted_at, write_item_json, write_library,
 };
 use crate::palette;
+use crate::render;
 use crate::thumb;
 use crate::util::{
     LEGACY_TMP_DIR, STAGING_DIR, atomic_write, hex_lower, item_dir, meta_dir, move_dir,
@@ -932,11 +933,17 @@ impl Backend for Fullfold {
 
     fn thumbnail(&self, id: &ItemId, px: u32) -> Result<PathBuf> {
         let located = self.locate(id)?;
-        let Some(original) = source_image(&located.dir) else {
+        let Some(display) = display_source(&located.dir) else {
             return Err(CoreError::Corrupt(format!("条目 {id} 缺少图片")));
         };
-        let mtime = mtime_ms(&original);
-        thumb::ensure(&self.root, &original, &located.row.sha256, mtime, px)
+        let mtime = mtime_ms(&display);
+        thumb::ensure(&self.root, &display, &located.row.sha256, mtime, px)
+    }
+
+    fn preview_path(&self, id: &ItemId) -> Result<PathBuf> {
+        let located = self.locate(id)?;
+        display_source(&located.dir)
+            .ok_or_else(|| CoreError::Corrupt(format!("条目 {id} 缺少图片")))
     }
 
     fn original_path(&self, id: &ItemId) -> Result<PathBuf> {
@@ -1055,19 +1062,67 @@ impl Fullfold {
             return Ok(ImportOutcome::Duplicate);
         }
 
-        let format = image::guess_format(&bytes).map_err(|_| {
-            CoreError::Unsupported("无法识别图片格式（RAW / HEIC 等暂不支持）".to_string())
-        })?;
-        let ext = format_ext(format)
-            .ok_or_else(|| CoreError::Unsupported(format!("暂不支持 {format:?} 格式")))?;
-        let decoded = image::load_from_memory_with_format(&bytes, format)
-            .map_err(|e| CoreError::Unsupported(format!("无法解码：{e}")))?;
-        let orientation = meta::orientation_bytes(&bytes);
-        let image = meta::apply_orientation(decoded, orientation);
-        let width = image.width();
-        let height = image.height();
-        let palette = palette::extract(&image);
-        drop(image);
+        let name_ext = filename
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .unwrap_or_default();
+        if render::is_modern_unsupported(&bytes, &name_ext) {
+            return Err(CoreError::Unsupported(
+                render::MODERN_UNSUPPORTED_MESSAGE.to_string(),
+            ));
+        }
+
+        struct Decoded {
+            ext: &'static str,
+            width: u32,
+            height: u32,
+            palette: Vec<String>,
+            render_png: Option<Vec<u8>>,
+        }
+        let decoded_info = if name_ext == "svg"
+            || (image::guess_format(&bytes).is_err() && render::looks_like_svg(&bytes))
+        {
+            let raster = render::rasterize_svg(&bytes)?;
+            Decoded {
+                ext: "svg",
+                width: raster.width,
+                height: raster.height,
+                palette: raster.palette,
+                render_png: Some(raster.png),
+            }
+        } else {
+            let format = image::guess_format(&bytes).map_err(|_| {
+                CoreError::Unsupported("无法识别图片格式（RAW 等暂不支持）".to_string())
+            })?;
+            let ext = format_ext(format)
+                .ok_or_else(|| CoreError::Unsupported(format!("暂不支持 {format:?} 格式")))?;
+            let decoded = image::load_from_memory_with_format(&bytes, format)
+                .map_err(|e| CoreError::Unsupported(format!("无法解码：{e}")))?;
+            let orientation = meta::orientation_bytes(&bytes);
+            let image = meta::apply_orientation(decoded, orientation);
+            let width = image.width();
+            let height = image.height();
+            let palette = palette::extract(&image);
+            let render_png = if render::needs_render(ext) {
+                Some(render::render_image(&image)?.png)
+            } else {
+                None
+            };
+            Decoded {
+                ext,
+                width,
+                height,
+                palette,
+                render_png,
+            }
+        };
+        let Decoded {
+            ext,
+            width,
+            height,
+            palette,
+            render_png,
+        } = decoded_info;
 
         let title = title_from(&filename, "未命名");
         let added_at = now_ms();
@@ -1102,6 +1157,7 @@ impl Fullfold {
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,
+            render: render_png.as_ref().map(|_| "files/render.png".to_string()),
             read: true,
             read_progress: 0.0,
             highlights: Vec::new(),
@@ -1117,6 +1173,9 @@ impl Fullfold {
             let original = staging.join("files").join(format!("original.{ext}"));
             atomic_write(&original, &bytes)?;
             set_mtime(&original, source_mtime);
+            if let Some(png) = &render_png {
+                atomic_write(&staging.join("files").join("render.png"), png)?;
+            }
             write_item_json(&staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
@@ -1263,6 +1322,7 @@ impl Fullfold {
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,
+            render: downloaded.render.as_ref().map(|_| "files/render.png".to_string()),
             read: false,
             read_progress: 0.0,
             highlights: Vec::new(),
@@ -1283,6 +1343,9 @@ impl Fullfold {
                 .join("files")
                 .join(format!("original.{}", downloaded.ext));
             atomic_write(&original, &downloaded.bytes)?;
+            if let Some(render) = &downloaded.render {
+                atomic_write(&staging.join("files").join("render.png"), &render.png)?;
+            }
             write_item_json(&staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
@@ -1361,7 +1424,7 @@ impl Fullfold {
         let final_dir = item_dir(&self.root, added_at, &id);
         let mut report = CaptureReport::default();
         let mut mapping: HashMap<String, String> = HashMap::new();
-        let mut cover: Option<(String, capture::DownloadedImage)> = None;
+        let mut cover: Option<(String, u32, u32, Vec<String>)> = None;
         let mut moved = false;
         let article_for_closure = article.clone();
 
@@ -1380,6 +1443,7 @@ impl Fullfold {
                 });
             // 内联图片的真实像素尺寸：阅读器据此预留版位，避免图片解码后跳页。
             let mut inline_images: Vec<crate::model::ItemInlineImage> = Vec::new();
+            let mut inline_data_count = 0usize;
             for (idx, image) in payload.images.iter().enumerate() {
                 let key = capture_image_key(idx, image);
                 let outcome = resolved
@@ -1388,19 +1452,74 @@ impl Fullfold {
                     .unwrap_or_else(|| Err("missing_image".to_string()));
                 match outcome {
                     Ok(downloaded) => {
-                        let relative =
-                            if image.role.eq_ignore_ascii_case("cover") && cover.is_none() {
-                                format!("files/cover.{}", downloaded.ext)
-                            } else {
-                                format!(
-                                    "files/inline/{}.{}",
-                                    &downloaded.sha256[..8],
-                                    downloaded.ext
-                                )
-                            };
+                        // 扩展把内联 <svg> 栅格化成 data:image PNG 随正文传回；
+                        // 落盘前设单张与单页上限，超限跳过并记入捕获报告。
+                        if image.url.trim().starts_with("data:") {
+                            let too_big =
+                                downloaded.bytes.len() > capture::MAX_INLINE_DATA_IMAGE_BYTES;
+                            let too_many =
+                                inline_data_count >= capture::MAX_INLINE_DATA_IMAGES;
+                            if too_big || too_many {
+                                let reason = if too_big {
+                                    "内联图片超过 2MB 上限，已跳过".to_string()
+                                } else {
+                                    format!(
+                                        "内联图片超过单页 {} 张上限，已跳过",
+                                        capture::MAX_INLINE_DATA_IMAGES
+                                    )
+                                };
+                                report
+                                    .failed
+                                    .push(("data:image;(inline)".to_string(), reason));
+                                continue;
+                            }
+                            inline_data_count += 1;
+                        }
+                        let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
+                        let (relative, display_w, display_h) = match &downloaded.render {
+                            Some(render) => {
+                                // 派生 PNG 供展示；原文件按原扩展名另存，保留数据真相。
+                                let original_rel = if is_cover {
+                                    format!("files/cover.{}", downloaded.ext)
+                                } else {
+                                    format!(
+                                        "files/inline/{}.{}",
+                                        &downloaded.sha256[..8],
+                                        downloaded.ext
+                                    )
+                                };
+                                let original_path = staging.join(&original_rel);
+                                if !original_path.is_file() {
+                                    atomic_write(&original_path, &downloaded.bytes)?;
+                                }
+                                let rel = if is_cover {
+                                    "files/cover.png".to_string()
+                                } else {
+                                    format!("files/inline/{}.png", &downloaded.sha256[..8])
+                                };
+                                (rel, render.width, render.height)
+                            }
+                            None => {
+                                let rel = if is_cover {
+                                    format!("files/cover.{}", downloaded.ext)
+                                } else {
+                                    format!(
+                                        "files/inline/{}.{}",
+                                        &downloaded.sha256[..8],
+                                        downloaded.ext
+                                    )
+                                };
+                                (rel, downloaded.width, downloaded.height)
+                            }
+                        };
                         let path = staging.join(&relative);
                         if !path.is_file() {
-                            atomic_write(&path, &downloaded.bytes)?;
+                            let bytes = downloaded
+                                .render
+                                .as_ref()
+                                .map(|render| render.png.as_slice())
+                                .unwrap_or(&downloaded.bytes);
+                            atomic_write(&path, bytes)?;
                         }
                         add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
                         if relative.starts_with("files/inline/")
@@ -1408,12 +1527,17 @@ impl Fullfold {
                         {
                             inline_images.push(crate::model::ItemInlineImage {
                                 path: relative.clone(),
-                                width: downloaded.width,
-                                height: downloaded.height,
+                                width: display_w,
+                                height: display_h,
                             });
                         }
                         if relative.starts_with("files/cover.") && cover.is_none() {
-                            cover = Some((relative, downloaded));
+                            cover = Some((
+                                relative,
+                                display_w,
+                                display_h,
+                                downloaded.palette.clone(),
+                            ));
                         }
                     }
                     Err(reason) => report.failed.push((image.url.clone(), reason)),
@@ -1452,18 +1576,17 @@ impl Fullfold {
                 clean_option(Some(&excerpt))
             });
             let (width, height, palette, cover_rel) = match &cover {
-                Some((relative, downloaded)) => (
-                    downloaded.width,
-                    downloaded.height,
-                    downloaded.palette.clone(),
-                    Some(relative.clone()),
-                ),
+                Some((relative, width, height, palette)) => {
+                    (*width, *height, palette.clone(), Some(relative.clone()))
+                }
                 None => (0, 0, Vec::new(), None),
             };
+            // 内联 data 图的超限跳过只留在捕获报告里，不当成「外链图片未本地化」。
             let failed_images: Vec<String> = report
                 .failed
                 .iter()
                 .map(|(url, _)| url.clone())
+                .filter(|url| !url.starts_with("data:"))
                 .collect();
 
             let item = ItemJson {
@@ -1494,6 +1617,7 @@ impl Fullfold {
                 cover: cover_rel,
                 inline_images,
                 site_icon,
+                render: None,
                 read: false,
                 read_progress: 0.0,
                 highlights: Vec::new(),
@@ -1665,7 +1789,7 @@ fn format_ext(format: ImageFormat) -> Option<&'static str> {
 fn is_supported_ext(ext: &str) -> bool {
     matches!(
         ext.to_lowercase().as_str(),
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico"
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "svg"
     )
 }
 
@@ -1838,6 +1962,19 @@ fn source_image(item_dir: &Path) -> Option<PathBuf> {
             .map(|entry| entry.path());
     }
     original_file(item_dir)
+}
+
+/// 展示链路取图：有条目派生 PNG（`files/render.png` 等）时优先返回它，否则回退原图。
+fn display_source(item_dir: &Path) -> Option<PathBuf> {
+    if let Ok(item) = read_item_json(item_dir)
+        && let Some(relative) = &item.render
+    {
+        let path = item_dir.join(relative);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    source_image(item_dir)
 }
 
 fn reason(error: &CoreError) -> String {

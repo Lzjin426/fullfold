@@ -16,6 +16,7 @@
 - 写盘一律「临时文件 → fsync → 原子改名」；同一图库的写操作经单写锁串行化。
 - 缩略图 `px` 只接受 256 / 512 / 1024，其它值就近取整；同一张图并发请求需串行化。
 - 图片按 SHA-256 去重，重复导入只计入 duplicates；导入/捕获失败不中断整批。
+- SVG/TIFF/BMP/ICO 入库保留原文件（数据真相源），另生成 `files/render.png` 派生图；缩略图与灯箱优先用派生图（`preview_path`），复制/导出/外部打开始终用 `original_path`。AVIF/HEIC 本地导入返回 `Unsupported`（“AVIF/HEIC 暂不支持，请转为 PNG/JPG 导入”）。
 - 错误统一 `CoreError`：`NotFound` / `Io` / `Unsupported` / `Corrupt` / `Locked`，界面只按这五类提示。
 - 条目 schema：图片/文章写 `schema_version = 1`，更高版本必须拒读而不是误当图片。
 - 视频功能已彻底移除：新条目不再产生视频；历史视频条目（`kind = "video"`、`schema_version = 2`）保持只读兼容——可解析、不出现在任何列表/计数中，原始文件与 `files/poster.jpg` 不删除。

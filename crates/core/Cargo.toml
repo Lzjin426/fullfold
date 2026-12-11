@@ -19,6 +19,13 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 kamadak-exif = "0.6"
 pulldown-cmark = "0.13"
+# SVG 入库栅格化：纯 Rust（usvg/tiny-skia），无 C 依赖；字体用于 SVG 内文本。
+# 与 gpui-kit 已依赖的 resvg 0.49 同版本，避免二进制里重复编译两份渲染器。
+resvg = { version = "0.49", default-features = false, features = [
+    "text",
+    "system-fonts",
+    "raster-images",
+] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -29,5 +36,14 @@ url = "2"
 walkdir = "2"
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "tiff",
+    "webp",
+] }
 quick-xml = "0.37"
 tempfile = "3"

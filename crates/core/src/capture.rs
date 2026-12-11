@@ -26,6 +26,10 @@ pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 /// 站点图标上限：扩展已压成 64×64 PNG，这里只防御异常载荷。
 pub(crate) const MAX_SITE_ICON_BYTES: usize = 256 * 1024;
+/// 单张内联 data 图片上限（解码后字节）：扩展栅格化的内联 SVG 走这条通道。
+pub(crate) const MAX_INLINE_DATA_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+/// 单页内联 data 图片数量上限。
+pub(crate) const MAX_INLINE_DATA_IMAGES: usize = 20;
 
 /// 下载或解码后的图片。
 #[derive(Clone)]
@@ -36,6 +40,16 @@ pub(crate) struct DownloadedImage {
     pub width: u32,
     pub height: u32,
     pub palette: Vec<String>,
+    /// 派生 PNG（SVG/TIFF/BMP/ICO）：字节与展示尺寸，原文件仍按 `bytes` 保留。
+    pub render: Option<RenderedPng>,
+}
+
+/// 派生 PNG 及其展示尺寸。
+#[derive(Clone)]
+pub(crate) struct RenderedPng {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// 优先使用扩展直接上传的图片字节，缺失时回退为桌面端带 Referer 下载。
@@ -52,6 +66,10 @@ pub(crate) fn resolve_image(
                 }
             }
         }
+    }
+    // 扩展把内联 <svg> 栅格化成 data URL 后作为图片地址传回；直接就地解码。
+    if image.url.trim().starts_with("data:") {
+        return decode_inline_base64(image.url.trim());
     }
     let referer = effective_referer(&image.url, referer);
     download_image(&image.url, referer.as_deref())
@@ -180,7 +198,29 @@ pub(crate) fn decode_image_bytes(bytes: Vec<u8>) -> std::result::Result<Download
         return Err("empty_body".to_string());
     }
 
-    let format = image::guess_format(&bytes).map_err(|_| "unsupported_image".to_string())?;
+    let sha256 = hex_lower(&Sha256::digest(&bytes));
+    let format = match image::guess_format(&bytes) {
+        Ok(format) => Some(format),
+        // SVG 没有魔数：扩展已确认类型时按文档头再嗅一次。
+        Err(_) if crate::render::looks_like_svg(&bytes) => None,
+        Err(_) => return Err("unsupported_image".to_string()),
+    };
+    let Some(format) = format else {
+        let raster = crate::render::rasterize_svg(&bytes).map_err(|_| "svg_render_failed".to_string())?;
+        return Ok(DownloadedImage {
+            bytes,
+            ext: "svg",
+            sha256,
+            width: raster.width,
+            height: raster.height,
+            palette: raster.palette,
+            render: Some(RenderedPng {
+                png: raster.png,
+                width: raster.width,
+                height: raster.height,
+            }),
+        });
+    };
     let ext = image_ext(format).ok_or_else(|| "unsupported_image".to_string())?;
     let decoded = image::load_from_memory_with_format(&bytes, format)
         .map_err(|_| "unsupported_image".to_string())?;
@@ -189,8 +229,17 @@ pub(crate) fn decode_image_bytes(bytes: Vec<u8>) -> std::result::Result<Download
     let width = image.width();
     let height = image.height();
     let palette = palette::extract(&image);
+    let render = if crate::render::needs_render(ext) {
+        let png = crate::render::render_image(&image).map_err(|_| "render_failed".to_string())?;
+        Some(RenderedPng {
+            png: png.png,
+            width: png.width,
+            height: png.height,
+        })
+    } else {
+        None
+    };
     drop(image);
-    let sha256 = hex_lower(&Sha256::digest(&bytes));
 
     Ok(DownloadedImage {
         bytes,
@@ -199,6 +248,7 @@ pub(crate) fn decode_image_bytes(bytes: Vec<u8>) -> std::result::Result<Download
         width,
         height,
         palette,
+        render,
     })
 }
 

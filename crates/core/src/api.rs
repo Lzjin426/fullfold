@@ -279,6 +279,9 @@ pub struct Item {
     pub inline_images: Vec<InlineImage>,
     /// 站点图标相对路径，例如 `files/site-icon.png`；旧条目或采集失败为 `None`。
     pub site_icon: Option<String>,
+    /// 派生显示图相对路径，例如 `files/render.png`；SVG/TIFF/BMP/ICO 入库时生成。
+    /// 展示链路优先使用它，原文件仍是数据真相源。
+    pub render: Option<String>,
     /// 是否已读。
     pub read: bool,
     /// 阅读进度（0.0–1.0）。
@@ -790,6 +793,11 @@ pub trait Backend {
     fn thumbnail(&self, id: &ItemId, px: u32) -> Result<PathBuf>;
     /// 返回库内原图绝对路径（用于复制原图、Finder 显示、导出与高清预览）。
     fn original_path(&self, id: &ItemId) -> Result<PathBuf>;
+    /// 灯箱/快看展示路径：有条目派生 PNG 时优先返回它，否则回退原图。
+    /// 与 `original_path` 区分：复制、导出、外部打开始终拿原文件。
+    fn preview_path(&self, id: &ItemId) -> Result<PathBuf> {
+        self.original_path(id)
+    }
 
     /// 库目录被外部改动后重建索引；启动时索引缺失也会调用。
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()>;

@@ -14,6 +14,7 @@ mod meta;
 mod model;
 mod palette;
 mod quiet_md;
+mod render;
 mod snapshot;
 mod thumb;
 mod util;

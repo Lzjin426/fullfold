@@ -115,7 +115,7 @@ fullfold-cli import ./note.md --tag 阅读清单 --folder 待读 --note "来自�
 fullfold-cli import ./图片文件夹 --json
 ```
 
-- 图片：png / jpg / webp / gif / bmp / tiff / ico；目录递归导入。
+- 图片：png / jpg / webp / gif / bmp / tiff / ico / svg；目录递归导入。SVG/TIFF/BMP/ICO 会保留原文件并自动生成 PNG 派生图；AVIF/HEIC 暂不支持，请转为 PNG/JPG。
 - 文章：`.md`、`.markdown`、`.txt`，整篇进「网页剪藏」空间，正文原样保留。
 - 重复图片按 SHA-256 去重；文章按 Markdown 内容与来源 URL 去重。
 - 单个文件失败不会中断整批；失败项在输出与 JSON 的 `failed` 里。
