@@ -27,6 +27,7 @@ pub(crate) struct ServerState {
     pub tokens: Arc<TokenStore>,
     pub status: Arc<dyn StatusProvider>,
     pub capture_tx: Sender<CaptureRequest>,
+    pub edition: String,
 }
 
 pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicBool>) {
@@ -151,6 +152,7 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
         &json!({
             "app": "fullfold",
             "protocol": PROTOCOL_VERSION,
+            "edition": state.edition,
             "library": status.library,
             "inbox": status.inbox,
         }),
@@ -245,9 +247,6 @@ fn handle_pair(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> std:
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     match pair.check(&body.code) {
-        PairCheck::Locked => {
-            return write_json(stream, 429, &json!({"error": "too_many_attempts"}));
-        }
         PairCheck::BadCode => {
             return write_json(stream, 401, &json!({"error": "bad_code"}));
         }

@@ -23,6 +23,14 @@ import type { ExtractedArticle } from '../lib/article';
 import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
+import {
+  badCodeMessage,
+  editionLabel,
+  editionOf,
+  foundDesktopTitle,
+  pairedMessage,
+} from '../lib/edition';
+import type { BridgeEdition } from '../lib/edition';
 import { shouldShowSitePanel, shouldShowSiteToggle } from '../lib/selection';
 import { captureReportCounts } from '../lib/report';
 import type { SiteProbeResult } from '../lib/sites/types';
@@ -62,6 +70,8 @@ interface State {
   mode: CaptureMode;
   conn: ConnState;
   connNote: string;
+  /** 当前探测到的桌面端版本（正式版 / 开发版 / 老桌面端未知）。 */
+  edition: BridgeEdition;
   library: string | null;
   inbox: number;
   offlineCount: number;
@@ -102,6 +112,7 @@ const state: State = {
   mode: 'page',
   conn: 'checking',
   connNote: '',
+  edition: 'unknown',
   library: null,
   inbox: 0,
   offlineCount: 0,
@@ -299,7 +310,7 @@ function connectionCard(): HTMLElement | null {
     case 'unpaired': {
       const title = state.connNote
         ? '配对已失效，需要重新配对'
-        : '已找到 Fullfold 桌面端，完成配对即可开始剪藏';
+        : foundDesktopTitle(state.edition);
       const desc = state.connNote || '只需配对一次，后续右键和快捷键都会自动连接。';
       return alertCard('info', title, desc);
     }
@@ -404,19 +415,24 @@ function setConnBadge(): void {
   els.badgeText.textContent = item.text;
   els.badge.className = `conn-pill ${item.cls}`.trim();
   els.badge.title =
-    state.conn === 'ready' && state.library ? `已连接到图库「${state.library}」` : '连接状态';
+    state.conn === 'ready' && state.library
+      ? `已连接到 ${editionLabel(state.edition)} 的图库「${state.library}」`
+      : '连接状态';
 }
 
 function footerText(): string {
+  const label = editionLabel(state.edition);
   switch (state.conn) {
     case 'ready':
-      return state.library ? `当前库：${state.library} · 收件箱 ${state.inbox}` : '桌面端尚未打开任何储存库';
+      return state.library
+        ? `${label} · 当前库：${state.library} · 收件箱 ${state.inbox}`
+        : `${label} 尚未打开任何储存库`;
     case 'not_running':
       return '等待 Fullfold 桌面端启动…';
     case 'unpaired':
-      return '尚未绑定本地储存库';
+      return `已找到 ${label}，输入配对码完成绑定`;
     case 'no_library':
-      return '桌面端尚未打开任何储存库';
+      return `${label} 尚未打开任何储存库`;
     case 'unsupported':
       return '当前页面不支持捕获';
     case 'error':
@@ -846,12 +862,14 @@ async function refreshBridgeState(): Promise<void> {
   if (seq !== bridgeSeq) return;
   if (!probe.ok) {
     state.port = null;
+    state.edition = 'unknown';
     state.conn = 'not_running';
     state.connNote = '';
     renderAll();
     return;
   }
   state.port = probe.port;
+  state.edition = editionOf(probe.health);
 
   if (!state.token) {
     state.conn = 'unpaired';
@@ -869,7 +887,7 @@ async function refreshBridgeState(): Promise<void> {
       await clearToken();
       state.token = null;
       state.conn = 'unpaired';
-      state.connNote = '配对已失效，请重新输入桌面端设置里的 6 位配对码。';
+      state.connNote = `配对已失效，请重新输入 ${editionLabel(state.edition)} 设置里的 6 位配对码。`;
       state.op = null;
     } else {
       state.conn = 'error';
@@ -950,16 +968,19 @@ async function handlePair(): Promise<void> {
       setOp({ type: 'warn', title: '还没检测到桌面端', detail: '先打开 Fullfold 桌面端，再点右上角的重新检测。' });
       return;
     }
+    state.edition = editionOf(probe.health);
     const result = await pairBridge(probe.port, code);
     if (!result.ok) {
-      setOp({ type: 'warn', title: '配对没有成功', detail: describeFailure(result.message).message });
+      const detail =
+        result.code === 'bad_code' ? badCodeMessage(state.edition) : describeFailure(result.message).message;
+      setOp({ type: 'warn', title: '配对没有成功', detail });
       return;
     }
     await saveToken(result.token);
     state.token = result.token;
     state.connNote = '';
     els.pairCode.value = '';
-    setOp({ type: 'success', title: '配对成功', detail: '已绑定这台电脑上的 Fullfold，可以开始剪藏了。' }, 6000);
+    setOp({ type: 'success', title: '配对成功', detail: pairedMessage(state.edition) }, 6000);
     await refreshBridgeState();
   } finally {
     setBusy(false);
@@ -1131,6 +1152,7 @@ async function doCapture(
     return { outcome: 'queued' };
   }
   state.port = probe.port;
+  state.edition = editionOf(probe.health);
 
   const result = await sendCapture(probe.port, token, payload);
   if (!result.ok) {
@@ -1150,7 +1172,7 @@ async function doCapture(
       await clearToken();
       state.token = null;
       state.conn = 'unpaired';
-      state.connNote = '配对已失效，请重新输入桌面端设置里的 6 位配对码。';
+      state.connNote = `配对已失效，请重新输入 ${editionLabel(state.edition)} 设置里的 6 位配对码。`;
       setOp(null);
       renderAll();
       return { outcome: 'failed' };

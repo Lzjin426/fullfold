@@ -71,6 +71,8 @@ export interface CaptureReport {
 export interface BridgeHealth {
   app: string;
   protocol: number;
+  /** 桌面端身份标签："release"（正式版）或 "dev"（开发版）；老桌面端没有该字段。 */
+  edition?: string;
   library: string | null;
   inbox: number;
 }

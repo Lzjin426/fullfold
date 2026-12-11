@@ -18,15 +18,15 @@ pub fn start_bridge(
     capture_tx: Sender<CaptureRequest>,
     ttl: Option<Duration>,
 ) -> BridgeHandle {
-    start_bridge_with_lockout(library, token_path, capture_tx, ttl, None)
+    start_bridge_with_edition(library, token_path, capture_tx, ttl, None)
 }
 
-pub fn start_bridge_with_lockout(
+pub fn start_bridge_with_edition(
     library: Option<&str>,
     token_path: Option<PathBuf>,
     capture_tx: Sender<CaptureRequest>,
     ttl: Option<Duration>,
-    lockout: Option<Duration>,
+    edition: Option<&str>,
 ) -> BridgeHandle {
     let library = library.map(ToOwned::to_owned);
     let status: Arc<dyn StatusProvider> = Arc::new(move || BridgeStatus {
@@ -42,8 +42,8 @@ pub fn start_bridge_with_lockout(
     if let Some(ttl) = ttl {
         config = config.with_pair_code_ttl(ttl);
     }
-    if let Some(lockout) = lockout {
-        config = config.with_pair_lockout(lockout);
+    if let Some(edition) = edition {
+        config = config.with_edition(edition);
     }
     start(config).unwrap()
 }

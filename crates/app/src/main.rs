@@ -1630,7 +1630,8 @@ impl AppView {
         let (port_start, port_end) = crate::edition::bridge_port_range();
         let config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
             .with_token_path(fullfold_bridge::token_path_for(root))
-            .with_port_range(port_start, port_end);
+            .with_port_range(port_start, port_end)
+            .with_edition(crate::edition::current().tag());
         match fullfold_bridge::start(config) {
             Ok(handle) => {
                 println!("BRIDGE listening on {}", handle.addr());

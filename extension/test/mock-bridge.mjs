@@ -97,6 +97,7 @@ export async function startMockBridge(options = {}) {
   let inbox = typeof options.inbox === 'number' ? options.inbox : 0;
   let itemSeq = 0;
   const protocol = options.protocol ?? 3;
+  const edition = options.edition ?? 'release';
 
   function logCapture(record) {
     console.log(`\n[mock] ── 收到捕获 #${captures.length}（kind=${record.kind}） ──`);
@@ -111,6 +112,7 @@ export async function startMockBridge(options = {}) {
       return sendJson(res, 200, {
         app: 'fullfold',
         protocol,
+        edition,
         library,
         inbox,
       });

@@ -1,12 +1,8 @@
 mod common;
 
 use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
 
-use serde_json::json;
-
-use common::{pair, request, request_with_headers, start_bridge, start_bridge_with_lockout, token};
+use common::{pair, request, request_with_headers, start_bridge, start_bridge_with_edition, token};
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> &'a str {
     headers
@@ -58,39 +54,53 @@ fn cors_headers_cover_preflight_401_and_200() {
 }
 
 #[test]
-fn pair_locks_after_five_failures_then_expires() {
+fn repeated_wrong_codes_always_report_bad_code() {
     let (tx, _rx) = mpsc::channel();
-    let handle = start_bridge_with_lockout(
-        Some("lib1"),
-        None,
-        tx,
-        None,
-        Some(Duration::from_millis(500)),
-    );
+    let handle = start_bridge(Some("lib1"), None, tx, None);
     let addr = handle.addr();
     let token = token(addr);
     handle.set_pair_code("654321").unwrap();
 
-    for _ in 0..5 {
-        let (status, body) = pair(addr, "000000");
-        assert_eq!(status, 401);
+    // 连错 8 次（覆盖原「5 次锁定」阈值）：每次都必须是 401 bad_code，绝不出现 429。
+    let wrong_body = br#"{"code":"000000"}"#.as_slice();
+    for attempt in 1..=8 {
+        let (status, headers, body) =
+            request_with_headers(addr, "POST", "/v1/pair", None, Some(wrong_body));
+        assert_eq!(status, 401, "第 {attempt} 次错误配对不能被锁定：{body}");
         assert_eq!(body["error"], "bad_code");
+        assert_cors(&headers);
     }
 
-    let body = serde_json::to_vec(&json!({"code": "000000"})).unwrap();
-    let (status, headers, body) = request_with_headers(addr, "POST", "/v1/pair", None, Some(&body));
-    assert_eq!(status, 429);
-    assert_eq!(body["error"], "too_many_attempts");
-    assert_cors(&headers);
+    // 错误次数不锁定：正确码照样能配对，且仍然是一次性的。
+    let (status, body) = pair(addr, "654321");
+    assert_eq!(status, 200);
+    assert_eq!(body["token"].as_str().unwrap().len(), 64);
+    let (status, body) = pair(addr, "654321");
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "bad_code");
 
+    // 已有令牌与健康检查不受错误尝试影响。
     let (status, body) = request(addr, "GET", "/v1/health", None, None);
     assert_eq!(status, 200);
     assert_eq!(body["library"], "lib1");
     let (status, _body) = request(addr, "GET", "/v1/status", Some(&token), None);
     assert_eq!(status, 200);
+}
 
-    thread::sleep(Duration::from_millis(700));
-    let (status, body) = pair(addr, "654321");
+#[test]
+fn health_reports_release_edition_by_default() {
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_bridge(Some("lib1"), None, tx, None);
+    let (status, body) = request(handle.addr(), "GET", "/v1/health", None, None);
     assert_eq!(status, 200);
-    assert!(body["token"].as_str().unwrap().len() == 64);
+    assert_eq!(body["edition"], "release");
+}
+
+#[test]
+fn health_reports_dev_edition_when_configured() {
+    let (tx, _rx) = mpsc::channel();
+    let handle = start_bridge_with_edition(Some("lib1"), None, tx, None, Some("dev"));
+    let (status, body) = request(handle.addr(), "GET", "/v1/health", None, None);
+    assert_eq!(status, 200);
+    assert_eq!(body["edition"], "dev");
 }

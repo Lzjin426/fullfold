@@ -53,8 +53,6 @@ pub const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 pub const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 /// 配对码默认有效期。
 pub const DEFAULT_PAIR_CODE_TTL: Duration = Duration::from_secs(300);
-/// 连续配对失败后的默认锁定时间。
-pub const DEFAULT_PAIR_LOCKOUT: Duration = Duration::from_secs(60);
 
 /// 暴露给扩展弹窗的文件夹摘要。
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -115,8 +113,8 @@ pub struct BridgeConfig {
     pub pair_code: String,
     /// 配对码有效期；生产用 5 分钟。
     pub pair_code_ttl: Duration,
-    /// 连续失败 5 次后的锁定时间；生产用 60 秒。
-    pub pair_lockout: Duration,
+    /// 桌面端身份标签：`"release"` 或 `"dev"`，经 `/v1/health` 暴露给扩展显示。
+    pub edition: String,
     /// 捕获请求发送端；app 持有接收端。
     pub capture_tx: Sender<CaptureRequest>,
     /// 库与收件箱状态。
@@ -139,7 +137,7 @@ impl BridgeConfig {
         Self {
             pair_code: pair_code.into(),
             pair_code_ttl: DEFAULT_PAIR_CODE_TTL,
-            pair_lockout: DEFAULT_PAIR_LOCKOUT,
+            edition: "release".to_string(),
             capture_tx,
             status,
             token_path: None,
@@ -172,9 +170,9 @@ impl BridgeConfig {
         self
     }
 
-    /// 覆盖连续失败后的锁定时间（测试用）。
-    pub fn with_pair_lockout(mut self, lockout: Duration) -> Self {
-        self.pair_lockout = lockout;
+    /// 覆盖 `/v1/health` 返回的身份标签（app 传 `edition::current().tag()`）。
+    pub fn with_edition(mut self, edition: impl Into<String>) -> Self {
+        self.edition = edition.into();
         self
     }
 }
@@ -184,7 +182,6 @@ pub struct BridgeHandle {
     addr: SocketAddr,
     pair: Arc<Mutex<PairState>>,
     pair_ttl: Duration,
-    pair_lockout: Duration,
     status: Arc<dyn StatusProvider>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -220,7 +217,7 @@ impl BridgeHandle {
             .pair
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *pair = PairState::new(code, self.pair_ttl, self.pair_lockout);
+        *pair = PairState::new(code, self.pair_ttl);
         Ok(())
     }
 
@@ -254,7 +251,6 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
     let pair = Arc::new(Mutex::new(PairState::new(
         &config.pair_code,
         config.pair_code_ttl,
-        config.pair_lockout,
     )));
     let stop = Arc::new(AtomicBool::new(false));
     let state = http::ServerState {
@@ -262,6 +258,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         tokens: token_store,
         status: config.status.clone(),
         capture_tx: config.capture_tx,
+        edition: config.edition,
     };
     let stop_thread = stop.clone();
     let join = thread::Builder::new()
@@ -272,7 +269,6 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         addr,
         pair,
         pair_ttl: config.pair_code_ttl,
-        pair_lockout: config.pair_lockout,
         status: config.status,
         stop,
         join: Some(join),
@@ -393,11 +389,14 @@ mod tests {
         let (tx, _rx) = channel();
         let config = BridgeConfig::new("123456", tx, status());
         assert_eq!(config.port_range, (PORT_RANGE_START, PORT_RANGE_END));
+        assert_eq!(config.edition, "release");
 
         let (tx, _rx) = channel();
         let config = BridgeConfig::new("123456", tx, status())
-            .with_port_range(DEV_PORT_RANGE_START, DEV_PORT_RANGE_END);
+            .with_port_range(DEV_PORT_RANGE_START, DEV_PORT_RANGE_END)
+            .with_edition("dev");
         assert_eq!(config.port_range, (DEV_PORT_RANGE_START, DEV_PORT_RANGE_END));
+        assert_eq!(config.edition, "dev");
     }
 
     #[test]

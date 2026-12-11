@@ -35,6 +35,12 @@ interface Control {
   healthCalls: number;
   healthOffline: boolean;
   healthDelay: number;
+  /** /v1/health 返回的 edition 字段；不设置表示老桌面端（没有该字段）。 */
+  healthEdition?: string;
+  /** /v1/pair 返回的状态码；401 模拟配对码错误。 */
+  pairStatus?: number;
+  /** 是否预置已配对令牌，默认 true。 */
+  hasToken?: boolean;
   pageUrl?: string;
   hasSelection?: boolean;
   siteProbe?: Record<string, unknown> | null;
@@ -74,7 +80,8 @@ function json(body: unknown, status = 200): Response {
 }
 
 function installChrome(control: Control): void {
-  const store: Record<string, unknown> = { 'Fullfold.bridgeToken': 'token-1' };
+  const store: Record<string, unknown> =
+    control.hasToken === false ? {} : { 'Fullfold.bridgeToken': 'token-1' };
   const profile = {
     tabs: {
       query: async () => [
@@ -151,7 +158,14 @@ function installChrome(control: Control): void {
         protocol: 3,
         library: '灵感剪藏库',
         inbox: 2,
+        ...(control.healthEdition ? { edition: control.healthEdition } : {}),
       });
+    }
+    if (url.includes('/v1/pair')) {
+      if (control.pairStatus && control.pairStatus >= 400) {
+        return json({ error: 'bad_code' }, control.pairStatus);
+      }
+      return json({ token: 'token-new' });
     }
     if (url.includes('/v1/status')) {
       return json({
@@ -191,20 +205,22 @@ function newControl(overrides: Partial<Control> = {}): Control {
     healthCalls: 0,
     healthOffline: false,
     healthDelay: 0,
+    pairStatus: 200,
+    hasToken: true,
     xTweetBody: null,
     xTweetBodies: undefined,
     ...overrides,
   };
 }
 
-async function loadPopup(control: Control): Promise<void> {
+async function loadPopup(control: Control, expectedBadge = '已连接'): Promise<void> {
   document.body.innerHTML = popupBody();
   document.body.className = '';
   installChrome(control);
   vi.resetModules();
   await import('../src/popup/main');
   await vi.waitFor(
-    () => expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接'),
+    () => expect(document.getElementById('bridge-badge-text')?.textContent).toBe(expectedBadge),
     { timeout: 5000 },
   );
 }
@@ -341,6 +357,62 @@ describe('弹窗：重新检测竞态', () => {
   });
 });
 
+
+describe('弹窗：显示连到的桌面端版本', () => {
+  it('开发版桌面端在底栏显示「Fullfold Dev（开发版）」', async () => {
+    const control = newControl({ healthEdition: 'dev' });
+    await loadPopup(control);
+    expect(document.getElementById('footer-lib')?.textContent).toContain('Fullfold Dev（开发版）');
+  });
+
+  it('正式版桌面端在底栏显示「Fullfold（正式版）」', async () => {
+    const control = newControl({ healthEdition: 'release' });
+    await loadPopup(control);
+    expect(document.getElementById('footer-lib')?.textContent).toContain('Fullfold（正式版）');
+  });
+
+  it('老桌面端没有 edition 字段时只显示 Fullfold', async () => {
+    const control = newControl();
+    await loadPopup(control);
+    const text = document.getElementById('footer-lib')?.textContent ?? '';
+    expect(text).toContain('Fullfold');
+    expect(text).not.toContain('正式版');
+    expect(text).not.toContain('开发版');
+  });
+
+  it('未配对时先告诉用户已找到哪个版本', async () => {
+    const control = newControl({ healthEdition: 'release', hasToken: false });
+    await loadPopup(control, '未配对');
+    expect(document.getElementById('footer-lib')?.textContent).toContain('已找到 Fullfold（正式版）');
+    expect(document.querySelector('.alert-card.info')?.textContent).toContain('已找到 Fullfold（正式版）');
+  });
+
+  it('连到正式版时配对码错误会提示「先退出正式版再试」', async () => {
+    const control = newControl({ healthEdition: 'release', pairStatus: 401, hasToken: false });
+    await loadPopup(control, '未配对');
+    const input = document.getElementById('pair-code') as HTMLInputElement;
+    input.value = '123456';
+    click('pair-btn');
+    await vi.waitFor(() => expect(document.querySelector('.alert-card.warn')).not.toBeNull(), {
+      timeout: 4000,
+    });
+    const text = document.querySelector('.alert-card.warn')?.textContent ?? '';
+    expect(text).toContain('现在连到的是正式版');
+    expect(text).toContain('先退出正式版再试');
+  });
+
+  it('连到开发版时配对码错误会提示在开发版设置里重新生成', async () => {
+    const control = newControl({ healthEdition: 'dev', pairStatus: 401, hasToken: false });
+    await loadPopup(control, '未配对');
+    const input = document.getElementById('pair-code') as HTMLInputElement;
+    input.value = '123456';
+    click('pair-btn');
+    await vi.waitFor(() => expect(document.querySelector('.alert-card.warn')).not.toBeNull(), {
+      timeout: 4000,
+    });
+    expect(document.querySelector('.alert-card.warn')?.textContent).toContain('开发版设置');
+  });
+});
 
 describe('弹窗：三站点主动适配', () => {
   it('Unsplash 照片页无选区自动切「页面图片」并显示识别条', async () => {

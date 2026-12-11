@@ -25,6 +25,7 @@ describe('本地桥客户端（对 mock 桥）', () => {
     if (!probe.ok) return;
     expect(probe.health.app).toBe('fullfold');
     expect(probe.health.protocol).toBe(3);
+    expect(probe.health.edition).toBe('release');
     expect(probe.health.library).toBe('lib-test');
   });
 
