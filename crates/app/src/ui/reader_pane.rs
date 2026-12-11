@@ -128,6 +128,13 @@ fn heading_text(nodes: &[gpui_kit::component::text::markdown_ast::Node]) -> Stri
     out
 }
 
+/// 目录刻度条布局：间距随标题数收缩（上限 10px），整列高度绝不超过阅读区预算。
+fn toc_tick_layout(count: usize, max_rail_h: f32) -> (f32, f32) {
+    let count = count.max(1);
+    let slot = (max_rail_h / count as f32).min(10.0);
+    (slot, slot * count as f32)
+}
+
 /// 阅读区的两种呈现：打磨过的纯净正文，或原生内嵌的离线网页快照。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ReaderViewMode {
@@ -2511,10 +2518,9 @@ impl AppView {
         let card_w = if compact { 168.0 } else { 240.0 };
         let max_card_h = (self.viewport_h - 260.0).clamp(200.0, 460.0);
         let card_h = ((toc.len() as f32) * ITEM_H + CARD_PAD * 2.0).min(max_card_h);
-        // 标题很多时压缩刻度间距，保证整列始终落在阅读区高度内。
+        // 标题很多时间距同步收缩：整列高度绝不超过阅读区可用高度（不设硬下限，避免溢出）。
         let max_rail_h = (self.viewport_h - 300.0).clamp(140.0, 460.0);
-        let tick_slot = (max_rail_h / toc.len() as f32).min(10.0).max(4.0);
-        let rail_h = tick_slot * toc.len() as f32;
+        let (tick_slot, rail_h) = toc_tick_layout(toc.len(), max_rail_h);
 
         let idle = alpha_mul(p.text, 0.14);
         let active = p.text;
@@ -4167,6 +4173,27 @@ mod tests {
         assert_eq!(toc[3].title, "第二章 代码 与 链接");
         assert_eq!(toc[3].block_ix, 6);
         assert_eq!(toc[3].level, 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn toc_tick_layout_never_exceeds_the_rail_budget() {
+        // 少量标题：按 10px 上限排布。
+        let (slot, rail) = toc_tick_layout(10, 460.0);
+        assert_eq!(slot, 10.0);
+        assert!((rail - 100.0).abs() < 0.01);
+        // 中等数量：压缩到刚好铺满预算。
+        let (slot, rail) = toc_tick_layout(100, 460.0);
+        assert!((slot - 4.6).abs() < 0.01, "{slot}");
+        assert!((rail - 460.0).abs() < 0.01, "{rail}");
+        // 超多标题：间距继续收缩，绝不再因 4px 下限溢出阅读区。
+        for count in [1, 50, 115, 116, 200, 500, 2000] {
+            let (_, rail) = toc_tick_layout(count, 460.0);
+            assert!(rail <= 460.0 + 0.01, "count={count} rail={rail}");
+        }
+        // 空目录按 1 条计算，不除零（实际渲染在空目录时直接不展示刻度条）。
+        let (slot, rail) = toc_tick_layout(0, 300.0);
+        assert_eq!(slot, 10.0);
+        assert!((rail - 10.0).abs() < 0.01);
     }
 
     #[::core::prelude::v1::test]
