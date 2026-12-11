@@ -264,7 +264,9 @@ PLATFORM_HINTS = {
 }
 
 REBUILD_BANNER = (
-    "**先重编浏览器扩展**：`cd extension && npm ci && npm run build`，"
+    "**先重编浏览器扩展**：`cd extension && npm ci && npm run build`；"
+    "extension/ 源码有改动时，把 `extension/public/manifest.json` 与 `extension/package.json` "
+    "的插件版本一起升一位（两处必须一致，`scripts/extension_version.py` 会核对），"
     "然后到浏览器扩展管理页点刷新（否则测到的是旧版插件）。"
 )
 

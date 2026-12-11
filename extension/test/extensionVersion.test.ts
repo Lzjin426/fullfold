@@ -1,0 +1,110 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { checkUrl, fetchStatus, manifestVersion, sendCapture } from '../src/lib/bridge';
+import type { CapturePayload } from '../src/lib/types';
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function stubManifest(version: string | undefined): void {
+  vi.stubGlobal(
+    'chrome',
+    version === undefined ? {} : { runtime: { getManifest: () => ({ version }) } },
+  );
+}
+
+interface CapturedCall {
+  url: string;
+  headers: Record<string, string>;
+}
+
+/** 返回按 URL 路由的假桥，并记录每次请求的头部。 */
+function stubFetch(calls: CapturedCall[]): void {
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    calls.push({ url, headers });
+    if (url.includes('/v1/status')) {
+      return json({ library: 'lib', inbox: 0, version: '0.0.2', folders: [], tags: [] });
+    }
+    if (url.includes('/v1/check')) {
+      return json({ saved: false, id: null });
+    }
+    if (url.includes('/v1/capture')) {
+      return json({ accepted: 1, duplicates: 0, failed: [], items: [] });
+    }
+    throw new Error(`unexpected url: ${url}`);
+  });
+}
+
+const IMAGES_PAYLOAD: CapturePayload = {
+  kind: 'images',
+  source: {
+    url: 'https://example.com/post',
+    title: '标题',
+    site: 'example.com',
+    author: null,
+    published_at: null,
+    excerpt: null,
+  },
+  images: [
+    { url: 'https://example.com/a.jpg', alt: 'A', caption: '', width: 10, height: 20, role: 'inline' },
+  ],
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('插件版本上报', () => {
+  it('status / check / capture 请求都带 X-Fullfold-Extension 清单版本', async () => {
+    stubManifest('0.2.1');
+    const calls: CapturedCall[] = [];
+    stubFetch(calls);
+
+    const status = await fetchStatus(47800, 'token-a');
+    expect(status.ok).toBe(true);
+    const check = await checkUrl(47800, 'token-a', 'https://example.com/post');
+    expect(check.ok).toBe(true);
+    const capture = await sendCapture(47800, 'token-a', IMAGES_PAYLOAD);
+    expect(capture.ok).toBe(true);
+
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(call.headers['X-Fullfold-Extension']).toBe('0.2.1');
+      expect(call.headers['Authorization']).toBe('Bearer token-a');
+    }
+  });
+
+  it('清单版本带空白时去掉首尾空白再上报', async () => {
+    stubManifest('  0.2.1 ');
+    const calls: CapturedCall[] = [];
+    stubFetch(calls);
+    await fetchStatus(47800, 'token-a');
+    expect(calls[0]?.headers['X-Fullfold-Extension']).toBe('0.2.1');
+  });
+
+  it('读不到清单版本（非扩展环境）时不发版本头，请求照常成功', async () => {
+    stubManifest(undefined);
+    const calls: CapturedCall[] = [];
+    stubFetch(calls);
+    const status = await fetchStatus(47800, 'token-a');
+    expect(status.ok).toBe(true);
+    expect(calls[0]?.headers['X-Fullfold-Extension']).toBeUndefined();
+    expect(manifestVersion()).toBeUndefined();
+  });
+
+  it('getManifest 抛错时安全降级为 undefined', async () => {
+    vi.stubGlobal('chrome', {
+      runtime: {
+        getManifest: () => {
+          throw new Error('no manifest');
+        },
+      },
+    });
+    expect(manifestVersion()).toBeUndefined();
+  });
+});

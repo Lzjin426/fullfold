@@ -15,11 +15,15 @@ use crate::pairing::{PairCheck, PairState};
 use crate::token::{TokenStore, generate_token};
 use crate::wire::{self, WireError};
 use crate::{
-    CaptureReport, CaptureRequest, MAX_BODY_BYTES, PROTOCOL_VERSION, StatusProvider,
+    CaptureReport, CaptureRequest, ExtensionInfo, MAX_BODY_BYTES, PROTOCOL_VERSION, StatusProvider,
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 pub(crate) const CAPTURE_REPLY_TIMEOUT: Duration = Duration::from_secs(90);
+/// 插件版本头：`X-Fullfold-Extension: <manifest version>`。
+const EXTENSION_VERSION_HEADER: &str = "x-fullfold-extension";
+/// 版本串长度上限：正常是 `0.2.1` 这类短串，超长按异常忽略。
+const MAX_EXTENSION_VERSION_LEN: usize = 32;
 
 #[derive(Clone)]
 pub(crate) struct ServerState {
@@ -28,6 +32,7 @@ pub(crate) struct ServerState {
     pub status: Arc<dyn StatusProvider>,
     pub capture_tx: Sender<CaptureRequest>,
     pub edition: String,
+    pub extension: Arc<Mutex<ExtensionInfo>>,
 }
 
 pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicBool>) {
@@ -118,6 +123,7 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
             if !authorized(&request.headers, &state.tokens) {
                 return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
             }
+            record_extension(&request.headers, &state);
             handle_status(&mut stream, &state);
             Ok(())
         }
@@ -125,12 +131,14 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
             if !authorized(&request.headers, &state.tokens) {
                 return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
             }
+            record_extension(&request.headers, &state);
             handle_check(&mut stream, &state, query.as_deref())
         }
         ("POST", "/v1/capture") => {
             if !authorized(&request.headers, &state.tokens) {
                 return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
             }
+            record_extension(&request.headers, &state);
             handle_capture(&mut stream, &state, &request.body)
         }
         (_, "/v1/health")
@@ -321,6 +329,23 @@ pub(crate) fn authorized(headers: &[(String, String)], tokens: &TokenStore) -> b
     scheme.eq_ignore_ascii_case("bearer") && tokens.contains(token.trim())
 }
 
+/// 记录扩展在请求头里上报的插件版本；没有该头（旧扩展）时保留上一次的值。
+fn record_extension(headers: &[(String, String)], state: &ServerState) {
+    let Some(version) = header(headers, EXTENSION_VERSION_HEADER) else {
+        return;
+    };
+    let version = version.trim();
+    if version.is_empty() || version.len() > MAX_EXTENSION_VERSION_LEN {
+        return;
+    }
+    let mut info = state
+        .extension
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    info.version = Some(version.to_string());
+    info.seen_at = Some(std::time::SystemTime::now());
+}
+
 /// 读请求行与 header；任何路由都拒绝 `Transfer-Encoding`（只支持 `Content-Length`）。
 fn read_head(reader: &mut BufReader<TcpStream>) -> HeadOutcome {
     let Ok(Some(request_line)) = read_line(reader, 8192) else {
@@ -447,7 +472,7 @@ fn write_no_content(stream: &mut TcpStream) -> std::io::Result<()> {
 
 fn cors_headers() -> &'static str {
     "Access-Control-Allow-Origin: *\r\n\
-     Access-Control-Allow-Headers: Authorization, Content-Type, X-Fullfold-Meta\r\n\
+     Access-Control-Allow-Headers: Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension\r\n\
      Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
      Access-Control-Allow-Private-Network: true\r\n\
      Cache-Control: no-store\r\n"

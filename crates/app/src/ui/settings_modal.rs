@@ -487,6 +487,22 @@ impl AppView {
         let connected = self.pair_connected;
         let bridge_addr = self.bridge.as_ref().map(|h| h.addr().to_string());
         let bridge_error = self.bridge_error.clone();
+        // 扩展在每个桥请求里带清单版本；未知只对已配对用户提示（旧插件）。
+        let extension_version = self
+            .bridge
+            .as_ref()
+            .and_then(|handle| handle.extension_info().version);
+        let bundled_extension_version = crate::extension_version::bundled_version();
+        let extension_version_line = match &extension_version {
+            Some(version) => Some(format!("插件版本：v{version}（最近连接）")),
+            None if connected => Some("插件版本未知（可能是旧版）".to_string()),
+            None => None,
+        };
+        let extension_update_hint = extension_version.as_deref().and_then(|known| {
+            let bundled = bundled_extension_version?;
+            crate::extension_version::should_prompt_update(Some(known), Some(bundled))
+                .then(|| (known.to_string(), bundled.to_string()))
+        });
 
         let (code, expires_left, used) = match &self.bridge {
             Some(handle) => {
@@ -566,6 +582,14 @@ impl AppView {
                             .child(if connected { "已配对扩展" } else { "待配对" }),
                     ),
             )
+            .when_some(extension_version_line, |d, line| {
+                d.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.text_secondary)
+                        .child(line),
+                )
+            })
             .when_some(bridge_error, |d, err| {
                 d.child(
                     div()
@@ -583,6 +607,65 @@ impl AppView {
                         .child("全局捕获快捷键暂不可用：Ctrl+Alt+V 被其他应用占用；关闭占用它的应用后重启 Fullfold 即可恢复。"),
                 )
             });
+
+        let update_hint_card = extension_update_hint.map(|(known, bundled)| {
+            let link_hover = self.hover_value("set:ext:update-link");
+            let link_color = if link_hover > 0.01 {
+                p.accent
+            } else {
+                p.text_tertiary
+            };
+            v_flex()
+                .rounded(px(crate::palette::RADIUS_CARD))
+                .bg(p.subtle)
+                .border_1()
+                .border_color(p.divider)
+                .p(px(14.))
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon_el(IconName::Info, 14., p.accent))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child(format!("浏览器插件有新版本（v{known} → v{bundled}）")),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap(px(4.))
+                        .text_size(px(11.5))
+                        .text_color(p.text_secondary)
+                        .child("1. 去 GitHub Releases 下载 fullfold-extension-chromium-*.zip")
+                        .child("2. 解压并覆盖原来加载的插件文件夹")
+                        .child("3. 打开 chrome://extensions，点插件卡片上的刷新"),
+                )
+                .child(
+                    h_flex()
+                        .id("set:ext:update-link")
+                        .items_center()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(link_color)
+                        .child(icon_el(IconName::ExternalLink, 12., link_color))
+                        .child("打开 Releases 页面")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("set:ext:update-link", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.bg.send(crate::bg::Job::OpenUrl(
+                                crate::whats_new::RELEASES_URL.to_string(),
+                            ));
+                            cx.notify();
+                        })),
+                )
+        });
 
         let copy_hover = self.hover_value("set:pair:copy");
         let regen_hover = self.hover_value("set:pair:regen");
@@ -776,11 +859,11 @@ impl AppView {
                     .child("3. 点击工具栏中的「Fullfold捕获」图标，粘贴上方 6 位配对码即可完成连接。"),
             );
 
-        v_flex()
-            .gap(px(12.))
-            .child(status_card)
-            .child(pair_card)
-            .child(guide_card)
+        let mut column = v_flex().gap(px(12.)).child(status_card);
+        if let Some(update_card) = update_hint_card {
+            column = column.child(update_card);
+        }
+        column.child(pair_card).child(guide_card)
     }
 
     // ---------- Tab 2: 外观与通用 ----------

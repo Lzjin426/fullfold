@@ -65,6 +65,22 @@ const PROBE_TIMEOUT_MS = 500;
 const REQUEST_TIMEOUT_MS = 45_000;
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
+/** 运行时读取插件清单版本；非扩展环境（测试等）返回 undefined。 */
+export function manifestVersion(): string | undefined {
+  try {
+    const version = chrome.runtime.getManifest().version;
+    return typeof version === 'string' && version.trim().length > 0 ? version.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 桌面端据此在设置页提醒旧版插件；拿不到版本时不发该头。 */
+function extensionHeaders(): Record<string, string> {
+  const version = manifestVersion();
+  return version ? { 'X-Fullfold-Extension': version } : {};
+}
+
 function urlFor(port: number, path: string): string {
   return `http://${HOST}:${port}${path}`;
 }
@@ -156,7 +172,7 @@ export async function fetchStatus(port: number, token: string): Promise<BridgeRe
   try {
     const res = await fetchWithTimeout(
       urlFor(port, '/v1/status'),
-      { method: 'GET', headers: { Authorization: `Bearer ${token}` } },
+      { method: 'GET', headers: { Authorization: `Bearer ${token}`, ...extensionHeaders() } },
       REQUEST_TIMEOUT_MS,
     );
     if (!res.ok) return mapHttpError(res.status, 'status');
@@ -198,7 +214,7 @@ export async function checkUrl(
     const encoded = encodeURIComponent(url);
     const res = await fetchWithTimeout(
       urlFor(port, `/v1/check?url=${encoded}`),
-      { method: 'GET', headers: { Authorization: `Bearer ${token}` } },
+      { method: 'GET', headers: { Authorization: `Bearer ${token}`, ...extensionHeaders() } },
       REQUEST_TIMEOUT_MS,
     );
     if (!res.ok) return mapHttpError(res.status, 'status');
@@ -234,6 +250,7 @@ export async function sendCapture(
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          ...extensionHeaders(),
         },
         body,
       },

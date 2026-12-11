@@ -78,6 +78,18 @@ pub struct BridgeStatus {
     pub tags: Vec<String>,
 }
 
+/// 最近一次连接的浏览器插件信息。
+///
+/// 插件在每个请求头里带 `X-Fullfold-Extension: <manifest 版本>`；不带头的老插件
+/// 连上来时保持 `None`，协议本身不变（向后兼容）。
+#[derive(Debug, Clone, Default)]
+pub struct ExtensionInfo {
+    /// 最近一次上报的插件清单版本；从未收到过该头时为 `None`。
+    pub version: Option<String>,
+    /// 最近一次收到版本头的时间。
+    pub seen_at: Option<std::time::SystemTime>,
+}
+
 /// app 侧状态提供者；每次 health/status/check 请求都会调用。
 pub trait StatusProvider: Send + Sync {
     /// 返回当前库与收件箱数。
@@ -183,6 +195,7 @@ pub struct BridgeHandle {
     pair: Arc<Mutex<PairState>>,
     pair_ttl: Duration,
     status: Arc<dyn StatusProvider>,
+    extension: Arc<Mutex<ExtensionInfo>>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
@@ -226,6 +239,14 @@ impl BridgeHandle {
         self.status.status()
     }
 
+    /// 最近一次连接的浏览器插件版本与时间；从未上报过时 `version` 为 `None`。
+    pub fn extension_info(&self) -> ExtensionInfo {
+        self.extension
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     /// 停止 accept 循环；可重复调用。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -253,12 +274,14 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         config.pair_code_ttl,
     )));
     let stop = Arc::new(AtomicBool::new(false));
+    let extension = Arc::new(Mutex::new(ExtensionInfo::default()));
     let state = http::ServerState {
         pair: pair.clone(),
         tokens: token_store,
         status: config.status.clone(),
         capture_tx: config.capture_tx,
         edition: config.edition,
+        extension: extension.clone(),
     };
     let stop_thread = stop.clone();
     let join = thread::Builder::new()
@@ -270,6 +293,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         pair,
         pair_ttl: config.pair_code_ttl,
         status: config.status,
+        extension,
         stop,
         join: Some(join),
     })

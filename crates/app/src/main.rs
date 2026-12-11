@@ -12,6 +12,7 @@ mod clipboard;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod edition;
+mod extension_version;
 mod fake;
 mod hover_intent;
 mod hotkey;
