@@ -306,8 +306,8 @@ fn visible_reader_tools(has_origin: bool, is_article: bool) -> Vec<&'static str>
     }
     tools.push("rp:share");
     tools.push("rp:archive");
-    tools.push("rp:inspector");
     tools.push("rp:more");
+    tools.push("rp:inspector");
     tools
 }
 
@@ -1694,8 +1694,33 @@ impl AppView {
             })),
         );
 
-        // 信息面板开关：紧邻「更多」，在归档与「更多」之间；窗口控制区避让由
-        // 顶栏统一的右侧留白（WINDOW_CONTROLS_W）保证。再次点击本按钮收起面板。
+        header = header.child(
+            self.reader_dots_btn("rp:more", more_open)
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:more", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:more");
+                    } else {
+                        this.tip_leave("reader-top", "rp:more");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:more");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.popup == Some(crate::PopupKind::ReaderMore) {
+                        this.close_popup();
+                    } else {
+                        this.open_popup(crate::PopupKind::ReaderMore, false);
+                    }
+                    cx.notify();
+                })),
+        );
+
+        // 信息面板开关：顶栏最右按钮，位于「更多」右侧；窗口控制区避让由顶栏
+        // 统一的右侧留白（WINDOW_CONTROLS_W）保证。再次点击本按钮收起面板。
         let inspector_open = !self.inspector_state.collapsed();
         let mut inspector_btn = self
             .reader_tool_btn(
@@ -1730,31 +1755,6 @@ impl AppView {
             ));
         }
         header = header.child(inspector_btn);
-
-        header = header.child(
-            self.reader_dots_btn("rp:more", more_open)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("rp:more", if *h { 1. } else { 0. });
-                    if *h {
-                        this.tip_enter("reader-top", "rp:more");
-                    } else {
-                        this.tip_leave("reader-top", "rp:more");
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.tip_press("reader-top", "rp:more");
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if this.popup == Some(crate::PopupKind::ReaderMore) {
-                        this.close_popup();
-                    } else {
-                        this.open_popup(crate::PopupKind::ReaderMore, false);
-                    }
-                    cx.notify();
-                })),
-        );
 
         #[cfg(feature = "devtools")]
         {
@@ -4069,17 +4069,17 @@ mod tests {
     fn reader_tool_slots_skip_absent_typography_buttons() {
         assert_eq!(
             visible_reader_tools(false, false),
-            vec!["rp:share", "rp:archive", "rp:inspector", "rp:more"]
+            vec!["rp:share", "rp:archive", "rp:more", "rp:inspector"]
         );
         assert_eq!(
             visible_reader_tools(true, false),
-            vec!["rp:origin", "rp:share", "rp:archive", "rp:inspector", "rp:more"]
+            vec!["rp:origin", "rp:share", "rp:archive", "rp:more", "rp:inspector"]
         );
         let full = visible_reader_tools(true, true);
         assert_eq!(full.len(), 7);
         assert_eq!(full[4], "rp:archive");
-        assert_eq!(full[5], "rp:inspector");
-        assert_eq!(full[6], "rp:more");
+        assert_eq!(full[5], "rp:more");
+        assert_eq!(full[6], "rp:inspector");
     }
 
     #[::core::prelude::v1::test]
