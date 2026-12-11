@@ -135,6 +135,14 @@ fn toc_tick_layout(count: usize, max_rail_h: f32) -> (f32, f32) {
     (slot, slot * count as f32)
 }
 
+/// 正文列左右内边距：滚动条由 TextView 内建、贴自身右缘绘制，滚动视口必须拉满
+/// 整个面板，滚动条才能贴住面板右缘；文字排版宽度用内边距还原成原先
+/// 「居中 `max_w` 列 + 左 `side_pad` + 右 28」的几何，换行位置不变。
+fn reader_column_pads(pane_w: f32, content_max_w: f32, side_pad: f32) -> (f32, f32) {
+    let gutter = ((pane_w - content_max_w) * 0.5).max(0.0);
+    (gutter + side_pad, gutter + 28.0)
+}
+
 /// 阅读区的两种呈现：打磨过的纯净正文，或原生内嵌的离线网页快照。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ReaderViewMode {
@@ -2409,13 +2417,14 @@ impl AppView {
                 .unwrap_or_default();
             let base_url = source_url_for_links.clone();
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
+            // 滚动条（TextView 内建）画在 TextView 自身右缘：列拉满面板让滚动条贴住
+            // 阅读面板右缘；左右内边距保持正文排版宽度与居中列一致（内边距进 padding box，
+            // 不影响 inset_0 覆盖的滚动条槽位）。
+            let (pad_l, pad_r) = reader_column_pads(pane_w, max_w, side_pad);
             let reader_view = div()
                 .flex_1()
                 .min_h(px(0.))
                 .w_full()
-                .max_w(px(max_w))
-                .pl(px(side_pad))
-                .pr(px(28.))
                 .pb(px(28.))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2462,6 +2471,8 @@ impl AppView {
                         .style(tv_style)
                         .markdown_extensions(crate::math::extensions())
                         .size_full()
+                        .pl(px(pad_l))
+                        .pr(px(pad_r))
                         .text_size(px(font_size))
                         .line_height(relative(line_height))
                         .image_source(move |uri: &SharedUri| {
@@ -4194,6 +4205,33 @@ mod tests {
         let (slot, rail) = toc_tick_layout(0, 300.0);
         assert_eq!(slot, 10.0);
         assert!((rail - 10.0).abs() < 0.01);
+    }
+
+    #[::core::prelude::v1::test]
+    fn reader_column_pads_preserve_centered_text_geometry() {
+        // 面板宽于正文列：内边距吃掉两侧居中槽位后，排版宽度仍等于原先居中列。
+        for (pane, max_w) in [
+            (1400.0, 740.0),
+            (900.0, 620.0),
+            (1200.0, 880.0),
+            (781.0, 740.0),
+        ] {
+            let (l, r) = reader_column_pads(pane, max_w, 28.0);
+            let text_w = pane - l - r;
+            assert!(
+                (text_w - (max_w - 28.0 - 28.0)).abs() < 0.01,
+                "pane={pane} max_w={max_w} text_w={text_w}"
+            );
+            // 文字块与居中列位置一致：左内边距 = 居中偏移 + side_pad。
+            assert!((l - ((pane - max_w) * 0.5 + 28.0)).abs() < 0.01);
+        }
+        // 面板窄于正文列：不加槽位，回到原左右内边距，排版宽度随面板收缩。
+        let (l, r) = reader_column_pads(600.0, 740.0, 220.0);
+        assert_eq!((l, r), (220.0, 28.0));
+        assert!(((600.0 - l - r) - (600.0 - 220.0 - 28.0)).abs() < 0.01);
+        // 面板恰好等于正文列宽：不产生负槽位。
+        let (l, r) = reader_column_pads(740.0, 740.0, 28.0);
+        assert_eq!((l, r), (28.0, 28.0));
     }
 
     #[::core::prelude::v1::test]
