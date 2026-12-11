@@ -84,7 +84,7 @@ fn invalid_folder_colors_are_rejected_and_do_not_touch_disk() {
     assert_eq!(
         color_of(&backend, &folder.id).as_deref(),
         Some("#123456"),
-        "非法输入不能改掉磁盘上的已有颜色"
+        "非法输入不能改掉已有颜色"
     );
 
     let missing = "fld_missing".to_string();
@@ -92,4 +92,13 @@ fn invalid_folder_colors_are_rejected_and_do_not_touch_disk() {
         backend.set_folder_color(&missing, Some("#123456")),
         Err(CoreError::NotFound(_))
     ));
+
+    // 弱证据（只看内存）之外再重开库：磁盘上的原颜色必须原封不动。
+    drop(backend);
+    let reopened = Fullfold::open(&library).unwrap();
+    assert_eq!(
+        color_of(&reopened, &folder.id).as_deref(),
+        Some("#123456"),
+        "非法输入被拒后，重开库磁盘上仍是原颜色"
+    );
 }

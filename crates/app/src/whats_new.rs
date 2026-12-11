@@ -343,6 +343,19 @@ mod tests {
             .find(|release| release.highlights.len() > CARD_HIGHLIGHT_LIMIT)
             .expect("至少有一个版本登记了超过 4 条亮点，才能验证上限生效");
         assert_eq!(card_highlights(with_five).len(), CARD_HIGHLIGHT_LIMIT);
+        // 0.0.4 登记了 5 条：更新卡必须按顺序只列前 4 条标题，第 5 条留给设置页历史。
+        let v004 = release_for("0.0.4").expect("0.0.4 已登记亮点");
+        let titles: Vec<&str> = card_highlights(v004).iter().map(|h| h.title).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "自动更新更省心",
+                "更新失败有记录",
+                "阅读目录刻度条",
+                "按钮与开关统一",
+            ],
+            "0.0.4 有 5 条亮点，更新卡只列前 4 条且保持原顺序"
+        );
     }
 
     #[test]
