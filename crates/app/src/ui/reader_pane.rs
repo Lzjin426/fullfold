@@ -397,6 +397,22 @@ fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std:
     None
 }
 
+/// 阅读分段「纯净 / 快照」的滑块材质：与侧栏空间切换共用同一套 seg_thumb token
+/// （瓷片底 + 细描边 + 滑块阴影），未激活保持透明；返回 (底色, 描边)。
+pub(crate) fn reader_seg_thumb_material(
+    p: &crate::palette::Palette,
+    active: bool,
+) -> (Hsla, Option<Hsla>) {
+    if active {
+        (
+            crate::palette::seg_thumb(p),
+            Some(crate::palette::seg_thumb_border(p)),
+        )
+    } else {
+        (transparent(), None)
+    }
+}
+
 impl AppView {
     pub fn open_clip_in_pane(&mut self, id: ItemId, cx: &mut Context<Self>) {
         self.flush_highlight_note(cx);
@@ -2073,7 +2089,9 @@ impl AppView {
         outer
     }
 
-    /// 「纯净阅读 | 网页快照」分段切换（样式与设置页分段控件一致）。
+    /// 「纯净阅读 | 网页快照」分段切换：材质与侧栏空间切换同一套
+    /// seg 槽底 / 滑块 token（凹槽 + 描边 + 内阴影；滑块瓷片 + 描边 + 投影），
+    /// 尺寸与交互保持原样。
     fn reader_view_mode_toggle(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let current = self
@@ -2081,12 +2099,20 @@ impl AppView {
             .as_ref()
             .map(|c| c.view_mode)
             .unwrap_or(ReaderViewMode::Clean);
-        let mut seg = h_flex().p(px(2.)).gap(px(2.)).rounded(px(10.)).bg(p.subtle);
+        let mut seg = h_flex()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(10.))
+            .bg(crate::palette::seg_trough(&p))
+            .border_1()
+            .border_color(crate::palette::seg_trough_border(&p))
+            .shadow(seg_trough_shadow(p.is_dark));
         for (id, label, value) in [
             ("rvm:clean", "纯净阅读", ReaderViewMode::Clean),
             ("rvm:snapshot", "网页快照", ReaderViewMode::Snapshot),
         ] {
             let active = current == value;
+            let (thumb_bg, thumb_border) = reader_seg_thumb_material(&p, active);
             let mut tab = div()
                 .id(id)
                 .px(px(10.))
@@ -2103,12 +2129,16 @@ impl AppView {
                 })
                 .text_color(if active { p.text } else { p.text_secondary })
                 .cursor_pointer()
+                .bg(thumb_bg)
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.set_reader_view_mode(value, cx);
                 }));
-            if active {
-                tab = tab.bg(p.raised).shadow(pill_shadow(p.is_dark));
+            if let Some(border) = thumb_border {
+                tab = tab
+                    .border_1()
+                    .border_color(border)
+                    .shadow(seg_thumb_shadow(p.is_dark));
             }
             seg = seg.child(tab);
         }
@@ -3906,6 +3936,31 @@ mod tests {
         assert!(!highlight_resync_ready(false, md, md), "已同步过不重复触发");
         assert!(!highlight_resync_ready(true, "别的正文", md));
         assert!(!highlight_resync_ready(true, "", ""));
+    }
+
+    #[::core::prelude::v1::test]
+    fn reader_seg_thumb_material_matches_space_switch_tokens() {
+        let light = crate::palette::Palette::light();
+        let dark = crate::palette::Palette::dark();
+        // 激活滑块和侧栏空间切换共用 seg_thumb token（瓷片 + 细描边），
+        // 旧实现是 p.raised 实底 + pill_shadow，两者必须可区分。
+        let (bg, border) = reader_seg_thumb_material(&light, true);
+        assert_eq!(bg, crate::palette::seg_thumb(&light));
+        assert!((bg.a - 0.92).abs() < 0.01, "浅色滑块应为 92% 瓷白");
+        let border = border.expect("激活滑块必须有描边");
+        assert!((border.a - 0.08).abs() < 0.01, "浅色描边为 8% 墨");
+        let (bg, border) = reader_seg_thumb_material(&dark, true);
+        assert!((bg.a - 0.22).abs() < 0.01, "深色滑块为 22% 白");
+        assert!((border.expect("深色描边").a - 0.18).abs() < 0.01);
+        assert_ne!(crate::palette::seg_thumb(&light), light.raised);
+        assert_ne!(crate::palette::seg_thumb(&dark), dark.raised);
+        // 槽底同样换成凹槽 token，不能再退回 subtle 平底。
+        assert_ne!(crate::palette::seg_trough(&light), light.subtle);
+        assert_ne!(crate::palette::seg_trough(&dark), dark.subtle);
+        // 未激活滑块保持透明，不改变布局与交互。
+        let (bg, border) = reader_seg_thumb_material(&light, false);
+        assert_eq!(bg.a, 0.0);
+        assert!(border.is_none());
     }
 
     fn bare_item(id: &str) -> Item {
