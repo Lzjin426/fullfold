@@ -393,6 +393,10 @@ pub(crate) fn card_ghost_cover_frac(
     }
 }
 
+/// 拖拽幽灵统一圆角（逻辑 px）：剪藏卡片幽灵、封面裁切与图库图片本体幽灵
+/// 都按这一个半径绘制，保证拖起来的观感与普通卡片一致（四角必须是圆的）。
+pub(crate) const DRAG_GHOST_RADIUS: f32 = 10.;
+
 /// 剪藏卡片拖拽幽灵：一张缩小版文章卡片（封面缩略图 + 两行标题 + 来源·时间）。
 /// 与图库图片本体幽灵共用 `drag_ghost_geometry` 锚点，起拖无跳变、移动跟手。
 pub(crate) struct DragCardGhost {
@@ -450,6 +454,8 @@ impl DragCardGhost {
                     .w_full()
                     .h(px(cover_h))
                     .flex_shrink_0()
+                    // 封面条与幽灵同半径的顶角；图像再按内圆角自裁，四角不留直角白边。
+                    .rounded_t(px(self.radius))
                     .overflow_hidden()
                     .child(
                         img(path.as_path())
@@ -6775,5 +6781,15 @@ mod drag_ghost_tests {
         assert_eq!(card_ghost_cover_frac(true, true, 126., 0.), 0.);
         // 异常封面高被夹到 [0, 1]。
         assert_eq!(card_ghost_cover_frac(true, true, 400., 190.), 1.);
+    }
+
+    /// 统一 10px 圆角：封面按「外半径 − 1px 边框」裁切，四角与普通卡片一致。
+    #[test]
+    fn ghost_radius_is_locked_to_10() {
+        assert_eq!(super::DRAG_GHOST_RADIUS, 10.);
+        assert!(approx(
+            crate::palette::inner_border_radius(super::DRAG_GHOST_RADIUS, 1.0),
+            9.
+        ));
     }
 }
