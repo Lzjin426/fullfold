@@ -59,6 +59,13 @@ FULLSTOP_ALLOW = {
     "crates/core/examples/gen_showcase_lib.rs",
 }
 
+# 飞书站点适配器与测试必须匹配平台域名；仅这些文件放行「域名文本」，
+# 其它文件出现飞书链接仍按私人协作链接拦截，密钥规则在所有文件继续生效。
+PRIVATE_DOMAIN_ALLOW = {
+    "extension/src/lib/sites/feishu.ts",
+    "extension/test/feishu.test.ts",
+}
+
 # ---- 规则字面量全部拼接生成：本脚本自身被扫描时不会命中自己 ----
 WIN_TEMP = "C:" + "\\temp"
 WIN_TEMP_FWD = "C:" + "/temp"
@@ -166,7 +173,7 @@ def check_personal_paths(text: str) -> list[str]:
     return problems
 
 
-def check_secrets(text: str) -> list[str]:
+def check_secrets(text: str, rel_path: str = "") -> list[str]:
     problems: list[str] = []
     for label, pattern in SECRET_PATTERNS:
         match = pattern.search(text)
@@ -174,7 +181,7 @@ def check_secrets(text: str) -> list[str]:
             problems.append(f"{label}：{match.group(0)[:24]}…")
     lowered = text.lower()
     for domain in PRIVATE_DOMAINS:
-        if domain in lowered:
+        if domain in lowered and rel_path not in PRIVATE_DOMAIN_ALLOW:
             problems.append(f"私人协作链接域名：{domain}")
     return problems
 
@@ -877,7 +884,7 @@ def scan(source: WorkTree | Index, report: Report) -> int:
         if rel_path not in FULLSTOP_ALLOW:
             report.extend(rel_path, check_fullstop(text))
         for line_no, line in enumerate(text.splitlines(), start=1):
-            for problem in check_personal_paths(line) + check_secrets(line):
+            for problem in check_personal_paths(line) + check_secrets(line, rel_path):
                 report.add(f"{rel_path}:{line_no}", problem)
         if rel_path.startswith("crates/app/src/") and rel_path.endswith(".rs"):
             rounding = (
@@ -973,8 +980,8 @@ def self_test() -> int:
     def expect(name: str, ok: bool, detail: str = "") -> None:
         cases.append((name, ok, detail))
 
-    def has(fn, sample: str) -> bool:  # type: ignore[no-untyped-def]
-        return bool(fn(sample))
+    def has(fn, sample: str, *args: str) -> bool:  # type: ignore[no-untyped-def]
+        return bool(fn(sample, *args))
 
     good_win = "C:" + "\\Users\\" + "alice" + "\\Desktop"
     good_win2 = "C:" + "/Users/" + "Alice Smith" + "/Pictures"
@@ -1011,6 +1018,18 @@ def self_test() -> int:
     expect("拦截 GitHub 刷新 Token", has(check_secrets, "ghr_" + "e" * 24))
     expect("拦截私钥块", has(check_secrets, "-----BEGIN " + "RSA PRIVATE KEY-----"))
     expect("拦截私人协作域名", has(check_secrets, "https://" + "feishu" + ".cn/docx/x"))
+    expect(
+        "飞书适配文件放行平台域名",
+        not has(
+            check_secrets,
+            "https://" + "feishu" + ".cn/docx/x",
+            "extension/src/lib/sites/feishu.ts",
+        ),
+    )
+    expect(
+        "飞书适配文件仍拦截密钥",
+        has(check_secrets, "sk-" + "a" * 24, "extension/src/lib/sites/feishu.ts"),
+    )
     expect("放行普通 URL", not has(check_secrets, "https://github.com/x/y"))
     expect("放行磁盘相关普通词", not has(check_secrets, "disk-usage-report"))
 
