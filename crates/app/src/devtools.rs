@@ -23,7 +23,8 @@
 //!   `scale_factor` / `viewport` / `search` / `search_open` / `welcome_open` /
 //!   `welcome_can_cancel` / `rects`（逻辑 px 的 `inspector_toggle`、
 //!   `inspector_panel`、`sidebar_inbox_row`、`sidebar_title`、
-//!   `sidebar_add_btn`、`reader_header`、`reader_pane`）；
+//!   `sidebar_add_btn`、`reader_header`、`reader_pane`、`clip_card_first`、
+//!   `drag_ghost`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
 //!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean` /
@@ -70,6 +71,9 @@ pub(crate) struct RectSlots {
     pub toc_first_item: RectSlot,
     /// 图库第一张卡片（用于真实拖拽框选）。
     pub gallery_tile_first: RectSlot,
+
+    /// 剪藏列表第一张卡片（用于真实拖拽幽灵取证）。
+    pub clip_card_first: RectSlot,
 
     /// 「导出到 Quiet」弹窗外壳与关键控件：供真实点击 E2E 使用。
     pub quiet_dialog: RectSlot,
@@ -141,6 +145,20 @@ fn rect_json(slot: &RectSlot) -> serde_json::Value {
         Some([x, y, w, h]) => serde_json::json!([x, y, w, h]),
         None => serde_json::Value::Null,
     }
+}
+
+thread_local! {
+    /// 拖拽预览是独立于根元素树的浮层，无法从 AppView 树内探针取到；
+    /// 由幽灵视图自身 prepaint 回填窗口坐标，供 E2E 核验「幽灵跟手」。
+    static DRAG_GHOST: RectSlot = Rc::new(Cell::new(None));
+}
+
+pub(crate) fn drag_ghost_slot() -> RectSlot {
+    DRAG_GHOST.with(Rc::clone)
+}
+
+pub(crate) fn drag_ghost_probe() -> impl IntoElement {
+    rect_probe(drag_ghost_slot())
 }
 
 /// 状态文件在真实交互后节流重写：80ms 内的连续变化合并为一次落盘，
@@ -682,6 +700,8 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "toc_panel": rect_json(&rects.toc_panel),
             "toc_first_item": rect_json(&rects.toc_first_item),
             "gallery_tile_first": rect_json(&rects.gallery_tile_first),
+            "clip_card_first": rect_json(&rects.clip_card_first),
+            "drag_ghost": rect_json(&drag_ghost_slot()),
 
             "quiet_dialog": rect_json(&rects.quiet_dialog),
             "quiet_lib_select": rect_json(&rects.quiet_lib_select),

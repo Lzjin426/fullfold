@@ -325,11 +325,20 @@ pub(crate) struct DragGhost {
     pub label: String,
     pub icon: IconName,
     pub accent: Hsla,
+    /// 预览原点锚定在源元素原点；文字幽灵用按压偏移把它挪到光标旁。
+    pub pad: Point<Pixels>,
 }
 
 impl Render for DragGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        self.body()
+    }
+}
+
+impl DragGhost {
+    fn body(&mut self) -> impl IntoElement {
+        let mut pill = h_flex()
+            .relative()
             .h(px(30.))
             .px(px(12.))
             .gap(px(6.))
@@ -346,8 +355,43 @@ impl Render for DragGhost {
                 inset: false,
             }])
             .child(ui::widgets::icon_el(self.icon, 13., white()))
-            .child(self.label.clone())
+            .child(self.label.clone());
+        #[cfg(feature = "devtools")]
+        {
+            pill = pill.child(crate::devtools::drag_ghost_probe());
+        }
+        div().pl(self.pad.x).pt(self.pad.y).child(pill)
     }
+}
+
+/// 素材拖拽幽灵统一入口：有缩略图时画缩略图本体（与图库同一套几何），
+/// 没有可用缩略图时退化为贴光标的标题药丸；剪藏卡片按缩略图可用性切换。
+pub(crate) enum ItemDragGhost {
+    Thumb(DragThumbGhost),
+    Pill(DragGhost),
+}
+
+impl Render for ItemDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        match self {
+            ItemDragGhost::Thumb(g) => g.body().into_any_element(),
+            ItemDragGhost::Pill(g) => g.body().into_any_element(),
+        }
+    }
+}
+
+/// 素材拖拽幽灵几何：幽灵取源盒的 90% 并在盒内居中（四周各内缩 5%）。
+/// gpui-pre 把预览左上角锚定在源元素原点，因此该内缩让幽灵正好覆盖源盒
+/// 中央 90% 区域，按压点在幽灵内的相对位置全程不变，起拖无跳变、移动跟手。
+pub(crate) fn drag_ghost_geometry(src_w: f32, src_h: f32) -> (f32, f32, f32, f32) {
+    (src_w * 0.9, src_h * 0.9, src_w * 0.05, src_h * 0.05)
+}
+
+/// 文字幽灵的贴光标偏移：左上角落在按压点右下 (16, 8)。
+/// 预览原点=源元素原点，故内缩 = 按压点在元素内的偏移 + 该常量；
+/// 移动时幽灵与光标保持恒定相对位置。
+pub(crate) fn drag_pill_pad(cursor: Point<Pixels>) -> Point<Pixels> {
+    cursor + point(px(16.), px(8.))
 }
 
 /// 素材拖拽幽灵：缩略图本体（替代旧文字药丸）。
@@ -373,6 +417,12 @@ pub(crate) struct DragThumbGhost {
 
 impl Render for DragThumbGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.body()
+    }
+}
+
+impl DragThumbGhost {
+    fn body(&mut self) -> impl IntoElement {
         let mut box_el = div()
             .relative()
             .w(px(self.w))
@@ -421,6 +471,10 @@ impl Render for DragThumbGhost {
                             .child(self.count.to_string()),
                     ),
             );
+        }
+        #[cfg(feature = "devtools")]
+        {
+            box_el = box_el.child(crate::devtools::drag_ghost_probe());
         }
         div().pl(px(self.pad_x)).pt(px(self.pad_y)).child(box_el)
     }
@@ -6527,5 +6581,57 @@ mod theme_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod drag_ghost_tests {
+    use super::{drag_ghost_geometry, drag_pill_pad};
+    use gpui_kit::{point, px};
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    /// 幽灵 0.9× 源盒居中：按压点在幽灵内的相对位置 = 按压点 − 内缩，
+    /// 源盒中心必须映射到幽灵中心，四角映射到幽灵四角（起拖无跳变）。
+    #[test]
+    fn thumb_ghost_covers_source_box_center() {
+        for (src_w, src_h) in [(200., 120.), (360., 208.), (34., 34.)] {
+            let (w, h, pad_x, pad_y) = drag_ghost_geometry(src_w, src_h);
+            assert!(approx(w, src_w * 0.9) && approx(h, src_h * 0.9));
+            assert!(approx(pad_x * 2. + w, src_w) && approx(pad_y * 2. + h, src_h));
+            // 源盒中心 → 幽灵中心
+            assert!(approx(src_w / 2. - pad_x, w / 2.));
+            assert!(approx(src_h / 2. - pad_y, h / 2.));
+            // 幽灵边界对应的源盒点 → 幽灵四角
+            for (x, y) in [
+                (pad_x, pad_y),
+                (pad_x + w, pad_y),
+                (pad_x, pad_y + h),
+                (pad_x + w, pad_y + h),
+            ] {
+                let gx = x - pad_x;
+                let gy = y - pad_y;
+                assert!(
+                    approx(gx, 0.) || approx(gx, w),
+                    "边界点水平方向必须落在幽灵边缘：{gx} vs {w}"
+                );
+                assert!(
+                    approx(gy, 0.) || approx(gy, h),
+                    "边界点垂直方向必须落在幽灵边缘：{gy} vs {h}"
+                );
+            }
+        }
+    }
+
+    /// 文字幽灵按按压偏移贴光标：幽灵左上角 = 光标 + (16, 8)，全程恒定。
+    #[test]
+    fn pill_ghost_trails_cursor_by_constant_offset() {
+        assert_eq!(
+            drag_pill_pad(point(px(40.), px(80.))),
+            point(px(56.), px(88.))
+        );
+        assert_eq!(drag_pill_pad(point(px(0.), px(0.))), point(px(16.), px(8.)));
     }
 }

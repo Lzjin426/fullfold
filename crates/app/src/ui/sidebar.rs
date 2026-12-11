@@ -626,11 +626,12 @@ impl AppView {
                             cx.notify();
                         }))
                         // 3. 允许拖动文件夹自身调整父子层级
-                        .on_drag(drag_payload, move |d, _, _, cx| {
+                        .on_drag(drag_payload, move |d, offset, _, cx| {
                             cx.new(|_| DragGhost {
                                 label: d.name.clone(),
                                 icon: IconName::Folder,
                                 accent,
+                                pad: crate::drag_pill_pad(offset),
                             })
                         })
                         .drag_over::<DragFolder>(move |s, _, _, _| {

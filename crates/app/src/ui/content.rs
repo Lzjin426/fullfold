@@ -1098,12 +1098,26 @@ impl AppView {
         let meta_line = format!("{site} · {date_short}");
         let drag_payload = self.make_drag_payload(&id, &item.title);
         let accent = p.accent;
+        let cover_bg = item
+            .palette
+            .first()
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(p.subtle);
         let exit = self
             .card_exit
             .visual(&id, Instant::now())
             .unwrap_or(ExitVisual::NONE);
         let card_w = (self.avail_w * exit.scale).max(1.0);
         let exit_dx = (self.avail_w - card_w) * 0.5;
+
+        // 幽灵优先复用缩略图本体（与图库同一套），无缩略图才退回标题药丸。
+        let drag_thumb = thumb.clone();
+        let ghost_cache = self.image_cache.clone();
+        let ghost_bg = cover_bg;
+        let ghost_border = p.card_border;
+        let ghost_badge = p.badge;
+        let ghost_src_w = self.avail_w;
+        let ghost_src_h = card_h;
 
         let card_bg = if selected {
             alpha_mul(p.accent, if p.is_dark { 0.16 } else { 0.09 })
@@ -1151,20 +1165,35 @@ impl AppView {
                     this.on_tile_right_click(ix, ev.position, window, cx);
                 }),
             )
-            .on_drag(drag_payload, move |drag, _, _, cx| {
-                cx.new(|_| crate::DragGhost {
-                    label: drag.label.clone(),
-                    icon: IconName::BookOpen,
-                    accent,
-                })
+            .on_drag(drag_payload, move |drag, offset, _, cx| {
+                let ghost = if let Some(path) = drag_thumb.clone() {
+                    let (w, h, pad_x, pad_y) =
+                        crate::drag_ghost_geometry(ghost_src_w, ghost_src_h);
+                    crate::ItemDragGhost::Thumb(crate::DragThumbGhost {
+                        w,
+                        h,
+                        pad_x,
+                        pad_y,
+                        radius: 10.,
+                        thumb: Some(path),
+                        bg: ghost_bg,
+                        border: ghost_border,
+                        badge: ghost_badge,
+                        count: drag.ids.len(),
+                        image_cache: ghost_cache.clone(),
+                    })
+                } else {
+                    crate::ItemDragGhost::Pill(crate::DragGhost {
+                        label: drag.label.clone(),
+                        icon: IconName::BookOpen,
+                        accent,
+                        pad: crate::drag_pill_pad(offset),
+                    })
+                };
+                cx.new(move |_| ghost)
             });
 
         if show_thumb {
-            let base = item
-                .palette
-                .first()
-                .map(|c| hex_to_hsla(c))
-                .unwrap_or(p.subtle);
             let has_thumb = thumb.is_some();
             card = card.child(
                 div()
@@ -1172,7 +1201,7 @@ impl AppView {
                     .h(px(cover_h))
                     .flex_shrink_0()
                     // 仅占位色块需要底；缩略图就绪时去掉实底，避免圆角抗锯齿处渗出色边。
-                    .when(!has_thumb, |d| d.bg(base))
+                    .when(!has_thumb, |d| d.bg(cover_bg))
                     .rounded_t(px(inner_border_radius(10.0, 1.0)))
                     .overflow_hidden()
                     .children(thumb.map(|path| {
@@ -1265,6 +1294,12 @@ impl AppView {
         );
 
         card = card.child(body);
+        #[cfg(feature = "devtools")]
+        if ix == 0 {
+            card = card.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.clip_card_first.clone(),
+            ));
+        }
         div().w_full().pb(px(CLIP_CARD_GAP)).child(card)
     }
 
@@ -1519,11 +1554,12 @@ impl AppView {
             .cursor_pointer()
             .child(inner)
             .on_drag(drag_payload, move |d, _offset, _, cx| {
+                let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(drag_w, drag_h);
                 cx.new(|_| DragThumbGhost {
-                    w: drag_w * 0.9,
-                    h: drag_h * 0.9,
-                    pad_x: drag_w * 0.05,
-                    pad_y: drag_h * 0.05,
+                    w,
+                    h,
+                    pad_x,
+                    pad_y,
                     radius: 12.,
                     thumb: drag_thumb.clone(),
                     bg: drag_bg,
@@ -1676,13 +1712,13 @@ impl AppView {
                     .child(fmt_date_cn(item.added_at)),
             )
             .on_drag(drag_payload, move |d, _offset, _, cx| {
-                let s = 34.0;
-                let pad = 10.0 + s * 0.05;
+                let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(34., 34.);
                 cx.new(|_| DragThumbGhost {
-                    w: s * 0.9,
-                    h: s * 0.9,
-                    pad_x: pad,
-                    pad_y: 6.0 + s * 0.05,
+                    w,
+                    h,
+                    // 34px 缩略图在 46px 行内垂直居中（上下各 6），左内边距 10。
+                    pad_x: 10. + pad_x,
+                    pad_y: 6. + pad_y,
                     radius: 10.,
                     thumb: drag_thumb.clone(),
                     bg: drag_bg,
