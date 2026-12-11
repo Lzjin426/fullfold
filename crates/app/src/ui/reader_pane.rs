@@ -2208,11 +2208,9 @@ impl AppView {
         } else {
             self.content_w
         };
-        let inspector = if self.inspector_state.collapsed() {
-            0.0
-        } else {
-            self.inspector_spring.value.max(0.0)
-        };
+        // 与真实布局同源：信息栏宽度按弹簧当前值取（inspector.rs 以 spring.value 设宽）。
+        // 收起动画期间弹簧尚未归零，若按 collapsed() 立即取 0 会把面板估宽，正文短暂变窄。
+        let inspector = self.inspector_spring.value.max(0.0);
         let mut pane_w = crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector);
         if self
             .clip_reader
@@ -4212,20 +4210,22 @@ mod tests {
     #[::core::prelude::v1::test]
     fn reader_column_pads_preserve_centered_text_geometry() {
         // 面板宽于正文列：内边距吃掉两侧居中槽位后，排版宽度仍等于原先居中列。
-        for (pane, max_w) in [
-            (1400.0, 740.0),
-            (900.0, 620.0),
-            (1200.0, 880.0),
-            (781.0, 740.0),
+        // 覆盖紧凑档（side_pad=220）与居中槽位叠加的组合，防止两段逻辑脱钩。
+        for (pane, max_w, side_pad) in [
+            (1400.0, 740.0, 28.0),
+            (900.0, 620.0, 28.0),
+            (1200.0, 880.0, 28.0),
+            (781.0, 740.0, 28.0),
+            (760.0, 740.0, 220.0),
         ] {
-            let (l, r) = reader_column_pads(pane, max_w, 28.0);
+            let (l, r) = reader_column_pads(pane, max_w, side_pad);
             let text_w = pane - l - r;
             assert!(
-                (text_w - (max_w - 28.0 - 28.0)).abs() < 0.01,
-                "pane={pane} max_w={max_w} text_w={text_w}"
+                (text_w - (max_w - side_pad - 28.0)).abs() < 0.01,
+                "pane={pane} max_w={max_w} side_pad={side_pad} text_w={text_w}"
             );
             // 文字块与居中列位置一致：左内边距 = 居中偏移 + side_pad。
-            assert!((l - ((pane - max_w) * 0.5 + 28.0)).abs() < 0.01);
+            assert!((l - ((pane - max_w) * 0.5 + side_pad)).abs() < 0.01);
         }
         // 面板窄于正文列：不加槽位，回到原左右内边距，排版宽度随面板收缩。
         let (l, r) = reader_column_pads(600.0, 740.0, 220.0);
