@@ -213,6 +213,13 @@ function textWithBreaks(el: Element | null): string {
     .join('\n');
 }
 
+/** 本地时区的 `YYYY-MM-DD`：`今天` 与 `5月1日` 都不能用 UTC（凌晨会串成前一天）。 */
+function localDateString(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
+    date.getDate(),
+  ).padStart(2, '0')}`;
+}
+
 /** `2024-05-01 12:00` / `2024年5月1日` / `5月1日` / `今天 12:00` → `YYYY-MM-DD`。 */
 export function weiboDate(raw: string): string | null {
   const full = raw.match(/(\d{4})\s*(?:[-/.年])\s*(\d{1,2})\s*(?:[-/.月])\s*(\d{1,2})/);
@@ -232,20 +239,20 @@ export function weiboDate(raw: string): string | null {
       return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     }
   }
-  if (/今天/.test(raw)) return new Date().toISOString().slice(0, 10);
+  if (/今天/.test(raw)) return localDateString(new Date());
   return null;
 }
 
-/** 图集单图地址：src / data-src 里取真实地址并升级原图；头像与小图标返回 null。 */
+/** 图集单图地址：data-src / data-original / src 逐个跳过 data:/blob 占位；头像与小图标返回 null。 */
 export function weiboImageUrl(img: Element, base: string): string | null {
-  const raw = (
-    img.getAttribute('src') ||
-    img.getAttribute('data-src') ||
-    img.getAttribute('data-original') ||
-    ''
-  ).trim();
-  if (!raw || /^(data:|blob:)/i.test(raw)) return null;
-  const resolved = absoluteUrl(raw, base);
+  let resolved = '';
+  for (const attr of ['data-src', 'data-original', 'src']) {
+    const value = (img.getAttribute(attr) ?? '').trim();
+    if (!value || /^(data:|blob:)/i.test(value)) continue;
+    resolved = absoluteUrl(value, base);
+    if (resolved) break;
+  }
+  if (!resolved) return null;
   if (!isWeiboImageHost(resolved) || isWeiboAvatarUrl(resolved)) return null;
   const width = Number(img.getAttribute('width') ?? 0);
   const height = Number(img.getAttribute('height') ?? 0);

@@ -27,6 +27,7 @@ function mobileFixture(): string {
       <div class="m-img-box">
         <img src="https://wx1.sinaimg.cn/orj360/abc001.jpg">
         <img src="https://wx2.sinaimg.cn/mw690/abc002.jpg">
+        <img src="data:image/svg+xml;base64,AAAA" data-src="//wx2.sinaimg.cn/orj360/abc003.jpg" alt="懒加载图">
         <img src="https://tva1.sinaimg.cn/crop.0.0.180.180.180/avatar.jpg">
       </div>
       <div class="m-detail-ft">赞 转发 评论</div>
@@ -92,6 +93,7 @@ describe('微博适配', () => {
     expect(post?.images).toEqual([
       'https://wx1.sinaimg.cn/orj/abc001.jpg',
       'https://wx2.sinaimg.cn/orj/abc002.jpg',
+      'https://wx2.sinaimg.cn/orj/abc003.jpg',
     ]);
 
     const result = await weiboSiteAdapter.extractArticle(document, window, MOBILE_URL, {});
@@ -99,19 +101,23 @@ describe('微博适配', () => {
     if (!result.ok) return;
     expect(result.article.markdown).toContain('https://wx1.sinaimg.cn/orj/abc001.jpg');
     expect(result.article.markdown).toContain('https://wx2.sinaimg.cn/orj/abc002.jpg');
+    // 懒加载图：src 是 data: 占位时要从 data-src 取真实地址（旧行为会整张丢失）
+    expect(result.article.markdown).toContain('https://wx2.sinaimg.cn/orj/abc003.jpg');
+    expect(result.article.markdown).not.toContain('data:image/svg');
     // 旧行为：缩略尺寸原样落盘；新行为必须拿到 orj 原图
     expect(result.article.markdown).not.toContain('orj360');
     expect(result.article.markdown).not.toContain('mw690');
     expect(result.article.markdown).not.toContain('avatar');
     expect(result.article.markdown).not.toContain('comment.jpg');
     expect(result.article.snapshotHtml).toContain('https://wx1.sinaimg.cn/orj/abc001.jpg');
+    expect(result.article.snapshotHtml).toContain('https://wx2.sinaimg.cn/orj/abc003.jpg');
     expect(result.article.snapshotHtml).not.toContain('m-detail-ft');
     expect(result.article.snapshotHtml).not.toContain('评论内容');
 
     const collected = await weiboSiteAdapter.collectImages?.(document, window, MOBILE_URL, {});
-    expect(collected?.images.map((img) => img.url)).toHaveLength(2);
+    expect(collected?.images.map((img) => img.url)).toHaveLength(3);
     const probe = weiboSiteAdapter.probe(document, MOBILE_URL);
-    expect(probe?.imageCountHint).toBe(2);
+    expect(probe?.imageCountHint).toBe(3);
   });
 
   it('视频帖维持文字：不抓封面、快照不留播放器', async () => {
@@ -153,7 +159,12 @@ describe('微博适配', () => {
   it('单图工具函数：日期/URL 清洗/非法来源', () => {
     expect(weiboDate('2024-05-01 12:00')).toBe('2024-05-01');
     expect(weiboDate('5月1日 12:00')).toMatch(/^\d{4}-05-01$/);
-    expect(weiboDate('今天 12:00')).toBe(new Date().toISOString().slice(0, 10));
+    // 「今天」必须记本地日期：UTC 换算会在凌晨把日期串成前一天。
+    const now = new Date();
+    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate(),
+    ).padStart(2, '0')}`;
+    expect(weiboDate('今天 12:00')).toBe(localToday);
     expect(weiboDate('昨天')).toBeNull();
     expect(cleanWeiboUrl(`${MOBILE_URL}?jumpfrom=weibocom&luicode=10000011`)).toBe(MOBILE_URL);
     document.body.innerHTML = mobileFixture();

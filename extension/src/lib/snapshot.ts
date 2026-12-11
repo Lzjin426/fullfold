@@ -10,6 +10,7 @@
  */
 
 import { upgradeImageUrl } from './imageFetch';
+import { isJunkImageUrl } from './imageJunk';
 import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
 import { SWEEP_OVERLAY_ATTR } from './snapshotSweep';
 import { isWechatUiAsset, sanitizeWechatSnapshot } from './sites/wechatSnapshot';
@@ -140,7 +141,10 @@ function noscriptSource(img: Element): string {
   }
   for (const candidate of inner) {
     const url = srcsetSource(candidate) || lazySource(candidate);
-    if (url && !PLACEHOLDER_SRC_RE.test(url)) return url;
+    if (!url || PLACEHOLDER_SRC_RE.test(url)) continue;
+    // 追踪像素常藏在 noscript 回退里（如 Meta Pixel 的 1×1），不能进快照下载清单。
+    if (isJunkImageUrl(url) || isTinyElement(candidate)) continue;
+    return url;
   }
   return '';
 }
@@ -735,13 +739,16 @@ export function buildSnapshotDocument(
 
   // `<noscript><img>` 回退里的真实地址也补进下载清单：正文占位图已按上面规则
   // 换成正图时通常是同一 URL（自动去重）；页面只在 noscript 里保留高清版时也能一并入库。
+  // noscript 回退里最常见的杂图是统计像素（Meta Pixel 等 1×1），一律剔除。
   for (const noscript of Array.from(clone.querySelectorAll('noscript'))) {
     if (!noscript.isConnected) continue;
     for (const inner of noscriptImages(noscript, clone)) {
+      if (isTinyElement(inner)) continue;
       const raw = srcsetSource(inner) || lazySource(inner);
       const resolved = raw ? absoluteUrl(raw, base) : null;
       const upgraded = resolved ? upgradeImageUrl(resolved) : null;
       if (!upgraded || upgraded.startsWith('data:') || skipImage(upgraded)) continue;
+      if (isJunkImageUrl(upgraded)) continue;
       extraImages.push(upgraded);
     }
   }

@@ -254,6 +254,19 @@ describe('高保真离线快照', () => {
     expect(snapshot.images).toContain('https://cdn.example.com/noscript-hi-res.jpg');
   });
 
+  it('noscript 回退里的统计像素不进快照下载清单', () => {
+    document.open();
+    document.write(`<html><body>
+      <article>
+        <img src="https://cdn.example.com/body.jpg">
+        <noscript>&lt;img height="1" width="1" src="https://www.facebook.com/tr?id=1"&gt;</noscript>
+      </article>
+    </body></html>`);
+    document.close();
+    const snapshot = buildSnapshotDocument(document, 'https://example.com/post');
+    expect(snapshot.images).toEqual(['https://cdn.example.com/body.jpg']);
+  });
+
   it('srcset 候选仍优先于 noscript 回退，不回退既有优先级', () => {
     document.open();
     document.write(`<html><body>

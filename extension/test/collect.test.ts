@@ -140,6 +140,17 @@ describe('collectPageImages', () => {
     expect(urls).toContain(resolveUrl('/original-src.jpg'));
   });
 
+  it('noscript 回退里的统计像素（Meta Pixel 1×1 / 统计域名）不会进收图结果', async () => {
+    document.body.innerHTML = `
+      <img src="https://cdn.example.com/real.jpg" alt="正文图">
+      <noscript><img height="1" width="1" src="https://www.facebook.com/tr?id=123&amp;ev=PageView"></noscript>
+      <noscript><img src="https://www.googletagmanager.com/collect?x=1"></noscript>`;
+    const result = await collectPageImages({ scroll: false });
+    expect(result.images.map((img) => img.url)).toEqual([
+      'https://cdn.example.com/real.jpg',
+    ]);
+  });
+
   it('已有 srcset 优先级不回退：srcset 最大候选仍压过 data-* 候选', async () => {
     document.body.innerHTML = `
       <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw="

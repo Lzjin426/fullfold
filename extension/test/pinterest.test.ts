@@ -98,9 +98,13 @@ describe('Pinterest 适配', () => {
     expect(content?.title).toBe('北欧风客厅灵感');
     expect(content?.description).toBe('暖色木质与浅灰布艺的组合。');
     expect(content?.author).toBe('Alice');
-    expect(content?.images[0]).toBe('https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg');
+    expect(content?.images).toEqual([
+      'https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg',
+      'https://i.pinimg.com/originals/aa/bb/cc/og-image.jpg',
+    ]);
     expect(content?.images).not.toContain('https://i.pinimg.com/originals/aa/bb/cc/avatar.jpg');
-    expect(content?.images.every((url) => !url.includes('75x75'))).toBe(true);
+    // 相关推荐里的 pin 不是当前图：主图容器与 og:image 命中后不再整页兜底扫描
+    expect(content?.images.some((url) => url.includes('related.jpg'))).toBe(false);
 
     const result = await pinterestSiteAdapter.extractArticle(document, window, PIN_URL, {});
     expect(result.ok).toBe(true);
@@ -109,10 +113,12 @@ describe('Pinterest 适配', () => {
     expect(result.article.markdown).toContain('暖色木质与浅灰布艺的组合。');
     // 旧行为：236x 缩略图直接入库；新行为必须升级 originals
     expect(result.article.markdown).not.toContain('236x');
+    expect(result.article.markdown).not.toContain('related.jpg');
     expect(result.article.snapshotHtml).toContain(
       'https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg',
     );
     expect(result.article.snapshotHtml).not.toContain('avatar.jpg');
+    expect(result.article.snapshotHtml).not.toContain('related.jpg');
   });
 
   it('图板页：按网格顺序收齐 pin 原图并去重', async () => {

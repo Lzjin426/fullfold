@@ -178,7 +178,8 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
     if (url && !images.includes(url)) images.push(url);
   };
   if (kind === 'pin') {
-    // 主图容器优先，其次 og:image，最后整页扫描。
+    // 主图容器优先，其次 og:image；两处都拿不到时才整页兜底扫描，
+    // 避免把相关推荐/更多灵感里的无关 pin 一起收进视觉库。
     for (const img of Array.from(
       doc.querySelectorAll(
         '[data-testid="pin-closeup-image"] img, [data-testid="closeup-image"] img, [data-testid="pin-closeup"] img',
@@ -194,7 +195,9 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
         if (!images.includes(upgraded)) images.push(upgraded);
       }
     }
-    for (const img of Array.from(doc.querySelectorAll('img'))) pushImage(img);
+    if (images.length === 0) {
+      for (const img of Array.from(doc.querySelectorAll('img'))) pushImage(img);
+    }
   } else {
     const grid = Array.from(
       doc.querySelectorAll(

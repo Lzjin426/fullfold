@@ -133,8 +133,8 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     return text.slice(0, 500);
   };
 
-  // 必须与 lib/lazyAttrs.ts 的 LAZY_IMAGE_ATTRS 保持一致（本函数会被序列化注入页面，
-  // 不能用模块作用域常量，只能在函数体内内联一份）。
+  // 必须与 lib/lazyAttrs.ts 的 LAZY_IMAGE_ATTRS、lib/imageJunk.ts 的追踪像素规则
+  // 保持一致（本函数会被序列化注入页面，只能在函数体内内联）。
   const LAZY_ATTRS = [
     'data-src',
     'data-actualsrc',
@@ -147,6 +147,12 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     'data-full-src',
     'data-hi-res-src',
   ];
+  const TRACKING_HOST_RE =
+    /(?:^|\/\/|\.)(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|connect\.facebook\.net|facebook\.com\/tr|bat\.bing\.com|px\.ads\.linkedin\.com|ct\.pinterest\.com|analytics\.tiktok\.com|sc-static\.net|pixel\.wp\.com|stats\.wp\.com|hm\.baidu\.com|s\.go-mpulse\.net)\b/i;
+  const TRACKING_PATH_RE =
+    /\/(?:1x1|spacer|beacon|transparent|tracking|pixel)[^/]*\.(?:gif|png|jpe?g|webp|avif)(?:[?#]|$)/i;
+
+  const isJunk = (url: string): boolean => TRACKING_HOST_RE.test(url) || TRACKING_PATH_RE.test(url);
 
   const adopt = (img: Element): void => {
     const image = img as HTMLImageElement;
@@ -155,6 +161,10 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     const height = Math.round(image.naturalHeight || rect.height || 0);
     // 过滤 1×1 跟踪像素
     if (width > 0 && height > 0 && width <= 2 && height <= 2) return;
+    // noscript 里的回退图在分离文档中拿不到渲染尺寸：按声明尺寸再拦一次 1×1 像素。
+    const attrW = parseInt(img.getAttribute('width') ?? '', 10);
+    const attrH = parseInt(img.getAttribute('height') ?? '', 10);
+    if (attrW > 0 && attrH > 0 && attrW <= 2 && attrH <= 2) return;
 
     let best = largestFromSrcset(img.getAttribute('srcset'));
     const picture = img.closest('picture');
@@ -177,7 +187,7 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     else if (!current && dataSrc) chosen = dataSrc;
     else chosen = current || dataSrc;
 
-    if (!chosen) return;
+    if (!chosen || isJunk(chosen)) return;
     add(chosen, (image.alt || '').trim(), captionOf(img), width, height);
   };
 
