@@ -107,7 +107,7 @@ python scripts/check.py --skip-extension  # 纯 Rust 改动，跳过扩展测试
 
 启用钩子（推荐）：`git config core.hooksPath scripts/hooks`；关闭：`git config --unset core.hooksPath`。
 
-### 3.1 日常验证与提交前门禁
+### 3.1 日常验证与发版前门禁
 
 日常改一个模块时，验证只针对改动范围，不必每次都跑全套：
 
@@ -117,7 +117,7 @@ cargo test -p fullfold-app reader_pane::          # 只跑相关模块的测试
 cargo check -p fullfold-core                      # 只要类型通过，可以更省
 ```
 
-合并与推送前，必须跑一次完整门禁，不得用 `--fast`、`--skip-extension` 或只跑相关测试代替：
+日常提交与推送按改动范围验证即可，不要求跑完整门禁，也不盯 CI。完整的 `python scripts/check.py` 与三端（Windows / macOS / Linux）验证只在发版前做，且不得用 `--fast`、`--skip-extension` 或只跑相关测试代替：
 
 ```sh
 python scripts/check.py
