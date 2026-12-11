@@ -1245,9 +1245,11 @@ impl AppView {
         let state = self.update_state.clone();
         let check_hover = self.hover_value("set:upd:check");
         let dl_hover = self.hover_value("set:upd:download");
+        let retry_hover = self.hover_value("set:upd:retry");
         let reveal_hover = self.hover_value("set:upd:reveal");
         let whatsnew_hover = self.hover_value("set:upd:whatsnew");
         let busy = state.is_busy();
+        let install_failed = matches!(state, UpdateState::InstallFailed { .. });
 
         let green = if p.is_dark {
             hsla(142. / 360., 0.55, 0.56, 1.)
@@ -1325,17 +1327,19 @@ impl AppView {
             UpdateState::Ready { .. } | UpdateState::InstallFailed { .. }
         );
 
-        let small_button = |id: &'static str, label: &str, hover: f32, primary: bool| {
+        let small_button = |id: &'static str, label: &str, hover: f32, primary: bool, enabled: bool| {
             let kind = if primary {
                 TextButtonKind::Primary
             } else {
                 TextButtonKind::Secondary
             };
-            text_button(&p, id, kind, hover)
+            text_button(&p, id, kind, if enabled { hover } else { 0. })
                 .h(px(28.))
                 .px(px(11.))
                 .text_size(px(12.))
-                .cursor_pointer()
+                .when(enabled, |d| d.cursor_pointer())
+                // 禁用态：降为三级文字色、不响应悬停，避免「看起来还能点」。
+                .when(!enabled, |d| d.text_color(p.text_tertiary))
                 .child(label.to_string())
         };
 
@@ -1570,17 +1574,19 @@ impl AppView {
                                         },
                                         check_hover,
                                         false,
+                                        !busy,
                                     )
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target(
-                                            "set:upd:check",
-                                            if *h { 1. } else { 0. },
-                                        );
-                                        cx.notify();
-                                    }))
+                                    // 忙碌时连悬停反馈一起停掉：禁用按钮不能看起来还能点。
                                     .when(!busy, |d| {
-                                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.check_updates(true, cx);
+                                        d.on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                            this.set_hover_target(
+                                                "set:upd:check",
+                                                if *h { 1. } else { 0. },
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.check_updates(true, false, cx);
                                         }))
                                     }),
                                 )
@@ -1591,6 +1597,7 @@ impl AppView {
                                         "set:upd:download",
                                         "下载更新",
                                         dl_hover,
+                                        true,
                                         true,
                                     )
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -1605,12 +1612,34 @@ impl AppView {
                                     })),
                                 )
                             })
+                            .when(install_failed, |d| {
+                                d.child(
+                                    small_button(
+                                        "set:upd:retry",
+                                        "重试安装",
+                                        retry_hover,
+                                        true,
+                                        true,
+                                    )
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "set:upd:retry",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.retry_update_install(cx);
+                                    })),
+                                )
+                            })
                             .when(revealable, |d| {
                                 d.child(
                                     small_button(
                                         "set:upd:reveal",
                                         "打开安装包位置",
                                         reveal_hover,
+                                        !install_failed,
                                         true,
                                     )
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {

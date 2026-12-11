@@ -571,6 +571,14 @@ fn auto_check_due_at(last_checked_at: Option<u64>, now: u64) -> bool {
     }
 }
 
+/// 自动下载是否应当启动（纯函数，便于单测）：
+/// - 用户显式「重试安装」时永远允许（即使当前形态只能手动安装，也下载后落到 Ready 兜底）；
+/// - 当前运行形态不支持自动静默安装（便携版 / Linux 等）时，自动路径不再下载整包；
+/// - 该版本已失败过或已下载待手动安装时，自动路径不重复下载。
+pub fn auto_download_allowed(can_auto_install: bool, same_blocked_version: bool, force: bool) -> bool {
+    force || (can_auto_install && !same_blocked_version)
+}
+
 /// 下载缓存目录（系统临时目录下的 `fullfold-updates`，不写入用户设置目录）。
 pub fn download_dir() -> PathBuf {
     std::env::temp_dir().join("fullfold-updates")
@@ -1225,6 +1233,20 @@ mod tests {
         assert!(!exceeds_download_cap(MAX_DOWNLOAD_BYTES));
         assert!(exceeds_download_cap(MAX_DOWNLOAD_BYTES + 1));
         assert!(exceeds_download_cap(u64::MAX));
+    }
+
+    #[test]
+    fn auto_download_gating_respects_plan_and_blocked_version() {
+        // 可自动安装且版本未被记录拦截：自动下载。
+        assert!(auto_download_allowed(true, false, false));
+        // 便携版 / Linux 等不可自动安装：自动路径不下整包。
+        assert!(!auto_download_allowed(false, false, false));
+        // 同版本失败过 / 已下载待手动：自动路径不重复下载（新版本会清掉记录）。
+        assert!(!auto_download_allowed(true, true, false));
+        assert!(!auto_download_allowed(false, true, false));
+        // 用户显式「重试安装」：始终允许。
+        assert!(auto_download_allowed(false, true, true));
+        assert!(auto_download_allowed(true, true, true));
     }
 
     #[test]

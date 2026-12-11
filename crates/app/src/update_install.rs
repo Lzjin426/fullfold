@@ -20,6 +20,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde_json::Value;
+
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt as _;
 
@@ -112,6 +114,150 @@ pub fn clear_pending() {
     }
 }
 
+// ---------- 安装结果持久化（失败 / 已下载待手动安装） ----------
+
+/// 一次自动安装失败（落盘，跨会话展示原因并阻止同版本自动重试）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedInstall {
+    pub version: String,
+    pub installer: PathBuf,
+    /// Unix 时间戳（秒）。
+    pub at: u64,
+    pub reason: String,
+}
+
+/// 已校验但当前形态不能自动安装的安装包（落盘，避免每次启动重复下载整包）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadyInstall {
+    pub version: String,
+    pub installer: PathBuf,
+}
+
+/// `update-install-state.json` 的两个互斥记录。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallOutcomeState {
+    pub failed: Option<FailedInstall>,
+    pub ready: Option<ReadyInstall>,
+}
+
+impl InstallOutcomeState {
+    pub fn to_json(&self) -> String {
+        let failed = self.failed.as_ref().map(|f| {
+            serde_json::json!({
+                "version": f.version,
+                "installer": f.installer.to_string_lossy(),
+                "at": f.at,
+                "reason": f.reason,
+            })
+        });
+        let ready = self.ready.as_ref().map(|r| {
+            serde_json::json!({
+                "version": r.version,
+                "installer": r.installer.to_string_lossy(),
+            })
+        });
+        serde_json::json!({ "failed": failed, "ready": ready }).to_string()
+    }
+
+    pub fn from_json(text: &str) -> Self {
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            return Self::default();
+        };
+        let string_of = |v: &Value, key: &str| {
+            v.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let failed = value.get("failed").and_then(|v| {
+            let version = string_of(v, "version")?;
+            let installer = string_of(v, "installer")?;
+            let reason = v
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_default();
+            Some(FailedInstall {
+                version,
+                installer: PathBuf::from(installer),
+                at: v.get("at").and_then(Value::as_u64).unwrap_or(0),
+                reason,
+            })
+        });
+        let ready = value.get("ready").and_then(|v| {
+            let version = string_of(v, "version")?;
+            let installer = string_of(v, "installer")?;
+            Some(ReadyInstall {
+                version,
+                installer: PathBuf::from(installer),
+            })
+        });
+        Self { failed, ready }
+    }
+}
+
+pub fn install_state_path() -> Option<PathBuf> {
+    Some(settings::config_dir()?.join("update-install-state.json"))
+}
+
+/// 读取落盘的安装结果；文件缺失或损坏时返回空记录。
+pub fn load_install_state() -> InstallOutcomeState {
+    install_state_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .map(|text| InstallOutcomeState::from_json(&text))
+        .unwrap_or_default()
+}
+
+fn save_install_state(state: &InstallOutcomeState) {
+    let Some(path) = install_state_path() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        if fs::create_dir_all(dir).is_err() {
+            return;
+        }
+    }
+    let temp = path.with_extension("json.tmp");
+    let result = fs::write(&temp, state.to_json()).and_then(|_| fs::rename(&temp, &path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+}
+
+/// 记录一次自动安装失败（覆盖旧的待手动安装记录）。
+pub fn record_install_failure(version: &str, installer: &Path, reason: &str) {
+    let state = InstallOutcomeState {
+        failed: Some(FailedInstall {
+            version: version.to_string(),
+            installer: installer.to_path_buf(),
+            at: update::now_secs(),
+            reason: reason.to_string(),
+        }),
+        ready: None,
+    };
+    save_install_state(&state);
+}
+
+/// 记录「已下载且校验通过，但当前形态需要手动安装」。
+pub fn record_ready_install(version: &str, installer: &Path) {
+    let state = InstallOutcomeState {
+        failed: None,
+        ready: Some(ReadyInstall {
+            version: version.to_string(),
+            installer: installer.to_path_buf(),
+        }),
+    };
+    save_install_state(&state);
+}
+
+/// 清空失败 / 待手动安装记录（安装真正开始、成功或发现更新版本时调用）。
+pub fn clear_install_state() {
+    if let Some(path) = install_state_path() {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// 安装器 / macOS 安装线程写回成功结果。
 pub fn write_result_ok() -> Result<(), String> {
     write_result("ok")
@@ -154,11 +300,21 @@ pub fn classify_pending(pending: PendingUpdate, result: Option<&str>) -> Pending
     }
 }
 
-/// 把结果文件里的 `failed exit=N` 翻译成用户能理解的原因。
+/// 把结果文件里的失败信息翻译成用户能理解的原因。
 pub fn failure_message(result: Option<&str>) -> String {
-    let code = result
-        .map(str::trim)
-        .and_then(|raw| raw.strip_prefix("failed exit="))
+    let Some(raw) = result.map(str::trim) else {
+        return "安装没有完成（可能被系统拦截、文件被占用或安装包已失效）".to_string();
+    };
+    // 助手启动安装器失败时携带的原始系统错误必须透出，否则用户只能看到泛化文案。
+    if let Some(detail) = raw.strip_prefix("failed spawn:") {
+        let detail = detail.trim();
+        if detail.is_empty() {
+            return "无法启动安装程序（可能被系统拦截）".to_string();
+        }
+        return format!("无法启动安装程序：{detail}");
+    }
+    let code = raw
+        .strip_prefix("failed exit=")
         .and_then(|raw| raw.parse::<i32>().ok());
     match code {
         Some(code) => format!("安装程序返回错误（代码 {code}），可能被系统拦截或文件被占用"),
@@ -786,9 +942,48 @@ mod tests {
             }
             other => panic!("应为安装失败：{other:?}"),
         }
+        // 启动安装器失败：必须把原始系统错误透出，而不是只剩泛化文案。
         assert_eq!(
             failure_message(Some("failed spawn: access denied")),
-            "安装没有完成（可能被系统拦截、文件被占用或安装包已失效）"
+            "无法启动安装程序：access denied"
+        );
+        assert_eq!(
+            failure_message(Some("failed spawn:")),
+            "无法启动安装程序（可能被系统拦截）"
+        );
+    }
+
+    #[test]
+    fn install_outcome_state_roundtrips_and_blocks_versions() {
+        let state = InstallOutcomeState {
+            failed: Some(FailedInstall {
+                version: "0.0.4".to_string(),
+                installer: PathBuf::from("C:/Users/alice/AppData/Local/Temp/fullfold-updates/Fullfold-v0.0.4-windows-x64-setup.exe"),
+                at: 1_800_000_000,
+                reason: "无法启动安装程序：access denied".to_string(),
+            }),
+            ready: None,
+        };
+        let parsed = InstallOutcomeState::from_json(&state.to_json());
+        assert_eq!(parsed, state);
+        assert_eq!(parsed.failed.as_ref().map(|f| f.version.as_str()), Some("0.0.4"));
+        // 损坏文件按空记录处理，不阻塞启动。
+        assert_eq!(InstallOutcomeState::from_json("not json"), InstallOutcomeState::default());
+        assert!(InstallOutcomeState::default().failed.is_none());
+
+        let ready = InstallOutcomeState {
+            failed: None,
+            ready: Some(ReadyInstall {
+                version: "0.0.5".to_string(),
+                installer: PathBuf::from("C:/Users/alice/AppData/Local/Temp/fullfold-updates/Fullfold-v0.0.5-windows-x64.zip"),
+            }),
+        };
+        assert_eq!(InstallOutcomeState::from_json(&ready.to_json()), ready);
+        assert_eq!(ready.ready.as_ref().map(|r| r.version.as_str()), Some("0.0.5"));
+        // 缺字段 / 空版本视为无效记录。
+        assert_eq!(
+            InstallOutcomeState::from_json(r#"{"failed":{"version":"  ","installer":"x"}}"#),
+            InstallOutcomeState::default()
         );
     }
 
