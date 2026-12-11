@@ -87,7 +87,7 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
         space: SpaceTag::All,
         items: &[
             ShortcutItem {
-                label: "切到剪藏 / 图库",
+                label: "切到剪藏 / 图像",
                 keys: &[Key::Mod, k("1")],
                 alt: &[Key::Mod, k("2")],
             },
@@ -155,7 +155,7 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
         ],
     },
     ShortcutGroup {
-        title: "图库与预览",
+        title: "图像与预览",
         space: SpaceTag::Gallery,
         items: &[
             ShortcutItem {
@@ -189,7 +189,7 @@ pub(crate) const GROUPS: &[ShortcutGroup] = &[
                 alt: &[],
             },
             ShortcutItem {
-                label: "图库卡片缩放 / 重置",
+                label: "图像卡片缩放 / 重置",
                 keys: &[Key::Mod, k("+")],
                 alt: &[Key::Mod, k("0")],
             },

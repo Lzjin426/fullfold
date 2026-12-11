@@ -1101,7 +1101,7 @@ impl AppView {
                             .gap(px(3.));
                         for (label, sp, id) in [
                             ("剪藏", AppSpace::Clips, "set:space:clips"),
-                            ("图库", AppSpace::Gallery, "set:space:gallery"),
+                            ("图像", AppSpace::Gallery, "set:space:gallery"),
                         ] {
                             let active = current_space == sp;
                             seg = seg.child(

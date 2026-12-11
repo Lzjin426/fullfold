@@ -341,7 +341,7 @@ impl AppView {
                                 } else {
                                     crate::palette::sidebar_muted_text(&p)
                                 })
-                                .child("图库"),
+                                .child("图像"),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.set_space(AppSpace::Gallery, window, cx);
