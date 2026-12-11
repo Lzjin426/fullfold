@@ -9,7 +9,7 @@ use crate::api::{Folder, ItemKind};
 use crate::bg::Job;
 use crate::motion::overlay_frame;
 use crate::palette::{
-    FOLDER_COLORS, alpha_mul, folder_color, hex_to_hsla, inner_border_radius, mix, RADIUS_DIALOG,
+    FOLDER_COLORS, alpha_mul, hex_to_hsla, inner_border_radius, mix, RADIUS_DIALOG,
 };
 use crate::ui::dialog::{dialog_meta, dialog_validate_for_state, DialogValidation};
 use crate::ui::detail_view::zoom_label;
@@ -1077,7 +1077,7 @@ impl AppView {
                         for (fid, fname, depth) in tree {
                             let key = format!("ctx:mv:{fid}");
                             let hover = self.hover_value(&key);
-                            let tint = folder_color(&fid);
+                            let tint = crate::folder_tint_for(&folders, &fid);
                             let ids_mv = sel_ids.clone();
                             rows.push(
                                 h_flex()

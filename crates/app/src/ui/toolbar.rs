@@ -5,7 +5,7 @@
 //! - 中间视图标题点击平滑滚回顶部（不再反直觉跳回全部）。
 
 use crate::fake::fmt_num;
-use crate::palette::{alpha_mul, folder_color, transparent};
+use crate::palette::{alpha_mul, transparent};
 use crate::ui::widgets::*;
 use crate::{AppSpace, AppView, NavSel, PopupKind};
 use gpui_kit::assets::IconName;
@@ -193,7 +193,7 @@ impl AppView {
                 NavSel::Uncategorized => (IconName::Folder, p.text_secondary),
                 NavSel::Untagged => (IconName::Tag, p.text_secondary),
                 NavSel::Tag(_) => (IconName::Hash, p.accent),
-                NavSel::Folder(id) => (IconName::Folder, folder_color(id)),
+                NavSel::Folder(id) => (IconName::Folder, crate::folder_tint_for(&self.folders, id)),
                 NavSel::Trash => (IconName::Trash, p.text_secondary),
             };
             let total_label = if matches!(self.nav, NavSel::Inbox | NavSel::Archived) {

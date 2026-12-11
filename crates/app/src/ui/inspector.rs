@@ -12,7 +12,7 @@ use crate::api::{Folder, ItemStatus, Patch};
 use crate::bg::Job;
 use crate::fake::{fmt_datetime_cn, fmt_num, fmt_size};
 use crate::motion::Spring;
-use crate::palette::{alpha_mul, folder_color, hex_to_hsla, mix, transparent};
+use crate::palette::{alpha_mul, hex_to_hsla, mix, transparent};
 use crate::ui::menu::list_natural_height;
 use crate::ui::widgets::*;
 use crate::{AppView, DialogKind, DialogState, EditField, EditInput, Editing, NavSel};
@@ -1221,7 +1221,7 @@ impl AppView {
             let rm_key = format!("pill:folder:rm:{fid}");
             let hover = self.hover_value(&key);
             let rm_hover = self.hover_value(&rm_key);
-            let tint = folder_color(fid);
+            let tint = crate::folder_tint_for(&self.folders, fid);
             row = row.child(
                 h_flex()
                     .id(key.clone())
@@ -1353,7 +1353,7 @@ impl AppView {
                 let key = format!("pick:folder:{fid}");
                 let hover = self.hover_value(&key);
                 let checked = current.contains(&fid);
-                let tint = folder_color(&fid);
+                let tint = crate::folder_tint_for(&folders, &fid);
                 let p2 = self.palette;
                 let pad_left = 6.0 + depth as f32 * 14.0;
                 list = list.child(

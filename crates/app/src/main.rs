@@ -148,6 +148,15 @@ fn folder_resync_job_after_failure(what: &str, scope: ScopeFilter) -> Option<Job
     (what == "set_folder_color").then_some(Job::Folders(Some(scope)))
 }
 
+/// 文件夹图标色：优先自定义色，找不到文件夹时按 id 哈希回退。
+fn folder_tint_for(folders: &[Folder], id: &str) -> Hsla {
+    folders
+        .iter()
+        .find(|f| f.id == id)
+        .map(|f| crate::palette::folder_tint(f.color.as_deref(), id))
+        .unwrap_or_else(|| crate::palette::folder_tint(None, id))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewMode {
     Waterfall,
@@ -7003,5 +7012,44 @@ mod folder_color_tests {
             "其它失败操作没有乐观值，不该重拉文件夹"
         );
         assert!(folder_resync_job_after_failure("trash", ScopeFilter::Clips).is_none());
+    }
+
+    #[test]
+    fn folder_tint_for_uses_custom_color_and_hash_fallback() {
+        use crate::palette::{folder_color, hex_to_hsla};
+        use gpui_kit::Hsla;
+
+        fn folder(id: &str, color: Option<&str>) -> super::Folder {
+            super::Folder {
+                id: id.to_string(),
+                name: id.to_string(),
+                parent: None,
+                color: color.map(str::to_string),
+                item_count: 0,
+            }
+        }
+        fn assert_same(actual: Hsla, expected: Hsla) {
+            assert_eq!(
+                (actual.h, actual.s, actual.l, actual.a),
+                (expected.h, expected.s, expected.l, expected.a)
+            );
+        }
+
+        let folders = [
+            folder("fld_custom", Some("#3B82F6")),
+            folder("fld_plain", None),
+        ];
+        assert_same(
+            super::folder_tint_for(&folders, "fld_custom"),
+            hex_to_hsla("#3B82F6"),
+        );
+        assert_same(
+            super::folder_tint_for(&folders, "fld_missing"),
+            folder_color("fld_missing"),
+        );
+        assert_same(
+            super::folder_tint_for(&folders, "fld_plain"),
+            folder_color("fld_plain"),
+        );
     }
 }
