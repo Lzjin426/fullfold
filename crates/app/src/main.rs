@@ -5546,6 +5546,19 @@ impl AppView {
             return;
         }
 
+        // 0.45 阅读目录展开时，Esc 先收起目录，不穿透到阅读区与划词选择。
+        if key == "escape" {
+            if let Some(clip) = &mut self.clip_reader {
+                if clip.toc_open() {
+                    clip.toc_pinned = false;
+                    clip.toc_hovered = false;
+                    clip.toc_dismissed = true;
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         // 5.4 剪藏阅读区：Shift+E 打开分享 / 导出菜单（E 已统一给「归档 / 取消归档」）。
         if mods.shift && !cmd && !mods.alt && key == "e" && self.space == AppSpace::Clips {
             if self.clip_reader.is_some() {

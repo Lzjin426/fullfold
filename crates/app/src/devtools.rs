@@ -67,6 +67,8 @@ pub(crate) struct RectSlots {
 
     /// 阅读区浮动目录面板整体。
     pub toc_panel: RectSlot,
+    /// 左缘刻度条（收起态）。
+    pub toc_rail: RectSlot,
     /// 浮动目录第一条标题行（用于真实点击跳转）。
     pub toc_first_item: RectSlot,
     /// 图库第一张卡片（用于真实拖拽框选）。
@@ -638,8 +640,10 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "marquee_active": app.marquee.as_ref().map(|m| m.active).unwrap_or(false),
         "toc_len": clip.map(|c| c.toc.len()).unwrap_or(0),
         "toc_current": clip.and_then(|c| c.toc_current),
-        "toc_flyout": clip.map(|c| c.toc_flyout).unwrap_or(false),
-        "toc_dock_collapsed": clip.map(|c| c.toc_dock_collapsed).unwrap_or(false),
+        "toc_open": clip.map(|c| c.toc_open()).unwrap_or(false),
+        "toc_pinned": clip.map(|c| c.toc_pinned).unwrap_or(false),
+        "toc_hovered": clip.map(|c| c.toc_hovered).unwrap_or(false),
+        "toc_dismissed": clip.map(|c| c.toc_dismissed).unwrap_or(false),
         "toc_scroll_start": app.dev_toc_scroll_start,
         "toc_blocks": clip.map(|c| c.toc.iter().map(|e| e.block_ix).collect::<Vec<_>>()),
         "overlay": overlay.map(|o| match o.mode {
@@ -698,6 +702,7 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "inspector_palette": rect_json(&rects.inspector_palette),
 
             "toc_panel": rect_json(&rects.toc_panel),
+            "toc_rail": rect_json(&rects.toc_rail),
             "toc_first_item": rect_json(&rects.toc_first_item),
             "gallery_tile_first": rect_json(&rects.gallery_tile_first),
             "clip_card_first": rect_json(&rects.clip_card_first),
