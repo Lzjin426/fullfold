@@ -103,25 +103,20 @@ impl AppView {
     fn insp_action_btn(&self, key: &str, icon: IconName, label: &str, danger: bool) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover_value(key);
-        let bg = if danger {
-            mix(alpha_mul(p.danger, 0.10), alpha_mul(p.danger, 0.18), hover)
+        let kind = if danger {
+            TextButtonKind::DangerSoft
         } else {
-            mix(p.subtle, p.hover, hover)
+            TextButtonKind::Secondary
         };
-        let fg = if danger { p.danger } else { p.text_secondary };
-        h_flex()
-            .id(key.to_string())
+        let (_, fg, _) = text_button_style(&p, kind, hover);
+        text_button(&p, key, kind, hover)
             .flex_1()
             .h(px(28.))
             .px(px(6.))
             .gap(px(4.))
-            .rounded(px(8.))
-            .bg(bg)
-            .items_center()
-            .justify_center()
             .cursor_pointer()
             .child(icon_el(icon, 13., fg))
-            .child(div().text_size(px(11.5)).text_color(fg).child(label.to_string()))
+            .child(div().text_size(px(12.)).child(label.to_string()))
     }
 
     pub fn render_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {

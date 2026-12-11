@@ -9,7 +9,9 @@
 //! 不写“暂无数据”，收件箱清空/回收站为空这类“已完成”场景不放按钮、不用强调色。
 
 use crate::palette::{alpha_mul, mix, Palette};
-use crate::ui::widgets::icon_el;
+use crate::ui::widgets::{
+    icon_el, text_button, text_button_style, TextButtonKind,
+};
 use crate::{AppSpace, AppView, NavSel};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -415,26 +417,17 @@ fn primary_button(
     hover: f32,
     cx: &mut Context<AppView>,
 ) -> Stateful<Div> {
-    let pressed = 1.0 - 0.08 * hover;
     let import = spec.primary_imports;
     let connect = spec.primary_connect;
-    div()
-        .id("empty:primary")
+    let (_, fg, _) = text_button_style(p, TextButtonKind::Primary, hover);
+    text_button(p, "empty:primary", TextButtonKind::Primary, hover)
         .h(px(if spec.size == EmptyStateSize::Card {
             28.
         } else {
             32.
         }))
         .px(px(14.))
-        .rounded(px(16.))
-        .bg(alpha_mul(p.accent, pressed))
-        .flex()
-        .items_center()
-        .gap(px(6.))
         .cursor_pointer()
-        .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(white())
         .child(icon_el(
             if import {
                 IconName::Plus
@@ -444,7 +437,7 @@ fn primary_button(
                 IconName::Inbox
             },
             13.,
-            white(),
+            fg,
         ))
         .child(label)
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -499,28 +492,14 @@ fn secondary_button(
     hover: f32,
     cx: &mut Context<AppView>,
 ) -> Stateful<Div> {
-    div()
-        .id("empty:secondary")
+    text_button(p, "empty:secondary", TextButtonKind::Secondary, hover)
         .h(px(if spec.size == EmptyStateSize::Card {
             28.
         } else {
             32.
         }))
         .px(px(13.))
-        .rounded(px(16.))
-        .bg(if hover > 0.001 {
-            alpha_mul(p.hover, 0.35 + hover * 0.65)
-        } else {
-            alpha_mul(p.hover, 0.35)
-        })
-        .border_1()
-        .border_color(alpha_mul(p.border, 0.9))
-        .flex()
-        .items_center()
-        .gap(px(6.))
         .cursor_pointer()
-        .text_size(px(12.5))
-        .text_color(p.text_secondary)
         .child(label)
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("empty:secondary", if *h { 1. } else { 0. });

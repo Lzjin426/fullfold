@@ -383,7 +383,7 @@ impl AppView {
                 div()
                     .px(px(6.))
                     .py(px(1.))
-                    .rounded(px(999.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(p.accent_soft)
                     .text_size(px(10.))
                     .font_weight(FontWeight::MEDIUM)

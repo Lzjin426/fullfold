@@ -18,8 +18,7 @@ use gpui_kit::*;
 use crate::api::{ItemId, ItemKind};
 use crate::bg::Job;
 use crate::palette::{
-    alpha_mul, mix, Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG,
-    RADIUS_PILL,
+    alpha_mul, Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG,
 };
 use crate::quiet_cli::{QuietFolder, QuietLibrary};
 use crate::ui::widgets::*;
@@ -229,27 +228,6 @@ pub(crate) fn filtered_folder_indices(
 
 // ---------- 同源小部件 ----------
 
-/// 与 `settings_modal.rs` 同一尺寸的 iOS 开关；设计稿把 on 态降为中墨色，
-/// 让弹窗里唯一的饱和色留给「导出到 Quiet」主按钮。
-fn toggle_switch(p: &Palette, on: bool) -> Div {
-    div()
-        .w(px(36.))
-        .h(px(20.))
-        .rounded(px(RADIUS_PILL))
-        .p(px(2.))
-        .bg(if on { p.text_secondary } else { p.border })
-        .flex()
-        .items_center()
-        .when(on, |d| d.justify_end())
-        .child(
-            div()
-                .w(px(16.))
-                .h(px(16.))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(hsla(0., 0., 1., 1.)),
-        )
-}
-
 fn quiet_button(
     p: &Palette,
     key: &str,
@@ -257,31 +235,18 @@ fn quiet_button(
     primary: bool,
     hover: f32,
 ) -> Stateful<Div> {
-    let bg = if primary {
-        mix(p.accent, white(), 0.06 * hover)
-    } else {
-        alpha_mul(p.hover, hover)
-    };
-    h_flex()
-        .id(key.to_string())
-        .h(px(30.))
-        .px(px(13.))
-        .rounded(px(RADIUS_CONTROL))
-        .bg(bg)
-        .border_1()
-        .border_color(if primary { p.accent } else { p.border })
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .cursor_pointer()
-        .text_size(px(12.5))
-        .font_weight(if primary {
-            FontWeight::SEMIBOLD
+    text_button(
+        p,
+        key,
+        if primary {
+            TextButtonKind::Primary
         } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(if primary { white() } else { p.text_secondary })
-        .child(label.to_string())
+            TextButtonKind::Secondary
+        },
+        hover,
+    )
+    .cursor_pointer()
+    .child(label.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1322,7 +1287,7 @@ impl AppView {
             let confirm_h = self.hover_value("qd:nf-confirm");
             let cancel_h = self.hover_value("qd:nf-cancel");
             let confirm_label = if creating { "创建中…" } else { "确认" };
-            // 内联新建是次级流程：保持中性按钮，底部「导出到 Quiet」仍是唯一饱和色。
+            // 内联新建是次级流程：确认/取消保持中性按钮，主操作只留给底部「导出到 Quiet」。
             let mut confirm = quiet_button(&p, "qd:nf-confirm", confirm_label, false, confirm_h);
             if !creating && !exporting {
                 confirm = confirm
@@ -1930,38 +1895,31 @@ impl AppView {
                     .gap(px(8.))
                     .items_center()
                     .child({
-                        let cancel = div()
-                            .id("qd:cancel")
-                            .relative()
-                            .h(px(30.))
-                            .px(px(14.))
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(alpha_mul(p.hover, cancel_hover))
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.5))
-                            .text_color(if locked {
-                                p.text_tertiary
-                            } else {
-                                p.text_secondary
-                            })
-                            .when(!locked, |d| d.cursor_pointer())
-                            .child("取消")
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("qd:cancel", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if this
-                                    .quiet_dialog
-                                    .as_ref()
-                                    .is_some_and(|q| q.exporting)
-                                {
-                                    return;
-                                }
-                                this.close_quiet_export_dialog();
-                                cx.notify();
-                            }));
+                        let cancel = text_button(
+                            &p,
+                            "qd:cancel",
+                            TextButtonKind::Secondary,
+                            if locked { 0. } else { cancel_hover },
+                        )
+                        .relative()
+                        .when(locked, |d| d.text_color(p.text_tertiary))
+                        .when(!locked, |d| d.cursor_pointer())
+                        .child("取消")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("qd:cancel", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if this
+                                .quiet_dialog
+                                .as_ref()
+                                .is_some_and(|q| q.exporting)
+                            {
+                                return;
+                            }
+                            this.close_quiet_export_dialog();
+                            cx.notify();
+                        }));
                         #[cfg(feature = "devtools")]
                         let cancel = cancel.child(crate::devtools::rect_probe(
                             self.devtools_hub.rects.quiet_cancel.clone(),
@@ -1969,43 +1927,35 @@ impl AppView {
                         cancel
                     })
                     .child({
-                        let submit = h_flex()
-                            .id("qd:submit")
-                            .relative()
-                            .h(px(30.))
-                            .px(px(16.))
-                            .gap(px(6.))
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(if can_export {
-                                mix(p.accent, white(), 0.06 * submit_hover)
-                            } else {
-                                p.hover
-                            })
-                            .items_center()
-                            .justify_center()
-                            .when(can_export, |d| d.cursor_pointer())
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if can_export {
-                                white()
-                            } else {
-                                p.text_tertiary
-                            })
-                            .when(exporting, |d| {
-                                d.child(icon_el(IconName::LoaderCircle, 12., p.text_tertiary))
-                            })
-                            .child(if exporting {
-                                "正在导入 Quiet…"
-                            } else {
-                                "导出到 Quiet"
-                            })
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("qd:submit", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.submit_quiet_export(window, cx);
-                            }));
+                        let submit = text_button(
+                            &p,
+                            "qd:submit",
+                            TextButtonKind::Primary,
+                            if can_export { submit_hover } else { 0. },
+                        )
+                        .relative()
+                        .px(px(16.))
+                        .when(can_export, |d| d.cursor_pointer())
+                        .when(!can_export, |d| {
+                            d.bg(p.hover)
+                                .border_color(p.hover)
+                                .text_color(p.text_tertiary)
+                        })
+                        .when(exporting, |d| {
+                            d.child(icon_el(IconName::LoaderCircle, 12., p.text_tertiary))
+                        })
+                        .child(if exporting {
+                            "正在导入 Quiet…"
+                        } else {
+                            "导出到 Quiet"
+                        })
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("qd:submit", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.submit_quiet_export(window, cx);
+                        }));
                         #[cfg(feature = "devtools")]
                         let submit = submit.child(crate::devtools::rect_probe(
                             self.devtools_hub.rects.quiet_submit.clone(),

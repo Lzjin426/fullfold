@@ -9,9 +9,7 @@ use crate::api::{Folder, ItemKind};
 use crate::bg::Job;
 use crate::motion::overlay_frame;
 use crate::palette::{alpha_mul, folder_color, hex_to_hsla, inner_border_radius, mix, RADIUS_DIALOG};
-use crate::ui::dialog::{
-    dialog_meta, dialog_validate_for_state, primary_style, DialogValidation,
-};
+use crate::ui::dialog::{dialog_meta, dialog_validate_for_state, DialogValidation};
 use crate::ui::menu::{
     folder_menu_plan, item_menu_plan, menu_folder_list, menu_item, menu_panel, menu_section,
     open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry, MenuPanel, SelectionSummary,
@@ -1470,11 +1468,6 @@ impl AppView {
         let cancel_hover = self.hover_value(cancel_key);
         let ok_hover = self.hover_value(ok_key);
         let clear_hover = self.hover_value(clear_key);
-        let primary = primary_style(
-            &p,
-            meta.danger,
-            if can_confirm { ok_hover } else { 0. },
-        );
 
         let (icon_bg, icon_border, icon_fg) = if meta.danger {
             (alpha_mul(p.danger, 0.10), alpha_mul(p.danger, 0.26), p.danger)
@@ -1690,56 +1683,45 @@ impl AppView {
             .child(keycap("Esc"))
             .child("取消");
 
-        let cancel = div()
-            .id(cancel_key)
-            .h(px(30.))
-            .px(px(13.))
-            .rounded(px(crate::palette::RADIUS_CONTROL))
-            .bg(mix(p.raised, p.hover, cancel_hover))
-            .border_1()
-            .border_color(p.border)
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .text_size(px(12.5))
-            .text_color(mix(p.text_secondary, p.text, cancel_hover))
-            .child("取消")
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.set_hover_target(cancel_key, if *hovered { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.cancel_dialog(cx);
-            }));
+        let cancel = text_button(
+            &p,
+            cancel_key,
+            TextButtonKind::Secondary,
+            cancel_hover,
+        )
+        .cursor_pointer()
+        .child("取消")
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            this.set_hover_target(cancel_key, if *hovered { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.cancel_dialog(cx);
+        }));
 
-        let confirm = div()
-            .id(ok_key)
-            .h(px(30.))
-            .px(px(13.))
-            .rounded(px(crate::palette::RADIUS_CONTROL))
-            .bg(primary.bg)
-            .border_1()
-            .border_color(primary.bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(primary.fg)
-            .opacity(if can_confirm { 1.0 } else { 0.38 })
-            .child(meta.confirm_label)
-            .when(can_confirm, |button| {
-                button
-                    .cursor_pointer()
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.set_hover_target(ok_key, if *hovered { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.confirm_dialog(cx);
-                    }))
-            });
+        let confirm = text_button(
+            &p,
+            ok_key,
+            if meta.danger {
+                TextButtonKind::Danger
+            } else {
+                TextButtonKind::Primary
+            },
+            if can_confirm { ok_hover } else { 0. },
+        )
+        .opacity(if can_confirm { 1.0 } else { 0.38 })
+        .child(meta.confirm_label)
+        .when(can_confirm, |button| {
+            button
+                .cursor_pointer()
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.set_hover_target(ok_key, if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.confirm_dialog(cx);
+                }))
+        });
 
         let footer = h_flex()
             .flex_shrink_0()

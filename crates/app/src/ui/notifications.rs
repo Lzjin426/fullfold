@@ -13,7 +13,9 @@ use crate::palette::{
     alpha_mul, mix, RADIUS_CONTROL, RADIUS_NOTIFICATION, RADIUS_TOAST,
 };
 use crate::ui::settings_modal::SettingsTab;
-use crate::ui::widgets::{icon_el, popup_shadow};
+use crate::ui::widgets::{
+    icon_el, popup_shadow, text_button, TextButtonKind,
+};
 use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -396,23 +398,28 @@ impl AppView {
                             .child(toast.text.clone()),
                     );
                 if undo {
+                    let undo_hover = self.hover_value("notice:toast:undo");
                     toast_el = toast_el.child(
-                        div()
-                            .id("toast:undo")
-                            .h(px(28.))
-                            .px(px(10.))
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(alpha_mul(p.accent, 0.12))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.accent)
-                            .child("撤销")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.undo_from_toast(cx);
-                            })),
+                        text_button(
+                            &p,
+                            "notice:toast:undo",
+                            TextButtonKind::AccentSoft,
+                            undo_hover,
+                        )
+                        .h(px(28.))
+                        .px(px(10.))
+                        .cursor_pointer()
+                        .child("撤销")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target(
+                                "notice:toast:undo",
+                                if *h { 1. } else { 0. },
+                            );
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.undo_from_toast(cx);
+                        })),
                     );
                 } else if resolved {
                     toast_el = toast_el.child(
@@ -525,36 +532,38 @@ impl AppView {
                             .child(card.body.clone()),
                     );
                 if let Some(label) = action_label {
-                    let mut action_button = div()
-                        .id(("notice-action", card_id))
-                        .h(px(26.))
-                        .px(px(10.))
-                        .rounded(px(RADIUS_CONTROL))
-                        .bg(alpha_mul(p.accent, 0.10))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(12.))
-                        .text_color(p.accent)
-                        .child(label)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.notices.remove_card_id(card_id);
-                            match action {
-                                Some(NoticeAction::RetryRescan) => {
-                                    this.bg.send(Job::Rescan);
-                                    this.show_notice("正在重新扫描图库…".into());
+                    let action_key = format!("notice:action:{card_id}");
+                    let action_hover = self.hover_value(&action_key);
+                    let mut action_button =
+                        text_button(&p, &action_key, TextButtonKind::AccentSoft, action_hover)
+                            .h(px(26.))
+                            .px(px(10.))
+                            .cursor_pointer()
+                            .child(label)
+                            .on_hover(cx.listener({
+                                let key = action_key.clone();
+                                move |this, h: &bool, _, cx| {
+                                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                    cx.notify();
                                 }
-                                Some(NoticeAction::OpenConnections) => {
-                                    this.open_settings(SettingsTab::Connections, cx);
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.notices.remove_card_id(card_id);
+                                match action {
+                                    Some(NoticeAction::RetryRescan) => {
+                                        this.bg.send(Job::Rescan);
+                                        this.show_notice("正在重新扫描图库…".into());
+                                    }
+                                    Some(NoticeAction::OpenConnections) => {
+                                        this.open_settings(SettingsTab::Connections, cx);
+                                    }
+                                    Some(NoticeAction::OpenExtension) => {
+                                        this.open_settings(SettingsTab::Extension, cx);
+                                    }
+                                    None => {}
                                 }
-                                Some(NoticeAction::OpenExtension) => {
-                                    this.open_settings(SettingsTab::Extension, cx);
-                                }
-                                None => {}
-                            }
-                            cx.notify();
-                        }));
+                                cx.notify();
+                            }));
                     #[cfg(feature = "devtools")]
                     if card.key == "extension-update" {
                         action_button = action_button.child(crate::devtools::rect_probe(

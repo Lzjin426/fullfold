@@ -1,8 +1,9 @@
 //! 通用小部件与苹果/Resurf 级微阴影、胶囊原语。
 
-use crate::palette::Palette;
+use crate::palette::{alpha_mul, mix, Palette, RADIUS_CONTROL};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElement {
@@ -176,8 +177,111 @@ pub(crate) fn pill_group(p: &Palette) -> Div {
         .occlude()
 }
 
+/// 文字按钮的语义变体；主/次/危险与主界面对话框一致，全库不再出现第二种「主要动作」颜色。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextButtonKind {
+    /// 主操作：浅色墨黑底、深色浅墨底（与对话框确认按钮同源）。
+    Primary,
+    /// 次操作：`raised` 底 + 1px `border` 边，悬停升到 `hover`。
+    Secondary,
+    /// 危险实底（不可逆动作的确认按钮）。
+    Danger,
+    /// 危险浅底 + 危险字（回收站横幅、检查器里的轻量危险动作）。
+    DangerSoft,
+    /// 强调浅底 + `accent` 字（Toast 撤销、通知卡动作）。
+    AccentSoft,
+}
+
+/// 返回文字按钮的（底色、前景色、描边色）；悬停由调用方的 HoverIntent 淡入值驱动。
+pub(crate) fn text_button_style(
+    p: &Palette,
+    kind: TextButtonKind,
+    hover: f32,
+) -> (Hsla, Hsla, Option<Hsla>) {
+    let h = hover.clamp(0.0, 1.0);
+    match kind {
+        TextButtonKind::Primary => {
+            let style = crate::ui::dialog::primary_style(p, false, h);
+            (style.bg, style.fg, Some(style.bg))
+        }
+        TextButtonKind::Danger => {
+            let style = crate::ui::dialog::primary_style(p, true, h);
+            (style.bg, style.fg, Some(style.bg))
+        }
+        TextButtonKind::Secondary => (
+            mix(p.raised, p.hover, h),
+            mix(p.text_secondary, p.text, h),
+            Some(p.border),
+        ),
+        TextButtonKind::DangerSoft => (
+            mix(alpha_mul(p.danger, 0.10), alpha_mul(p.danger, 0.16), h),
+            p.danger,
+            None,
+        ),
+        TextButtonKind::AccentSoft => (mix(p.accent_soft, p.hover, h * 0.3), p.accent, None),
+    }
+}
+
+/// 统一文字按钮外壳：高 30 / 左右 13 / `RADIUS_CONTROL(8)` / 字号 12.5。
+///
+/// 只负责尺寸、圆角与语义色；`key` 用于悬停淡入，`cursor_pointer` 与点击由调用方
+/// 按可用态挂载。需要图标、紧凑高度或特殊内边距时在返回的壳上继续覆盖。
+pub(crate) fn text_button(
+    p: &Palette,
+    key: &str,
+    kind: TextButtonKind,
+    hover: f32,
+) -> Stateful<Div> {
+    let (bg, fg, border) = text_button_style(p, kind, hover);
+    let mut btn = h_flex()
+        .id(key.to_string())
+        .h(px(30.))
+        .px(px(13.))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(bg)
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .font_weight(match kind {
+            TextButtonKind::Primary | TextButtonKind::Danger | TextButtonKind::AccentSoft => {
+                FontWeight::MEDIUM
+            }
+            TextButtonKind::Secondary | TextButtonKind::DangerSoft => FontWeight::NORMAL,
+        })
+        .text_color(fg);
+    if let Some(border) = border {
+        btn = btn.border_1().border_color(border);
+    }
+    btn
+}
+
+/// 统一 iOS 开关：轨道 36×20 胶囊（开 `accent` / 关 `border`），滑块 16×16 白圆。
+///
+/// 两态只靠 `justify_end` 切换，不手写偏移；整行可点由调用方决定。
+pub(crate) fn toggle_switch(p: &Palette, on: bool) -> Div {
+    div()
+        .w(px(36.))
+        .h(px(20.))
+        .flex_shrink_0()
+        .rounded(px(crate::palette::RADIUS_PILL))
+        .p(px(2.))
+        .bg(if on { p.accent } else { p.border })
+        .flex()
+        .items_center()
+        .when(on, |d| d.justify_end())
+        .child(
+            div()
+                .w(px(16.))
+                .h(px(16.))
+                .rounded(px(RADIUS_CONTROL))
+                .bg(white()),
+        )
+}
+
 /// Finder 风格自然排序比较（`Chapter 2` 排在 `Chapter 10` 前面）。
 pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+
     use std::cmp::Ordering;
     let mut ai = a.chars().peekable();
     let mut bi = b.chars().peekable();
@@ -230,12 +334,28 @@ pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::nat_cmp;
+    use super::{nat_cmp, text_button_style, TextButtonKind};
+    use crate::palette::Palette;
 
     #[test]
     fn natural_sort_orders_numbers_like_finder() {
         let mut names = vec!["Chapter 10", "Chapter 2", "Chapter 1", "chapter 3"];
         names.sort_by(|a, b| nat_cmp(a, b));
         assert_eq!(names, vec!["Chapter 1", "Chapter 2", "chapter 3", "Chapter 10"]);
+    }
+
+    #[test]
+    fn text_button_kinds_share_the_dialog_primary_style() {
+        for palette in [Palette::light(), Palette::dark()] {
+            let primary = crate::ui::dialog::primary_style(&palette, false, 0.);
+            let (bg, fg, border) = text_button_style(&palette, TextButtonKind::Primary, 0.);
+            assert_eq!((bg, fg), (primary.bg, primary.fg));
+            assert_eq!(border, Some(primary.bg));
+
+            // 次按钮必须带 1px 描边；危险浅底与强调浅底靠浅色块表达，不描边。
+            assert!(text_button_style(&palette, TextButtonKind::Secondary, 0.).2.is_some());
+            assert!(text_button_style(&palette, TextButtonKind::DangerSoft, 0.).2.is_none());
+            assert!(text_button_style(&palette, TextButtonKind::AccentSoft, 0.).2.is_none());
+        }
     }
 }

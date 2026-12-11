@@ -637,81 +637,96 @@ impl AppView {
 
             let mut right_actions = h_flex().gap(px(5.)).items_center().flex_shrink_0();
             if sel_n > 0 {
+                let restore_hover = self.hover_value("trash-bar:restore-sel");
+                let purge_hover = self.hover_value("trash-bar:purge-sel");
                 right_actions = right_actions
                     .child(
-                        div()
-                            .id("trash-bar:restore-sel")
-                            .h(px(24.))
-                            .px(px(8.))
-                            .rounded(px(12.))
-                            .bg(p.accent)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(white())
-                            .child(format!("恢复({sel_n})"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.bg.send(Job::Restore(sel_ids.clone()));
-                                this.show_notice(format!("已恢复 {sel_n} 项"));
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("trash-bar:purge-sel")
-                            .h(px(24.))
-                            .px(px(8.))
-                            .rounded(px(12.))
-                            .bg(alpha_mul(p.danger, 0.12))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(p.danger)
-                            .child("彻底删除")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.open_confirm_purge_dialog(sel_ids_purge.clone(), cx);
-                            })),
-                    );
-            } else if total_trash > 0 {
-                right_actions = right_actions.child(
-                    div()
-                        .id("trash-bar:restore-all")
+                        text_button(
+                            &p,
+                            "trash-bar:restore-sel",
+                            TextButtonKind::Primary,
+                            restore_hover,
+                        )
                         .h(px(24.))
                         .px(px(8.))
-                        .rounded(px(12.))
-                        .bg(p.raised)
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
                         .text_size(px(11.5))
-                        .text_color(p.text_secondary)
-                        .child("全部恢复")
+                        .cursor_pointer()
+                        .child(format!("恢复({sel_n})"))
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target(
+                                "trash-bar:restore-sel",
+                                if *h { 1. } else { 0. },
+                            );
+                            cx.notify();
+                        }))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::Restore(all_ids.clone()));
-                            this.show_notice("已恢复回收站全部条目".into());
+                            this.bg.send(Job::Restore(sel_ids.clone()));
+                            this.show_notice(format!("已恢复 {sel_n} 项"));
                             cx.notify();
                         })),
+                    )
+                    .child(
+                        text_button(
+                            &p,
+                            "trash-bar:purge-sel",
+                            TextButtonKind::DangerSoft,
+                            purge_hover,
+                        )
+                        .h(px(24.))
+                        .px(px(8.))
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .child("彻底删除")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target(
+                                "trash-bar:purge-sel",
+                                if *h { 1. } else { 0. },
+                            );
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_confirm_purge_dialog(sel_ids_purge.clone(), cx);
+                        })),
+                    );
+            } else if total_trash > 0 {
+                let all_hover = self.hover_value("trash-bar:restore-all");
+                right_actions = right_actions.child(
+                    text_button(
+                        &p,
+                        "trash-bar:restore-all",
+                        TextButtonKind::Secondary,
+                        all_hover,
+                    )
+                    .h(px(24.))
+                    .px(px(8.))
+                    .text_size(px(11.5))
+                    .cursor_pointer()
+                    .child("全部恢复")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("trash-bar:restore-all", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.bg.send(Job::Restore(all_ids.clone()));
+                        this.show_notice("已恢复回收站全部条目".into());
+                        cx.notify();
+                    })),
                 );
             }
 
             if total_trash > 0 {
+                let empty_hover = self.hover_value("trash-bar:empty");
                 right_actions = right_actions.child(
-                    div()
-                        .id("trash-bar:empty")
+                    text_button(&p, "trash-bar:empty", TextButtonKind::DangerSoft, empty_hover)
                         .h(px(24.))
                         .px(px(8.))
-                        .rounded(px(12.))
-                        .bg(alpha_mul(p.danger, 0.12))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
                         .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.danger)
+                        .cursor_pointer()
                         .child("清空")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("trash-bar:empty", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.open_confirm_empty_trash_dialog(cx);
                         })),
@@ -1829,18 +1844,10 @@ impl AppView {
                             .child(format!("已移入回收站（{count} 项）")),
                     )
                     .child(
-                        div()
-                            .id("toast:undo")
-                            .h(px(22.))
-                            .px(px(8.))
-                            .rounded(px(11.))
-                            .bg(mix(p.accent_soft, p.hover, hover * 0.3))
-                            .flex()
-                            .items_center()
+                        text_button(&p, "toast:undo", TextButtonKind::AccentSoft, hover)
+                            .h(px(28.))
+                            .px(px(10.))
                             .cursor_pointer()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.accent)
                             .child("撤销")
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("toast:undo", if *h { 1. } else { 0. });

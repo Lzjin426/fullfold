@@ -1086,7 +1086,7 @@ impl AppView {
             .relative()
             .h(px(32.))
             .w_full()
-            .rounded(px(16.))
+            .rounded(px(crate::palette::RADIUS_PILL))
             .bg(bg)
             .when(!available, |d| d.border_1().border_color(p.border))
             .flex()

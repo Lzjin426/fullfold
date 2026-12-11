@@ -8,7 +8,7 @@
 
 use crate::bg::Job;
 use crate::palette::{alpha_mul, mix};
-use crate::ui::widgets::icon_el;
+use crate::ui::widgets::{icon_el, text_button, text_button_style, TextButtonKind};
 use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -159,40 +159,20 @@ impl AppView {
     ) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover_value(key);
-        let (bg, fg, border) = if primary {
-            (
-                mix(p.accent, white(), 0.08 * hover),
-                white(),
-                p.accent,
-            )
+        let kind = if primary {
+            TextButtonKind::Primary
         } else {
-            (
-                mix(p.subtle, p.hover, hover),
-                p.text,
-                p.border,
-            )
+            TextButtonKind::Secondary
         };
+        let (_, fg, _) = text_button_style(&p, kind, hover);
         let key = key.to_string();
-        h_flex()
-            .id(key.clone())
+        text_button(&p, &key, kind, hover)
             .w_full()
-            .h(px(if primary { 42. } else { 40. }))
+            .h(px(32.))
             .gap(px(8.))
-            .items_center()
-            .justify_center()
-            .rounded(px(10.))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
+            .text_size(px(13.))
             .cursor_pointer()
-            .text_size(px(13.5))
-            .font_weight(if primary {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(fg)
-            .child(icon_el(icon, 16., fg))
+            .child(icon_el(icon, 15., fg))
             .child(label.to_string())
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 this.set_hover_target(&key, if *h { 1. } else { 0. });

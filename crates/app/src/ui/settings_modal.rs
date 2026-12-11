@@ -102,28 +102,6 @@ fn find_extension_dist_dir() -> Option<PathBuf> {
     None
 }
 
-/// 统一的开关滑块（iOS 风格，两态由布局切换完成）。
-fn toggle_switch(p: &Palette, on: bool) -> Div {
-    div()
-        .w(px(36.))
-        .h(px(20.))
-        // 长文案旁边的开关绝不能被压扁（h_flex 默认允许收缩）。
-        .flex_shrink_0()
-        .rounded(px(10.))
-        .p(px(2.))
-        .bg(if on { p.accent } else { p.border })
-        .flex()
-        .items_center()
-        .when(on, |d| d.justify_end())
-        .child(
-            div()
-                .w(px(16.))
-                .h(px(16.))
-                .rounded(px(8.))
-                .bg(hsla(0., 0., 1., 1.)),
-        )
-}
-
 /// 探测随应用分发的 `fullfold-cli`（安装包同级目录或 PATH）。
 fn find_fullfold_cli() -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
@@ -197,7 +175,7 @@ fn reserved_target_card(
                     div()
                         .px(px(8.))
                         .py(px(2.))
-                        .rounded(px(99.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
                         .bg(p.hover)
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
@@ -558,7 +536,7 @@ impl AppView {
                         div()
                             .px(px(7.))
                             .py(px(1.))
-                            .rounded(px(99.))
+                            .rounded(px(crate::palette::RADIUS_PILL))
                             .bg(hsla(38. / 360., 0.85, 0.50, 0.14))
                             .text_size(px(10.))
                             .font_weight(FontWeight::MEDIUM)
@@ -647,7 +625,7 @@ impl AppView {
                         div()
                             .px(px(8.))
                             .py(px(2.))
-                            .rounded(px(99.))
+                            .rounded(px(crate::palette::RADIUS_PILL))
                             .bg(if connected {
                                 hsla(142. / 360., 0.55, 0.45, 0.16)
                             } else {
@@ -845,28 +823,14 @@ impl AppView {
                     .child(
                         h_flex()
                             .gap(px(8.))
-                            .child(
-                                h_flex()
-                                    .id("set:pair:copy")
-                                    .h(px(30.))
+                            .child({
+                                let (_, fg, _) =
+                                    text_button_style(&p, TextButtonKind::Primary, copy_hover);
+                                text_button(&p, "set:pair:copy", TextButtonKind::Primary, copy_hover)
                                     .px(px(12.))
-                                    .rounded(px(8.))
-                                    .bg(if copy_hover > 0.01 {
-                                        alpha_mul(p.accent, 0.9)
-                                    } else {
-                                        p.accent
-                                    })
-                                    .items_center()
-                                    .gap(px(5.))
                                     .cursor_pointer()
-                                    .child(icon_el(IconName::Copy, 13., hsla(0., 0., 1., 1.)))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(hsla(0., 0., 1., 1.))
-                                            .child("复制"),
-                                    )
+                                    .child(icon_el(IconName::Copy, 13., fg))
+                                    .child("复制")
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target(
                                             "set:pair:copy",
@@ -882,43 +846,37 @@ impl AppView {
                                             this.show_notice("已复制 6 位配对码".into());
                                             cx.notify();
                                         }
-                                    })),
-                            )
-                            .child(
-                                h_flex()
-                                    .id("set:pair:regen")
-                                    .h(px(30.))
-                                    .px(px(10.))
-                                    .rounded(px(8.))
-                                    .bg(if regen_hover > 0.01 { p.hover } else { p.raised })
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .cursor_pointer()
-                                    .child(icon_el(IconName::RotateCcw, 12.5, p.text_secondary))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(p.text)
-                                            .child("重新生成"),
-                                    )
-                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                        this.set_hover_target(
-                                            "set:pair:regen",
-                                            if *h { 1. } else { 0. },
-                                        );
-                                        cx.notify();
                                     }))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        if let Some(handle) = &this.bridge {
-                                            handle.refresh_pair_code();
-                                            this.pair_conn_at = None;
-                                            this.show_notice("已刷新配对码".into());
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
+                            })
+                            .child({
+                                let (_, fg, _) =
+                                    text_button_style(&p, TextButtonKind::Secondary, regen_hover);
+                                text_button(
+                                    &p,
+                                    "set:pair:regen",
+                                    TextButtonKind::Secondary,
+                                    regen_hover,
+                                )
+                                .px(px(10.))
+                                .cursor_pointer()
+                                .child(icon_el(IconName::RotateCcw, 12.5, fg))
+                                .child("重新生成")
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target(
+                                        "set:pair:regen",
+                                        if *h { 1. } else { 0. },
+                                    );
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(handle) = &this.bridge {
+                                        handle.refresh_pair_code();
+                                        this.pair_conn_at = None;
+                                        this.show_notice("已刷新配对码".into());
+                                        cx.notify();
+                                    }
+                                }))
+                            }),
                     ),
             );
 
@@ -945,38 +903,31 @@ impl AppView {
                             .child("在浏览器中配对步骤"),
                     )
                     .when(ext_dir.is_some(), |d| {
+                        let (_, fg, _) =
+                            text_button_style(&p, TextButtonKind::Secondary, ext_open_hover);
                         d.child(
-                            h_flex()
-                                .id("set:ext:open-dir")
-                                .h(px(26.))
-                                .px(px(9.))
-                                .rounded(px(crate::palette::RADIUS_CONTROL))
-                                .bg(if ext_open_hover > 0.01 {
-                                    p.hover
-                                } else {
-                                    p.raised
-                                })
-                                .border_1()
-                                .border_color(p.border)
-                                .items_center()
-                                .gap(px(5.))
-                                .cursor_pointer()
-                                .child(icon_el(IconName::FolderOpen, 12., p.text_secondary))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_secondary)
-                                        .child("打开扩展目录"),
-                                )
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target(
-                                        "set:ext:open-dir",
-                                        if *h { 1. } else { 0. },
-                                    );
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-                                    if let Some(dir) = &ext_dir_for_click {
+                            text_button(
+                                &p,
+                                "set:ext:open-dir",
+                                TextButtonKind::Secondary,
+                                ext_open_hover,
+                            )
+                            .h(px(26.))
+                            .px(px(9.))
+                            .gap(px(5.))
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::FolderOpen, 12., fg))
+                            .child("打开扩展目录")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "set:ext:open-dir",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
+                                if let Some(dir) = &ext_dir_for_click {
                                         reveal_in_file_manager(dir);
                                     }
                                 })),
@@ -1213,19 +1164,11 @@ impl AppView {
                     ),
             )
             .child(
-                div()
-                    .id("set:layout:reset")
+                text_button(&p, "set:layout:reset", TextButtonKind::Secondary, reset_hover)
                     .h(px(28.))
                     .px(px(11.))
-                    .rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(if reset_hover > 0.01 { p.hover } else { p.raised })
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
                     .text_size(px(12.))
-                    .text_color(p.text)
+                    .cursor_pointer()
                     .child("恢复默认宽度")
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:layout:reset", if *h { 1. } else { 0. });
@@ -1274,19 +1217,11 @@ impl AppView {
                     ),
             )
             .child(
-                div()
-                    .id("set:shortcuts:open")
+                text_button(&p, "set:shortcuts:open", TextButtonKind::Secondary, hover)
                     .h(px(28.))
                     .px(px(11.))
-                    .rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(if hover > 0.01 { p.hover } else { p.raised })
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
                     .text_size(px(12.))
-                    .text_color(p.text)
+                    .cursor_pointer()
                     .child("查看键盘快捷键")
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:shortcuts:open", if *h { 1. } else { 0. });
@@ -1391,35 +1326,16 @@ impl AppView {
         );
 
         let small_button = |id: &'static str, label: &str, hover: f32, primary: bool| {
-            let bg = if primary {
-                if hover > 0.01 {
-                    alpha_mul(p.accent, 0.9)
-                } else {
-                    p.accent
-                }
-            } else if hover > 0.01 {
-                p.hover
+            let kind = if primary {
+                TextButtonKind::Primary
             } else {
-                p.raised
+                TextButtonKind::Secondary
             };
-            let fg = if primary {
-                hsla(0., 0., 1., 1.)
-            } else {
-                p.text
-            };
-            div()
-                .id(id)
+            text_button(&p, id, kind, hover)
                 .h(px(28.))
                 .px(px(11.))
-                .rounded(px(crate::palette::RADIUS_CONTROL))
-                .bg(bg)
-                .border_1()
-                .border_color(if primary { transparent() } else { p.border })
-                .flex()
-                .items_center()
-                .cursor_pointer()
                 .text_size(px(12.))
-                .text_color(fg)
+                .cursor_pointer()
                 .child(label.to_string())
         };
 
@@ -1457,7 +1373,7 @@ impl AppView {
                                     div()
                                         .px(px(6.))
                                         .py(px(1.))
-                                        .rounded(px(99.))
+                                        .rounded(px(crate::palette::RADIUS_PILL))
                                         .bg(p.accent_soft)
                                         .text_size(px(10.))
                                         .font_weight(FontWeight::MEDIUM)
@@ -1562,7 +1478,7 @@ impl AppView {
                         div()
                             .px(px(8.))
                             .py(px(2.))
-                            .rounded(px(99.))
+                            .rounded(px(crate::palette::RADIUS_PILL))
                             .bg(p.raised)
                             .border_1()
                             .border_color(p.divider)
@@ -2065,6 +1981,8 @@ impl AppView {
                     .bg(alpha_mul(p.hover, head_hover))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 h_flex()
@@ -2088,7 +2006,7 @@ impl AppView {
                                         div()
                                             .px(px(7.))
                                             .py(px(1.))
-                                            .rounded(px(99.))
+                                            .rounded(px(crate::palette::RADIUS_PILL))
                                             .bg(p.accent_soft)
                                             .text_size(px(10.))
                                             .font_weight(FontWeight::MEDIUM)
@@ -2098,6 +2016,9 @@ impl AppView {
                             )
                             .child(
                                 div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
                                     .child(match &quiet_bin {
@@ -2119,7 +2040,7 @@ impl AppView {
                                 div()
                                     .px(px(8.))
                                     .py(px(2.))
-                                    .rounded(px(99.))
+                                    .rounded(px(crate::palette::RADIUS_PILL))
                                     .bg(if quiet_ok { p.accent_soft } else { p.hover })
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::MEDIUM)
@@ -2170,36 +2091,33 @@ impl AppView {
                             )
                             .when(quiet_target.is_some(), |d| {
                                 d.child(
-                                    div()
-                                        .id("set:conn:clear-quiet")
-                                        .h(px(26.))
-                                        .px(px(10.))
-                                        .rounded(px(crate::palette::RADIUS_CONTROL))
-                                        .bg(if clear_hover > 0.01 { p.hover } else { p.raised })
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_secondary)
-                                        .child("清除记忆")
-                                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                            this.set_hover_target(
-                                                "set:conn:clear-quiet",
-                                                if *h { 1. } else { 0. },
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.settings.quiet_library = None;
-                                            this.settings.quiet_folder = None;
-                                            this.save_preferences();
-                                            this.show_notice(
-                                                "已清除默认 Quiet 导出目标".into(),
-                                            );
-                                            cx.notify();
-                                        })),
+                                    text_button(
+                                        &p,
+                                        "set:conn:clear-quiet",
+                                        TextButtonKind::Secondary,
+                                        clear_hover,
+                                    )
+                                    .h(px(26.))
+                                    .px(px(10.))
+                                    .text_size(px(11.5))
+                                    .cursor_pointer()
+                                    .child("清除记忆")
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "set:conn:clear-quiet",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.settings.quiet_library = None;
+                                        this.settings.quiet_folder = None;
+                                        this.save_preferences();
+                                        this.show_notice(
+                                            "已清除默认 Quiet 导出目标".into(),
+                                        );
+                                        cx.notify();
+                                    })),
                                 )
                             }),
                     )
@@ -2302,41 +2220,34 @@ impl AppView {
                     .flex_shrink_0()
                     .gap(px(8.))
                     .when(lib_root.is_some(), |d| {
+                        let (_, fg, _) =
+                            text_button_style(&p, TextButtonKind::Secondary, open_lib_hover);
                         d.child(
-                            h_flex()
-                                .id("set:conn:open-lib")
-                                .h(px(28.))
-                                .px(px(11.))
-                                .rounded(px(crate::palette::RADIUS_CONTROL))
-                                .bg(if open_lib_hover > 0.01 {
-                                    p.hover
-                                } else {
-                                    p.raised
-                                })
-                                .border_1()
-                                .border_color(p.border)
-                                .items_center()
-                                .gap(px(5.))
-                                .cursor_pointer()
-                                .child(icon_el(IconName::FolderOpen, 13., p.text_secondary))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(p.text)
-                                        .child("打开所在文件夹"),
-                                )
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target(
-                                        "set:conn:open-lib",
-                                        if *h { 1. } else { 0. },
-                                    );
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-                                    if let Some(root) = &lib_root_click {
-                                        reveal_in_file_manager(root);
-                                    }
-                                })),
+                            text_button(
+                                &p,
+                                "set:conn:open-lib",
+                                TextButtonKind::Secondary,
+                                open_lib_hover,
+                            )
+                            .h(px(28.))
+                            .px(px(11.))
+                            .gap(px(5.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::FolderOpen, 13., fg))
+                            .child("打开所在文件夹")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "set:conn:open-lib",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
+                                if let Some(root) = &lib_root_click {
+                                    reveal_in_file_manager(root);
+                                }
+                            })),
                         )
                     }),
             );

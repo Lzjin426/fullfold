@@ -297,6 +297,19 @@ pub(crate) fn apply_after_list(
     }
 
     let mut opened = String::new();
+    // 截图证据：启动后切到指定导航（回收站横幅等外围界面）。
+    if let Some(nav) = value(&spec, "nav") {
+        let target = match nav.to_ascii_lowercase().as_str() {
+            "all" | "全部" => Some(crate::NavSel::All),
+            "inbox" | "收件箱" => Some(crate::NavSel::Inbox),
+            "archived" | "archive" | "归档" => Some(crate::NavSel::Archived),
+            "trash" | "回收站" => Some(crate::NavSel::Trash),
+            _ => None,
+        };
+        if let Some(nav) = target {
+            app.set_nav(nav, window, cx);
+        }
+    }
     if let Some(target) = value(&spec, "open") {
         if let Some(ix) = open_target(app, &target) {
             let item = app.items[ix].clone();
@@ -412,6 +425,48 @@ pub(crate) fn apply_after_list(
     // 设置弹窗：直接打开指定页签（多浏览器插件列表等截图证据）。
     if let Some(tab) = value(&spec, "settings").and_then(|name| settings_tab(&name)) {
         app.open_settings(tab, cx);
+        cx.notify();
+    }
+
+    // 统一弹窗截图证据：`dialog=newfolder|newtag|rename|deletefolder|purge|emptytrash`。
+    if let Some(kind) = value(&spec, "dialog") {
+        match kind.to_ascii_lowercase().as_str() {
+            "newfolder" | "new-folder" => {
+                app.open_new_folder_dialog(None, None, window, cx);
+            }
+            "newtag" | "new-tag" => app.open_new_tag_dialog(window, cx),
+            "rename" => {
+                if let Some(folder) = app.folders.first() {
+                    app.open_rename_folder_dialog(
+                        folder.id.clone(),
+                        folder.name.clone(),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            "deletefolder" | "delete-folder" => {
+                if let Some(folder) = app.folders.first() {
+                    app.open_confirm_delete_folder_dialog(
+                        folder.id.clone(),
+                        folder.name.clone(),
+                        cx,
+                    );
+                }
+            }
+            "purge" => {
+                if let Some(id) = app
+                    .selection
+                    .first()
+                    .cloned()
+                    .or_else(|| app.items.first().map(|item| item.id.clone()))
+                {
+                    app.open_confirm_purge_dialog(vec![id], cx);
+                }
+            }
+            "emptytrash" | "empty-trash" => app.open_confirm_empty_trash_dialog(cx),
+            _ => {}
+        }
         cx.notify();
     }
 
