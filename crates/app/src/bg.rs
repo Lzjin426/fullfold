@@ -536,7 +536,8 @@ impl Worker {
             }
             Job::OriginalForPreview(id) => {
                 let result = match &self.backend {
-                    Some(b) => b.original_path(&id).map_err(err),
+                    // 灯箱展示派生 PNG（SVG/TIFF/BMP/ICO）；复制/导出仍走 original_path。
+                    Some(b) => b.preview_path(&id).map_err(err),
                     None => Err("尚未打开图库".into()),
                 };
                 let _ = self.tx.send(Msg::OriginalPath { id, path: result });
@@ -568,7 +569,16 @@ impl Worker {
                                     .and_then(|e| e.to_str())
                                     .unwrap_or("png")
                                     .to_lowercase();
-                                std::fs::read(p).ok().map(|bytes| (bytes, ext))
+                                // SVG 等 GPUI 剪贴板解不了的格式只复制文件路径。
+                                let clipboard_image = matches!(
+                                    ext.as_str(),
+                                    "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif"
+                                        | "tiff" | "ico"
+                                );
+                                clipboard_image
+                                    .then(|| std::fs::read(p).ok())
+                                    .flatten()
+                                    .map(|bytes| (bytes, ext))
                             } else {
                                 None
                             }

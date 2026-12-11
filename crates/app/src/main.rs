@@ -2719,6 +2719,7 @@ impl AppView {
                         "webp" => ImageFormat::Webp,
                         "bmp" => ImageFormat::Bmp,
                         "tif" | "tiff" => ImageFormat::Tiff,
+                        "ico" => ImageFormat::Ico,
                         _ => ImageFormat::Png,
                     };
                     let img = Image::from_bytes(fmt, bytes);
