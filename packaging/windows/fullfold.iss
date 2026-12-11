@@ -7,10 +7,21 @@
 #ifndef AppSource
   #define AppSource "..\..\dist\win-stage"
 #endif
+; AppId / AppName / OutputDir 可被 ISCC /D 覆盖：端到端自测用独立 AppId 与名称，
+; 避免覆盖真实安装的卸载注册与快捷方式。
+#ifndef AppId
+  #define AppId "{{16F176D4-D85F-42EF-990C-BC9937219A84}"
+#endif
+#ifndef AppName
+  #define AppName "Fullfold"
+#endif
+#ifndef AppOutputDir
+  #define AppOutputDir "..\..\dist\windows"
+#endif
 
 [Setup]
-AppId={{16F176D4-D85F-42EF-990C-BC9937219A84}
-AppName=Fullfold
+AppId={#AppId}
+AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=Fullfold
 AppPublisherURL=https://github.com/Lzjin426/fullfold
@@ -26,11 +37,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 ShowLanguageDialog=no
 LanguageDetectionMethod=uilanguage
-OutputDir=..\..\dist\windows
+OutputDir={#AppOutputDir}
 OutputBaseFilename=Fullfold-{#AppTag}-windows-x64-setup
 SetupIconFile=..\..\assets\icons\fullfold.ico
 UninstallDisplayIcon={app}\Fullfold.exe
-UninstallDisplayName=Fullfold
+UninstallDisplayName={#AppName}
 WizardStyle=modern
 WizardSmallImageFile=wizard-logo.bmp
 WizardSmallImageBackColor=$FFFFFF
@@ -74,15 +85,32 @@ Source: "{#AppSource}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AppSource}\THIRD_PARTY.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
-Name: "{userprograms}\Fullfold"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Check: ShouldCreateStartMenuIcon
-Name: "{userdesktop}\Fullfold"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userprograms}\{#AppName}"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Check: ShouldCreateStartMenuIcon
+Name: "{userdesktop}\{#AppName}"; Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Fullfold.exe"; Description: "{cm:LaunchFullfold}"; Flags: nowait postinstall skipifsilent
+; 应用内自动更新：/FULLFOLD_RESTART=1 时静默安装完成后立即拉起新版（唯一实例）。
+Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Flags: nowait; Check: UpdateRestartRequested
 
 [Code]
 const
   EnvKey = 'Environment';
+
+function UpdateRestartRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:FULLFOLD_RESTART|0}') = '1';
+end;
+
+// 自动更新的成功凭据：安装完成（ssPostInstall）后写 ok，供更新助手 / 新版首启校验。
+procedure WriteUpdateResult;
+var
+  ResultPath: String;
+begin
+  ResultPath := ExpandConstant('{param:FULLFOLD_UPDATE_RESULT|__none__}');
+  if ResultPath <> '__none__' then
+    SaveStringToFile(ResultPath, 'ok', False);
+end;
 
 function ShouldCreateStartMenuIcon: Boolean;
 begin
@@ -176,6 +204,7 @@ begin
       AddToPath(ExpandConstant('{app}'))
     else
       RemoveFromPath(ExpandConstant('{app}'));
+    WriteUpdateResult;
   end;
 end;
 
@@ -187,5 +216,5 @@ end;
 
 procedure InitializeWizard;
 begin
-  WizardForm.Caption := 'Fullfold';
+  WizardForm.Caption := '{#AppName}';
 end;

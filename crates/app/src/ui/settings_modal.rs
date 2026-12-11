@@ -1196,7 +1196,7 @@ impl AppView {
         let dl_hover = self.hover_value("set:upd:download");
         let reveal_hover = self.hover_value("set:upd:reveal");
         let whatsnew_hover = self.hover_value("set:upd:whatsnew");
-        let busy = matches!(state, UpdateState::Checking | UpdateState::Downloading(_));
+        let busy = state.is_busy();
 
         let green = if p.is_dark {
             hsla(142. / 360., 0.55, 0.56, 1.)
@@ -1219,26 +1219,60 @@ impl AppView {
                 ),
                 p.text_secondary,
             ),
-            UpdateState::Downloading(offer) => (
-                format!(
-                    "正在下载 v{}（{}）…",
-                    offer.version,
-                    offer.asset_size_label()
-                ),
+            UpdateState::Downloading {
+                offer,
+                received,
+                total,
+            } => {
+                let suffix = match update::progress_percent(*received, *total) {
+                    Some(percent) => format!(" · {percent}%"),
+                    None => String::new(),
+                };
+                (
+                    format!(
+                        "正在下载 v{}（{}）…{suffix}",
+                        offer.version,
+                        offer.asset_size_label()
+                    ),
+                    p.text_secondary,
+                )
+            }
+            UpdateState::Verifying { offer } => (
+                format!("正在校验 v{} 的 SHA-256…", offer.version),
                 p.text_secondary,
             ),
+            UpdateState::Installing { version, .. } => (
+                format!("正在安装 v{version}（静默安装，无需操作）…"),
+                p.text_secondary,
+            ),
+            UpdateState::Restarting { version } => {
+                (format!("v{version} 安装完成，正在重启…"), green)
+            }
+            UpdateState::InstallFailed {
+                version, message, ..
+            } => (
+                format!("v{version} 自动安装未完成：{message}"),
+                red,
+            ),
             UpdateState::Ready { version, .. } => (
-                format!("v{version} 已下载并通过 SHA-256 校验"),
+                format!("v{version} 已下载并通过 SHA-256 校验 · 请打开安装包完成安装"),
                 green,
             ),
             UpdateState::Failed(err) => (err.clone(), red),
         };
         let installer = match &state {
-            UpdateState::Ready { path, .. } => Some(path.display().to_string()),
+            UpdateState::Ready { path, .. }
+            | UpdateState::Installing { path, .. }
+            | UpdateState::InstallFailed { path, .. } => Some(path.display().to_string()),
             _ => None,
         };
         let available = matches!(state, UpdateState::Available(_));
-        let ready = matches!(state, UpdateState::Ready { .. });
+        // Ready = 当前运行方式不支持自动安装；InstallFailed = 自动安装失败。
+        // 两者都保留「打开安装包位置」兜底，其余状态不把文件夹当默认路径。
+        let revealable = matches!(
+            state,
+            UpdateState::Ready { .. } | UpdateState::InstallFailed { .. }
+        );
 
         let small_button = |id: &'static str, label: &str, hover: f32, primary: bool| {
             let bg = if primary {
@@ -1304,7 +1338,7 @@ impl AppView {
                                         )
                                     } else {
                                         format!(
-                                            "当前版本 v{version} · 更新源 GitHub Releases · 下载后核对 SHA-256"
+                                            "当前版本 v{version} · 更新源 GitHub Releases · 校验 SHA-256 后自动静默安装"
                                         )
                                     }),
                             ),
@@ -1392,11 +1426,17 @@ impl AppView {
                         h_flex()
                             .flex_shrink_0()
                             .gap(px(8.))
-                            .when(!ready && !dev, |d| {
+                            .when(!revealable && !dev, |d| {
                                 d.child(
                                     small_button(
                                         "set:upd:check",
-                                        if busy { "检查中…" } else { "检查更新" },
+                                        if matches!(state, UpdateState::Checking) {
+                                            "检查中…"
+                                        } else if busy {
+                                            "处理中…"
+                                        } else {
+                                            "检查更新"
+                                        },
                                         check_hover,
                                         false,
                                     )
@@ -1434,7 +1474,7 @@ impl AppView {
                                     })),
                                 )
                             })
-                            .when(ready, |d| {
+                            .when(revealable, |d| {
                                 d.child(
                                     small_button(
                                         "set:upd:reveal",
@@ -1450,8 +1490,15 @@ impl AppView {
                                         cx.notify();
                                     }))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        if let UpdateState::Ready { path, .. } = &this.update_state {
-                                            update::reveal_installer(path);
+                                        let path = match &this.update_state {
+                                            UpdateState::Ready { path, .. }
+                                            | UpdateState::InstallFailed { path, .. } => {
+                                                Some(path.clone())
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some(path) = path {
+                                            update::reveal_installer(&path);
                                         }
                                         cx.notify();
                                     })),

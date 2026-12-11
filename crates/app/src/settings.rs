@@ -126,6 +126,11 @@ fn path() -> Option<PathBuf> {
     path_for(crate::edition::current().app_dir())
 }
 
+/// 配置目录（`settings.json` 所在目录）：更新待办 / 安装结果等旁路文件也放这里。
+pub fn config_dir() -> Option<PathBuf> {
+    path().and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
 /// 旧 `tuxia` 设置只在正式版做一次性迁移。
 ///
 /// 开发版绝不能借迁移之名读到正式版的 `last`/`recent`，否则又会自动打开真实图库。

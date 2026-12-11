@@ -1,19 +1,23 @@
-//! 软件更新（方案 1：检查 + 应用内下载 + SHA-256 校验 + 引导安装）。
+//! 软件更新（检查 + 应用内下载 + SHA-256 校验 + 静默安装）。
 //!
 //! 流程：
 //! 1. 通过 GitHub Releases API（`FULLFOLD_UPDATE_API` 可覆盖，便于本地 mock 服务器实测）
 //!    读取最新 release 的版本号、平台安装包与 `SHA256SUMS.txt`；
 //! 2. 语义化版本比较，只有严格更新才提示；
-//! 3. 用户点击「下载更新」后把安装包下载到临时缓存目录，按 `SHA256SUMS.txt` 核对 SHA-256；
-//!    校验失败会删除损坏文件并报告原因，校验通过后由 UI 引导打开安装包所在文件夹。
+//! 3. 后台把安装包下载到临时缓存目录（可取消，胶囊上显示细进度），按 `SHA256SUMS.txt`
+//!    核对 SHA-256；校验失败会删除损坏文件并报告原因；
+//! 4. 校验通过后交给 `update_install` 静默安装并自动重启；安装失败时保留安装包，
+//!    UI 提供「打开安装包位置」兜底。
 //!
 //! 自动检查由调用方负责节流（[`auto_check_due`]，10 分钟防抖）与静默降级；性能基准
-//! （`FULLFOLD_PERF`）模式下调用方不应发起联网检查。
+//! （`FULLFOLD_PERF`）模式下调用方不应发起联网检查。开发版（Fullfold Dev）不参与更新。
 
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -371,7 +375,7 @@ impl Offer {
 
 // ---------- 运行状态 ----------
 
-/// 更新检查 / 下载的界面状态。
+/// 更新检查 / 下载 / 安装的界面状态。
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     /// 尚未检查，或自动检查静默失败。
@@ -379,12 +383,168 @@ pub enum State {
     Checking,
     /// 已是最新版本。
     Current,
-    /// 发现新版本，等待用户下载。
+    /// 发现新版本，等待（或即将自动开始）下载。
     Available(Offer),
-    Downloading(Offer),
-    /// 已下载并通过 SHA-256 校验。
-    Ready { version: String, path: PathBuf },
+    /// 正在下载安装包；`total` 来自 Content-Length / 资产大小，未知时为 `None`。
+    Downloading {
+        offer: Offer,
+        received: u64,
+        total: Option<u64>,
+    },
+    /// 下载完成，正在核对 SHA-256（期间仍可取消，尚未安装）。
+    Verifying { offer: Offer },
+    /// 已下载并通过校验，但当前运行方式不支持自动安装（需要用户手动打开安装包）。
+    Ready {
+        version: String,
+        path: PathBuf,
+    },
+    /// 正在静默安装（Windows 由更新助手接手，macOS 在进程内执行）。
+    Installing {
+        version: String,
+        path: PathBuf,
+    },
+    /// 安装完成，即将退出并由安装器 / 启动脚本拉起新版。
+    Restarting { version: String },
+    /// 自动安装失败：保留安装包路径，胶囊与设置页给出「打开安装包位置」兜底。
+    InstallFailed {
+        version: String,
+        path: PathBuf,
+        message: String,
+    },
+    /// 检查 / 下载阶段的失败（没有可用的安装包路径）。
     Failed(String),
+}
+
+impl State {
+    /// 更新链路是否正在进行（用于避免重复检查、设置页按钮禁用）。
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            State::Checking
+                | State::Downloading { .. }
+                | State::Verifying { .. }
+                | State::Installing { .. }
+                | State::Restarting { .. }
+        )
+    }
+
+    /// 当前是否有需要展示在角落胶囊上的状态。
+    pub fn pill_active(&self) -> bool {
+        matches!(
+            self,
+            State::Available(_)
+                | State::Downloading { .. }
+                | State::Verifying { .. }
+                | State::Installing { .. }
+                | State::Restarting { .. }
+                | State::InstallFailed { .. }
+                | State::Failed(_)
+        )
+    }
+}
+
+// ---------- 胶囊展示模型 ----------
+
+/// 胶囊点击行为。
+#[derive(Clone, Debug, PartialEq)]
+pub enum PillAction {
+    /// 开始下载（发现新版本时）。
+    Download,
+    /// 打开设置页「软件更新」卡片。
+    OpenSettings,
+    /// 打开安装包所在文件夹（安装失败 / 需手动安装时的兜底）。
+    Reveal(PathBuf),
+}
+
+/// Quiet 式更新胶囊的展示数据（纯函数生成，便于单测各状态文案与进度）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PillModel {
+    pub text: String,
+    /// 细进度条的填充比例（0..=1）；`None` 表示该状态不显示进度条。
+    pub progress: Option<f32>,
+    /// 是否展示 `×`（点击视为「本次稍后」；安装 / 重启阶段不可取消）。
+    pub dismissible: bool,
+    pub action: PillAction,
+}
+
+/// 下载进度比例：未知总大小时返回 `None`。
+pub fn download_progress(received: u64, total: Option<u64>) -> Option<f32> {
+    let total = total?;
+    if total == 0 {
+        return None;
+    }
+    Some((received as f64 / total as f64).clamp(0.0, 1.0) as f32)
+}
+
+/// 胶囊百分比：未完成时最多显示 99%，避免「100% 却还在下载」的错觉。
+pub fn progress_percent(received: u64, total: Option<u64>) -> Option<u32> {
+    let fraction = download_progress(received, total)?;
+    Some(if fraction >= 1.0 {
+        100
+    } else {
+        (fraction * 100.0).floor().clamp(0.0, 99.0) as u32
+    })
+}
+
+/// 把更新状态映射成 Quiet 胶囊；`None` 表示不展示胶囊（静默状态）。
+pub fn pill_model(state: &State) -> Option<PillModel> {
+    match state {
+        State::Available(offer) => Some(PillModel {
+            text: format!("发现新版本 v{}", offer.version),
+            progress: None,
+            dismissible: true,
+            action: PillAction::Download,
+        }),
+        State::Downloading {
+            offer,
+            received,
+            total,
+        } => {
+            let percent = progress_percent(*received, *total);
+            let text = match percent {
+                Some(p) => format!("正在下载 v{} · {p}%", offer.version),
+                None => format!("正在下载 v{}…", offer.version),
+            };
+            Some(PillModel {
+                text,
+                progress: Some(download_progress(*received, *total).unwrap_or(0.0)),
+                dismissible: true,
+                action: PillAction::OpenSettings,
+            })
+        }
+        State::Verifying { offer } => Some(PillModel {
+            text: format!("正在校验 v{}…", offer.version),
+            // 校验阶段已下载完毕：细线整条点亮，但不用彩色强调。
+            progress: Some(1.0),
+            dismissible: true,
+            action: PillAction::OpenSettings,
+        }),
+        State::Installing { version, .. } => Some(PillModel {
+            text: format!("正在安装 v{version}…"),
+            progress: None,
+            dismissible: false,
+            action: PillAction::OpenSettings,
+        }),
+        State::Restarting { .. } => Some(PillModel {
+            text: "即将重启…".to_string(),
+            progress: None,
+            dismissible: false,
+            action: PillAction::OpenSettings,
+        }),
+        State::InstallFailed { version, path, .. } => Some(PillModel {
+            text: format!("v{version} 更新未完成 · 打开安装包"),
+            progress: None,
+            dismissible: true,
+            action: PillAction::Reveal(path.clone()),
+        }),
+        State::Failed(_) => Some(PillModel {
+            text: "更新失败 · 查看详情".to_string(),
+            progress: None,
+            dismissible: true,
+            action: PillAction::OpenSettings,
+        }),
+        State::Idle | State::Checking | State::Current | State::Ready { .. } => None,
+    }
 }
 
 // ---------- 环境 ----------
@@ -654,13 +814,55 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// 用户取消下载的共享标记（胶囊上的 × = 「本次稍后」）。
+#[derive(Clone, Debug, Default)]
+pub struct CancelFlag(Arc<AtomicBool>);
+
+impl CancelFlag {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// 用户主动取消下载时的错误文案；调用方据此回到「稍后」而不是失败。
+pub const CANCELLED: &str = "更新已取消";
+
+/// 下载过程中的事件：进度（含总大小，未知为 None）与开始校验。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadEvent {
+    Progress { received: u64, total: Option<u64> },
+    Verifying,
+}
+
 /// 是否超过安装包硬上限（预检 Content-Length 与读取后复核共用）。
 fn exceeds_download_cap(bytes: u64) -> bool {
     bytes > MAX_DOWNLOAD_BYTES
 }
 
-/// 下载安装包并按 `SHA256SUMS.txt` 校验；校验失败删除文件并返回原因。
+/// 下载安装包并按 `SHA256SUMS.txt` 校验（无进度回调版本，供单测与脚本复用）。
+#[cfg(test)]
 pub fn download(offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
+    download_with_progress(offer, dir, &CancelFlag::new(), &mut |_| {})
+}
+
+/// 带进度回调与取消能力的下载：写入 `.part` 后再校验，成功才改名为正式文件。
+///
+/// 进度回调在 UI 线程之外被调用（下载线程），调用方通过通道把事件送回界面；
+/// 取消标记在每次读取分片之间检查，最多等一个读取超时（30s）就会中止。
+pub fn download_with_progress(
+    offer: &Offer,
+    dir: &Path,
+    cancel: &CancelFlag,
+    on_event: &mut dyn FnMut(DownloadEvent),
+) -> Result<PathBuf, String> {
     validate_asset_name(&offer.asset.name)?;
     validate_url(&offer.asset.url)?;
     validate_url(&offer.sums_url)?;
@@ -668,7 +870,7 @@ pub fn download(offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
     let _ = fs::create_dir_all(dir);
     let dest = dir.join(&name);
     let tmp = dir.join(format!("{name}.part"));
-    let result = download_inner(offer, &name, &tmp, &dest);
+    let result = download_inner(offer, &name, &tmp, &dest, cancel, on_event);
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
         let _ = fs::remove_file(&dest);
@@ -676,26 +878,60 @@ pub fn download(offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
     result.map(|_| dest)
 }
 
-fn download_inner(offer: &Offer, name: &str, tmp: &Path, dest: &Path) -> Result<(), String> {
+fn download_inner(
+    offer: &Offer,
+    name: &str,
+    tmp: &Path,
+    dest: &Path,
+    cancel: &CancelFlag,
+    on_event: &mut dyn FnMut(DownloadEvent),
+) -> Result<(), String> {
     let resp = call_following(&offer.asset.url, &download_agent(), false)
         .map_err(|e| format!("下载安装包失败：{e}"))?;
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.to_string());
+    }
     // 预检声明的体积；未知长度时由 reader 的 take 上限兜底。
-    if let Some(declared) = resp
+    let total = resp
         .header("Content-Length")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-    {
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if let Some(declared) = total {
         if exceeds_download_cap(declared) {
             return Err(format!(
                 "安装包体积（{declared} 字节）超过下载上限（{MAX_DOWNLOAD_BYTES} 字节），已取消下载"
             ));
         }
     }
+    on_event(DownloadEvent::Progress { received: 0, total });
     {
         let mut file = fs::File::create(tmp).map_err(|e| format!("创建下载文件失败：{e}"))?;
         let mut reader = resp.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
-        std::io::copy(&mut reader, &mut file).map_err(|e| format!("写入下载文件失败：{e}"))?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut received = 0u64;
+        let mut last_emit = Instant::now();
+        loop {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.to_string());
+            }
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("读取下载数据失败：{e}"))?;
+            if n == 0 {
+                break;
+            }
+            received += n as u64;
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("写入下载文件失败：{e}"))?;
+            // 界面只需要约 20Hz 的进度：分片事件按 50ms 节流，收尾再补一次。
+            if last_emit.elapsed() >= Duration::from_millis(50) {
+                last_emit = Instant::now();
+                on_event(DownloadEvent::Progress { received, total });
+            }
+        }
         file.flush().map_err(|e| format!("写入下载文件失败：{e}"))?;
-        file.sync_all().map_err(|e| format!("写入下载文件失败：{e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("写入下载文件失败：{e}"))?;
+        on_event(DownloadEvent::Progress { received, total });
     }
     let written = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
     if exceeds_download_cap(written) {
@@ -703,10 +939,17 @@ fn download_inner(offer: &Offer, name: &str, tmp: &Path, dest: &Path) -> Result<
             "安装包下载超过上限（{written} > {MAX_DOWNLOAD_BYTES} 字节），已删除不完整文件"
         ));
     }
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.to_string());
+    }
     let sums = http_get_text(&offer.sums_url)?;
     let expected = find_sha256(&sums, name).ok_or_else(|| {
         format!("{SHA256SUMS} 中缺少 {name} 的校验和，已拒绝安装")
     })?;
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.to_string());
+    }
+    on_event(DownloadEvent::Verifying);
     let actual = sha256_file(tmp)?;
     if actual != expected {
         return Err(format!(
@@ -1123,6 +1366,188 @@ mod tests {
         assert!(err.contains("SHA256SUMS.txt"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn pill_model_covers_every_installer_state() {
+        let offer = Offer {
+            version: "0.0.4".to_string(),
+            tag: "v0.0.4".to_string(),
+            asset: Asset {
+                name: "Fullfold-v0.0.4-windows-x64-setup.exe".to_string(),
+                url: "https://example.invalid/setup".to_string(),
+                size: Some(10_000),
+            },
+            sums_url: "https://example.invalid/SHA256SUMS.txt".to_string(),
+            notes: None,
+            page_url: None,
+        };
+        let available = State::Available(offer.clone());
+        let model = pill_model(&available).expect("发现新版应展示胶囊");
+        assert_eq!(model.text, "发现新版本 v0.0.4");
+        assert_eq!(model.action, PillAction::Download);
+        assert!(model.dismissible);
+        assert!(model.progress.is_none());
+
+        let downloading = State::Downloading {
+            offer: offer.clone(),
+            received: 4_200,
+            total: Some(10_000),
+        };
+        let model = pill_model(&downloading).unwrap();
+        assert_eq!(model.text, "正在下载 v0.0.4 · 42%");
+        assert!((model.progress.unwrap() - 0.42).abs() < 0.001);
+        assert!(model.dismissible, "下载中允许 × 稍后");
+
+        let verifying = State::Verifying {
+            offer: offer.clone(),
+        };
+        assert_eq!(pill_model(&verifying).unwrap().text, "正在校验 v0.0.4…");
+
+        let installing = State::Installing {
+            version: "0.0.4".to_string(),
+            path: PathBuf::from("/tmp/setup.exe"),
+        };
+        let model = pill_model(&installing).unwrap();
+        assert_eq!(model.text, "正在安装 v0.0.4…");
+        assert!(!model.dismissible, "安装开始后不能再取消");
+
+        let restarting = State::Restarting {
+            version: "0.0.4".to_string(),
+        };
+        assert_eq!(pill_model(&restarting).unwrap().text, "即将重启…");
+
+        let failed = State::InstallFailed {
+            version: "0.0.4".to_string(),
+            path: PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"),
+            message: "被拦截".to_string(),
+        };
+        let model = pill_model(&failed).unwrap();
+        assert!(model.text.contains("打开安装包"), "{}", model.text);
+        assert_eq!(
+            model.action,
+            PillAction::Reveal(PathBuf::from("C:/Users/alice/AppData/Local/Temp/setup.exe"))
+        );
+
+        // 静默状态不展示胶囊。
+        assert!(pill_model(&State::Idle).is_none());
+        assert!(pill_model(&State::Checking).is_none());
+        assert!(pill_model(&State::Current).is_none());
+        assert!(pill_model(&State::Failed("网络错误".into())).is_some());
+        assert!(State::Idle.pill_active() == false);
+        assert!(downloading.pill_active());
+        assert!(installing.is_busy());
+        assert!(!available.is_busy());
+    }
+
+    #[test]
+    fn progress_percent_never_reports_done_early() {
+        assert_eq!(download_progress(0, Some(100)), Some(0.0));
+        assert_eq!(download_progress(50, Some(100)), Some(0.5));
+        assert_eq!(download_progress(100, Some(100)), Some(1.0));
+        // 超出声明大小（分块下载 / 服务端长度不准）仍钳制在 100%。
+        assert_eq!(download_progress(200, Some(100)), Some(1.0));
+        assert_eq!(download_progress(10, None), None);
+        assert_eq!(download_progress(10, Some(0)), None);
+
+        assert_eq!(progress_percent(0, Some(100)), Some(0));
+        assert_eq!(progress_percent(1, Some(3)), Some(33));
+        assert_eq!(progress_percent(99, Some(100)), Some(99));
+        // 未收满时四舍五入也不许显示 100%。
+        assert_eq!(progress_percent(999, Some(1000)), Some(99));
+        assert_eq!(progress_percent(1000, Some(1000)), Some(100));
+        assert_eq!(progress_percent(1, None), None);
+    }
+
+    #[test]
+    fn download_reports_progress_and_verifying_in_order() {
+        let payload = vec![7u8; 200 * 1024];
+        let hash = hex_sha256(&payload);
+        let server = MockServer::start(|port| {
+            vec![
+                (
+                    "/latest".to_string(),
+                    ok_body(release_json(port, "v9.9.9")),
+                ),
+                (
+                    "/SHA256SUMS.txt".to_string(),
+                    ok_body(format!("{hash}  Fullfold-v9.9.9-windows-x64.zip\n")),
+                ),
+                (
+                    "/download/Fullfold-v9.9.9-windows-x64.zip".to_string(),
+                    ok_body(payload.clone()),
+                ),
+            ]
+        });
+        let api = format!("http://127.0.0.1:{}/latest", server.port);
+        let offer = check(&api, "0.1.0", Target::WindowsX64).unwrap().unwrap();
+        let dir = std::env::temp_dir().join(format!("fullfold_update_progress_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut events = Vec::new();
+        let path = download_with_progress(&offer, &dir, &CancelFlag::new(), &mut |ev| {
+            events.push(ev)
+        })
+        .expect("带进度的下载应成功");
+        assert!(path.is_file());
+        let first = events.first().expect("至少应有初始进度事件");
+        assert_eq!(
+            *first,
+            DownloadEvent::Progress {
+                received: 0,
+                total: Some(payload.len() as u64)
+            }
+        );
+        let last_progress = events
+            .iter()
+            .rev()
+            .find_map(|ev| match ev {
+                DownloadEvent::Progress { received, .. } => Some(*received),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last_progress, payload.len() as u64);
+        assert!(
+            matches!(events.last(), Some(DownloadEvent::Verifying)),
+            "校验事件应在所有进度事件之后：{events:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelled_download_stops_and_cleans_partial_file() {
+        let payload = vec![3u8; 512 * 1024];
+        let hash = hex_sha256(&payload);
+        let server = MockServer::start(|port| {
+            vec![
+                (
+                    "/latest".to_string(),
+                    ok_body(release_json(port, "v9.9.9")),
+                ),
+                (
+                    "/SHA256SUMS.txt".to_string(),
+                    ok_body(format!("{hash}  Fullfold-v9.9.9-windows-x64.zip\n")),
+                ),
+                (
+                    "/download/Fullfold-v9.9.9-windows-x64.zip".to_string(),
+                    ok_body(payload.clone()),
+                ),
+            ]
+        });
+        let api = format!("http://127.0.0.1:{}/latest", server.port);
+        let offer = check(&api, "0.1.0", Target::WindowsX64).unwrap().unwrap();
+        let dir = std::env::temp_dir().join(format!("fullfold_update_cancel_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        // 下载开始前就置位：即使数据已在路上也必须立刻中止。
+        let cancel = CancelFlag::new();
+        cancel.cancel();
+        let err = download_with_progress(&offer, &dir, &cancel, &mut |_| {})
+            .expect_err("取消后不得完成下载");
+        assert_eq!(err, CANCELLED);
+        assert!(!dir.join("Fullfold-v9.9.9-windows-x64.zip").exists());
+        assert!(!dir.join("Fullfold-v9.9.9-windows-x64.zip.part").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
 
     // ---------- 测试辅助 ----------
 
