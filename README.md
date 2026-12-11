@@ -154,6 +154,21 @@ tools/perf/   # Reproducible 10k-library benchmark suite (macOS & Windows)
 scripts/      # Self-check gates, real-window smoke, dual-platform packaging (see CONTRIBUTING.md)
 ```
 
+## Recent updates
+
+- **0.0.2** (Dec 8, 2026): web snapshots in the reader, a translucent Windows sidebar, math typesetting, a bundled CLI with an AI skill, plus a broad polish pass across the UI and update experience.
+  - **Web snapshots**: captured articles can be read as full offline page snapshots in the reader (WebView2 on Windows, WKWebView on macOS), with stable scrolling and overlays that no longer cover content.
+  - **Quiet export**: rebuilt the export dialog, fixed multi-library switching, inline images and formulas, and validated the whole flow against the real CLI.
+  - **Windows**: native translucent (Acrylic) sidebar on Windows 11 22H2+; first-run library setup now uses a split full-window layout.
+  - **Reading & images**: inline and block math typesetting with KaTeX; much lower image memory with crisper full-page offline snapshots.
+  - **CLI & AI**: every install ships `fullfold-cli` and an AI skill package for headless search, import, tagging and export.
+  - **Settings & updates**: a glass toggle, a connections center, a CLI switch, and a checksum-verified update downloader.
+  - **Extension & details**: the extension popup now matches the desktop look with clear states everywhere; unified empty states, skeleton waits and card motion.
+  - **Performance**: a reproducible 10k-library benchmark suite with a macOS baseline.
+- **0.0.1** (Dec 4, 2026): the first public release: native three-pane web clipping and a visual gallery, a browser capture extension, Quiet export, and macOS / Windows / Linux builds.
+
+Full notes for each version are on [Releases](https://github.com/Lzjin426/fullfold/releases).
+
 ## License
 
 Fullfold is licensed under the [GNU General Public License v3.0](LICENSE).
