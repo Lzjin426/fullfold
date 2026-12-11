@@ -28,6 +28,7 @@ mod quiet_cli;
 mod quicklook_blur;
 mod quicklook_glass;
 mod reader_frames;
+mod reader_images;
 mod settings;
 mod snapshot_webview;
 mod update;

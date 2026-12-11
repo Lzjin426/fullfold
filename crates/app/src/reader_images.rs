@@ -1,0 +1,305 @@
+//! 阅读区图片版位预留与来源解析。
+//!
+//! 纯净阅读的 Markdown 正文由 TextView 的虚拟列表按块实测高度排版。图片在
+//! 解码完成前没有固有尺寸，块高会随每一批解码到的图片反复变化，长图多文的
+//! 页面在阅读时整页跳动。这里把 `item.json` 记录的内联图片像素尺寸换算成
+//! 固定显示版位（宽度不超过内容列宽、保持纵横比），通过 Markdown 行内扩展
+//! 在图片解码前就先画出等高占位框；解码完成后图片只在框内出现，不再改变
+//! 块高与滚动位置。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use gpui_kit::component::text::{
+    InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+    markdown_ast,
+};
+use gpui_kit::*;
+
+use crate::api::InlineImage;
+
+/// 预留版位图片节点的扩展名。
+pub(crate) const SIZED_IMAGE_NAME: &str = "fullfold-sized-image";
+
+/// 正文图片来源解析：预处理映射优先（动图首帧、超大静态图副本、远程占位图），
+/// 本地路径经 percent-decode 与安全拼接后指向文章目录。与 GPUI 解耦，便于单测。
+#[derive(Clone, Default)]
+pub(crate) struct ReaderImageResolver {
+    dir: Option<PathBuf>,
+    overrides: HashMap<String, PathBuf>,
+}
+
+/// 解析结果：本地文件路径，或原样交给 GPUI 资源加载器的字符串。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResolvedImage {
+    Local(PathBuf),
+    Raw(String),
+}
+
+impl ReaderImageResolver {
+    pub(crate) fn new(dir: Option<PathBuf>, overrides: HashMap<String, PathBuf>) -> Self {
+        Self { dir, overrides }
+    }
+
+    pub(crate) fn resolve(&self, dest: &str) -> ResolvedImage {
+        if let Some(static_frame) = self.overrides.get(dest) {
+            return ResolvedImage::Local(static_frame.clone());
+        }
+        if dest.contains("://") {
+            return ResolvedImage::Raw(dest.to_string());
+        }
+        match &self.dir {
+            Some(dir) => match crate::reader_frames::safe_local_join(dir, dest) {
+                Some(path) => ResolvedImage::Local(path),
+                None => ResolvedImage::Raw(dest.to_string()),
+            },
+            None => ResolvedImage::Raw(dest.to_string()),
+        }
+    }
+
+    /// 与旧版 `TextView::image_source` 闭包完全一致的来源选择。
+    pub(crate) fn source(&self, dest: &str) -> ImageSource {
+        match self.resolve(dest) {
+            ResolvedImage::Local(path) => ImageSource::from(path),
+            ResolvedImage::Raw(raw) => ImageSource::from(raw),
+        }
+    }
+}
+
+/// 图片在正文里的固定版位：宽不超过 `content_w`，高度按原图纵横比换算。
+/// 元数据缺失（0 宽高）或列宽未知时返回 `None`，交给 TextView 原生回退。
+pub(crate) fn reserved_display_size(
+    width: u32,
+    height: u32,
+    content_w: f32,
+) -> Option<(f32, f32)> {
+    if width == 0 || height == 0 || !content_w.is_finite() || content_w < 1.0 {
+        return None;
+    }
+    let natural_w = width as f32;
+    let display_w = natural_w.min(content_w).floor().max(1.0);
+    let display_h = (display_w * height as f32 / natural_w).round().max(1.0);
+    Some((display_w, display_h))
+}
+
+/// `item.json` 的内联图片尺寸表 → 图片目标 → 固定版位。
+pub(crate) fn reserved_sizes(
+    images: &[InlineImage],
+    content_w: f32,
+) -> HashMap<String, (f32, f32)> {
+    let mut sizes = HashMap::new();
+    for image in images {
+        let dest = image.path.trim();
+        if dest.is_empty() || sizes.contains_key(dest) {
+            continue;
+        }
+        if let Some(size) = reserved_display_size(image.width, image.height, content_w) {
+            sizes.insert(dest.to_string(), size);
+        }
+    }
+    sizes
+}
+
+/// 一个被接管的内联图片：目标、固定版位与替代文本。
+#[derive(Clone)]
+struct SizedImage {
+    dest: String,
+    width: f32,
+    height: f32,
+    alt: String,
+}
+
+/// 从 Markdown AST 节点提取版位数据；只接管带尺寸记录的 `Node::Image`，
+/// 其余图片（远程、旧条目、引用式）返回 `None` 走 TextView 原生路径。
+fn sized_image_data(
+    sizes: &HashMap<String, (f32, f32)>,
+    node: &markdown_ast::Node,
+) -> Option<SizedImage> {
+    let markdown_ast::Node::Image(image) = node else {
+        return None;
+    };
+    let dest = image.url.trim();
+    let (width, height) = *sizes.get(dest)?;
+    Some(SizedImage {
+        dest: dest.to_string(),
+        width,
+        height,
+        alt: image.alt.clone(),
+    })
+}
+
+/// 把带尺寸记录的内联图片画成固定版位：图片解码完成前就是同尺寸空框，
+/// 解码后仍占同一块区域，虚拟列表的块高不会变化。
+pub(crate) struct SizedImagePlugin {
+    sizes: HashMap<String, (f32, f32)>,
+    resolver: ReaderImageResolver,
+}
+
+impl SizedImagePlugin {
+    pub(crate) fn new(sizes: HashMap<String, (f32, f32)>, resolver: ReaderImageResolver) -> Self {
+        Self { sizes, resolver }
+    }
+}
+
+impl MarkdownPlugin for SizedImagePlugin {
+    fn name(&self) -> &str {
+        SIZED_IMAGE_NAME
+    }
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let data = sized_image_data(&self.sizes, node)?;
+        let source = cx.node_source(node)?;
+        let alt = data.alt.clone();
+        Some(
+            MarkdownNode::new(SIZED_IMAGE_NAME, data)
+                .text(alt)
+                .markdown(source.to_string()),
+        )
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _context: &InlineRenderContext,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<InlineElement> {
+        let data = node.data::<SizedImage>()?;
+        let element = img(self.resolver.source(&data.dest))
+            .object_fit(ObjectFit::Contain)
+            .w(px(data.width))
+            .h(px(data.height));
+        Some(InlineElement::new(element))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inline(path: &str, width: u32, height: u32) -> InlineImage {
+        InlineImage {
+            path: path.to_string(),
+            width,
+            height,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn reserved_display_size_clamps_wide_images_and_keeps_aspect_ratio() {
+        // 宽图按内容列宽截断，高度按原图纵横比换算（旧行为：解码前塌成行高，
+        // 解码后突然撑到固有高度，块高与滚动位置都被改写）。
+        assert_eq!(
+            reserved_display_size(1600, 900, 700.0),
+            Some((700.0, 394.0))
+        );
+        assert_eq!(
+            reserved_display_size(1200, 800, 683.5),
+            Some((683.0, 455.0))
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn reserved_display_size_never_upscales_small_images() {
+        assert_eq!(
+            reserved_display_size(320, 200, 700.0),
+            Some((320.0, 200.0))
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn reserved_display_size_falls_back_without_metadata_or_column() {
+        // 无尺寸记录（旧条目）与列宽未知时必须回退 TextView 原生测量。
+        assert_eq!(reserved_display_size(0, 200, 700.0), None);
+        assert_eq!(reserved_display_size(320, 0, 700.0), None);
+        assert_eq!(reserved_display_size(320, 200, 0.0), None);
+        assert_eq!(reserved_display_size(320, 200, f32::NAN), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn reserved_sizes_cover_every_recorded_inline_image() {
+        // 长图多文场景：60 张带尺寸图片全部拿到固定版位，
+        // 解码前后块高一致，列表不再逐批重排。
+        let images: Vec<_> = (0..60)
+            .map(|ix| inline(&format!("files/inline/{ix:02}.jpg"), 1200, 800))
+            .collect();
+        let sizes = reserved_sizes(&images, 684.0);
+        assert_eq!(sizes.len(), 60);
+        assert!(sizes.values().all(|size| *size == (684.0, 456.0)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn reserved_sizes_skip_duplicates_and_missing_dimensions() {
+        let images = vec![
+            inline("files/inline/aa.jpg", 1600, 800),
+            inline("files/inline/aa.jpg", 1600, 800),
+            inline("files/inline/broken.jpg", 0, 0),
+            inline("   ", 100, 100),
+        ];
+        let sizes = reserved_sizes(&images, 700.0);
+        assert_eq!(sizes.len(), 1);
+        assert_eq!(sizes["files/inline/aa.jpg"], (700.0, 350.0));
+    }
+
+    #[::core::prelude::v1::test]
+    fn sized_plugin_claims_recorded_images_and_leaves_others_to_the_builtin() {
+        let sizes = HashMap::from([("files/inline/aa.jpg".to_string(), (700.0, 350.0))]);
+        let doc = markdown::to_mdast(
+            "![截图](files/inline/aa.jpg)\n\n![远程](https://example.com/b.jpg)",
+            &markdown::ParseOptions::default(),
+        )
+        .expect("parse markdown");
+        let markdown_ast::Node::Root(root) = &doc else {
+            panic!("expected root");
+        };
+        let markdown_ast::Node::Paragraph(first) = &root.children[0] else {
+            panic!("expected paragraph");
+        };
+        let data =
+            sized_image_data(&sizes, &first.children[0]).expect("recorded image is claimed");
+        assert_eq!(data.dest, "files/inline/aa.jpg");
+        assert_eq!((data.width, data.height), (700.0, 350.0));
+        assert_eq!(data.alt, "截图");
+        let markdown_ast::Node::Paragraph(second) = &root.children[1] else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            sized_image_data(&sizes, &second.children[0]).is_none(),
+            "没有尺寸记录的图片必须回退给 TextView 原生测量"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn resolver_prefers_static_frames_then_local_files_then_raw_dest() {
+        let dir = PathBuf::from("C:/library/items/cap_a");
+        let resolver = ReaderImageResolver::new(
+            Some(dir),
+            HashMap::from([(
+                "loop.gif".to_string(),
+                PathBuf::from("C:/cache/frame.jpg"),
+            )]),
+        );
+        assert_eq!(
+            resolver.resolve("loop.gif"),
+            ResolvedImage::Local(PathBuf::from("C:/cache/frame.jpg"))
+        );
+        assert_eq!(
+            resolver.resolve("files/a%20b.jpg"),
+            ResolvedImage::Local(PathBuf::from(
+                "C:/library/items/cap_a/files/a b.jpg"
+            ))
+        );
+        assert_eq!(
+            resolver.resolve("../escape.jpg"),
+            ResolvedImage::Raw("../escape.jpg".into())
+        );
+        assert_eq!(
+            resolver.resolve("https://example.com/a.jpg"),
+            ResolvedImage::Raw("https://example.com/a.jpg".into())
+        );
+    }
+}
