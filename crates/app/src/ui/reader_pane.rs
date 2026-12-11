@@ -2628,7 +2628,6 @@ impl AppView {
             .bg(p.raised)
             .border_1()
             .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
             .p(px(CARD_PAD))
             .child(list);
         #[cfg(feature = "devtools")]
