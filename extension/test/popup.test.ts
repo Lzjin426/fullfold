@@ -212,6 +212,9 @@ function installChrome(control: Control): void {
       if (control.captureStatus === 413) return json({ error: 'payload too large' }, 413);
       return json({ accepted: 1, duplicates: 0, failed: [], items: [] });
     }
+    if (control.imageStatus && control.imageStatus >= 400) {
+      return new Response('forbidden', { status: control.imageStatus });
+    }
     // 配图抓取：返回一个极小的 PNG
     return new Response(new Uint8Array([137, 80, 78, 71]), {
       status: 200,
@@ -268,6 +271,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.resetModules();
   document.body.innerHTML = '';
 });
@@ -331,6 +335,43 @@ describe('弹窗：页面图片扫描', () => {
     );
     expect(document.querySelector('.alert-card.err')).toBeNull();
     expect(control.scanCalls).toBe(1);
+  });
+});
+
+describe('弹窗：缩略图不直连原地址', () => {
+  it('经扩展上下文 fetch 后转 objectURL 展示，不把原图地址塞进 img.src', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fullfold-preview');
+    const control = newControl({ images: pageImages(2) });
+    await loadPopup(control);
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), {
+      timeout: 4000,
+    });
+    await vi.waitFor(
+      () => {
+        const thumb = document.querySelector<HTMLImageElement>('.media-thumb img');
+        expect(thumb?.getAttribute('src')).toBe('blob:fullfold-preview');
+      },
+      { timeout: 4000 },
+    );
+    expect(document.querySelector('.media-thumb.failed')).toBeNull();
+  });
+
+  it('抓取被防盗链拦截时显示中性占位，而不是浏览器破图图标', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fullfold-preview');
+    const control = newControl({ images: pageImages(1), imageStatus: 403 });
+    await loadPopup(control);
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(1), {
+      timeout: 4000,
+    });
+    await vi.waitFor(
+      () => expect(document.querySelector('.media-thumb.failed')).not.toBeNull(),
+      { timeout: 4000 },
+    );
+    const thumb = document.querySelector<HTMLImageElement>('.media-thumb img')!;
+    expect(thumb.classList.contains('broken')).toBe(true);
+    expect(thumb.getAttribute('src')).toBeNull();
   });
 });
 

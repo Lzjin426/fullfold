@@ -773,6 +773,18 @@ body.unsupported-page .ext-body {
   display: block;
 }
 
+/* 缩略图抓取失败：显示中性占位，不露出浏览器破图图标。 */
+.media-thumb img.broken {
+  display: none;
+}
+
+.media-thumb.failed::after {
+  content: '无预览';
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+}
+
 .media-thumb .check-dot {
   position: absolute;
   right: 6px;

@@ -514,3 +514,89 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
     total,
   };
 }
+
+const PREVIEW_FETCH_TIMEOUT_MS = 15_000;
+
+/** 弹窗缩略图抓取依赖；单测可注入假 fetch / objectURL。 */
+export interface PreviewThumbnailDeps {
+  fetch?: typeof fetch;
+  createObjectUrl?: (blob: Blob) => string;
+}
+
+async function fetchOnePreviewBlob(
+  doFetch: typeof fetch,
+  url: string,
+): Promise<Blob | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PREVIEW_FETCH_TIMEOUT_MS);
+  try {
+    const res = await doFetch(url, { credentials: 'include', signal: controller.signal });
+    if (!res.ok) return null;
+    const declared = Number(res.headers.get('content-length') ?? 0);
+    if (Number.isFinite(declared) && declared > MAX_INLINE_IMAGE_BYTES) return null;
+    const blob = await res.blob();
+    if (blob.size === 0 || blob.size > MAX_INLINE_IMAGE_BYTES) return null;
+    const mime = (blob.type || '').toLowerCase();
+    if (mime.includes('text/html') || mime.includes('application/json')) return null;
+    return blob;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 批量抓取弹窗缩略图：在扩展上下文里带 Referer（含未知站点的页面地址）取回后转 objectURL，
+ * 同一批只安装一次会话规则。失败项回调 null，界面显示中性占位而不是破图。
+ */
+export async function fetchPreviewThumbnails(
+  urls: string[],
+  pageUrl: string,
+  deps: PreviewThumbnailDeps = {},
+  onLoaded?: (url: string, objectUrl: string | null) => void,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = Array.from(new Set(urls.filter((url) => /^https?:/i.test(url))));
+  if (unique.length === 0) return out;
+  const doFetch = deps.fetch ?? (typeof fetch === 'function' ? fetch : null);
+  const createObjectUrl =
+    deps.createObjectUrl ??
+    (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+      ? URL.createObjectURL.bind(URL)
+      : null);
+  if (!doFetch || !createObjectUrl) {
+    for (const url of unique) onLoaded?.(url, null);
+    return out;
+  }
+
+  const ruleIds = await installRefererRules(unique, pageUrl);
+  let cursor = 0;
+  try {
+    const worker = async (): Promise<void> => {
+      while (cursor < unique.length) {
+        const index = cursor;
+        cursor += 1;
+        const url = unique[index];
+        const blob = await fetchOnePreviewBlob(doFetch, url);
+        let objectUrl: string | null = null;
+        if (blob) {
+          try {
+            objectUrl = createObjectUrl(blob);
+          } catch {
+            // 某些环境（如跨 realm 的测试沙箱）会拒绝此 Blob，按失败处理即可。
+            objectUrl = null;
+          }
+        }
+        if (objectUrl) out.set(url, objectUrl);
+        onLoaded?.(url, objectUrl);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, unique.length) }, () => worker()),
+    );
+  } finally {
+    await clearRefererRules(ruleIds);
+  }
+  return out;
+}

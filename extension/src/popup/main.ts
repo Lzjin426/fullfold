@@ -21,7 +21,7 @@ import {
   probeSiteInTab,
 } from '../lib/tabExtract';
 import type { ExtractedArticle } from '../lib/article';
-import { enrichPayloadWithImageBytes, upgradeImageUrl } from '../lib/imageFetch';
+import { enrichPayloadWithImageBytes, fetchPreviewThumbnails, upgradeImageUrl } from '../lib/imageFetch';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
 import {
@@ -761,6 +761,53 @@ function showEmptyGrid(text: string): void {
   els.grid.replaceChildren(p);
 }
 
+/** 缩略图缓存：url → objectURL；null 表示抓取失败（中性占位）。 */
+const previewCache = new Map<string, string | null>();
+/** 正在抓取的缩略图地址，避免重渲染时重复请求。 */
+const previewPending = new Set<string>();
+
+function previewUrlOf(img: CollectedPageImage): string {
+  return img.previewUrl ?? img.url;
+}
+
+/** 缩略图抓取完成后把结果贴到同地址的卡片上。 */
+function applyPreviewThumbnail(url: string, objectUrl: string | null): void {
+  for (const thumb of document.querySelectorAll<HTMLImageElement>('.media-thumb img')) {
+    if (thumb.dataset.previewUrl !== url) continue;
+    if (objectUrl) {
+      thumb.src = objectUrl;
+      thumb.classList.remove('broken');
+      thumb.parentElement?.classList.remove('failed');
+    } else {
+      thumb.removeAttribute('src');
+      thumb.classList.add('broken');
+      thumb.parentElement?.classList.add('failed');
+    }
+  }
+}
+
+/**
+ * 经扩展上下文带 Referer 抓取缩略图再转 objectURL：
+ * 直接拿原图地址当 img.src 会被防盗链拦成破图，且无法携带页面 Referer。
+ */
+function ensurePreviewThumbnails(images: CollectedPageImage[]): void {
+  const missing: string[] = [];
+  for (const img of images) {
+    const url = previewUrlOf(img);
+    if (/^data:image\//i.test(url)) continue;
+    if (previewCache.has(url) || previewPending.has(url)) continue;
+    previewPending.add(url);
+    missing.push(url);
+  }
+  if (missing.length === 0) return;
+  const pageUrl = state.pageUrl || state.tab?.url || '';
+  void fetchPreviewThumbnails(missing, pageUrl, {}, (url, objectUrl) => {
+    previewCache.set(url, objectUrl);
+    previewPending.delete(url);
+    applyPreviewThumbnail(url, objectUrl);
+  });
+}
+
 function imageTile(img: CollectedPageImage): HTMLElement {
   const selected = state.selected.has(img.url);
   const item = document.createElement('button');
@@ -778,8 +825,22 @@ function imageTile(img: CollectedPageImage): HTMLElement {
   const thumb = document.createElement('img');
   thumb.loading = 'lazy';
   thumb.alt = '';
-  thumb.src = img.previewUrl ?? img.url;
-  thumb.addEventListener('error', () => thumb.classList.add('broken'));
+  const previewUrl = previewUrlOf(img);
+  thumb.dataset.previewUrl = previewUrl;
+  const cached = previewCache.get(previewUrl);
+  if (/^data:image\//i.test(previewUrl)) {
+    thumb.src = previewUrl;
+  } else if (cached) {
+    thumb.src = cached;
+  } else if (cached === null) {
+    thumb.classList.add('broken');
+    thumbWrap.classList.add('failed');
+  }
+  thumb.addEventListener('error', () => {
+    thumb.removeAttribute('src');
+    thumb.classList.add('broken');
+    thumbWrap.classList.add('failed');
+  });
   const check = document.createElement('span');
   check.className = 'check-dot';
   check.textContent = selected ? '✓' : '';
@@ -831,6 +892,7 @@ function renderGrid(): void {
   }
 
   els.grid.replaceChildren(fragment);
+  ensurePreviewThumbnails(shownImages);
   updateControls();
 }
 
