@@ -111,6 +111,34 @@ fn reader_more_entries(has_snapshot: bool) -> Vec<ReaderMoreEntry> {
     entries
 }
 
+/// 卡片站点行图标：有采集到的站点图标时用图片，否则回退地球字形。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SiteRowIcon {
+    Favicon(std::path::PathBuf),
+    Globe,
+}
+
+fn site_row_icon(site_icon: Option<&std::path::Path>) -> SiteRowIcon {
+    match site_icon {
+        Some(path) => SiteRowIcon::Favicon(path.to_path_buf()),
+        None => SiteRowIcon::Globe,
+    }
+}
+
+/// 站点行图标元素：12px、3px 内圆角、Cover 裁切，尺寸与站点文字行对齐。
+fn site_row_icon_el(icon: SiteRowIcon, p: &crate::palette::Palette) -> AnyElement {
+    match icon {
+        SiteRowIcon::Favicon(path) => img(path)
+            .w(px(12.))
+            .h(px(12.))
+            .flex_shrink_0()
+            .rounded(px(3.))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        SiteRowIcon::Globe => icon_el(IconName::Globe, 10.5, p.text_tertiary).into_any_element(),
+    }
+}
+
 impl AppView {
     pub fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
@@ -1274,7 +1302,8 @@ impl AppView {
 
         body = body.child(top_text);
 
-        // 底行：站点 · 相对时间 + 高亮数徽标（保持干净，无星标杂项）
+        // 底行：站点图标 · 站点 · 相对时间 + 高亮数徽标（保持干净，无星标杂项）
+        let site_row = site_row_icon(item.site_icon.as_deref());
         body = body.child(
             h_flex()
                 .gap(px(6.))
@@ -1286,7 +1315,7 @@ impl AppView {
                         .items_center()
                         .min_w(px(0.))
                         .flex_1()
-                        .child(icon_el(IconName::Globe, 10.5, p.text_tertiary))
+                        .child(site_row_icon_el(site_row, &p))
                         .child(
                             div()
                                 .text_size(px(10.5))
@@ -2535,6 +2564,17 @@ mod tests {
                 ReaderMoreEntry::CopyMarkdown,
                 ReaderMoreEntry::CopyHtml
             ]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn site_row_icon_prefers_favicon_and_falls_back_to_globe() {
+        // 两态契约：没有站点图标时地球字形，有文件时切换为图片。
+        assert_eq!(site_row_icon(None), SiteRowIcon::Globe);
+        let path = std::path::PathBuf::from("library/files/site-icon.png");
+        assert_eq!(
+            site_row_icon(Some(path.as_path())),
+            SiteRowIcon::Favicon(path)
         );
     }
 
