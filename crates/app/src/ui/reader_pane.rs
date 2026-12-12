@@ -552,7 +552,8 @@ pub(crate) fn strip_render_indent(text: &str) -> String {
 }
 
 /// 顶层正文段落（排除标题、列表、代码块与纯图片段落）的起始偏移。
-fn body_paragraph_starts(markdown: &str) -> Vec<usize> {    use gpui_kit::component::text::markdown_ast::Node;
+fn body_paragraph_starts(markdown: &str) -> Vec<usize> {
+    use gpui_kit::component::text::markdown_ast::Node;
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
