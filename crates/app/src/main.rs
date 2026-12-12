@@ -745,6 +745,23 @@ fn preview_release_allowed(
     inspector_preview != Some(released)
 }
 
+/// 操作完成后信息栏是否会重新展示这一项：`overlay_mode_after` 是本次操作完成后的
+/// 预览层模式（关闭详情/灯箱后为 None），且检查器命中的仍是同一项。
+/// 释放判定必须按操作完成后的状态计算，否则详情关闭时会把即将重新展示的纹理 drop 掉。
+fn inspector_shows_after_action(
+    overlay_mode_after: Option<PreviewMode>,
+    action_item: &str,
+    sel_item_id: Option<&str>,
+) -> bool {
+    crate::ui::inspector::show_inspector_preview(overlay_mode_after) && sel_item_id == Some(action_item)
+}
+
+/// 灯箱内切图（仅 QuickLook）是否保留检查器旧内容：先保留到新条目回包再替换
+/// （stale-while-revalidate），避免每切一张都塌成「加载中…」；其余场景照旧先清空。
+fn selection_keeps_stale_content(overlay_mode: Option<PreviewMode>) -> bool {
+    matches!(overlay_mode, Some(PreviewMode::QuickLook))
+}
+
 pub(crate) struct PreviewState {
     pub mode: PreviewMode,
     pub index: usize,
@@ -3386,7 +3403,11 @@ impl AppView {
             self.dev_dirty = true;
         }
         self.exif_open = false;
-        self.sel_item = None;
+        // 快看内切图先保留旧内容到新数据回包再替换（信息栏被浮层遮挡，没有误操作
+        // 旧内容的机会）；图库点击/多选/切库等其余路径照旧先清空，显示「加载中…」。
+        if !selection_keeps_stale_content(self.overlay.as_ref().map(|ov| ov.mode)) {
+            self.sel_item = None;
+        }
         self.sel_items.clear();
         match self.selection.len() {
             0 => {}
@@ -3756,12 +3777,12 @@ impl AppView {
     pub(crate) fn dismiss_preview_immediately(&mut self) {
         self.space_hold_opened_at = None;
         // 立即关闭也必须归还当前图片资源；QuickLook 的动画关闭在 tick 里单独释放。
-        let release = self.overlay.as_ref().map(|ov| ov.index);
+        // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
+        let release = self.overlay.take().map(|ov| ov.index);
+        self.clear_quicklook_backdrop();
         if let Some(idx) = release {
             self.release_preview_image(idx);
         }
-        self.overlay = None;
-        self.clear_quicklook_backdrop();
     }
 
     /// 灯箱当前展示的图片资源路径；动图永远走静态缩略图。
@@ -3831,19 +3852,17 @@ impl AppView {
         let Some(path) = self.preview_image_path(idx) else {
             return;
         };
-        // 信息栏正展示同一路径（动图/webp 的灯箱资源就是它的 1024 预览）时不能立刻
-        // 释放：纹理被 drop 后下一帧整图重新解码，预览闪烁；留给图片缓存 LRU 淘汰。
-        let inspector_visible = crate::ui::inspector::show_inspector_preview(
-            self.overlay.as_ref().map(|ov| ov.mode),
-        );
-        let mut shown_by_inspector = None;
-        if inspector_visible {
-            if let Some(id) = self.items.get(idx).map(|item| item.id.clone()) {
-                if matches!(&self.sel_item, Some((sel_id, _, _)) if sel_id == &id) {
-                    shown_by_inspector = self.thumbs.peek(&id, 1024);
-                }
-            }
-        }
+        // 按操作完成后的状态判定：关闭路径必须先把 overlay 清空再调这里。
+        // 信息栏将重新展示同一路径（动图/webp 的灯箱资源就是它的 1024 预览）时
+        // 不能立刻释放：纹理被 drop 后下一帧整图重新解码，预览闪烁；留给 LRU 淘汰。
+        let mode_after = self.overlay.as_ref().map(|ov| ov.mode);
+        let sel_id = self.sel_item.as_ref().map(|(id, _, _)| id.as_str());
+        let shown_by_inspector = self
+            .items
+            .get(idx)
+            .map(|item| item.id.clone())
+            .filter(|id| inspector_shows_after_action(mode_after, id, sel_id))
+            .and_then(|id| self.thumbs.peek(&id, 1024));
         if preview_release_allowed(shown_by_inspector.as_deref(), &path) {
             self.pending_image_releases.push(path);
         }
@@ -3980,12 +3999,12 @@ impl AppView {
             .unwrap_or(false);
         if detail {
             // 详情是内嵌工作区，没有浮层动画；立刻恢复图库，避免中间区闪一帧。
-            if let Some(ov) = self.overlay.as_ref() {
-                let idx = ov.index;
+            // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
+            let release = self.overlay.take().map(|ov| ov.index);
+            self.clear_quicklook_backdrop();
+            if let Some(idx) = release {
                 self.release_preview_image(idx);
             }
-            self.overlay = None;
-            self.clear_quicklook_backdrop();
         } else if let Some(ov) = &mut self.overlay {
             ov.closing = true;
             let now = Instant::now();
@@ -6725,13 +6744,43 @@ fn main() {
 mod selection_tests {
     // 不能 `use super::*`：会把 `gpui_kit::*` 里的测试宏带进来遮住 `#[test]`。
     use super::{
-        original_needs_request, preview_index_after_refresh, preview_release_allowed,
-        preview_target_after_removal, preview_underlay, selection_already_loaded,
-        selection_all_archived, ItemId, ItemStatus,
+        inspector_shows_after_action, original_needs_request, preview_index_after_refresh,
+        preview_release_allowed, preview_target_after_removal, preview_underlay,
+        selection_already_loaded, selection_all_archived, selection_keeps_stale_content, ItemId,
+        ItemStatus, PreviewMode,
     };
 
     fn ids(list: &[&str]) -> Vec<ItemId> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn detail_close_keeps_texture_for_inspector_reuse() {
+        // 关闭详情后 overlay 为 None，信息栏会重新展示该项：判定必须为真（不释放）。
+        assert!(inspector_shows_after_action(None, "a", Some("a")));
+        // 详情仍开着：信息栏不可见，按原行为允许释放。
+        assert!(!inspector_shows_after_action(
+            Some(PreviewMode::Detail),
+            "a",
+            Some("a")
+        ));
+        // 快看仍开着：信息栏可见，命中同一项时同样不能释放。
+        assert!(inspector_shows_after_action(
+            Some(PreviewMode::QuickLook),
+            "a",
+            Some("a")
+        ));
+        // 检查器命中的不是该项（或尚未加载）：与信息栏无关，允许释放。
+        assert!(!inspector_shows_after_action(None, "a", Some("b")));
+        assert!(!inspector_shows_after_action(None, "a", None));
+    }
+
+    #[test]
+    fn quicklook_switch_keeps_stale_inspector_content() {
+        // 仅快看内切图保留旧内容到回包；详情/无浮层路径照旧先清空显示「加载中…」。
+        assert!(selection_keeps_stale_content(Some(PreviewMode::QuickLook)));
+        assert!(!selection_keeps_stale_content(Some(PreviewMode::Detail)));
+        assert!(!selection_keeps_stale_content(None));
     }
 
     #[test]
