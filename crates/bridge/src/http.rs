@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::extension_reports::{normalize_browser_id, sanitize_version, ExtensionRegistry};
 use crate::pairing::{PairCheck, PairState};
 use crate::token::{TokenStore, generate_token};
+use crate::video::{self, VideoCaptureSink, VideoSessionSlot, VideoWireError};
 use crate::wire::{self, WireError};
 use crate::{
     CaptureReport, CaptureRequest, MAX_BODY_BYTES, PROTOCOL_VERSION, StatusProvider,
@@ -36,6 +37,10 @@ pub(crate) struct ServerState {
     /// 软件内置的最新插件版本；`/v1/health` 暴露给插件判断是否落后。
     pub extension_version: Option<String>,
     pub extension: Arc<Mutex<ExtensionRegistry>>,
+    /// 视频捕获请求的消费者（未注入时为内置回执桩）。
+    pub video_sink: Arc<dyn VideoCaptureSink>,
+    /// 一次性登录态会话槽；只有内存、取走即空。
+    pub video_session: Arc<VideoSessionSlot>,
 }
 
 pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicBool>) {
@@ -144,11 +149,27 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
             record_extension(&request.headers, &state);
             handle_capture(&mut stream, &state, &request.body)
         }
+        ("POST", "/v1/capture/video") => {
+            if !authorized(&request.headers, &state.tokens) {
+                return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
+            }
+            record_extension(&request.headers, &state);
+            handle_video_capture(&mut stream, &state, &request.body)
+        }
+        ("POST", "/v1/video/session-cookies") => {
+            if !authorized(&request.headers, &state.tokens) {
+                return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
+            }
+            record_extension(&request.headers, &state);
+            handle_video_session(&mut stream, &state, &request.body)
+        }
         (_, "/v1/health")
         | (_, "/v1/pair")
         | (_, "/v1/status")
         | (_, "/v1/check")
-        | (_, "/v1/capture") => {
+        | (_, "/v1/capture")
+        | (_, "/v1/capture/video")
+        | (_, "/v1/video/session-cookies") => {
             write_json(&mut stream, 405, &json!({"error": "method_not_allowed"}))
         }
         _ => write_json(&mut stream, 404, &json!({"error": "not_found"})),
@@ -167,6 +188,8 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
             "extension_version": state.extension_version,
             "library": status.library,
             "inbox": status.inbox,
+            // 旧桌面端没有该字段：扩展据此决定是否显示「存视频」菜单。
+            "capabilities": {"video_capture": true},
         }),
     )
 }
@@ -301,6 +324,67 @@ fn handle_capture(stream: &mut TcpStream, state: &ServerState, body: &[u8]) -> s
         Ok(Err(detail)) => write_json(stream, 500, &json!({"error": "internal", "detail": detail})),
         Err(_) => write_json(stream, 500, &json!({"error": "internal"})),
     }
+}
+
+/// `POST /v1/capture/video`：只收元数据（<16KB），校验后交给视频队列，返回 202 语义。
+fn handle_video_capture(
+    stream: &mut TcpStream,
+    state: &ServerState,
+    body: &[u8],
+) -> std::io::Result<()> {
+    if state.status.status().library.is_none() {
+        return write_json(stream, 409, &json!({"error": "no_library"}));
+    }
+    let request = match video::parse_video_capture(body) {
+        Ok(request) => request,
+        Err(VideoWireError::BadRequest(error)) => {
+            return write_json(stream, 400, &json!({"error": error}));
+        }
+        Err(VideoWireError::TooLarge) => {
+            return write_json(stream, 413, &json!({"error": "too_large"}));
+        }
+    };
+    // 回执日志只含平台与任务号：不打印页面 URL / 标题，避免日志夹带用户内容。
+    let platform = format!("{:?}", request.platform).to_ascii_lowercase();
+    match state.video_sink.submit(request) {
+        Ok(outcome) => {
+            eprintln!(
+                "[bridge] video accepted job={} platform={platform}",
+                outcome.job_id
+            );
+            let mut response = json!({"job_id": outcome.job_id});
+            if let Some(platform) = outcome.need_session {
+                response["need_session"] = json!(platform);
+            }
+            write_json(stream, 202, &response)
+        }
+        Err(_detail) => write_json(stream, 503, &json!({"error": "video_unavailable"})),
+    }
+}
+
+/// `POST /v1/video/session-cookies`：一次性登录态转交，只进内存、不回显。
+fn handle_video_session(
+    stream: &mut TcpStream,
+    state: &ServerState,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let session = match video::parse_video_session(body) {
+        Ok(session) => session,
+        Err(VideoWireError::BadRequest(error)) => {
+            return write_json(stream, 400, &json!({"error": error}));
+        }
+        Err(VideoWireError::TooLarge) => {
+            return write_json(stream, 413, &json!({"error": "too_large"}));
+        }
+    };
+    // 只记平台与字节数；Cookie 内容绝不进日志、不落盘，等待 video-core 取走。
+    eprintln!(
+        "[bridge] video session accepted platform={} bytes={}",
+        session.platform,
+        session.cookie_header.len()
+    );
+    state.video_session.store(session);
+    write_no_content(stream)
 }
 
 /// `CaptureReport` 的 JSON 形态；`/v1/capture` 专用。
@@ -510,6 +594,7 @@ fn cors_headers() -> &'static str {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        202 => "Accepted",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -521,6 +606,7 @@ fn reason(status: u16) -> &'static str {
         422 => "Unprocessable Entity",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Error",
     }
 }

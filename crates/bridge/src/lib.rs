@@ -10,6 +10,7 @@ mod extension_reports;
 mod http;
 mod pairing;
 mod token;
+mod video;
 mod wire;
 
 use std::io;
@@ -25,13 +26,17 @@ pub use extension_reports::{
     load_extension_reports, reports_path, ExtensionBrowserReport, ExtensionInfo,
 };
 pub use pairing::PairCodeState;
+pub use video::{
+    VideoCaptureRequest, VideoCaptureSink, VideoPlatform, VideoSessionCookies, VideoSubmitOutcome,
+};
 pub use fullfold_core::{CapturePayload, CaptureReport};
 
 use pairing::PairState;
 use token::TokenStore;
 
-/// 桥协议版本（历史版本号；网页视频上传已移除）。
-pub const PROTOCOL_VERSION: u32 = 3;
+/// 桥协议版本：4 起提供视频捕获（`/v1/capture/video`）与一次性登录态会话
+/// （`/v1/video/session-cookies`）；旧扩展按 `protocol >= 1` 继续兼容存图与文章。
+pub const PROTOCOL_VERSION: u32 = 4;
 /// 正式版端口探测范围起点。
 pub const PORT_RANGE_START: u16 = 47800;
 /// 正式版端口探测范围终点（含）。
@@ -135,6 +140,8 @@ pub struct BridgeConfig {
     pub port_range: (u16, u16),
     /// 测试可覆盖绑定地址；`None` 时在 `port_range` 内探测。
     pub bind_addr: Option<SocketAddr>,
+    /// 视频捕获请求的消费者；`None` 时使用内置回执桩（M1 语义）。
+    pub video_sink: Option<Arc<dyn VideoCaptureSink>>,
 }
 
 impl BridgeConfig {
@@ -155,6 +162,7 @@ impl BridgeConfig {
             extension_reports_path: None,
             port_range: (PORT_RANGE_START, PORT_RANGE_END),
             bind_addr: None,
+            video_sink: None,
         }
     }
 
@@ -199,6 +207,15 @@ impl BridgeConfig {
         self.extension_reports_path = Some(path.into());
         self
     }
+
+    /// 注入视频捕获请求的消费者（app / video-core 的真实下载队列）。
+    ///
+    /// 不注入时桥返回 M1 回执（`202 {job_id}`）但不保留请求本体；
+    /// 接入真实队列前该能力只用于协议联调。
+    pub fn with_video_sink(mut self, sink: Arc<dyn VideoCaptureSink>) -> Self {
+        self.video_sink = Some(sink);
+        self
+    }
 }
 
 /// 桥启动后的控制句柄。drop 时停止 accept 线程。
@@ -208,6 +225,7 @@ pub struct BridgeHandle {
     pair_ttl: Duration,
     status: Arc<dyn StatusProvider>,
     extension: Arc<Mutex<extension_reports::ExtensionRegistry>>,
+    video_session: Arc<video::VideoSessionSlot>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
@@ -259,6 +277,11 @@ impl BridgeHandle {
             .info()
     }
 
+    /// 取走一次性登录态会话；取走后再调用返回 `None`。桥不落盘、不回显。
+    pub fn take_video_session(&self) -> Option<VideoSessionCookies> {
+        self.video_session.take()
+    }
+
     /// 停止 accept 循环；可重复调用。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -289,6 +312,11 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
     let extension = Arc::new(Mutex::new(extension_reports::ExtensionRegistry::load(
         config.extension_reports_path.clone(),
     )));
+    let video_session = Arc::new(video::VideoSessionSlot::default());
+    let video_sink: Arc<dyn VideoCaptureSink> = config
+        .video_sink
+        .clone()
+        .unwrap_or_else(|| Arc::new(video::ReceiptVideoSink::new()));
     let state = http::ServerState {
         pair: pair.clone(),
         tokens: token_store,
@@ -297,6 +325,8 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         edition: config.edition,
         extension_version: config.extension_version,
         extension: extension.clone(),
+        video_sink,
+        video_session: video_session.clone(),
     };
     let stop_thread = stop.clone();
     let join = thread::Builder::new()
@@ -309,6 +339,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         pair_ttl: config.pair_code_ttl,
         status: config.status,
         extension,
+        video_session,
         stop,
         join: Some(join),
     })
@@ -533,5 +564,218 @@ mod tests {
             end: DEV_PORT_RANGE_END,
         };
         assert_eq!(error.to_string(), "端口 47810–47819 全部被占用");
+    }
+
+    // ---------- 视频捕获与一次性登录态会话（M1，协议 4） ----------
+
+    fn status_with_library() -> Arc<dyn StatusProvider> {
+        Arc::new(|| BridgeStatus {
+            library: Some("lib-test".to_string()),
+            ..BridgeStatus::default()
+        })
+    }
+
+    fn pair_for_token(addr: SocketAddr) -> String {
+        let pair_body = r#"{"code":"123456"}"#;
+        let pair = http_request(
+            addr,
+            &format!(
+                "POST /v1/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pair_body}",
+                pair_body.len()
+            ),
+        );
+        assert!(pair.starts_with("HTTP/1.1 200"), "配对失败：{pair}");
+        response_json(&pair)["token"]
+            .as_str()
+            .expect("配对响应缺少 token")
+            .to_string()
+    }
+
+    fn json_post(addr: SocketAddr, path: &str, token: Option<&str>, body: &str) -> String {
+        let auth = token
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
+        http_request(
+            addr,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    }
+
+    fn response_json(response: &str) -> serde_json::Value {
+        let body = response
+            .split_once("\r\n\r\n")
+            .expect("响应缺少 body")
+            .1;
+        serde_json::from_str(body).expect("响应不是 JSON")
+    }
+
+    struct RecordingSink {
+        seen: Arc<Mutex<Vec<VideoCaptureRequest>>>,
+    }
+
+    impl VideoCaptureSink for RecordingSink {
+        fn submit(
+            &self,
+            request: VideoCaptureRequest,
+        ) -> Result<VideoSubmitOutcome, String> {
+            self.seen.lock().unwrap().push(request);
+            Ok(VideoSubmitOutcome {
+                job_id: "job-42".to_string(),
+                need_session: Some("xiaohongshu".to_string()),
+            })
+        }
+    }
+
+    #[test]
+    fn health_advertises_protocol_4_and_video_capability() {
+        let (tx, _rx) = channel();
+        let config = BridgeConfig::new("123456", tx, status())
+            .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)));
+        let handle = start(config).expect("启动桥失败");
+        let health = http_request(
+            handle.addr(),
+            "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+        assert!(health.starts_with("HTTP/1.1 200"), "health 失败：{health}");
+        let value = response_json(&health);
+        assert_eq!(value["protocol"], 4, "协议版本必须升到 4");
+        assert_eq!(
+            value["capabilities"]["video_capture"], true,
+            "旧桌面端没有该能力位 → 扩展不显示存视频菜单"
+        );
+    }
+
+    #[test]
+    fn video_capture_requires_bearer_token_and_open_library() {
+        let (tx, _rx) = channel();
+        let no_library_handle = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .expect("启动桥失败");
+        let body = r#"{"page_url":"https://x.com/a/status/1","title":"t","platform":"x","captured_at":"2026-12-12T20:00:00Z"}"#;
+        let unauthorized = json_post(no_library_handle.addr(), "/v1/capture/video", None, body);
+        assert!(unauthorized.starts_with("HTTP/1.1 401"), "无令牌必须 401：{unauthorized}");
+        let token = pair_for_token(no_library_handle.addr());
+        let no_library = json_post(no_library_handle.addr(), "/v1/capture/video", Some(&token), body);
+        assert!(no_library.starts_with("HTTP/1.1 409"), "未打开图库必须 409：{no_library}");
+    }
+
+    #[test]
+    fn video_capture_rejects_blob_and_returns_202_to_sink() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status_with_library())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .with_video_sink(Arc::new(RecordingSink { seen: seen.clone() })),
+        )
+        .expect("启动桥失败");
+        let token = pair_for_token(handle.addr());
+
+        let blob_body = r#"{"page_url":"https://x.com/a/status/1","media_url":"blob:https://x.com/123","title":"t","platform":"x","captured_at":"2026-12-12T20:00:00Z"}"#;
+        let rejected = json_post(handle.addr(), "/v1/capture/video", Some(&token), blob_body);
+        assert!(rejected.starts_with("HTTP/1.1 400"), "blob: 必须拒绝：{rejected}");
+        assert_eq!(response_json(&rejected)["error"], "bad_media_url");
+        assert!(seen.lock().unwrap().is_empty(), "被拒绝的请求不能交给队列");
+
+        let body = r#"{"page_url":"https://www.xiaohongshu.com/explore/abc","media_url":"https://sns-video.example.com/v.mp4","title":"示例","poster":"https://sns-img.example.com/p.jpg","platform":"xiaohongshu","captured_at":"2026-12-12T20:00:00.000Z"}"#;
+        let accepted = json_post(handle.addr(), "/v1/capture/video", Some(&token), body);
+        assert!(accepted.starts_with("HTTP/1.1 202"), "合法请求必须 202：{accepted}");
+        let value = response_json(&accepted);
+        assert_eq!(value["job_id"], "job-42");
+        assert_eq!(value["need_session"], "xiaohongshu");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].platform, crate::VideoPlatform::Xiaohongshu);
+        assert_eq!(seen[0].poster.as_deref(), Some("https://sns-img.example.com/p.jpg"));
+    }
+
+    #[test]
+    fn video_capture_rejects_oversized_metadata_body() {
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status_with_library())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .expect("启动桥失败");
+        let token = pair_for_token(handle.addr());
+        let mut body = r#"{"page_url":"https://x.com/a/status/1","title":"t","platform":"x","captured_at":"2026-12-12T20:00:00Z"}"#.to_string();
+        body.push_str(&" ".repeat(17 * 1024));
+        let response = json_post(handle.addr(), "/v1/capture/video", Some(&token), &body);
+        assert!(
+            response.starts_with("HTTP/1.1 413"),
+            "超过 16KB 必须 413：{response}"
+        );
+    }
+
+    #[test]
+    fn video_session_is_memory_only_one_shot_and_never_echoed() {
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status_with_library())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .expect("启动桥失败");
+        let token = pair_for_token(handle.addr());
+
+        let wrong_platform = r#"{"platform":"weibo","cookie_header":"a=1","expires_at":"2026-12-12T20:10:00Z"}"#;
+        let rejected = json_post(
+            handle.addr(),
+            "/v1/video/session-cookies",
+            Some(&token),
+            wrong_platform,
+        );
+        assert!(rejected.starts_with("HTTP/1.1 400"), "非小红书平台必须拒绝：{rejected}");
+        assert_eq!(response_json(&rejected)["error"], "unsupported_platform");
+        assert_eq!(handle.take_video_session(), None, "被拒绝的会话不能进内存槽");
+
+        let body = r#"{"platform":"xiaohongshu","cookie_header":"web_session=SECRET123; a1=SECRET456","expires_at":"2026-12-12T20:10:00Z"}"#;
+        let accepted = json_post(
+            handle.addr(),
+            "/v1/video/session-cookies",
+            Some(&token),
+            body,
+        );
+        assert!(accepted.starts_with("HTTP/1.1 204"), "合法会话必须 204：{accepted}");
+        assert!(
+            !accepted.contains("SECRET"),
+            "响应绝不能回显 Cookie 内容：{accepted}"
+        );
+
+        let session = handle.take_video_session().expect("会话必须进入内存槽");
+        assert_eq!(session.platform, "xiaohongshu");
+        assert_eq!(session.cookie_header, "web_session=SECRET123; a1=SECRET456");
+        assert_eq!(handle.take_video_session(), None, "会话是一次性的");
+
+        let injected = r#"{"platform":"xiaohongshu","cookie_header":"a=1\r\nSet-Cookie: evil=1","expires_at":"2026-12-12T20:10:00Z"}"#;
+        let rejected = json_post(
+            handle.addr(),
+            "/v1/video/session-cookies",
+            Some(&token),
+            injected,
+        );
+        assert!(rejected.starts_with("HTTP/1.1 400"), "Cookie header 注入必须拒绝：{rejected}");
+        assert_eq!(response_json(&rejected)["error"], "bad_cookie_header");
+    }
+
+    #[test]
+    fn video_routes_reject_wrong_methods() {
+        let (tx, _rx) = channel();
+        let handle = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .expect("启动桥失败");
+        for path in ["/v1/capture/video", "/v1/video/session-cookies"] {
+            let response = http_request(
+                handle.addr(),
+                &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+            );
+            assert!(response.starts_with("HTTP/1.1 405"), "{path} 必须 405：{response}");
+        }
     }
 }
