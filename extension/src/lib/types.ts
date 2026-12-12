@@ -11,7 +11,11 @@ export interface CaptureSource {
   excerpt: string | null;
 }
 
-export type ImageRole = 'cover' | 'inline';
+/**
+ * 图片角色：`cover` 封面、`inline` 正文/快照内容图、`snapshot` 仅快照样式背景图
+ * （下载试保留快照外观，失败不进入「正文未本地化」提示）。
+ */
+export type ImageRole = 'cover' | 'inline' | 'snapshot';
 
 /** 来源页面提取的拍摄参数（如 Unsplash 照片页），原图被剥离 EXIF 时由桌面端兜底展示。 */
 export interface CaptureExif {

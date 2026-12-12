@@ -81,6 +81,8 @@ export interface ExtractedArticle {
   text: string;
   cover: string | null;
   inlineImages: string[];
+  /** 快照样式背景装饰图；随载荷尝试下载，失败不计入正文缺图。 */
+  snapshotBackgroundImages?: string[];
 }
 
 /** 文章图片候选计划：先封面后正文图，去重后截断到单篇上限。 */
@@ -104,6 +106,8 @@ export function planArticleImages(extracted: ExtractedArticle): ArticleImagePlan
 
   if (extracted.cover) add(extracted.cover, 'cover');
   for (const url of extracted.inlineImages) add(url, 'inline');
+  // 快照样式背景图排最后：需要时留给快照视图保真，失败只算快照装饰缺失。
+  for (const url of extracted.snapshotBackgroundImages ?? []) add(url, 'snapshot');
   return { all, kept: all.slice(0, MAX_ARTICLE_IMAGES) };
 }
 

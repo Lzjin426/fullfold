@@ -20,6 +20,11 @@ export interface SnapshotDocument {
   html: string;
   /** 快照中出现的图片绝对地址（文档顺序、去重），用于本地桥下载映射。 */
   images: string[];
+  /**
+   * `images` 中纯由样式表 `background-image` 引出的装饰图（不是任何 `<img>`/海报）。
+   * 下载仍然尝试，只为快照外观；失败时不计入「正文未本地化」提示。
+   */
+  backgroundImages: string[];
   /** 跨域不可读、只能保留 `<link>` 的样式表地址。 */
   blockedStylesheets: string[];
 }
@@ -810,12 +815,22 @@ export function buildSnapshotDocument(
     seenImages.add(item.url);
     images.push(item.url);
   }
-  for (const url of [...extraImages, ...cssBackgroundImages]) {
+  // 纯样式表背景图单独标记：仍随 `images` 下载（快照外观），但失败只算快照装饰缺失。
+  const backgroundImages: string[] = [];
+  for (const url of extraImages) {
     const resolved = upgradeImageUrl(url);
     if (!resolved || /^(data:|blob:)/i.test(resolved) || seenImages.has(resolved)) continue;
     if (skipImage(resolved)) continue;
     seenImages.add(resolved);
     images.push(resolved);
+  }
+  for (const url of cssBackgroundImages) {
+    const resolved = upgradeImageUrl(url);
+    if (!resolved || /^(data:|blob:)/i.test(resolved) || seenImages.has(resolved)) continue;
+    if (skipImage(resolved)) continue;
+    seenImages.add(resolved);
+    images.push(resolved);
+    backgroundImages.push(resolved);
   }
 
   // ---------- 属性清洗：事件 / 协议 / 行内表达式 ----------
@@ -852,5 +867,5 @@ export function buildSnapshotDocument(
   }
 
   const html = `<!doctype html>\n${clone.documentElement.outerHTML}`;
-  return { html, images, blockedStylesheets };
+  return { html, images, backgroundImages, blockedStylesheets };
 }

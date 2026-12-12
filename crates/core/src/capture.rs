@@ -30,6 +30,41 @@ pub(crate) const MAX_SITE_ICON_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_INLINE_DATA_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 /// 单页内联 data 图片数量上限。
 pub(crate) const MAX_INLINE_DATA_IMAGES: usize = 20;
+/// 仅快照样式背景图使用的角色：仍尝试下载以保快照外观，失败不算「正文未本地化」。
+pub(crate) const SNAPSHOT_IMAGE_ROLE: &str = "snapshot";
+
+/// 从失败列表里剔除「只在快照背景图角色中出现」的 URL。
+///
+/// 快照会为外观收集样式表 `background-image`（loading 动画、图标、背景纹理），
+/// 站点自身都可能缺失这些资源；它们不在正文里，失败不该触发阅读器
+/// 「有 N 张外链图片未能本地化（正文以占位图显示）」的提示。
+/// 同一 URL 只要还以其他角色（cover / inline）出现过，就仍按内容图失败上报。
+pub(crate) fn drop_snapshot_only_failures(
+    images: &[CaptureImage],
+    failed: &mut Vec<(String, String)>,
+) {
+    use std::collections::HashSet;
+    let mut content: HashSet<&str> = HashSet::new();
+    let mut snapshot: HashSet<&str> = HashSet::new();
+    for image in images {
+        let url = image.url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        if image.role.eq_ignore_ascii_case(SNAPSHOT_IMAGE_ROLE) {
+            snapshot.insert(url);
+        } else {
+            content.insert(url);
+        }
+    }
+    if snapshot.is_empty() {
+        return;
+    }
+    failed.retain(|(url, _)| {
+        let url = url.trim();
+        !snapshot.contains(url) || content.contains(url)
+    });
+}
 
 /// 下载或解码后的图片。
 #[derive(Clone)]
@@ -366,6 +401,69 @@ pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
     }
     image::load_from_memory_with_format(&bytes, format).ok()?;
     Some(bytes)
+}
+
+#[cfg(test)]
+mod snapshot_role_tests {
+    use super::{drop_snapshot_only_failures, CaptureImage, SNAPSHOT_IMAGE_ROLE};
+
+    fn image(url: &str, role: &str) -> CaptureImage {
+        CaptureImage {
+            url: url.to_string(),
+            role: role.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn failed(url: &str) -> (String, String) {
+        (url.to_string(), "http_404".to_string())
+    }
+
+    #[test]
+    fn snapshot_only_failures_do_not_reach_the_body_hint() {
+        // 真实样本：zhanghaowg.com 的 layui 主题在样式表里引用缺失的
+        // loading/icon 背景图，站点自身 404；它们进入快照下载清单后
+        // 曾导致阅读器误报「有 6 张外链图片未能本地化」。
+        let images = vec![
+            image("https://zhanghaowg.com/assets/common/css/loading-1.gif", SNAPSHOT_IMAGE_ROLE),
+            image("https://zhanghaowg.com/assets/common/css/icon.png", SNAPSHOT_IMAGE_ROLE),
+            image("https://zhanghaowg.com/photo.png", "inline"),
+        ];
+        let mut failures = vec![
+            failed("https://zhanghaowg.com/assets/common/css/loading-1.gif"),
+            failed("https://zhanghaowg.com/assets/common/css/icon.png"),
+            failed("https://zhanghaowg.com/photo.png"),
+        ];
+        drop_snapshot_only_failures(&images, &mut failures);
+        assert_eq!(failures, vec![failed("https://zhanghaowg.com/photo.png")]);
+    }
+
+    #[test]
+    fn mixed_role_url_keeps_the_content_failure() {
+        // 同一 URL 既是正文图又是样式背景：正文会显示占位，失败必须保留。
+        let url = "https://example.com/bg-and-body.png";
+        let images = vec![image(url, "inline"), image(url, SNAPSHOT_IMAGE_ROLE)];
+        let mut failures = vec![failed(url)];
+        drop_snapshot_only_failures(&images, &mut failures);
+        assert_eq!(failures, vec![failed(url)]);
+
+        // 角色大小写不敏感（桥载荷是自由字符串）。
+        let images = vec![image(url, "Snapshot")];
+        let mut failures = vec![failed(url)];
+        drop_snapshot_only_failures(&images, &mut failures);
+        assert!(failures.is_empty());
+    }
+
+    #[test]
+    fn other_failures_and_duplicates_survive() {
+        let images = vec![
+            image("https://example.com/a.png", SNAPSHOT_IMAGE_ROLE),
+            image("https://example.com/b.png", "cover"),
+        ];
+        let mut failures = vec![failed("https://example.com/never-listed.png"), failed("https://example.com/b.png")];
+        drop_snapshot_only_failures(&images, &mut failures);
+        assert_eq!(failures.len(), 2);
+    }
 }
 
 

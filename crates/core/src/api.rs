@@ -496,7 +496,7 @@ pub struct CaptureImage {
     pub width: u32,
     /// 声明高度，未知为 0。
     pub height: u32,
-    /// `cover` 或 `inline`。
+    /// `cover`、`inline` 或 `snapshot`（仅快照样式背景图；下载失败不计入正文缺图提示）。
     pub role: String,
     /// 可选：浏览器扩展已抓取的图片字节（Base64 或 data URL），存在时跳过桌面端公网下载。
     pub data_base64: Option<String>,

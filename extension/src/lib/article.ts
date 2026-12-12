@@ -78,6 +78,8 @@ export interface ExtractedArticle {
   text: string;
   inlineImages: string[];
   wordCount: number;
+  /** 仅由快照样式表背景引出的装饰图；随载荷下载，失败不计入「正文未本地化」。 */
+  snapshotBackgroundImages?: string[];
   /** 高保真离线快照（完整文档，保留 head/style/类名）。 */
   snapshotHtml?: string;
   /** X 专项提取的识别结果（长文章 / 长串 / 单帖与截断提示）。 */
@@ -520,7 +522,9 @@ function attachXSnapshot(
       notice: article.xMeta?.notice ?? null,
       truncated: article.xMeta?.truncated ?? false,
     });
-    if (snapshot) attachSnapshotDocument(article, snapshot.html, snapshot.images);
+    if (snapshot) {
+      attachSnapshotDocument(article, snapshot.html, snapshot.images, snapshot.backgroundImages);
+    }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.warn(`[fullfold] X 离线快照生成失败，仅保留纯净阅读：${detail}`);
@@ -1157,7 +1161,7 @@ export async function extractArticleFromHtml(
 function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: string): ExtractedArticle {
   try {
     const snapshot = buildSnapshotDocument(liveDoc, pageUrl);
-    attachSnapshotDocument(article, snapshot.html, snapshot.images);
+    attachSnapshotDocument(article, snapshot.html, snapshot.images, snapshot.backgroundImages);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     console.warn(`[fullfold] 离线快照生成失败，回退正文 HTML：${detail}`);
@@ -1167,24 +1171,43 @@ function attachSnapshot(article: ExtractedArticle, liveDoc: Document, pageUrl: s
 
 /**
  * 把已生成的快照挂到文章上，并把快照图片并入 `inlineImages`。
- * 正文配图 / 主帖配图优先占用 500 张名额，头像与导航图排在后面。
+ * 正文配图 / 主帖配图优先占用 500 张名额，头像与导航图排在后面；
+ * 纯样式表背景图单独记入 `snapshotBackgroundImages`，不混进正文图片清单。
  */
 export function attachSnapshotDocument(
   article: ExtractedArticle,
   html: string,
   images: string[],
+  backgroundImages: string[] = [],
 ): ExtractedArticle {
   if (!html || !html.trim()) return article;
   article.snapshotHtml = html;
   const merged: string[] = [];
-  for (const url of [...article.inlineImages, ...images]) {
-    if (!url || merged.includes(url)) continue;
-    // X 快照里 CSS background-image 残留的头像 / 表情 / UI 资源仍可能漏进清单，
-    // 这里按同一规则再筛一次；统计像素与小图标也绝不进入下载清单。
-    if (isXNonContentImageUrl(url) || isJunkImageUrl(url)) continue;
-    merged.push(url);
+  const mergedBackground: string[] = [];
+  const accepted = (url: string): boolean =>
+    Boolean(url) &&
+    !merged.includes(url) &&
+    !mergedBackground.includes(url) &&
+    !isXNonContentImageUrl(url) &&
+    !isJunkImageUrl(url);
+  // 正文/主帖配图永远优先：同一 URL 即使在样式背景里出现，也按内容图计入。
+  for (const url of article.inlineImages) {
+    if (accepted(url)) merged.push(url);
+  }
+  const backgroundSet = new Set(backgroundImages);
+  for (const url of images) {
+    if (backgroundSet.has(url)) {
+      if (accepted(url)) mergedBackground.push(url);
+      continue;
+    }
+    if (accepted(url)) merged.push(url);
+  }
+  // 兜底：backgroundImages 里未随 `images` 传进来的条目仍然要下载（快照外观）。
+  for (const url of backgroundImages) {
+    if (accepted(url)) mergedBackground.push(url);
   }
   article.inlineImages = merged;
+  article.snapshotBackgroundImages = mergedBackground;
   return article;
 }
 

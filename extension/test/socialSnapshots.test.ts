@@ -697,6 +697,7 @@ describe('快照图片与 500 张上限的联动', () => {
     attachSiteSnapshot(article, {
       html: '<!doctype html><html><body><img src="https://cdn.example.com/b.jpg"><img src="https://cdn.example.com/c.jpg"></body></html>',
       images: ['https://cdn.example.com/b.jpg', 'https://cdn.example.com/c.jpg'],
+      backgroundImages: [],
       blockedStylesheets: [],
     });
     expect(article.snapshotHtml).toContain('cdn.example.com/c.jpg');

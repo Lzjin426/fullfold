@@ -257,7 +257,8 @@ export function removeSnapshotNodes(root: ParentNode, selectors: string[]): numb
 
 /**
  * 把站点快照挂到文章上，并把快照图片并入下载清单。
- * 正文/主帖配图排在前面，先占满 500 张文章图片名额，头像等辅助图排后面。
+ * 正文/主帖配图排在前面，先占满 500 张文章图片名额，头像等辅助图排后面；
+ * 纯样式表背景图单独记入 `snapshotBackgroundImages`，失败不算正文缺图。
  */
 export function attachSiteSnapshot(
   article: ExtractedArticle,
@@ -265,10 +266,22 @@ export function attachSiteSnapshot(
 ): ExtractedArticle {
   if (!snapshot || !snapshot.html || !snapshot.html.trim()) return article;
   article.snapshotHtml = snapshot.html;
+  const backgroundSet = new Set(snapshot.backgroundImages ?? []);
   const merged: string[] = [];
-  for (const url of [...article.inlineImages, ...snapshot.images]) {
-    if (url && !merged.includes(url)) merged.push(url);
+  const mergedBackground: string[] = [];
+  const push = (url: string, into: string[]): void => {
+    if (url && !merged.includes(url) && !mergedBackground.includes(url)) into.push(url);
+  };
+  for (const url of article.inlineImages) push(url, merged);
+  for (const url of snapshot.images) {
+    if (backgroundSet.has(url)) {
+      push(url, mergedBackground);
+      continue;
+    }
+    push(url, merged);
   }
+  for (const url of snapshot.backgroundImages ?? []) push(url, mergedBackground);
   article.inlineImages = merged;
+  article.snapshotBackgroundImages = mergedBackground;
   return article;
 }

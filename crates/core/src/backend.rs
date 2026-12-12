@@ -1557,6 +1557,8 @@ impl Fullfold {
                     Err(reason) => report.failed.push((image.url.clone(), reason)),
                 }
             }
+            // 快照样式背景图缺失只影响快照外观，不进入「正文未本地化」失败清单。
+            capture::drop_snapshot_only_failures(&payload.images, &mut report.failed);
 
             let rewritten = article::rewrite_markdown_urls(&article_for_closure.markdown, &mapping);
             // 被拒的全透明占位图没有本地映射，对应的正文图片引用直接删除。

@@ -408,6 +408,65 @@ fn article_capture_cleans_searches_and_exports_quiet() {
 }
 
 #[test]
+fn snapshot_background_failures_stay_out_of_body_hints() {
+    // 回归样本：zhanghaowg.com/cat/13 的样式表引用站点自身 404 的 loading/icon 背景图。
+    // 修复前这 6 张快照装饰图的失败会全部写进 item.failed_images，
+    // 阅读器误报「有 6 张外链图片未能本地化（正文以占位图显示）」。
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+    let inline_ok = server.url("/inline.png");
+    let inline_missing = server.url("/missing-inline.png");
+    let background_missing = server.url("/assets/common/css/loading-1.gif");
+    let capture_image = |url: &str, role: &str| CaptureImage {
+        url: url.to_string(),
+        role: role.to_string(),
+        ..Default::default()
+    };
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: source(),
+        images: vec![
+            capture_image(&inline_ok, "inline"),
+            capture_image(&inline_missing, "inline"),
+            capture_image(&background_missing, "snapshot"),
+        ],
+        article: Some(CaptureArticle {
+            markdown: format!("# 货架页\n\n公告文案在这里。\n\n![正文缺失图]({inline_missing})\n"),
+            html: format!(
+                "<html><body><p>公告文案在这里。</p><img src=\"{inline_missing}\"><style>.load {{ background: url(\"{background_missing}\") }}</style></body></html>"
+            ),
+            text: String::new(),
+            reading_min: 1,
+        }),
+        ..Default::default()
+    };
+
+    let report = backend
+        .save_capture(&payload, &mut |_| {})
+        .unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(
+        report.failed.len(),
+        1,
+        "快照背景图失败不进入捕获报告：{:?}",
+        report.failed
+    );
+    assert_eq!(report.failed[0].0, inline_missing);
+    let item = backend.item(&report.items[0]).unwrap();
+    assert_eq!(
+        item.failed_images,
+        vec![inline_missing.clone()],
+        "item.failed_images 只记录正文图片失败"
+    );
+    // 正文里失败的图片保留远程 URL（阅读器显示占位并可提示），成功图被本地化。
+    let dir = dir_of(&tmp.path().join("library"), &report.items[0]);
+    let markdown = fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert!(markdown.contains(&inline_missing));
+    assert!(!markdown.contains(&inline_ok));
+}
+
+#[test]
 fn full_document_snapshot_keeps_layout_and_localizes_images() {
     let server = spawn_http_server();
     let tmp = tempfile::tempdir().unwrap();
