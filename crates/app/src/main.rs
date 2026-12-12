@@ -34,6 +34,8 @@ mod snapshot_webview;
 mod update;
 mod update_install;
 mod ui;
+mod video_extras;
+mod video_intake;
 mod whats_new;
 mod window_state;
 
@@ -2580,6 +2582,53 @@ impl AppView {
                 self.refresh_stats();
                 self.request_query(false);
             }
+            Msg::VideoIntakeDone { result } => match result {
+                Ok(notice) => {
+                    let suffix = notice
+                        .expected_bytes
+                        .map(|bytes| format!("，预计 {}", video_intake::bytes_label(bytes)))
+                        .unwrap_or_default();
+                    let text = if notice.duplicate {
+                        format!("视频剪藏已在库中：{}{suffix}", notice.title)
+                    } else {
+                        format!("已秒存视频剪藏：{}{suffix}（不会自动下载）", notice.title)
+                    };
+                    self.show_notice(text);
+                    self.refresh_stats();
+                    self.request_query(false);
+                }
+                Err(message) => self.show_notice(format!("视频秒存失败：{message}")),
+            },
+            Msg::VideoDownloadProgress {
+                id,
+                phase,
+                downloaded,
+                total,
+            } => {
+                // M1 只有底层进度回执；卡片上的进度界面由后续 UI 线接入。
+                let _ = (id, phase, downloaded, total);
+            }
+            Msg::VideoDownloadDone { id, result } => match result {
+                Ok(summary) => {
+                    if let Some(slot) = Rc::make_mut(&mut self.items)
+                        .iter_mut()
+                        .find(|item| item.id == id)
+                    {
+                        slot.video_ready = true;
+                        if summary.duration_ms > 0 {
+                            slot.duration_ms = summary.duration_ms;
+                        }
+                    }
+                    self.show_notice(if summary.already_ready {
+                        "视频已可离线播放".to_string()
+                    } else {
+                        format!("视频下载完成：{}", video_intake::bytes_label(summary.bytes))
+                    });
+                    self.refresh_stats();
+                    self.request_query(false);
+                }
+                Err(message) => self.show_notice(format!("视频下载失败：{message}")),
+            },
             Msg::Items(items) => {
                 self.sel_items = items;
             }
@@ -3070,6 +3119,52 @@ impl AppView {
         } else {
             self.start_import_into(sources, folder);
         }
+    }
+
+    /// 剪贴板只有文本且含 http(s) 链接时，按「粘贴视频链接」秒存进剪藏栏。
+    /// 返回 false 表示不是链接粘贴，交回原有图片导入逻辑。
+    pub fn paste_video_link(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.lib.is_none() {
+            return false;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let mut text = String::new();
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::String(value) => {
+                    text.push_str(value.text());
+                    text.push('\n');
+                }
+                ClipboardEntry::Image(_) | ClipboardEntry::ExternalPaths(_) => return false,
+                _ => {}
+            }
+        }
+        let Some(url) = video_intake::url_from_text(&text) else {
+            return false;
+        };
+        self.start_video_intake(url, cx);
+        true
+    }
+
+    /// 粘贴链接秒存：后台探测元数据（需要已安装 yt-dlp），完成后落入剪藏栏。
+    pub fn start_video_intake(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.lib.is_none() {
+            self.show_notice("先打开一个图库".into());
+            cx.notify();
+            return;
+        }
+        self.show_notice("已识别视频链接，正在解析元数据…".into());
+        self.bg.send(Job::VideoProbeAndSave { url });
+        cx.notify();
+    }
+
+    /// 手动下载单条视频剪藏（详情页「下载视频」按钮后续接入；M1 提供能力与提示）。
+    pub fn start_video_download(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.show_notice("开始下载视频…".into());
+        self.bg.send(Job::VideoDownload { id });
+        cx.notify();
     }
 
     /// 全局捕获（Ctrl+Alt+V）：图片字节或图片路径 → 导入当前库（默认收入收件箱）。
@@ -6559,8 +6654,11 @@ impl AppView {
                 self.open_current_clip_source_url();
             }
             "v" if cmd => {
-                let target_folder = self.current_folder_id();
-                self.import_from_clipboard(target_folder, cx);
+                // 剪贴板只有文本且含链接时按「粘贴视频链接」处理；其余情况保持原导入逻辑。
+                if !self.paste_video_link(cx) {
+                    let target_folder = self.current_folder_id();
+                    self.import_from_clipboard(target_folder, cx);
+                }
             }
             "f" if cmd => {
                 if self.search_open {

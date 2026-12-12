@@ -134,7 +134,30 @@ pub enum Job {
         payload: CapturePayload,
         reply: std::sync::mpsc::SyncSender<std::result::Result<CaptureReport, String>>,
     },
+    /// 视频秒存（桥载荷）：只写封面与元数据，不触发视频下载；结果回填桥的 reply。
+    SaveVideoCapture {
+        request: fullfold_core::video::VideoClippingRequest,
+        reply: std::sync::mpsc::SyncSender<
+            std::result::Result<fullfold_core::video::VideoIntakeOutcome, String>,
+        >,
+    },
+    /// 桌面粘贴链接：探测元数据后秒存进剪藏栏。
+    VideoProbeAndSave {
+        url: String,
+    },
+    /// 手动下载单条视频剪藏并原地升级为可播放。
+    VideoDownload {
+        id: ItemId,
+    },
     Rescan,
+}
+
+/// 粘贴入口秒存完成的提示数据。
+pub struct VideoIntakeNotice {
+    pub id: ItemId,
+    pub title: String,
+    pub duplicate: bool,
+    pub expected_bytes: Option<u64>,
 }
 
 pub enum Msg {
@@ -208,6 +231,22 @@ pub enum Msg {
     CaptureSaved {
         accepted: usize,
         duplicates: usize,
+    },
+    /// 粘贴链接秒存完成。
+    VideoIntakeDone {
+        result: std::result::Result<VideoIntakeNotice, String>,
+    },
+    /// 视频下载进度；`phase` 为 `download` / `remux`。
+    VideoDownloadProgress {
+        id: ItemId,
+        phase: &'static str,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    /// 视频下载结束（成功或失败）。
+    VideoDownloadDone {
+        id: ItemId,
+        result: std::result::Result<fullfold_core::video::VideoDownloadSummary, String>,
     },
     Notice(String),
     Rescanned(std::result::Result<(), String>),
@@ -904,6 +943,128 @@ impl Worker {
                     }
                 }
             }
+            Job::SaveVideoCapture { request, reply } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-video-save".into())
+                        .spawn(move || {
+                            let result = backend
+                                .save_video_clipping(&request)
+                                .map_err(|error| error.to_string());
+                            if let Ok(outcome) = &result {
+                                let _ = tx.send(Msg::CaptureSaved {
+                                    accepted: usize::from(!outcome.duplicate),
+                                    duplicates: usize::from(outcome.duplicate),
+                                });
+                            }
+                            let _ = reply.send(result);
+                        });
+                }
+                None => {
+                    let _ = reply.send(Err("尚未打开图库".into()));
+                }
+            },
+            Job::VideoProbeAndSave { url } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-video-intake".into())
+                        .spawn(move || {
+                            let result = (|| -> std::result::Result<VideoIntakeNotice, String> {
+                                let tools = crate::video_extras::installed_probe_toolset()?;
+                                let probe = fullfold_core::video::probe_url(&tools, &url, None)
+                                    .map_err(|error| error.to_string())?;
+                                let request = fullfold_core::video::VideoClippingRequest {
+                                    page_url: probe.webpage_url.clone().unwrap_or(url),
+                                    media_url: None,
+                                    title: probe.title.clone(),
+                                    poster: probe.thumbnail_url.clone(),
+                                    platform: probe.platform.clone(),
+                                    captured_at: None,
+                                    duration_ms: Some(probe.duration_ms),
+                                };
+                                let outcome = backend
+                                    .save_video_clipping(&request)
+                                    .map_err(|error| error.to_string())?;
+                                Ok(VideoIntakeNotice {
+                                    id: outcome.id,
+                                    title: probe.title,
+                                    duplicate: outcome.duplicate,
+                                    expected_bytes: probe.expected_bytes,
+                                })
+                            })();
+                            let _ = tx.send(Msg::VideoIntakeDone { result });
+                        });
+                }
+                None => {
+                    let _ = self.tx.send(Msg::VideoIntakeDone {
+                        result: Err("尚未打开图库".into()),
+                    });
+                }
+            },
+            Job::VideoDownload { id } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-video-download".into())
+                        .spawn(move || {
+                            let result = (|| -> std::result::Result<
+                                fullfold_core::video::VideoDownloadSummary,
+                                String,
+                            > {
+                                let tools = crate::video_extras::installed_toolset()?;
+                                let options =
+                                    fullfold_core::video::VideoDownloadOptions::default();
+                                let cancel = std::sync::atomic::AtomicBool::new(false);
+                                let mut last_sent = 0u64;
+                                backend
+                                    .download_video(&id, &tools, &options, &cancel, &mut |event| {
+                                        use fullfold_core::video::{
+                                            VideoDownloadEvent, VideoPhase,
+                                        };
+                                        let (phase, downloaded, total) = match event {
+                                            VideoDownloadEvent::Phase(VideoPhase::Downloading) => {
+                                                ("download", last_sent, None)
+                                            }
+                                            VideoDownloadEvent::Phase(VideoPhase::Remuxing) => {
+                                                ("remux", last_sent, None)
+                                            }
+                                            VideoDownloadEvent::Progress {
+                                                downloaded,
+                                                total,
+                                            } => ("download", downloaded, total),
+                                        };
+                                        // 进度回执节流到 1MB 粒度，避免大文件刷爆消息通道。
+                                        let big_step =
+                                            downloaded.saturating_sub(last_sent) >= 1024 * 1024;
+                                        let phase_change = matches!(phase, "remux");
+                                        if big_step || phase_change {
+                                            last_sent = downloaded;
+                                            let _ = tx.send(Msg::VideoDownloadProgress {
+                                                id: id.clone(),
+                                                phase,
+                                                downloaded,
+                                                total,
+                                            });
+                                        }
+                                    })
+                                    .map_err(|error| error.to_string())
+                            })();
+                            let _ = tx.send(Msg::VideoDownloadDone { id, result });
+                        });
+                }
+                None => {
+                    let _ = self.tx.send(Msg::VideoDownloadDone {
+                        id,
+                        result: Err("尚未打开图库".into()),
+                    });
+                }
+            },
+
             Job::Rescan => {
                 let result = match &self.backend {
                     Some(b) => {

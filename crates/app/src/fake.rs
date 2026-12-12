@@ -536,6 +536,8 @@ impl Backend for FakeBackend {
                 read: i.read,
                 highlight_count: i.highlights.len(),
                 has_cover: i.cover.is_some(),
+                platform: None,
+                video_ready: false,
                 site_icon: i
                     .site_icon
                     .as_ref()
