@@ -3278,8 +3278,8 @@ impl AppView {
         }
     }
 
-    /// 剪贴板只有文本且含 http(s) 链接时，按「粘贴视频链接」秒存进剪藏栏。
-    /// 返回 false 表示不是链接粘贴，交回原有图片导入逻辑。
+    /// 剪贴板只有文本且含「视频类」链接时，按「粘贴视频链接」秒存进剪藏栏；
+    /// 普通网页链接返回 false，保持改动前的图片导入 / 无图提示行为。
     pub fn paste_video_link(&mut self, cx: &mut Context<Self>) -> bool {
         if self.lib.is_none() {
             return false;
@@ -3298,7 +3298,7 @@ impl AppView {
                 _ => {}
             }
         }
-        let Some(url) = video_intake::url_from_text(&text) else {
+        let Some(url) = video_intake::video_url_from_text(&text) else {
             return false;
         };
         self.start_video_intake(url, cx);
@@ -6842,7 +6842,7 @@ impl AppView {
                 self.open_current_clip_source_url();
             }
             "v" if cmd => {
-                // 剪贴板只有文本且含链接时按「粘贴视频链接」处理；其余情况保持原导入逻辑。
+                // 剪贴板只有文本且含「视频类」链接时走粘贴秒存；其余保持原图片导入逻辑。
                 if !self.paste_video_link(cx) {
                     let target_folder = self.current_folder_id();
                     self.import_from_clipboard(target_folder, cx);

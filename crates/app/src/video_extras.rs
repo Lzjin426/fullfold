@@ -49,7 +49,7 @@ pub fn installed_toolset() -> std::result::Result<VideoToolset, String> {
 pub fn installed_probe_toolset() -> std::result::Result<VideoToolset, String> {
     let dir = engines_dir();
     if !is_installed(EngineTool::YtDlp, &dir) {
-        return Err("视频引擎未安装（yt-dlp），请先在设置中安装视频引擎".to_string());
+        return Err(engine_missing_hint(&dir));
     }
     let options = EngineInstallOptions::default();
     let yt_dlp = ensure_engine(EngineTool::YtDlp, &dir, &options, &mut noop).map_err(|e| e.to_string())?;
@@ -57,6 +57,14 @@ pub fn installed_probe_toolset() -> std::result::Result<VideoToolset, String> {
         yt_dlp,
         ffmpeg: dir,
     })
+}
+
+/// 引擎缺失提示：给当前真实可用的安装命令（设置入口待 UI 线接入后恢复）。
+fn engine_missing_hint(engines: &std::path::Path) -> String {
+    format!(
+        "视频引擎未安装（yt-dlp）。请运行 fullfold-cli video-engines install --engines \"{}\" 安装后重试",
+        engines.display()
+    )
 }
 
 fn noop(_: EngineInstallEvent) {}
@@ -71,6 +79,15 @@ mod tests {
         let custom = PathBuf::from("C:/tmp/test-engines");
         assert_eq!(resolve_with_override(Some(custom.clone()), None), custom);
         assert!(resolve_with_override(None, Some(PathBuf::from("C:/local"))).ends_with("engines"));
+    }
+
+    #[test]
+    fn engine_missing_hint_points_to_real_cli_action() {
+        let dir = std::path::Path::new("C:/tmp/example-engines");
+        let hint = engine_missing_hint(dir);
+        assert!(hint.contains("video-engines install"), "提示必须是可执行的安装命令：{hint}");
+        assert!(hint.contains(dir.to_str().unwrap()), "提示必须带精确 engines 目录：{hint}");
+        assert!(!hint.contains("设置"), "设置里没有安装入口，不能再指向设置：{hint}");
     }
 
     fn resolve_with_override(override_dir: Option<PathBuf>, local: Option<PathBuf>) -> PathBuf {
