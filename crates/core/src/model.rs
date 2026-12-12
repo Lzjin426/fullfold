@@ -342,7 +342,7 @@ pub(crate) struct FolderRecord {
     pub parent: Option<FolderId>,
     #[serde(default)]
     pub scope: ScopeFilter,
-    /// 自定义图标颜色 `#RRGGBB`；`None` 表示按 id 哈希取色。
+    /// 自定义图标颜色 `#RRGGBB`；`None` 表示默认石板灰。
     #[serde(default)]
     pub color: Option<String>,
 }

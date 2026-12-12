@@ -8,7 +8,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::{
-    MarkdownExtensions, RangeHighlight, TextView, TextViewState, TextViewStyle,
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
+    TextView, TextViewState, TextViewStyle,
 };
 use gpui_kit::component::{h_flex, v_flex, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -74,7 +75,7 @@ pub(crate) struct TocEntry {
 /// TextView 的虚拟列表一个顶层节点一行，`block_ix` 才能直接与
 /// `ListState::logical_scroll_top` 对应。
 fn extract_toc(markdown: &str) -> Vec<TocEntry> {
-    use gpui_kit::component::text::markdown_ast::{self, Node};
+    use gpui_kit::component::text::markdown_ast::Node;
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
@@ -172,6 +173,13 @@ pub(crate) struct ClipReaderState {
     pub sel_popover_pos: Option<Point<Pixels>>,
     pub pending_sel: Option<PendingSelection>,
     pub typography_open: bool,
+    /// 归档按钮的轻量二次确认气泡；未确认前绝不执行归档。
+    pub archive_confirm_open: bool,
+    /// 挂载 TextView 时的展示用 Markdown（首行缩进开启时段落带全角空格前缀）；
+    /// 高亮同步以它为「渲染源已就绪」的比对基准。
+    pub display_markdown: Option<String>,
+    /// 展示偏移与正文偏移的互换表（首行缩进关闭时为空表）。
+    pub indent_map: IndentMap,
     /// 当前呈现方式：纯净阅读 / 网页快照（无快照或非文章时固定 Clean）。
     pub view_mode: ReaderViewMode,
     pub annotations_open: bool,
@@ -278,6 +286,9 @@ impl ClipReaderState {
             sel_popover_pos: None,
             pending_sel: None,
             typography_open: false,
+            archive_confirm_open: false,
+            display_markdown: None,
+            indent_map: IndentMap::default(),
             view_mode: ReaderViewMode::Clean,
             annotations_open: false,
             bottom_folder_open: false,
@@ -397,8 +408,327 @@ fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std:
     None
 }
 
-/// 阅读分段「纯净 / 快照」的滑块材质：与侧栏空间切换共用同一套 seg_thumb token
-/// （瓷片底 + 细描边 + 滑块阴影），未激活保持透明；返回 (底色, 描边)。
+// ---------- 阅读字体预设 ----------
+
+/// 阅读字体预设（设置值, 排版浮层标签）；`system` 使用应用默认字体，不强行指定字族。
+pub(crate) const READER_FONT_PRESETS: [(&str, &str); 4] = [
+    ("system", "黑体"),
+    ("serif", "宋体"),
+    ("kai", "楷体"),
+    ("round", "圆体"),
+];
+
+/// 各预设在各平台上的候选字族：按顺序取第一个真正安装的；全都缺省时静默回退默认字体。
+/// Windows 中文环境的字体族名会被 DirectWrite 本地化（“宋体/楷体/幼圆”），
+/// 因此英文族名与本地化族名都要列上。
+fn font_candidates(preset: &str) -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        match preset {
+            "serif" => &["Songti SC", "STSong", "SimSun", "宋体"],
+            "kai" => &["Kaiti SC", "STKaiti", "KaiTi", "楷体"],
+            "round" => &["Yuanti SC", "STYuanti", "YouYuan", "幼圆"],
+            _ => &[],
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match preset {
+            "serif" => &["SimSun", "宋体", "NSimSun", "新宋体", "Songti SC"],
+            "kai" => &["KaiTi", "楷体", "STKaiti", "Kaiti SC"],
+            "round" => &["YouYuan", "幼圆", "Yuanti SC", "STYuanti"],
+            _ => &[],
+        }
+    }
+}
+
+static AVAILABLE_FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// 进程内缓存一次平台字体族清单：字体安装表在运行期不变，枚举本身较慢。
+fn available_fonts(cx: &App) -> &'static [String] {
+    AVAILABLE_FONTS.get_or_init(|| cx.text_system().all_font_names())
+}
+
+/// 预设命中的首选已安装字族；找不到返回 `None`（调用方不设置字族，即静默回退默认）。
+pub(crate) fn resolve_reader_font(preset: &str, available: &[String]) -> Option<SharedString> {
+    font_candidates(preset).iter().find_map(|candidate| {
+        available
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(candidate))
+            .map(|name| SharedString::from(name.clone()))
+    })
+}
+
+// ---------- 首行缩进（渲染层） ----------
+
+/// 首行缩进在渲染层的实现：给展示用 Markdown 的每个正文段首插入两个全角空格，
+/// 原文（`clip.markdown`）与磁盘上的 content.md 一字不改；渲染/划词偏移经本表互换。
+/// 段首插入 `U+3000 U+3000`（6 字节），换行后的行不再缩进，正是中文首行缩进。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct IndentMap {
+    /// 原文中每个插入点的字节偏移（升序）。
+    points: Vec<usize>,
+}
+
+impl IndentMap {
+    /// 生成展示用 Markdown 与偏移表；`indent=false` 时原样返回。
+    pub(crate) fn build_display(orig: &str, indent: bool) -> (String, Self) {
+        if !indent {
+            return (orig.to_string(), Self::default());
+        }
+        let points = body_paragraph_starts(orig);
+        if points.is_empty() {
+            return (orig.to_string(), Self::default());
+        }
+        let mut out = String::with_capacity(orig.len() + points.len() * 6);
+        let mut last = 0usize;
+        for &p in &points {
+            if p < last || p > orig.len() {
+                continue;
+            }
+            out.push_str(&orig[last..p]);
+            out.push_str("　　");
+            last = p;
+        }
+        out.push_str(&orig[last..]);
+        (out, Self { points })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    /// 原文偏移 → 展示偏移。边界恰好落在段首时映射到缩进之后，避免高亮盖住空白。
+    pub(crate) fn to_display(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        self.map_point(range.start)..self.map_point(range.end)
+    }
+
+    fn map_point(&self, at: usize) -> usize {
+        let before = self.points.iter().take_while(|&&p| p < at).count();
+        let exact = self.points.get(before).is_some_and(|&p| p == at);
+        at + 6 * before + if exact { 6 } else { 0 }
+    }
+
+    /// 展示偏移 → 原文偏移。落在缩进空格内部的边界夹回段落起点。
+    pub(crate) fn to_source(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        self.unmap_point(range.start)..self.unmap_point(range.end)
+    }
+
+    fn unmap_point(&self, at: usize) -> usize {
+        let mut removed = 0usize;
+        for (i, &p) in self.points.iter().enumerate() {
+            let q = p + 6 * i;
+            if at < q {
+                break;
+            }
+            if at < q + 6 {
+                return p;
+            }
+            removed = 6 * (i + 1);
+        }
+        at.saturating_sub(removed)
+    }
+}
+
+/// 顶层正文段落（排除标题、列表、代码块与纯图片段落）的起始偏移。
+fn body_paragraph_starts(markdown: &str) -> Vec<usize> {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        markdown::to_mdast(markdown, &options)
+    }))
+    .ok()
+    .and_then(|result| result.ok());
+    let Some(Node::Root(root)) = parsed else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for node in &root.children {
+        let Node::Paragraph(paragraph) = node else {
+            continue;
+        };
+        if image_paragraph_image(paragraph).is_some() {
+            continue;
+        }
+        if let Some(pos) = node.position() {
+            out.push(pos.start.offset);
+        }
+    }
+    out
+}
+
+// ---------- 图片默认居中（渲染层） ----------
+
+/// 居中图片块的扩展名。
+pub(crate) const CENTER_IMAGE_NAME: &str = "fullfold-center-image";
+
+/// 一个被接管为「居中块」的纯图片段落。
+#[derive(Clone)]
+struct CenteredImage {
+    dest: String,
+    alt: String,
+    title: Option<String>,
+    width: Option<f32>,
+    height: Option<f32>,
+    /// 图片外层包裹的链接（点击同正文链接，走系统浏览器）。
+    link: Option<String>,
+}
+
+/// 段落是否「只有一个图片」：允许空白文本节点，允许外面套一层链接。
+/// 返回图片节点与链接地址；混合图文段落返回 `None`，保持 TextView 原生内联排版。
+fn image_paragraph_image<'a>(
+    paragraph: &'a gpui_kit::component::text::markdown_ast::Paragraph,
+) -> Option<(&'a gpui_kit::component::text::markdown_ast::Image, Option<String>)> {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let meaningful = || {
+        paragraph
+            .children
+            .iter()
+            .filter(|child| !matches!(child, Node::Text(text) if text.value.trim().is_empty()))
+    };
+    let mut kids = meaningful();
+    let first = kids.next()?;
+    if kids.next().is_some() {
+        return None;
+    }
+    match first {
+        Node::Image(image) => Some((image, None)),
+        Node::Link(link) => {
+            let mut inner = link
+                .children
+                .iter()
+                .filter(|child| !matches!(child, Node::Text(text) if text.value.trim().is_empty()));
+            let Node::Image(image) = inner.next()? else {
+                return None;
+            };
+            if inner.next().is_some() {
+                return None;
+            }
+            Some((image, Some(link.url.clone())))
+        }
+        _ => None,
+    }
+}
+
+fn centered_image_data(
+    sizes: &HashMap<String, (f32, f32)>,
+    node: &gpui_kit::component::text::markdown_ast::Node,
+) -> Option<CenteredImage> {
+    let gpui_kit::component::text::markdown_ast::Node::Paragraph(paragraph) = node else {
+        return None;
+    };
+    let (image, link) = image_paragraph_image(paragraph)?;
+    let dest = image.url.trim().to_string();
+    if dest.is_empty() {
+        return None;
+    }
+    let (width, height) = match sizes.get(&dest) {
+        Some(&(w, h)) => (Some(w), Some(h)),
+        None => (None, None),
+    };
+    let title = image
+        .title
+        .clone()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    Some(CenteredImage {
+        dest,
+        alt: image.alt.clone(),
+        title,
+        width,
+        height,
+        link,
+    })
+}
+
+/// 纯图片段落改画成整行居中块（含图注）；链接包裹的图片保留原跳转行为。
+pub(crate) struct CenteredImagePlugin {
+    sizes: HashMap<String, (f32, f32)>,
+    resolver: crate::reader_images::ReaderImageResolver,
+    base_url: Option<String>,
+}
+
+impl CenteredImagePlugin {
+    pub(crate) fn new(
+        sizes: HashMap<String, (f32, f32)>,
+        resolver: crate::reader_images::ReaderImageResolver,
+        base_url: Option<String>,
+    ) -> Self {
+        Self {
+            sizes,
+            resolver,
+            base_url,
+        }
+    }
+}
+
+impl MarkdownPlugin for CenteredImagePlugin {
+    fn name(&self) -> &str {
+        CENTER_IMAGE_NAME
+    }
+
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn parse(
+        &self,
+        node: &gpui_kit::component::text::markdown_ast::Node,
+        cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let data = centered_image_data(&self.sizes, node)?;
+        let source = cx.node_source(node)?;
+        Some(
+            MarkdownNode::new(CENTER_IMAGE_NAME, data)
+                .text(source.to_string())
+                .markdown(source.to_string()),
+        )
+    }
+
+    fn render(&self, node: &MarkdownNode, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let Some(data) = node.data::<CenteredImage>() else {
+            return div().into_any_element();
+        };
+        let source = self.resolver.source(&data.dest);
+        let mut image = img(source).object_fit(ObjectFit::Contain);
+        image = match (data.width, data.height) {
+            (Some(width), Some(height)) => image.w(px(width)).h(px(height)),
+            // 旧条目没有版位记录：与原生图片同样的策略，解码后按固有尺寸限制在列宽内。
+            _ => image.max_w(relative(1.)),
+        };
+        if let Some(link) = data.link.as_deref() {
+            if let Some(target) = resolve_link_url(link, self.base_url.as_deref()) {
+                image = image
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| cx.open_url(&target));
+            }
+        }
+        let mut block = v_flex()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .py(px(4.))
+            .child(image);
+        if let Some(title) = &data.title {
+            let mut caption_color = window.text_style().color;
+            caption_color.a *= 0.62;
+            block = block.child(
+                div()
+                    .mt(px(6.))
+                    .max_w(relative(1.))
+                    .text_size(px(12.))
+                    .line_height(relative(1.4))
+                    .text_color(caption_color)
+                    .child(title.clone()),
+            );
+        }
+        block.into_any_element()
+    }
+}
+
+/// 阅读分段「纯净 / 快照」的滑块材质：与侧栏空间切换共用同一套 seg_thumb token/// （瓷片底 + 细描边 + 滑块阴影），未激活保持透明；返回 (底色, 描边)。
 pub(crate) fn reader_seg_thumb_material(
     p: &crate::palette::Palette,
     active: bool,
@@ -743,17 +1073,23 @@ impl AppView {
             .map(|item| item.inline_images.as_slice())
             .unwrap_or(&[]);
         let sizes = crate::reader_images::reserved_sizes(inline, content_w);
-        if sizes.is_empty() {
-            return (base, None);
-        }
+        let has_sizes = !sizes.is_empty();
         let resolver = crate::reader_images::ReaderImageResolver::new(
             clip.dir.clone(),
             clip.image_overrides.clone(),
         );
-        (
-            base.plugin(crate::reader_images::SizedImagePlugin::new(sizes, resolver)),
-            Some(content_w),
-        )
+        let base_url = clip.item.as_ref().and_then(|item| item.source_url.clone());
+        // 两个图片插件始终注册（块级居中 + 行内固定版位），保证扩展配置在
+        // 宽度重建前后保持一致；纯居中不依赖列宽，只有版位表需要列宽。
+        let extensions = base
+            .plugin(CenteredImagePlugin::new(
+                sizes.clone(),
+                resolver.clone(),
+                base_url,
+            ))
+            .plugin(crate::reader_images::SizedImagePlugin::new(sizes, resolver));
+        let ext_width = if has_sizes { Some(content_w) } else { None };
+        (extensions, ext_width)
     }
 
     /// 内容列宽变化后按新宽度防抖重建版位扩展：扩展 revision 触发一次重解析，
@@ -820,7 +1156,9 @@ impl AppView {
         crate::math::load_fonts(cx);
         let (extensions, ext_width) =
             self.reader_markdown_extensions(self.reader_content_width());
-        let tv = cx.new(|cx| TextViewState::markdown(&md, cx));
+        // 展示用 Markdown：首行缩进开启时在正文段首插入全角空格，原文一字不改。
+        let (display, indent_map) = IndentMap::build_display(&md, self.settings.reader_indent);
+        let tv = cx.new(|cx| TextViewState::markdown(&display, cx));
         // 目录条目与 TextView 共用同一解析器；滚动时用列表首行块下标反推当前章节。
         let toc = extract_toc(&md);
         if let Some(clip) = &mut self.clip_reader {
@@ -856,8 +1194,8 @@ impl AppView {
             );
         }
         // 解析提交与否决定挂载时的首次高亮同步能否命中：记下挂起态，
-        // 观察回调在解析落地（渲染源与正文一致）后再补一次同步。
-        let markdown_for_sub = md.clone();
+        // 观察回调在解析落地（渲染源与展示串一致）后再补一次同步。
+        let display_for_sub = display.clone();
         let sub = cx.observe(&tv, move |this, state, cx| {
             let (is_sel, src_range, text) = {
                 let s = state.read(cx);
@@ -868,20 +1206,22 @@ impl AppView {
                     clip.was_selecting = true;
                     clip.sync_sel_frames = 2;
                 } else if let Some(range) = src_range {
+                    // TextView 的源偏移落在「展示用 Markdown」上；存高亮前映射回正文偏移。
+                    let source_range = clip.indent_map.to_source(range.clone());
                     let fallback = clip
                         .markdown
                         .as_deref()
-                        .and_then(|m| m.get(range.clone()))
+                        .and_then(|m| m.get(source_range.clone()))
                         .unwrap_or("");
                     let quote = if !text.trim().is_empty() {
                         text.trim().to_string()
                     } else {
                         fallback.trim().to_string()
                     };
-                    if !quote.is_empty() && range.start < range.end {
+                    if !quote.is_empty() && source_range.start < source_range.end {
                         clip.pending_sel = Some(PendingSelection {
-                            start: range.start,
-                            end: range.end,
+                            start: source_range.start,
+                            end: source_range.end,
                             quote,
                         });
                     }
@@ -896,13 +1236,18 @@ impl AppView {
                 // 避免用户刚按下高亮条按钮（MouseDown）就提前销毁浮动条与选区。
             }
             // 后台解析刚提交：补一次高亮同步，否则打开文章时既有的划词底色永远画不出来。
+            let expected = this
+                .clip_reader
+                .as_ref()
+                .and_then(|c| c.display_markdown.clone())
+                .unwrap_or_else(|| display_for_sub.clone());
             let parsed_ready = this
                 .clip_reader
                 .as_ref()
                 .is_some_and(|c| c.hl_sync_pending)
                 && {
                     let s = state.read(cx);
-                    highlight_resync_ready(true, s.rendered_text().source(), &markdown_for_sub)
+                    highlight_resync_ready(true, s.rendered_text().source(), &expected)
                 };
             if parsed_ready {
                 if let Some(clip) = &mut this.clip_reader {
@@ -917,6 +1262,8 @@ impl AppView {
             clip._tv_sub = Some(sub);
             clip.tv_extensions = Some(extensions);
             clip.ext_width = ext_width;
+            clip.display_markdown = Some(display.clone());
+            clip.indent_map = indent_map;
             clip.pending_sel = None;
             clip.hl_sync_pending = true;
         }
@@ -936,11 +1283,14 @@ impl AppView {
         let highlights = item.highlights.clone();
         let md = md.clone();
         let tv = tv.clone();
+        let indent_map = clip.indent_map.clone();
         tv.update(cx, |state, cx| {
             let rendered = state.rendered_text();
             let mut ranges = Vec::new();
             for hl in &highlights {
+                // 高亮偏移存在正文坐标系里；TextView 的源偏移是展示串坐标系，先互换。
                 let mapped = resolve_highlight_source_range(&md, hl)
+                    .map(|src_range| indent_map.to_display(src_range))
                     .and_then(|src_range| rendered.range_for_source(src_range))
                     .or_else(|| {
                         let q = hl.quote.trim();
@@ -1378,11 +1728,48 @@ impl AppView {
         true
     }
 
+    /// 切换阅读字体预设：只存预设名，点击即生效并持久化。
+    pub(crate) fn set_reader_font(&mut self, preset: &str, cx: &mut Context<Self>) {
+        if !READER_FONT_PRESETS.iter().any(|(id, _)| *id == preset) {
+            return;
+        }
+        if self.settings.reader_font == preset {
+            return;
+        }
+        self.settings.reader_font = preset.to_string();
+        self.save_preferences();
+        cx.notify();
+    }
+
+    /// 切换首行缩进：展示用 Markdown 换代整篇重排，正文原文与高亮偏移不变。
+    pub(crate) fn set_reader_indent(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.reader_indent == on {
+            return;
+        }
+        self.settings.reader_indent = on;
+        self.save_preferences();
+        if let Some(clip) = &mut self.clip_reader {
+            if let (Some(md), Some(tv)) = (clip.markdown.clone(), clip.tv_state.clone()) {
+                let (display, indent_map) = IndentMap::build_display(&md, on);
+                clip.display_markdown = Some(display.clone());
+                clip.indent_map = indent_map;
+                clip.hl_sync_pending = true;
+                // 复用同一 TextViewState：只换文本，列表实体与滚动锚不重建。
+                tv.update(cx, |state, cx| state.set_text(&display, cx));
+            }
+        }
+        self.sync_clip_highlights(cx);
+        cx.notify();
+    }
+
     /// 顶栏归档按钮 / 快捷键共用：归档或取消归档当前剪藏。
     pub fn toggle_clip_archive(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(item) = self.clip_reader.as_ref().and_then(|c| c.item.clone()) else {
             return false;
         };
+        if let Some(clip) = &mut self.clip_reader {
+            clip.archive_confirm_open = false;
+        }
         let archived = item.status == ItemStatus::Archived;
         let target = if archived {
             ItemStatus::Filed
@@ -1601,6 +1988,11 @@ impl AppView {
             .clip_reader
             .as_ref()
             .map(|c| c.typography_open)
+            .unwrap_or(false);
+        let archive_confirm_open = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.archive_confirm_open)
             .unwrap_or(false);
         let anno_open = self
             .clip_reader
@@ -1854,8 +2246,17 @@ impl AppView {
                 this.tip_press("reader-top", "rp:archive");
                 cx.notify();
             }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_clip_archive(cx);
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // 归档不可一眼撤销：先弹锚定按钮的轻量确认；取消归档保持一步直达。
+                // 重复点击不在这里收气泡（mouse_down_out 已先收起再被点开属预期），
+                // 关闭走 Esc / 取消 / 点其他位置。
+                if is_archived {
+                    this.toggle_clip_archive(cx);
+                } else if let Some(clip) = &mut this.clip_reader {
+                    clip.archive_confirm_open = true;
+                    this.close_popup();
+                    cx.notify();
+                }
             })),
         );
 
@@ -2071,6 +2472,107 @@ impl AppView {
             } else {
                 bubble.right(px(offset))
             };
+            outer = outer.child(bubble);
+        }
+
+        // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------
+        if archive_confirm_open && !is_archived {
+            let tools = visible_reader_tools(source_url.is_some(), is_article);
+            let slot = tools.len().saturating_sub(1)
+                - tools
+                    .iter()
+                    .position(|key| *key == "rp:archive")
+                    .unwrap_or(0);
+            let pane_w = crate::overlay_pos::pane_width(
+                self.viewport_w,
+                if self.clip_focus_mode {
+                    0.0
+                } else {
+                    self.sidebar_spring.value.max(0.0)
+                },
+                if self.clip_focus_mode {
+                    0.0
+                } else {
+                    self.content_w
+                },
+                if self.inspector_state.collapsed() {
+                    0.0
+                } else {
+                    self.inspector_spring.value.max(0.0)
+                },
+            );
+            let right = (tip_base + slot as f32 * 34.0)
+                .min(pane_w - 216.0 - 8.0)
+                .max(8.0);
+            let cancel_hover = self.hover_value("rp:archive-cancel");
+            let ok_hover = self.hover_value("rp:archive-ok");
+            let bubble = v_flex()
+                .id("rp:archive-confirm")
+                .absolute()
+                .top(px(56.))
+                .right(px(right))
+                .w(px(216.))
+                .p(px(12.))
+                .gap(px(10.))
+                .rounded(px(crate::palette::RADIUS_CARD))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .shadow(popup_shadow(p.is_dark))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                // 点外即取消：气泡开着时绝不以任何隐式路径归档。
+                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    if let Some(clip) = &mut this.clip_reader {
+                        clip.archive_confirm_open = false;
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(p.text)
+                        .child("归档这篇？"),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(
+                            text_button(&p, "rp:archive-cancel", TextButtonKind::Secondary, cancel_hover)
+                                .h(px(26.))
+                                .px(px(10.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("rp:archive-cancel", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(clip) = &mut this.clip_reader {
+                                        clip.archive_confirm_open = false;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("取消"),
+                        )
+                        .child(
+                            text_button(&p, "rp:archive-ok", TextButtonKind::Primary, ok_hover)
+                                .h(px(26.))
+                                .px(px(10.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("rp:archive-ok", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_clip_archive(cx);
+                                }))
+                                .child("归档"),
+                        ),
+                );
             outer = outer.child(bubble);
         }
 
@@ -2345,6 +2847,7 @@ impl AppView {
         clip.pending_sel = None;
         clip.sel_popover_pos = None;
         clip.typography_open = false;
+        clip.archive_confirm_open = false;
         clip.bottom_folder_open = false;
         #[cfg(feature = "devtools")]
         {
@@ -2412,20 +2915,22 @@ impl AppView {
                 if let Some(range) = src_range {
                     if range.start < range.end {
                         if let Some(clip) = &mut self.clip_reader {
+                            // 选区源偏移是展示串坐标系（含缩进前缀），存高亮前映射回正文偏移。
+                            let source_range = clip.indent_map.to_source(range.clone());
                             let fallback = clip
                                 .markdown
                                 .as_deref()
-                                .and_then(|m| m.get(range.clone()))
+                                .and_then(|m| m.get(source_range.clone()))
                                 .unwrap_or("");
                             let quote = if !text.trim().is_empty() {
                                 text.trim().to_string()
                             } else {
                                 fallback.trim().to_string()
                             };
-                            if !quote.is_empty() {
+                            if !quote.is_empty() && source_range.start < source_range.end {
                                 clip.pending_sel = Some(PendingSelection {
-                                    start: range.start,
-                                    end: range.end,
+                                    start: source_range.start,
+                                    end: source_range.end,
                                     quote,
                                 });
                             }
@@ -2569,6 +3074,8 @@ impl AppView {
             );
             let base_url = source_url_for_links.clone();
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
+            let font_family =
+                resolve_reader_font(&self.settings.reader_font, available_fonts(cx));
             // 滚动条（TextView 内建）画在 TextView 自身右缘：列拉满面板让滚动条贴住
             // 阅读面板右缘；左右内边距保持正文排版宽度与居中列一致（内边距进 padding box，
             // 不影响 inset_0 覆盖的滚动条槽位）。内边距与标题区共用同一计算。
@@ -2620,8 +3127,8 @@ impl AppView {
                         }
                     }
                 }))
-                .child(
-                    TextView::new(&state)
+                .child({
+                    let tv = TextView::new(&state)
                         .scrollable(true)
                         .selectable(true)
                         .style(tv_style)
@@ -2639,8 +3146,14 @@ impl AppView {
                             {
                                 cx.open_url(&target);
                             }
-                        }),
-                );
+                        });
+                    // 字体预设：选中的字族当前平台缺失时 resolve 返回 None，静默沿用默认字体。
+                    if let Some(family) = font_family {
+                        tv.font_family(family)
+                    } else {
+                        tv
+                    }
+                });
             body = body.child(reader_view);
         }
 
@@ -3636,6 +4149,8 @@ impl AppView {
         let fs = self.settings.reader_font_size;
         let lh = self.settings.reader_line_height;
         let rw = self.settings.reader_width.clone();
+        let font = self.settings.reader_font.clone();
+        let indent = self.settings.reader_indent;
 
         // 026：弹层挂在阅读区自己的相对容器里，必须用阅读区本地宽度定位；
         // 三栏模式下若误用整窗宽度会飞出 overflow_hidden 右侧。
@@ -3678,21 +4193,11 @@ impl AppView {
             crate::overlay_pos::height_from(view, placed.y).max(120.0)
         });
 
-        let panel = v_flex()
-            .w_full()
-            .max_h(px(max_h))
-            .overflow_y_scrollbar()
-            .p(px(12.))
-            .gap(px(10.))
-            .rounded(px(crate::palette::RADIUS_CARD))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+        // 圆角壳只负责外壳（圆角 / 边框 / 阴影 / 内边距）；内容超高时由内层视口滚动。
+        // 直接把 `overflow_y_scrollbar` 挂在圆角壳上会让 Scrollable 的矩形视口
+        // 把外壳自身的底边圆角与阴影裁平（menu_panel 同款修法）。
+        let inner_max = (max_h - 24.0).max(120.0);
+        let mut rows = v_flex().w_full().gap(px(10.)).child(
                 h_flex()
                     .justify_between()
                     .items_center()
@@ -3826,6 +4331,78 @@ impl AppView {
                                 }),
                         ),
                     ),
+            );
+
+        // 字体预设：点选立即预览；选中态按预设记，平台缺字时由渲染侧静默回退。
+        rows = rows.child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_secondary)
+                        .child("字体"),
+                )
+                .child(
+                    h_flex().gap(px(4.)).children(
+                        READER_FONT_PRESETS.into_iter().map(|(v, lbl)| {
+                            let active = font == v;
+                            div()
+                                .id(format!("rp:font:{v}"))
+                                .px(px(7.))
+                                .h(px(24.))
+                                .rounded(px(crate::palette::RADIUS_CONTROL))
+                                .bg(if active { p.accent_soft } else { p.subtle })
+                                .text_size(px(11.5))
+                                .text_color(if active { p.accent } else { p.text_secondary })
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .child(lbl)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.set_reader_font(v, cx);
+                                }))
+                        }),
+                    ),
+                ),
+        );
+
+        // 首行缩进开关：默认关；开启后正文段首缩进两字，与字号/行距/版宽/字体同组持久化。
+        rows = rows.child(
+            h_flex()
+                .id("rp:indent")
+                .justify_between()
+                .items_center()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_reader_indent(!indent, cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_secondary)
+                        .child("首行缩进"),
+                )
+                .child(toggle_switch(&p, indent)),
+        );
+
+        let panel = v_flex()
+            .w_full()
+            .max_h(px(max_h))
+            .p(px(12.))
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                rows.max_h(px(inner_max))
+                    .overflow_y_scrollbar()
+                    .id(SharedString::from("rp:typo-scroll")),
             );
 
         // overflow_y_scrollbar 会包一层 Scrollable；绝对定位必须放在外层包装上，
@@ -4458,5 +5035,138 @@ mod tests {
         assert_eq!(current(0), Some(0));
         assert_eq!(current(toc[1].block_ix), Some(1));
         assert_eq!(current(toc[2].block_ix + 1), Some(2));
+    }
+
+    // ---------- 阅读批：字体预设 / 首行缩进 / 图片居中 / 归档确认 ----------
+
+    #[::core::prelude::v1::test]
+    fn font_preset_resolves_installed_family_and_falls_back_silently() {
+        let available: Vec<String> = ["Segoe UI", "SimSun", "KaiTi", "YouYuan"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        // 平台候选按优先级命中已安装字族；大小写不同也算命中，返回真实族名。
+        assert_eq!(
+            resolve_reader_font("serif", &available).as_deref(),
+            Some("SimSun")
+        );
+        assert_eq!(
+            resolve_reader_font("kai", &available).as_deref(),
+            Some("KaiTi")
+        );
+        assert_eq!(
+            resolve_reader_font("round", &available).as_deref(),
+            Some("YouYuan")
+        );
+        // 系统黑体走应用默认字体，不强行指定字族。
+        assert_eq!(resolve_reader_font("system", &available), None);
+        // 当前平台没有任何候选字族时静默回退默认（None），选中态由设置保留。
+        let none: Vec<String> = Vec::new();
+        assert_eq!(resolve_reader_font("serif", &none), None);
+        assert_eq!(resolve_reader_font("kai", &none), None);
+        // Windows 中文系统 DirectWrite 返回本地化族名：宋体/楷体/幼圆也要命中。
+        let localized: Vec<String> = ["Microsoft YaHei UI", "宋体", "楷体", "幼圆"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            resolve_reader_font("serif", &localized).as_deref(),
+            Some("宋体")
+        );
+        assert_eq!(
+            resolve_reader_font("kai", &localized).as_deref(),
+            Some("楷体")
+        );
+        assert_eq!(
+            resolve_reader_font("round", &localized).as_deref(),
+            Some("幼圆")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn indent_prefixes_body_paragraphs_only() {
+        let md = "# 标题\n\n第一段\n\n- 列表项\n\n![图](files/a.jpg)\n\n第二段\n";
+        let (display, map) = IndentMap::build_display(md, true);
+        assert!(!map.is_empty());
+        assert!(display.starts_with("# 标题"), "标题不能插缩进：{display}");
+        assert!(
+            display.contains("\n\n　　第一段\n"),
+            "正文段落段首要缩进两字：{display}"
+        );
+        assert!(
+            display.contains("\n\n- 列表项"),
+            "列表项不能插缩进：{display}"
+        );
+        assert!(
+            display.contains("![图](files/a.jpg)"),
+            "纯图片段落由居中块接管，不能插缩进：{display}"
+        );
+        assert!(
+            display.contains("\n\n　　第二段"),
+            "图片之后的正文段落照常缩进：{display}"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn indent_map_round_trips_offsets_and_clamps_prefix_selection() {
+        let md = "第一段\n\n第二段\n";
+        let (display, map) = IndentMap::build_display(md, true);
+        assert!(display.starts_with("　　第一段"));
+        let src = md.find("第二段").unwrap();
+        let disp = display.find("第二段").unwrap();
+        // 正文偏移 ↔ 展示偏移来回映射不漂移。
+        assert_eq!(
+            map.to_display(src..src + "第二段".len()),
+            disp..disp + "第二段".len()
+        );
+        assert_eq!(
+            map.to_source(disp..disp + "第二段".len()),
+            src..src + "第二段".len()
+        );
+        // 拖选起点落在缩进空格内部时夹回段首，不把空白写进区间。
+        assert_eq!(map.to_source(2..disp + "第二段".len()).start, 0);
+        // 关闭缩进：原样返回，映射表为空（旧行为）。
+        let (plain, identity) = IndentMap::build_display(md, false);
+        assert_eq!(plain, md);
+        assert!(identity.is_empty());
+        assert_eq!(identity.to_source(3..7), 3..7);
+        assert_eq!(identity.to_display(3..7), 3..7);
+    }
+
+    #[::core::prelude::v1::test]
+    fn image_only_paragraphs_are_claimed_for_centering() {
+        use gpui_kit::component::text::markdown_ast::Node;
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.math_text = true;
+        options.constructs.math_flow = true;
+        let doc = markdown::to_mdast(
+            "![a](files/a.jpg \"图注\")\n\n段落文字 ![b](files/b.jpg)\n\n[![c](files/c.png)](https://example.com/c)",
+            &options,
+        )
+        .expect("parse markdown");
+        let Node::Root(root) = &doc else {
+            panic!("expected root");
+        };
+        let sizes: HashMap<String, (f32, f32)> =
+            HashMap::from([("files/a.jpg".to_string(), (700.0, 350.0))]);
+        // 纯图片段落（带 markdown 标题=图注）被接管，版位来自尺寸记录。
+        let first = centered_image_data(&sizes, &root.children[0]).expect("纯图片段落应居中");
+        assert_eq!(first.dest, "files/a.jpg");
+        assert_eq!((first.width, first.height), (Some(700.0), Some(350.0)));
+        assert_eq!(first.title.as_deref(), Some("图注"));
+        // 图文混排段落保持 TextView 原生内联排版，不被接管。
+        assert!(centered_image_data(&sizes, &root.children[1]).is_none());
+        // 链接包裹的纯图片段落也居中，链接保留用于点击。
+        let linked = centered_image_data(&sizes, &root.children[2]).expect("链接图片段落应居中");
+        assert_eq!(linked.dest, "files/c.png");
+        assert_eq!(linked.link.as_deref(), Some("https://example.com/c"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn reader_state_defaults_keep_indent_off_and_archive_unconfirmed() {
+        let state = ClipReaderState::loading("cap_defaults".to_string());
+        assert!(!state.archive_confirm_open, "归档确认气泡默认关闭");
+        assert!(state.indent_map.is_empty(), "首行缩进默认关闭（空映射表）");
+        assert_eq!(state.display_markdown, None);
     }
 }

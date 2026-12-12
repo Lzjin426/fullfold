@@ -1875,6 +1875,12 @@ impl AppView {
                 w.can_cancel = can_cancel;
                 w.busy = false;
                 w.error = None;
+                // 关闭动画未收尾时重新打开：必须复位，否则透明度停在 0、卡片不可见。
+                if w.closing {
+                    w.closing = false;
+                    w.anim = Spring::new(0.0);
+                    w.anim.set(1.0);
+                }
             }
             return;
         }
@@ -6165,6 +6171,17 @@ impl AppView {
                 cx.notify();
             }
             return;
+        }
+
+        // 0.65 阅读器归档确认气泡：Esc 只收起气泡；未确认的归档绝不执行。
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.archive_confirm_open && (!cmd || key == "escape") {
+                if key == "escape" {
+                    clip.archive_confirm_open = false;
+                    cx.notify();
+                }
+                return;
+            }
         }
 
         // 0.7 弹出菜单 / 右键菜单打开时，未带修饰键的单键不穿透到底层列表；

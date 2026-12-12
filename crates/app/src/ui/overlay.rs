@@ -2019,7 +2019,7 @@ impl AppView {
 
     // ---------- 欢迎页 / 库切换 ----------
 
-    /// 首次建库与切换库统一渲染整窗引导页；`can_cancel` 决定可关闭与切换文案。
+    /// 首次建库与切换库统一渲染悬浮卡片引导层；`can_cancel` 决定可关闭与切换文案。
     pub fn render_welcome(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         self.welcome.as_ref()?;
         Some(self.render_first_run_onboarding(cx))

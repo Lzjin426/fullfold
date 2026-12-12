@@ -23,6 +23,11 @@ pub struct Settings {
     pub reader_font_size: u32,
     pub reader_line_height: u32,
     pub reader_width: String,
+    /// 纯净阅读字体预设：`system`（默认）/ `serif` / `kai` / `round`。
+    /// 存预设名而不是平台字体名，跨平台共用同一份设置。
+    pub reader_font: String,
+    /// 正文首行缩进两字（渲染层，默认关闭）。
+    pub reader_indent: bool,
     pub sidebar_width: u32,
     pub clip_feed_width: u32,
     pub quiet_library: Option<String>,
@@ -67,6 +72,8 @@ impl Default for Settings {
             reader_font_size: 15,
             reader_line_height: 175,
             reader_width: "medium".to_string(),
+            reader_font: "system".to_string(),
+            reader_indent: false,
             sidebar_width: 224,
             clip_feed_width: 336,
             quiet_library: None,
@@ -313,6 +320,14 @@ fn parse_settings_json(text: &str) -> Settings {
             s.reader_width = rw;
         }
     }
+    if let Some(font) = extract_string_field(text, "reader_font") {
+        if matches!(font.as_str(), "system" | "serif" | "kai" | "round") {
+            s.reader_font = font;
+        }
+    }
+    if let Some(v) = extract_bool_field(text, "reader_indent") {
+        s.reader_indent = v;
+    }
     if let Some(sw) = extract_u32_field(text, "sidebar_width") {
         s.sidebar_width = sw.clamp(180, 360);
     }
@@ -386,7 +401,7 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"clips_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{},\"last_seen_version\":{},\"extension_prompted\":{}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"reader_font\":\"{}\",\"reader_indent\":{},\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"clips_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{},\"last_seen_version\":{},\"extension_prompted\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -394,6 +409,8 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
         settings.reader_font_size.clamp(13, 22),
         settings.reader_line_height.clamp(145, 215),
         esc(&settings.reader_width),
+        esc(&settings.reader_font),
+        settings.reader_indent,
         settings.sidebar_width.clamp(180, 360),
         settings.clip_feed_width.clamp(240, 520),
         settings.quiet_include_highlights,
@@ -537,6 +554,43 @@ mod tests {
     }
 
     #[test]
+    fn reader_font_and_indent_roundtrip_and_default_off() {
+        // 新字段：字体预设默认「系统黑体」，首行缩进默认关闭。
+        let d = Settings::default();
+        assert_eq!(d.reader_font, "system");
+        assert!(!d.reader_indent, "首行缩进默认必须关闭");
+
+        let dir = std::env::temp_dir().join(format!(
+            "fullfold_settings_reader_font_{}",
+            std::process::id()
+        ));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        s.reader_font = "kai".into();
+        s.reader_indent = true;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
+        assert!(raw.contains("\"reader_font\":\"kai\""));
+        assert!(raw.contains("\"reader_indent\":true"));
+        let loaded = load_from(&file);
+        assert_eq!(loaded.reader_font, "kai");
+        assert!(loaded.reader_indent);
+        assert_eq!(loaded, s);
+
+        // 未知预设名回退默认，不污染选中态；显式关掉缩进能读回 false。
+        s.reader_font = "bogus".into();
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        assert_eq!(load_from(&file).reader_font, "system");
+        s.reader_font = "serif".into();
+        s.reader_indent = false;
+        save_to(&file, &s).expect("写入 settings.json 失败");
+        let loaded = load_from(&file);
+        assert_eq!(loaded.reader_font, "serif");
+        assert!(!loaded.reader_indent);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn old_config_defaults_new_preferences() {
         // 第一波之前的 settings.json：不含玻璃 / 命令行 / 自动更新字段。
         let text = r#"{"recent":[],"last":"/tmp/lib","theme":"light","space":"clips","view_mode":"waterfall","tile_scale":215,"reader_font_size":15,"reader_line_height":175,"reader_width":"medium","sidebar_width":224,"clip_feed_width":336,"quiet_library":null,"quiet_folder":null,"quiet_include_highlights":true}"#;
@@ -549,6 +603,8 @@ mod tests {
         assert!(!s.clips_inspector_open, "旧配置应默认收起剪藏信息栏");
         assert_eq!(s.last_seen_version, None, "旧配置没有已读版本号");
         assert_eq!(s.extension_prompted, None, "旧配置没有插件提示签名");
+        assert_eq!(s.reader_font, "system", "旧配置缺少字体预设时回退系统黑体");
+        assert!(!s.reader_indent, "旧配置缺少缩进开关时默认关闭");
         assert_eq!(s.last.as_deref(), Some("/tmp/lib"));
     }
 

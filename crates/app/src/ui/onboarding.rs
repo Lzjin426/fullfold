@@ -1,23 +1,28 @@
-//! 建库引导页（整窗左右对开满幅出血）。
+//! 建库引导层（悬浮小卡片）。
 //!
 //! 首次建库（`welcome.can_cancel == false`）与软件内主动切换/新建库（`can_cancel == true`）
-//! 统一使用本页；切换模式额外提供「返回」、当前库徽章与「重新扫描当前库」。
-//!
-//! 左半屏 56%：预渲染的群山云海 ASCII 成品图满幅出血 + 品牌角标 + 双语标语；
-//! 右半屏 44%：极简建库操作区（新建 / 打开 / 最近打开 / 加载与错误态）。
+//! 统一使用本层：背景露出应用空壳 + 压暗蒙层，居中一张约 440 宽的小卡片。
+//! 卡片内是标题、一句说明与建库操作区（新建 / 打开 / 最近打开 / 加载与错误态）；
+//! 切换模式额外提供「返回」、当前库徽章与「重新扫描当前库」。
+//! 首次建库必须留在引导层（不可 Esc）；切换库可 Esc / 点蒙层关闭。
 
 use crate::bg::Job;
 use crate::palette::{alpha_mul, mix};
-use crate::ui::widgets::{icon_el, text_button, text_button_style, TextButtonKind};
+use crate::ui::widgets::{icon_el, popup_shadow, text_button, text_button_style, TextButtonKind};
 use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
 
-/// 切换模式（应用内主动换库）才允许 Esc / 返回关闭；首次建库必须留在引导页。
+/// 卡片宽度（冻结值）：够放下最近库路径，又明显小于常规窗口。
+pub(crate) const WELCOME_CARD_W: f32 = 440.0;
+/// 卡片圆角（冻结值）：沿用浮层体系的大圆角。
+pub(crate) const WELCOME_CARD_RADIUS: f32 = 18.0;
+
+/// 切换模式（应用内主动换库）才允许 Esc / 点蒙层关闭；首次建库必须留在引导层。
 pub(crate) fn onboarding_can_dismiss(can_cancel: bool) -> bool {
     can_cancel
 }
@@ -36,21 +41,13 @@ pub(crate) fn is_current_library(entry: &str, current_root: Option<&Path>) -> bo
     current_root.is_some_and(|root| Path::new(entry) == root)
 }
 
-const HERO_LIGHT_WEBP: &[u8] = include_bytes!("../../assets/onboarding/onboarding-hero-light.webp");
-const HERO_DARK_WEBP: &[u8] = include_bytes!("../../assets/onboarding/onboarding-hero-dark.webp");
-
-static HERO_LIGHT: OnceLock<Arc<Image>> = OnceLock::new();
-static HERO_DARK: OnceLock<Arc<Image>> = OnceLock::new();
-
-/// 内嵌高清成品图只构造一次，避免每次重绘重复拷贝 190KB 字节与重算哈希。
-fn hero_image(dark: bool) -> Arc<Image> {
-    let (cell, bytes) = if dark {
-        (&HERO_DARK, HERO_DARK_WEBP)
-    } else {
-        (&HERO_LIGHT, HERO_LIGHT_WEBP)
-    };
-    cell.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec())))
-        .clone()
+/// 悬浮卡片居中矩形（逻辑像素，顶左原点）：宽高不超过视口安全边距。
+pub(crate) fn welcome_card_rect(viewport_w: f32, viewport_h: f32) -> (f32, f32, f32, f32) {
+    let w = WELCOME_CARD_W.min((viewport_w - 32.0).max(280.0));
+    let h = (viewport_h - 48.0).max(240.0);
+    let x = ((viewport_w - w) / 2.0).max(0.0);
+    let y = ((viewport_h - h) / 2.0).max(0.0);
+    (x, y, w, h)
 }
 
 impl AppView {
@@ -88,65 +85,6 @@ impl AppView {
             path: std::path::PathBuf::from(path),
         });
         cx.notify();
-    }
-
-    /// 左半屏满幅主视觉。
-    fn render_onboarding_hero(&self) -> Div {
-        let p = self.palette;
-        let dark = p.is_dark;
-
-        let scrim = if dark {
-            linear_gradient(
-                0.0,
-                linear_color_stop(hsla(0., 0., 0.06, 0.96), 0.0),
-                linear_color_stop(hsla(0., 0., 0.06, 0.02), 1.0),
-            )
-        } else {
-            linear_gradient(
-                0.0,
-                linear_color_stop(hsla(0., 0., 1., 0.96), 0.0),
-                linear_color_stop(hsla(0., 0., 1., 0.02), 1.0),
-            )
-        };
-        let (title_color, sub_color) = if dark {
-            (hsla(0., 0., 0.98, 0.96), hsla(0., 0., 0.92, 0.78))
-        } else {
-            (hsla(0., 0., 0.08, 0.94), hsla(0., 0., 0.11, 0.74))
-        };
-
-        let copy = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .pt(px(120.))
-            .px(px(28.))
-            .pb(px(26.))
-            .bg(scrim)
-            .child(
-                div()
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .line_height(relative(1.26))
-                    .text_color(title_color)
-                    .child("Your visual library,\nfolded locally."),
-            )
-            .child(
-                div()
-                    .mt(px(7.))
-                    .text_size(px(12.5))
-                    .text_color(sub_color)
-                    .child("文章剪藏 · 高保真快照 · 视觉灵感库"),
-            );
-
-        div()
-            .relative()
-            .h_full()
-            .w(px((self.viewport_w * 0.56).max(0.0)))
-            .flex_shrink_0()
-            .overflow_hidden()
-            .child(img(hero_image(dark)).size_full().object_fit(ObjectFit::Cover))
-            .child(copy)
     }
 
     fn onboarding_action_button(
@@ -210,24 +148,24 @@ impl AppView {
             }))
     }
 
-    /// 切换模式顶部的「返回」按钮：关闭引导页回到主界面（首次建库不出现）。
+    /// 切换模式卡片头部的「返回」：关闭引导层回到主界面（首次建库不出现）。
     fn onboarding_back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover_value("onb:back");
         h_flex()
             .id("onb:back")
-            .h(px(30.))
-            .px(px(11.))
-            .gap(px(6.))
+            .h(px(26.))
+            .px(px(9.))
+            .gap(px(5.))
             .items_center()
-            .rounded(px(8.))
+            .rounded(px(7.))
             .bg(mix(p.canvas, p.hover, hover))
             .border_1()
             .border_color(p.border)
             .cursor_pointer()
-            .text_size(px(12.5))
+            .text_size(px(11.5))
             .text_color(p.text_secondary)
-            .child(icon_el(IconName::ArrowLeft, 14., p.text_secondary))
+            .child(icon_el(IconName::ArrowLeft, 12., p.text_secondary))
             .child("返回")
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("onb:back", if *h { 1. } else { 0. });
@@ -239,7 +177,7 @@ impl AppView {
             }))
     }
 
-    /// 右半屏建库操作区。
+    /// 卡片内的建库操作区。
     fn render_onboarding_actions(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let (busy, error) = match self.welcome.as_ref() {
@@ -250,70 +188,9 @@ impl AppView {
         let current = self.lib.as_ref().map(|l| (l.name.clone(), l.root.clone()));
         let current_name = current.as_ref().map(|(name, _)| name.clone());
         let current_root = current.as_ref().map(|(_, root)| root.as_path());
-        let (heading_tag, heading_title) = onboarding_heading(can_cancel);
         let recent: Vec<String> = self.settings.recent.clone();
 
-        let mut header = v_flex()
-            .w_full()
-            .items_start()
-            .gap(px(12.))
-            .child(
-                div()
-                    .h(px(24.))
-                    .px(px(10.))
-                    .rounded(px(12.))
-                    .flex()
-                    .items_center()
-                    .bg(p.accent_soft)
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.accent)
-                    .child(heading_tag),
-            )
-            .child(
-                div()
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(1.3))
-                    .text_color(p.text)
-                    .child(heading_title),
-            );
-
-        if can_cancel {
-            if let Some(name) = &current_name {
-                header = header.child(
-                    h_flex()
-                        .h(px(24.))
-                        .px(px(10.))
-                        .gap(px(6.))
-                        .items_center()
-                        .rounded(px(12.))
-                        .bg(p.subtle)
-                        .child(icon_el(IconName::Folder, 13., p.text_secondary))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text_secondary)
-                                .child(format!("当前 · {name}")),
-                        ),
-                );
-            }
-        }
-
-        header = header.child(
-            div()
-                .max_w(px(440.))
-                .text_size(px(13.5))
-                .line_height(relative(1.6))
-                .text_color(p.text_secondary)
-                .child(if can_cancel {
-                    "选择另一个文件夹作为储存库，或新建一个；当前库会原样保留在你的磁盘上。"
-                } else {
-                    "每一篇剪藏、离线网页快照、划词批注和图片素材，都会以清晰可读的普通文件留在你自己的硬盘里。"
-                }),
-        );
-
-        let mut main = v_flex().w_full().max_w(px(440.)).gap(px(22.)).child(header);
+        let mut main = v_flex().w_full().gap(px(18.));
 
         if busy {
             main = main.child(
@@ -346,7 +223,7 @@ impl AppView {
                 .child(
                     self.onboarding_action_button(
                         "onb:open",
-                        "打开已有储存库",
+                        "打开其他库…",
                         IconName::FolderOpen,
                         false,
                         cx,
@@ -389,7 +266,7 @@ impl AppView {
                 .id("onb:recent-list")
                 .w_full()
                 .gap(px(2.))
-                .max_h(px(150.))
+                .max_h(px(132.))
                 .overflow_y_scrollbar();
             for (i, r) in recent.iter().enumerate() {
                 let key = format!("onb:recent:{i}");
@@ -405,7 +282,7 @@ impl AppView {
                 let mut row = h_flex()
                     .id(key.clone())
                     .w_full()
-                    .h(px(40.))
+                    .h(px(38.))
                     .px(px(9.))
                     .gap(px(9.))
                     .items_center()
@@ -473,43 +350,86 @@ impl AppView {
             );
         }
 
-        let footnote = v_flex()
-            .w_full()
-            .gap(px(14.))
-            .child(div().h(px(1.)).w_full().bg(p.divider))
+        main = main.child(
+            div()
+                .w_full()
+                .pt(px(2.))
+                .text_size(px(11.5))
+                .text_color(p.text_tertiary)
+                .child("随时可在主界面左下角切换或新建多个储存库 · 零私有云锁定"),
+        );
+
+        let mut header = v_flex().w_full().items_start().gap(px(10.)).child(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .h(px(22.))
+                        .px(px(9.))
+                        .rounded(px(11.))
+                        .flex()
+                        .items_center()
+                        .bg(p.accent_soft)
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.accent)
+                        .child(onboarding_heading(can_cancel).0),
+                )
+                .when(can_cancel, |row| row.child(self.onboarding_back_button(cx))),
+        );
+
+        if can_cancel {
+            if let Some(name) = &current_name {
+                header = header.child(
+                    h_flex()
+                        .h(px(22.))
+                        .px(px(9.))
+                        .gap(px(6.))
+                        .items_center()
+                        .rounded(px(11.))
+                        .bg(p.subtle)
+                        .child(icon_el(IconName::Folder, 12., p.text_secondary))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(p.text_secondary)
+                                .child(format!("当前 · {name}")),
+                        ),
+                );
+            }
+        }
+
+        header = header
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child("随时可在主界面左下角切换或新建多个储存库 · 零私有云锁定"),
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(1.3))
+                    .text_color(p.text)
+                    .child(onboarding_heading(can_cancel).1),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(relative(1.6))
+                    .text_color(p.text_secondary)
+                    .child(if can_cancel {
+                        "选择另一个文件夹作为储存库，或新建一个；当前库会原样保留在你的磁盘上。"
+                    } else {
+                        "每一篇剪藏、离线网页快照、划词批注和图片素材，都会以清晰可读的普通文件留在你自己的硬盘里。"
+                    }),
             );
 
-        // 顶部预留窗口控制三键的高度，右侧内容整体留白避让。
-        v_flex()
-            .flex_1()
-            .h_full()
-            .min_w(px(0.))
-            .bg(p.canvas)
-            .pt(px(52.))
-            .pb(px(26.))
-            .pl(px(46.))
-            .pr(px(46.))
-            .gap(px(16.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .w_full()
-                    .min_h(px(0.))
-                    .items_center()
-                    .justify_center()
-                    .child(main),
-            )
-            .child(footnote)
+        v_flex().w_full().gap(px(18.)).child(header).child(main)
     }
 
-    /// 建库引导：整窗左右对开满幅出血页（首次建库与切换库共用）。
+    /// 建库引导：背景空壳 + 压暗蒙层 + 居中悬浮卡片（首次建库与切换库共用）。
     pub(crate) fn render_first_run_onboarding(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        let vp_w = self.viewport_w;
+        let vp_h = self.viewport_h;
         let prog = self
             .welcome
             .as_ref()
@@ -521,8 +441,32 @@ impl AppView {
             .map(|w| w.can_cancel)
             .unwrap_or(false);
 
-        let hero = self.render_onboarding_hero();
         let actions = self.render_onboarding_actions(cx);
+        let (_, _, _, card_max_h) = welcome_card_rect(vp_w, vp_h);
+
+        let card = v_flex()
+            .id("welcome-card")
+            .w(px(WELCOME_CARD_W.min((vp_w - 32.0).max(280.0))))
+            .max_h(px(card_max_h))
+            .p(px(24.))
+            .rounded(px(WELCOME_CARD_RADIUS))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .opacity(prog)
+            .mt(px(8.0 * (1.0 - prog)))
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_h(px((card_max_h - 48.0).max(160.0)))
+                    .overflow_y_scrollbar()
+                    .id("welcome-body")
+                    .child(actions),
+            );
 
         // 顶部拖拽区：Windows 上右侧避让自绘窗口控制三键，不遮挡其命中区。
         #[allow(unused_mut)]
@@ -538,32 +482,35 @@ impl AppView {
             drag = drag.right(px(crate::WINDOW_CONTROLS_W));
         }
 
+        // 蒙层直接做根背景（与灯箱/对话框同一套压暗材质）。根必须自带绘制内容：
+        // 只有绝对定位子级、没有背景的容器在 GPUI 里不会绘制子树。
+        let scrim_alpha = if p.is_dark { 0.48 } else { 0.24 } * prog;
         let mut root = div()
             .absolute()
             .inset_0()
             .size_full()
-            .flex()
-            .flex_row()
-            .bg(p.canvas)
-            .opacity(prog)
+            .bg(hsla(0., 0., 0., scrim_alpha))
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .child(hero)
-            .child(div().w(px(1.)).h_full().flex_shrink_0().bg(p.divider))
-            .child(actions)
-            .child(drag);
-
-        if can_cancel {
-            // 返回按钮绘制在拖拽区之上，贴右半屏内容左缘（左半屏 56% + 1px 分隔线 + 46px 内容留白），
-            // 彻底远离右上角窗口控制三键，也不影响顶部拖拽区与 Esc 关闭。
-            let left = (self.viewport_w * 0.56).max(0.0) + 1.0 + 46.0;
-            root = root.child(
+            .child(
                 div()
                     .absolute()
-                    .top(px(11.))
-                    .left(px(left))
-                    .child(self.onboarding_back_button(cx)),
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(card),
+            )
+            .child(drag);
+        if can_cancel {
+            // 点蒙层空白处取消；卡片自身 occlude 并拦截按下事件，不误关。
+            root = root.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.close_welcome();
+                    cx.notify();
+                }),
             );
         }
         root
@@ -573,8 +520,8 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_current_library, onboarding_can_dismiss, onboarding_heading, HERO_DARK_WEBP,
-        HERO_LIGHT_WEBP,
+        is_current_library, onboarding_can_dismiss, onboarding_heading, welcome_card_rect,
+        WELCOME_CARD_RADIUS, WELCOME_CARD_W,
     };
     use std::path::Path;
 
@@ -605,13 +552,25 @@ mod tests {
     }
 
     #[test]
-    fn bundled_hero_assets_are_valid_webp() {
-        for bytes in [HERO_LIGHT_WEBP, HERO_DARK_WEBP] {
-            let img = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
-                .expect("内嵌引导页主视觉必须是可解码 WebP");
-            // 定稿版「灵感词句成山」1520×1720：浅/深共用同一画幅，随窗口等比裁切。
-            assert_eq!(img.width(), 1520);
-            assert_eq!(img.height(), 1720);
-        }
+    fn welcome_card_is_centered_440_wide_and_rounded_18() {
+        // 冻结规格：悬浮小卡片约 440 宽、圆角 18，水平与垂直都居中。
+        assert_eq!(WELCOME_CARD_W, 440.0);
+        assert_eq!(WELCOME_CARD_RADIUS, 18.0);
+        let (x, y, w, h) = welcome_card_rect(1360.0, 861.0);
+        assert_eq!(w, 440.0, "常规窗口下卡片取冻结宽度");
+        assert!((x * 2.0 + w - 1360.0).abs() < 0.01, "卡片水平居中");
+        assert!((y * 2.0 + h - 861.0).abs() < 0.01, "卡片垂直居中");
+        // 小窗口收窄到视口内，矩形始终合法。
+        let (x, y, w, h) = welcome_card_rect(420.0, 320.0);
+        assert!(w <= 420.0 && h <= 320.0);
+        assert!(x >= 0.0 && y >= 0.0 && x + w <= 420.01 && y + h <= 320.01);
+    }
+
+    #[test]
+    fn legacy_split_view_hero_layout_is_gone() {
+        // 旧版欢迎层是 56% 左分栏 + 巨幅 hero 图；现在卡片宽度必须是冻结的 440，
+        // 而不是随视口 56% 伸缩——这条断言在旧实现（hero 分栏仍存在）下不可能成立。
+        let (_, _, w, _) = welcome_card_rect(2000.0, 1000.0);
+        assert_eq!(w, 440.0, "欢迎层不再是整窗左右分栏");
     }
 }

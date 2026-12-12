@@ -96,7 +96,7 @@ pub fn for_command(command: &str) -> Option<&'static str> {
   fullfold-cli folder remove <文件夹 id|名称> <id…>
 
 删除文件夹不会删除条目。
-颜色只接受 #RRGGBB，color default 恢复默认哈希色。
+颜色只接受 #RRGGBB，color default 恢复默认石板灰。
 ",
         "archive" => "\
 用法：fullfold-cli archive <id…>
