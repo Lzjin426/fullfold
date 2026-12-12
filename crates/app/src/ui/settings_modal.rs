@@ -2183,6 +2183,101 @@ impl AppView {
                                 cx.notify();
                             })),
                     )
+                    .child(sep(&p))
+                    .child({
+                        let gallery_path = self.settings.quiet_gallery_path.clone();
+                        let pick_hover = self.hover_value("set:conn:quiet-gallery-pick");
+                        let clear_gallery_hover =
+                            self.hover_value("set:conn:quiet-gallery-clear");
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .child("Quiet 图库扫描路径"),
+                                    )
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_size(px(11.))
+                                            .text_color(p.text_tertiary)
+                                            .child(gallery_path.clone().unwrap_or_else(|| {
+                                                "留空时跟随 quiet CLI 的默认库".into()
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .when(gallery_path.is_some(), |d| {
+                                        d.child(
+                                            text_button(
+                                                &p,
+                                                "set:conn:quiet-gallery-clear",
+                                                TextButtonKind::Secondary,
+                                                clear_gallery_hover,
+                                            )
+                                            .h(px(26.))
+                                            .px(px(10.))
+                                            .text_size(px(11.5))
+                                            .cursor_pointer()
+                                            .child("清除")
+                                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                                this.set_hover_target(
+                                                    "set:conn:quiet-gallery-clear",
+                                                    if *h { 1. } else { 0. },
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                this.settings.quiet_gallery_path = None;
+                                                this.save_preferences();
+                                                this.request_quiet_gallery();
+                                                this.show_notice(
+                                                    "已改为跟随 Quiet 默认库".into(),
+                                                );
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .child(
+                                        text_button(
+                                            &p,
+                                            "set:conn:quiet-gallery-pick",
+                                            TextButtonKind::Secondary,
+                                            pick_hover,
+                                        )
+                                        .h(px(26.))
+                                        .px(px(10.))
+                                        .text_size(px(11.5))
+                                        .cursor_pointer()
+                                        .child("选择…")
+                                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                            this.set_hover_target(
+                                                "set:conn:quiet-gallery-pick",
+                                                if *h { 1. } else { 0. },
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.pick_quiet_gallery_folder(cx);
+                                        })),
+                                    ),
+                            )
+                    })
             });
 
         // ---- 目标 2/3：Notion、Obsidian（预留扩展位） ----

@@ -412,6 +412,64 @@ impl AppView {
             scroll = scroll.child(row);
         }
 
+        // 1.5 Quiet 图库：图像空间置顶的特殊条目（只读浏览 Quiet 库图片，不占普通文件夹列表）。
+        // Quiet 未安装且没有手动指定库路径时整条隐藏，不打扰图库用户。
+        if self.space == AppSpace::Gallery && self.quiet_gallery.visible() {
+            let key = "nav:quiet-gallery";
+            let selected = nav == NavSel::QuietGallery;
+            let hover = self.hover_value(key);
+            let fg = if selected { p.text } else { row_text_default };
+            let icon_fg = if selected {
+                p.text
+            } else {
+                p.text_secondary
+            };
+            let count = self.quiet_gallery.total();
+            let browsing = self.quiet_gallery_pending
+                || matches!(
+                    self.quiet_gallery,
+                    crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
+                );
+            let mut row = self
+                .row_shell(key, 0., selected, hover, fullscreen)
+                .mt(px(6.))
+                .child(quiet_icon_el(metrics::ICON_TOOLBAR, icon_fg))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(13.))
+                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                        .text_color(fg)
+                        .text_ellipsis()
+                        .child("Quiet 图库"),
+                )
+                .when_some(count, |d, c| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(crate::palette::sidebar_section_text(&p))
+                            .child(fmt_num(c)),
+                    )
+                })
+                .when(count.is_none() && browsing, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(crate::palette::sidebar_section_text(&p))
+                            .child("…"),
+                    )
+                })
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("nav:quiet-gallery", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.set_nav(NavSel::QuietGallery, window, cx);
+                }));
+            scroll = scroll.child(row);
+        }
+
         // 2. 文件夹分组（拖文件夹到此标题可提回根目录；右侧 + 新建根文件夹）
         {
             let add_key = "nav:new-folder";

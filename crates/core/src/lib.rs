@@ -13,6 +13,7 @@ mod index;
 mod meta;
 mod model;
 mod palette;
+pub mod quiet_gallery;
 mod quiet_md;
 mod render;
 mod snapshot;

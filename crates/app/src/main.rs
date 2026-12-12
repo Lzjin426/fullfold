@@ -198,6 +198,8 @@ pub(crate) enum NavSel {
     Tag(String),
     Folder(String),
     Trash,
+    /// 图像空间置顶的特殊条目：只读浏览 Quiet 库图片（不属于图库条目）。
+    QuietGallery,
 }
 
 impl NavSel {
@@ -720,6 +722,8 @@ pub(crate) enum ContextMenuKind {
     Folder { id: FolderId, name: String },
     Tag(String),
     TrashNav,
+    /// Quiet 图库图片：菜单只提供「导入到图库」的目标文件夹选择。
+    QuietImage { abs: PathBuf, name: String },
 }
 
 #[derive(Clone)]
@@ -862,13 +866,23 @@ pub(crate) struct PreviewState {
     pub closing: bool,
 }
 
-/// 快照正文图片的单图灯箱状态（点图打开；缩放/拖动/Esc 关闭；不做上一张/下一张）。
-pub(crate) struct SnapshotImagePreview {
-    /// 打开时正在展示的文章条目；切文章/切模式后灯箱立即作废。
-    pub item_id: ItemId,
-    /// 打开时的呈现方式（纯净 / 快照）；切换到另一种呈现后灯箱立即作废。
-    pub mode: ui::reader_pane::ReaderViewMode,
-    /// 快照 `files/` 内的本地原始图片。
+/// 单图灯箱的宿主：阅读器正文图片挂在文章条目与呈现方式上，Quiet 图库图片挂在只读视图上。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum ImagePreviewAnchor {
+    /// 阅读器正文图片（纯净 / 快照共用）：切文章或切换呈现后灯箱立即作废。
+    Reader {
+        item_id: ItemId,
+        mode: ui::reader_pane::ReaderViewMode,
+    },
+    /// Quiet 图库图片：离开 Quiet 图库视图后灯箱立即作废。
+    QuietGallery,
+}
+
+/// 单图灯箱状态（点图打开；缩放/拖动/Esc 关闭；不做上一张/下一张）。
+pub(crate) struct ImagePreview {
+    /// 打开时所在的宿主；宿主失效后灯箱立即关闭。
+    pub anchor: ImagePreviewAnchor,
+    /// 本地原始图片（或动图的静态首帧缩略图）。
     pub path: PathBuf,
     /// 打开时读出的原始像素宽高；SVG 等解不出尺寸时按适配框等比展示。
     pub img_size: Option<(f32, f32)>,
@@ -1204,7 +1218,20 @@ pub(crate) struct AppView {
     pub dialog: Option<DialogState>,
     pub overlay: Option<PreviewState>,
     /// 快照正文图片灯箱（与 QuickLook 同款缩放交互，单图，不联动图库列表）。
-    pub snapshot_image_preview: Option<SnapshotImagePreview>,
+    pub image_preview: Option<ImagePreview>,
+    /// Quiet 图库：入口阶段（Hidden 时侧栏不出现）、扫描根、行模型与缩略图缓存。
+    pub quiet_gallery: ui::quiet_gallery_view::QuietGalleryPhase,
+    pub quiet_gallery_root: Option<PathBuf>,
+    pub quiet_gallery_pending: bool,
+    /// 最近一次扫描耗时与缓存命中（性能取证用）。
+    pub quiet_scan_ms: u64,
+    pub quiet_cache_used: bool,
+    quiet_epoch: u64,
+    quiet_layout_key: (usize, u64),
+    quiet_rows: Rc<Vec<ui::quiet_gallery_view::QuietRow>>,
+    quiet_sizes: Rc<Vec<Size<Pixels>>>,
+    quiet_scroll: VirtualListScrollHandle,
+    quiet_thumbs: ui::quiet_gallery_view::QuietThumbCache,
     /// 灯箱刚打开：等下一帧把键盘焦点收回 GPUI（原生 WebView 被隐藏后 Esc 才能到达）。
     snapshot_preview_focus_pending: bool,
     /// QuickLook 打开瞬间冻结的软件画面（Windows 真实抓帧；其它平台为 None）。
@@ -1558,7 +1585,18 @@ impl AppView {
             load_error: None,
             dialog: None,
             overlay: None,
-            snapshot_image_preview: None,
+            image_preview: None,
+            quiet_gallery: ui::quiet_gallery_view::QuietGalleryPhase::Hidden,
+            quiet_gallery_root: None,
+            quiet_gallery_pending: false,
+            quiet_scan_ms: 0,
+            quiet_cache_used: false,
+            quiet_epoch: 0,
+            quiet_layout_key: (0, 0),
+            quiet_rows: Rc::new(Vec::new()),
+            quiet_sizes: Rc::new(Vec::new()),
+            quiet_scroll: VirtualListScrollHandle::new(),
+            quiet_thumbs: ui::quiet_gallery_view::QuietThumbCache::new(),
             snapshot_preview_focus_pending: false,
             quicklook_backdrop: None,
             reader: None,
@@ -1723,7 +1761,7 @@ impl AppView {
                 };
                 crate::snapshot_webview::trace(format!("image preview {src}"));
                 let alive = this.update(cx, |this, cx| {
-                    if this.open_snapshot_image_preview(&src) {
+                    if this.open_image_preview(&src) {
                         cx.notify();
                     }
                 });
@@ -1944,7 +1982,11 @@ impl AppView {
         // 剪藏与图库的文件夹和标签互相隔离，切换空间时重置跨空间的导航与筛选
         if matches!(
             self.nav,
-            NavSel::Unread | NavSel::Highlighted | NavSel::Folder(_) | NavSel::Tag(_)
+            NavSel::Unread
+                | NavSel::Highlighted
+                | NavSel::Folder(_)
+                | NavSel::Tag(_)
+                | NavSel::QuietGallery
         ) {
             self.nav = NavSel::All;
         }
@@ -2256,6 +2298,13 @@ impl AppView {
         if !self.fake_backend {
             self.bg.send(Job::QuietSyncScan);
         }
+        // Quiet 图库：换库后重置并后台扫描一次（只读，缓存可随时重建）。
+        self.quiet_thumbs.clear();
+        self.quiet_epoch += 1;
+        self.quiet_layout_key = (0, self.quiet_epoch);
+        self.quiet_gallery = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
+        self.quiet_gallery_root = None;
+        self.request_quiet_gallery();
         self.start_bridge(&info.root, &info.id);
         if let Some(w) = &mut self.welcome {
             w.closing = true;
@@ -2834,6 +2883,12 @@ impl AppView {
                 ),
             },
             Msg::QuietLibraries(res) => self.handle_quiet_libraries(res),
+            Msg::QuietGalleryScanned { result } => {
+                self.apply_quiet_gallery_scan(result, window, cx);
+            }
+            Msg::QuietThumb { source, px, path } => {
+                self.apply_quiet_thumb(source, px, path, cx);
+            }
             Msg::QuietFolders { library, result } => self.handle_quiet_folders(library, result),
             Msg::QuietFolderCreated { library, result } => {
                 self.handle_quiet_folder_created(library, result, window, cx);
@@ -3790,6 +3845,28 @@ impl AppView {
         .detach();
     }
 
+    /// 设置 → 连接 → Quiet 图库：手动指定 Quiet 库根路径并立即重新扫描。
+    pub fn pick_quiet_gallery_folder(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_title("选择 Quiet 库文件夹")
+                .pick_folder()
+                .await
+            else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let _ = this.update(cx, |this, cx| {
+                this.settings.quiet_gallery_path = Some(path.display().to_string());
+                this.save_preferences();
+                this.request_quiet_gallery();
+                this.show_notice("已更新 Quiet 图库路径，正在重新扫描…".into());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn adjust_tile_scale(&mut self, delta: f32) {
         let next = if delta == 0.0 {
             215.0
@@ -3865,6 +3942,8 @@ impl AppView {
                 }
             }
             NavSel::Trash => filter.trashed = true,
+            // Quiet 图库是独立只读视图（不来自图库条目），查询按「全部」兜底。
+            NavSel::QuietGallery => {}
         }
         filter
     }
@@ -4002,7 +4081,12 @@ impl AppView {
         }
     }
 
-    pub(crate) fn navigate_arrow(&mut self, dir: &str, shift: bool, cx: &mut Context<Self>) {        if self.items.is_empty() {
+    pub(crate) fn navigate_arrow(&mut self, dir: &str, shift: bool, cx: &mut Context<Self>) {
+        // Quiet 图库是只读浏览视图：方向键不参与图库选中与列表导航。
+        if self.quiet_gallery_active() {
+            return;
+        }
+        if self.items.is_empty() {
             return;
         }
         let cur = self
@@ -4246,8 +4330,8 @@ impl AppView {
     /// 快照正文图片灯箱入口：`src` 来自内嵌 WebView 的图片点击 IPC。
     ///
     /// 只接受当前文章 `files/` 内的静态图片（动图/越权/data:/外链一律忽略）；
-    /// 渲染、缩放与遮挡语义见 `render_snapshot_image_preview` 与 `OcclusionInput`。
-    fn open_snapshot_image_preview(&mut self, src: &str) -> bool {
+    /// 渲染、缩放与遮挡语义见 `render_image_preview` 与 `OcclusionInput`。
+    fn open_image_preview(&mut self, src: &str) -> bool {
         let Some(clip) = &self.clip_reader else {
             return false;
         };
@@ -4271,9 +4355,11 @@ impl AppView {
         let Some(path) = crate::snapshot_webview::preview_path_for(&mount, src) else {
             return false;
         };
-        let mut st = SnapshotImagePreview {
-            item_id: item.id.clone(),
-            mode: ui::reader_pane::ReaderViewMode::Snapshot,
+        let mut st = ImagePreview {
+            anchor: ImagePreviewAnchor::Reader {
+                item_id: item.id.clone(),
+                mode: ui::reader_pane::ReaderViewMode::Snapshot,
+            },
             img_size: preview_pixel_size(&path),
             path,
             zoom: 1.0,
@@ -4286,9 +4372,13 @@ impl AppView {
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
-        self.snapshot_image_preview = Some(st);
+        self.image_preview = Some(st);
         // WebView 隐藏后键盘焦点必须回到 GPUI，否则 Esc 关不掉灯箱。
         self.snapshot_preview_focus_pending = true;
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
         true
     }
 
@@ -4308,9 +4398,11 @@ impl AppView {
         let Some(item) = clip.item.as_ref() else {
             return;
         };
-        let mut st = SnapshotImagePreview {
-            item_id: item.id.clone(),
-            mode: ui::reader_pane::ReaderViewMode::Clean,
+        let mut st = ImagePreview {
+            anchor: ImagePreviewAnchor::Reader {
+                item_id: item.id.clone(),
+                mode: ui::reader_pane::ReaderViewMode::Clean,
+            },
             img_size: preview_pixel_size(&path),
             path,
             zoom: 1.0,
@@ -4323,17 +4415,74 @@ impl AppView {
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
-        self.snapshot_image_preview = Some(st);
+        self.image_preview = Some(st);
         self.snapshot_preview_focus_pending = true;
         cx.notify();
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
     }
 
-    /// 关闭快照图片灯箱：淡出后由 `tick_animations` 收尾，WebView 随遮挡解除自动复显。
-    pub(crate) fn close_snapshot_image_preview(&mut self) {
-        if let Some(st) = &mut self.snapshot_image_preview {
+    /// 关闭图片灯箱：淡出后由 `tick_animations` 收尾，WebView 随遮挡解除自动复显。
+    pub(crate) fn close_image_preview(&mut self) {
+        if let Some(st) = &mut self.image_preview {
             st.closing = true;
             st.anim
                 .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, Instant::now());
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+    }
+
+    /// Quiet 图库图片灯箱：只读浏览，不联动图库列表；动图走 1024 静态首帧。
+    pub fn open_quiet_image_preview(&mut self, image: &fullfold_core::quiet_gallery::QuietImage) {
+        if self.space != AppSpace::Gallery || self.nav != NavSel::QuietGallery {
+            return;
+        }
+        let original = image.abs_path(self.quiet_gallery_root.as_deref().unwrap_or_else(|| {
+            std::path::Path::new(".")
+        }));
+        let ext = image.ext();
+        // 动图与 GPUI 不一定能解码的格式（tiff/ico/avif…）都走静态首帧缩略图；
+        // svg 由 GPUI 直接栅格化，png/jpg/bmp 直接用原图。
+        let needs_thumb =
+            is_animated_ext(&ext) || !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "svg" | "bmp");
+        let path = if needs_thumb {
+            if let Some(big) = self.quiet_thumbs.get(&(original.clone(), 1024u32)) {
+                big
+            } else if let Some(small) = self.quiet_thumbs.get(&(original.clone(), 512u32)) {
+                small
+            } else {
+                self.quiet_thumbs
+                    .request(&(original.clone(), 512u32), &self.bg);
+                self.show_notice("正在准备图片预览…".into());
+                return;
+            }
+        } else {
+            original
+        };
+        let mut st = ImagePreview {
+            anchor: ImagePreviewAnchor::QuietGallery,
+            img_size: preview_pixel_size(&path),
+            path,
+            zoom: 1.0,
+            pan: point(px(0.), px(0.)),
+            drag: None,
+            dragged: false,
+            actual: false,
+            anim: Tween::new(0.0),
+            closing: false,
+        };
+        st.anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        self.image_preview = Some(st);
+        self.snapshot_preview_focus_pending = true;
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
         }
     }
 
@@ -4364,10 +4513,10 @@ impl AppView {
     }
 
     /// 快照正文图片灯箱：与图库快看同款的遮罩 + 卡片 + 缩放/拖动/双击交互（单图、无切图）。
-    fn render_snapshot_image_preview(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    fn render_image_preview(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let now = Instant::now();
         let (path, zoom, pan, actual, prog, img_size) = {
-            let st = self.snapshot_image_preview.as_ref()?;
+            let st = self.image_preview.as_ref()?;
             (
                 st.path.clone(),
                 st.zoom,
@@ -4442,7 +4591,7 @@ impl AppView {
                     .child(
                         self.snapshot_preview_icon_button("sp:zoom-out", IconName::ZoomOut, cx)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(st) = &mut this.snapshot_image_preview {
+                                if let Some(st) = &mut this.image_preview {
                                     st.zoom = (st.zoom * 0.9).clamp(0.25, 4.0);
                                 }
                                 cx.notify();
@@ -4461,7 +4610,7 @@ impl AppView {
                             .text_color(p.text_secondary)
                             .child(zoom_text)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(st) = &mut this.snapshot_image_preview {
+                                if let Some(st) = &mut this.image_preview {
                                     st.actual = false;
                                     st.zoom = 1.0;
                                     st.pan = point(px(0.), px(0.));
@@ -4472,7 +4621,7 @@ impl AppView {
                     .child(
                         self.snapshot_preview_icon_button("sp:zoom-in", IconName::ZoomIn, cx)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(st) = &mut this.snapshot_image_preview {
+                                if let Some(st) = &mut this.image_preview {
                                     st.zoom = (st.zoom * 1.1).clamp(0.25, 4.0);
                                 }
                                 cx.notify();
@@ -4491,7 +4640,7 @@ impl AppView {
                             .text_color(p.text_secondary)
                             .child(fit_label)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(st) = &mut this.snapshot_image_preview {
+                                if let Some(st) = &mut this.image_preview {
                                     st.actual = !st.actual;
                                     st.zoom = 1.0;
                                     st.pan = point(px(0.), px(0.));
@@ -4502,7 +4651,7 @@ impl AppView {
                     .child(
                         self.snapshot_preview_icon_button("sp:close", IconName::X, cx)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.close_snapshot_image_preview();
+                                this.close_image_preview();
                                 cx.notify();
                             })),
                     ),
@@ -4526,7 +4675,7 @@ impl AppView {
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if ev.click_count() >= 2 {
-                    if let Some(st) = &mut this.snapshot_image_preview {
+                    if let Some(st) = &mut this.image_preview {
                         st.zoom = if (st.zoom - 1.0).abs() < 0.15 { 2.0 } else { 1.0 };
                         st.actual = false;
                         st.pan = point(px(0.), px(0.));
@@ -4555,7 +4704,7 @@ impl AppView {
             )))
             .bg(body_bg)
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                if let Some(st) = &mut this.snapshot_image_preview {
+                if let Some(st) = &mut this.image_preview {
                     let dy = match ev.delta {
                         ScrollDelta::Lines(d) => d.y,
                         ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
@@ -4570,7 +4719,7 @@ impl AppView {
                     if !can_pan {
                         return;
                     }
-                    if let Some(st) = &mut this.snapshot_image_preview {
+                    if let Some(st) = &mut this.image_preview {
                         st.drag = Some(ev.position);
                         st.dragged = false;
                     }
@@ -4581,7 +4730,7 @@ impl AppView {
                 if !can_pan {
                     return;
                 }
-                if let Some(st) = &mut this.snapshot_image_preview {
+                if let Some(st) = &mut this.image_preview {
                     if let Some(last) = st.drag {
                         let dx = ev.position.x - last.x;
                         let dy = ev.position.y - last.y;
@@ -4597,7 +4746,7 @@ impl AppView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(st) = &mut this.snapshot_image_preview {
+                    if let Some(st) = &mut this.image_preview {
                         st.drag = None;
                     }
                     cx.notify();
@@ -4644,7 +4793,7 @@ impl AppView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    if let Some(st) = &mut this.snapshot_image_preview {
+                    if let Some(st) = &mut this.image_preview {
                         st.drag = None;
                         st.dragged = false;
                     }
@@ -4653,16 +4802,16 @@ impl AppView {
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 let dragged = this
-                    .snapshot_image_preview
+                    .image_preview
                     .as_ref()
                     .map(|st| st.dragged)
                     .unwrap_or(false);
-                if let Some(st) = &mut this.snapshot_image_preview {
+                if let Some(st) = &mut this.image_preview {
                     st.drag = None;
                     st.dragged = false;
                 }
                 if !dragged {
-                    this.close_snapshot_image_preview();
+                    this.close_image_preview();
                 }
                 cx.notify();
             }));
@@ -4684,7 +4833,7 @@ impl AppView {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        if let Some(st) = &mut this.snapshot_image_preview {
+                        if let Some(st) = &mut this.image_preview {
                             st.drag = None;
                         }
                         cx.notify();
@@ -5207,6 +5356,7 @@ impl AppView {
                 .map(|f| f.name.clone())
                 .unwrap_or_else(|| "文件夹".into()),
             NavSel::Trash => "回收站".into(),
+            NavSel::QuietGallery => "Quiet 图库".into(),
         }
     }
 
@@ -5275,6 +5425,12 @@ impl AppView {
         if let NavSel::Folder(id) = &nav {
             self.conds.toggle_folder(id);
             nav = NavSel::All;
+        }
+        // Quiet 图库里的选中语义属于图库条目，进入特殊视图时收起选区。
+        if nav == NavSel::QuietGallery {
+            self.selection.clear();
+            self.sel_item = None;
+            self.sel_items.clear();
         }
         self.nav = nav;
         self.reset_scroll_pending = true;
@@ -6115,7 +6271,7 @@ impl AppView {
                         && (c.pending_sel.is_some() || c.sel_popover_pos.is_some())
                 })
                 .unwrap_or(false),
-            image_preview: self.snapshot_image_preview.is_some(),
+            image_preview: self.image_preview.is_some(),
         };
         crate::snapshot_webview::should_show_webview(&input)
     }
@@ -6149,7 +6305,7 @@ impl AppView {
         let frame = crate::snapshot_webview::SnapshotFrame {
             mode_snapshot,
             occluded: !self.should_show_webview(),
-            release_focus: self.snapshot_image_preview.is_some(),
+            release_focus: self.image_preview.is_some(),
             destroy: destroy || background.as_os_str().is_empty(),
             // 与 files_root 同源：都以正在展示的条目为准，切条目过渡期不会拿
             // 新 item_id 配旧 files_root。
@@ -6387,32 +6543,43 @@ impl AppView {
             self.clear_quicklook_backdrop();
             self.release_preview_image(idx);
         }
-        // 快照图片灯箱：切文章/切模式后立即作废，绝不在窗口上残留；关闭走淡出收尾。
-        if let Some(st) = &self.snapshot_image_preview {
-            let still_valid = self.space == AppSpace::Clips
-                && self
-                    .clip_reader
-                    .as_ref()
-                    .map(|c| {
-                        c.view_mode == st.mode
-                            && c.item.as_ref().map(|i| i.id == st.item_id).unwrap_or(false)
-                    })
-                    .unwrap_or(false);
+        // 图片灯箱：宿主失效（切文章/切模式/离开 Quiet 图库）后立即作废；关闭走淡出收尾。
+        if let Some(st) = &self.image_preview {
+            let still_valid = match &st.anchor {
+                ImagePreviewAnchor::Reader { item_id, mode } => {
+                    self.space == AppSpace::Clips
+                        && self
+                            .clip_reader
+                            .as_ref()
+                            .map(|c| {
+                                c.view_mode == *mode
+                                    && c.item.as_ref().map(|i| &i.id == item_id).unwrap_or(false)
+                            })
+                            .unwrap_or(false)
+                }
+                ImagePreviewAnchor::QuietGallery => {
+                    self.space == AppSpace::Gallery && self.nav == NavSel::QuietGallery
+                }
+            };
             if !still_valid {
-                self.snapshot_image_preview = None;
+                self.image_preview = None;
                 active = true;
             }
         }
-        if let Some(st) = &mut self.snapshot_image_preview {
+        if let Some(st) = &mut self.image_preview {
             if !st.anim.done(now) {
                 active = true;
             } else if st.closing {
-                self.snapshot_image_preview = None;
+                self.image_preview = None;
+                #[cfg(feature = "devtools")]
+                {
+                    self.dev_dirty = true;
+                }
             }
         }
         if self.snapshot_preview_focus_pending {
             self.snapshot_preview_focus_pending = false;
-            if self.snapshot_image_preview.is_some() {
+            if self.image_preview.is_some() {
                 self.grid_focus.focus(window, cx);
             }
         }
@@ -6725,18 +6892,18 @@ impl AppView {
         }
 
         // 0.85 快照正文图片灯箱：Esc 关闭；单键吞掉，避免落到正文/列表。
-        if self.snapshot_image_preview.is_some() {
+        if self.image_preview.is_some() {
             match key {
-                "escape" => self.close_snapshot_image_preview(),
+                "escape" => self.close_image_preview(),
                 "0" if !cmd => {
-                    if let Some(st) = &mut self.snapshot_image_preview {
+                    if let Some(st) = &mut self.image_preview {
                         st.zoom = 1.0;
                         st.actual = false;
                         st.pan = point(px(0.), px(0.));
                     }
                 }
                 "0" => {
-                    if let Some(st) = &mut self.snapshot_image_preview {
+                    if let Some(st) = &mut self.image_preview {
                         st.actual = !st.actual;
                         st.zoom = 1.0;
                         st.pan = point(px(0.), px(0.));
@@ -6944,6 +7111,7 @@ impl AppView {
         // 空格属于预览交互，无论最终是否打开快看（无目标、长按连发等）都由应用消费：
         // GPUI 未消费的可打印键会落到 macOS 输入上下文，触发系统提示音。
         if self.space == AppSpace::Gallery
+            && self.nav != NavSel::QuietGallery
             && key == "space"
             && self.overlay.is_none()
             && !cmd
@@ -7020,7 +7188,9 @@ impl AppView {
                 }
             }
             "enter" | "return" => {
-                if self.space == AppSpace::Gallery {
+                if self.quiet_gallery_active() {
+                    // Quiet 图库是只读浏览视图：Enter 不打开图库条目，也不产生隐藏选中。
+                } else if self.space == AppSpace::Gallery {
                     if let Some(ix) = self.gallery_target_index() {
                         self.open_detail(ix, cx);
                     } else if !self.items.is_empty() {
@@ -7041,9 +7211,11 @@ impl AppView {
                 self.navigate_arrow(key, mods.shift, cx);
             }
             "a" if cmd => {
-                self.selection = self.items.iter().map(|i| i.id.clone()).collect();
-                self.anchor_ix = if self.items.is_empty() { None } else { Some(0) };
-                self.load_selection();
+                if !self.quiet_gallery_active() {
+                    self.selection = self.items.iter().map(|i| i.id.clone()).collect();
+                    self.anchor_ix = if self.items.is_empty() { None } else { Some(0) };
+                    self.load_selection();
+                }
             }
             "=" | "+" if cmd && self.space == AppSpace::Clips => {
                 let next = (self.settings.reader_font_size + 1).min(22);
@@ -7132,7 +7304,7 @@ impl AppView {
             "-" if cmd => self.adjust_tile_scale(-28.0),
             "0" if cmd => self.adjust_tile_scale(0.0),
             "delete" | "backspace" => {
-                if !self.selection.is_empty() {
+                if !self.quiet_gallery_active() && !self.selection.is_empty() {
                     let ids = self.selection.clone();
                     if self.nav == NavSel::Trash {
                         self.open_confirm_purge_dialog(ids, cx);
@@ -7311,7 +7483,7 @@ impl Render for AppView {
         let root_popup = self.render_root_popup(window, cx);
         let ctx_menu = self.render_context_menu(window, cx);
         let overlay = self.render_overlay(window, cx);
-        let snapshot_image = self.render_snapshot_image_preview(cx);
+        let snapshot_image = self.render_image_preview(cx);
         let reader = self.render_reader(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
         let shortcuts = self.render_shortcuts_overlay(cx);

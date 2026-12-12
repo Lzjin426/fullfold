@@ -13,6 +13,18 @@ use crate::quiet_cli::{self, QuietFolder, QuietLibrary};
 
 pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
+/// Quiet 图库一次成功扫描的结果。
+pub struct QuietGalleryOutcome {
+    /// 实际扫描的 Quiet 库根。
+    pub root: PathBuf,
+    /// 分组与未归类结果。
+    pub gallery: fullfold_core::quiet_gallery::QuietGallery,
+    /// 本次扫描耗时（毫秒，含遍历与增量解析）。
+    pub scan_ms: u64,
+    /// 是否命中了上次的索引缓存。
+    pub cache_used: bool,
+}
+
 /// 每次资产落盘都取一个全局序号，同一纳秒内重复导出也不会互相覆盖。
 static ASSET_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -108,6 +120,17 @@ pub enum Job {
     },
     /// Quiet CLI：探测 CLI 并列出所有 Quiet 库。
     QuietLoadLibraries,
+    /// Quiet 图库：定位扫描根（设置路径优先，其次 Quiet 默认库）并增量扫描图片与文档引用。
+    QuietGalleryScan {
+        saved_path: Option<PathBuf>,
+        library_name: Option<String>,
+        cache: PathBuf,
+    },
+    /// Quiet 图库：为库外图片生成/取回缩略图（缓存键按路径，mtime 变化自动失效）。
+    QuietThumb {
+        source: PathBuf,
+        px: u32,
+    },
     /// Quiet CLI：列出指定库下所有多级子文件夹。
     QuietLoadFolders {
         bin: PathBuf,
@@ -247,6 +270,16 @@ pub enum Msg {
     /// 写出的 xml 路径。
     QuietDone(std::result::Result<PathBuf, String>),
     QuietLibraries(std::result::Result<(PathBuf, Vec<QuietLibrary>), String>),
+    /// Quiet 图库扫描结果：`Ok(None)` = 没有可用库（入口隐藏）。
+    QuietGalleryScanned {
+        result: std::result::Result<Option<QuietGalleryOutcome>, String>,
+    },
+    /// Quiet 图库缩略图生成结果。
+    QuietThumb {
+        source: PathBuf,
+        px: u32,
+        path: std::result::Result<PathBuf, String>,
+    },
     QuietFolders {
         library: String,
         result: std::result::Result<Vec<QuietFolder>, String>,
@@ -892,6 +925,46 @@ impl Worker {
                     None => Err("未检测到 quiet CLI（可在 Quiet 设置 → 连接 Agent 中安装命令行工具）".into()),
                 };
                 let _ = self.tx.send(Msg::QuietLibraries(result));
+            }
+            Job::QuietGalleryScan {
+                saved_path,
+                library_name,
+                cache,
+            } => {
+                let bin = quiet_cli::find_quiet_bin();
+                let result = quiet_cli::locate_gallery_root(
+                    bin.as_deref(),
+                    saved_path.as_deref(),
+                    library_name.as_deref(),
+                )
+                .and_then(|root| match root {
+                    None => Ok(None),
+                    Some(root) => {
+                        let started = std::time::Instant::now();
+                        fullfold_core::quiet_gallery::scan(
+                            &root,
+                            Some(&cache),
+                            fullfold_core::quiet_gallery::IMAGE_LIMIT,
+                        )
+                        .map(|scan| {
+                            Some(QuietGalleryOutcome {
+                                root,
+                                gallery: scan.gallery,
+                                scan_ms: started.elapsed().as_millis() as u64,
+                                cache_used: scan.stats.cache_loaded,
+                            })
+                        })
+                        .map_err(|e| e.to_string())
+                    }
+                });
+                let _ = self.tx.send(Msg::QuietGalleryScanned { result });
+            }
+            Job::QuietThumb { source, px } => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_thumbnail(&source, px).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietThumb { source, px, path: result });
             }
             Job::QuietLoadFolders { bin, library } => {
                 let result = quiet_cli::list_folders(&bin, &library);

@@ -1161,6 +1161,18 @@ impl Backend for Fullfold {
         thumb::ensure(&self.root, &display, &key, mtime, px)
     }
 
+    fn quiet_thumbnail(&self, source: &Path, px: u32) -> Result<PathBuf> {
+        if !source.is_file() {
+            return Err(CoreError::NotFound(format!(
+                "Quiet 图片不存在：{}",
+                source.display()
+            )));
+        }
+        let mtime = mtime_ms(source);
+        let key = crate::quiet_gallery::thumbnail_key(source);
+        thumb::ensure(&self.root, source, &key, mtime, px)
+    }
+
     fn preview_path(&self, id: &ItemId) -> Result<PathBuf> {
         let located = self.locate(id)?;
         display_source(&located.dir)

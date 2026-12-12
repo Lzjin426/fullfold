@@ -142,6 +142,10 @@ fn site_row_icon_el(icon: SiteRowIcon, p: &crate::palette::Palette) -> AnyElemen
 impl AppView {
     pub fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
+        // Quiet 图库是图像空间里的只读特殊视图，不来自图库条目列表。
+        if self.quiet_gallery_active() {
+            return self.render_quiet_gallery(window, cx);
+        }
         // 图库详情只替换中间工作区；左侧栏/右侧检查器由根层保持原样。
         if self.space == AppSpace::Gallery
             && self

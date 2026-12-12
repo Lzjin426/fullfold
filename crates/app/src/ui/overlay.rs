@@ -1528,6 +1528,83 @@ impl AppView {
                     }
                 }
             }
+            ContextMenuKind::QuietImage { abs, name } => {
+                // 文件名一行（弱化标题），下面直接给「导入到图库」的目标文件夹。
+                menu.block();
+                menu.push(
+                    div()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(p.text_tertiary)
+                                .child(name),
+                        ),
+                    menu_metrics::SECTION_H,
+                );
+                menu.block();
+                menu.push(menu_section("导入到图库", &p), menu_metrics::SECTION_H);
+                let key = "ctx:qg-inbox";
+                let mut inbox = menu_item(
+                    key,
+                    IconName::Inbox,
+                    "收件箱（默认）",
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener({
+                    let abs = abs.clone();
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.context_menu = None;
+                        this.import_quiet_image(abs.clone(), None, cx);
+                    }
+                }));
+                #[cfg(feature = "devtools")]
+                {
+                    inbox = inbox.child(crate::devtools::rect_probe(
+                        self.devtools_hub.rects.quiet_import_inbox_row.clone(),
+                    ));
+                }
+                menu.push(inbox, menu_metrics::ROW_H);
+                for (ix, (folder_id, label)) in
+                    quiet_import_folder_choices(&self.folders).into_iter().enumerate()
+                {
+                    let key = format!("ctx:qg-folder:{ix}");
+                    let mut item = menu_item(
+                        key.as_str(),
+                        IconName::Folder,
+                        label,
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(&key),
+                        cx,
+                    )
+                    .on_click(cx.listener({
+                        let abs = abs.clone();
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.import_quiet_image(abs.clone(), Some(folder_id.clone()), cx);
+                        }
+                    }));
+                    #[cfg(feature = "devtools")]
+                    if ix == 0 {
+                        item = item.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.quiet_import_folder_first.clone(),
+                        ));
+                    }
+                    menu.push(item, menu_metrics::ROW_H);
+                }
+            }
         }
 
         let est_h = menu.est_height();
@@ -1553,6 +1630,10 @@ impl AppView {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_dirty = true;
+                        }
                         cx.notify();
                     }),
                 )
@@ -1560,6 +1641,10 @@ impl AppView {
                     MouseButton::Right,
                     cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_dirty = true;
+                        }
                         cx.notify();
                     }),
                 )
@@ -2081,6 +2166,34 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
     }
 }
 
+/// Quiet 图库「导入到图库」菜单的文件夹清单：按父子树展开，层级用全角空格缩进。
+pub(crate) fn quiet_import_folder_choices(
+    folders: &[crate::api::Folder],
+) -> Vec<(crate::api::FolderId, String)> {
+    fn walk(
+        folders: &[crate::api::Folder],
+        parent: Option<&str>,
+        depth: usize,
+        out: &mut Vec<(crate::api::FolderId, String)>,
+    ) {
+        let mut children: Vec<&crate::api::Folder> = folders
+            .iter()
+            .filter(|f| f.parent.as_deref() == parent)
+            .collect();
+        children.sort_by(|a, b| crate::ui::widgets::nat_cmp(&a.name, &b.name));
+        for folder in children {
+            out.push((
+                folder.id.clone(),
+                format!("{}{}", "　".repeat(depth), folder.name),
+            ));
+            walk(folders, Some(folder.id.as_str()), depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(folders, None, 0, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2114,6 +2227,41 @@ mod tests {
             None,
             "多选不显示复制链接"
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn quiet_import_folder_choices_walk_tree_and_indent() {
+        // 「导入到图库」菜单：按父子树展开、同级按名称排序、子级用全角空格缩进。
+        let folders = vec![
+            crate::api::Folder {
+                id: "b".into(),
+                name: "B 项目".into(),
+                parent: None,
+                color: None,
+                item_count: 0,
+            },
+            crate::api::Folder {
+                id: "a".into(),
+                name: "A 目录".into(),
+                parent: None,
+                color: None,
+                item_count: 0,
+            },
+            crate::api::Folder {
+                id: "b1".into(),
+                name: "子文件夹".into(),
+                parent: Some("b".into()),
+                color: None,
+                item_count: 0,
+            },
+        ];
+        let choices = super::quiet_import_folder_choices(&folders);
+        let labels: Vec<String> = choices.iter().map(|(_, l)| l.clone()).collect();
+        assert_eq!(
+            labels,
+            vec!["A 目录".to_string(), "B 项目".to_string(), "　子文件夹".to_string()]
+        );
+        assert_eq!(choices[2].0, "b1");
     }
 
     #[::core::prelude::v1::test]

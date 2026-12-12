@@ -933,6 +933,13 @@ pub trait Backend {
 
     /// 返回缩略图缓存文件路径，必要时同步生成；同一张图并发调用串行化。
     fn thumbnail(&self, id: &ItemId, px: u32) -> Result<PathBuf>;
+    /// Quiet 图库图片的缩略图：库外任意本地图片，缓存键按路径，mtime 变化自动失效。
+    fn quiet_thumbnail(&self, source: &std::path::Path, px: u32) -> Result<PathBuf> {
+        let _ = (source, px);
+        Err(CoreError::Unsupported(
+            "当前后端不支持 Quiet 图库缩略图".to_string(),
+        ))
+    }
     /// 返回库内原图绝对路径（用于复制原图、Finder 显示、导出与高清预览）。
     fn original_path(&self, id: &ItemId) -> Result<PathBuf>;
     /// 灯箱/快看展示路径：有条目派生 PNG 时优先返回它，否则回退原图。

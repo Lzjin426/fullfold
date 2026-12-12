@@ -17,6 +17,24 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
         .child(name)
 }
 
+/// Quiet 图库线稿图标：仓库内嵌 SVG（`assets/icons/quiet.svg`），与 Lucide 线性图标同风格。
+pub(crate) const QUIET_ICON_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet.svg");
+
+pub(crate) fn quiet_icon_el(size: f32, color: Hsla) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(size))
+        .h(px(size))
+        .child(
+            gpui_kit::component::Icon::default()
+                .data(QUIET_ICON_SVG)
+                .text_color(color)
+                .size(px(size)),
+        )
+}
+
 /// 页面/弹窗标题：17 / 600 / 1.3。调用点只补 `.text_color()` 与内容。
 pub(crate) fn t_title_l() -> Div {
     div()

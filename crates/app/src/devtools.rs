@@ -83,6 +83,11 @@ pub(crate) struct RectSlots {
     pub toc_first_item: RectSlot,
     /// 图库第一张卡片（用于真实拖拽框选）。
     pub gallery_tile_first: RectSlot,
+    /// Quiet 图库第一张图片卡片；E2E 点开灯箱用。
+    pub quiet_card_first: RectSlot,
+    /// Quiet 图库右键菜单「收件箱」行与第一个文件夹行；E2E 真点导入用。
+    pub quiet_import_inbox_row: RectSlot,
+    pub quiet_import_folder_first: RectSlot,
 
     /// 剪藏列表第一张卡片（用于真实拖拽幽灵取证）。
     pub clip_card_first: RectSlot,
@@ -335,6 +340,9 @@ pub(crate) fn apply_after_list(
             "inbox" | "收件箱" => Some(crate::NavSel::Inbox),
             "archived" | "archive" | "归档" => Some(crate::NavSel::Archived),
             "trash" | "回收站" => Some(crate::NavSel::Trash),
+            "quiet-gallery" | "quiet_gallery" | "quiet" | "图库qu计划" => {
+                Some(crate::NavSel::QuietGallery)
+            }
             _ => None,
         };
         if let Some(nav) = target {
@@ -793,6 +801,88 @@ fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context
                     acted = true;
                 }
             }
+            // 打开「设置 → 连接」并展开 Quiet 卡片（截图 Quiet 图库路径行）。
+            "conn_quiet" => {
+                if matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "open" | "1" | "true"
+                ) {
+                    app.open_settings(crate::ui::settings_modal::SettingsTab::Connections, cx);
+                    app.conn_quiet_open = true;
+                    acted = true;
+                }
+            }
+            // Quiet 图库：导入第一张图片到指定文件夹（`inbox` / `收件箱` / `-` = 收件箱），
+            // 走与右键菜单同一管线。
+            "quiet_import" => {
+                let Some(image) = first_quiet_image(app) else {
+                    app.devtools_hub.action_error = Some("no-quiet-images".to_string());
+                    continue;
+                };
+                let root = match &app.quiet_gallery_root {
+                    Some(root) => root.clone(),
+                    None => {
+                        app.devtools_hub.action_error = Some("no-quiet-root".to_string());
+                        continue;
+                    }
+                };
+                let target = value.trim();
+                let folder = if matches!(target, "" | "-" | "inbox" | "收件箱") {
+                    None
+                } else {
+                    app.folders
+                        .iter()
+                        .find(|f| f.name == target)
+                        .map(|f| f.id.clone())
+                };
+                app.import_quiet_image(image.abs_path(&root), folder, cx);
+                acted = true;
+            }
+            // Quiet 图库：打开第一张图片的灯箱。
+            "quiet_open" => {
+                if let Some(image) = first_quiet_image(app) {
+                    app.open_quiet_image_preview(&image);
+                    acted = true;
+                } else {
+                    app.devtools_hub.action_error = Some("no-quiet-images".to_string());
+                }
+            }
+            // Quiet 图库：重新扫描（与页头刷新按钮同一路径）。
+            "quiet_refresh" => {
+                app.request_quiet_gallery();
+                acted = true;
+            }
+            "quiet_close_preview" => {
+                if app.image_preview.is_some() {
+                    app.close_image_preview();
+                    // 真实键盘/点击会持续出帧，tick 能收尾；后台命令没有帧源，
+                    // 淡出时长后异步强制收尾，保证 E2E 状态可观测。
+                    let task = cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(
+                                crate::OVERLAY_OUT_MS as u64 + 120,
+                            ))
+                            .await;
+                        let _ = this.update(cx, |app, cx| {
+                            let closing = app
+                                .image_preview
+                                .as_ref()
+                                .map(|preview| preview.closing)
+                                .unwrap_or(false);
+                            if closing {
+                                app.image_preview = None;
+                                #[cfg(feature = "devtools")]
+                                {
+                                    app.dev_dirty = true;
+                                }
+                                cx.notify();
+                            }
+                        });
+                    });
+                    task.detach();
+                    acted = true;
+                }
+            }
             _ => {}
         }
     }
@@ -805,7 +895,51 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::Folder { .. } => "folder",
         ContextMenuKind::Tag(_) => "tag",
         ContextMenuKind::TrashNav => "trash",
+        ContextMenuKind::QuietImage { .. } => "quiet-image",
     }
+}
+
+/// Quiet 图库状态：阶段、分组映射与总量，供 E2E 断言入口、分组与计数。
+fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
+    use crate::ui::quiet_gallery_view::QuietGalleryPhase;
+    match &app.quiet_gallery {
+        QuietGalleryPhase::Hidden => serde_json::json!({"phase": "hidden"}),
+        QuietGalleryPhase::Loading => serde_json::json!({"phase": "loading"}),
+        QuietGalleryPhase::Error(message) => serde_json::json!({
+            "phase": "error",
+            "error": message,
+        }),
+        QuietGalleryPhase::Ready(gallery) => serde_json::json!({
+            "phase": "ready",
+            "total": gallery.total_images,
+            "truncated": gallery.truncated,
+            "root": app.quiet_gallery_root.as_ref().map(|r| r.display().to_string()),
+            "scan_ms": app.quiet_scan_ms,
+            "cache_used": app.quiet_cache_used,
+            "groups": gallery.groups.iter().map(|doc| serde_json::json!({
+                "title": doc.title,
+                "folder": doc.folder,
+                "images": doc.images.len(),
+                "rels": doc.images.iter().map(|i| i.rel.clone()).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "uncategorized": gallery.uncategorized.len(),
+            "pending": app.quiet_gallery_pending,
+        }),
+    }
+}
+
+/// 第一张 Quiet 图片（按分组顺序，其次未归类）；E2E 命令用。
+fn first_quiet_image(app: &crate::AppView) -> Option<fullfold_core::quiet_gallery::QuietImage> {
+    use crate::ui::quiet_gallery_view::QuietGalleryPhase;
+    let QuietGalleryPhase::Ready(gallery) = &app.quiet_gallery else {
+        return None;
+    };
+    gallery
+        .groups
+        .first()
+        .and_then(|doc| doc.images.first())
+        .or_else(|| gallery.uncategorized.first())
+        .cloned()
 }
 
 fn nav_name(nav: &crate::NavSel) -> &'static str {
@@ -820,6 +954,7 @@ fn nav_name(nav: &crate::NavSel) -> &'static str {
         crate::NavSel::Tag(_) => "tag",
         crate::NavSel::Folder(_) => "folder",
         crate::NavSel::Trash => "trash",
+        crate::NavSel::QuietGallery => "quiet-gallery",
     }
 }
 
@@ -920,6 +1055,15 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "scale_factor": app.dev_scale,
         "viewport": { "w": app.viewport_w, "h": app.viewport_h },
         "selection": app.selection.len(),
+        "image_preview": app.image_preview.as_ref().map(|p| serde_json::json!({
+            "open": true,
+            "path": p.path.display().to_string(),
+            "anchor": match &p.anchor {
+                crate::ImagePreviewAnchor::Reader { .. } => "reader",
+                crate::ImagePreviewAnchor::QuietGallery => "quiet-gallery",
+            },
+        })),
+        "quiet_gallery": quiet_gallery_json(app),
         "marquee_active": app.marquee.as_ref().map(|m| m.active).unwrap_or(false),
         "toc_len": clip.map(|c| c.toc.len()).unwrap_or(0),
         "anno_open": clip.map(|c| c.annotations_open).unwrap_or(false),
@@ -1027,6 +1171,9 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "reader_article_col": rect_json(&rects.reader_article_col),
             "reader_anno_drawer": rect_json(&rects.reader_anno_drawer),
             "gallery_tile_first": rect_json(&rects.gallery_tile_first),
+            "quiet_card_first": rect_json(&rects.quiet_card_first),
+            "quiet_import_inbox_row": rect_json(&rects.quiet_import_inbox_row),
+            "quiet_import_folder_first": rect_json(&rects.quiet_import_folder_first),
             "clip_card_first": rect_json(&rects.clip_card_first),
             "drag_ghost": rect_json(&drag_ghost_slot()),
 
@@ -1046,6 +1193,12 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
 
         },
         "dev_action_error": app.devtools_hub.action_error,
+        "dev_last_seq": app.devtools_hub.last_seq,
+        "dev_cmd_path": app
+            .devtools_hub
+            .cmd_path
+            .as_ref()
+            .map(|p| p.display().to_string()),
     });
     let bytes = serde_json::to_vec_pretty(&body).unwrap_or_default();
     if let Some(parent) = path.parent() {

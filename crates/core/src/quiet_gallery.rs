@@ -1,0 +1,1030 @@
+//! Quiet 图库：只读扫描 Quiet 库里的图片资产与文档引用，建立「图片 → 所属文档」映射。
+//!
+//! 只在 Fullfold 侧维护可重建的索引缓存（调用方给出缓存路径），绝不写入 Quiet 库：
+//! - 遍历库内 `.xml` / `.md` 文档，提取图片引用并解析到库内资产；
+//! - 收齐 `.assets/` 下全部图片（一张不丢），未被任何文档引用或解析不到归属的进「未归类」；
+//! - 按文档 mtime + 大小做增量：没变的文档不重新解析；
+//! - 单次扫描上限（默认 5000 张），超限截断并在结果里标记。
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::{CoreError, Result};
+
+/// 单次扫描最多收录的图片数；超限截断（按库内相对路径排序取前 N 张）。
+pub const IMAGE_LIMIT: usize = 5000;
+
+/// 认作图片的扩展名（小写，不含点）。
+pub const IMAGE_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "avif", "apng",
+    "heic",
+];
+
+/// 单个文档读取上限；更大的文件不解析（仍计入文档总数）。
+const MAX_DOC_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Quiet 库内的一张图片。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuietImage {
+    /// 相对库根的路径，统一用 `/` 分隔，例如 `.assets/guides/a.png`。
+    pub rel: String,
+    /// 文件名（含扩展名）。
+    pub name: String,
+    /// 文件修改时间（Unix 毫秒）。
+    pub mtime: i64,
+    /// 文件字节大小。
+    pub size: u64,
+}
+
+impl QuietImage {
+    /// 图片的绝对磁盘路径（由库根拼出）。
+    pub fn abs_path(&self, root: &Path) -> PathBuf {
+        rel_to_path(root, &self.rel)
+    }
+
+    /// 扩展名（小写、不含点）。
+    pub fn ext(&self) -> String {
+        Path::new(&self.name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    }
+}
+
+/// 按文档分组的图片列表。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuietDocGroup {
+    /// 文档相对库根的路径，例如 `Organize and find your notes/a.xml`。
+    pub doc_rel: String,
+    /// 文档标题（文件名去扩展名，Quiet 界面展示的就是它）。
+    pub title: String,
+    /// 文档所在文件夹（相对库根；库根下的文档为空串）。
+    pub folder: String,
+    /// 文档引用的图片（按引用出现顺序去重）。
+    pub images: Vec<QuietImage>,
+}
+
+/// 一次扫描的完整结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuietGallery {
+    /// 按（文件夹, 标题）排序的文档分组；无图片的文档不出现在这里。
+    pub groups: Vec<QuietDocGroup>,
+    /// 未被任何文档引用（或解析不到归属）的图片。
+    pub uncategorized: Vec<QuietImage>,
+    /// 入册图片总数（分组内去重 + 未归类）。
+    pub total_images: usize,
+    /// 图片数超过上限、已截断。
+    pub truncated: bool,
+    /// 截断前的图片总数。
+    pub images_found: usize,
+    /// 库内文档总数。
+    pub docs_total: usize,
+}
+
+/// 扫描统计（缓存命中情况，供测试与性能核对）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QuietScanStats {
+    /// 本次真正重新解析的文档数（缓存未命中的数量）。
+    pub docs_parsed: usize,
+    /// 是否读取了上次的索引缓存。
+    pub cache_loaded: bool,
+}
+
+/// 扫描结果 + 统计。
+#[derive(Debug, Clone, Default)]
+pub struct QuietScan {
+    /// 分组与未归类结果。
+    pub gallery: QuietGallery,
+    /// 缓存统计。
+    pub stats: QuietScanStats,
+}
+
+/// 是否是图片扩展名（大小写不敏感）。
+pub fn is_image_ext(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    IMAGE_EXTS.contains(&lower.as_str())
+}
+
+/// Quiet 图片缩略图的缓存键：规范化路径的 sha256（与图片内容无关，mtime 另行参与键）。
+pub fn thumbnail_key(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut text = canonical.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        text = text.to_ascii_lowercase();
+    }
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// 扫描 Quiet 库根。
+///
+/// `cache_path` 为 `Some` 时读写增量缓存（通常放在 Fullfold 库的 `.fullfold/cache/` 下，
+/// 可随时删除重建）；缓存的库根不一致或版本不认识时自动重新全量解析。
+pub fn scan(root: &Path, cache_path: Option<&Path>, limit: usize) -> Result<QuietScan> {
+    let root = std::fs::canonicalize(root)
+        .map_err(|e| CoreError::NotFound(format!("Quiet 库目录不可用（{}）：{e}", root.display())))?;
+    if !root.is_dir() {
+        return Err(CoreError::NotFound(format!(
+            "Quiet 库目录不存在：{}",
+            root.display()
+        )));
+    }
+    let limit = limit.max(1);
+
+    // 1) 遍历：收集文档与 .assets 图片资产。
+    let mut docs: Vec<(String, PathBuf, i64, u64)> = Vec::new();
+    let mut assets: BTreeMap<String, QuietImage> = BTreeMap::new();
+    for entry in walkdir::WalkDir::new(&root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(keep_entry)
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(rel) = rel_string(&root, path) else {
+            continue;
+        };
+        let in_assets = rel.starts_with(".assets/");
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if in_assets {
+            if is_image_ext(&ext) {
+                if let Some(meta) = entry.metadata().ok() {
+                    assets.insert(
+                        rel.clone(),
+                        QuietImage {
+                            name: path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            rel,
+                            mtime: mtime_ms(&meta),
+                            size: meta.len(),
+                        },
+                    );
+                }
+            }
+        } else if matches!(ext.as_str(), "xml" | "md") {
+            if let Ok(meta) = entry.metadata() {
+                docs.push((rel, path.to_path_buf(), mtime_ms(&meta), meta.len()));
+            }
+        }
+    }
+    docs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // 2) 上限截断：按相对路径排序取前 N 张，保证结果稳定。
+    let images_found = assets.len();
+    let truncated = assets.len() > limit;
+    if truncated {
+        assets = assets.into_iter().take(limit).collect();
+    }
+    let asset_index = build_asset_index(&root, &assets);
+
+    // 3) 增量解析文档：mtime + 大小都没变的直接复用缓存引用。
+    let mut cache = load_cache(cache_path, &root);
+    let cache_loaded = cache.is_some();
+    let old_docs = cache.take().unwrap_or_default();
+    let mut new_docs: BTreeMap<String, CachedDoc> = BTreeMap::new();
+    let mut doc_refs: Vec<(String, Vec<String>)> = Vec::new();
+    let mut docs_parsed = 0usize;
+    for (rel, path, mtime, size) in &docs {
+        let reused = old_docs.get(rel).filter(|c| c.mtime == *mtime && c.size == *size);
+        let refs = match reused {
+            Some(cached) => cached.refs.clone(),
+            None => {
+                docs_parsed += 1;
+                parse_doc_refs(path, *size, &root, &asset_index)
+            }
+        };
+        new_docs.insert(
+            rel.clone(),
+            CachedDoc {
+                mtime: *mtime,
+                size: *size,
+                refs: refs.clone(),
+            },
+        );
+        doc_refs.push((rel.clone(), refs));
+    }
+    if let Some(path) = cache_path {
+        let file = CacheFile {
+            version: CACHE_VERSION,
+            root: root.to_string_lossy().into_owned(),
+            docs: new_docs,
+        };
+        let _ = crate::util::atomic_write_json(path, &file);
+    }
+
+    // 4) 组装分组与未归类。
+    let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut groups: Vec<QuietDocGroup> = Vec::new();
+    for (doc_rel, refs) in &doc_refs {
+        if refs.is_empty() {
+            continue;
+        }
+        let images: Vec<QuietImage> = refs
+            .iter()
+            .filter_map(|rel| assets.get(rel))
+            .cloned()
+            .collect();
+        if images.is_empty() {
+            continue;
+        }
+        for image in &images {
+            referenced.insert(image.rel.clone());
+        }
+        let path = Path::new(doc_rel);
+        let title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| doc_rel.clone());
+        let folder = path
+            .parent()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        groups.push(QuietDocGroup {
+            doc_rel: doc_rel.clone(),
+            title,
+            folder,
+            images,
+        });
+    }
+    groups.sort_by(|a, b| {
+        (a.folder.as_str(), a.title.as_str()).cmp(&(b.folder.as_str(), b.title.as_str()))
+    });
+    let uncategorized: Vec<QuietImage> = assets
+        .values()
+        .filter(|image| !referenced.contains(&image.rel))
+        .cloned()
+        .collect();
+    let total_images = groups
+        .iter()
+        .flat_map(|g| g.images.iter())
+        .map(|i| i.rel.as_str())
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        + uncategorized.len();
+
+    Ok(QuietScan {
+        gallery: QuietGallery {
+            groups,
+            uncategorized,
+            total_images,
+            truncated,
+            images_found,
+            docs_total: docs.len(),
+        },
+        stats: QuietScanStats {
+            docs_parsed,
+            cache_loaded,
+        },
+    })
+}
+
+/// 从 DocxXML 文本提取所有 `<img src="…">` 的引用（保持出现顺序）。
+pub fn extract_refs_from_xml(text: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(pos) = lower[from..].find("<img") {
+        let start = from + pos;
+        let rest = &text[start..];
+        let end = rest.find('>').map(|i| start + i).unwrap_or(text.len());
+        let tag = &text[start..end];
+        if let Some(src) = xml_attr(tag, "src") {
+            push_ref(&mut refs, src);
+        }
+        from = end.max(start + 4);
+        if from >= text.len() {
+            break;
+        }
+    }
+    refs
+}
+
+/// 从 Markdown 文本提取图片引用：`![alt](dest)`、引用式 `![alt][id]`、正文内嵌 `<img>`；
+/// 围栏代码块内的内容不算。
+pub fn extract_refs_from_md(text: &str) -> Vec<String> {
+    // 先收集引用定义（`[id]: dest`），供引用式图片使用。
+    let mut defs: HashMap<String, String> = HashMap::new();
+    let mut fence: Option<(char, usize)> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fch, flen)) = fence {
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+        if let Some((label, dest)) = parse_ref_definition(line) {
+            defs.entry(normalize_label(&label)).or_insert(dest);
+        }
+    }
+
+    let mut refs = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fch, flen)) = fence {
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+        // 行内 `<img src>`（HTML 残留）。
+        for src in extract_refs_from_xml(line) {
+            push_ref(&mut refs, src);
+        }
+        for image in scan_inline_images(line) {
+            if let Some(label) = image.used_ref {
+                if let Some(dest) = defs.get(&normalize_label(&label)) {
+                    push_ref(&mut refs, dest.clone());
+                }
+            } else if let Some(dest) = image.dest {
+                push_ref(&mut refs, clean_dest(&dest));
+            }
+        }
+    }
+    refs
+}
+
+/// 把引用解析成库内资产相对路径（`.assets/...`）；找不到返回 `None`。
+///
+/// 候选顺序：原文 → 百分号解码 → 反斜杠转义还原；相对路径先按文档所在目录解析，
+/// 再按库根解析。返回的是资产索引里的规范相对路径。
+fn resolve_to_asset(
+    root: &Path,
+    doc_dir: &Path,
+    dest: &str,
+    asset_index: &HashMap<String, String>,
+) -> Option<String> {
+    let trimmed = dest.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("data:")
+        || lower.starts_with("mailto:")
+    {
+        return None;
+    }
+    // 带标题的写法：`路径 "标题"`（仅在没有尖括号包裹时尝试截断）。
+    let mut bases: Vec<String> = Vec::new();
+    let angle = trimmed
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .map(str::to_string);
+    match angle {
+        Some(inner) => bases.push(inner.trim().to_string()),
+        None => {
+            bases.push(trimmed.to_string());
+            if let Some(cut) = cut_title_suffix(trimmed) {
+                bases.push(cut);
+            }
+        }
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    for base in bases {
+        let stripped = strip_file_scheme(&base);
+        candidates.push(stripped.clone());
+        let decoded = percent_decode(&stripped);
+        if decoded != stripped {
+            candidates.push(decoded);
+        }
+        let unescaped = unescape_markdown(&stripped);
+        if unescaped != stripped {
+            candidates.push(unescaped);
+        }
+    }
+    for candidate in candidates {
+        if candidate.trim().is_empty() {
+            continue;
+        }
+        let candidate_path = Path::new(candidate.trim());
+        let mut probes: Vec<PathBuf> = Vec::new();
+        if candidate_path.is_absolute() {
+            probes.push(candidate_path.to_path_buf());
+        } else {
+            probes.push(doc_dir.join(candidate_path));
+            probes.push(root.join(candidate_path));
+        }
+        for probe in probes {
+            let normalized = normalize_lexically(&probe);
+            let key = path_key(&normalized);
+            if let Some(rel) = asset_index.get(&key) {
+                return Some(rel.clone());
+            }
+        }
+    }
+    None
+}
+
+#[derive(Serialize, Deserialize)]
+struct CacheFile {
+    version: u32,
+    root: String,
+    docs: BTreeMap<String, CachedDoc>,
+}
+
+const CACHE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Clone)]
+struct CachedDoc {
+    mtime: i64,
+    size: u64,
+    refs: Vec<String>,
+}
+
+fn load_cache(path: Option<&Path>, root: &Path) -> Option<BTreeMap<String, CachedDoc>> {
+    let path = path?;
+    let bytes = std::fs::read(path).ok()?;
+    let file: CacheFile = serde_json::from_slice(&bytes).ok()?;
+    if file.version != CACHE_VERSION || file.root != root.to_string_lossy() {
+        return None;
+    }
+    Some(file.docs)
+}
+
+/// 解析单篇文档的图片引用，并解析成库内资产相对路径（去重、保序）。
+fn parse_doc_refs(
+    path: &Path,
+    size: u64,
+    root: &Path,
+    asset_index: &HashMap<String, String>,
+) -> Vec<String> {
+    if size > MAX_DOC_BYTES {
+        return Vec::new();
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let raw = if ext == "md" {
+        extract_refs_from_md(&text)
+    } else {
+        extract_refs_from_xml(&text)
+    };
+    let doc_dir = path.parent().unwrap_or(root);
+    let mut out: Vec<String> = Vec::new();
+    for dest in raw {
+        if let Some(rel) = resolve_to_asset(root, doc_dir, &dest, asset_index) {
+            if !out.contains(&rel) {
+                out.push(rel);
+            }
+        }
+    }
+    out
+}
+
+fn build_asset_index(root: &Path, assets: &BTreeMap<String, QuietImage>) -> HashMap<String, String> {
+    let mut index = HashMap::with_capacity(assets.len());
+    for rel in assets.keys() {
+        let abs = rel_to_path(root, rel);
+        let key = path_key(&abs);
+        index.insert(key.clone(), rel.clone());
+        if cfg!(windows) {
+            index.entry(key.to_ascii_lowercase()).or_insert_with(|| rel.clone());
+        }
+    }
+    index
+}
+
+fn path_key(path: &Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical.to_string_lossy().replace('\\', "/")
+}
+
+fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
+    let mut path = root.to_path_buf();
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        path.push(part);
+    }
+    path
+}
+
+fn rel_string(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 只保留库内文档与 `.assets` 资产；跳过 `.quiet`、`.git` 等隐藏目录与常见生成目录。
+fn keep_entry(entry: &walkdir::DirEntry) -> bool {
+    if entry.depth() == 0 {
+        return true;
+    }
+    let name = entry.file_name().to_string_lossy();
+    if name.starts_with('.') {
+        return entry.file_type().is_dir() && name == ".assets";
+    }
+    if entry.file_type().is_dir() && matches!(name.as_ref(), "node_modules" | "target") {
+        return false;
+    }
+    true
+}
+
+fn push_ref(refs: &mut Vec<String>, value: String) {
+    let trimmed = value.trim();
+    if !trimmed.is_empty() {
+        refs.push(trimmed.to_string());
+    }
+}
+
+/// 在标签文本里取属性值（`src="…"` / `src='…'`，允许等号周围空格）。
+fn xml_attr<'a>(tag: &'a str, name: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
+    let mut from = 0usize;
+    while let Some(pos) = tag[from..].find(name) {
+        let start = from + pos;
+        let before_ok = start == 0
+            || bytes
+                .get(start - 1)
+                .map(|b| b.is_ascii_whitespace())
+                .unwrap_or(false);
+        let mut i = start + name.len();
+        while bytes.get(i).map(|b| b.is_ascii_whitespace()).unwrap_or(false) {
+            i += 1;
+        }
+        if before_ok && bytes.get(i) == Some(&b'=') {
+            i += 1;
+            while bytes.get(i).map(|b| b.is_ascii_whitespace()).unwrap_or(false) {
+                i += 1;
+            }
+            let quote = *bytes.get(i)?;
+            if quote == b'"' || quote == b'\'' {
+                let value_start = i + 1;
+                if let Some(rel_end) = tag[value_start..].find(quote as char) {
+                    return Some(tag[value_start..value_start + rel_end].to_string());
+                }
+                return None;
+            }
+        }
+        from = start + name.len();
+        if from >= tag.len() {
+            break;
+        }
+    }
+    None
+}
+
+#[derive(Debug)]
+struct InlineImage {
+    #[allow(dead_code)]
+    alt: String,
+    dest: Option<String>,
+    used_ref: Option<String>,
+}
+
+/// 扫描一行里的图片语法，返回（alt, dest 或 引用标签）。
+fn scan_inline_images(line: &str) -> Vec<InlineImage> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'!' && bytes[i + 1] == b'[' {
+            // 转义的 `\![` 不算图片。
+            if i > 0 && bytes[i - 1] == b'\\' {
+                i += 2;
+                continue;
+            }
+            let alt_start = i + 2;
+            let mut j = alt_start;
+            let mut depth = 1usize;
+            while j < bytes.len() {
+                match bytes[j] {
+                    b'\\' if j + 1 < bytes.len() => j += 2,
+                    b'[' => {
+                        depth += 1;
+                        j += 1;
+                    }
+                    b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    _ => j += 1,
+                }
+            }
+            if depth != 0 {
+                break;
+            }
+            let alt = line[alt_start..j].to_string();
+            let after = j + 1;
+            if bytes.get(after) == Some(&b'(') {
+                if let Some((dest, end)) = parse_inline_dest(line, after + 1) {
+                    out.push(InlineImage {
+                        alt,
+                        dest: Some(dest),
+                        used_ref: None,
+                    });
+                    i = end;
+                    continue;
+                }
+            } else if bytes.get(after) == Some(&b'[') {
+                // `![alt][label]` 或折叠式 `![alt][]`。
+                if let Some(close) = line[after + 1..].find(']') {
+                    let label = line[after + 1..after + 1 + close].trim();
+                    let label = if label.is_empty() { alt.clone() } else { label.to_string() };
+                    out.push(InlineImage {
+                        alt,
+                        dest: None,
+                        used_ref: Some(label),
+                    });
+                    i = after + 1 + close + 1;
+                    continue;
+                }
+            } else {
+                // 快捷键式 `![label]`：只在有对应定义时才会命中，这里照样记录标签。
+                out.push(InlineImage {
+                    alt: alt.clone(),
+                    dest: None,
+                    used_ref: Some(alt),
+                });
+                i = after;
+                continue;
+            }
+            i = after;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 从 `(` 之后解析到配对的 `)`；返回（去重后的目标, 结束位置）。
+fn parse_inline_dest(line: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = start;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => i += 2,
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let inner = line[start..i].trim().to_string();
+                    return Some((inner, i + 1));
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// `[label]: dest "title"` 引用定义；返回（label, dest）。
+fn parse_ref_definition(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let rest = trimmed.strip_prefix('[')?;
+    let close = rest.find("]:")?;
+    let label = rest[..close].trim().to_string();
+    if label.is_empty() {
+        return None;
+    }
+    let dest_part = rest[close + 2..].trim();
+    if dest_part.is_empty() {
+        return None;
+    }
+    let dest = if let Some(inner) = dest_part
+        .strip_prefix('<')
+        .and_then(|s| s.split('>').next())
+    {
+        inner.trim().to_string()
+    } else {
+        dest_part
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    if dest.is_empty() {
+        return None;
+    }
+    Some((label, dest))
+}
+
+/// 去掉包裹的 `<>` 与尾随的 `"标题"`，保留含空格的原始路径。
+fn clean_dest(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('<').and_then(|s| s.split('>').next()) {
+        return inner.trim().to_string();
+    }
+    if let Some(cut) = cut_title_suffix(trimmed) {
+        return cut;
+    }
+    trimmed.to_string()
+}
+
+/// `路径 "标题"` → 只取路径部分；找不到标题分隔返回 `None`。
+fn cut_title_suffix(dest: &str) -> Option<String> {
+    let bytes = dest.as_bytes();
+    for i in 0..bytes.len().saturating_sub(1) {
+        if bytes[i].is_ascii_whitespace() && matches!(bytes[i + 1], b'"' | b'\'') {
+            if i > 0 {
+                return Some(dest[..i].trim_end().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn strip_file_scheme(dest: &str) -> String {
+    if let Some(rest) = dest.strip_prefix("file://") {
+        // `file:///C:/x` → `/C:/x` → `C:/x`
+        let rest = rest.trim_start_matches('/');
+        if cfg!(windows) && rest.len() > 1 && rest.as_bytes()[1] == b':' {
+            return rest.to_string();
+        }
+        return format!("/{rest}");
+    }
+    dest.to_string()
+}
+
+/// 常见的百分号编码还原（路径里的其它 `%` 原样保留）。
+fn percent_decode(dest: &str) -> String {
+    if !dest.contains('%') {
+        return dest.to_string();
+    }
+    let bytes = dest.as_bytes();
+    let mut out = String::with_capacity(dest.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = dest.get(i + 1..i + 3).unwrap_or("");
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                if value.is_ascii() {
+                    out.push(value as char);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        let ch = dest[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Markdown 反斜杠转义还原（`\ `、`\(`、`\)`、`\[`、`\]`）。
+fn unescape_markdown(dest: &str) -> String {
+    if !dest.contains('\\') {
+        return dest.to_string();
+    }
+    let mut out = String::with_capacity(dest.len());
+    let mut chars = dest.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && matches!(next, ' ' | '(' | ')' | '[' | ']' | '\\')
+        {
+            out.push(next);
+            chars.next();
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn normalize_label(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+/// 词法规范化（不触磁盘）：消除 `.` 与可消的 `..`。
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn opening_fence(line: &str) -> Option<(char, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] == b' ' {
+        i += 1;
+    }
+    let ch = *bytes.get(i)? as char;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let mut count = 0;
+    while i + count < bytes.len() && bytes[i + count] as char == ch {
+        count += 1;
+    }
+    if count < 3 || (ch == '`' && line[i + count..].contains('`')) {
+        return None;
+    }
+    Some((ch, count))
+}
+
+fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] == b' ' {
+        i += 1;
+    }
+    let mut count = 0;
+    while i + count < bytes.len() && bytes[i + count] as char == ch {
+        count += 1;
+    }
+    count >= min_len && line[i + count..].trim().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn xml_refs_extract_all_img_forms() {
+        let xml = r#"<doc><p>x</p><img src=".assets/a.png" caption="说明"/><img alt="y" src='.assets/b.jpg'/></doc>"#;
+        assert_eq!(
+            extract_refs_from_xml(xml),
+            vec![".assets/a.png".to_string(), ".assets/b.jpg".to_string()]
+        );
+        assert!(extract_refs_from_xml("<img src=\"https://x/y.png\"/>").len() == 1);
+    }
+
+    #[test]
+    fn md_refs_cover_inline_reference_html_and_fences() {
+        let md = concat!(
+            "正文 ![a](.assets/a.png) 结束\n",
+            "![b](<.assets/b c.png> \"标题\")\n",
+            "![c][ref]\n\n[ref]: .assets/c.png\n",
+            "![d](.assets/d.png)\n",
+            "```md\n![no](.assets/skip.png)\n```\n",
+            "<img src=\".assets/e.png\">\n",
+            "行内代码 `![no](.assets/skip2.png)` 里的图片也算（不特殊处理）\n"
+        );
+        let refs = extract_refs_from_md(md);
+        assert!(refs.contains(&".assets/a.png".to_string()));
+        assert!(refs.contains(&".assets/b c.png".to_string()));
+        assert!(refs.contains(&".assets/c.png".to_string()));
+        assert!(refs.contains(&".assets/d.png".to_string()));
+        assert!(refs.contains(&".assets/e.png".to_string()));
+        assert!(!refs.contains(&".assets/skip.png".to_string()));
+    }
+
+    #[test]
+    fn scan_builds_groups_and_uncategorized_with_cache() {
+        let base = std::env::temp_dir().join(format!("fullfold_qg_scan_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("lib");
+        let cache = base.join("cache/quiet-gallery.json");
+        write(&root.join(".assets/a.png"), b"a");
+        write(&root.join(".assets/sub/b.jpg"), b"b");
+        write(&root.join(".assets/unused.gif"), b"g");
+        write(&root.join(".assets/notes.md"), b"not image");
+        write(&root.join(".quiet/objects/x.png"), b"ignored");
+        write(
+            &root.join("doc1.xml"),
+            br#"<doc><img src=".assets/a.png"/><img src=".assets/sub/b.jpg"/></doc>"#,
+        );
+        write(
+            &root.join("folder/doc2.md"),
+            b"![x](../.assets/a.png)\n",
+        );
+
+        let first = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+        assert_eq!(first.gallery.total_images, 3);
+        assert_eq!(first.gallery.uncategorized.len(), 1);
+        assert_eq!(first.gallery.uncategorized[0].rel, ".assets/unused.gif");
+        assert_eq!(first.gallery.groups.len(), 2);
+        let doc1 = &first.gallery.groups[0];
+        assert_eq!(doc1.title, "doc1");
+        assert_eq!(doc1.folder, "");
+        assert_eq!(doc1.images.len(), 2, "同一文档可引用多张，含子目录资产");
+        let doc2 = &first.gallery.groups[1];
+        assert_eq!(doc2.folder, "folder");
+        assert_eq!(doc2.images[0].rel, ".assets/a.png", "相对路径要按文档目录消解 ..");
+        assert!(first.stats.docs_parsed >= 2);
+
+        // 第二次：文档与资产都没变，不应再解析正文。
+        let second = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+        assert!(second.stats.cache_loaded);
+        assert_eq!(second.stats.docs_parsed, 0, "增量缓存应跳过未变化文档");
+        assert_eq!(second.gallery.groups, first.gallery.groups);
+
+        // 改一篇文档：只重新解析这一篇。
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(
+            &root.join("doc1.xml"),
+            br#"<doc><img src=".assets/unused.gif"/></doc>"#,
+        );
+        let third = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+        assert_eq!(third.stats.docs_parsed, 1);
+        assert_eq!(
+            third.gallery.uncategorized.len(),
+            1,
+            "b.jpg 不再被任何文档引用，应进未归类"
+        );
+        assert_eq!(third.gallery.uncategorized[0].rel, ".assets/sub/b.jpg");
+        assert_eq!(third.gallery.groups[0].images[0].rel, ".assets/unused.gif");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scan_truncates_at_limit_and_flags() {
+        let base = std::env::temp_dir().join(format!("fullfold_qg_limit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("lib");
+        for i in 0..5 {
+            write(&root.join(format!(".assets/p{i}.png")), b"x");
+        }
+        let scan_result = scan(&root, None, 3).unwrap();
+        assert!(scan_result.gallery.truncated);
+        assert_eq!(scan_result.gallery.images_found, 5);
+        assert_eq!(scan_result.gallery.total_images, 3);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_refs_and_external_paths_are_ignored() {
+        let base = std::env::temp_dir().join(format!("fullfold_qg_missing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("lib");
+        write(&root.join(".assets/real.png"), b"x");
+        write(
+            &root.join("doc.xml"),
+            concat!(
+                "<doc><img src=\".assets/missing.png\"/>",
+                "<img src=\"https://example.com/x.png\"/>",
+                "<img src=\"/etc/passwd.png\"/></doc>"
+            )
+            .as_bytes(),
+        );
+        let result = scan(&root, None, IMAGE_LIMIT).unwrap();
+        assert_eq!(result.gallery.groups.len(), 0);
+        assert_eq!(result.gallery.uncategorized.len(), 1);
+        assert_eq!(result.gallery.uncategorized[0].rel, ".assets/real.png");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
