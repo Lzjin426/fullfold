@@ -129,6 +129,30 @@ pub enum Job {
         /// 仅测试/隔离环境使用；生产必须为 None，避免 `--library` 与带库名的 target_in 冲突。
         cli_library: Option<PathBuf>,
     },
+    /// Quiet 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
+    QuietSyncScan,
+    /// Quiet 实时推送：先落盘新批注，再立即尝试推到 Quiet。
+    QuietPushNotes {
+        id: ItemId,
+        enqueue: Vec<QuietPendingComment>,
+    },
+    /// 在 Quiet 中打开已关联文档。
+    QuietOpenDoc {
+        bin: PathBuf,
+        library: Option<PathBuf>,
+        doc: String,
+    },
+    /// 解除 Quiet 关联（不动 Quiet 文档与已存版本）。
+    QuietUnlink {
+        id: ItemId,
+    },
+    /// 读取条目目录下的 Quiet 版本列表。
+    QuietVersions(ItemId),
+    /// 读取一个版本快照全文。
+    QuietVersionRead {
+        id: ItemId,
+        file: String,
+    },
     /// 本地桥捕获：落库（去重 + status=inbox），结果回填桥的 reply 通道。
     SaveCapture {
         payload: CapturePayload,
@@ -227,6 +251,43 @@ pub enum Msg {
         result: std::result::Result<String, String>,
     },
     QuietCliDone(std::result::Result<String, String>),
+    /// 启动扫描的单项结果：失联标记、新版本、推送计数与刷新后的条目。
+    QuietSyncItem {
+        id: ItemId,
+        lost: bool,
+        version: Option<QuietVersion>,
+        pushed: usize,
+        pending: usize,
+        item: Option<Item>,
+    },
+    /// 启动扫描结束；`error` 为整体不可用原因（如未安装 CLI）。
+    QuietScanDone {
+        error: Option<String>,
+    },
+    /// 实时推送结束。
+    QuietNotesPushed {
+        id: ItemId,
+        pushed: usize,
+        pending: usize,
+        error: Option<String>,
+        item: Option<Item>,
+    },
+    /// 解除关联结果。
+    QuietUnlinked {
+        id: ItemId,
+        result: std::result::Result<Item, String>,
+    },
+    /// 版本列表。
+    QuietVersions {
+        id: ItemId,
+        result: std::result::Result<Vec<QuietVersion>, String>,
+    },
+    /// 单个版本快照全文。
+    QuietVersionContent {
+        id: ItemId,
+        file: String,
+        result: std::result::Result<String, String>,
+    },
     /// 本地桥捕获落库完成（新增/重复数，成功后刷新列表）。
     CaptureSaved {
         accepted: usize,
@@ -877,6 +938,74 @@ impl Worker {
                     }
                 }
             }
+            Job::QuietSyncScan => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-quiet-scan".into())
+                        .spawn(move || quiet_sync_scan(&backend, &tx));
+                }
+                None => {
+                    let _ = self.tx.send(Msg::QuietScanDone {
+                        error: Some("尚未打开图库".into()),
+                    });
+                }
+            },
+            Job::QuietPushNotes { id, enqueue } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-quiet-push".into())
+                        .spawn(move || {
+                            let (item, pushed, pending, error) =
+                                quiet_push_notes(&backend, &id, enqueue);
+                            let _ = tx.send(Msg::QuietNotesPushed {
+                                id,
+                                pushed,
+                                pending,
+                                error,
+                                item,
+                            });
+                        });
+                }
+                None => {
+                    let _ = self.tx.send(Msg::QuietNotesPushed {
+                        id,
+                        pushed: 0,
+                        pending: 0,
+                        error: Some("尚未打开图库".into()),
+                        item: None,
+                    });
+                }
+            },
+            Job::QuietOpenDoc { bin, library, doc } => {
+                if let Err(e) = quiet_cli::open_doc(&bin, &doc, library.as_deref()) {
+                    let _ = self.tx.send(Msg::Notice(format!("无法在 Quiet 中打开：{e}")));
+                }
+            }
+            Job::QuietUnlink { id } => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_unlink(&id).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietUnlinked { id, result });
+            }
+            Job::QuietVersions(id) => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_versions(&id).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietVersions { id, result });
+            }
+            Job::QuietVersionRead { id, file } => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_version_read(&id, &file).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietVersionContent { id, file, result });
+            }
             Job::QuietExport { id, dest } => {
                 let result = match &self.backend {
                     Some(b) => match b.export_quiet(&id) {
@@ -1097,6 +1226,7 @@ fn quiet_import(
     let multi = ids.len() > 1;
     let mut failed: Vec<(String, String)> = Vec::new();
     let mut ok = 0usize;
+    let mut skipped_linked = 0usize;
     let mut last_ok: Option<String> = None;
     for id in ids {
         let item = match backend.item(id) {
@@ -1106,6 +1236,11 @@ fn quiet_import(
                 continue;
             }
         };
+        // 已关联 Quiet 的文章不重复建文档：打开/解除关联走详情入口。
+        if item.kind == ItemKind::Article && item.quiet_doc.is_some() {
+            skipped_linked += 1;
+            continue;
+        }
         let title = if !multi {
             title_override
                 .map(str::trim)
@@ -1177,6 +1312,37 @@ fn quiet_import(
         ok += 1;
         last_ok = Some(doc.clone());
 
+        // 导出成功即自动建立双向关联；已随导出推过的批注记为已同步，避免下次误重推。
+        let library_name = target_in
+            .split('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(target_in)
+            .to_string();
+        let rev = quiet_cli::info(bin, cli_library, &doc)
+            .map(|info| info.rev)
+            .unwrap_or_default();
+        let synced_note_ids: Vec<String> = item
+            .highlights
+            .iter()
+            .filter(|hl| !hl.note.trim().is_empty() && !hl.quote.trim().is_empty())
+            .map(|hl| hl.id.clone())
+            .collect();
+        let _ = backend.quiet_link(
+            id,
+            QuietDoc {
+                library: library_name,
+                library_path: library_root
+                    .map(|root| root.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                path: doc.clone(),
+                last_rev: rev,
+                last_synced_at: now_unix_ms(),
+                synced_note_ids,
+                pending: Vec::new(),
+            },
+        );
+
         if include_highlights && !item.highlights.is_empty() {
             let outcome = attach_quiet_comments(
                 bin,
@@ -1219,7 +1385,7 @@ fn quiet_import(
             let _ = quiet_cli::open_doc(bin, path, cli_library);
         }
     }
-    summarize_quiet_import(ok, &failed, target_in, multi, last_ok.as_deref())
+    summarize_quiet_import(ok, skipped_linked, &failed, target_in, multi, last_ok.as_deref())
 }
 
 /// 把 `<title>` 换成用户在导出弹窗里确认的标题。
@@ -1535,7 +1701,7 @@ fn attach_quiet_comments(
             occurrence,
             "Fullfold",
         ) {
-            Ok(()) => {}
+            Ok(_rev) => {}
             Err(e) => {
                 // CLI 明确说明该目标是引用块根：仅对这一条换不带 --quote 重试，
                 // 绝不把它误判成旧版 CLI 而影响文档内其他普通段落。
@@ -1596,6 +1762,7 @@ fn annotation_summary(highlights: &[crate::api::Highlight], failed: &[usize]) ->
 /// 批量导出结果：部分失败绝不静默当成功，必须给出成功数与首条失败明细。
 fn summarize_quiet_import(
     ok: usize,
+    skipped: usize,
     failed: &[(String, String)],
     target_in: &str,
     multi: bool,
@@ -1603,23 +1770,429 @@ fn summarize_quiet_import(
 ) -> std::result::Result<String, String> {
     let failed_count = failed.len();
     if ok == 0 {
+        if failed.is_empty() && skipped > 0 {
+            return Ok(format!("所选 {skipped} 篇已在 Quiet 中，未重复创建"));
+        }
         let detail = failed
             .first()
             .map(|(title, e)| format!("「{title}」：{e}"))
             .unwrap_or_else(|| "导出失败".into());
         return Err(detail);
     }
+    let skipped_note = if skipped > 0 {
+        format!("，跳过 {skipped} 篇已关联")
+    } else {
+        String::new()
+    };
     if failed_count > 0 {
         let (first_title, first_err) = &failed[0];
         return Err(format!(
-            "已导出 {ok} 篇，{failed_count} 篇失败（首条「{first_title}」：{first_err}）"
+            "已导出 {ok} 篇{skipped_note}，{failed_count} 篇失败（首条「{first_title}」：{first_err}）"
         ));
     }
     if multi {
-        Ok(format!("已导出 {ok} 篇富文本文档到 Quiet：{target_in}"))
+        Ok(format!(
+            "已导出 {ok} 篇富文本文档到 Quiet：{target_in}{skipped_note}"
+        ))
     } else {
-        Ok(format!("已导出到 Quiet：{}", last_ok.unwrap_or_default()))
+        Ok(format!(
+            "已导出到 Quiet：{}{skipped_note}",
+            last_ok.unwrap_or_default()
+        ))
     }
+}
+
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 关联文档的 CLI 寻址：路径自带库名前缀时走全局寻址；
+/// 隔离测试里路径不带前缀时退回 `--library <库根>`。
+pub(crate) fn quiet_doc_cli_args(doc: &QuietDoc) -> (Option<PathBuf>, String) {
+    let prefix = format!("{}/", doc.library);
+    if doc.library.is_empty() || doc.path.starts_with(&prefix) {
+        (None, doc.path.clone())
+    } else if !doc.library_path.is_empty() {
+        (Some(PathBuf::from(&doc.library_path)), doc.path.clone())
+    } else {
+        (None, doc.path.clone())
+    }
+}
+
+/// 版本快照：Quiet 当前正文 + 带回时间与 rev 头的批注清单。
+fn compose_quiet_snapshot(markdown: &str, comments: &[quiet_cli::QuietComment]) -> String {
+    let mut out = markdown.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("\n---\n\n");
+    if comments.is_empty() {
+        out.push_str("## Quiet 批注（0）\n");
+        return out;
+    }
+    out.push_str(&format!("## Quiet 批注（{}）\n\n", comments.len()));
+    for (index, comment) in comments.iter().enumerate() {
+        let quote = comment
+            .quote
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let author = if comment.author.trim().is_empty() {
+            "匿名"
+        } else {
+            comment.author.trim()
+        };
+        out.push_str(&format!(
+            "{}. **{}** · {} · {}\n",
+            index + 1,
+            author,
+            comment.at,
+            comment.status
+        ));
+        if !quote.is_empty() {
+            out.push_str(&format!("   > {quote}\n"));
+        }
+        for reply in &comment.replies {
+            let text = reply.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let author = if reply.author.trim().is_empty() {
+                "匿名"
+            } else {
+                reply.author.trim()
+            };
+            out.push_str(&format!("   - {author}：{text}\n"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// 锚不上正文时的兜底汇总（追加到文末，不抢正文标题层级）。
+fn quiet_summary_markdown(comments: &[QuietPendingComment]) -> String {
+    let mut body = String::new();
+    for comment in comments {
+        let quote = crate::api::quiet_sanitize_annotation(&comment.quote);
+        let quote = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+        let note = crate::api::quiet_sanitize_annotation(&comment.note);
+        let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
+        if quote.is_empty() && note.is_empty() {
+            continue;
+        }
+        if !quote.is_empty() {
+            body.push_str(&format!(
+                "> {}\n\n",
+                crate::api::quiet_defuse_callout(&quote)
+            ));
+        }
+        if !note.is_empty() {
+            body.push_str(&format!("批注：{note}\n\n"));
+        }
+    }
+    if body.is_empty() {
+        return String::new();
+    }
+    format!("**批注汇总**\n\n{body}---\n")
+}
+
+struct PushOutcome {
+    pushed: usize,
+    remaining: usize,
+    wrote: bool,
+    error: Option<String>,
+}
+
+/// 把待推批注逐条推到 Quiet：正文块内锚定 → 引用块整块批注 → 文末汇总兜底，绝不丢。
+fn push_pending_quiet_comments(
+    backend: &SharedBackend,
+    bin: &std::path::Path,
+    id: &ItemId,
+    doc: &QuietDoc,
+    enqueue: Vec<QuietPendingComment>,
+) -> PushOutcome {
+    let mut queue: Vec<QuietPendingComment> = doc.pending.clone();
+    for comment in enqueue {
+        if doc.synced_note_ids.contains(&comment.highlight_id) {
+            continue;
+        }
+        if !queue
+            .iter()
+            .any(|pending| pending.highlight_id == comment.highlight_id)
+        {
+            queue.push(comment);
+        }
+    }
+    if queue.is_empty() {
+        return PushOutcome {
+            pushed: 0,
+            remaining: 0,
+            wrote: false,
+            error: None,
+        };
+    }
+    // 先落盘再调 CLI：进程中途退出也不丢待推批注。
+    let persisted = backend
+        .quiet_note_result(id, &[], queue.clone(), None)
+        .is_ok();
+    let (library, path) = quiet_doc_cli_args(doc);
+    let library = library.as_deref();
+    let blocks = match quiet_cli::list_blocks(bin, &path, library) {
+        Ok(blocks) => blocks,
+        Err(e) => {
+            return PushOutcome {
+                pushed: 0,
+                remaining: queue.len(),
+                wrote: persisted,
+                error: Some(e),
+            };
+        }
+    };
+    let mut remaining: Vec<QuietPendingComment> = Vec::new();
+    let mut fallback: Vec<QuietPendingComment> = Vec::new();
+    let mut synced: Vec<String> = Vec::new();
+    let mut new_rev: Option<String> = None;
+    let mut unsupported = false;
+    for comment in queue {
+        let quote = comment.quote.trim().to_string();
+        let note = comment.note.trim().to_string();
+        if quote.is_empty() || note.is_empty() {
+            // 空引文/空批注无法推送；标记已处理，避免下次启动反复重试。
+            synced.push(comment.highlight_id.clone());
+            continue;
+        }
+        if unsupported {
+            fallback.push(comment);
+            continue;
+        }
+        let mut candidates: Vec<&quiet_cli::QuietBlock> = blocks
+            .iter()
+            .filter(|block| !block.is_quote_root && block.text.contains(&quote))
+            .collect();
+        candidates.sort_by_key(|block| block.text.chars().count());
+        let Some(block) = candidates.first() else {
+            fallback.push(comment);
+            continue;
+        };
+        let occurrence = 1;
+        match quiet_cli::add_comment(
+            bin,
+            library,
+            &path,
+            &block.reference,
+            &note,
+            &quote,
+            occurrence,
+            "Fullfold",
+        ) {
+            Ok(rev) => {
+                synced.push(comment.highlight_id.clone());
+                if !rev.is_empty() {
+                    new_rev = Some(rev);
+                }
+            }
+            Err(e) => {
+                if quiet_cli::quote_block_rejects_inline_quote(&e) {
+                    match quiet_cli::add_block_comment(
+                        bin,
+                        library,
+                        &path,
+                        &block.reference,
+                        &note,
+                        "Fullfold",
+                    ) {
+                        Ok(rev) => {
+                            synced.push(comment.highlight_id.clone());
+                            if !rev.is_empty() {
+                                new_rev = Some(rev);
+                            }
+                        }
+                        Err(_) => fallback.push(comment),
+                    }
+                } else if quiet_cli::comment_unsupported(&e) {
+                    unsupported = true;
+                    fallback.push(comment);
+                } else {
+                    remaining.push(comment);
+                }
+            }
+        }
+    }
+    let mut error: Option<String> = None;
+    if !fallback.is_empty() {
+        let summary = quiet_summary_markdown(&fallback);
+        if summary.trim().is_empty() {
+            for comment in fallback {
+                synced.push(comment.highlight_id);
+            }
+        } else {
+            match quiet_cli::insert_summary(bin, library, &path, None, &summary) {
+                Ok(rev) => {
+                    for comment in fallback {
+                        synced.push(comment.highlight_id);
+                    }
+                    if !rev.is_empty() {
+                        new_rev = Some(rev);
+                    }
+                }
+                Err(e) => {
+                    error = Some(format!("批注汇总写入失败：{e}"));
+                    remaining.extend(fallback);
+                }
+            }
+        }
+    }
+    let pushed = synced.len();
+    let wrote = backend
+        .quiet_note_result(id, &synced, remaining.clone(), new_rev)
+        .is_ok()
+        || persisted;
+    PushOutcome {
+        pushed,
+        remaining: remaining.len(),
+        wrote,
+        error,
+    }
+}
+
+/// 实时推送入口：先读最新条目（含待推队列），再推。
+fn quiet_push_notes(
+    backend: &SharedBackend,
+    id: &ItemId,
+    enqueue: Vec<QuietPendingComment>,
+) -> (Option<Item>, usize, usize, Option<String>) {
+    let Some(bin) = quiet_cli::find_quiet_bin() else {
+        // CLI 不在：新批注也必须先落盘进待推队列，绝不因启动环境而丢。
+        let pending = persist_enqueue(backend, id, &enqueue).unwrap_or(enqueue.len());
+        return (None, 0, pending, Some("未检测到 quiet 命令行".into()));
+    };
+    quiet_push_notes_with_bin(backend, &bin, id, enqueue)
+}
+
+/// 把新批注并入条目落盘的待推队列；返回合并后的队列长度。
+fn persist_enqueue(
+    backend: &SharedBackend,
+    id: &ItemId,
+    enqueue: &[QuietPendingComment],
+) -> Option<usize> {
+    let doc = backend.item(id).ok()?.quiet_doc?;
+    let mut queue = doc.pending.clone();
+    for comment in enqueue {
+        if doc.synced_note_ids.contains(&comment.highlight_id)
+            || queue
+                .iter()
+                .any(|pending| pending.highlight_id == comment.highlight_id)
+        {
+            continue;
+        }
+        queue.push(comment.clone());
+    }
+    backend
+        .quiet_note_result(id, &[], queue.clone(), None)
+        .ok()?;
+    Some(queue.len())
+}
+
+fn quiet_push_notes_with_bin(
+    backend: &SharedBackend,
+    bin: &std::path::Path,
+    id: &ItemId,
+    enqueue: Vec<QuietPendingComment>,
+) -> (Option<Item>, usize, usize, Option<String>) {
+    let Ok(item) = backend.item(id) else {
+        return (None, 0, enqueue.len(), Some("条目读取失败".into()));
+    };
+    let Some(doc) = item.quiet_doc.clone() else {
+        return (Some(item), 0, 0, None);
+    };
+    let outcome = push_pending_quiet_comments(backend, bin, id, &doc, enqueue);
+    let refreshed = if outcome.wrote {
+        backend.item(id).ok()
+    } else {
+        None
+    };
+    (refreshed, outcome.pushed, outcome.remaining, outcome.error)
+}
+
+/// 启动扫描：逐个串行检查已关联文档；变化存版本，顺带重试待推批注。
+fn quiet_sync_scan(backend: &SharedBackend, tx: &MsgSink) {
+    let Some(bin) = quiet_cli::find_quiet_bin() else {
+        let _ = tx.send(Msg::QuietScanDone {
+            error: Some("未检测到 quiet 命令行".into()),
+        });
+        return;
+    };
+    quiet_sync_scan_with_bin(backend, tx, &bin);
+}
+
+fn quiet_sync_scan_with_bin(backend: &SharedBackend, tx: &MsgSink, bin: &std::path::Path) {
+    let linked = match backend.quiet_linked() {
+        Ok(linked) => linked,
+        Err(e) => {
+            let _ = tx.send(Msg::QuietScanDone {
+                error: Some(err(e)),
+            });
+            return;
+        }
+    };
+    for entry in linked {
+        let (library, path) = quiet_doc_cli_args(&entry.doc);
+        let library = library.as_deref();
+        let mut lost = false;
+        let mut version = None;
+        let mut changed = false;
+        match quiet_cli::info(bin, library, &path) {
+            Ok(info) => {
+                if info.rev != entry.doc.last_rev {
+                    if let Ok(markdown) = quiet_cli::read_markdown(bin, library, &path) {
+                        let comments =
+                            quiet_cli::list_comments(bin, library, &path).unwrap_or_default();
+                        let content = compose_quiet_snapshot(&markdown, &comments);
+                        if let Ok(saved) = backend.quiet_save_version(
+                            &entry.id,
+                            &info.rev,
+                            &entry.doc.path,
+                            now_unix_ms(),
+                            &content,
+                        ) {
+                            version = Some(saved);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if quiet_cli::classify_error(&e) == quiet_cli::QuietErrorKind::DocMissing {
+                    lost = true;
+                }
+            }
+        }
+        let mut pushed = 0usize;
+        let mut pending = entry.doc.pending.len();
+        if !lost {
+            // 推送前重读最新条目：快照落盘可能已改写指针，且要以最新队列为准。
+            let fresh = backend.item(&entry.id).ok().and_then(|item| item.quiet_doc);
+            if let Some(doc) = fresh.filter(|doc| !doc.pending.is_empty()) {
+                let outcome = push_pending_quiet_comments(backend, bin, &entry.id, &doc, Vec::new());
+                pushed = outcome.pushed;
+                pending = outcome.remaining;
+                changed |= outcome.wrote;
+            }
+        }
+        let item = if changed { backend.item(&entry.id).ok() } else { None };
+        if let Some(doc) = item.as_ref().and_then(|item| item.quiet_doc.as_ref()) {
+            pending = doc.pending.len();
+        }
+        let _ = tx.send(Msg::QuietSyncItem {
+            id: entry.id.clone(),
+            lost,
+            version,
+            pushed,
+            pending,
+            item,
+        });
+    }
+    let _ = tx.send(Msg::QuietScanDone { error: None });
 }
 
 /// 剪藏卡封面是宽横幅，但列表只拿到原比例缩略图；GPUI 的 Cover 在小尺寸下
@@ -1778,12 +2351,13 @@ mod tests {
     #[test]
     fn summary_never_hides_partial_failures() {
         // 全部成功
-        let ok = summarize_quiet_import(3, &[], "inbox", true, Some("inbox/a.xml")).unwrap();
+        let ok = summarize_quiet_import(3, 0, &[], "inbox", true, Some("inbox/a.xml")).unwrap();
         assert_eq!(ok, "已导出 3 篇富文本文档到 Quiet：inbox");
 
         // 部分失败：不能静默当成功
         let err = summarize_quiet_import(
             2,
+            0,
             &[("失败的篇".to_string(), "not_found: [[x]]".to_string())],
             "inbox",
             true,
@@ -1796,6 +2370,7 @@ mod tests {
         // 全失败：直接给出原因
         let err = summarize_quiet_import(
             0,
+            0,
             &[("甲".to_string(), "坏了".to_string())],
             "inbox",
             true,
@@ -1805,8 +2380,14 @@ mod tests {
         assert_eq!(err, "「甲」：坏了");
 
         // 单篇成功回显真实路径
-        let ok = summarize_quiet_import(1, &[], "inbox", false, Some("inbox/标题.xml")).unwrap();
+        let ok = summarize_quiet_import(1, 0, &[], "inbox", false, Some("inbox/标题.xml")).unwrap();
         assert_eq!(ok, "已导出到 Quiet：inbox/标题.xml");
+
+        // 已关联的整批被跳过：不造文档，也不能报成失败。
+        let ok = summarize_quiet_import(0, 2, &[], "inbox", true, None).unwrap();
+        assert_eq!(ok, "所选 2 篇已在 Quiet 中，未重复创建");
+        let mixed = summarize_quiet_import(1, 1, &[], "inbox", true, Some("inbox/x.xml")).unwrap();
+        assert_eq!(mixed, "已导出 1 篇富文本文档到 Quiet：inbox，跳过 1 篇已关联");
     }
 
     #[test]
@@ -1923,6 +2504,19 @@ if cmd == 'import':
 elif cmd == 'blocks':
     data = state / 'blocks.json'
     print(data.read_text(encoding='utf-8') if data.exists() else '{{"blocks": []}}')
+elif cmd == 'info':
+    if (state / 'missing').exists():
+        print(json.dumps({{'error': {{'code': 'not_found', 'message': 'no document "' + args[1] + '"'}}}}), file=sys.stderr)
+        sys.exit(3)
+    rev_path = state / 'rev.txt'
+    rev = rev_path.read_text(encoding='utf-8').strip() if rev_path.exists() else 'rev-a'
+    print(json.dumps({{'path': args[1], 'title': 'mock', 'modified': '2026-12-12 22:00', 'size': 10, 'rev': rev}}))
+elif cmd == 'read':
+    data = state / 'read.md'
+    sys.stdout.write(data.read_text(encoding='utf-8') if data.exists() else '# mock\\n')
+elif cmd == 'comments':
+    data = state / 'comments.json'
+    print(data.read_text(encoding='utf-8') if data.exists() else '{{"comments": []}}')
 elif cmd == 'comment':
     target = args[1]; ref = target.split('#', 1)[1]
     text = args[2]; quote = args[args.index('--quote') + 1]
@@ -1937,10 +2531,12 @@ elif cmd == 'comment':
     with open(r'{calls}', 'a', encoding='utf-8') as f:
         f.write('\t'.join(args) + '\n')
     {comment_fail}
+    print(json.dumps({{'changes': [{{'path': args[1], 'rev': 'rev-comment'}}]}}))
 elif cmd == 'insert':
     # 读原始字节：Windows 英文系统上 sys.stdin 按本地代码页解码，
     # 中文会变成孤立代理字符，再按 UTF-8 写出即报错。
     (state / 'summary.md').write_bytes(sys.stdin.buffer.read())
+    print(json.dumps({{'changes': [{{'path': args[1], 'rev': 'rev-insert'}}]}}))
 elif cmd == 'open':
     pass
 else:
@@ -2084,6 +2680,8 @@ else:
         assert!(!base.join("summary.md").exists(), "全部挂上时不应写文首汇总");
 
         // 关闭「包含高亮批注」：正文零 span、零 comment、零汇总。
+        // 已关联条目再次导出会被跳过（不重复建档），先解除关联以验证导出开关本身。
+        backend.quiet_unlink(&id).unwrap();
         let _ = std::fs::remove_file(&calls);
         let _ = std::fs::remove_file(base.join("summary.md"));
         quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, false, false, Some(&base), None).unwrap();
@@ -2503,6 +3101,264 @@ else:
         ).unwrap();
         let assets: Vec<String> = std::fs::read_dir(base.join("lib/.assets")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
         std::fs::write(evidence.join("rich-real-assets.txt"), assets.join("\n")).unwrap();
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 隔离 mock quiet：建库 → 剪藏 → 导出（自动关联）→ 返回 (base, bin, backend, id)。
+    fn mock_linked_article(tag: &str, old: bool) -> (std::path::PathBuf, std::path::PathBuf, SharedBackend, ItemId) {
+        let base = std::env::temp_dir().join(format!("ff-quiet-sync-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let id = mock_article(&backend, "第一段有 黄色 高亮。\n\n第二段 蓝色。\n");
+        let (bin, _calls) = write_mock_quiet(&base, old);
+        let msg = quiet_import(
+            &backend,
+            &bin,
+            std::slice::from_ref(&id),
+            "inbox",
+            None,
+            false,
+            false,
+            Some(&base),
+            None,
+        )
+        .unwrap();
+        assert!(msg.contains("已导出"), "{msg}");
+        let doc = backend.item(&id).unwrap().quiet_doc.expect("导出后应自动建立关联");
+        assert_eq!(doc.last_rev, "rev-a", "关联指针应取真实提交 rev");
+        assert!(doc.path.ends_with(".xml"), "{}", doc.path);
+        (base, bin, backend, id)
+    }
+
+    /// 在条目上挂一条真实存在的高亮（推送队列按高亮 ID 记账，必须有对应高亮）。
+    fn add_note_highlight(backend: &SharedBackend, id: &ItemId, hl_id: &str, note: &str) {
+        let md = "第一段有 黄色 高亮。\n\n第二段 蓝色。\n";
+        let start = md.find("黄色").unwrap();
+        let mut list = backend.item(id).unwrap().highlights;
+        list.push(Highlight {
+            id: hl_id.into(),
+            start,
+            end: start + "黄色".len(),
+            quote: "黄色".into(),
+            color: "yellow".into(),
+            note: note.into(),
+            created_at: 1,
+        });
+        backend
+            .patch(
+                id,
+                &fullfold_core::Patch {
+                    highlights: Some(list),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn quiet_export_auto_links_article_once() {        let (base, bin, backend, id) = mock_linked_article("link", false);
+        // 已关联文章再次导出：跳过，不新建文档。
+        let msg = quiet_import(
+            &backend,
+            &bin,
+            std::slice::from_ref(&id),
+            "inbox",
+            None,
+            false,
+            false,
+            Some(&base),
+            None,
+        )
+        .unwrap();
+        assert!(msg.contains("已在 Quiet 中"), "{msg}");
+        let docs = std::fs::read_dir(base.join("docs/inbox")).unwrap().count();
+        assert_eq!(docs, 1, "不应重复创建 Quiet 文档");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn quiet_push_anchors_quote_and_falls_back_to_summary() {
+        let (base, bin, backend, id) = mock_linked_article("push", false);
+        add_note_highlight(&backend, &id, "hl_new_1", "第一条新批注");
+        add_note_highlight(&backend, &id, "hl_new_2", "第二条批注");
+        // 1) 正文里有这个词：原位挂批注，rev 指针推进到 Quiet 的新 rev。
+        let first = QuietPendingComment {
+            highlight_id: "hl_new_1".into(),
+            quote: "黄色".into(),
+            note: "第一条新批注".into(),
+            created_at: 1,
+        };
+        let (item, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![first]);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!((pushed, pending), (1, 0));
+        assert!(item.is_some(), "推送成功后应回传刷新条目");
+        let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+        assert!(doc.synced_note_ids.contains(&"hl_new_1".to_string()));
+        assert!(doc.pending.is_empty());
+        assert_eq!(doc.last_rev, "rev-comment");
+        let calls = std::fs::read_to_string(base.join("calls.log")).unwrap_or_default();
+        assert!(calls.contains("comment"), "应调用 Quiet comment：{calls}");
+        assert!(calls.contains("--quote\t黄色"), "应带 quote 锚定：{calls}");
+        assert!(calls.contains("--occurrence\t1"), "{calls}");
+
+        // 2) 锚不上：兜底写文末「批注汇总」，仍算推成功、绝不留待推队列。
+        let second = QuietPendingComment {
+            highlight_id: "hl_new_2".into(),
+            quote: "不存在的词".into(),
+            note: "第二条批注".into(),
+            created_at: 2,
+        };
+        let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![second]);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!((pushed, pending), (1, 0));
+        let summary = std::fs::read_to_string(base.join("summary.md")).unwrap();
+        assert!(summary.contains("批注汇总"), "{summary}");
+        assert!(summary.contains("不存在的词") && summary.contains("第二条批注"), "{summary}");
+        let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+        assert!(doc.synced_note_ids.contains(&"hl_new_2".to_string()));
+        assert!(doc.pending.is_empty());
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn quiet_push_keeps_queue_when_cli_fails() {
+        let (base, _bin, backend, id) = mock_linked_article("push-fail", false);
+        let comment = QuietPendingComment {
+            highlight_id: "hl_keep".into(),
+            quote: "黄色".into(),
+            note: "绝不能丢".into(),
+            created_at: 1,
+        };
+        // 可执行文件不存在：list_blocks 失败，批注必须留在待推队列等下次启动重试。
+        let missing_bin = base.join("no-such-quiet");
+        let (_, pushed, pending, error) =
+            quiet_push_notes_with_bin(&backend, &missing_bin, &id, vec![comment]);
+        assert!(error.is_some(), "CLI 不可用应报错");
+        assert_eq!(pushed, 0);
+        assert_eq!(pending, 1);
+        let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+        assert_eq!(doc.pending.len(), 1, "失败批注必须留在待推队列");
+        assert_eq!(doc.pending[0].highlight_id, "hl_keep");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn quiet_old_cli_falls_back_to_summary_without_losing_notes() {
+        let (base, bin, backend, id) = mock_linked_article("old", true);
+        add_note_highlight(&backend, &id, "hl_old", "旧版也要落上");
+        let comment = QuietPendingComment {
+            highlight_id: "hl_old".into(),
+            quote: "黄色".into(),
+            note: "旧版也要落上".into(),
+            created_at: 1,
+        };
+        let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![comment]);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!((pushed, pending), (1, 0));
+        let summary = std::fs::read_to_string(base.join("summary.md")).unwrap();
+        assert!(summary.contains("旧版也要落上"), "{summary}");
+        let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+        assert!(doc.synced_note_ids.contains(&"hl_old".to_string()));
+        assert!(doc.pending.is_empty());
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn drain_scan_msgs(rx: &async_channel::Receiver<Msg>) -> Vec<Msg> {
+        let mut out = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            out.push(msg);
+        }
+        out
+    }
+
+    fn scan_with(backend: &SharedBackend, bin: &std::path::Path) -> Vec<Msg> {
+        let (msg_tx, msg_rx) = async_channel::unbounded::<Msg>();
+        let (wake_tx, _wake_rx) = async_channel::bounded::<()>(1);
+        let sink = MsgSink {
+            msgs: msg_tx,
+            wake: wake_tx,
+        };
+        quiet_sync_scan_with_bin(backend, &sink, bin);
+        drain_scan_msgs(&msg_rx)
+    }
+
+    #[test]
+    fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
+        let (base, bin, backend, id) = mock_linked_article("scan", false);
+        // 模拟用户在 Quiet 改正文 + 留一条批注。
+        std::fs::write(base.join("rev.txt"), "rev-b").unwrap();
+        std::fs::write(base.join("read.md"), "# 新正文\n\n正文已被用户改过。\n").unwrap();
+        std::fs::write(
+            base.join("comments.json"),
+            r#"{"comments":[{"id":"c1","status":"open","quote":"新正文","author":"Alice","at":"2026-12-12T10:00:00Z","replies":[{"author":"Alice","at":"2026-12-12T10:00:00Z","text":"这里的批注内容"}]}]}"#,
+        )
+        .unwrap();
+        // 待推队列里留一条：启动扫描应顺带重试并推掉。
+        backend
+            .quiet_note_result(
+                &id,
+                &[],
+                vec![QuietPendingComment {
+                    highlight_id: "hl_pending".into(),
+                    quote: "黄色".into(),
+                    note: "下次启动重推".into(),
+                    created_at: 3,
+                }],
+                None,
+            )
+            .unwrap();
+
+        let msgs = scan_with(&backend, &bin);
+        let mut saw_item = false;
+        let mut done = false;
+        for msg in msgs {
+            match msg {
+                Msg::QuietSyncItem {
+                    id: got,
+                    lost,
+                    version,
+                    pushed,
+                    pending,
+                    item,
+                } => {
+                    assert_eq!(got, id);
+                    assert!(!lost, "文档存在时不能标记失联");
+                    let version = version.expect("rev 变化应保存版本");
+                    assert_eq!(version.rev, "rev-b");
+                    assert_eq!(pushed, 1, "待推批注应在扫描时补推");
+                    assert_eq!(pending, 0);
+                    let snapshot = backend.quiet_version_read(&id, &version.file).unwrap();
+                    assert!(snapshot.contains("正文已被用户改过"), "{snapshot}");
+                    assert!(snapshot.contains("这里的批注内容"), "批注清单要进快照：{snapshot}");
+                    let item = item.expect("有变化应回传刷新条目");
+                    // 快照后补推批注会再次推进 rev；指针停在 Quiet 最新 rev。
+                    assert_eq!(item.quiet_doc.unwrap().last_rev, "rev-comment");
+                    saw_item = true;
+                }
+                Msg::QuietScanDone { error } => {
+                    assert!(error.is_none(), "{error:?}");
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_item && done, "扫描应报告单项结果与完成");
+
+        // 文档被删：同一扫描标记失联，不崩、不建新版本。
+        std::fs::write(base.join("missing"), "1").unwrap();
+        let msgs = scan_with(&backend, &bin);
+        let lost = msgs.iter().find_map(|msg| match msg {
+            Msg::QuietSyncItem { lost, .. } => Some(*lost),
+            _ => None,
+        });
+        assert_eq!(lost, Some(true));
+        assert_eq!(backend.quiet_versions(&id).unwrap().len(), 1, "失联后不再新建版本");
         drop(backend);
         let _ = std::fs::remove_dir_all(&base);
     }

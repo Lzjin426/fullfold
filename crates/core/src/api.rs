@@ -110,6 +110,65 @@ fn default_highlight_color() -> String {
     "yellow".to_string()
 }
 
+/// 与本地 Quiet 文档的关联和同步指针；只有文章条目会出现。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuietDoc {
+    /// Quiet 库显示名（如 `doc`）。
+    pub library: String,
+    /// Quiet 库根绝对路径；调用 CLI 时作为 `--library`。
+    pub library_path: String,
+    /// 文档在库内的路径（如 `doc/inbox/标题.xml`）。
+    pub path: String,
+    /// 最近一次已同步的 Quiet rev；空串表示还没有同步过。
+    pub last_rev: String,
+    /// 最近一次版本快照时间，unix 毫秒。
+    pub last_synced_at: i64,
+    /// 已推到 Quiet 的批注所属高亮 ID（v1 只推新增，不重复）。
+    pub synced_note_ids: Vec<String>,
+    /// 推送失败的待推批注队列，下次启动重试。
+    pub pending: Vec<QuietPendingComment>,
+}
+
+/// 一条待推送到 Quiet 的批注。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct QuietPendingComment {
+    /// 来源高亮 ID。
+    pub highlight_id: String,
+    /// 选中时的原文快照，用于 quote 锚定。
+    pub quote: String,
+    /// 批注文字。
+    pub note: String,
+    /// 创建时间，unix 毫秒。
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// 启动扫描用：一条已关联 Quiet 的条目。
+#[derive(Debug, Clone)]
+pub struct QuietLinkedItem {
+    /// 条目 ID。
+    pub id: ItemId,
+    /// 标题。
+    pub title: String,
+    /// 关联与同步状态。
+    pub doc: QuietDoc,
+}
+
+/// 条目目录 `versions/` 下的一份 Quiet 快照。
+#[derive(Debug, Clone)]
+pub struct QuietVersion {
+    /// 版本文件名（相对 `versions/`，只读查看时原样传回）。
+    pub file: String,
+    /// 快照对应的 Quiet rev。
+    pub rev: String,
+    /// 快照时间，unix 毫秒。
+    pub synced_at: i64,
+    /// 文件字节数。
+    pub bytes: u64,
+    /// 快照来源文档路径。
+    pub doc: String,
+}
+
 /// 核心库错误。界面只按这五类给出提示。
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -297,6 +356,8 @@ pub struct Item {
     pub failed_images_dismissed: bool,
     /// 进回收站的时间，unix 毫秒；未删除为 `None`。
     pub deleted_at: Option<i64>,
+    /// 与本地 Quiet 文档的关联；未关联为 `None`。
+    pub quiet_doc: Option<QuietDoc>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -761,6 +822,54 @@ pub trait Backend {
     fn find_by_source_url(&self, url: &str) -> Result<Option<ItemId>> {
         let _ = url;
         Ok(None)
+    }
+
+    /// 建立/替换与 Quiet 文档的关联（只有文章条目允许）。
+    fn quiet_link(&self, id: &ItemId, doc: QuietDoc) -> Result<Item> {
+        let _ = (id, doc);
+        Err(CoreError::Unsupported("当前后端不支持 Quiet 关联".to_string()))
+    }
+    /// 解除与 Quiet 文档的关联；已保存的版本文件保留。
+    fn quiet_unlink(&self, id: &ItemId) -> Result<Item> {
+        let _ = id;
+        Err(CoreError::Unsupported("当前后端不支持 Quiet 关联".to_string()))
+    }
+    /// 全部已关联且未删除的条目，供启动扫描。
+    fn quiet_linked(&self) -> Result<Vec<QuietLinkedItem>> {
+        Ok(Vec::new())
+    }
+    /// 批注推送结果回写：追加已同步高亮 ID、替换待推队列、可选推进 rev 指针。
+    fn quiet_note_result(
+        &self,
+        id: &ItemId,
+        synced_ids: &[String],
+        pending: Vec<QuietPendingComment>,
+        new_rev: Option<String>,
+    ) -> Result<()> {
+        let _ = (id, synced_ids, pending, new_rev);
+        Err(CoreError::Unsupported("当前后端不支持 Quiet 同步".to_string()))
+    }
+    /// 在条目目录 `versions/` 保存一份 Quiet 正文快照，并推进同步指针。
+    fn quiet_save_version(
+        &self,
+        id: &ItemId,
+        rev: &str,
+        doc_path: &str,
+        synced_at: i64,
+        content: &str,
+    ) -> Result<QuietVersion> {
+        let _ = (id, rev, doc_path, synced_at, content);
+        Err(CoreError::Unsupported("当前后端不支持 Quiet 版本".to_string()))
+    }
+    /// 版本列表，按时间倒序。
+    fn quiet_versions(&self, id: &ItemId) -> Result<Vec<QuietVersion>> {
+        let _ = id;
+        Ok(Vec::new())
+    }
+    /// 读取一个版本文件的全文。
+    fn quiet_version_read(&self, id: &ItemId, file: &str) -> Result<String> {
+        let _ = (id, file);
+        Err(CoreError::Unsupported("当前后端不支持 Quiet 版本".to_string()))
     }
 
     /// 更新单条。

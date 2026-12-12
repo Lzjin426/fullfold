@@ -1083,6 +1083,14 @@ pub(crate) struct AppView {
     /// 阅读区「网页快照」的原生内嵌 WebView 宿主（懒创建，空闲 30s 释放）。
     pub snapshot_webview: snapshot_webview::SnapshotHost,
     pub quiet_dialog: Option<ui::quiet_modal::QuietExportDialog>,
+    /// Quiet 版本历史弹窗。
+    pub quiet_versions: Option<ui::quiet_versions_modal::QuietVersionsDialog>,
+    /// 启动扫描发现的失联 Quiet 文档（运行时状态，不落盘）。
+    pub quiet_lost: HashSet<ItemId>,
+    /// 本机没有 quiet CLI（启动扫描报告）；入口显示不可用提示。
+    pub quiet_cli_missing: bool,
+    /// 本轮启动扫描新存的版本数，扫描结束一次性提示。
+    pub quiet_scan_versions: usize,
 
     pub nav: NavSel,
     pub sort: Sort,
@@ -1465,6 +1473,10 @@ impl AppView {
             clip_reader: None,
             snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_dialog: None,
+            quiet_versions: None,
+            quiet_lost: HashSet::new(),
+            quiet_cli_missing: false,
+            quiet_scan_versions: 0,
             nav: NavSel::All,
             sort: settings.sort_value(),
             view_mode,
@@ -2056,6 +2068,75 @@ impl AppView {
         }
     }
 
+    // ---------- Quiet 双向同步 ----------
+
+    /// 只更新条目上的 Quiet 关联（阅读器 / 单选详情 / 多选列表三处，避免整条覆盖）。
+    fn apply_quiet_doc(&mut self, id: &ItemId, doc: Option<QuietDoc>) {
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.item.as_ref().is_some_and(|item| &item.id == id) {
+                if let Some(item) = clip.item.as_mut() {
+                    item.quiet_doc = doc.clone();
+                }
+            }
+        }
+        if let Some((current, item, _)) = &mut self.sel_item {
+            if current == id {
+                item.quiet_doc = doc.clone();
+            }
+        }
+        if let Some(slot) = self.sel_items.iter_mut().find(|item| &item.id == id) {
+            slot.quiet_doc = doc;
+        }
+    }
+
+    /// 高亮补丁落库后：把未推过、也不在待推队列里的批注立即推送。
+    /// 先把待推条目写进当前内存状态并落盘任务，推送失败也不丢。
+    fn maybe_queue_quiet_notes(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let Some(doc) = item.quiet_doc.as_ref() else {
+            return;
+        };
+        let enqueue: Vec<QuietPendingComment> = item
+            .highlights
+            .iter()
+            .filter(|hl| !hl.note.trim().is_empty() && !hl.quote.trim().is_empty())
+            .filter(|hl| !doc.synced_note_ids.contains(&hl.id))
+            .filter(|hl| {
+                !doc.pending
+                    .iter()
+                    .any(|pending| pending.highlight_id == hl.id)
+            })
+            .map(|hl| QuietPendingComment {
+                highlight_id: hl.id.clone(),
+                quote: hl.quote.clone(),
+                note: hl.note.clone(),
+                created_at: hl.created_at,
+            })
+            .collect();
+        if enqueue.is_empty() {
+            return;
+        }
+        if let Some(clip) = &mut self.clip_reader {
+            if let Some(current) = clip.item.as_mut().filter(|current| current.id == item.id) {
+                if let Some(doc) = current.quiet_doc.as_mut() {
+                    for comment in &enqueue {
+                        if !doc
+                            .pending
+                            .iter()
+                            .any(|pending| pending.highlight_id == comment.highlight_id)
+                        {
+                            doc.pending.push(comment.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.bg.send(Job::QuietPushNotes {
+            id: item.id.clone(),
+            enqueue,
+        });
+        cx.notify();
+    }
+
     fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
         // 全新安装 / 首次建库引导：更新卡必须保持安静，只静默记录版本号。
         // 必须在 remember() 写入 recent 之前判断，否则新装也会被当成老用户；
@@ -2108,6 +2189,10 @@ impl AppView {
         self.reader = None;
         self.clip_reader = None;
         self.quiet_dialog = None;
+        self.quiet_versions = None;
+        self.quiet_lost.clear();
+        self.quiet_cli_missing = false;
+        self.quiet_scan_versions = 0;
         self.article_meta.clear();
         self.article_meta_pending.clear();
         self.thumb_fade.clear();
@@ -2153,6 +2238,10 @@ impl AppView {
         // 先取计数再查列表：后台 FIFO 保证计数先到，避免全归档库闪一帧首次空库。
         self.refresh_stats();
         self.request_query(true);
+        // 后台检查已关联的 Quiet 文档（不阻塞 UI）；只有假后端不参与。
+        if !self.fake_backend {
+            self.bg.send(Job::QuietSyncScan);
+        }
         self.start_bridge(&info.root, &info.id);
         if let Some(w) = &mut self.welcome {
             w.closing = true;
@@ -2647,7 +2736,17 @@ impl AppView {
             Msg::Item { id, item, exif } => {
                 if self.selection.first().map(|s| s == &id).unwrap_or(false) {
                     match item {
-                        Ok(it) => self.sel_item = Some((id, it, exif.and_then(|e| e.ok()))),
+                        Ok(it) => {
+                            // 阅读器常开：把刷新后的 Quiet 关联同步进去（导出自动关联后立即生效）。
+                            if let Some(clip) = &mut self.clip_reader {
+                                if clip.item.as_ref().is_some_and(|current| current.id == id) {
+                                    if let Some(current) = clip.item.as_mut() {
+                                        current.quiet_doc = it.quiet_doc.clone();
+                                    }
+                                }
+                            }
+                            self.sel_item = Some((id, it, exif.and_then(|e| e.ok())));
+                        }
                         Err(e) => {
                             self.show_notice(e);
                             self.sel_item = None;
@@ -2727,7 +2826,79 @@ impl AppView {
             Msg::QuietFolderCreated { library, result } => {
                 self.handle_quiet_folder_created(library, result, window, cx);
             }
-            Msg::QuietCliDone(res) => self.handle_quiet_cli_done(res),
+            Msg::QuietCliDone(res) => {
+                let ok = res.is_ok();
+                self.handle_quiet_cli_done(res);
+                // 导出成功后刷新当前阅读器条目的关联状态，Share 菜单立即显示「已在 Quiet 中」。
+                if ok {
+                    if let Some(id) = self.clip_reader.as_ref().map(|clip| clip.id.clone()) {
+                        self.bg.send(Job::Item {
+                            id,
+                            want_exif: false,
+                        });
+                    }
+                }
+            }
+            Msg::QuietSyncItem {
+                id,
+                lost,
+                version,
+                pushed: _,
+                pending: _,
+                item,
+            } => {
+                if lost {
+                    self.quiet_lost.insert(id.clone());
+                } else {
+                    self.quiet_lost.remove(&id);
+                }
+                if let Some(item) = item {
+                    self.apply_quiet_doc(&id, item.quiet_doc.clone());
+                }
+                if let Some(version) = version {
+                    if self.quiet_versions.as_ref().is_some_and(|dlg| dlg.id == id) {
+                        self.bg.send(Job::QuietVersions(id.clone()));
+                    }
+                    self.quiet_scan_versions += 1;
+                    let _ = version;
+                }
+            }
+            Msg::QuietScanDone { error } => {
+                self.quiet_cli_missing =
+                    error.as_deref().is_some_and(|e| e.contains("未检测到 quiet"));
+                if self.quiet_scan_versions > 0 {
+                    self.show_notice(format!(
+                        "已从 Quiet 同步 {} 个新版本",
+                        self.quiet_scan_versions
+                    ));
+                }
+                self.quiet_scan_versions = 0;
+            }
+            Msg::QuietNotesPushed {
+                id,
+                pushed,
+                item,
+                ..
+            } => {
+                if let Some(item) = item {
+                    self.apply_quiet_doc(&id, item.quiet_doc.clone());
+                }
+                if pushed > 0 {
+                    self.show_notice(format!("已推送 {pushed} 条批注到 Quiet"));
+                }
+            }
+            Msg::QuietUnlinked { id, result } => match result {
+                Ok(_item) => {
+                    self.apply_quiet_doc(&id, None);
+                    self.quiet_lost.remove(&id);
+                    self.show_notice("已解除 Quiet 关联（Quiet 文档与已存版本保留）".into());
+                }
+                Err(e) => self.notify_important("quiet-unlink", "解除关联失败", e, true, None),
+            },
+            Msg::QuietVersions { id, result } => self.handle_quiet_versions(id, result),
+            Msg::QuietVersionContent { id, file, result } => {
+                self.handle_quiet_version_content(id, file, result);
+            }
             Msg::CaptureSaved {
                 accepted,
                 duplicates,
@@ -2837,6 +3008,8 @@ impl AppView {
                     if sync_hl {
                         self.sync_clip_highlights(cx);
                     }
+                    // 新增的批注实时推到 Quiet（异步，不阻塞 UI；失败进待推队列）。
+                    self.maybe_queue_quiet_notes(&item, cx);
                     self.refresh_stats();
                     if self.edit_may_change_view() {
                         self.defer_query_after_exit();
@@ -6368,6 +6541,14 @@ impl AppView {
             self.handle_quiet_dialog_key(key, cmd, window, cx);
             return;
         }
+        // 0.12 Quiet 版本历史弹窗：Esc 先退出只读查看，再关弹窗。
+        if self.quiet_versions.is_some() {
+            if key == "escape" {
+                self.quiet_versions_escape();
+                cx.notify();
+            }
+            return;
+        }
 
         if key == "," && cmd {
             self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
@@ -7083,6 +7264,7 @@ impl Render for AppView {
         let settings_dlg = self.render_settings_modal(window, cx);
         let shortcuts = self.render_shortcuts_overlay(cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
+        let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
         let dialog = self.render_dialog(window, cx);
         let search_panel = self.render_search_panel(window, cx);
         let welcome = self.render_welcome(window, cx);
@@ -7261,6 +7443,7 @@ impl Render for AppView {
                 .children(settings_dlg)
                 .children(shortcuts)
                 .children(quiet_dlg)
+                .children(quiet_versions_dlg)
                 .children(welcome)
                 .children(notice_layers)
                 .children(window_controls);
@@ -7282,6 +7465,7 @@ impl Render for AppView {
             .children(settings_dlg)
             .children(shortcuts)
             .children(quiet_dlg)
+            .children(quiet_versions_dlg)
             .children(welcome)
             .children(notice_layers)
             .children(window_controls)

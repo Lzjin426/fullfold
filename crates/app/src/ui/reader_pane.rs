@@ -3230,6 +3230,112 @@ impl AppView {
             ));
         }
 
+        // Quiet 同步状态：失联与待推只用小提示条，不弹大模态。
+        if let Some(doc) = item.quiet_doc.clone() {
+            let lost = self.quiet_lost.contains(&item.id);
+            let pending = doc.pending.len();
+            let amber: Hsla = rgb(0xB45309).into();
+            if lost {
+                let relink_id = item.id.clone();
+                let unlink_id = item.id.clone();
+                let relink_h = self.hover_value("rp:quiet-relink");
+                let unlink_h = self.hover_value("rp:quiet-unlink");
+                head_box = head_box.child(
+                    h_flex()
+                        .mt(px(4.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(8.))
+                        .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
+                        .gap(px(4.))
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(amber)
+                                .child("Quiet 文档已失联（被删除或改名）"),
+                        )
+                        .child(
+                            text_button(
+                                &p,
+                                "rp:quiet-relink",
+                                TextButtonKind::Secondary,
+                                relink_h,
+                            )
+                            .h(px(22.))
+                            .px(px(8.))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("rp:quiet-relink", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.open_quiet_export_dialog(vec![relink_id.clone()], window, cx);
+                                this.begin_quiet_relink(cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            text_button(
+                                &p,
+                                "rp:quiet-unlink",
+                                TextButtonKind::Secondary,
+                                unlink_h,
+                            )
+                            .h(px(22.))
+                            .px(px(8.))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("rp:quiet-unlink", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.bg.send(Job::QuietUnlink {
+                                    id: unlink_id.clone(),
+                                });
+                                cx.notify();
+                            })),
+                        ),
+                );
+            } else if pending > 0 {
+                let retry_id = item.id.clone();
+                let retry_h = self.hover_value("rp:quiet-retry");
+                head_box = head_box.child(
+                    h_flex()
+                        .mt(px(4.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(8.))
+                        .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
+                        .gap(px(4.))
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(amber)
+                                .child(format!("{pending} 条批注待推送到 Quiet")),
+                        )
+                        .child(
+                            text_button(&p, "rp:quiet-retry", TextButtonKind::Secondary, retry_h)
+                                .h(px(22.))
+                                .px(px(8.))
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target(
+                                        "rp:quiet-retry",
+                                        if *h { 1. } else { 0. },
+                                    );
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.bg.send(Job::QuietPushNotes {
+                                        id: retry_id.clone(),
+                                        enqueue: Vec::new(),
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+        }
+
         col = col.child(head_box);
 
         // 正文舞台：目录刻度条覆盖在阅读区左缘，不随正文滚动。
@@ -4778,6 +4884,7 @@ mod tests {
             failed_images: Vec::new(),
             failed_images_dismissed: false,
             deleted_at: None,
+            quiet_doc: None,
         }
     }
 

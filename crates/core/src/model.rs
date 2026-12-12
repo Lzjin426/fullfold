@@ -98,6 +98,52 @@ pub(crate) struct ItemJson {
     /// 来源页面提取的拍摄参数（Unsplash 等图片站）；原图无 EXIF 时的兜底。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exif: Option<ItemExif>,
+    /// 与本地 Quiet 文档的关联与同步指针；未关联时缺省，旧条目直接兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_doc: Option<QuietDocJson>,
+}
+
+/// `item.json` 里的 Quiet 关联；字段与 `api::QuietDoc` 一一对应。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct QuietDocJson {
+    pub library: String,
+    #[serde(default)]
+    pub library_path: String,
+    pub path: String,
+    #[serde(default)]
+    pub last_rev: String,
+    #[serde(default)]
+    pub last_synced_at: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub synced_note_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<crate::api::QuietPendingComment>,
+}
+
+impl QuietDocJson {
+    pub(crate) fn to_api(&self) -> crate::api::QuietDoc {
+        crate::api::QuietDoc {
+            library: self.library.clone(),
+            library_path: self.library_path.clone(),
+            path: self.path.clone(),
+            last_rev: self.last_rev.clone(),
+            last_synced_at: self.last_synced_at,
+            synced_note_ids: self.synced_note_ids.clone(),
+            pending: self.pending.clone(),
+        }
+    }
+
+    pub(crate) fn from_api(doc: &crate::api::QuietDoc) -> Self {
+        Self {
+            library: doc.library.clone(),
+            library_path: doc.library_path.clone(),
+            path: doc.path.clone(),
+            last_rev: doc.last_rev.clone(),
+            last_synced_at: doc.last_synced_at,
+            synced_note_ids: doc.synced_note_ids.clone(),
+            pending: doc.pending.clone(),
+        }
+    }
 }
 
 /// `item.json` 里的内联图片尺寸；字段与 `api::InlineImage` 一一对应。
@@ -266,6 +312,7 @@ impl ItemJson {
             failed_images: self.failed_images.clone(),
             failed_images_dismissed: self.failed_images_dismissed,
             deleted_at,
+            quiet_doc: self.quiet_doc.as_ref().map(QuietDocJson::to_api),
         })
     }
 

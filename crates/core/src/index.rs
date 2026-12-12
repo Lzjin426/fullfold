@@ -16,7 +16,7 @@ use crate::model::{ItemJson, LibraryJson, read_item_json};
 use crate::palette::{COLOR_MATCH_DISTANCE_SQ, parse_hex};
 use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
 
-const SCHEMA_VERSION: &str = "7";
+const SCHEMA_VERSION: &str = "8";
 
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
@@ -98,6 +98,7 @@ impl Index {
                 platform TEXT,
                 video_file TEXT,
                 site_icon TEXT,
+                quiet_path TEXT NOT NULL DEFAULT '',
                 palette TEXT NOT NULL DEFAULT '',
                 search TEXT NOT NULL DEFAULT '',
                 article_text TEXT NOT NULL DEFAULT ''
@@ -201,6 +202,7 @@ impl Index {
         let mut has_site_icon = false;
         let mut has_duration = false;
         let mut has_video_cols = false;
+        let mut has_quiet_path = false;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
         for name in rows {
             match name?.as_str() {
@@ -212,6 +214,7 @@ impl Index {
                 "site_icon" => has_site_icon = true,
                 "duration_ms" => has_duration = true,
                 "platform" | "video_file" => has_video_cols = true,
+                "quiet_path" => has_quiet_path = true,
                 _ => {}
             }
         }
@@ -222,7 +225,8 @@ impl Index {
             && has_cover
             && has_site_icon
             && has_duration
-            && has_video_cols)
+            && has_video_cols
+            && has_quiet_path)
     }
 
     /// 索引是否处于「重建中」状态。
@@ -324,6 +328,21 @@ impl Index {
                 },
             )
             .optional()?)
+    }
+
+    /// 全部已关联 Quiet 且未删除的条目 `(id, title)`，供启动扫描。
+    pub(crate) fn quiet_linked_rows(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title FROM items
+             WHERE quiet_path != '' AND deleted_at IS NULL
+             ORDER BY added_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// 已有条目的正文索引；用于 patch/trash 时保留文章正文。
@@ -436,7 +455,7 @@ impl Index {
                 source_path=?12, source_url=?13, palette=?14, search=?15, status=?16,
                 kind=?17, source_url_norm=?18, author=?19, excerpt=?20, reading_min=?21,
                 read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25, site_icon=?26,
-                platform=?27, video_file=?28, sha256=?29
+                platform=?27, video_file=?28, sha256=?29, quiet_path=?30
              WHERE id=?1",
             params![
                 item.id,
@@ -468,6 +487,7 @@ impl Index {
                 item.platform,
                 item.video_file,
                 item.sha256.to_lowercase(),
+                item.quiet_doc.as_ref().map(|q| q.path.as_str()).unwrap_or(""),
             ],
         )?;
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
@@ -974,9 +994,9 @@ impl<'a> ItemInserter<'a> {
                 status, kind, deleted_at, sha256, original_filename, source_path,
                 source_url, source_url_norm, author, excerpt, reading_min,
                 read, highlight_count, has_cover, palette, search, article_text, duration_ms,
-                site_icon, platform, video_file
+                site_icon, platform, video_file, quiet_path
              ) VALUES(
-                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31
              )",
             params![
                 item.id,
@@ -1009,6 +1029,7 @@ impl<'a> ItemInserter<'a> {
                 item.site_icon,
                 item.platform,
                 item.video_file,
+                item.quiet_doc.as_ref().map(|q| q.path.as_str()).unwrap_or(""),
             ],
         )?;
         self.conn

@@ -279,6 +279,7 @@ impl Fullfold {
             failed_images_dismissed: false,
             deleted_at: None,
             exif: None,
+            quiet_doc: None,
         };
 
         // 联网取封面已在上面完成；从这里开始才进入图库写锁，写盘 + 索引一并串行。

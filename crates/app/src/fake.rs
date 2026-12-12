@@ -306,6 +306,7 @@ impl FakeBackend {
                 failed_images: Vec::new(),
                 failed_images_dismissed: false,
                 deleted_at: None,
+                quiet_doc: None,
             });
         }
 
@@ -369,6 +370,7 @@ impl FakeBackend {
                 failed_images: Vec::new(),
                 failed_images_dismissed: false,
                 deleted_at: None,
+                quiet_doc: None,
             });
         }
         data.next_item += n as u64;

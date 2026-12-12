@@ -20,6 +20,7 @@
 - 错误统一 `CoreError`：`NotFound` / `Io` / `Unsupported` / `Corrupt` / `Locked`，界面只按这五类提示。
 - 条目 schema：图片/文章写 `schema_version = 1`；视频剪藏写 `schema_version = 2`（字段全部可选，旧库历史视频可直接读取）；更高版本必须拒读而不是误当低版本条目。
 - 视频剪藏：`kind = "video"` 归入剪藏空间（`ScopeFilter::Clips` 同时含文章与视频；`Gallery` 仍只含图片；`None` 三种都含）。秒存只写封面（`cover`）与元数据，绝不触发视频下载；手动下载完成后写 `video_file = "files/original.mp4"` 并原地升级为可播放。下载在 `crates/core/src/video/`：平台/探测/下载/引擎管理器，引擎固定版本与 SHA-256 内嵌在 `video/manifest.rs`。合规：手动单条、不追更、DRM/VIP 明确拒绝、失败退避重试。
+- Quiet 双向同步：文章条目可带可选字段 `quiet_doc`（`library` / `library_path` / `path` / `last_rev` / `last_synced_at` / `synced_note_ids` / `pending`），不提升条目 schema 版本，旧库无该字段直接兼容。版本快照写在条目目录 `versions/`（首行 HTML 注释存 rev/时间/doc，正文为 Quiet 当前 Markdown + 批注清单），每个条目最多保留 30 份且总量不超过 64 MB；待推队列最多 500 条。相关接口：`quiet_link` / `quiet_unlink` / `quiet_linked` / `quiet_note_result` / `quiet_save_version` / `quiet_versions` / `quiet_version_read`。
 
 ## 源码导航
 

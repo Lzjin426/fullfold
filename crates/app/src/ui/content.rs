@@ -2324,6 +2324,18 @@ impl AppView {
                     let key = String::from("pop:share:quiet");
                     let hover = self.hover_value(&key);
                     let id = self.clip_reader.as_ref().map(|c| c.id.clone());
+                    let linked = self
+                        .clip_reader
+                        .as_ref()
+                        .and_then(|c| c.item.as_ref())
+                        .and_then(|item| item.quiet_doc.clone());
+                    let (title, subtitle) = match &linked {
+                        Some(_) => ("已在 Quiet 中", "打开 Quiet 文档 · 解除关联"),
+                        None if self.quiet_cli_missing => {
+                            ("导出到 Quiet", "未检测到 Quiet 命令行 · 点击查看指引")
+                        }
+                        None => ("导出到 Quiet", "富文本文档 · 本地知识库"),
+                    };
                     let row = div()
                         .id(key.clone())
                         .h(px(40.))
@@ -2343,13 +2355,13 @@ impl AppView {
                                     div()
                                         .text_size(px(menu_metrics::FONT))
                                         .text_color(p.text)
-                                        .child("导出到 Quiet"),
+                                        .child(title),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(10.5))
                                         .text_color(p.text_tertiary)
-                                        .child("富文本文档 · 本地知识库"),
+                                        .child(subtitle),
                                 ),
                         )
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
@@ -2366,6 +2378,55 @@ impl AppView {
                             },
                         ));
                     menu.push(row, 40.0);
+                    // 已关联：追加 Quiet 版本历史入口（只读快照列表）。
+                    if linked.is_some() {
+                        if let Some(id) = self.clip_reader.as_ref().map(|c| c.id.clone()) {
+                            let key = "pop:share:quiet-versions".to_string();
+                            let hover = self.hover_value(&key);
+                            let row = div()
+                                .id(key.clone())
+                                .h(px(40.))
+                                .flex_shrink_0()
+                                .px(px(menu_metrics::ROW_PAD_X))
+                                .rounded(px(menu_metrics::ROW_RADIUS))
+                                .bg(alpha_mul(p.hover, hover))
+                                .flex()
+                                .items_center()
+                                .gap(px(menu_metrics::ROW_PAD_X))
+                                .cursor_pointer()
+                                .child(icon_el(
+                                    IconName::FileClock,
+                                    menu_metrics::ICON,
+                                    p.text_secondary,
+                                ))
+                                .child(
+                                    v_flex()
+                                        .gap(px(metrics::SPACE_2))
+                                        .child(
+                                            div()
+                                                .text_size(px(menu_metrics::FONT))
+                                                .text_color(p.text)
+                                                .child("Quiet 版本历史"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(p.text_tertiary)
+                                                .child("查看 Quiet 正文快照"),
+                                        ),
+                                )
+                                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.close_popup();
+                                    this.open_quiet_versions(id.clone(), cx);
+                                    cx.notify();
+                                }));
+                            menu.push(row, 40.0);
+                        }
+                    }
                 }
                 menu.block();
                 for (key, icon, label, html) in [

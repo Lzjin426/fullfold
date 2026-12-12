@@ -13,8 +13,9 @@ use url::Url;
 use crate::api::{
     ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, Exif, Filter, Folder, FolderId, ImportProgress, ImportReport, ImportSource, Item,
-    ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietExport, QuietMarkdownExport,
-    Result, ScopeFilter, Sort, TagCount, normalize_folder_color,
+    ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietDoc, QuietExport,
+    QuietLinkedItem, QuietMarkdownExport, QuietPendingComment, QuietVersion, Result, ScopeFilter,
+    Sort, TagCount, normalize_folder_color,
 };
 use crate::article;
 use crate::capture;
@@ -170,6 +171,26 @@ impl Fullfold {
         item.to_item()
     }
 
+    /// 建立或清除 Quiet 关联；只有文章条目允许建立。
+    fn set_quiet_doc(&self, id: &str, doc: Option<QuietDoc>) -> Result<Item> {
+        let _guard = self.write_guard()?;
+        let located = self.locate(id)?;
+        let mut item = read_item_json(&located.dir)?;
+        if doc.is_some() && item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(
+                "只有文章剪藏可以关联 Quiet 文档".to_string(),
+            ));
+        }
+        item.quiet_doc = doc
+            .as_ref()
+            .map(crate::model::QuietDocJson::from_api);
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, located.trashed)?;
+        self.finish_mutation(was_dirty)?;
+        item.to_item()
+    }
+
     /// 改动真相源前先标记索引为「重建中」；返回此前是否已脏。
     ///
     /// 中途崩溃则下次打开自动重建；本来已脏时不擅自清掉标记。
@@ -291,6 +312,163 @@ impl Backend for Fullfold {
             exif.focal = exif.focal.or(page.focal);
         }
         Ok(exif)
+    }
+
+    fn quiet_link(&self, id: &ItemId, doc: QuietDoc) -> Result<Item> {
+        self.set_quiet_doc(id, Some(doc))
+    }
+
+    fn quiet_unlink(&self, id: &ItemId) -> Result<Item> {
+        self.set_quiet_doc(id, None)
+    }
+
+    fn quiet_linked(&self) -> Result<Vec<QuietLinkedItem>> {
+        let rows = self.db()?.quiet_linked_rows()?;
+        let mut out = Vec::new();
+        for (id, _title) in rows {
+            let Ok(located) = self.locate(&id) else {
+                continue;
+            };
+            let Ok(json) = read_item_json(&located.dir) else {
+                continue;
+            };
+            if let Some(doc) = json.quiet_doc.as_ref() {
+                out.push(QuietLinkedItem {
+                    id: json.id.clone(),
+                    title: json.title.clone(),
+                    doc: doc.to_api(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn quiet_note_result(
+        &self,
+        id: &ItemId,
+        synced_ids: &[String],
+        pending: Vec<QuietPendingComment>,
+        new_rev: Option<String>,
+    ) -> Result<()> {
+        let _guard = self.write_guard()?;
+        let located = self.locate(id)?;
+        let mut item = read_item_json(&located.dir)?;
+        let Some(doc) = item.quiet_doc.as_mut() else {
+            return Err(CoreError::Unsupported("条目未关联 Quiet 文档".to_string()));
+        };
+        for hid in synced_ids {
+            if !doc.synced_note_ids.contains(hid) {
+                doc.synced_note_ids.push(hid.clone());
+            }
+        }
+        doc.pending = pending;
+        // 队列与已同步 ID 都要有上限：坏 CLI 长期不可用时也不让 item.json 无界增长。
+        if doc.pending.len() > QUIET_PENDING_MAX {
+            let overflow = doc.pending.len() - QUIET_PENDING_MAX;
+            doc.pending.drain(..overflow);
+        }
+        doc.synced_note_ids
+            .retain(|id| item.highlights.iter().any(|hl| &hl.id == id));
+        if let Some(rev) = new_rev.filter(|rev| !rev.is_empty()) {
+            doc.last_rev = rev;
+        }
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, located.trashed)?;
+        self.finish_mutation(was_dirty)?;
+        Ok(())
+    }
+
+    fn quiet_save_version(
+        &self,
+        id: &ItemId,
+        rev: &str,
+        doc_path: &str,
+        synced_at: i64,
+        content: &str,
+    ) -> Result<QuietVersion> {
+        let _guard = self.write_guard()?;
+        let located = self.locate(id)?;
+        let mut item = read_item_json(&located.dir)?;
+        if item.quiet_doc.is_none() {
+            return Err(CoreError::Unsupported("条目未关联 Quiet 文档".to_string()));
+        }
+        let dir = located.dir.join("versions");
+        fs::create_dir_all(&dir)?;
+        let file = quiet_version_file_name(synced_at, rev);
+        let header = serde_json::json!({
+            "rev": rev,
+            "synced_at": synced_at,
+            "doc": doc_path,
+        });
+        let body = format!("<!-- fullfold-quiet-version {header} -->\n\n{content}");
+        atomic_write(&dir.join(&file), body.as_bytes())?;
+        prune_quiet_versions(&dir);
+        if let Some(doc) = item.quiet_doc.as_mut() {
+            doc.last_rev = rev.to_string();
+            doc.last_synced_at = synced_at;
+        }
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, located.trashed)?;
+        self.finish_mutation(was_dirty)?;
+        Ok(QuietVersion {
+            file,
+            rev: rev.to_string(),
+            synced_at,
+            bytes: body.len() as u64,
+            doc: doc_path.to_string(),
+        })
+    }
+
+    fn quiet_versions(&self, id: &ItemId) -> Result<Vec<QuietVersion>> {
+        let located = self.locate(id)?;
+        let dir = located.dir.join("versions");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let meta = read_version_header(&path)
+                .unwrap_or_else(|| version_meta_from_name(name));
+            out.push(QuietVersion {
+                file: name.to_string(),
+                rev: meta.rev,
+                synced_at: meta.synced_at,
+                bytes,
+                doc: meta.doc,
+            });
+        }
+        out.sort_by(|a, b| {
+            b.synced_at
+                .cmp(&a.synced_at)
+                .then_with(|| b.file.cmp(&a.file))
+        });
+        Ok(out)
+    }
+
+    fn quiet_version_read(&self, id: &ItemId, file: &str) -> Result<String> {
+        if file.is_empty()
+            || file.contains('/')
+            || file.contains('\\')
+            || file.contains("..")
+            || !file.ends_with(".md")
+        {
+            return Err(CoreError::Unsupported("非法的版本文件名".to_string()));
+        }
+        let located = self.locate(id)?;
+        let path = located.dir.join("versions").join(file);
+        let bytes = fs::read(&path)?;
+        String::from_utf8(bytes)
+            .map_err(|_| CoreError::Corrupt("版本文件不是 UTF-8".to_string()))
     }
 
     fn import(
@@ -1210,6 +1388,7 @@ impl Fullfold {
             failed_images_dismissed: false,
             deleted_at: None,
             exif: None,
+            quiet_doc: None,
         };
 
         let mut moved = false;
@@ -1382,6 +1561,7 @@ impl Fullfold {
                 .as_ref()
                 .map(crate::model::ItemExif::from_api)
                 .filter(|exif| !exif.is_empty()),
+            quiet_doc: None,
         };
 
         let mut moved = false;
@@ -1687,6 +1867,7 @@ impl Fullfold {
                 failed_images_dismissed: false,
                 deleted_at: None,
                 exif: None,
+                quiet_doc: None,
             };
 
             atomic_write(
@@ -1922,8 +2103,106 @@ fn set_mtime(path: &Path, mtime_ms: i64) {
 
 /// 条目原件：优先 `files/original.*`，找不到再回退为 `files/` 下第一个文件
 /// （跳过历史视频条目的 `files/poster.jpg`）。
-fn original_file(item_dir: &Path) -> Option<PathBuf> {
-    let mut first_file = None;
+/// 每个条目最多保留的待推批注数；只有 Quiet 长期不可用才可能触顶。
+const QUIET_PENDING_MAX: usize = 500;
+/// 每个条目最多保留的 Quiet 版本快照数。
+const QUIET_VERSIONS_MAX: usize = 30;
+/// 每个条目 Quiet 版本目录的总字节上限；超出时继续删最旧的。
+const QUIET_VERSIONS_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 版本目录只增可控：按文件名（时间戳前缀）保留最新的，超出条数或总字节上限的删掉。
+fn prune_quiet_versions(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(String, u64, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("md"))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let size = entry.metadata().ok()?.len();
+            Some((name, size, entry.path()))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut total = 0u64;
+    let mut kept = 0usize;
+    for (_, size, path) in files {
+        kept += 1;
+        if kept > QUIET_VERSIONS_MAX || total.saturating_add(size) > QUIET_VERSIONS_MAX_BYTES {
+            let _ = fs::remove_file(&path);
+        } else {
+            total = total.saturating_add(size);
+        }
+    }
+}
+
+/// Quiet 版本快照文件名：毫秒时间戳零填充，字典序即时间序。
+fn quiet_version_file_name(synced_at: i64, rev: &str) -> String {
+    let short: String = rev
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    let stamp = synced_at.max(0);
+    if short.is_empty() {
+        format!("{stamp:013}-version.md")
+    } else {
+        format!("{stamp:013}-{short}.md")
+    }
+}
+
+struct VersionMeta {
+    rev: String,
+    synced_at: i64,
+    doc: String,
+}
+
+/// 只读版本文件首行的元信息注释；损坏或缺失时返回 None（列表仍有文件名兜底）。
+fn read_version_header(path: &Path) -> Option<VersionMeta> {
+    use std::io::BufRead;
+    let file = fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(std::io::Read::take(file, 2048));
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let json = line
+        .trim()
+        .strip_prefix("<!-- fullfold-quiet-version ")?
+        .strip_suffix(" -->")?;
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    Some(VersionMeta {
+        rev: value
+            .get("rev")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        synced_at: value
+            .get("synced_at")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        doc: value
+            .get("doc")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+fn version_meta_from_name(name: &str) -> VersionMeta {
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    let (stamp, rev) = stem.split_once('-').unwrap_or((stem, ""));
+    VersionMeta {
+        rev: if rev == "version" {
+            String::new()
+        } else {
+            rev.to_string()
+        },
+        synced_at: stamp.parse::<i64>().unwrap_or(0),
+        doc: String::new(),
+    }
+}
+
+fn original_file(item_dir: &Path) -> Option<PathBuf> {    let mut first_file = None;
     for entry in fs::read_dir(item_dir.join("files")).ok()?.flatten() {
         let path = entry.path();
         if !path.is_file() {
