@@ -7,6 +7,9 @@ import { blobToDataUrl } from './imageFetch';
 
 const SITE_ICON_SIZE = 64;
 const SITE_ICON_FETCH_TIMEOUT_MS = 8_000;
+/** 页面可声明任意数量 icon：尝试链去重后最多 5 个候选、总时限 10s，避免拖慢保存。 */
+const SITE_ICON_MAX_CANDIDATES = 5;
+const SITE_ICON_CHAIN_TIMEOUT_MS = 10_000;
 /** 上传图标的上限：base64 data URL 与原始 PNG 都不得超过 256KB。 */
 export const SITE_ICON_MAX_BYTES = 256 * 1024;
 
@@ -22,6 +25,7 @@ export interface SiteIconDeps {
   decode?: (blob: Blob) => Promise<SiteIconBitmap>;
   encode?: (bitmap: SiteIconBitmap) => Promise<Blob | null>;
   toDataUrl?: (blob: Blob) => Promise<string>;
+  now?: () => number;
 }
 
 async function defaultDecodeIcon(blob: Blob): Promise<SiteIconBitmap> {
@@ -55,6 +59,7 @@ async function defaultEncodeIcon(bitmap: SiteIconBitmap): Promise<Blob | null> {
 export async function captureSiteIcon(
   favIconUrl: string | null | undefined,
   deps: SiteIconDeps = {},
+  credentials: RequestCredentials = 'include',
 ): Promise<string | null> {
   const url = (favIconUrl ?? '').trim();
   if (!url || !/^(https?:|data:image\/)/i.test(url)) return null;
@@ -68,7 +73,7 @@ export async function captureSiteIcon(
   const timer = setTimeout(() => controller.abort(), SITE_ICON_FETCH_TIMEOUT_MS);
   let bitmap: SiteIconBitmap | null = null;
   try {
-    const res = await doFetch(url, { credentials: 'include', signal: controller.signal });
+    const res = await doFetch(url, { credentials, signal: controller.signal });
     if (!res.ok) return null;
     const blob = await res.blob();
     if (blob.size === 0 || blob.size > SITE_ICON_MAX_BYTES) return null;
@@ -140,17 +145,38 @@ export function defaultSiteIconUrl(pageUrl: string): string | null {
 /**
  * 依次尝试候选图标，第一个成功转成 64×64 PNG 的胜出。
  * 典型顺序：页面声明的 icon → 浏览器 favIconUrl → 站点根 /favicon.ico。
+ * 页面可控的跨源候选不带 Cookie 请求；同源候选与根兜底保持 include。
  */
 export async function captureBestSiteIcon(
   candidates: Array<string | null | undefined>,
   deps: SiteIconDeps = {},
+  pageUrl?: string | null,
 ): Promise<string | null> {
+  const now = deps.now ?? Date.now;
+  const startedAt = now();
+  let pageOrigin: string | null = null;
+  try {
+    pageOrigin = pageUrl ? new URL(pageUrl).origin : null;
+  } catch {
+    pageOrigin = null;
+  }
+  const credentialsFor = (url: string): RequestCredentials => {
+    try {
+      return pageOrigin !== null && new URL(url).origin === pageOrigin ? 'include' : 'omit';
+    } catch {
+      return 'omit';
+    }
+  };
   const seen = new Set<string>();
+  let tried = 0;
   for (const raw of candidates) {
     const url = (raw ?? '').trim();
     if (!url || seen.has(url)) continue;
     seen.add(url);
-    const icon = await captureSiteIcon(url, deps);
+    if (tried >= SITE_ICON_MAX_CANDIDATES) break;
+    if (tried > 0 && now() - startedAt >= SITE_ICON_CHAIN_TIMEOUT_MS) break;
+    tried += 1;
+    const icon = await captureSiteIcon(url, deps, credentialsFor(url));
     if (icon) return icon;
   }
   return null;

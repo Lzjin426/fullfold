@@ -296,11 +296,12 @@ async function sendExtractedArticle(
 ): Promise<{ report: CaptureReport; imagesSent: number } | null> {
   const tabId = tab.id ?? null;
   // 站点图标：页面声明的 icon → 浏览器 favIconUrl → 站点根兜底；失败不影响保存。
-  const siteIcon = await captureBestSiteIcon([
-    ...(page.iconCandidates ?? []),
-    tab.favIconUrl,
-    defaultSiteIconUrl(page.url || tab.url || ''),
-  ]);
+  const siteUrl = page.url || tab.url || '';
+  const siteIcon = await captureBestSiteIcon(
+    [...(page.iconCandidates ?? []), tab.favIconUrl, defaultSiteIconUrl(siteUrl)],
+    {},
+    siteUrl,
+  );
   const rawPayload = buildExtractedArticlePayload(article, page, tab, { siteIcon });
   await showSaving(`正在本地化 ${rawPayload.images.length} 张配图与快照…`, tabId);
   const { payload } = await enrichPayloadWithImageBytes(rawPayload, rawPayload.source.url);

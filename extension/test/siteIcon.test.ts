@@ -91,6 +91,8 @@ describe('站点图标候选（通用采集，不按站点适配）', () => {
       <link rel="shortcut icon" href="favicon.ico">
       <link rel="stylesheet" href="/style.css">
       <link rel="icon" href="https://cdn.example.com/icon.png">
+      <link rel="icon" href="https://www.example.com/favicon-32.png">
+      <link rel="apple-touch-icon" href="https://www.example.com/apple-touch-icon.png">
     `);
     expect(collectIconCandidates(doc, 'https://www.example.com/post/1')).toEqual([
       'https://www.example.com/apple-touch-icon.png',
@@ -130,5 +132,73 @@ describe('站点图标候选（通用采集，不按站点适配）', () => {
     );
     expect(tried).toEqual(['https://a.example/favicon.ico', 'https://b.example/favicon.ico']);
     expect(icon).toContain('data:image/png;base64,');
+  });
+
+  it('去重后最多尝试 5 个候选', async () => {
+    const tried: string[] = [];
+    const candidates = [
+      'https://example.com/icon-0.png',
+      'https://example.com/icon-0.png',
+      ...Array.from({ length: 7 }, (_, i) => `https://example.com/icon-${i + 1}.png`),
+    ];
+    const icon = await captureBestSiteIcon(candidates, {
+      fetch: async (url) => {
+        tried.push(String(url));
+        return new Response('nope', { status: 404 });
+      },
+    });
+    expect(icon).toBeNull();
+    expect(tried).toEqual([
+      'https://example.com/icon-0.png',
+      'https://example.com/icon-1.png',
+      'https://example.com/icon-2.png',
+      'https://example.com/icon-3.png',
+      'https://example.com/icon-4.png',
+    ]);
+  });
+
+  it('开始下一个候选前总时限超过 10s 就不再尝试', async () => {
+    let clock = 0;
+    const tried: string[] = [];
+    const icon = await captureBestSiteIcon(
+      ['https://example.com/a.ico', 'https://example.com/b.ico', 'https://example.com/c.ico'],
+      {
+        now: () => clock,
+        fetch: async (url) => {
+          tried.push(String(url));
+          clock += 6_000;
+          return new Response('nope', { status: 404 });
+        },
+      },
+    );
+    expect(icon).toBeNull();
+    expect(tried).toEqual(['https://example.com/a.ico', 'https://example.com/b.ico']);
+  });
+
+  it('同源候选带凭据，跨源候选（含第三方 favIconUrl）不带凭据', async () => {
+    const pageUrl = 'https://www.example.com/post/1';
+    const seen: Array<{ url: string; credentials: RequestCredentials | undefined }> = [];
+    const icon = await captureBestSiteIcon(
+      [
+        'https://www.example.com/page-icon.png',
+        'https://cdn.example.com/icon.png',
+        'https://favicons.thirdparty.example/x.ico',
+        defaultSiteIconUrl(pageUrl),
+      ],
+      {
+        fetch: async (url, init) => {
+          seen.push({ url: String(url), credentials: init?.credentials });
+          return new Response('nope', { status: 404 });
+        },
+      },
+      pageUrl,
+    );
+    expect(icon).toBeNull();
+    expect(seen).toEqual([
+      { url: 'https://www.example.com/page-icon.png', credentials: 'include' },
+      { url: 'https://cdn.example.com/icon.png', credentials: 'omit' },
+      { url: 'https://favicons.thirdparty.example/x.ico', credentials: 'omit' },
+      { url: 'https://www.example.com/favicon.ico', credentials: 'include' },
+    ]);
   });
 });

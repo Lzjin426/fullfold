@@ -1349,11 +1349,12 @@ async function sendExtractedArticle(
   options: { deferSuccess?: boolean } = {},
 ): Promise<{ report: CaptureReport; imagesSent: number; overflow: string } | null> {
   // 站点图标：页面声明的 icon → 浏览器 favIconUrl → 站点根兜底；失败不影响保存。
-  const siteIcon = await captureBestSiteIcon([
-    ...(page.iconCandidates ?? []),
-    tab.favIconUrl,
-    defaultSiteIconUrl(page.url || tab.url || ''),
-  ]);
+  const siteUrl = page.url || tab.url || '';
+  const siteIcon = await captureBestSiteIcon(
+    [...(page.iconCandidates ?? []), tab.favIconUrl, defaultSiteIconUrl(siteUrl)],
+    {},
+    siteUrl,
+  );
   const rawPayload = buildExtractedArticlePayload(article, page, tab, {
     ...currentCaptureOptions(),
     siteIcon,
