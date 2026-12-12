@@ -49,8 +49,7 @@ pub enum ItemKind {
     Image,
     /// 文章。
     Article,
-    /// 历史版本写入的本地视频条目；视频功能已移除，仅为兼容旧图库保留解析，
-    /// 不会出现在列表、计数或查询结果中。
+    /// 视频剪藏：网页视频只存封面与元数据，手动下载后才可离线播放；归入剪藏空间。
     Video,
 }
 
@@ -81,7 +80,7 @@ pub enum ScopeFilter {
     /// 图库：图片素材（`kind == Image`）。
     #[default]
     Gallery,
-    /// 网页剪藏：全部网页文章（`kind == Article`）。
+    /// 网页剪藏：网页文章与视频剪藏（`kind == Article | Video`）。
     Clips,
 }
 
@@ -201,14 +200,18 @@ pub struct ItemSummary {
     pub excerpt: Option<String>,
     /// 预计阅读分钟数；图片为 0。
     pub reading_min: u32,
-    /// 历史视频条目的时长（毫秒）；视频功能已移除，此字段仅为兼容旧条目保留，其它条目为 0。
+    /// 视频时长（毫秒）；非视频条目为 0。
     pub duration_ms: u64,
     /// 是否已读。
     pub read: bool,
     /// 划词高亮条数。
     pub highlight_count: usize,
-    /// 文章是否有本地封面图。
+    /// 文章是否有本地封面图；视频为是否有本地封面帧。
     pub has_cover: bool,
+    /// 视频剪藏来源平台（`x` / `weibo` / `xiaohongshu` 等）；非视频为 `None`。
+    pub platform: Option<String>,
+    /// 视频是否已下载可离线播放。
+    pub video_ready: bool,
     /// 站点图标绝对路径；没有采集到或文件已缺失时为 `None`。
     pub site_icon: Option<PathBuf>,
 }
@@ -271,9 +274,9 @@ pub struct Item {
     pub excerpt: Option<String>,
     /// 预计阅读分钟数；图片为 0。
     pub reading_min: u32,
-    /// 历史视频条目的时长（毫秒）；视频功能已移除，此字段仅为兼容旧条目保留，其它条目为 0。
+    /// 视频时长（毫秒）；非视频条目为 0。
     pub duration_ms: u64,
-    /// 文章封面相对路径，例如 `files/cover.jpg`。
+    /// 文章封面相对路径，例如 `files/cover.jpg`；视频为封面帧。
     pub cover: Option<String>,
     /// 文章内联图片的本地路径与像素尺寸，供阅读器预留版位。
     pub inline_images: Vec<InlineImage>,
@@ -701,6 +704,36 @@ pub trait Backend {
         payload: &CapturePayload,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport>;
+    /// 秒存视频剪藏：只写封面与元数据，绝不触发视频下载。
+    /// 同来源 URL 已有视频条目时不重复入库，返回其 ID（`duplicate = true`）。
+    fn save_video_clipping(
+        &self,
+        request: &crate::video::VideoClippingRequest,
+    ) -> std::result::Result<crate::video::VideoIntakeOutcome, crate::video::VideoError> {
+        let _ = request;
+        Err(crate::video::VideoError::Unsupported(
+            "当前后端不支持视频剪藏".to_string(),
+        ))
+    }
+    /// 手动下载单条视频（需要已安装引擎），完成后原地升级为可离线播放。
+    fn download_video(
+        &self,
+        id: &ItemId,
+        tools: &crate::video::VideoToolset,
+        options: &crate::video::VideoDownloadOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(crate::video::VideoDownloadEvent),
+    ) -> std::result::Result<crate::video::VideoDownloadSummary, crate::video::VideoError> {
+        let _ = (id, tools, options, cancel, progress);
+        Err(crate::video::VideoError::Unsupported(
+            "当前后端不支持视频下载".to_string(),
+        ))
+    }
+    /// 读取视频剪藏的可播放状态所需信息（长度 / 尺寸 / 已下载字节）。
+    fn video_state(&self, id: &ItemId) -> Result<crate::video::VideoState> {
+        let _ = id;
+        Err(CoreError::Unsupported("当前后端不支持视频".to_string()))
+    }
     /// 读取文章正文路径与纯文本。
     fn article(&self, id: &ItemId) -> Result<ArticleDoc>;
     /// 导出 Quiet DocxXML 与资源清单。

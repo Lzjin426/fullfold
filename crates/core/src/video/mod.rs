@@ -1,0 +1,579 @@
+//! 视频剪藏：平台识别、秒存入库（封面 + 元数据）与手动下载升级（单条、不追更）。
+//!
+//! 合规护栏：下载只能由用户手动单条触发；检测到 DRM / 会员内容明确拒绝；
+//! 下载失败退避重试；抓到的内容仅限个人归档，不得再分发。
+
+mod download;
+mod extras;
+mod manifest;
+mod probe;
+
+pub use download::{VideoDownloadEvent, VideoPhase};
+pub use extras::{
+    engine_preview, ensure_engine, is_installed, EngineInstallEvent, EngineInstallOptions,
+    EnginePreview, EngineTool,
+};
+pub use manifest::EngineArtifact;
+pub use probe::{probe_url, VideoProbe};
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::ItemId;
+use crate::backend::Fullfold;
+use crate::model::{ItemJson, read_item_json, write_item_json};
+use crate::util::{atomic_write, hex_lower, item_dir, move_dir, ms_to_rfc3339, new_id, now_ms, rfc3339_to_ms, STAGING_DIR};
+use crate::{article, capture};
+use sha2::{Digest, Sha256};
+
+/// 视频剪藏请求：字段与本地桥 `POST /v1/capture/video` 的 JSON 载荷一致。
+///
+/// 桌面粘贴链接入口在入库前会用元数据探测补全 `title` / `poster` / `duration_ms`，
+/// 桥载荷则由扩展直接提供这些字段（扩展拿不到时长时留空）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VideoClippingRequest {
+    /// 来源页面 URL。
+    pub page_url: String,
+    /// 扩展抓到的媒体直链；为空时下载回退到来源页。
+    #[serde(default)]
+    pub media_url: Option<String>,
+    /// 标题；为空时用「未命名视频」。
+    #[serde(default)]
+    pub title: String,
+    /// 封面地址：`http(s)` URL 或 `data:` 内联图片。
+    #[serde(default)]
+    pub poster: Option<String>,
+    /// 来源平台标识：`x` / `weibo` / `xiaohongshu` 等；为空时按 URL 推断。
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// 抓取时间（RFC3339，可空；仅作记录，目录归档时间仍以入库时刻为准）。
+    #[serde(default)]
+    pub captured_at: Option<String>,
+    /// 时长（毫秒），桌面探测入口填入；桥载荷可为空。
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
+/// 秒存结果。
+#[derive(Debug, Clone)]
+pub struct VideoIntakeOutcome {
+    /// 条目 ID；重复时返回已有条目的 ID。
+    pub id: ItemId,
+    /// 是否命中同来源的视频剪藏。
+    pub duplicate: bool,
+}
+
+/// 视频条目状态（供界面显示「可播放 / 可下载」）。
+#[derive(Debug, Clone, Default)]
+pub struct VideoState {
+    /// 是否已下载可离线播放。
+    pub ready: bool,
+    /// 播放文件绝对路径（已下载时）。
+    pub file: Option<PathBuf>,
+    /// 已下载字节数；秒存条目为 0。
+    pub bytes: u64,
+}
+
+/// yt-dlp 与 ffmpeg 的安装路径。
+#[derive(Debug, Clone)]
+pub struct VideoToolset {
+    /// yt-dlp 可执行文件绝对路径。
+    pub yt_dlp: PathBuf,
+    /// ffmpeg 可执行文件绝对路径。
+    pub ffmpeg: PathBuf,
+}
+
+/// 单条手动下载选项。
+#[derive(Debug, Clone, Default)]
+pub struct VideoDownloadOptions {
+    /// 一次性 Cookie 请求头（如 `name=value; name2=value2`）。
+    /// 只在本次进程内传给 yt-dlp，绝不落盘。
+    pub cookie_header: Option<String>,
+}
+
+/// 下载完成摘要。
+#[derive(Debug, Clone)]
+pub struct VideoDownloadSummary {
+    /// 是否本来就已可播放（未重复下载）。
+    pub already_ready: bool,
+    /// 文件字节数。
+    pub bytes: u64,
+    /// 文件 SHA-256（小写十六进制）。
+    pub sha256: String,
+    /// 时长（毫秒）。
+    pub duration_ms: u64,
+    /// 宽。
+    pub width: u32,
+    /// 高。
+    pub height: u32,
+    /// 播放文件绝对路径。
+    pub path: PathBuf,
+}
+
+/// 视频业务错误：界面按类型给出不同提示与重试入口。
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum VideoError {
+    /// 引擎尚未安装或不可用。
+    #[error("视频引擎未安装：{0}")]
+    EngineMissing(String),
+    /// 需要登录、会员或授权（VIP / 私有内容）。
+    #[error("需要登录或会员：{0}")]
+    LoginRequired(String),
+    /// 内容受 DRM 保护，明确拒绝。
+    #[error("受 DRM 保护，已拒绝：{0}")]
+    DrmProtected(String),
+    /// 地区限制。
+    #[error("地区受限：{0}")]
+    RegionBlocked(String),
+    /// 当前不支持的内容（直播、非视频页等）。
+    #[error("不支持：{0}")]
+    Unsupported(String),
+    /// 网络失败。
+    #[error("网络失败：{0}")]
+    Network(String),
+    /// 用户取消。
+    #[error("已取消下载")]
+    Cancelled,
+    /// 其它失败。
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<crate::api::CoreError> for VideoError {
+    fn from(error: crate::api::CoreError) -> Self {
+        VideoError::Other(error.to_string())
+    }
+}
+
+/// 按 URL 推断来源平台标识。
+pub fn detect_platform(url: &str) -> Option<String> {
+    let host = url::Url::parse(url.trim()).ok()?.host_str()?.to_ascii_lowercase();
+    let platform = if host == "x.com"
+        || host.ends_with(".x.com")
+        || host == "twitter.com"
+        || host.ends_with(".twitter.com")
+        || host == "t.co"
+    {
+        "x"
+    } else if host == "weibo.com"
+        || host.ends_with(".weibo.com")
+        || host == "weibo.cn"
+        || host.ends_with(".weibo.cn")
+    {
+        "weibo"
+    } else if host == "xiaohongshu.com"
+        || host.ends_with(".xiaohongshu.com")
+        || host == "xhslink.com"
+        || host.ends_with(".xhslink.com")
+    {
+        "xiaohongshu"
+    } else {
+        return None;
+    };
+    Some(platform.to_string())
+}
+
+impl Fullfold {
+    /// 秒存视频剪藏：只写封面与元数据，不触发视频下载；同来源 URL 不重复入库。
+    pub(crate) fn store_video_clipping(
+        &self,
+        request: &VideoClippingRequest,
+    ) -> std::result::Result<VideoIntakeOutcome, VideoError> {
+        let page_url = request.page_url.trim();
+        if page_url.is_empty() || url::Url::parse(page_url).is_err() {
+            return Err(VideoError::Unsupported("缺少合法的视频链接".to_string()));
+        }
+        let source_url_norm = article::normalize_url(Some(page_url));
+        if let Some(existing) = self.db()?.find_video_duplicate(&source_url_norm)? {
+            return Ok(VideoIntakeOutcome {
+                id: existing,
+                duplicate: true,
+            });
+        }
+
+        let title = {
+            let title = request.title.trim();
+            if title.is_empty() {
+                "未命名视频".to_string()
+            } else {
+                title.to_string()
+            }
+        };
+        let platform = request
+            .platform
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| detect_platform(page_url));
+        let media_url = request
+            .media_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+
+        // 封面尽力而为：抓不到也照常入库，卡片先显示占位。
+        let poster = request
+            .poster
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(|raw| fetch_poster(raw, page_url).ok());
+
+        let added_at = request
+            .captured_at
+            .as_deref()
+            .and_then(rfc3339_to_ms)
+            .unwrap_or_else(now_ms);
+        let id = new_id("cap");
+        let staging = self.meta_path().join(STAGING_DIR).join(&id);
+        let final_dir = item_dir(self.root(), added_at, &id);
+        let (cover, width, height, palette) = match &poster {
+            Some(poster) => (
+                Some(format!("files/poster.{}", poster.ext)),
+                poster.width,
+                poster.height,
+                poster.palette.clone(),
+            ),
+            None => (None, 0, 0, Vec::new()),
+        };
+        let item = ItemJson {
+            schema_version: crate::model::VIDEO_ITEM_SCHEMA_VERSION,
+            id: id.clone(),
+            title,
+            note: String::new(),
+            tags: Vec::new(),
+            folders: Vec::new(),
+            favorite: false,
+            kind: crate::api::ItemKind::Video,
+            status: crate::api::ItemStatus::Inbox,
+            added_at: ms_to_rfc3339(added_at),
+            original_filename: "video.mp4".to_string(),
+            ext: "mp4".to_string(),
+            bytes: 0,
+            width,
+            height,
+            sha256: String::new(),
+            palette,
+            source_path: None,
+            source_url: Some(page_url.to_string()),
+            author: None,
+            published_at: None,
+            excerpt: None,
+            reading_min: 0,
+            duration_ms: request.duration_ms.unwrap_or(0),
+            platform,
+            media_url,
+            video_file: None,
+            cover,
+            inline_images: Vec::new(),
+            site_icon: None,
+            render: None,
+            read: false,
+            read_progress: 0.0,
+            highlights: Vec::new(),
+            failed_images: Vec::new(),
+            failed_images_dismissed: false,
+            deleted_at: None,
+            exif: None,
+        };
+
+        // 联网取封面已在上面完成；从这里开始才进入图库写锁，写盘 + 索引一并串行。
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        let mut moved = false;
+        let result = (|| -> crate::api::Result<()> {
+            std::fs::create_dir_all(staging.join("files"))?;
+            if let Some(poster) = &poster {
+                atomic_write(
+                    &staging.join("files").join(format!("poster.{}", poster.ext)),
+                    &poster.bytes,
+                )?;
+            }
+            write_item_json(&staging, &item)?;
+            if let Some(parent) = final_dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            if final_dir.exists() {
+                return Err(crate::api::CoreError::Locked(format!(
+                    "条目目录已存在：{}",
+                    final_dir.display()
+                )));
+            }
+            move_dir(&staging, &final_dir)?;
+            moved = true;
+            self.db()?.upsert(&item, false, None)?;
+            Ok(())
+        })();
+
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
+            if moved {
+                let _ = std::fs::remove_dir_all(&final_dir);
+            }
+        }
+        let _ = self.finish_mutation(was_dirty);
+        result?;
+        Ok(VideoIntakeOutcome {
+            id,
+            duplicate: false,
+        })
+    }
+
+    /// 读取视频条目的可播放状态。
+    pub(crate) fn video_state_of(&self, id: &ItemId) -> crate::api::Result<VideoState> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        if item.kind != crate::api::ItemKind::Video {
+            return Err(crate::api::CoreError::Unsupported(format!(
+                "条目 {id} 不是视频"
+            )));
+        }
+        let file = item
+            .video_file
+            .as_deref()
+            .map(|relative| located.dir.join(relative))
+            .filter(|path| path.is_file());
+        Ok(VideoState {
+            ready: file.is_some(),
+            file,
+            bytes: item.bytes,
+        })
+    }
+
+    /// 手动下载单条视频：探测元数据 → yt-dlp 下载 → ffmpeg remux faststart →
+    /// 原子落盘并原地升级条目。失败保留卡片，可再次触发重试。
+    pub(crate) fn download_video_file(
+        &self,
+        id: &ItemId,
+        tools: &VideoToolset,
+        options: &VideoDownloadOptions,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(VideoDownloadEvent),
+    ) -> std::result::Result<VideoDownloadSummary, VideoError> {
+        let located = self.locate(id)?;
+        if located.trashed {
+            return Err(VideoError::Other("条目在回收站，先恢复再下载".to_string()));
+        }
+        let mut item = read_item_json(&located.dir)?;
+        if item.kind != crate::api::ItemKind::Video {
+            return Err(VideoError::Unsupported(format!("条目 {id} 不是视频")));
+        }
+        if !tools.yt_dlp.is_file() {
+            return Err(VideoError::EngineMissing(format!(
+                "缺少 yt-dlp：{}",
+                tools.yt_dlp.display()
+            )));
+        }
+        if !tools.ffmpeg.is_file() {
+            return Err(VideoError::EngineMissing(format!(
+                "缺少 ffmpeg：{}",
+                tools.ffmpeg.display()
+            )));
+        }
+        if let Some(relative) = &item.video_file {
+            let path = located.dir.join(relative);
+            if path.is_file() {
+                return Ok(VideoDownloadSummary {
+                    already_ready: true,
+                    bytes: item.bytes,
+                    sha256: item.sha256.clone(),
+                    duration_ms: item.duration_ms,
+                    width: item.width,
+                    height: item.height,
+                    path,
+                });
+            }
+        }
+
+        let page_url = item
+            .source_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| VideoError::Unsupported("条目缺少来源链接".to_string()))?;
+        let target_url = item
+            .media_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&page_url)
+            .to_string();
+
+        // 同一条目同时只允许一个下载：哨兵文件防并发，崩溃遗留超过两小时自动失效。
+        let lock_path = located.dir.join("files").join(".download.lock");
+        acquire_download_lock(&lock_path)?;
+        let _guard = DownloadLockGuard {
+            path: lock_path.clone(),
+        };
+
+        let files_dir = located.dir.join("files");
+        let workdir = files_dir.join(".video-dl");
+        let _ = std::fs::remove_dir_all(&workdir);
+
+        let result = (|| -> std::result::Result<VideoDownloadSummary, VideoError> {
+            // 下载前先探测元数据：校验可用性（登录 / 地区 / DRM / 直播）并拿到体量与时长。
+            let probe = probe_url(tools, &page_url, options.cookie_header.as_deref())?;
+            if probe.is_live {
+                return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
+            }
+            let downloaded = download::download_media(
+                tools,
+                &target_url,
+                &workdir,
+                options.cookie_header.as_deref(),
+                cancel,
+                progress,
+            )?;
+            let final_path = files_dir.join("original.mp4");
+            let part = files_dir.join("original.mp4.part");
+            let _ = std::fs::remove_file(&part);
+            std::fs::rename(&downloaded.path, &part).map_err(|error| {
+                VideoError::Other(format!("移动下载文件失败：{error}"))
+            })?;
+            // 原子落盘：同卷 rename 覆盖不存在的目标；先写 .part 再改名为正式文件。
+            let _ = std::fs::remove_file(&final_path);
+            std::fs::rename(&part, &final_path)
+                .map_err(|error| VideoError::Other(format!("落盘失败：{error}")))?;
+
+            let (bytes, sha256) = sha256_file(&final_path)?;
+            let duration_ms = if probe.duration_ms > 0 {
+                probe.duration_ms
+            } else {
+                item.duration_ms
+            };
+            let width = if probe.width > 0 { probe.width } else { item.width };
+            let height = if probe.height > 0 { probe.height } else { item.height };
+
+            item.schema_version = crate::model::VIDEO_ITEM_SCHEMA_VERSION.max(item.schema_version);
+            item.bytes = bytes;
+            item.sha256 = sha256.clone();
+            item.ext = "mp4".to_string();
+            item.video_file = Some("files/original.mp4".to_string());
+            item.duration_ms = duration_ms;
+            if width > 0 {
+                item.width = width;
+            }
+            if height > 0 {
+                item.height = height;
+            }
+            let _guard = self.write_guard()?;
+            let was_dirty = self.mark_dirty()?;
+            write_item_json(&located.dir, &item)?;
+            self.db()?.update_fields(&item, false)?;
+            self.finish_mutation(was_dirty)?;
+
+            Ok(VideoDownloadSummary {
+                already_ready: false,
+                bytes,
+                sha256,
+                duration_ms,
+                width,
+                height,
+                path: final_path,
+            })
+        })();
+
+        let _ = std::fs::remove_dir_all(&workdir);
+        result
+    }
+}
+
+/// 抓封面：`data:` 内联图就地解码，`http(s)` 带来源页 Referer 下载。
+fn fetch_poster(raw: &str, page_url: &str) -> std::result::Result<capture::DownloadedImage, String> {
+    if raw.starts_with("data:") {
+        return capture::decode_inline_base64(raw);
+    }
+    let referer = capture::effective_referer(raw, Some(page_url));
+    capture::download_image(raw, referer.as_deref())
+}
+
+/// 流式计算文件 SHA-256 与字节数。
+fn sha256_file(path: &std::path::Path) -> std::result::Result<(u64, String), VideoError> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| VideoError::Other(format!("读取视频文件失败：{error}")))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut bytes = 0u64;
+    loop {
+        let read = file
+            .read(&mut buf)
+            .map_err(|error| VideoError::Other(format!("读取视频文件失败：{error}")))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+        bytes += read as u64;
+    }
+    Ok((bytes, hex_lower(&hasher.finalize())))
+}
+
+/// 下载哨兵：已存在且不超过两小时视为正在下载；超时视为崩溃遗留直接接管。
+fn acquire_download_lock(path: &std::path::Path) -> std::result::Result<(), VideoError> {
+    use std::time::Duration;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        let stale = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .map(|elapsed| elapsed > Duration::from_secs(2 * 60 * 60))
+            .unwrap_or(true);
+        if !stale {
+            return Err(VideoError::Other("该视频正在下载".to_string()));
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(|_| ())
+        .map_err(|error| VideoError::Other(format!("创建下载哨兵失败：{error}")))
+}
+
+struct DownloadLockGuard {
+    path: PathBuf,
+}
+
+impl Drop for DownloadLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_platform;
+
+    #[test]
+    fn platform_detection_covers_frozen_targets() {
+        assert_eq!(
+            detect_platform("https://x.com/user/status/123").as_deref(),
+            Some("x")
+        );
+        assert_eq!(
+            detect_platform("https://twitter.com/user/status/123").as_deref(),
+            Some("x")
+        );
+        assert_eq!(
+            detect_platform("https://m.weibo.cn/detail/4890000000000000").as_deref(),
+            Some("weibo")
+        );
+        assert_eq!(
+            detect_platform("https://www.weibo.com/tv/show/1034:123").as_deref(),
+            Some("weibo")
+        );
+        assert_eq!(
+            detect_platform("https://www.xiaohongshu.com/explore/abc").as_deref(),
+            Some("xiaohongshu")
+        );
+        assert_eq!(detect_platform("https://example.com/page"), None);
+        assert_eq!(detect_platform("https://eviltwitter.com/x"), None);
+        assert_eq!(detect_platform("not a url"), None);
+    }
+}

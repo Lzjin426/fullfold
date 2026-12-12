@@ -106,13 +106,18 @@ impl Fullfold {
         &self.root
     }
 
-    fn db(&self) -> Result<MutexGuard<'_, Index>> {
+    /// 元数据目录（`.fullfold/`）；video 模块的暂存目录也在这里。
+    pub(crate) fn meta_path(&self) -> &Path {
+        &self.meta_dir
+    }
+
+    pub(crate) fn db(&self) -> Result<MutexGuard<'_, Index>> {
         self.index
             .lock()
             .map_err(|_| CoreError::Locked("索引锁被污染".to_string()))
     }
 
-    fn write_guard(&self) -> Result<MutexGuard<'_, ()>> {
+    pub(crate) fn write_guard(&self) -> Result<MutexGuard<'_, ()>> {
         self.write_lock
             .lock()
             .map_err(|_| CoreError::Locked("写锁被污染".to_string()))
@@ -130,7 +135,7 @@ impl Fullfold {
             .map_err(|_| CoreError::Locked("库元数据锁被污染".to_string()))
     }
 
-    fn locate(&self, id: &str) -> Result<Located> {
+    pub(crate) fn locate(&self, id: &str) -> Result<Located> {
         let row = self
             .db()?
             .row(id)?
@@ -168,7 +173,7 @@ impl Fullfold {
     /// 改动真相源前先标记索引为「重建中」；返回此前是否已脏。
     ///
     /// 中途崩溃则下次打开自动重建；本来已脏时不擅自清掉标记。
-    fn mark_dirty(&self) -> Result<bool> {
+    pub(crate) fn mark_dirty(&self) -> Result<bool> {
         let db = self.db()?;
         let was_dirty = db.is_dirty()?;
         db.set_dirty(true)?;
@@ -179,7 +184,7 @@ impl Fullfold {
         self.db()?.set_dirty(false)
     }
 
-    fn finish_mutation(&self, was_dirty: bool) -> Result<()> {
+    pub(crate) fn finish_mutation(&self, was_dirty: bool) -> Result<()> {
         if was_dirty { Ok(()) } else { self.mark_clean() }
     }
 
@@ -210,10 +215,10 @@ impl Fullfold {
     }
 }
 
-struct Located {
-    dir: PathBuf,
-    trashed: bool,
-    row: IndexedRow,
+pub(crate) struct Located {
+    pub dir: PathBuf,
+    pub trashed: bool,
+    pub row: IndexedRow,
 }
 
 impl Backend for Fullfold {
@@ -428,6 +433,30 @@ impl Backend for Fullfold {
         };
         let _ = self.finish_mutation(was_dirty);
         result
+    }
+
+    fn save_video_clipping(
+        &self,
+        request: &crate::video::VideoClippingRequest,
+    ) -> std::result::Result<crate::video::VideoIntakeOutcome, crate::video::VideoError> {
+        // 封面下载在 store_video_clipping 内部、拿写锁之前完成，避免占锁联网。
+        self.store_video_clipping(request)
+    }
+
+    fn download_video(
+        &self,
+        id: &ItemId,
+        tools: &crate::video::VideoToolset,
+        options: &crate::video::VideoDownloadOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(crate::video::VideoDownloadEvent),
+    ) -> std::result::Result<crate::video::VideoDownloadSummary, crate::video::VideoError> {
+        // 下载线程不持写锁：先落文件，条目 JSON 与索引只在最后一步短暂持有。
+        self.download_video_file(id, tools, options, cancel, progress)
+    }
+
+    fn video_state(&self, id: &ItemId) -> Result<crate::video::VideoState> {
+        self.video_state_of(id)
     }
 
     fn article(&self, id: &ItemId) -> Result<ArticleDoc> {
@@ -944,7 +973,13 @@ impl Backend for Fullfold {
             return Err(CoreError::Corrupt(format!("条目 {id} 缺少图片")));
         };
         let mtime = mtime_ms(&display);
-        thumb::ensure(&self.root, &display, &located.row.sha256, mtime, px)
+        // 视频秒存条目的 sha256 为空，用条目 ID 兜底避免不同视频共用同一份缩略图缓存。
+        let key = if located.row.sha256.trim().is_empty() {
+            format!("vid-{id}")
+        } else {
+            located.row.sha256.clone()
+        };
+        thumb::ensure(&self.root, &display, &key, mtime, px)
     }
 
     fn preview_path(&self, id: &ItemId) -> Result<PathBuf> {
@@ -1161,6 +1196,9 @@ impl Fullfold {
             excerpt: None,
             reading_min: 0,
             duration_ms: 0,
+            platform: None,
+            media_url: None,
+            video_file: None,
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,
@@ -1326,6 +1364,9 @@ impl Fullfold {
             excerpt: clean_option(source.excerpt.as_deref()),
             reading_min: 0,
             duration_ms: 0,
+            platform: None,
+            media_url: None,
+            video_file: None,
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,
@@ -1632,6 +1673,9 @@ impl Fullfold {
                 excerpt,
                 reading_min,
                 duration_ms: 0,
+                platform: None,
+                media_url: None,
+                video_file: None,
                 cover: cover_rel,
                 inline_images,
                 site_icon,
@@ -1975,7 +2019,23 @@ fn add_capture_dropped_url(dropped: &mut HashSet<String>, base: &str, remote: &s
 fn source_image(item_dir: &Path) -> Option<PathBuf> {
     let item = read_item_json(item_dir).ok()?;
     if item.kind == ItemKind::Video {
-        // 历史视频条目只剩封面帧可用（视频功能已移除）。
+        // 已下载的视频返回可播放原片；秒存条目与历史条目回退到封面帧。
+        if let Some(relative) = &item.video_file {
+            let path = item_dir.join(relative);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        let legacy = item_dir.join("files").join("original.mp4");
+        if legacy.is_file() {
+            return Some(legacy);
+        }
+        if let Some(cover) = &item.cover {
+            let path = item_dir.join(cover);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
         let poster = item_dir.join("files").join("poster.jpg");
         return poster.is_file().then_some(poster);
     }
@@ -1997,12 +2057,23 @@ fn source_image(item_dir: &Path) -> Option<PathBuf> {
 
 /// 展示链路取图：有条目派生 PNG（`files/render.png` 等）时优先返回它，否则回退原图。
 fn display_source(item_dir: &Path) -> Option<PathBuf> {
-    if let Ok(item) = read_item_json(item_dir)
-        && let Some(relative) = &item.render
-    {
-        let path = item_dir.join(relative);
-        if path.is_file() {
-            return Some(path);
+    if let Ok(item) = read_item_json(item_dir) {
+        if let Some(relative) = &item.render {
+            let path = item_dir.join(relative);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        if item.kind == ItemKind::Video {
+            // 卡片与灯箱统一用封面帧显示；可播放原片只走 original_path / video_file。
+            if let Some(cover) = &item.cover {
+                let path = item_dir.join(cover);
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+            let poster = item_dir.join("files").join("poster.jpg");
+            return poster.is_file().then_some(poster);
         }
     }
     source_image(item_dir)

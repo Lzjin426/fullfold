@@ -18,6 +18,7 @@ mod render;
 mod snapshot;
 mod thumb;
 mod util;
+pub mod video;
 
 pub use api::*;
 pub use article::{quiet_defuse_callout, quiet_sanitize_annotation, QuietXmlBlock};

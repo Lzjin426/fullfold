@@ -13,7 +13,7 @@ use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3
 
 /// 图片与文章条目写入的 schema 版本；保持 1，旧版本仍能读取这些条目。
 pub(crate) const ITEM_SCHEMA_VERSION: u32 = 1;
-/// 历史视频条目的 schema 版本；视频功能已移除，此上限仅为继续读取旧图库而保留。
+/// 视频剪藏条目写入的 schema 版本；旧图库的历史视频条目也是 2，字段全部可选、可直接读取。
 pub(crate) const VIDEO_ITEM_SCHEMA_VERSION: u32 = 2;
 /// 当前能读取的最高 schema 版本。
 pub(crate) const MAX_ITEM_SCHEMA_VERSION: u32 = VIDEO_ITEM_SCHEMA_VERSION;
@@ -59,9 +59,18 @@ pub(crate) struct ItemJson {
     pub excerpt: Option<String>,
     #[serde(default)]
     pub reading_min: u32,
-    /// 历史视频条目的时长（毫秒）；视频功能已移除，此字段仅为兼容旧条目保留，其它条目为 0。
+    /// 视频条目时长（毫秒）；其它条目为 0。
     #[serde(default)]
     pub duration_ms: u64,
+    /// 视频剪藏来源平台（`x` / `weibo` / `xiaohongshu` 等）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    /// 视频剪藏抓到的媒体直链（下载时优先使用）；秒存后可为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_url: Option<String>,
+    /// 视频播放文件相对路径（如 `files/original.mp4`）；下载完成后写入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_file: Option<String>,
     #[serde(default)]
     pub cover: Option<String>,
     /// 文章内联图片的本地路径与像素尺寸；旧条目没有该字段时按空表读取。

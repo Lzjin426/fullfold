@@ -161,7 +161,7 @@ fn old_item_json_without_status_and_v1_index_upgrade() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, "6");
+    assert_eq!(version, "7");
     let mut has_status = false;
     let mut has_site_icon = false;
     let mut stmt = conn.prepare("PRAGMA table_info(items)").unwrap();

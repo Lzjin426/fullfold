@@ -18,8 +18,8 @@
 - 图片按 SHA-256 去重，重复导入只计入 duplicates；导入/捕获失败不中断整批。
 - SVG/TIFF/BMP/ICO 入库保留原文件（数据真相源），另生成 `files/render.png` 派生图；缩略图与灯箱优先用派生图（`preview_path`），复制/导出/外部打开始终用 `original_path`。AVIF/HEIC 本地导入返回 `Unsupported`（“AVIF/HEIC 暂不支持，请转为 PNG/JPG 导入”）。
 - 错误统一 `CoreError`：`NotFound` / `Io` / `Unsupported` / `Corrupt` / `Locked`，界面只按这五类提示。
-- 条目 schema：图片/文章写 `schema_version = 1`，更高版本必须拒读而不是误当图片。
-- 视频功能已彻底移除：新条目不再产生视频；历史视频条目（`kind = "video"`、`schema_version = 2`）保持只读兼容——可解析、不出现在任何列表/计数中，原始文件与 `files/poster.jpg` 不删除。
+- 条目 schema：图片/文章写 `schema_version = 1`；视频剪藏写 `schema_version = 2`（字段全部可选，旧库历史视频可直接读取）；更高版本必须拒读而不是误当低版本条目。
+- 视频剪藏：`kind = "video"` 归入剪藏空间（`ScopeFilter::Clips` 同时含文章与视频；`Gallery` 仍只含图片；`None` 三种都含）。秒存只写封面（`cover`）与元数据，绝不触发视频下载；手动下载完成后写 `video_file = "files/original.mp4"` 并原地升级为可播放。下载在 `crates/core/src/video/`：平台/探测/下载/引擎管理器，引擎固定版本与 SHA-256 内嵌在 `video/manifest.rs`。合规：手动单条、不追更、DRM/VIP 明确拒绝、失败退避重试。
 
 ## 源码导航
 

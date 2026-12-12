@@ -16,7 +16,7 @@ use crate::model::{ItemJson, LibraryJson, read_item_json};
 use crate::palette::{COLOR_MATCH_DISTANCE_SQ, parse_hex};
 use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
 
-const SCHEMA_VERSION: &str = "6";
+const SCHEMA_VERSION: &str = "7";
 
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
@@ -95,6 +95,8 @@ impl Index {
                 read INTEGER NOT NULL DEFAULT 0,
                 highlight_count INTEGER NOT NULL DEFAULT 0,
                 has_cover INTEGER NOT NULL DEFAULT 0,
+                platform TEXT,
+                video_file TEXT,
                 site_icon TEXT,
                 palette TEXT NOT NULL DEFAULT '',
                 search TEXT NOT NULL DEFAULT '',
@@ -198,6 +200,7 @@ impl Index {
         let mut has_cover = false;
         let mut has_site_icon = false;
         let mut has_duration = false;
+        let mut has_video_cols = false;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
         for name in rows {
             match name?.as_str() {
@@ -208,6 +211,7 @@ impl Index {
                 "has_cover" => has_cover = true,
                 "site_icon" => has_site_icon = true,
                 "duration_ms" => has_duration = true,
+                "platform" | "video_file" => has_video_cols = true,
                 _ => {}
             }
         }
@@ -217,7 +221,8 @@ impl Index {
             && has_hl
             && has_cover
             && has_site_icon
-            && has_duration)
+            && has_duration
+            && has_video_cols)
     }
 
     /// 索引是否处于「重建中」状态。
@@ -370,6 +375,23 @@ impl Index {
             .optional()?)
     }
 
+    /// 视频去重：同一来源页面的视频剪藏只存一条（含回收站，避免删了又秒存出重复）。
+    pub(crate) fn find_video_duplicate(&self, source_url_norm: &str) -> Result<Option<ItemId>> {
+        if source_url_norm.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM items
+                 WHERE kind='video' AND source_url_norm=?1
+                 ORDER BY deleted_at IS NOT NULL, added_at DESC LIMIT 1",
+                params![source_url_norm],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// 按规范化来源 URL 查找未进回收站的条目（供浏览器扩展去重提示）。
     pub(crate) fn find_by_source_url(&self, source_url_norm: &str) -> Result<Option<ItemId>> {
         if source_url_norm.is_empty() {
@@ -413,7 +435,8 @@ impl Index {
                 added_at=?8, favorite=?9, deleted_at=?10, original_filename=?11,
                 source_path=?12, source_url=?13, palette=?14, search=?15, status=?16,
                 kind=?17, source_url_norm=?18, author=?19, excerpt=?20, reading_min=?21,
-                read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25, site_icon=?26
+                read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25, site_icon=?26,
+                platform=?27, video_file=?28, sha256=?29
              WHERE id=?1",
             params![
                 item.id,
@@ -442,6 +465,9 @@ impl Index {
                 has_cover,
                 item.duration_ms as i64,
                 item.site_icon,
+                item.platform,
+                item.video_file,
+                item.sha256.to_lowercase(),
             ],
         )?;
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
@@ -798,7 +824,7 @@ impl Index {
             "SELECT i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
                     i.favorite, i.palette, i.source_url, i.author, i.excerpt,
                     i.reading_min, i.read, i.highlight_count, i.has_cover, i.duration_ms,
-                    i.site_icon
+                    i.site_icon, i.platform, i.video_file
              FROM items i WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?"
         );
         let mut page_values = values.clone();
@@ -832,6 +858,11 @@ impl Index {
                 has_cover: row.get::<_, i64>(16)? != 0,
                 site_icon: row.get::<_, Option<String>>(18)?.map(PathBuf::from),
                 duration_ms: row.get::<_, i64>(17)?.max(0) as u64,
+                platform: row.get(19)?,
+                video_ready: row
+                    .get::<_, Option<String>>(20)?
+                    .map(|path| !path.trim().is_empty())
+                    .unwrap_or(false),
             })
         })?;
         let mut items = rows.collect::<std::result::Result<Vec<_>, _>>()?;
@@ -943,9 +974,9 @@ impl<'a> ItemInserter<'a> {
                 status, kind, deleted_at, sha256, original_filename, source_path,
                 source_url, source_url_norm, author, excerpt, reading_min,
                 read, highlight_count, has_cover, palette, search, article_text, duration_ms,
-                site_icon
+                site_icon, platform, video_file
              ) VALUES(
-                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30
              )",
             params![
                 item.id,
@@ -976,6 +1007,8 @@ impl<'a> ItemInserter<'a> {
                 truncate_text(article_text),
                 item.duration_ms as i64,
                 item.site_icon,
+                item.platform,
+                item.video_file,
             ],
         )?;
         self.conn
@@ -1009,10 +1042,11 @@ impl<'a> ItemInserter<'a> {
 
 fn scope_clause(scope: Option<ScopeFilter>, alias: &str) -> String {
     match scope {
-        // 视频功能已移除：历史视频条目仅保留在磁盘上，任何列表与计数都不再展示。
-        None => format!("{alias}.kind != 'video'"),
+        // 「全部」横跨两个空间：图片、文章与视频都算。
+        None => format!("{alias}.kind IN ('image','article','video')"),
         Some(ScopeFilter::Gallery) => format!("{alias}.kind = 'image'"),
-        Some(ScopeFilter::Clips) => format!("{alias}.kind = 'article'"),
+        // 网页剪藏空间：文章与视频剪藏；视频默认只在这里出现。
+        Some(ScopeFilter::Clips) => format!("{alias}.kind IN ('article','video')"),
     }
 }
 

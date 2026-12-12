@@ -1,6 +1,6 @@
 //! 旧图库兼容回归：历史版本写入的视频条目（`kind = "video"`、`schema_version = 2`）
-//! 必须能被安全读取，绝不能让打开图库或任何查询报错；它们不出现在列表、计数、
-//! 标签与文件夹统计中，但磁盘文件与 `item()` 读取保持可用。
+//! 必须能被安全读取；新口径下它属于「网页剪藏」空间，出现在剪藏与「全部」的列表、
+//! 计数、标签与文件夹统计中，但绝不能进入图库空间；磁盘文件与可播放原片保持可用。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,51 +48,52 @@ fn write_png(path: &Path) {
     fs::write(path, bytes).unwrap();
 }
 
-fn assert_video_hidden(backend: &Fullfold, video_id: &str) {
+fn assert_video_in_clips(backend: &Fullfold, video_id: &str) {
     let counts = backend.counts().unwrap();
-    assert_eq!(counts.all, 1, "只有真实图片计入全部");
+    assert_eq!(counts.all, 2, "图片与视频都计入全部");
+    let clips = backend
+        .counts_for(Some(ScopeFilter::Clips))
+        .unwrap();
+    assert_eq!(clips.all, 1, "视频条目属于剪藏空间");
+    let gallery = backend
+        .counts_for(Some(ScopeFilter::Gallery))
+        .unwrap();
+    assert_eq!(gallery.all, 1, "视频不得计入图库");
+
     let page = backend.query(&Filter::default(), Sort::AddedDesc, 0, 100).unwrap();
-    assert_eq!(page.total, 1);
-    assert!(
-        page.items.iter().all(|item| item.kind == ItemKind::Image),
-        "视频条目不得出现在任何列表结果"
-    );
-    assert_eq!(
-        backend
-            .query(&Filter::default(), Sort::TitleAsc, 0, 100)
-            .unwrap()
-            .items
-            .len(),
-        1
-    );
-    // 图库只有那张真实图片；剪藏（文章）里没有任何条目。
-    let gallery = Filter {
+    assert_eq!(page.total, 2, "「全部」视图同时包含图片与视频");
+    assert!(page.items.iter().any(|item| item.kind == ItemKind::Video));
+
+    let gallery_filter = Filter {
         scope: Some(ScopeFilter::Gallery),
         ..Default::default()
     };
-    assert_eq!(
-        backend.query(&gallery, Sort::AddedDesc, 0, 100).unwrap().total,
-        1
-    );
-    let clips = Filter {
+    let page = backend
+        .query(&gallery_filter, Sort::AddedDesc, 0, 100)
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert!(page.items.iter().all(|item| item.kind == ItemKind::Image));
+
+    let clips_filter = Filter {
         scope: Some(ScopeFilter::Clips),
         ..Default::default()
     };
-    assert_eq!(
-        backend.query(&clips, Sort::AddedDesc, 0, 100).unwrap().total,
-        0
-    );
-    for scope in [ScopeFilter::Gallery, ScopeFilter::Clips] {
-        assert!(backend.tags_for(Some(scope)).unwrap().is_empty());
-        assert!(backend.folders_for(Some(scope)).unwrap().is_empty());
-    }
+    let page = backend.query(&clips_filter, Sort::AddedDesc, 0, 100).unwrap();
+    assert_eq!(page.total, 1, "剪藏视图必须包含视频");
+    assert_eq!(page.items[0].kind, ItemKind::Video);
+    assert_eq!(page.items[0].duration_ms, 4200);
+    assert!(!page.items[0].video_ready, "旧条目没有 video_file 字段");
+
     let item = backend.item(&video_id.to_string()).unwrap();
     assert_eq!(item.kind, ItemKind::Video, "历史视频条目仍可解析");
     assert_eq!(item.duration_ms, 4200);
+    // 旧条目的可播放原片仍在原位置：original_path 返回它而不是封面。
+    let original = backend.original_path(&video_id.to_string()).unwrap();
+    assert_eq!(original.file_name().and_then(|name| name.to_str()), Some("original.mp4"));
 }
 
 #[test]
-fn legacy_video_items_stay_readable_but_never_listed() {
+fn legacy_video_items_stay_readable_and_join_the_clips_scope() {
     let tmp = tempfile::tempdir().unwrap();
     let library = tmp.path().join("library");
     let video_id = "cap_01JVIDEO00000000000000000";
@@ -100,12 +101,12 @@ fn legacy_video_items_stay_readable_but_never_listed() {
     let source = tmp.path().join("cover.png");
     write_png(&source);
 
-    // 第一次打开：索引从零构建，视频条目被索引但仍不参与任何查询。
+    // 第一次打开：索引从零构建，视频条目参与剪藏口径的全部查询。
     let backend = Fullfold::open(&library).unwrap();
     backend
         .import(vec![fullfold_core::ImportSource::Paths(vec![source.clone()])], &mut |_| {})
         .unwrap();
-    assert_video_hidden(&backend, video_id);
+    assert_video_in_clips(&backend, video_id);
     drop(backend);
 
     // 删掉索引强制重建：索引不是真相源，重建后结果必须与第一次完全一致。
@@ -113,7 +114,7 @@ fn legacy_video_items_stay_readable_but_never_listed() {
     assert!(index.is_file());
     fs::remove_file(&index).unwrap();
     let backend = Fullfold::open(&library).unwrap();
-    assert_video_hidden(&backend, video_id);
+    assert_video_in_clips(&backend, video_id);
     drop(backend);
 
     assert!(video_dir.join("files").join("original.mp4").is_file());
