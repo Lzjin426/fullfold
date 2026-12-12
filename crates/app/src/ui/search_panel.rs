@@ -1,0 +1,1011 @@
+//! Ctrl+K 全局搜索面板（P1 前端先行版）。
+//!
+//! - 一个输入框、分组单流：图像 / 剪藏两组，不做 tab；
+//! - 前缀作用域：「图:」「集:」（兼容全角冒号），无前缀时搜两个空间；
+//! - 键盘流：↑↓ 选择、Enter 打开、Esc 关闭；末行为「查看全部」；
+//! - 「查看全部」把面板词落到就地过滤（条件芯片保留在同一空间时）；
+//! - 相关度排序 / 正文摘要 / 拼音联想属 P2，这里不造假控件。
+//!
+//! 查询走 `shared_backend` 的同步小查询（LIMIT 小、走索引），结果不写入主列表。
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
+use gpui_kit::*;
+
+use crate::api::{Filter, ItemKind, ItemSummary, ScopeFilter, Sort};
+use crate::motion::{overlay_frame, Spring};
+use crate::palette::{alpha_mul, RADIUS_DIALOG};
+use crate::ui::metrics;
+use crate::ui::widgets::*;
+use crate::{AppSpace, AppView};
+
+/// 面板输入去抖；芯片点击等显式动作不等去抖。
+pub const PANEL_DEBOUNCE_MS: u64 = 140;
+/// 面板一次性最多取回的结果数；更多靠「查看全部」回到就地过滤。
+const PANEL_LIMIT: usize = 40;
+/// 每组最多展示的行数，保持面板安静紧凑。
+pub const PANEL_GROUP_CAP: usize = 6;
+/// 会话内最近搜索的保留条数。
+const PANEL_RECENT_MAX: usize = 6;
+
+/// 面板作用域：无前缀 / 图像 / 剪藏。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PanelScope {
+    #[default]
+    All,
+    Images,
+    Clips,
+}
+
+impl PanelScope {
+    pub fn scope_filter(self) -> Option<ScopeFilter> {
+        match self {
+            PanelScope::All => None,
+            PanelScope::Images => Some(ScopeFilter::Gallery),
+            PanelScope::Clips => Some(ScopeFilter::Clips),
+        }
+    }
+
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            PanelScope::All => None,
+            PanelScope::Images => Some("图像"),
+            PanelScope::Clips => Some("剪藏"),
+        }
+    }
+}
+
+/// 解析「图: / 集:」前缀（兼容全角冒号与首尾空白）。返回作用域与去掉前缀的词。
+pub fn parse_panel_query(raw: &str) -> (PanelScope, &str) {
+    let trimmed = raw.trim_start();
+    for (prefix, scope) in [("图:", PanelScope::Images), ("图：", PanelScope::Images)] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return (scope, rest.trim());
+        }
+    }
+    for (prefix, scope) in [("集:", PanelScope::Clips), ("集：", PanelScope::Clips)] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return (scope, rest.trim());
+        }
+    }
+    (PanelScope::All, raw.trim())
+}
+
+/// 标题命中高亮：把查询按空白分词，返回忽略大小写匹配的字节区间（已合并重叠）。
+pub fn title_highlight_spans(title: &str, query: &str) -> Vec<(usize, usize)> {
+    let lower = title.to_lowercase();
+    // 忽略大小写的匹配用同字节长度的 lower 视图；ASCII 逐字节小写，长度一致。
+    let hay = if lower.len() == title.len() { lower.as_str() } else { title };
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for token in query.split_whitespace() {
+        let token = token.to_lowercase();
+        if token.is_empty() {
+            continue;
+        }
+        let mut start = 0;
+        while let Some(pos) = hay[start..].find(&token) {
+            let begin = start + pos;
+            let end = begin + token.len();
+            spans.push((begin, end));
+            start = end;
+            if start >= hay.len() {
+                break;
+            }
+        }
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (b, e) in spans {
+        match merged.last_mut() {
+            Some((_, pe)) if b <= *pe => *pe = (*pe).max(e),
+            _ => merged.push((b, e)),
+        }
+    }
+    merged
+}
+
+/// 面板子状态。
+pub struct SearchPanel {
+    pub input: Entity<InputState>,
+    /// 输入框原文（含前缀）。
+    pub query: String,
+    pub scope: PanelScope,
+    /// 去前缀后的搜索词快照，渲染高亮用。
+    pub text: String,
+    pub images: Vec<ItemSummary>,
+    pub clips: Vec<ItemSummary>,
+    /// 后端命中总数（可能大于展示数）。
+    pub total: usize,
+    /// 平铺选择下标：先图像行，再剪藏行，末位为「查看全部」。
+    pub selected: usize,
+    pub debounce_at: Option<Instant>,
+    pub error: Option<String>,
+    pub anim: Spring,
+    pub closing: bool,
+    /// IME 组合态下按下的 Esc/Enter 已由 InputState 消费，按键层只清标记。
+    pub ime_key_consumed: Rc<Cell<bool>>,
+    pub _sub: Subscription,
+}
+
+/// 平铺行数（不含组标题）：命中行 + 末尾「查看全部」；无命中时为空。
+pub fn flat_row_count(images: usize, clips: usize) -> usize {
+    let hits = images + clips;
+    if hits > 0 {
+        hits + 1
+    } else {
+        0
+    }
+}
+
+impl SearchPanel {
+    pub fn images_shown(&self) -> usize {
+        self.images.len().min(PANEL_GROUP_CAP)
+    }
+
+    pub fn clips_shown(&self) -> usize {
+        self.clips.len().min(PANEL_GROUP_CAP)
+    }
+
+    /// 平铺行数（不含组标题）：按展示行数计算，键盘选择不会落到不可见行上。
+    pub fn flat_rows(&self) -> usize {
+        flat_row_count(self.images_shown(), self.clips_shown())
+    }
+
+    pub fn hit_at(&self, flat: usize) -> Option<&ItemSummary> {
+        if flat < self.images_shown() {
+            self.images.get(flat)
+        } else {
+            self.clips.get(flat - self.images_shown())
+        }
+    }
+
+    pub fn is_view_all_row(&self, flat: usize) -> bool {
+        flat == self.images_shown() + self.clips_shown() && self.flat_rows() > 0
+    }
+}
+
+impl AppView {
+    /// Ctrl+K 打开全局搜索面板；已有其他模态浮层时不抢焦点。
+    pub fn open_search_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_panel.is_some() {
+            return;
+        }
+        if self.dialog.is_some()
+            || self.settings_tab.is_some()
+            || self.welcome.is_some()
+            || self.shortcuts_open
+            || self.reader.is_some()
+            || self.overlay.is_some()
+        {
+            return;
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索图像与剪藏…（支持 图: / 集: 前缀）")
+        });
+        let sub = cx.subscribe_in(&input, window, {
+            let input = input.clone();
+            move |this, _, ev: &InputEvent, _, cx| {
+                if let InputEvent::Change = ev {
+                    let next = input.read(cx).value().to_string();
+                    if let Some(panel) = &mut this.search_panel {
+                        if next != panel.query {
+                            panel.query = next;
+                            panel.debounce_at = Some(Instant::now());
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+        });
+        let mut anim = Spring::new(0.0);
+        anim.set(1.0);
+        self.search_panel = Some(SearchPanel {
+            input: input.clone(),
+            query: String::new(),
+            scope: PanelScope::All,
+            text: String::new(),
+            images: Vec::new(),
+            clips: Vec::new(),
+            total: 0,
+            selected: 0,
+            debounce_at: None,
+            error: None,
+            anim,
+            closing: false,
+            ime_key_consumed: Rc::new(Cell::new(false)),
+            _sub: sub,
+        });
+        let fh = input.read(cx).focus_handle(cx);
+        fh.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 开始关闭（走收场动画）；焦点还给主网格。
+    pub fn close_search_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.search_panel else {
+            return;
+        };
+        if !panel.closing {
+            panel.closing = true;
+            panel.anim.set(0.0);
+        }
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 每帧推进：收场衰减与输入去抖；返回是否仍需帧。
+    pub fn tick_search_panel(&mut self, dt: f32, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.search_panel.as_mut() else {
+            return false;
+        };
+        let mut active = panel.anim.step(dt);
+        if panel.closing {
+            if panel.anim.value < 0.02 {
+                self.search_panel = None;
+                return true;
+            }
+            return true;
+        }
+        if let Some(at) = panel.debounce_at {
+            if at.elapsed() >= Duration::from_millis(PANEL_DEBOUNCE_MS) {
+                panel.debounce_at = None;
+                self.run_search_panel_query(cx);
+            }
+            active = true;
+        }
+        active
+    }
+
+    fn run_search_panel_query(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.search_panel else {
+            return;
+        };
+        let (scope, text) = parse_panel_query(&panel.query);
+        let text = text.trim().to_string();
+        panel.scope = scope;
+        panel.text = text.clone();
+        panel.selected = 0;
+        panel.error = None;
+        if text.is_empty() {
+            panel.images.clear();
+            panel.clips.clear();
+            panel.total = 0;
+            cx.notify();
+            return;
+        }
+        let filter = Filter {
+            text,
+            scope: scope.scope_filter(),
+            ..Default::default()
+        };
+        let backend = self.bg.shared_backend.lock().ok().and_then(|g| g.clone());
+        let result: Result<_, String> = match backend {
+            Some(b) => b
+                .query(&filter, Sort::AddedDesc, 0, PANEL_LIMIT)
+                .map_err(|e| e.to_string()),
+            None => Err("尚未打开图库".to_string()),
+        };
+        let Some(panel) = &mut self.search_panel else {
+            return;
+        };
+        match result {
+            Ok(page) => {
+                let mut images = Vec::new();
+                let mut clips = Vec::new();
+                for item in page.items {
+                    match item.kind {
+                        ItemKind::Image => images.push(item),
+                        _ => clips.push(item),
+                    }
+                }
+                panel.total = page.total;
+                panel.images = images;
+                panel.clips = clips;
+            }
+            Err(e) => {
+                panel.error = Some(e);
+                panel.images.clear();
+                panel.clips.clear();
+                panel.total = 0;
+            }
+        }
+        if panel.selected >= panel.flat_rows() {
+            panel.selected = panel.flat_rows().saturating_sub(1);
+        }
+        cx.notify();
+    }
+
+    /// 键盘选择移动；无命中时不动作。
+    pub fn move_search_panel_selection(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.search_panel else {
+            return;
+        };
+        let rows = panel.flat_rows();
+        if rows == 0 {
+            return;
+        }
+        let cur = panel.selected.min(rows - 1) as i32;
+        panel.selected = (cur + dir).clamp(0, rows as i32 - 1) as usize;
+        cx.notify();
+    }
+
+    /// 面板按键统一入口（shell capture 与全局兜底共用）。返回 true 表示已消费。
+    pub fn handle_search_panel_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(panel) = &self.search_panel else {
+            return false;
+        };
+        let key = ev.keystroke.key.as_str();
+        let mods = ev.keystroke.modifiers;
+        let cmd = mods.control || mods.platform;
+        if key == "k" && cmd {
+            self.close_search_panel(window, cx);
+            return true;
+        }
+        if !matches!(key, "escape" | "enter" | "return" | "up" | "down") {
+            return false;
+        }
+        let consumed = panel.ime_key_consumed.replace(false);
+        let composing = panel.input.read(cx).is_composing();
+        let closing = panel.closing;
+        if consumed
+            || composing
+            || closing
+            || ev.is_held
+            || mods.shift
+            || mods.control
+            || mods.platform
+            || mods.alt
+        {
+            return true;
+        }
+        match key {
+            "escape" => self.close_search_panel(window, cx),
+            "up" => self.move_search_panel_selection(-1, cx),
+            "down" => self.move_search_panel_selection(1, cx),
+            "enter" | "return" => self.activate_search_panel(window, cx),
+            _ => {}
+        }
+        true
+    }
+
+    /// Enter / 点击「查看全部」以外的行。
+    fn activate_search_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.search_panel else {
+            return;
+        };
+        if panel.flat_rows() == 0 {
+            return;
+        }
+        let flat = panel.selected.min(panel.flat_rows() - 1);
+        if panel.is_view_all_row(flat) {
+            self.panel_view_all(window, cx);
+        } else {
+            self.panel_open_hit(flat, window, cx);
+        }
+    }
+
+    /// 打开一条命中：同空间优先直接开；不在当前列表时记挂起 id，查询落地后按 id 打开。
+    pub fn panel_open_hit(&mut self, flat: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.search_panel else {
+            return;
+        };
+        let Some(hit) = panel.hit_at(flat).cloned() else {
+            return;
+        };
+        let text = panel.text.clone();
+        let raw = panel.query.clone();
+        self.push_panel_recent(raw);
+        // 打开动作立即收起面板：避免收场动画期间键入漏进就地搜索框。
+        self.search_panel = None;
+        let target = match hit.kind {
+            ItemKind::Image => AppSpace::Gallery,
+            _ => AppSpace::Clips,
+        };
+        if target == self.space {
+            if let Some(ix) = self.items.iter().position(|i| i.id == hit.id) {
+                self.selection = vec![self.items[ix].id.clone()];
+                self.anchor_ix = Some(ix);
+                self.load_selection();
+                self.open_any(ix, window, cx);
+                cx.notify();
+                return;
+            }
+            // 当前就地筛选里没有它：用面板词就地过滤一次，落地后按 id 打开。
+            if !text.is_empty() {
+                self.apply_inplace_search_text(&text, window, cx);
+            }
+            self.pending_panel_open = Some(hit.id);
+            self.request_query(true);
+            cx.notify();
+            return;
+        }
+        if !text.is_empty() {
+            self.apply_inplace_search_text(&text, window, cx);
+        }
+        self.pending_panel_open = Some(hit.id);
+        self.set_space(target, window, cx);
+        cx.notify();
+    }
+
+    /// 「查看全部」：把面板词落到就地过滤。
+    /// 同空间保留已选条件；跨空间按既有空间隔离语义重置条件（另见交付说明）。
+    fn panel_view_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &self.search_panel else {
+            return;
+        };
+        let (scope, text) = parse_panel_query(&panel.query);
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            self.close_search_panel(window, cx);
+            return;
+        }
+        self.push_panel_recent(panel.query.clone());
+        self.search_panel = None;
+        let target = match scope {
+            PanelScope::Images => Some(AppSpace::Gallery),
+            PanelScope::Clips => Some(AppSpace::Clips),
+            PanelScope::All => None,
+        };
+        if let Some(target) = target {
+            if target != self.space {
+                self.set_space(target, window, cx);
+            }
+        }
+        self.search_open = true;
+        self.apply_inplace_search_text(&text, window, cx);
+        self.request_query(true);
+        let fh = self.search.read(cx).focus_handle(cx);
+        fh.focus(window, cx);
+        self.hist_push();
+        cx.notify();
+    }
+
+    /// 把词写进就地搜索框：先同步镜像，再 set_value（Change 观察者看到同值即不再触发去抖）。
+    pub fn apply_inplace_search_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_text = text.to_string();
+        self.search_dirty_at = Some(Instant::now());
+        let input = self.search.clone();
+        input.update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    fn push_panel_recent(&mut self, raw: String) {
+        let (_, text) = parse_panel_query(&raw);
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let entry = raw.trim().to_string();
+        self.panel_recents.retain(|r| r != &entry);
+        self.panel_recents.insert(0, entry);
+        self.panel_recents.truncate(PANEL_RECENT_MAX);
+    }
+
+    /// 面板渲染：遮罩 + 居中浮层；None 表示未打开。
+    pub fn render_search_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let p = self.palette;
+        let panel = self.search_panel.as_ref()?;
+        let prog = panel.anim.value.clamp(0.0, 1.0);
+        let frame = overlay_frame(prog);
+        // 空态判定与作用域芯片取「当前输入」的实时解析，不等去抖后的查询快照，避免闪回提示。
+        let (scope, live_text) = parse_panel_query(&panel.query);
+        let query_text = live_text.trim().to_string();
+        let has_text = !query_text.is_empty();
+        let rows = panel.flat_rows();
+        let selected = panel.selected.min(rows.saturating_sub(1));
+        let images_len = panel.images_shown();
+        let clips_len = panel.clips_shown();
+        let total = panel.total;
+        let error = panel.error.clone();
+        let recents = self.panel_recents.clone();
+        let input = panel.input.clone();
+        let ime = panel.ime_key_consumed.clone();
+        let mut base_style = window.text_style();
+        base_style.color = p.text;
+        let accent = p.accent;
+        let text_color = p.text;
+        let width = 560.0f32.min((self.viewport_w - 48.0).max(320.0));
+        let panel_left = ((self.viewport_w - width) * 0.5).max(12.0);
+        let panel_top = 88.0 + frame.translate_y;
+        let max_body_h = (self.viewport_h - 240.0).max(160.0);
+
+        let mut body = v_flex().w_full().min_w(px(0.));
+
+        if error.is_none() && !has_text {
+            // 空态：会话内最近搜索；没有记录时给安静的两行提示。
+            if recents.is_empty() {
+                body = body
+                    .child(
+                        div()
+                            .px(px(16.))
+                            .pt(px(10.))
+                            .text_size(px(12.5))
+                            .text_color(p.text_secondary)
+                            .child("输入关键词，搜索图像与剪藏。"),
+                    )
+                    .child(
+                        div()
+                            .px(px(16.))
+                            .pt(px(4.))
+                            .pb(px(12.))
+                            .text_size(px(11.5))
+                            .text_color(p.text_tertiary)
+                            .child("前缀「图:」只看图像，「集:」只看剪藏。"),
+                    );
+            } else {
+                body = body.child(group_header("最近搜索", None, &p));
+                for (ix, recent) in recents.iter().enumerate() {
+                    let key = format!("sp:recent:{ix}");
+                    let hover = self.hover_value(&key);
+                    let value = recent.clone();
+                    body = body.child(
+                        h_flex()
+                            .id(key.clone())
+                            .mx(px(6.))
+                            .px(px(10.))
+                            .h(px(32.))
+                            .gap(px(10.))
+                            .rounded(px(8.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .items_center()
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Search, 13., p.text_tertiary))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(12.5))
+                                    .text_color(p.text_secondary)
+                                    .text_ellipsis()
+                                    .child(recent.clone()),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.search_panel_set_query(&value, window, cx);
+                            })),
+                    );
+                }
+                body = body.child(div().h(px(8.)));
+            }
+        } else if error.is_none() && images_len + clips_len == 0 {
+            body = body
+                .child(
+                    div()
+                        .px(px(16.))
+                        .pt(px(14.))
+                        .text_size(px(13.))
+                        .text_color(p.text_secondary)
+                        .child(format!("没有找到“{query_text}”")),
+                )
+                .child(
+                    div()
+                        .px(px(16.))
+                        .pt(px(4.))
+                        .pb(px(14.))
+                        .text_size(px(11.5))
+                        .text_color(p.text_tertiary)
+                        .child("换个关键词；已有条件条上的筛选也会影响就地结果。"),
+                );
+        } else if let Some(err) = &error {
+            body = body.child(
+                div()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .text_size(px(12.5))
+                    .text_color(p.text_secondary)
+                    .child(format!("搜索暂不可用：{err}")),
+            );
+        } else {
+            let mut flat = 0usize;
+            if images_len > 0 && scope != PanelScope::Clips {
+                body = body.child(group_header(
+                    "图像",
+                    Some(images_len.min(PANEL_GROUP_CAP)),
+                    &p,
+                ));
+                for (ix, item) in panel.images.iter().take(PANEL_GROUP_CAP).enumerate() {
+                    let row = panel_row(
+                        &p,
+                        &base_style,
+                        &format!("sp:hit:{ix}"),
+                        item,
+                        &query_text,
+                        selected == flat,
+                        accent,
+                        text_color,
+                    );
+                    let row = row.on_hover(cx.listener({
+                        let key = format!("sp:hit:{ix}");
+                        move |this, h: &bool, _, cx| {
+                            this.set_hover_target(&key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }
+                    }));
+                    let flat_hit = flat;
+                    let row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.panel_open_hit(flat_hit, window, cx);
+                    }));
+                    body = body.child(row);
+                    flat += 1;
+                }
+            }
+            if clips_len > 0 && scope != PanelScope::Images {
+                body = body.child(group_header(
+                    "剪藏",
+                    Some(clips_len.min(PANEL_GROUP_CAP)),
+                    &p,
+                ));
+                for (ix, item) in panel.clips.iter().take(PANEL_GROUP_CAP).enumerate() {
+                    let flat_hit = images_len + ix;
+                    let row = panel_row(
+                        &p,
+                        &base_style,
+                        &format!("sp:hit:c{ix}"),
+                        item,
+                        &query_text,
+                        selected == flat_hit,
+                        accent,
+                        text_color,
+                    );
+                    let row = row.on_hover(cx.listener({
+                        let key = format!("sp:hit:c{ix}");
+                        move |this, h: &bool, _, cx| {
+                            this.set_hover_target(&key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }
+                    }));
+                    let row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.panel_open_hit(flat_hit, window, cx);
+                    }));
+                    body = body.child(row);
+                }
+            }
+            // 末行「查看全部」：落到就地过滤。
+            {
+                let key = "sp:view-all".to_string();
+                let hover = self.hover_value(&key);
+                let is_sel = selected == images_len + clips_len;
+                let dest = match scope {
+                    PanelScope::All => "在当前位置筛选",
+                    PanelScope::Images => "切到图像就地筛选",
+                    PanelScope::Clips => "切到剪藏就地筛选",
+                };
+                body = body.child(div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(p.divider));
+                body = body.child(
+                    h_flex()
+                        .id(key.clone())
+                        .mx(px(6.))
+                        .px(px(10.))
+                        .h(px(34.))
+                        .gap(px(10.))
+                        .rounded(px(8.))
+                        .bg(if is_sel {
+                            alpha_mul(p.hover, 1.0)
+                        } else {
+                            alpha_mul(p.hover, hover)
+                        })
+                        .items_center()
+                        .cursor_pointer()
+                        .child(icon_el(IconName::ListFilter, 13., p.text_secondary))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.5))
+                                .text_color(p.text_secondary)
+                                .text_ellipsis()
+                                .child("查看全部结果"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .child(format!("{dest} · {total} 条")),
+                        )
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target("sp:view-all", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.panel_view_all_click(window, cx);
+                        })),
+                );
+                body = body.child(div().h(px(6.)));
+            }
+        }
+
+        // 输入行。
+        let scope_chip = scope.label().map(|label| {
+            div()
+                .flex_shrink_0()
+                .px(px(7.))
+                .h(px(18.))
+                .rounded(px(9.))
+                .bg(p.accent_soft)
+                .flex()
+                .items_center()
+                .text_size(px(10.5))
+                .text_color(p.accent)
+                .child(label)
+        });
+        let header = h_flex()
+            .h(px(50.))
+            .px(px(14.))
+            .gap(px(10.))
+            .items_center()
+            .border_b_1()
+            .border_color(alpha_mul(p.divider, 0.7))
+            .child(icon_el(IconName::Search, 15., p.accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(Input::new(&input).appearance(false)),
+            )
+            .children(scope_chip)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(5.))
+                    .h(px(18.))
+                    .rounded(px(4.))
+                    .bg(p.subtle)
+                    .flex()
+                    .items_center()
+                    .text_size(px(10.))
+                    .text_color(p.text_tertiary)
+                    .child("Esc"),
+            );
+
+        let footer = h_flex()
+            .h(px(30.))
+            .px(px(14.))
+            .gap(px(12.))
+            .items_center()
+            .border_t_1()
+            .border_color(alpha_mul(p.divider, 0.7))
+            .text_size(px(10.5))
+            .text_color(p.text_tertiary)
+            .child("↑↓ 选择")
+            .child("Enter 打开")
+            .child("图: / 集: 限定空间");
+
+        let shell = v_flex()
+            .absolute()
+            .left(px(panel_left))
+            .top(px(panel_top))
+            .w(px(width))
+            .max_h(px((self.viewport_h - 96.0).max(220.0)))
+            .rounded(px(RADIUS_DIALOG))
+            .overflow_hidden()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(popup_shadow(p.is_dark))
+            .occlude()
+            .opacity(frame.alpha)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .capture_action::<Escape>({
+                let input = input.clone();
+                let consumed = ime.clone();
+                move |_, _, cx| {
+                    if input.read(cx).is_composing() {
+                        consumed.set(true);
+                    }
+                }
+            })
+            .capture_action::<Enter>({
+                let input = input.clone();
+                let consumed = ime.clone();
+                move |_, _, cx| {
+                    if input.read(cx).is_composing() {
+                        consumed.set(true);
+                    }
+                }
+            })
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.handle_search_panel_key(ev, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(header)
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_h(px(max_body_h))
+                    .overflow_y_scrollbar()
+                    .child(body),
+            )
+            .child(footer);
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .bg(hsla(0., 0., 0., if p.is_dark { 0.44 } else { 0.20 } * prog))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.close_search_panel(window, cx);
+                    }),
+                )
+                .child(shell),
+        )
+    }
+
+    /// 最近搜索点击：写回输入框并立即查询。
+    pub fn search_panel_set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.search_panel.as_mut() else {
+            return;
+        };
+        panel.query = text.to_string();
+        panel.debounce_at = None;
+        let input = panel.input.clone();
+        input.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.run_search_panel_query(cx);
+    }
+
+    fn panel_view_all_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_view_all(window, cx);
+    }
+}
+
+fn group_header(label: &str, count: Option<usize>, p: &crate::palette::Palette) -> Div {
+    let mut row = h_flex()
+        .h(px(26.))
+        .px(px(16.))
+        .gap(px(6.))
+        .items_center()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.text_tertiary)
+        .child(label.to_string());
+    if let Some(count) = count {
+        row = row.child(format!("· {count}"));
+    }
+    row
+}
+
+#[allow(clippy::too_many_arguments)]
+fn panel_row(
+    p: &crate::palette::Palette,
+    base_style: &TextStyle,
+    id: &str,
+    item: &ItemSummary,
+    query: &str,
+    selected: bool,
+    accent: Hsla,
+    text_color: Hsla,
+) -> Stateful<Div> {
+    let is_image = item.kind == ItemKind::Image;
+    let icon = if is_image {
+        IconName::Images
+    } else {
+        IconName::BookOpen
+    };
+    let spans = title_highlight_spans(&item.title, query);
+    let highlights = spans.into_iter().map(|(b, e)| {
+        (
+            b..e,
+            HighlightStyle {
+                color: Some(accent),
+                font_weight: Some(FontWeight::MEDIUM),
+                ..Default::default()
+            },
+        )
+    });
+    let title = StyledText::new(item.title.clone())
+        .with_default_highlights(base_style, highlights);
+    let meta = if is_image {
+        format!("{}×{}", item.width, item.height)
+    } else {
+        crate::site_name(item.source_url.as_deref()).unwrap_or_default()
+    };
+    h_flex()
+        .id(id.to_string())
+        .mx(px(6.))
+        .px(px(10.))
+        .h(px(34.))
+        .gap(px(10.))
+        .rounded(px(8.))
+        .bg(if selected {
+            alpha_mul(p.hover, 1.0)
+        } else {
+            crate::palette::transparent()
+        })
+        .items_center()
+        .cursor_pointer()
+        .child(icon_el(
+            icon,
+            13.,
+            if selected { p.accent } else { p.text_tertiary },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .text_size(px(12.5))
+                .text_color(text_color)
+                .line_height(relative(metrics::LH_BODY))
+                .text_ellipsis()
+                .child(title),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(10.5))
+                .text_color(p.text_tertiary)
+                .child(meta),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    // 不用 `use super::*`：会把 gpui_kit 的同名测试宏带进来，遮蔽标准 `#[test]`。
+    use super::{flat_row_count, parse_panel_query, title_highlight_spans, PanelScope};
+    use crate::api::ScopeFilter;
+
+    #[test]
+    fn prefix_parses_scope_and_strips() {
+        assert_eq!(parse_panel_query("图:猫"), (PanelScope::Images, "猫"));
+        assert_eq!(parse_panel_query("集： 设计"), (PanelScope::Clips, "设计"));
+        assert_eq!(parse_panel_query("  猫 "), (PanelScope::All, "猫"));
+        assert_eq!(parse_panel_query("猫 图:"), (PanelScope::All, "猫 图:"));
+        assert_eq!(parse_panel_query(""), (PanelScope::All, ""));
+    }
+
+    #[test]
+    fn prefix_scope_maps_to_core_scope() {
+        assert_eq!(PanelScope::All.scope_filter(), None);
+        assert_eq!(PanelScope::Images.scope_filter(), Some(ScopeFilter::Gallery));
+        assert_eq!(PanelScope::Clips.scope_filter(), Some(ScopeFilter::Clips));
+    }
+
+    #[test]
+    fn highlight_spans_find_tokens_case_insensitive_and_merge() {
+        let spans = title_highlight_spans("Sunset 海边 Sunset", "sunset 海");
+        assert_eq!(spans, vec![(0, 6), (7, 10), (14, 20)]);
+        // 重叠 tokens 合并。
+        let spans = title_highlight_spans("abcde", "ab bc");
+        assert_eq!(spans, vec![(0, 3)]);
+        assert!(title_highlight_spans("标题", "").is_empty());
+    }
+
+    #[test]
+    fn flat_rows_include_view_all_only_with_hits() {
+        assert_eq!(flat_row_count(0, 0), 0);
+        assert_eq!(flat_row_count(2, 0), 3);
+        assert_eq!(flat_row_count(2, 3), 6);
+    }
+}

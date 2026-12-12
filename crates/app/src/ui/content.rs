@@ -560,11 +560,7 @@ impl AppView {
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> Div {
-        let filter_count = self.filter_colors.len()
-            + self.filter_exts.len()
-            + self.filter_tags.len()
-            + usize::from(self.filter_uncategorized)
-            + usize::from(self.filter_untagged);
+        let filter_count = self.conds.count();
         let ctx = EmptyContext {
             space: self.space,
             nav: &self.nav,
@@ -591,11 +587,7 @@ impl AppView {
         let is_clips = self.space == AppSpace::Clips;
         let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
         let top_h = if is_clips {
-            if self.has_top_banner() {
-                94.0
-            } else {
-                54.0
-            }
+            self.clips_top_h()
         } else {
             TOP_SAFE_H
                 + if self.has_top_banner() {
@@ -650,10 +642,12 @@ impl AppView {
         let is_clips = self.space == AppSpace::Clips;
         let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
 
-        // 剪藏模式下搜索框展开时由搜索栏占据该行
-        if is_clips && self.search_open {
+        // 剪藏模式下搜索框展开时由搜索栏占据该行；条件条下移一行，保持可见可清除。
+        let search_row = is_clips && self.search_open;
+        if search_row && self.nav != NavSel::Trash && !self.has_active_filters() {
             return None;
         }
+        let banner_top = if search_row { 92.0 } else { 52.0 };
 
         // 1. 回收站常驻横幅
         if self.nav == NavSel::Trash {
@@ -764,7 +758,7 @@ impl AppView {
             return Some(
                 h_flex()
                     .absolute()
-                    .top(px(52.))
+                    .top(px(banner_top))
                     .left(px(pad_x))
                     .right(px(pad_x))
                     .h(px(34.))
@@ -795,12 +789,12 @@ impl AppView {
             );
         }
 
-        // 2. 已选筛选条件条（含搜索词，优先级高于收件箱提示条，确保搜索态永远可见可清除）。
-        // 只渲染贴着内容的轻巧胶囊，不再铺一条占满全宽的大灰框。
+        // 2. 已选条件条（唯一）：搜索词 + 文件夹/标签/类型/颜色/格式/整理状态芯片。
+        //    所有入口都写同一份 `conds`；清除只有一处（连同搜索词一起清空）。
         if self.has_active_filters() {
             let mut bar = h_flex()
                 .absolute()
-                .top(px(52.))
+                .top(px(banner_top))
                 .left(px(pad_x))
                 .right(px(pad_x))
                 .h(px(30.))
@@ -812,24 +806,9 @@ impl AppView {
             if !self.search_text.trim().is_empty() {
                 let text = self.search_text.trim().to_string();
                 bar = bar.child(
-                    h_flex()
-                        .id("chip:search")
-                        .h(px(22.))
-                        .px(px(9.))
-                        .gap(px(4.))
-                        .rounded(px(11.))
-                        .bg(p.raised)
-                        .border_1()
-                        .border_color(alpha_mul(p.border, 0.8))
-                        .items_center()
-                        .cursor_pointer()
+                    condition_chip(&p, "chip:search")
                         .child(icon_el(IconName::Search, 11., p.text_tertiary))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text_secondary)
-                                .child(format!("“{text}”")),
-                        )
+                        .child(format!("“{text}”"))
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.clear_search(window, cx);
@@ -837,25 +816,22 @@ impl AppView {
                 );
             }
 
-            if self.filter_uncategorized {
+            for folder_id in &self.conds.folders {
+                let id = folder_id.clone();
+                let name = self
+                    .folders
+                    .iter()
+                    .find(|f| f.id == id)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                let tint = crate::folder_tint_for(&self.folders, &id);
                 bar = bar.child(
-                    h_flex()
-                        .id("chip:uncategorized")
-                        .h(px(22.))
-                        .px(px(9.))
-                        .gap(px(4.))
-                        .rounded(px(11.))
-                        .bg(p.raised)
-                        .border_1()
-                        .border_color(alpha_mul(p.border, 0.8))
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .text_color(p.text_secondary)
-                        .child("未分类")
+                    condition_chip(&p, format!("chip:folder:{id}"))
+                        .child(icon_el(IconName::Folder, 11., tint))
+                        .child(name)
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.filter_uncategorized = false;
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.conds.toggle_folder(&id);
                             this.request_query(true);
                             this.hist_push();
                             cx.notify();
@@ -863,52 +839,14 @@ impl AppView {
                 );
             }
 
-            if self.filter_untagged {
-                bar = bar.child(
-                    h_flex()
-                        .id("chip:untagged")
-                        .h(px(22.))
-                        .px(px(9.))
-                        .gap(px(4.))
-                        .rounded(px(11.))
-                        .bg(p.raised)
-                        .border_1()
-                        .border_color(alpha_mul(p.border, 0.8))
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .text_color(p.text_secondary)
-                        .child("未标签")
-                        .child(icon_el(IconName::X, 11., p.text_tertiary))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.filter_untagged = false;
-                            this.request_query(true);
-                            this.hist_push();
-                            cx.notify();
-                        })),
-                );
-            }
-
-            for tag in &self.filter_tags {
+            for tag in &self.conds.tags {
                 let t = tag.clone();
                 bar = bar.child(
-                    h_flex()
-                        .id(format!("chip:tag:{t}"))
-                        .h(px(22.))
-                        .px(px(9.))
-                        .gap(px(4.))
-                        .rounded(px(11.))
-                        .bg(p.raised)
-                        .border_1()
-                        .border_color(alpha_mul(p.border, 0.8))
-                        .items_center()
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .text_color(p.text_secondary)
+                    condition_chip(&p, format!("chip:tag:{t}"))
                         .child(format!("#{t}"))
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.filter_tags.retain(|x| x != &t);
+                            this.conds.toggle_tag(&t);
                             this.request_query(true);
                             this.hist_push();
                             cx.notify();
@@ -916,21 +854,33 @@ impl AppView {
                 );
             }
 
-            for hex in &self.filter_colors {
+            for kind in &self.conds.kinds {
+                let kind = *kind;
+                let label = match kind {
+                    ItemKind::Image => "图像",
+                    ItemKind::Article => "剪藏",
+                    ItemKind::Video => "视频",
+                };
+                bar = bar.child(
+                    condition_chip(&p, format!("chip:kind:{label}"))
+                        .child(icon_el(IconName::Type, 11., p.text_tertiary))
+                        .child(label)
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.conds.toggle_kind(kind);
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
+            }
+
+            for hex in &self.conds.colors {
                 let h = hex.clone();
                 let sw = hex_to_hsla(&h);
                 bar = bar.child(
-                    h_flex()
-                        .id(format!("chip:color:{h}"))
-                        .h(px(22.))
+                    condition_chip(&p, format!("chip:color:{h}"))
                         .px(px(8.))
-                        .gap(px(4.))
-                        .rounded(px(11.))
-                        .bg(p.raised)
-                        .border_1()
-                        .border_color(alpha_mul(p.border, 0.8))
-                        .items_center()
-                        .cursor_pointer()
                         .child(
                             div()
                                 .w(px(10.))
@@ -940,15 +890,10 @@ impl AppView {
                                 .border_1()
                                 .border_color(p.card_border),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.text_secondary)
-                                .child(h.clone()),
-                        )
+                        .child(div().text_size(px(11.)).child(h.clone()))
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.filter_colors.retain(|x| x != &h);
+                            this.conds.toggle_color(&h);
                             this.request_query(true);
                             this.hist_push();
                             cx.notify();
@@ -956,26 +901,15 @@ impl AppView {
                 );
             }
 
-            for ext in &self.filter_exts {
+            for ext in &self.conds.exts {
                 let e = ext.clone();
                 bar = bar.child(
-                    h_flex()
-                        .id(format!("chip:ext:{e}"))
-                        .h(px(22.))
-                        .px(px(9.))
-                        .gap(px(4.))
-                        .rounded(px(11.))
-                        .bg(p.raised)
-                        .border_1()
-                        .border_color(alpha_mul(p.border, 0.8))
-                        .items_center()
-                        .cursor_pointer()
+                    condition_chip(&p, format!("chip:ext:{e}"))
                         .text_size(px(11.))
-                        .text_color(p.text_secondary)
                         .child(e.to_uppercase())
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.filter_exts.retain(|x| x != &e);
+                            this.conds.toggle_ext(&e);
                             this.request_query(true);
                             this.hist_push();
                             cx.notify();
@@ -983,24 +917,54 @@ impl AppView {
                 );
             }
 
-            bar = bar.child(
-                div()
-                    .id("chip:clear-all")
-                    .ml(px(2.))
-                    .px(px(6.))
-                    .h(px(22.))
-                    .rounded(px(11.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(p.text_secondary)
-                    .child("清除筛选")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.clear_all_filters(window, cx);
-                    })),
-            );
+            for (key_suffix, label, active, is_untagged) in [
+                ("uncategorized", "未分类", self.conds.uncategorized, false),
+                ("untagged", "未标签", self.conds.untagged, true),
+            ] {
+                if !active {
+                    continue;
+                }
+                bar = bar.child(
+                    condition_chip(&p, format!("chip:{key_suffix}"))
+                        .child(label)
+                        .child(icon_el(IconName::X, 11., p.text_tertiary))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if is_untagged {
+                                this.conds.untagged = false;
+                            } else {
+                                this.conds.uncategorized = false;
+                            }
+                            this.request_query(true);
+                            this.hist_push();
+                            cx.notify();
+                        })),
+                );
+            }
+
+            #[allow(unused_mut)]
+            let mut clear_btn = div()
+                .id("chip:clear-all")
+                .ml(px(2.))
+                .px(px(6.))
+                .h(px(22.))
+                .rounded(px(11.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .text_color(p.text_secondary)
+                .child("清除筛选")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.clear_all_filters(window, cx);
+                }));
+            #[cfg(feature = "devtools")]
+            {
+                clear_btn = clear_btn.relative().child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.chip_clear_all.clone(),
+                ));
+            }
+            bar = bar.child(clear_btn);
 
             return Some(bar);
         }
@@ -1972,8 +1936,8 @@ impl AppView {
                 let avail_w =
                     (panel_w - menu_metrics::PANEL_PAD * 2.0 - metrics::SPACE_8).max(80.0);
                 // 整理状态：未分类（无文件夹）/ 未标签（无标签），可同时勾选取交集。
-                // 只在「全部」视图出现；离开「全部」时由 set_nav 清空，避免空列表困惑。
-                if self.nav == NavSel::All {
+                // 它们是普通条件芯片，不再依赖「全部」导航，条件条上可直接移除。
+                {
                     menu.block();
                     menu.push(menu_section("整理状态", &p), menu_metrics::SECTION_H);
                     let mut state_row = h_flex()
@@ -1983,8 +1947,8 @@ impl AppView {
                         .flex_shrink_0();
                     let mut widths = Vec::new();
                     for (key_suffix, label, active, flag) in [
-                        ("uncategorized", "未分类", self.filter_uncategorized, 0u8),
-                        ("untagged", "未标签", self.filter_untagged, 1u8),
+                        ("uncategorized", "未分类", self.conds.uncategorized, 0u8),
+                        ("untagged", "未标签", self.conds.untagged, 1u8),
                     ] {
                         let key = format!("pop:state:{key_suffix}");
                         let hover = self.hover_value(&key);
@@ -1998,9 +1962,9 @@ impl AppView {
                                 }))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     if flag == 0 {
-                                        this.filter_uncategorized = !this.filter_uncategorized;
+                                        this.conds.uncategorized = !this.conds.uncategorized;
                                     } else {
-                                        this.filter_untagged = !this.filter_untagged;
+                                        this.conds.untagged = !this.conds.untagged;
                                     }
                                     this.request_query(true);
                                     this.hist_push();
@@ -2011,6 +1975,59 @@ impl AppView {
                     let h =
                         wrapped_height(widths, avail_w, 24.0, metrics::SPACE_4, metrics::SPACE_4);
                     menu.push(state_row, h);
+                }
+                // 类型：仅当当前空间实际存在多种类型时出现（视频类目接入后自动生效）；
+                // 类型与空间一一对应的今天不渲染，避免出现无效果的假控件。
+                {
+                    let mut kinds: Vec<ItemKind> = self.conds.kinds.clone();
+                    for item in self.items.iter() {
+                        if !kinds.contains(&item.kind) {
+                            kinds.push(item.kind);
+                        }
+                    }
+                    // 有已选类型芯片时也保持露出（否则收窄后无法在弹层里取消）。
+                    if kinds.len() >= 2 || !self.conds.kinds.is_empty() {
+                        menu.block();
+                        menu.push(menu_section("类型", &p), menu_metrics::SECTION_H);
+                        let mut kind_row = h_flex()
+                            .px(px(metrics::SPACE_4))
+                            .gap(px(metrics::SPACE_4))
+                            .flex_wrap()
+                            .flex_shrink_0();
+                        let mut widths = Vec::new();
+                        for (kind, label) in [
+                            (ItemKind::Image, "图像"),
+                            (ItemKind::Article, "剪藏"),
+                            (ItemKind::Video, "视频"),
+                        ] {
+                            let active = self.conds.kinds.contains(&kind);
+                            let key = format!("pop:kind:{label}");
+                            let hover = self.hover_value(&key);
+                            widths.push(est_text_width(label, 11.5) + metrics::SPACE_20);
+                            kind_row = kind_row.child(
+                                filter_chip_shell(&key, active, hover, &p)
+                                    .child(label)
+                                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.conds.toggle_kind(kind);
+                                        this.request_query(true);
+                                        this.hist_push();
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        let h = wrapped_height(
+                            widths,
+                            avail_w,
+                            24.0,
+                            metrics::SPACE_4,
+                            metrics::SPACE_4,
+                        );
+                        menu.push(kind_row, h);
+                    }
                 }
                 if !self.tags.is_empty() {
                     menu.block();
@@ -2023,7 +2040,7 @@ impl AppView {
                         .flex_shrink_0();
                     for tc in self.tags.iter().take(24) {
                         let name = tc.name.clone();
-                        let active = self.filter_tags.iter().any(|t| t == &name);
+                        let active = self.conds.has_tag(&name);
                         let key = format!("pop:tag:{name}");
                         let hover = self.hover_value(&key);
                         chip_widths.push(
@@ -2037,13 +2054,7 @@ impl AppView {
                                     cx.notify();
                                 }))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(pos) =
-                                        this.filter_tags.iter().position(|t| t == &name)
-                                    {
-                                        this.filter_tags.remove(pos);
-                                    } else {
-                                        this.filter_tags.push(name.clone());
-                                    }
+                                    this.conds.toggle_tag(&name);
                                     this.request_query(true);
                                     this.hist_push();
                                     cx.notify();
@@ -2072,7 +2083,7 @@ impl AppView {
                     for chunk in POPUP_COLORS.chunks(POPUP_COLOR_COLS) {
                         let mut row = h_flex().h(px(24.)).flex_shrink_0();
                         for (hex, _) in chunk {
-                            let active = self.filter_colors.iter().any(|c| c == hex);
+                            let active = self.conds.colors.iter().any(|c| c == hex);
                             let key = format!("pop:color:{hex}");
                             let hover = self.hover_value(&key);
                             let swatch = hex_to_hsla(hex);
@@ -2108,15 +2119,7 @@ impl AppView {
                                         }))
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, _, cx| {
-                                                if let Some(pos) = this
-                                                    .filter_colors
-                                                    .iter()
-                                                    .position(|c| c == &hex)
-                                                {
-                                                    this.filter_colors.remove(pos);
-                                                } else {
-                                                    this.filter_colors.push(hex.clone());
-                                                }
+                                                this.conds.toggle_color(&hex);
                                                 this.request_query(true);
                                                 this.hist_push();
                                                 cx.notify();
@@ -2138,7 +2141,7 @@ impl AppView {
                         .flex_shrink_0();
                     let mut ext_widths = Vec::new();
                     for ext in POPUP_EXTS.iter() {
-                        let active = self.filter_exts.iter().any(|e| e == ext);
+                        let active = self.conds.exts.iter().any(|e| e == ext);
                         let key = format!("pop:ext:{ext}");
                         let hover = self.hover_value(&key);
                         let ext = ext.to_string();
@@ -2153,13 +2156,7 @@ impl AppView {
                                     cx.notify();
                                 }))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(pos) =
-                                        this.filter_exts.iter().position(|e| e == &ext)
-                                    {
-                                        this.filter_exts.remove(pos);
-                                    } else {
-                                        this.filter_exts.push(ext.clone());
-                                    }
+                                    this.conds.toggle_ext(&ext);
                                     this.request_query(true);
                                     this.hist_push();
                                     cx.notify();
@@ -2176,43 +2173,6 @@ impl AppView {
                     menu.push(ext_row, h);
                 }
 
-                let has_any = !self.filter_colors.is_empty()
-                    || !self.filter_exts.is_empty()
-                    || !self.filter_tags.is_empty()
-                    || self.filter_uncategorized
-                    || self.filter_untagged;
-                if has_any {
-                    menu.block();
-                    let clear_hover = self.hover_value("pop:clear");
-                    let row = div()
-                        .id("pop:clear")
-                        .h(px(menu_metrics::ROW_H))
-                        .flex_shrink_0()
-                        .rounded(px(menu_metrics::ROW_RADIUS))
-                        .bg(alpha_mul(p.hover, clear_hover))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_size(px(menu_metrics::FONT))
-                        .text_color(p.accent)
-                        .child("清除全部筛选")
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("pop:clear", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.filter_colors.clear();
-                            this.filter_exts.clear();
-                            this.filter_tags.clear();
-                            this.filter_uncategorized = false;
-                            this.filter_untagged = false;
-                            this.request_query(true);
-                            this.hist_push();
-                            cx.notify();
-                        }));
-                    menu.push(row, menu_metrics::ROW_H);
-                }
             }
             PopupKind::ImportMenu => {
                 menu.block();

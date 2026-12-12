@@ -550,10 +550,15 @@ impl AppView {
                                 MouseButton::Right,
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.filter_colors = vec![hex_search.clone()];
+                                    // 右键把该主色作为颜色条件芯片加入唯一条件状态；再右键同色取消。
+                                    let added = this.conds.toggle_color(&hex_search);
                                     this.request_query(true);
                                     this.hist_push();
-                                    this.show_notice(format!("正在筛选主色接近 {hex_search} 的素材"));
+                                    this.show_notice(if added {
+                                        format!("已加入颜色条件 {hex_search}")
+                                    } else {
+                                        format!("已移除颜色条件 {hex_search}")
+                                    });
                                     cx.notify();
                                 }),
                             )
@@ -1934,7 +1939,7 @@ impl AppView {
                     self.nav = NavSel::All;
                     self.reset_scroll_pending = true;
                 }
-                self.filter_tags.retain(|t| t != &name);
+                self.conds.tags.retain(|t| t != &name);
                 self.bg.send(Job::DeleteTag {
                     name: name.clone(),
                     scope,

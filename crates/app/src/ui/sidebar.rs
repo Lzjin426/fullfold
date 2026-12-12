@@ -520,7 +520,8 @@ impl AppView {
 
         for (id, name, depth, count, has_children, color) in &tree {
             let key = format!("nav:folder:{id}");
-            let selected = nav == NavSel::Folder(id.clone());
+            // 选中态派生自唯一条件状态（文件夹芯片），不再维护独立导航选中。
+            let selected = self.conds.has_folder(id);
             let hover = self.hover_value(&key);
             let target = NavSel::Folder(id.clone());
             let indent = *depth as f32 * 14.0;
@@ -584,7 +585,7 @@ impl AppView {
             let icon_key = format!("nav:folder-icon:{id}");
             let icon_hover = self.hover_value(&icon_key);
 
-            scroll = scroll.child(
+            let mut folder_row =
                 self.row_shell(&key, indent, selected, hover, fullscreen)
                     .child(
                         // 左键点图标弹颜色浮层（不触发整行筛选）；hover 给图标一个极淡的圆角壳。
@@ -725,8 +726,14 @@ impl AppView {
                             });
                             cx.notify();
                         }),
-                    ),
-                );
+                    );
+            #[cfg(feature = "devtools")]
+            if tree.first().map(|t| t.0.as_str()) == Some(id.as_str()) {
+                folder_row = folder_row.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.sidebar_folder_first.clone(),
+                ));
+            }
+            scroll = scroll.child(folder_row);
         }
 
         // 3. 标签分组（支持右侧 + 新建标签、拖素材到标签行一键打标、右键删除、超 10 个展开/收起）
@@ -776,9 +783,10 @@ impl AppView {
         } else {
             tags.len().min(10)
         };
-        for tc in tags.iter().take(shown) {
+        for (tag_ix, tc) in tags.iter().take(shown).enumerate() {
             let key = format!("nav:tag:{}", tc.name);
-            let selected = nav == NavSel::Tag(tc.name.clone());
+            // 选中态派生自唯一条件状态（标签芯片），点一次加芯片、再点一次移除。
+            let selected = self.conds.has_tag(&tc.name);
             let hover = self.hover_value(&key);
             let target = NavSel::Tag(tc.name.clone());
             let name = tc.name.clone();
@@ -847,7 +855,19 @@ impl AppView {
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.set_nav(target.clone(), window, cx);
-                    })),
+                    }))
+                    .when(tag_ix == 0, |d| {
+                        #[cfg(feature = "devtools")]
+                        {
+                            d.child(crate::devtools::rect_probe(
+                                self.devtools_hub.rects.sidebar_tag_first.clone(),
+                            ))
+                        }
+                        #[cfg(not(feature = "devtools"))]
+                        {
+                            d
+                        }
+                    }),
             );
         }
         if tags.len() > 10 {

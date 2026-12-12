@@ -265,11 +265,7 @@ impl AppView {
         // - 剪藏模式合并为紧凑三合一胶囊（筛选 | 搜索 | 检查器开关），窄栏绝不挤压裁切；
         // - 图库模式保持两组轻胶囊（筛选+搜索 / 导入+检查器开关）。
         let filter_active = self.popup == Some(PopupKind::Filter);
-        let has_filters = !self.filter_colors.is_empty()
-            || !self.filter_exts.is_empty()
-            || !self.filter_tags.is_empty()
-            || self.filter_uncategorized
-            || self.filter_untagged;
+        let has_filters = !self.conds.is_empty();
         let filter_btn = self
             .pill_inner_btn(
                 "tb:filter",

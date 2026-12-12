@@ -172,8 +172,7 @@ pub(crate) fn seg_trough_shadow(is_dark: bool) -> Vec<BoxShadow> {
 
 /// 浮层 / 搜索框 / 对话框的大弥散阴影。
 pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
-    let (a1, a2) = if is_dark { (0.35, 0.45) } else { (0.06, 0.14) };
-    vec![
+    let (a1, a2) = if is_dark { (0.35, 0.45) } else { (0.06, 0.14) };    vec![
         BoxShadow {
             color: hsla(0., 0., 0., a1),
             offset: point(px(0.), px(2.)),
@@ -189,6 +188,24 @@ pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
+}
+
+/// 已选条件条上的统一芯片外壳：22px 高轻胶囊，调用方补图标/文字/删除 ×。
+pub(crate) fn condition_chip(p: &Palette, key: impl Into<String>) -> Stateful<Div> {
+    div()
+        .id(key.into())
+        .h(px(22.))
+        .px(px(9.))
+        .gap(px(4.))
+        .rounded(px(11.))
+        .bg(p.raised)
+        .border_1()
+        .border_color(alpha_mul(p.border, 0.8))
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .text_size(px(11.5))
+        .text_color(p.text_secondary)
 }
 
 /// 统一的悬浮液态玻璃胶囊容器（外层 32px 高、圆角 16px、内边距 2px；内部按钮绝对无外边框）。

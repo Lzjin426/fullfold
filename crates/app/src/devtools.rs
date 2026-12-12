@@ -54,6 +54,11 @@ pub(crate) struct RectSlots {
     pub inspector_toggle: RectSlot,
     pub inspector_panel: RectSlot,
     pub sidebar_inbox_row: RectSlot,
+    /// 侧栏第一个文件夹 / 标签行；搜索 P1 真机点击证据用。
+    pub sidebar_folder_first: RectSlot,
+    pub sidebar_tag_first: RectSlot,
+    /// 条件条上唯一的「清除筛选」。
+    pub chip_clear_all: RectSlot,
     /// 侧栏左上角图库名称文字节点；长库名应在此节点内省略截断。
     pub sidebar_title: RectSlot,
     /// 侧栏左上角 `+` 导入按钮；与标题之间必须保持间距、绝不重叠。
@@ -310,6 +315,20 @@ pub(crate) fn apply_after_list(
             app.set_nav(nav, window, cx);
         }
     }
+    // 侧栏标签 / 文件夹点击同路径：直接调 `set_nav`，验证它归一为条件芯片。
+    if let Some(tag) = value(&spec, "nav_tag") {
+        app.set_nav(crate::NavSel::Tag(tag), window, cx);
+    }
+    if let Some(name) = value(&spec, "nav_folder") {
+        if let Some(folder) = app
+            .folders
+            .iter()
+            .find(|f| f.name == name || f.id == name)
+            .cloned()
+        {
+            app.set_nav(crate::NavSel::Folder(folder.id), window, cx);
+        }
+    }
     if let Some(target) = value(&spec, "open") {
         if let Some(ix) = open_target(app, &target) {
             let item = app.items[ix].clone();
@@ -322,6 +341,72 @@ pub(crate) fn apply_after_list(
             } else {
                 app.select_index(ix, false, cx);
             }
+        }
+    }
+
+    // 搜索 P1 截图证据：就地搜索词 / 条件芯片 / Ctrl+K 面板。
+    if let Some(text) = value(&spec, "search") {
+        app.apply_inplace_search_text(&text, window, cx);
+        app.search_open = value(&spec, "search_open").as_deref().map(truthy) != Some(false);
+        app.request_query(true);
+        cx.notify();
+    }
+    if value(&spec, "search_open").as_deref().map(truthy) == Some(true) {
+        app.search_open = true;
+        cx.notify();
+    }
+    if let Some(tag) = value(&spec, "chip_tag") {
+        // spec 解析器本身按逗号切分，这里用 `|` 分隔多枚标签。
+        for name in tag.split('|').map(str::trim).filter(|t| !t.is_empty()) {
+            app.conds.toggle_tag(name);
+        }
+        app.request_query(true);
+        cx.notify();
+    }
+    if let Some(folder) = value(&spec, "chip_folder") {
+        if let Some(f) = app
+            .folders
+            .iter()
+            .find(|f| f.name == folder || f.id == folder)
+            .cloned()
+        {
+            app.conds.toggle_folder(&f.id);
+            app.request_query(true);
+            cx.notify();
+        }
+    }
+    if let Some(hex) = value(&spec, "chip_color") {
+        app.conds.toggle_color(&hex);
+        app.request_query(true);
+        cx.notify();
+    }
+    if let Some(ext) = value(&spec, "chip_ext") {
+        app.conds.toggle_ext(&ext);
+        app.request_query(true);
+        cx.notify();
+    }
+    if value(&spec, "chip_uncategorized").as_deref().map(truthy) == Some(true) {
+        app.conds.uncategorized = true;
+        app.request_query(true);
+        cx.notify();
+    }
+    if value(&spec, "chip_untagged").as_deref().map(truthy) == Some(true) {
+        app.conds.untagged = true;
+        app.request_query(true);
+        cx.notify();
+    }
+    if let Some(panel) = value(&spec, "panel") {
+        if matches!(panel.to_ascii_lowercase().as_str(), "open" | "1" | "true") {
+            app.open_search_panel(window, cx);
+            if let Some(q) = value(&spec, "panel_query") {
+                app.search_panel_set_query(&q, window, cx);
+            }
+            if let Some(n) = value(&spec, "panel_select").and_then(|v| v.parse::<i32>().ok()) {
+                for _ in 0..n.max(0) {
+                    app.move_search_panel_selection(1, cx);
+                }
+            }
+            cx.notify();
         }
     }
 
@@ -791,6 +876,35 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "view_mode": app.view_mode.as_str(),
         "search": (!app.search_text.trim().is_empty()).then(|| app.search_text.trim()),
         "search_open": app.search_open,
+        "conditions": {
+            "tags": app.conds.tags.clone(),
+            "folders": app.conds.folders.clone(),
+            "kinds": app
+                .conds
+                .kinds
+                .iter()
+                .map(|k| match k {
+                    crate::api::ItemKind::Image => "image",
+                    crate::api::ItemKind::Article => "article",
+                    crate::api::ItemKind::Video => "video",
+                })
+                .collect::<Vec<_>>(),
+            "colors": app.conds.colors.clone(),
+            "exts": app.conds.exts.clone(),
+            "uncategorized": app.conds.uncategorized,
+            "untagged": app.conds.untagged,
+            "count": app.conds.count(),
+        },
+        "panel_open": app.search_panel.is_some(),
+        "panel_query": app.search_panel.as_ref().map(|p| p.query.clone()),
+        "panel_scope": app.search_panel.as_ref().map(|p| format!("{:?}", p.scope)),
+        "panel_selected": app.search_panel.as_ref().map(|p| p.selected),
+        "panel_hits": app
+            .search_panel
+            .as_ref()
+            .map(|p| p.images.len() + p.clips.len()),
+        "panel_total": app.search_panel.as_ref().map(|p| p.total),
+        "panel_recents": app.panel_recents.clone(),
         "welcome_open": app.welcome.is_some(),
         "welcome_can_cancel": app.welcome.as_ref().map(|w| w.can_cancel),
         "quiet_open": app.quiet_dialog.is_some(),
@@ -827,6 +941,9 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "inspector_toggle": rect_json(&rects.inspector_toggle),
             "inspector_panel": rect_json(&rects.inspector_panel),
             "sidebar_inbox_row": rect_json(&rects.sidebar_inbox_row),
+            "sidebar_folder_first": rect_json(&rects.sidebar_folder_first),
+            "sidebar_tag_first": rect_json(&rects.sidebar_tag_first),
+            "chip_clear_all": rect_json(&rects.chip_clear_all),
             "sidebar_title": rect_json(&rects.sidebar_title),
             "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),
             "reader_header": rect_json(&rects.reader_header),

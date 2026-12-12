@@ -85,6 +85,8 @@ pub(crate) const GRID_PAD_X: f32 = 16.0;
 pub(crate) const TOP_SAFE_H: f32 = 56.0;
 pub(crate) const TOP_BANNER_EXTRA_H: f32 = 42.0;
 pub(crate) const BOTTOM_SAFE_H: f32 = 72.0;
+/// 就地搜索输入去抖毫秒数；面板另有自己的去抖常量。
+pub(crate) const SEARCH_DEBOUNCE_MS: u64 = 160;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PaneDragKind {
@@ -249,12 +251,93 @@ pub struct NavSnap {
     nav: NavSel,
     text: String,
     sort: Sort,
-    colors: Vec<String>,
-    exts: Vec<String>,
-    tags: Vec<String>,
-    /// 「全部」视图的整理状态筛选，也要能随前进后退恢复。
-    uncategorized: bool,
-    untagged: bool,
+    conds: Conditions,
+}
+
+/// 就地筛选的唯一条件状态：所有入口（筛选弹层 / 侧栏标签与文件夹 /
+/// 信息栏色带 / 格式筛选）都写这一份，条件条按它渲染、清除也只有一处。
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Conditions {
+    pub tags: Vec<String>,
+    pub folders: Vec<FolderId>,
+    pub kinds: Vec<ItemKind>,
+    pub colors: Vec<String>,
+    pub exts: Vec<String>,
+    pub uncategorized: bool,
+    pub untagged: bool,
+}
+
+impl Conditions {
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty()
+            && self.folders.is_empty()
+            && self.kinds.is_empty()
+            && self.colors.is_empty()
+            && self.exts.is_empty()
+            && !self.uncategorized
+            && !self.untagged
+    }
+
+    /// 芯片数量（不含搜索词），空态与入口角标用它。
+    pub fn count(&self) -> usize {
+        self.tags.len()
+            + self.folders.len()
+            + self.kinds.len()
+            + self.colors.len()
+            + self.exts.len()
+            + usize::from(self.uncategorized)
+            + usize::from(self.untagged)
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.iter().any(|t| t == tag)
+    }
+
+    pub fn has_folder(&self, id: &str) -> bool {
+        self.folders.iter().any(|f| f == id)
+    }
+
+    /// 去重开关：返回 true 表示加入，false 表示移除。
+    pub fn toggle_tag(&mut self, tag: &str) -> bool {
+        toggle_in(&mut self.tags, tag)
+    }
+
+    pub fn toggle_folder(&mut self, id: &str) -> bool {
+        toggle_in(&mut self.folders, id)
+    }
+
+    pub fn toggle_kind(&mut self, kind: ItemKind) -> bool {
+        if let Some(pos) = self.kinds.iter().position(|k| *k == kind) {
+            self.kinds.remove(pos);
+            false
+        } else {
+            self.kinds.push(kind);
+            true
+        }
+    }
+
+    pub fn toggle_color(&mut self, hex: &str) -> bool {
+        toggle_in(&mut self.colors, hex)
+    }
+
+    pub fn toggle_ext(&mut self, ext: &str) -> bool {
+        toggle_in(&mut self.exts, ext)
+    }
+}
+
+/// 字符串向量的去重开关；抽出来让标签/文件夹/颜色/格式共用同一语义并可单测。
+fn toggle_in(list: &mut Vec<String>, item: &str) -> bool {
+    if let Some(pos) = list.iter().position(|x| x == item) {
+        list.remove(pos);
+        false
+    } else {
+        list.push(item.to_string());
+        true
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1015,19 +1098,25 @@ pub(crate) struct AppView {
     pub search_text: String,
     pub search_open: bool,
     pub search_dirty_at: Option<Instant>,
-    pub filter_colors: Vec<String>,
-    pub filter_exts: Vec<String>,
-    pub filter_tags: Vec<String>,
-    /// 「全部」视图的整理状态筛选：只看不属于任何文件夹的条目。
-    pub filter_uncategorized: bool,
-    /// 「全部」视图的整理状态筛选：只看没有任何标签的条目。
-    pub filter_untagged: bool,
+    /// 输入去抖：到期后才发查询（芯片点击等显式动作立即查询）。
+    pub search_debounce_at: Option<Instant>,
+    /// 最近一次真正发查询时的搜索词，去抖到期用它判断是否需要再查。
+    pub last_query_text: String,
+    /// 唯一的就地筛选条件状态（标签 / 文件夹 / 类型 / 颜色 / 格式 / 整理状态）。
+    pub conds: Conditions,
     pub hist: Vec<NavSnap>,
     pub hist_ix: usize,
     /// 打开库后的首屏落点待定（计数回来后决定 收件箱 / 全部）。
     pub landing_pending: bool,
     pub tags_expanded: bool,
     pub collapsed_folders: HashSet<FolderId>,
+
+    /// Ctrl+K 全局搜索面板。
+    pub search_panel: Option<ui::search_panel::SearchPanel>,
+    /// 面板打开条目后等待列表查询落地，按 id 打开。
+    pub pending_panel_open: Option<ItemId>,
+    /// 会话内最近搜索（不持久化）。
+    pub panel_recents: Vec<String>,
 
     pub items: Rc<Vec<ItemSummary>>,
     pub rows: Rc<Vec<Size<Pixels>>>,
@@ -1316,11 +1405,15 @@ impl AppView {
                     if next != this.search_text {
                         this.search_text = next;
                         this.search_dirty_at = Some(Instant::now());
-                        this.request_query(true);
+                        // 去抖后再查询：连续击键只发最后一拍，芯片点击等显式动作不等去抖。
+                        this.search_debounce_at = Some(Instant::now());
                         cx.notify();
                     }
                 }
                 InputEvent::PressEnter { .. } => {
+                    if this.search_debounce_at.take().is_some() {
+                        this.request_query(true);
+                    }
                     if this.search_dirty_at.take().is_some() {
                         this.hist_push();
                     }
@@ -1385,16 +1478,17 @@ impl AppView {
             search_text: String::new(),
             search_open: false,
             search_dirty_at: None,
-            filter_colors: Vec::new(),
-            filter_exts: Vec::new(),
-            filter_tags: Vec::new(),
-            filter_uncategorized: false,
-            filter_untagged: false,
+            search_debounce_at: None,
+            last_query_text: String::new(),
+            conds: Conditions::default(),
             hist: Vec::new(),
             hist_ix: 0,
             landing_pending: false,
             tags_expanded: false,
             collapsed_folders: HashSet::new(),
+            search_panel: None,
+            pending_panel_open: None,
+            panel_recents: Vec::new(),
             items: Rc::new(Vec::new()),
             rows: Rc::new(Vec::new()),
             total: 0,
@@ -1624,8 +1718,11 @@ impl AppView {
         .detach();
 
         // 全局捕获热键：独立线程注册 Ctrl+Alt+V，命中后在 UI 线程读剪贴板走导入管线。
+        // E2E 可用 FULLFOLD_NO_HOTKEY=1 停用注册：并行实例并存时避免「被占用」提示干扰截图。
         let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
-        hotkey::spawn(hot_tx);
+        if std::env::var("FULLFOLD_NO_HOTKEY").as_deref() != Ok("1") {
+            hotkey::spawn(hot_tx);
+        }
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = hot_rx.recv().await {
                 match ev {
@@ -1825,12 +1922,8 @@ impl AppView {
         ) {
             self.nav = NavSel::All;
         }
-        self.filter_tags.clear();
-        self.filter_colors.clear();
-        self.filter_exts.clear();
-        // 整理状态筛选属于「全部」视图，切空间时与其他筛选一并清空。
-        self.filter_uncategorized = false;
-        self.filter_untagged = false;
+        // 条件是单一状态：切空间一并清空（芯片条随之消失，不会出现不可清除的空列表）。
+        self.conds.clear();
         // 两个空间都回到各自的偏好状态；切空间不写偏好。
         self.inspector_state.switch_space(next);
         self.inspector_spring
@@ -1851,16 +1944,30 @@ impl AppView {
             || self.has_active_filters()
     }
 
+    /// 剪藏列表顶部让位高度：搜索栏（52..86）与条件条（92..122）可能叠两行。
+    pub fn clips_top_h(&self) -> f32 {
+        if self.search_open {
+            if self.has_active_filters() || self.nav == NavSel::Trash {
+                132.0
+            } else {
+                94.0
+            }
+        } else if self.has_top_banner() {
+            94.0
+        } else {
+            54.0
+        }
+    }
+
     pub fn has_active_filters(&self) -> bool {
-        !self.search_text.trim().is_empty()
-            || !self.filter_tags.is_empty()
-            || !self.filter_colors.is_empty()
-            || !self.filter_exts.is_empty()
-            || self.filter_uncategorized
-            || self.filter_untagged
+        !self.search_text.trim().is_empty() || !self.conds.is_empty()
     }
 
     pub fn current_folder_id(&self) -> Option<FolderId> {
+        // 单一文件夹芯片视作当前文件夹（导入默认归入）；多枚时不猜。
+        if self.conds.folders.len() == 1 {
+            return self.conds.folders.first().cloned();
+        }
         match &self.nav {
             NavSel::Folder(id) => Some(id.clone()),
             _ => None,
@@ -1982,14 +2089,11 @@ impl AppView {
         self.search_open = false;
         self.search_focused = false;
         self.search_dirty_at = None;
+        self.search_debounce_at = None;
         self.search_text.clear();
         let search = self.search.clone();
         search.update(cx, |state, cx| state.set_value("", window, cx));
-        self.filter_colors.clear();
-        self.filter_exts.clear();
-        self.filter_tags.clear();
-        self.filter_uncategorized = false;
-        self.filter_untagged = false;
+        self.conds.clear();
         self.hist.clear();
         self.hist_ix = 0;
         self.hist_push();
@@ -2390,6 +2494,18 @@ impl AppView {
                                     }
                                 }
                             }
+                            // Ctrl+K 面板确认打开的条目：面板词已在就地结果里落地，这里按 id 打开。
+                            if let Some(id) = self.pending_panel_open.take() {
+                                if let Some(ix) = self.items.iter().position(|i| i.id == id) {
+                                    self.selection = vec![id];
+                                    self.anchor_ix = Some(ix);
+                                    self.load_selection();
+                                    self.open_any(ix, window, cx);
+                                    cx.notify();
+                                } else {
+                                    self.show_notice("该条目被当前筛选排除".into());
+                                }
+                            }
                             if let Some(scene) = self.showcase_scene.take() {
                                 match scene.as_str() {
                                     "gallery" => {
@@ -2707,10 +2823,12 @@ impl AppView {
                         }
                         "delete_folder" => {
                             if let Some(del_id) = self.pending_deleted_folder.take() {
-                                if self.nav == NavSel::Folder(del_id) {
+                                if self.nav == NavSel::Folder(del_id.clone()) {
                                     self.nav = NavSel::All;
                                     self.reset_scroll_pending = true;
                                 }
+                                // 文件夹芯片随文件夹删除一并移除，避免指向已不存在的条件。
+                                self.conds.folders.retain(|f| f != &del_id);
                             }
                             self.load_selection();
                             self.request_query(false);
@@ -3060,11 +3178,7 @@ impl AppView {
                     | NavSel::Tag(_)
                     | NavSel::Folder(_)
             )
-            || !self.filter_colors.is_empty()
-            || !self.filter_exts.is_empty()
-            || !self.filter_tags.is_empty()
-            || self.filter_uncategorized
-            || self.filter_untagged
+            || !self.conds.is_empty()
     }
 
     pub fn refresh_stats(&mut self) {
@@ -3487,22 +3601,29 @@ impl AppView {
     fn build_filter(&self) -> Filter {
         let mut filter = Filter {
             text: self.search_text.clone(),
-            colors: self.filter_colors.clone(),
-            exts: self.filter_exts.clone(),
-            tags: self.filter_tags.clone(),
+            colors: self.conds.colors.clone(),
+            exts: self.conds.exts.clone(),
+            tags: self.conds.tags.clone(),
+            folders: self.conds.folders.clone(),
+            // 类型芯片：只选一种才生效；两种都选等于不限（当前空间类型一一对应时无入口）。
+            kind: if self.conds.kinds.len() == 1 {
+                self.conds.kinds.first().copied()
+            } else {
+                None
+            },
             scope: Some(self.space.scope()),
             ..Default::default()
         };
+        // 整理状态是普通条件，不再依赖「全部」导航；芯片可见即可清除。
+        filter.uncategorized = self.conds.uncategorized;
+        filter.untagged = self.conds.untagged;
         match &self.nav {
-            NavSel::All => {
-                // 整理状态只在「全部」下生效：未分类 = 没有文件夹，未标签 = 没有标签。
-                filter.uncategorized = self.filter_uncategorized;
-                filter.untagged = self.filter_untagged;
-            }
+            NavSel::All => {}
             NavSel::Unread => filter.unread = true,
             NavSel::Inbox => filter.inbox = true,
             NavSel::Archived => filter.archived = true,
             NavSel::Highlighted => filter.has_highlights = true,
+            // 旧导航残留（信息栏跳转等）：作为附加条件并入同一张 Filter。
             NavSel::Uncategorized => filter.uncategorized = true,
             NavSel::Untagged => filter.untagged = true,
             NavSel::Tag(t) => {
@@ -3510,7 +3631,11 @@ impl AppView {
                     filter.tags.push(t.clone());
                 }
             }
-            NavSel::Folder(f) => filter.folders = vec![f.clone()],
+            NavSel::Folder(f) => {
+                if !filter.folders.contains(f) {
+                    filter.folders.push(f.clone());
+                }
+            }
             NavSel::Trash => filter.trashed = true,
         }
         filter
@@ -3521,6 +3646,9 @@ impl AppView {
         self.query_clear_on_apply = clear_selection;
         self.deferred_query = None;
         self.load_error = None;
+        // 显式查询以当前文本为准：取消防抖并记录已应用词，避免重复一发。
+        self.search_debounce_at = None;
+        self.last_query_text = self.search_text.clone();
         self.loading.start(Instant::now());
         self.bg.send(Job::Query {
             generation: self.query_gen,
@@ -4848,14 +4976,11 @@ impl AppView {
 
     pub fn clear_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.break_view_motion();
-        self.filter_colors.clear();
-        self.filter_exts.clear();
-        self.filter_tags.clear();
-        self.filter_uncategorized = false;
-        self.filter_untagged = false;
+        self.conds.clear();
         self.search_text.clear();
         self.search_open = false;
         self.search_focused = false;
+        self.search_debounce_at = None;
         let input = self.search.clone();
         input.update(cx, |state, cx| state.set_value("", window, cx));
         self.request_query(true);
@@ -4870,17 +4995,21 @@ impl AppView {
         self.context_menu = None;
         self.break_view_motion();
         // 旧版保存的「未分类 / 未标签」导航：安全回退到「全部」并自动勾选对应筛选。
-        let (nav, legacy_uncategorized, legacy_untagged) = nav.normalize_legacy();
-        // 整理状态筛选只在「全部」下生效；切去其他导航时清掉，避免出现无法清除的空列表。
-        if nav != NavSel::All {
-            self.filter_uncategorized = false;
-            self.filter_untagged = false;
-        }
+        let (mut nav, legacy_uncategorized, legacy_untagged) = nav.normalize_legacy();
         if legacy_uncategorized {
-            self.filter_uncategorized = true;
+            self.conds.uncategorized = true;
         }
         if legacy_untagged {
-            self.filter_untagged = true;
+            self.conds.untagged = true;
+        }
+        // 标签 / 文件夹入口统一产出条件芯片（再点一次移除）；侧栏不再维护独立选中态。
+        if let NavSel::Tag(tag) = &nav {
+            self.conds.toggle_tag(tag);
+            nav = NavSel::All;
+        }
+        if let NavSel::Folder(id) = &nav {
+            self.conds.toggle_folder(id);
+            nav = NavSel::All;
         }
         self.nav = nav;
         self.reset_scroll_pending = true;
@@ -4896,11 +5025,7 @@ impl AppView {
             nav: self.nav.clone(),
             text: self.search_text.clone(),
             sort: self.sort,
-            colors: self.filter_colors.clone(),
-            exts: self.filter_exts.clone(),
-            tags: self.filter_tags.clone(),
-            uncategorized: self.filter_uncategorized,
-            untagged: self.filter_untagged,
+            conds: self.conds.clone(),
         };
         if self.hist_ix < self.hist.len() {
             self.hist.truncate(self.hist_ix);
@@ -4909,11 +5034,7 @@ impl AppView {
             if last.nav == snap.nav
                 && last.text == snap.text
                 && last.sort == snap.sort
-                && last.colors == snap.colors
-                && last.exts == snap.exts
-                && last.tags == snap.tags
-                && last.uncategorized == snap.uncategorized
-                && last.untagged == snap.untagged
+                && last.conds == snap.conds
             {
                 return;
             }
@@ -4938,20 +5059,27 @@ impl AppView {
             return;
         };
         self.break_view_motion();
-        // 历史快照也可能来自升级前：旧导航同样安全回退到「全部」。
-        let (nav, legacy_uncategorized, legacy_untagged) = snap.nav.normalize_legacy();
+        // 历史快照也可能来自升级前：旧导航同样安全回退到「全部」，标签/文件夹折成芯片。
+        let (mut nav, legacy_uncategorized, legacy_untagged) = snap.nav.normalize_legacy();
+        let mut conds = snap.conds.clone();
+        conds.uncategorized |= legacy_uncategorized;
+        conds.untagged |= legacy_untagged;
+        if let NavSel::Tag(tag) = &nav {
+            if !conds.tags.contains(tag) {
+                conds.tags.push(tag.clone());
+            }
+            nav = NavSel::All;
+        }
+        if let NavSel::Folder(id) = &nav {
+            if !conds.folders.contains(id) {
+                conds.folders.push(id.clone());
+            }
+            nav = NavSel::All;
+        }
         self.nav = nav;
         self.search_text = snap.text.clone();
         self.sort = snap.sort;
-        self.filter_colors = snap.colors;
-        self.filter_exts = snap.exts;
-        self.filter_tags = snap.tags;
-        self.filter_uncategorized = snap.uncategorized || legacy_uncategorized;
-        self.filter_untagged = snap.untagged || legacy_untagged;
-        if self.nav != NavSel::All {
-            self.filter_uncategorized = false;
-            self.filter_untagged = false;
-        }
+        self.conds = conds;
         let text = snap.text.clone();
         self.search
             .clone()
@@ -5596,8 +5724,7 @@ impl AppView {
             };
         let mut rows = Vec::new();
         if self.space == AppSpace::Clips {
-            let clips_top_h = if self.has_top_banner() { 94.0 } else { 54.0 };
-            rows.push(size(px(self.avail_w), px(clips_top_h)));
+            rows.push(size(px(self.avail_w), px(self.clips_top_h())));
             for item in self.items.iter() {
                 let h = Self::clip_card_height(item, self.avail_w) + CLIP_CARD_GAP;
                 rows.push(size(px(self.avail_w), px(h)));
@@ -5901,6 +6028,22 @@ impl AppView {
             self.undo_status = None;
         }
 
+        // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
+        if let Some(at) = self.search_debounce_at {
+            if at.elapsed() >= Duration::from_millis(SEARCH_DEBOUNCE_MS) {
+                self.search_debounce_at = None;
+                if self.search_text != self.last_query_text {
+                    self.request_query(true);
+                }
+            } else {
+                active = true;
+            }
+        }
+        // Ctrl+K 面板：入场/收场弹簧与输入去抖。
+        if self.tick_search_panel(dt, cx) {
+            active = true;
+        }
+
         // 搜索历史防抖（停顿 450ms 记录一次历史，避免击键污染）
         if let Some(dirty_at) = self.search_dirty_at {
             if dirty_at.elapsed() >= Duration::from_millis(450) {
@@ -6149,6 +6292,13 @@ impl AppView {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
         let cmd = mods.control || mods.platform;
+
+        // 0. Ctrl+K 全局搜索面板：模态吞掉其余按键；shell 的 capture 已先处理导航键，
+        // 这里兜底防止漏键触发主界面快捷键。
+        if self.search_panel.is_some() {
+            self.handle_search_panel_key(ev, window, cx);
+            return;
+        }
 
         // 0. 快捷键速查浮层：模态吞掉其余按键；Esc 先清搜索词，再按一次关闭。
         if self.shortcuts_open {
@@ -6669,6 +6819,9 @@ impl AppView {
                     fh.focus(window, cx);
                 }
             }
+            "k" if cmd && !mods.alt && !mods.shift => {
+                self.open_search_panel(window, cx);
+            }
             "e" if !cmd && !mods.alt && !mods.shift => {
                 self.archive_toggle_selection(cx);
             }
@@ -6893,6 +7046,7 @@ impl Render for AppView {
         let shortcuts = self.render_shortcuts_overlay(cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let dialog = self.render_dialog(window, cx);
+        let search_panel = self.render_search_panel(window, cx);
         let welcome = self.render_welcome(window, cx);
         let window_controls = self.render_window_controls(window, cx);
         let drag = self.render_drag_overlay(self.drag_count);
@@ -7062,6 +7216,7 @@ impl Render for AppView {
                 .children(drag)
                 .children(ctx_menu)
                 .children(dialog)
+                .children(search_panel)
                 .children(overlay)
                 .children(snapshot_image)
                 .children(reader)
@@ -7082,6 +7237,7 @@ impl Render for AppView {
             .children(drag)
             .children(ctx_menu)
             .children(dialog)
+            .children(search_panel)
             .children(overlay)
             .children(snapshot_image)
             .children(reader)
@@ -7819,5 +7975,55 @@ mod folder_color_tests {
             super::folder_tint_for(&folders, "fld_plain"),
             folder_color("fld_plain"),
         );
+    }
+}
+
+#[cfg(test)]
+mod conditions_tests {
+    // 条件状态唯一性：所有入口共用一份 Conditions；清空只有一个语义。
+    use super::{Conditions, ItemKind};
+
+    #[test]
+    fn toggle_is_dedupe_and_removable() {
+        let mut c = Conditions::default();
+        assert!(c.toggle_tag("灵感"));
+        assert!(c.has_tag("灵感"));
+        assert!(!c.toggle_tag("灵感"));
+        assert!(!c.has_tag("灵感"));
+
+        assert!(c.toggle_folder("fld_1"));
+        assert!(c.has_folder("fld_1"));
+        assert!(!c.toggle_folder("fld_1"));
+
+        assert!(c.toggle_color("#123456"));
+        assert!(!c.toggle_color("#123456"));
+        assert!(c.toggle_ext("png"));
+        assert!(!c.toggle_ext("png"));
+    }
+
+    #[test]
+    fn count_covers_every_chip_kind_and_clear_removes_all() {
+        let mut c = Conditions::default();
+        c.toggle_tag("a");
+        c.toggle_folder("f");
+        c.toggle_kind(ItemKind::Image);
+        c.toggle_color("#000000");
+        c.toggle_ext("jpg");
+        c.uncategorized = true;
+        c.untagged = true;
+        assert_eq!(c.count(), 7);
+        assert!(!c.is_empty());
+        c.clear();
+        assert_eq!(c.count(), 0);
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn toggling_same_kind_twice_returns_to_unrestricted() {
+        let mut c = Conditions::default();
+        assert!(c.toggle_kind(ItemKind::Image));
+        assert_eq!(c.kinds, vec![ItemKind::Image]);
+        assert!(!c.toggle_kind(ItemKind::Image));
+        assert!(c.kinds.is_empty());
     }
 }
