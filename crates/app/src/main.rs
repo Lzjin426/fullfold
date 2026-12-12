@@ -19,6 +19,7 @@ mod hotkey;
 mod image_cache;
 mod inspector_pref;
 mod logging;
+mod macos_reopen;
 mod math;
 mod motion;
 mod native_glass;
@@ -7451,6 +7452,12 @@ fn main() {
     let boot_settings = settings::load();
     palette::set_translucent_glass(boot_settings.translucent_glass);
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+
+    // macOS：最小化 / ⌘H 后点 Dock 图标（或再次双击 .app）由系统发
+    // applicationShouldHandleReopen，gpui-pre 只在应用注册 on_reopen 后才通告。
+    // 不注册则窗口永远留在 Dock；其它平台无此事件，只有 install 收口 mac。
+    #[cfg(target_os = "macos")]
+    macos_reopen::install(&app);
 
     app.run(move |cx| {
         gpui_kit::init(cx);
