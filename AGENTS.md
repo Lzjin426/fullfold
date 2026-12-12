@@ -51,6 +51,11 @@ python scripts/check.py --fast     # cargo check 替代全量测试
 - 离线快照：扩展保留完整文档与样式表；核心 `snapshot::sanitize` 只剔除脚本/事件属性/危险协议，保留 `<head>`、`<style>`、类名与行内样式。不要退回 ammonia 白名单重建整页。
 - 日志：启动最早阶段调用 `logging::install()`；Windows 正式版日志在 `%LOCALAPPDATA%\fullfold\logs\fullfold.log`（开发版 `fullfold-dev`），测试用 `FULLFOLD_LOG_DIR` 隔离。
 
+## UI/UX 设计规则
+
+- 涉及界面视觉与交互设计的任务（新页面/新组件、视觉或动效调整、布局与信息层级、UI 评审）必须先加载并使用 `oil-ui-pro` skill 的规则与流程：先分清范围与页面领域，按该 skill 的确认点执行（方向先经用户确认再实现），用真窗口截图验收，并按该 skill 的评审协议组织评审；字体、色彩、间距、圆角与动效取值遵循其领域规则，再落到本仓库 token（`palette.rs` / `metrics.rs` / `motion.rs`）。
+- 用户点名的小改动（改文案、删指定元素、复用现有样式调间距等）按用户指示直接做，不因本节触发完整设计流程。
+
 ## 开发验收与真实样本 E2E 红线
 
 - 涉及网页抓取/快照、阅读器渲染、图库或核心 UI 交互的改动，禁止只以「单测全绿 / 文件落盘」充当验收：必须用真实样本进真窗口 E2E，并审阅截图确认无缺图、错位、遮挡。
