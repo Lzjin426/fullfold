@@ -2,7 +2,7 @@
 //!
 //! 设计要点：
 //! - 数据随安装包编译进二进制，断网也能秒开，不依赖任何网络请求；
-//! - 只登记「当前版本」的 3–5 条人话亮点，跨多版本升级也只展示最新一版；
+//! - 只登记「当前版本」的 3–8 条人话亮点，跨多版本升级也只展示最新一版；
 //! - 触发判定是纯函数，便于覆盖全新安装、升级、重启、降级、非法版本串等边界。
 
 /// 一条版本亮点：短标题 + 一句说明。
@@ -97,15 +97,6 @@ pub const RELEASES: &[Release] = &[
         ],
     },
 ];
-
-/// 侧栏更新卡最多展示的亮点条数；设置页版本历史不受此限。
-pub const CARD_HIGHLIGHT_LIMIT: usize = 4;
-
-/// 侧栏更新卡要展示的亮点：只取前几条标题，详细说明留给设置里的版本历史。
-pub fn card_highlights(release: &Release) -> &[Highlight] {
-    let len = release.highlights.len().min(CARD_HIGHLIGHT_LIMIT);
-    &release.highlights[..len]
-}
 
 /// 当前编译版本对应的高亮条目；未登记时返回 `None`（卡片会保持安静）。
 pub fn current_release() -> Option<&'static Release> {
@@ -310,11 +301,11 @@ mod tests {
     }
 
     #[test]
-    fn every_registered_release_has_three_to_five_highlights() {
+    fn every_registered_release_has_three_to_eight_highlights() {
         for release in RELEASES {
             assert!(
-                (3..=5).contains(&release.highlights.len()),
-                "版本 {} 的亮点数量应为 3–5 条",
+                (3..=8).contains(&release.highlights.len()),
+                "版本 {} 的亮点数量应为 3–8 条",
                 release.version
             );
             for highlight in release.highlights {
@@ -322,40 +313,6 @@ mod tests {
                 assert!(!highlight.detail.trim().is_empty());
             }
         }
-    }
-
-    #[test]
-    fn card_caps_highlights_at_four_and_keeps_titles_in_order() {
-        for release in RELEASES {
-            let shown = card_highlights(release);
-            assert!(
-                shown.len() <= CARD_HIGHLIGHT_LIMIT,
-                "更新卡最多 {} 条，版本 {} 展示了 {} 条",
-                CARD_HIGHLIGHT_LIMIT,
-                release.version,
-                shown.len()
-            );
-            let expected = &release.highlights[..shown.len()];
-            assert_eq!(shown, expected, "按原有顺序截取前几条");
-        }
-        let with_five = RELEASES
-            .iter()
-            .find(|release| release.highlights.len() > CARD_HIGHLIGHT_LIMIT)
-            .expect("至少有一个版本登记了超过 4 条亮点，才能验证上限生效");
-        assert_eq!(card_highlights(with_five).len(), CARD_HIGHLIGHT_LIMIT);
-        // 0.0.4 登记了 5 条：更新卡必须按顺序只列前 4 条标题，第 5 条留给设置页历史。
-        let v004 = release_for("0.0.4").expect("0.0.4 已登记亮点");
-        let titles: Vec<&str> = card_highlights(v004).iter().map(|h| h.title).collect();
-        assert_eq!(
-            titles,
-            vec![
-                "自动更新更省心",
-                "更新失败有记录",
-                "阅读目录刻度条",
-                "按钮与开关统一",
-            ],
-            "0.0.4 有 5 条亮点，更新卡只列前 4 条且保持原顺序"
-        );
     }
 
     #[test]

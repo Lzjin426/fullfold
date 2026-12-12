@@ -1197,8 +1197,8 @@ impl AppView {
             .overflow_y_scroll()
             .track_scroll(&scroll);
         if let Some(release) = release {
-            // 更新卡只列标题，最多 4 条；完整说明留在设置里的版本历史。
-            for highlight in crate::whats_new::card_highlights(release) {
+            // 更新卡只列标题、不设条数上限，超长在卡内滚动；完整说明留在设置里的版本历史。
+            for highlight in release.highlights {
                 list = list.child(
                     h_flex()
                         .items_start()
