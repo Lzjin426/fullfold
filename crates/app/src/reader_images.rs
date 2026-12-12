@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::component::text::{
     InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
@@ -24,6 +25,29 @@ use crate::api::InlineImage;
 
 /// 预留版位图片节点的扩展名。
 pub(crate) const SIZED_IMAGE_NAME: &str = "fullfold-sized-image";
+
+/// 正文图片点击回调（打开单图灯箱等）；插件层不感知 App 状态。
+pub(crate) type ImageClickFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
+
+/// 图片是否可点击放大：本地静态图才接管；动图与远程原图一律返回 `None`。
+pub(crate) fn clickable_image(
+    handler: &Option<ImageClickFn>,
+    resolver: &ReaderImageResolver,
+    dest: &str,
+) -> Option<ImageClickFn> {
+    let handler = handler.as_ref()?;
+    let ext = std::path::Path::new(dest)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if crate::is_animated_ext(ext) {
+        return None;
+    }
+    match resolver.resolve(dest) {
+        ResolvedImage::Local(_) => Some(handler.clone()),
+        ResolvedImage::Raw(_) => None,
+    }
+}
 
 /// 正文图片来源解析：预处理映射优先（动图首帧、超大静态图副本、远程占位图），
 /// 本地路径经 percent-decode 与安全拼接后指向文章目录。与 GPUI 解耦，便于单测。
@@ -137,11 +161,20 @@ fn sized_image_data(
 pub(crate) struct SizedImagePlugin {
     sizes: HashMap<String, (f32, f32)>,
     resolver: ReaderImageResolver,
+    on_click: Option<ImageClickFn>,
 }
 
 impl SizedImagePlugin {
-    pub(crate) fn new(sizes: HashMap<String, (f32, f32)>, resolver: ReaderImageResolver) -> Self {
-        Self { sizes, resolver }
+    pub(crate) fn new(
+        sizes: HashMap<String, (f32, f32)>,
+        resolver: ReaderImageResolver,
+        on_click: Option<ImageClickFn>,
+    ) -> Self {
+        Self {
+            sizes,
+            resolver,
+            on_click,
+        }
     }
 }
 
@@ -173,10 +206,29 @@ impl MarkdownPlugin for SizedImagePlugin {
         _cx: &mut App,
     ) -> Option<InlineElement> {
         let data = node.data::<SizedImage>()?;
-        let element = img(self.resolver.source(&data.dest))
-            .object_fit(ObjectFit::Contain)
-            .w(px(data.width))
-            .h(px(data.height));
+        let build_image = || {
+            img(self.resolver.source(&data.dest))
+                .object_fit(ObjectFit::Contain)
+                .w(px(data.width))
+                .h(px(data.height))
+        };
+        let element: AnyElement =
+            if let Some(handler) = clickable_image(&self.on_click, &self.resolver, &data.dest) {
+                let dest = data.dest.clone();
+                let start = node.source_range().map(|range| range.start).unwrap_or(0);
+                // 拦下拖选冒泡，click 才能在 TextView 的内部元素上生效；`.id()` 不能省：
+                // click 记账只在带全局 id 的交互元素上注册，无 id 元素收不到 click。
+                build_image()
+                    .id(ElementId::Name(format!("reader-inline-img:{start}").into()))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        handler(&dest, window, cx);
+                    })
+                    .into_any_element()
+            } else {
+                build_image().into_any_element()
+            };
         // 与原生图片的居中基线一致：图文同段时文字不沉到图片底线。
         Some(InlineElement::new(element).with_baseline(px(data.height / 2.0)))
     }

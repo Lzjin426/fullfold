@@ -12,6 +12,8 @@ pub mod onboarding;
 pub mod overlay;
 pub mod quiet_modal;
 pub mod quiet_versions_modal;
+pub mod reader_blocks;
+pub mod reader_inline_html;
 pub mod reader_pane;
 pub mod search_panel;
 pub mod settings_modal;

@@ -540,74 +540,162 @@ pub(crate) fn resolve_reader_font(preset: &str, available: &[String]) -> Option<
     })
 }
 
-// ---------- 首行缩进（渲染层） ----------
+// ---------- 首行缩进与行内 HTML 改写（渲染层） ----------
 
-/// 首行缩进在渲染层的实现：给展示用 Markdown 的每个正文段首插入两个全角空格，
+/// 展示层编辑：把原文改写成展示串（首行缩进、sup/sub/kbd/small 载体化），
 /// 原文（`clip.markdown`）与磁盘上的 content.md 一字不改；渲染/划词偏移经本表互换。
-/// 段首插入 `U+3000 U+3000`（6 字节），换行后的行不再缩进，正是中文首行缩进。
+///
+/// - 首行缩进：给每个正文段首插入 `U+3000 U+3000`（6 字节）；
+/// - 行内标签：`<sup>x</sup>` 等改写成载体图片，长度随内容变化。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct IndentMap {
-    /// 原文中每个插入点的字节偏移（升序）。
-    points: Vec<usize>,
+    /// 按原文位置升序的编辑；源区间为空的是插入。
+    edits: Vec<MapEdit>,
+}
+
+/// 一条展示层编辑：原文区间 → 展示区间。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MapEdit {
+    src: std::ops::Range<usize>,
+    dst: std::ops::Range<usize>,
+    /// 插入类编辑：恰落在插入点时与旧版一致映射到插入之后。
+    insertion: bool,
+}
+
+/// 区间边界的方向：落入改写内部时，起点贴改写头、终点贴改写尾。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Start,
+    End,
 }
 
 impl IndentMap {
-    /// 生成展示用 Markdown 与偏移表；`indent=false` 时原样返回。
+    /// 生成展示用 Markdown 与偏移表。
     pub(crate) fn build_display(orig: &str, indent: bool) -> (String, Self) {
-        if !indent {
+        let rewrites = crate::ui::reader_inline_html::inline_html_rewrites(orig);
+        let points = if indent {
+            body_paragraph_starts(orig)
+        } else {
+            Vec::new()
+        };
+        if rewrites.is_empty() && points.is_empty() {
             return (orig.to_string(), Self::default());
         }
-        let points = body_paragraph_starts(orig);
-        if points.is_empty() {
-            return (orig.to_string(), Self::default());
+        // 事件按原文位置合并：同一位置先插缩进、再换行内标签。
+        enum Ev<'a> {
+            Indent(usize),
+            Rewrite(&'a crate::ui::reader_inline_html::InlineHtmlRewrite),
         }
-        let mut out = String::with_capacity(orig.len() + points.len() * 6);
+        let mut events: Vec<(usize, u8, Ev)> = Vec::with_capacity(points.len() + rewrites.len());
+        for p in points {
+            events.push((p, 0, Ev::Indent(p)));
+        }
+        for r in &rewrites {
+            events.push((r.src.start, 1, Ev::Rewrite(r)));
+        }
+        events.sort_by_key(|(pos, order, _)| (*pos, *order));
+
+        let mut out = String::with_capacity(orig.len() + 64);
         let mut last = 0usize;
-        for &p in &points {
-            if p < last || p > orig.len() {
-                continue;
+        let mut edits = Vec::with_capacity(events.len());
+        for (_, _, ev) in events {
+            match ev {
+                Ev::Indent(p) => {
+                    if p < last || p > orig.len() {
+                        continue;
+                    }
+                    out.push_str(&orig[last..p]);
+                    let dst_start = out.len();
+                    out.push_str("　　");
+                    edits.push(MapEdit {
+                        src: p..p,
+                        dst: dst_start..out.len(),
+                        insertion: true,
+                    });
+                    last = p;
+                }
+                Ev::Rewrite(r) => {
+                    if r.src.start < last || r.src.end > orig.len() {
+                        continue;
+                    }
+                    out.push_str(&orig[last..r.src.start]);
+                    let dst_start = out.len();
+                    out.push_str(&r.replacement);
+                    edits.push(MapEdit {
+                        src: r.src.clone(),
+                        dst: dst_start..out.len(),
+                        insertion: false,
+                    });
+                    last = r.src.end;
+                }
             }
-            out.push_str(&orig[last..p]);
-            out.push_str("　　");
-            last = p;
         }
         out.push_str(&orig[last..]);
-        (out, Self { points })
+        (out, Self { edits })
+    }
+
+    /// 是否存在首行缩进插入（复制时据此剥离行首全角空格）。
+    pub(crate) fn has_indent(&self) -> bool {
+        self.edits.iter().any(|e| e.insertion)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.points.is_empty()
+        self.edits.is_empty()
     }
 
     /// 原文偏移 → 展示偏移。边界恰好落在段首时映射到缩进之后，避免高亮盖住空白。
     pub(crate) fn to_display(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
-        self.map_point(range.start)..self.map_point(range.end)
+        self.map_point(range.start, Edge::Start)..self.map_point(range.end, Edge::End)
     }
 
-    fn map_point(&self, at: usize) -> usize {
-        let before = self.points.iter().take_while(|&&p| p < at).count();
-        let exact = self.points.get(before).is_some_and(|&p| p == at);
-        at + 6 * before + if exact { 6 } else { 0 }
+    fn map_point(&self, at: usize, edge: Edge) -> usize {
+        let mut delta: isize = 0;
+        for e in &self.edits {
+            if e.insertion {
+                if at >= e.src.start {
+                    delta += e.dst.len() as isize;
+                    continue;
+                }
+                break;
+            }
+            if at >= e.src.end {
+                delta += e.dst.len() as isize - (e.src.end - e.src.start) as isize;
+                continue;
+            }
+            if at > e.src.start {
+                return match edge {
+                    Edge::Start => e.dst.start,
+                    Edge::End => e.dst.end,
+                };
+            }
+            break;
+        }
+        (at as isize + delta).max(0) as usize
     }
 
     /// 展示偏移 → 原文偏移。落在缩进空格内部的边界夹回段落起点。
     pub(crate) fn to_source(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
-        self.unmap_point(range.start)..self.unmap_point(range.end)
+        self.unmap_point(range.start, Edge::Start)..self.unmap_point(range.end, Edge::End)
     }
 
-    fn unmap_point(&self, at: usize) -> usize {
-        let mut removed = 0usize;
-        for (i, &p) in self.points.iter().enumerate() {
-            let q = p + 6 * i;
-            if at < q {
+    fn unmap_point(&self, at: usize, edge: Edge) -> usize {
+        let mut shift: isize = 0;
+        for e in &self.edits {
+            if at < e.dst.start {
                 break;
             }
-            if at < q + 6 {
-                return p;
+            if at < e.dst.end {
+                if e.insertion {
+                    return e.src.start;
+                }
+                return match edge {
+                    Edge::Start => e.src.start,
+                    Edge::End => e.src.end,
+                };
             }
-            removed = 6 * (i + 1);
+            shift += e.src.len() as isize - (e.dst.end - e.dst.start) as isize;
         }
-        at.saturating_sub(removed)
+        (at as isize + shift).max(0) as usize
     }
 }
 
@@ -695,8 +783,8 @@ fn image_paragraph_image<'a>(
     if kids.next().is_some() {
         return None;
     }
-    match first {
-        Node::Image(image) => Some((image, None)),
+    let (image, link) = match first {
+        Node::Image(image) => (image, None),
         Node::Link(link) => {
             let mut inner = link
                 .children
@@ -708,10 +796,15 @@ fn image_paragraph_image<'a>(
             if inner.next().is_some() {
                 return None;
             }
-            Some((image, Some(link.url.clone())))
+            (image, Some(link.url.clone()))
         }
-        _ => None,
+        _ => return None,
+    };
+    // 行内标签载体（sup/sub/kbd/small 改写产物）不是正文图片，让给行内插件。
+    if crate::ui::reader_inline_html::is_carrier_alt(&image.alt) {
+        return None;
     }
+    Some((image, link))
 }
 
 fn centered_image_data(
@@ -730,11 +823,16 @@ fn centered_image_data(
         Some(&(w, h)) => (Some(w), Some(h)),
         None => (None, None),
     };
+    // 图注：title 优先，缺省回退到 alt（主流阅读器都展示 alt）。
     let title = image
         .title
         .clone()
         .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            let alt = image.alt.trim();
+            (!alt.is_empty()).then(|| alt.to_string())
+        });
     Some(CenteredImage {
         dest,
         alt: image.alt.clone(),
@@ -745,11 +843,20 @@ fn centered_image_data(
     })
 }
 
-/// 纯图片段落改画成整行居中块（含图注）；链接包裹的图片保留原跳转行为。
+/// 可交互图片的稳定元素 id：click 记账只在带全局 id 的交互元素上注册，
+/// 无 id 的 img 收得到 mouse_down 但永远收不到 click。源文档字节偏移跨重建稳定。
+fn interactive_image_id(prefix: &str, node: &MarkdownNode) -> ElementId {
+    let start = node.source_range().map(|range| range.start).unwrap_or(0);
+    ElementId::Name(format!("{prefix}:{start}").into())
+}
+
+/// 纯图片段落改画成整行居中块（含图注）；链接包裹的图片保留原跳转行为，
+/// 未包链接的本地静态图点击打开单图灯箱（动图不接管）。
 pub(crate) struct CenteredImagePlugin {
     sizes: HashMap<String, (f32, f32)>,
     resolver: crate::reader_images::ReaderImageResolver,
     base_url: Option<String>,
+    on_click: Option<crate::reader_images::ImageClickFn>,
 }
 
 impl CenteredImagePlugin {
@@ -757,11 +864,13 @@ impl CenteredImagePlugin {
         sizes: HashMap<String, (f32, f32)>,
         resolver: crate::reader_images::ReaderImageResolver,
         base_url: Option<String>,
+        on_click: Option<crate::reader_images::ImageClickFn>,
     ) -> Self {
         Self {
             sizes,
             resolver,
             base_url,
+            on_click,
         }
     }
 }
@@ -770,7 +879,6 @@ impl MarkdownPlugin for CenteredImagePlugin {
     fn name(&self) -> &str {
         CENTER_IMAGE_NAME
     }
-
     fn is_block(&self) -> bool {
         true
     }
@@ -793,20 +901,42 @@ impl MarkdownPlugin for CenteredImagePlugin {
         let Some(data) = node.data::<CenteredImage>() else {
             return div().into_any_element();
         };
-        let source = self.resolver.source(&data.dest);
-        let mut image = img(source).object_fit(ObjectFit::Contain);
-        image = match (data.width, data.height) {
-            (Some(width), Some(height)) => image.w(px(width)).h(px(height)),
-            // 旧条目没有版位记录：与原生图片同样的策略，解码后按固有尺寸限制在列宽内。
-            _ => image.max_w(relative(1.)),
-        };
-        if let Some(link) = data.link.as_deref() {
-            if let Some(target) = resolve_link_url(link, self.base_url.as_deref()) {
-                image = image
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| cx.open_url(&target));
+        let build_image = || {
+            let mut image = img(self.resolver.source(&data.dest)).object_fit(ObjectFit::Contain);
+            match (data.width, data.height) {
+                (Some(width), Some(height)) => image.w(px(width)).h(px(height)),
+                // 旧条目没有版位记录：与原生图片同样的策略，解码后按固有尺寸限制在列宽内。
+                _ => image.max_w(relative(1.)),
             }
-        }
+        };
+        let image: AnyElement = if let Some(link) = data.link.as_deref() {
+            if let Some(target) = resolve_link_url(link, self.base_url.as_deref()) {
+                build_image()
+                    .id(interactive_image_id("reader-img", node))
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| cx.open_url(&target))
+                    .into_any_element()
+            } else {
+                build_image().into_any_element()
+            }
+        } else if let Some(handler) =
+            crate::reader_images::clickable_image(&self.on_click, &self.resolver, &data.dest)
+        {
+            let dest = data.dest.clone();
+            // TextView 用 mouse_down 启动拖选：不拦冒泡则 click 永远收不到（gpui-base 自带用例同款写法）。
+            // `.id()` 不能省：click 记账只在带全局 id 的交互元素上注册，
+            // 无 id 元素收得到 mouse_down 但永远收不到 click。
+            build_image()
+                .id(interactive_image_id("reader-img", node))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    handler(&dest, window, cx);
+                })
+                .into_any_element()
+        } else {
+            build_image().into_any_element()
+        };
         let mut block = v_flex()
             .w_full()
             .items_center()
@@ -828,6 +958,36 @@ impl MarkdownPlugin for CenteredImagePlugin {
         }
         block.into_any_element()
     }
+}
+
+/// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，
+/// 等宽字形由渲染器默认取主题 mono 族。
+fn inline_code_chip_style(p: &crate::palette::Palette) -> StyleRefinement {
+    StyleRefinement::default()
+        .bg(p.hover)
+        .rounded(px(crate::palette::RADIUS_CHIP))
+        .px(px(4.))
+        .py(px(1.))
+}
+
+/// 正文图片点击 → 单图灯箱：只接管本地静态图（动图保持静态首帧展示，不打开）。
+fn reader_image_click_handler(
+    weak: WeakEntity<AppView>,
+    resolver: crate::reader_images::ReaderImageResolver,
+) -> crate::reader_images::ImageClickFn {
+    std::sync::Arc::new(move |dest: &str, _window: &mut Window, cx: &mut App| {
+        let ext = std::path::Path::new(dest)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        if crate::is_animated_ext(ext) {
+            return;
+        }
+        let crate::reader_images::ResolvedImage::Local(path) = resolver.resolve(dest) else {
+            return;
+        };
+        let _ = weak.update(cx, |app, cx| app.open_clean_image_preview(path, cx));
+    })
 }
 
 /// 阅读分段「纯净 / 快照」的滑块材质：与侧栏空间切换共用同一套 seg_thumb token
@@ -1201,11 +1361,12 @@ impl AppView {
         (pane_w - pad_l - pad_r).max(0.0)
     }
 
-    /// 当前文章的正文 Markdown 扩展：公式排版 + 按 `inline_images` 预留图片版位。
-    /// 返回扩展与固化的内容列宽（没有可预留图片时第二项为 `None`）。
+    /// 当前文章的正文 Markdown 扩展：公式排版 + 图片版位 + 提示块/折叠/嵌入占位 +
+    /// 行内 HTML 标签载体。返回扩展与固化的内容列宽（没有可预留图片时第二项为 `None`）。
     fn reader_markdown_extensions(
         &self,
         content_w: f32,
+        weak: WeakEntity<AppView>,
     ) -> (MarkdownExtensions, Option<f32>) {
         let base = crate::math::extensions();
         let Some(clip) = &self.clip_reader else {
@@ -1223,6 +1384,12 @@ impl AppView {
             clip.image_overrides.clone(),
         );
         let base_url = clip.item.as_ref().and_then(|item| item.source_url.clone());
+        let item_key = clip
+            .item
+            .as_ref()
+            .map(|item| item.id.clone())
+            .unwrap_or_default();
+        let on_click = reader_image_click_handler(weak, resolver.clone());
         // 两个图片插件始终注册（块级居中 + 行内固定版位），保证扩展配置在
         // 宽度重建前后保持一致；纯居中不依赖列宽，只有版位表需要列宽。
         let extensions = base
@@ -1230,8 +1397,16 @@ impl AppView {
                 sizes.clone(),
                 resolver.clone(),
                 base_url,
+                Some(on_click.clone()),
             ))
-            .plugin(crate::reader_images::SizedImagePlugin::new(sizes, resolver));
+            .plugin(crate::reader_images::SizedImagePlugin::new(
+                sizes,
+                resolver.clone(),
+                Some(on_click),
+            ))
+            .plugin(crate::ui::reader_inline_html::InlineHtmlPlugin);
+        let extensions =
+            crate::ui::reader_blocks::register_reader_blocks(extensions, &item_key, resolver);
         let ext_width = if has_sizes { Some(content_w) } else { None };
         (extensions, ext_width)
     }
@@ -1279,7 +1454,8 @@ impl AppView {
             return;
         }
         let content_w = self.reader_content_width();
-        let (extensions, ext_width) = self.reader_markdown_extensions(content_w);
+        let weak = cx.weak_entity();
+        let (extensions, ext_width) = self.reader_markdown_extensions(content_w, weak);
         if let Some(clip) = &mut self.clip_reader {
             clip.tv_extensions = Some(extensions);
             clip.ext_width = ext_width;
@@ -1298,8 +1474,9 @@ impl AppView {
         };
         // 公式排版字体（KaTeX）与正文 Markdown 扩展：行内 `$…$` / 块级 `$$…$$`。
         crate::math::load_fonts(cx);
+        let weak = cx.weak_entity();
         let (extensions, ext_width) =
-            self.reader_markdown_extensions(self.reader_content_width());
+            self.reader_markdown_extensions(self.reader_content_width(), weak);
         // 展示用 Markdown：首行缩进开启时在正文段首插入全角空格，原文一字不改。
         let (display, indent_map) = IndentMap::build_display(&md, self.settings.reader_indent);
         let tv = cx.new(|cx| TextViewState::markdown(&display, cx));
@@ -1786,7 +1963,7 @@ impl AppView {
             let text = if self
                 .clip_reader
                 .as_ref()
-                .is_some_and(|c| !c.indent_map.is_empty())
+                .is_some_and(|c| c.indent_map.has_indent())
             {
                 strip_render_indent(&text)
             } else {
@@ -3368,7 +3545,10 @@ impl AppView {
                 image_overrides,
             );
             let base_url = source_url_for_links.clone();
+            // 行内代码芯片：底色/圆角/内边距走应用 token（p.hover + RADIUS_CHIP），
+            // 等宽字形由渲染器默认取主题 mono 族；明暗两套随主题自动生效。
             let tv_style = TextViewStyle::default().paragraph_gap(rems(0.95));
+            let chip_style = inline_code_chip_style(&p);
             let font_family =
                 resolve_reader_font(&self.settings.reader_font, available_fonts(cx));
             // 滚动条（TextView 内建）画在 TextView 自身右缘：列拉满面板让滚动条贴住
@@ -3427,6 +3607,8 @@ impl AppView {
                         .scrollable(true)
                         .selectable(true)
                         .style(tv_style)
+                        .inline_code_style(chip_style)
+                        .code_block_actions(crate::ui::reader_blocks::code_block_actions())
                         .markdown_extensions(
                             tv_extensions.unwrap_or_else(crate::math::extensions),
                         )
@@ -3536,7 +3718,9 @@ impl AppView {
             let mut row = div()
                 .id(format!("toc:item:{ix}"))
                 .relative()
-                .h(px(ITEM_H))
+                // 行高随标题折行自适应：固定行高会把第二行文字压到下一条目上。
+                .min_h(px(ITEM_H))
+                .py(px(3.0))
                 .w_full()
                 .flex_shrink_0()
                 .pl(px(8.0 + indent))
@@ -3552,6 +3736,9 @@ impl AppView {
                 .child(
                     div()
                         .min_w(px(0.))
+                        // 最多两行，超出在第二行末省略；不能只靠单行截断——
+                        // 截断后的文本在换行布局里仍可能再折行，撑破固定行高。
+                        .line_clamp(2)
                         .text_ellipsis()
                         .child(entry.title.clone()),
                 )
@@ -5560,6 +5747,60 @@ mod tests {
         let linked = centered_image_data(&sizes, &root.children[2]).expect("链接图片段落应居中");
         assert_eq!(linked.dest, "files/c.png");
         assert_eq!(linked.link.as_deref(), Some("https://example.com/c"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn image_caption_falls_back_to_alt_and_carriers_stay_inline() {
+        use gpui_kit::component::text::markdown_ast::Node;
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.math_text = true;
+        options.constructs.math_flow = true;
+        let doc = markdown::to_mdast(
+            "![截图说明](files/alt.jpg)\n\n![x](files/t.jpg \"真图注\")",
+            &options,
+        )
+        .expect("parse markdown");
+        let Node::Root(root) = &doc else {
+            panic!("expected root");
+        };
+        let sizes = HashMap::new();
+        // title 缺失时图注回退 alt；title 存在时 title 优先。
+        let alt_only = centered_image_data(&sizes, &root.children[0]).expect("纯图片段落应接管");
+        assert_eq!(alt_only.title.as_deref(), Some("截图说明"));
+        let titled = centered_image_data(&sizes, &root.children[1]).expect("纯图片段落应接管");
+        assert_eq!(titled.title.as_deref(), Some("真图注"));
+        // sup/sub/kbd/small 的载体图片不是正文图片，居中块必须让给行内插件。
+        let carrier_md = format!("![{}sup:32](#)", '\u{E000}');
+        let carrier_doc = markdown::to_mdast(&carrier_md, &options).expect("parse");
+        let Node::Root(carrier_root) = &carrier_doc else {
+            panic!("expected root");
+        };
+        assert!(
+            centered_image_data(&sizes, &carrier_root.children[0]).is_none(),
+            "载体图片不能被居中块接管"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn inline_tag_rewrites_compose_with_indent_offsets() {
+        let md = "第一段 m<sup>2</sup> 结束\n\n第二段\n";
+        let (display, map) = IndentMap::build_display(md, true);
+        assert!(display.contains("](#)"), "标签应改写为载体：{display}");
+        assert!(!display.contains("<sup>"), "{display}");
+        assert!(display.starts_with("　　第一段 m"), "{display}");
+        // 改写 + 缩进之后，正文偏移 ↔ 展示偏移仍然对得上。
+        let src = md.find("第二段").unwrap();
+        let disp = display.find("第二段").unwrap();
+        assert_eq!(map.to_display(src..src + 9), disp..disp + 9);
+        assert_eq!(map.to_source(disp..disp + 9), src..src + 9);
+        // 覆盖 <sup>…</sup> 的高亮整段映射到载体图片。
+        let sup_start = md.find("<sup>").unwrap();
+        let sup_end = md.find("</sup>").unwrap() + "</sup>".len();
+        let mapped = map.to_display(sup_start..sup_end);
+        let carrier_start = display.find("![").unwrap();
+        let carrier_end = carrier_start + display[carrier_start..].find("](#)").unwrap() + 4;
+        assert_eq!(mapped, carrier_start..carrier_end);
+        assert_eq!(map.to_source(mapped), sup_start..sup_end);
     }
 
     #[::core::prelude::v1::test]

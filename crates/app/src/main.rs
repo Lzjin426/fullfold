@@ -866,6 +866,8 @@ pub(crate) struct PreviewState {
 pub(crate) struct SnapshotImagePreview {
     /// 打开时正在展示的文章条目；切文章/切模式后灯箱立即作废。
     pub item_id: ItemId,
+    /// 打开时的呈现方式（纯净 / 快照）；切换到另一种呈现后灯箱立即作废。
+    pub mode: ui::reader_pane::ReaderViewMode,
     /// 快照 `files/` 内的本地原始图片。
     pub path: PathBuf,
     /// 打开时读出的原始像素宽高；SVG 等解不出尺寸时按适配框等比展示。
@@ -4259,6 +4261,7 @@ impl AppView {
         };
         let mut st = SnapshotImagePreview {
             item_id: item.id.clone(),
+            mode: ui::reader_pane::ReaderViewMode::Snapshot,
             img_size: preview_pixel_size(&path),
             path,
             zoom: 1.0,
@@ -4275,6 +4278,42 @@ impl AppView {
         // WebView 隐藏后键盘焦点必须回到 GPUI，否则 Esc 关不掉灯箱。
         self.snapshot_preview_focus_pending = true;
         true
+    }
+
+    /// 纯净阅读正文图片灯箱入口：与快照共用同一套单图预览（缩放/拖动/Esc），
+    /// 只接受当前文章的本地静态图片路径（动图与远程图在插件层已拦截）。
+    pub(crate) fn open_clean_image_preview(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(clip) = &self.clip_reader else {
+            return;
+        };
+        if clip.view_mode != ui::reader_pane::ReaderViewMode::Clean {
+            return;
+        }
+        let Some(item) = clip.item.as_ref() else {
+            return;
+        };
+        let mut st = SnapshotImagePreview {
+            item_id: item.id.clone(),
+            mode: ui::reader_pane::ReaderViewMode::Clean,
+            img_size: preview_pixel_size(&path),
+            path,
+            zoom: 1.0,
+            pan: point(px(0.), px(0.)),
+            drag: None,
+            dragged: false,
+            actual: false,
+            anim: Tween::new(0.0),
+            closing: false,
+        };
+        st.anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        self.snapshot_image_preview = Some(st);
+        self.snapshot_preview_focus_pending = true;
+        cx.notify();
     }
 
     /// 关闭快照图片灯箱：淡出后由 `tick_animations` 收尾，WebView 随遮挡解除自动复显。
@@ -6340,7 +6379,7 @@ impl AppView {
                     .clip_reader
                     .as_ref()
                     .map(|c| {
-                        c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot
+                        c.view_mode == st.mode
                             && c.item.as_ref().map(|i| i.id == st.item_id).unwrap_or(false)
                     })
                     .unwrap_or(false);
