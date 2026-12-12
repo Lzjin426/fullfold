@@ -392,12 +392,18 @@ impl AppView {
                 .overflow_hidden()
                 .cursor_pointer()
                 .children(preview_thumb.map(|path| {
-                    img(path.as_path())
+                    let preview_img = img(path.as_path())
                         .size_full()
                         // 比外框小 1px：抗锯齿边缘不压住 border，圆角处不渗白边。
                         .rounded(px(crate::palette::RADIUS_CARD - 1.0))
-                        .object_fit(ObjectFit::Contain)
-                        .image_cache(&self.image_cache)
+                        .image_cache(&self.image_cache);
+                    // 文章封面（1024 档是「顶部横带」缩略图）按框铺满，四角随卡片圆角；
+                    // 素材图仍等比缩放入框，避免竖图被拉伸。
+                    if is_article {
+                        preview_img.object_fit(ObjectFit::Fill)
+                    } else {
+                        preview_img.object_fit(ObjectFit::Contain)
+                    }
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     if let Some(ix) = this.items.iter().position(|i| i.id == preview_id) {

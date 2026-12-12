@@ -219,6 +219,12 @@ fn cover_band(width: u32, height: u32, aspect: f32) -> Option<(u32, u32)> {
     (height > band + 1).then_some(((height - band) / 2, band))
 }
 
+/// 面板预览的顶部横带：保留封面开头（标题/头图优先），返回 (0, band_h)。
+fn top_band(width: u32, height: u32, aspect: f32) -> Option<(u32, u32)> {
+    let band = ((width as f32 / aspect).round() as u32).clamp(1, height);
+    (height > band + 1).then_some((0, band))
+}
+
 fn err(e: CoreError) -> String {
     e.to_string()
 }
@@ -1463,9 +1469,15 @@ fn summarize_quiet_import(
 /// 只画到图片顶部，竖版封面（顶部常是大段白底）就会看起来整块空白。
 /// 这里给文章卡 512 缩略图预裁一条居中横幅，原图与其它尺寸保持不动。
 fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &PathBuf) -> PathBuf {
-    if px != 512 {
-        return path.clone();
-    }
+    // 512：列表卡的居中横幅；1024：信息面板预览的顶部横幅（配合 184 高按框铺满，
+    // 四角才能随卡片圆角，而不是被矩形裁成直角）。
+    const CARD_ASPECT: f32 = 2.5;
+    const PREVIEW_ASPECT: f32 = 1.7;
+    let (aspect, top_anchored, suffix) = match px {
+        512 => (CARD_ASPECT, false, "-card512.jpg"),
+        1024 => (PREVIEW_ASPECT, true, "-card1024.jpg"),
+        _ => return path.clone(),
+    };
     let is_article_cover = backend
         .item(id)
         .map(|item| item.kind == ItemKind::Article && item.cover.is_some())
@@ -1473,9 +1485,8 @@ fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &Path
     if !is_article_cover {
         return path.clone();
     }
-    const CARD_ASPECT: f32 = 2.5;
     let out = path.with_file_name(format!(
-        "{}-card512.jpg",
+        "{}{suffix}",
         path.file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "cover".into())
@@ -1487,7 +1498,12 @@ fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &Path
         return path.clone();
     };
     let (w, h) = (image.width(), image.height());
-    let Some((top, band_h)) = cover_band(w, h, CARD_ASPECT) else {
+    let band = if top_anchored {
+        top_band(w, h, aspect)
+    } else {
+        cover_band(w, h, aspect)
+    };
+    let Some((top, band_h)) = band else {
         return path.clone();
     };
     let cropped = image.crop_imm(0, top, w, band_h);
@@ -1654,6 +1670,16 @@ mod tests {
         assert_eq!(cover_band(1920, 1080, 2.5), Some((156, 768)));
         // 极小图不能裁出 0 高度。
         assert_eq!(cover_band(10, 4, 2.5), None);
+    }
+
+    #[test]
+    fn inspector_preview_band_keeps_the_cover_start() {
+        // 信息面板预览保留封面开头（标题/头图），而不是中间的回复区。
+        assert_eq!(top_band(345, 1024, 1.7), Some((0, 203)));
+        assert_eq!(top_band(1080, 1440, 1.7), Some((0, 635)));
+        // 横向封面无需裁切；极小图不能裁出 0 高度。
+        assert_eq!(top_band(1920, 700, 1.7), None);
+        assert_eq!(top_band(10, 4, 1.7), None);
     }
 
     #[test]

@@ -20,6 +20,7 @@ import { warmPageForSnapshot } from './snapshotSweep';
 import { findAdapter } from './sites/registry';
 import {
   X_MAX_THREAD,
+  attachXMediaViewerImages,
   buildXThreadArticle,
   collectXThreadLive,
   extractXFromDocument,
@@ -518,6 +519,8 @@ export async function extractArticleFromLiveDocumentAsync(
     );
     const article = buildXThreadArticle(pageUrl, pageTitle, collected.tweets, collected.meta);
     if (article) {
+      // 图片查看页的大图在弹层里，正文 article 拿不到；先并入正文/封面再生成快照。
+      attachXMediaViewerImages(article, liveDoc, pageUrl);
       const ordered = orderXSnapshots(
         collected.tweets.map((tweet) => xTweetKey(tweet)),
         [...capturedSlices.values()],

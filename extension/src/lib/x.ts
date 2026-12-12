@@ -275,6 +275,47 @@ function isXMediaViewerUrl(raw: string | null | undefined): boolean {
   }
 }
 
+/**
+ * 图片查看页的大图在顶层媒体弹层里，正文 `article` 内没有 `<img>`：
+ * 只按推文解析会只剩文字。这里只收弹层里、不属于任何推文卡片的媒体图；
+ * 有真实布局时过滤掉小缩略图，没有布局信息（jsdom / 隐藏节点）时保留，
+ * 避免单测与真机路径分叉。
+ */
+export function collectXMediaViewerImages(doc: Document, pageUrl: string): XImage[] {
+  if (!isXMediaViewerUrl(pageUrl)) return [];
+  const root = doc.querySelector('[aria-modal="true"]');
+  if (!root) return [];
+  const out: XImage[] = [];
+  const seen = new Set<string>();
+  for (const img of Array.from(root.querySelectorAll('img'))) {
+    if (img.closest('article[data-testid="tweet"]')) continue;
+    const parsed = imageFromElement(img, pageUrl);
+    if (!parsed || seen.has(parsed.url)) continue;
+    const rect = img.getBoundingClientRect();
+    const measured = rect.width > 0 && rect.height > 0;
+    if (measured && Math.min(rect.width, rect.height) < 120) continue;
+    seen.add(parsed.url);
+    out.push(parsed);
+  }
+  return out;
+}
+
+/** 把图片查看页弹层里的大图并入剪藏结果：正文末尾补 Markdown、下载清单与封面同步。 */
+export function attachXMediaViewerImages(
+  article: ExtractedArticle,
+  doc: Document,
+  pageUrl: string,
+): void {
+  const heroes = collectXMediaViewerImages(doc, pageUrl).filter(
+    (image) => !article.inlineImages.includes(image.url),
+  );
+  if (heroes.length === 0) return;
+  const blocks = heroes.map((image) => `![${image.alt}](${image.url})`).join('\n\n');
+  article.markdown = article.markdown ? `${article.markdown.trimEnd()}\n\n${blocks}` : blocks;
+  for (const image of heroes) article.inlineImages.push(image.url);
+  if (!article.cover) article.cover = heroes[0].url;
+}
+
 function anchorWrapsMediaImage(anchor: Element): boolean {
   return Array.from(anchor.querySelectorAll('img')).some(isTweetMediaImage);
 }
@@ -1053,7 +1094,7 @@ export function extractXFromDocument(
   if (isXArticleDocument(doc) || isXArticleUrl(pageUrl)) {
     const article = parseXArticle(doc, pageUrl);
     if (article && article.markdown) {
-      return toExtracted({
+      const extracted = toExtracted({
         title: article.title,
         author: authorLabel(article.author.displayName, article.author.handle ?? xHandleFromUrl(pageUrl)),
         publishedAt: article.publishedAt,
@@ -1062,6 +1103,8 @@ export function extractXFromDocument(
         images: article.images,
         meta: { kind: 'article', count: 1, truncated: false },
       });
+      attachXMediaViewerImages(extracted, doc, pageUrl);
+      return extracted;
     }
   }
 
@@ -1083,7 +1126,9 @@ export function extractXFromDocument(
 
   const truncated = total > max;
   const kind: XPageKind = total > 1 ? 'thread' : 'post';
-  return buildXThreadArticle(pageUrl, pageTitle, tweets, threadMeta(tweets, kind, truncated, max));
+  const article = buildXThreadArticle(pageUrl, pageTitle, tweets, threadMeta(tweets, kind, truncated, max));
+  if (article) attachXMediaViewerImages(article, doc, pageUrl);
+  return article;
 }
 
 /** X 页面找不到正文时的中文兜底提示（未登录 / 登录墙 / 列表页 / 还没渲染出来）。 */

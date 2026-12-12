@@ -1025,3 +1025,51 @@ describe('X 长文章：裸媒体链接清理的 B6 回归', () => {
     expect(article.images).toHaveLength(2);
   });
 });
+
+describe('R9 图片查看页（/photo/1）', () => {
+  const photoPage = () =>
+    parse(`
+      <div aria-modal="true">
+        <div data-testid="swipe-to-dismiss">
+          <img src="https://pbs.twimg.com/media/HERO1?format=jpg&name=4096x4096" alt="Image">
+        </div>
+        ${tweetHtml({
+          id: '2131321616160411902',
+          handle: '@hieudinh_',
+          text: 'Claude Duet on macOS feels unoptimized. The iOS app is way smoother.',
+        })}
+        ${tweetHtml({
+          id: '2131321616160411999',
+          handle: '@reply',
+          text: '回复配图',
+          extra: '<div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/REPLY1?format=jpg&name=small" alt="Image"></div>',
+        })}
+      </div>
+    `);
+
+  it('从媒体弹层取当前大图，并排除回复卡里的配图', () => {
+    const doc = photoPage();
+    const article = extractXFromDocument(
+      'https://x.com/hieudinh_/status/2131321616160411902/photo/1',
+      'Claude Duet on macOS',
+      doc,
+    );
+    expect(article).not.toBeNull();
+    expect(article!.inlineImages).toEqual(['https://pbs.twimg.com/media/HERO1?format=jpg&name=orig']);
+    expect(article!.cover).toBe('https://pbs.twimg.com/media/HERO1?format=jpg&name=orig');
+    expect(article!.markdown).toContain('![Image](https://pbs.twimg.com/media/HERO1?format=jpg&name=orig)');
+    expect(article!.markdown).not.toContain('REPLY1');
+  });
+
+  it('非图片查看页完全不触碰弹层图片', () => {
+    const doc = photoPage();
+    const article = extractXFromDocument(
+      'https://x.com/hieudinh_/status/2131321616160411902',
+      'Claude Duet on macOS',
+      doc,
+    );
+    expect(article).not.toBeNull();
+    expect(article!.inlineImages).toEqual([]);
+    expect(article!.markdown).not.toContain('HERO1');
+  });
+});
