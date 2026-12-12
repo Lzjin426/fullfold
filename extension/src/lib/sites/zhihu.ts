@@ -270,12 +270,13 @@ function isStandaloneFormulaParent(parent: Element | null, formula: Element): bo
  * Defuddle 之前把知乎公式换成占位符：纯净阅读靠回填的 `$…$` / `$$…$$` 渲染，
  * 不再依赖公式渲染图和图片下载。快照路径不调用本函数，保留 MathJax SVG 原样。
  */
-export function replaceZhihuFormulasWithTokens(root: Element): ZhihuFormula[] {
+export function replaceZhihuFormulasWithTokens(root: Element, startIndex = 0): ZhihuFormula[] {
   const formulas: ZhihuFormula[] = [];
   const candidates = Array.from(root.querySelectorAll('span.ztext-math, img')).filter(
     (el) => el.tagName.toLowerCase() === 'span' || isZhihuFormulaImage(el),
   );
-  let index = 0;
+  // 问题页/多回答是多块分别转换后统一回填：编号必须跨块递增，否则同序号占位符互相覆盖。
+  let index = startIndex;
   for (const node of candidates) {
     const latex = zhihuFormulaLatex(node);
     if (!latex) {
@@ -489,7 +490,7 @@ function defuddleContent(
   const adoptBlock = (live: Element, containerClass: string): Element => {
     const clone = live.cloneNode(true) as Element;
     // 公式先换成占位符：Defuddle 会把 $…$ 文本里的 `_` 转义，不能直接塞定界文本。
-    formulas.push(...replaceZhihuFormulasWithTokens(clone));
+    formulas.push(...replaceZhihuFormulasWithTokens(clone, formulas.length));
     images.push(...hydrateZhihuImages(clone, base));
     const section = holder.createElement('div');
     section.setAttribute('class', containerClass);

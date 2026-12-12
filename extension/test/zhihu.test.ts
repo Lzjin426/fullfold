@@ -322,4 +322,32 @@ describe('知乎公式定界（现网 span.ztext-math）', () => {
       <span class="ztext-math" data-tex="a"><span class="MathJax_SVG"><svg></svg></span><span class="tex2jax_ignore math-holder">a</span></span>`;
     expect(hasPendingZhihuMath(document)).toBe(false);
   });
+
+  it('多回答页面：各块公式占位符跨块编号，互不覆盖', async () => {
+    const answers = ['\\alpha_A + \\beta_A', '\\gamma_B + \\delta_B'];
+    document.body.innerHTML = `
+      <h1 class="QuestionHeader-title">多回答公式回归</h1>
+      ${answers
+        .map(
+          (tex, i) => `
+        <div class="List-item AnswerItem" itemid="${1000 + i}">
+          <div class="AuthorInfo"><span class="AuthorInfo-name">回答者${i}</span></div>
+          <div class="RichText ztext">
+            <p>第 ${i} 个回答正文，公式 <span class="ztext-math" data-eeimg="1" data-tex="${tex}"><span></span><span><script type="math/tex;mode=inline">${tex}</script><span class="tex2jax_ignore math-holder">${tex}</span></span></span> 用于区分不同回答。</p>
+          </div>
+        </div>`,
+        )
+        .join('')}`;
+    const result = await zhihuSiteAdapter.extractArticle(document, window, QUESTION_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const md = result.article.markdown;
+    for (const tex of answers) expect(md).toContain(`$${tex}$`);
+    // 旧实现每块从 0 编号：第二个回答的公式会被第一个回答的 LaTeX 覆盖。
+    expect(md).not.toContain('FFMATH');
+    const first = md.indexOf('\\alpha_A');
+    const second = md.indexOf('\\gamma_B');
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(second).toBeGreaterThan(first);
+  });
 });
