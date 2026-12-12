@@ -248,6 +248,7 @@ rustc-wrapper = "sccache"
 - `Cargo.toml` 的 `workspace.package.version` 必须与 tag 一致（`hygiene.py --tag` 强校验）；扩展与技能包按自身变更 bump，门禁只校验 semver。
 - 产物：macOS `arm64` + `x86_64` 两个 dmg（内含 `fullfold-cli`）、Windows x64 安装器 (`.exe`) + 便携 zip、Linux x86_64 tar.gz、扩展 zip，以及 `SHA256SUMS.txt`。
 - 发布由 `.github/workflows/release.yml` 驱动，卫生检查与三端构建全部成功才发布 Release；打 tag 由维护者执行。
+- **tag 必须打在专门的发版提交上**（`chore(release): v<版本>`），不要在功能提交上直接打 tag——GitHub Actions 默认拿提交信息当运行标题与 Release 摘要，功能提交会让发版记录看起来像零散改动（workflow 已用 `run-name` 固定显示 `Release v<版本>`，但提交本身仍应是发版提交）。
 
 ### 8.5 发版后双端抽查（必做）
 

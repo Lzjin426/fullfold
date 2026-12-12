@@ -1,5 +1,8 @@
 name: Release
 
+# 运行标题固定显示发版版本号：tag 推送时取 tag 名，手动触发时取输入的 tag。
+run-name: Release ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
 on:
   push:
     tags:
