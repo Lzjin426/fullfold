@@ -25,15 +25,48 @@ use std::time::{Duration, Instant};
 /// 自定义协议名。
 pub(crate) const CUSTOM_PROTOCOL: &str = "fullfold";
 
+/// 图片地址的本地灯箱协议前缀（JS 归属判定与宿主闸门共用这一份清单）。
+///
+/// Windows 上 WebView2 把自定义协议映射成 `http://fullfold.localhost/…`，
+/// macOS 的 WKWebView 直接用 `fullfold://localhost/…`。
+pub(crate) const LOCAL_SRC_PREFIXES: [&str; 3] = [
+    "fullfold://localhost/",
+    "http://fullfold.localhost/",
+    "https://fullfold.localhost/",
+];
+
+/// 图片地址是否属于本地灯箱协议（大小写不敏感，容忍首尾空白）。
+///
+/// 只有本地协议内的图片才允许被点击预览：远程未本地化图、`data:`、`blob:`
+/// 等一律 false——JS 侧不拦截、外层 `<a>` 保持默认跳转，绝不吞点击。
+pub(crate) fn is_local_lightbox_src(src: &str) -> bool {
+    let lower = src.trim().to_ascii_lowercase();
+    LOCAL_SRC_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
 /// 快照页正文图片点击 → 宿主单图灯箱的桥接脚本（每次导航前注入）。
 ///
-/// 只在「左键、无修饰键、命中渲染宽高不同时 ≤ 48px 的 `<img>`、且 URL 不是动图
-/// 扩展名」时拦截：取 `currentSrc || src` 原始地址经 IPC 交给宿主解析，并阻止
-/// 外层 `<a>` 默认跳转（图片优先于链接）。动图不拦截，保留链接原有跳转行为；
+/// 只在「左键、无修饰键、命中渲染宽高不同时 ≤ 48px 的 `<img>`、地址属于本地
+/// 灯箱协议、且 URL 不是动图扩展名」时拦截：取 `currentSrc || src` 原始地址经
+/// IPC 交给宿主解析，并阻止外层 `<a>` 默认跳转（图片优先于链接）。远程未本地化
+/// 图与 `data:`/`blob:` 直接放行，动图也不拦截——两者都保持链接原有跳转行为。
 /// 越权路径由宿主 `preview_path_for` 二次把关。
-const IMAGE_PREVIEW_JS: &str = r#"(function () {
+///
+/// `__LOCAL_PREFIXES__` 由 `image_preview_js()` 按 `LOCAL_SRC_PREFIXES` 填充，
+/// 保证 JS 判定与宿主闸门同源，不会各维护一份协议清单。
+const IMAGE_PREVIEW_JS_TEMPLATE: &str = r#"(function () {
   if (window.__fullfoldImagePreview) { return; }
   window.__fullfoldImagePreview = true;
+  var LOCAL_PREFIXES = [__LOCAL_PREFIXES__];
+  function isLocal(src) {
+    var lower = String(src).toLowerCase();
+    for (var i = 0; i < LOCAL_PREFIXES.length; i++) {
+      if (lower.indexOf(LOCAL_PREFIXES[i]) === 0) { return true; }
+    }
+    return false;
+  }
   document.addEventListener('click', function (ev) {
     if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) { return; }
     var el = ev.target;
@@ -43,6 +76,8 @@ const IMAGE_PREVIEW_JS: &str = r#"(function () {
     if (rect.width <= 48 && rect.height <= 48) { return; }
     var src = img.currentSrc || img.src || '';
     if (!src) { return; }
+    // 归属判定：远程未本地化图/data:/blob: 不拦截，外层链接照常打开，绝不吞点击。
+    if (!isLocal(src)) { return; }
     var path = String(src).split('#')[0].split('?')[0].toLowerCase();
     // 动图不开预览（GPUI 会一次性解码全部帧）：不拦截，保持外层链接的原有跳转行为。
     if (/\.(gif|webp|apng|avif)$/.test(path)) { return; }
@@ -54,6 +89,16 @@ const IMAGE_PREVIEW_JS: &str = r#"(function () {
     ev.stopPropagation();
   }, true);
 })();"#;
+
+/// 填充协议清单后的实际注入脚本。
+pub(crate) fn image_preview_js() -> String {
+    let prefixes = LOCAL_SRC_PREFIXES
+        .iter()
+        .map(|prefix| format!("'{prefix}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    IMAGE_PREVIEW_JS_TEMPLATE.replace("__LOCAL_PREFIXES__", &prefixes)
+}
 
 /// 切回「纯净阅读」后，空闲多久彻底释放 WebView 子进程。
 pub(crate) const IDLE_REAP_AFTER: Duration = Duration::from_secs(30);
@@ -327,9 +372,12 @@ pub(crate) enum NewWindowAction {
 /// 快照页图片地址 → 可预览的本地文件（灯箱入口闸门）。
 ///
 /// 只解析当前条目 `files/` 之内的图片（复用 `resolve_request` 的路径穿越防护），
-/// 拒绝动图扩展名（GPUI 会把全部帧一次性解码）与非图片文件；`data:`/外链
-/// 因 `split_request` 不认这些形态而自然落空。
+/// 拒绝动图扩展名（GPUI 会把全部帧一次性解码）与非图片文件；远程 URL、`data:`/
+/// `blob:` 在归属判定这一步就被拒绝（与 JS 注入脚本共用 `LOCAL_SRC_PREFIXES`）。
 pub(crate) fn preview_path_for(mount: &MountedSnapshot, uri: &str) -> Option<PathBuf> {
+    if !is_local_lightbox_src(uri) {
+        return None;
+    }
     let path = resolve_request(mount, uri)?;
     let ext = path
         .extension()
@@ -806,7 +854,7 @@ mod platform {
             .with_bounds(wry_rect(origin, size, scale))
             .with_visible(visible)
             .with_background_color((255, 255, 255, 255))
-            .with_initialization_script(IMAGE_PREVIEW_JS)
+            .with_initialization_script(image_preview_js())
             .with_ipc_handler(move |request: wry::http::Request<String>| {
                 // 平台线程回调：只做转发，解析与落盘判定全部留给 UI 线程。
                 let _ = ipc.try_send(request.body().clone());
@@ -1837,13 +1885,78 @@ mod tests {
 
         // data:/外链/越权/其他条目：绝不解析
         assert!(preview_path_for(&mount, "data:image/png;base64,AAAA").is_none());
+        assert!(preview_path_for(&mount, "blob:http://fullfold.localhost/deadbeef").is_none());
         assert!(preview_path_for(&mount, "https://example.com/a.png").is_none());
+        assert!(preview_path_for(&mount, "http://127.0.0.1:8931/img/a.png").is_none());
         assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/../secret.png").is_none());
         assert!(preview_path_for(
             &mount,
             "http://fullfold.localhost/other/inline/a%20%E5%9B%BE.png"
         )
         .is_none());
+    }
+
+    #[test]
+    fn local_lightbox_source_gate_accepts_only_snapshot_schemes() {
+        // 两种平台形态都放行（大小写不敏感，容忍首尾空白）
+        assert!(is_local_lightbox_src(
+            "fullfold://localhost/cap_123/inline/a.png"
+        ));
+        assert!(is_local_lightbox_src(
+            "http://fullfold.localhost/cap_123/inline/a.png"
+        ));
+        assert!(is_local_lightbox_src(
+            "https://fullfold.localhost/cap_123/inline/a.png"
+        ));
+        assert!(is_local_lightbox_src(
+            "  HTTP://FULLFOLD.LOCALHOST/cap_123/a.png "
+        ));
+
+        // 远程未本地化图 / data: / blob: / 站外协议一律不归灯箱管
+        for src in [
+            "https://example.com/a.png",
+            "http://127.0.0.1:8931/img/a.png",
+            "data:image/png;base64,AAAA",
+            "blob:http://fullfold.localhost/deadbeef",
+            "file:///C:/Windows/web/a.png",
+            "//127.0.0.1/a.png",
+            // 前缀钓鱼域名绝不能放行
+            "fullfold://localhost.evil.example/cap_123/a.png",
+            "http://fullfold.localhost.evil.example/cap_123/a.png",
+            "http://evilfullfold.localhost/cap_123/a.png",
+        ] {
+            assert!(!is_local_lightbox_src(src), "不应放行：{src}");
+        }
+    }
+
+    #[test]
+    fn injected_script_gates_url_ownership_before_swallowing_clicks() {
+        // 回归网（A 线补审缺陷）：注入脚本必须内嵌与宿主同源的本地协议清单，
+        // 且在 preventDefault 之前判定归属——否则远程未本地化图被外层 <a> 包裹时
+        // 点击会被吞掉：链接打不开、灯箱也解不出路径。
+        let js = image_preview_js();
+        assert!(
+            !js.contains("__LOCAL_PREFIXES__"),
+            "占位符必须已被协议清单替换"
+        );
+        for prefix in LOCAL_SRC_PREFIXES {
+            assert!(
+                js.contains(&format!("'{prefix}'")),
+                "JS 缺少本地协议前缀：{prefix}"
+            );
+        }
+        let gate = js
+            .find("if (!isLocal(src)) { return; }")
+            .expect("JS 必须在拦截前做归属判定");
+        let prevent = js
+            .find("ev.preventDefault();")
+            .expect("JS 仍须拦截本地图点击");
+        assert!(gate < prevent, "归属判定必须位于 preventDefault 之前");
+        // 既有规则不回归：动图放行仍在拦截之前。
+        let animated = js
+            .find("(gif|webp|apng|avif)")
+            .expect("动图放行规则必须保留");
+        assert!(animated < prevent, "动图放行必须位于 preventDefault 之前");
     }
 
     #[test]
