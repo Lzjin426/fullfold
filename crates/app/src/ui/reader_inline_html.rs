@@ -114,43 +114,64 @@ const MAX_INLINE_TAG_CONTENT: usize = 96;
 
 /// 扫描 Markdown 原文，收集 sup/sub/kbd/small 成对标签的改写。
 ///
-/// 跳过围栏代码块、行内代码与 HTML 块：那三处的标签是字面内容。
+/// 跳过围栏代码块（含引用块内的围栏）、行内代码、缩进代码与 HTML 块：
+/// 那些位置的标签是字面内容。pre/script/style/textarea 块忽略空行，
+/// 一直保持到闭合标签为止。
 pub(crate) fn inline_html_rewrites(source: &str) -> Vec<InlineHtmlRewrite> {
     let mut out = Vec::new();
     let mut fence: Option<(u8, usize)> = None;
     let mut raw_html = false;
+    let mut raw_until: Option<&'static str> = None;
     let mut offset = 0usize;
     for line in source.split_inclusive('\n') {
         let body = line.strip_suffix('\n').unwrap_or(line);
         let body = body.strip_suffix('\r').unwrap_or(body);
         let trimmed = body.trim_start_matches([' ', '\t']);
+        // 引用前缀剥离后的视图：围栏/HTML 块判定要穿透 `> `，改写仍按原文偏移。
+        let qtrim = strip_quote_prefix(trimmed);
         if let Some((marker, len)) = fence {
-            if fence_run(trimmed).is_some_and(|(m, l)| m == marker && l >= len) {
+            if fence_run(qtrim).is_some_and(|(m, l)| m == marker && l >= len) {
                 fence = None;
             }
             offset += line.len();
             continue;
         }
-        if let Some(run) = fence_run(trimmed) {
+        if let Some(run) = fence_run(qtrim) {
             fence = Some(run);
             offset += line.len();
             continue;
         }
+        if let Some(close_tag) = raw_until {
+            if qtrim.to_ascii_lowercase().contains(close_tag) {
+                raw_until = None;
+            }
+            offset += line.len();
+            continue;
+        }
         if raw_html {
-            if trimmed.is_empty() {
+            if qtrim.is_empty() {
                 raw_html = false;
             }
             offset += line.len();
             continue;
         }
-        if starts_raw_html_block(trimmed) {
+        if let Some(close_tag) = raw_text_block_start(qtrim) {
+            raw_until = Some(close_tag);
+            offset += line.len();
+            continue;
+        }
+        if starts_raw_html_block(qtrim) {
             raw_html = true;
             offset += line.len();
             continue;
         }
         // 4 空格缩进代码块：字面标签，不改写（嵌套列表里的深缩进行会一并跳过，
         // 属保守近似——宁可少渲染，绝不把载体写进代码内容）。
-        if body.starts_with("    ") || body.starts_with('\t') {
+        if body.starts_with("    ")
+            || body.starts_with('\t')
+            || qtrim.starts_with("    ")
+            || qtrim.starts_with('\t')
+        {
             offset += line.len();
             continue;
         }
@@ -169,6 +190,43 @@ fn fence_run(trimmed: &str) -> Option<(u8, usize)> {
     }
     let len = bytes.iter().take_while(|b| **b == marker).count();
     (len >= 3).then_some((marker, len))
+}
+
+/// 剥掉行首引用标记（`>` 及其后至多一个空格，可嵌套），围栏与 HTML 块判定
+/// 需要穿透引用前缀；每个 `>` 后只吃一个空格，保住引用内的缩进代码语义。
+fn strip_quote_prefix(mut s: &str) -> &str {
+    loop {
+        let Some(rest) = s.strip_prefix('>') else {
+            return s;
+        };
+        s = rest.strip_prefix(' ').unwrap_or(rest);
+    }
+}
+
+/// pre/script/style/textarea 属于忽略空行的原始文本块，返回其闭合标签。
+fn raw_text_block_start(qtrim: &str) -> Option<&'static str> {
+    const RAW_TEXT: [(&str, &str); 4] = [
+        ("pre", "</pre>"),
+        ("script", "</script>"),
+        ("style", "</style>"),
+        ("textarea", "</textarea>"),
+    ];
+    let lower = qtrim.to_ascii_lowercase();
+    let rest = lower.strip_prefix('<')?;
+    for (name, close) in RAW_TEXT {
+        let Some(after) = rest.strip_prefix(name) else {
+            continue;
+        };
+        // 标签名后必须是空白、`>`、`/` 或行尾，避免把 <prefix> 误判成 pre。
+        if after
+            .chars()
+            .next()
+            .is_none_or(|c| matches!(c, ' ' | '\t' | '>' | '/'))
+        {
+            return Some(close);
+        }
+    }
+    None
 }
 
 /// CommonMark 6/7 类 HTML 块的常见开头：整块原样保留，不参与行内改写。
@@ -531,6 +589,25 @@ mod tests {
             "    缩进代码 <sup>x</sup> 不动\n\t制表代码 <kbd>y</kbd> 不动\n",
         );
         assert!(inline_html_rewrites(source).is_empty(), "{source}");
+    }
+
+    #[::core::prelude::v1::test]
+    fn raw_text_blocks_span_blank_lines_until_close_tag() {
+        // pre/script/style/textarea 忽略空行：块内（含空行之后）的标签都是字面内容。
+        let source = concat!(
+            "<pre>\nm<sup>2</sup>\n\n<kbd>Ctrl</kbd>\n</pre>\n\n",
+            "<script>\nif (a < b) <sup>x</sup>\n</script>\n",
+        );
+        assert!(inline_html_rewrites(source).is_empty(), "{source}");
+    }
+
+    #[::core::prelude::v1::test]
+    fn quoted_fences_skip_but_quoted_inline_tags_still_rewrite() {
+        let fenced = "> ```html\n> <p>m<sup>2</sup></p>\n> ```\n";
+        assert!(inline_html_rewrites(fenced).is_empty(), "{fenced}");
+        let got = replace("> 按 <kbd>Ctrl</kbd> 打开\n");
+        assert_eq!(got.matches("](#)").count(), 1, "{got}");
+        assert!(got.contains("> 按 "), "引用前缀保留: {got}");
     }
 
     #[::core::prelude::v1::test]

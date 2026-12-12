@@ -189,9 +189,9 @@ pub(crate) fn parse_details_block(html: &str) -> Option<DetailsData> {
         return None;
     }
     let inner = &trimmed[open_end..close_at];
-    // `</details>` 之后若还有落在同一 HTML 块的文字，认领会把它吞掉：整块让出。
+    // `</details>` 之后若还有任何内容（文字或别的标签），认领会把它吞掉：整块让出。
     let tail = &trimmed[close_at + "</details>".len()..];
-    if !outside_text_empty(tail) {
+    if !tail.trim().is_empty() {
         return None;
     }
     let (summary, body) = split_summary(inner);
@@ -681,6 +681,14 @@ mod tests {
         assert!(open.body_html.contains("裸内容"));
         assert!(parse_details_block("<details><p>无闭合").is_none());
         assert!(parse_details_block("<summary>只有标题</summary>").is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn details_after_close_with_foreign_tag_gives_way() {
+        // `</details>` 后只剩标签也会被底层 HTML 解析器渲染：认领会把它整个吞掉。
+        assert!(parse_details_block("<details><p>x</p></details><img src=\"a.png\">").is_none());
+        assert!(parse_details_block("<details><p>x</p></details><div>块</div>").is_none());
+        assert!(parse_details_block("<details><p>x</p></details>  \n").is_some());
     }
 
     #[::core::prelude::v1::test]

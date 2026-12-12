@@ -29,13 +29,17 @@ pub(crate) const SIZED_IMAGE_NAME: &str = "fullfold-sized-image";
 /// 正文图片点击回调（打开单图灯箱等）；插件层不感知 App 状态。
 pub(crate) type ImageClickFn = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;
 
-/// 图片是否可点击放大：本地静态图才接管；动图与远程原图一律返回 `None`。
+/// 图片是否可点击放大：本地静态图才接管；动图与远程图一律返回 `None`
+/// （远程图即使带本地占位映射也不接管——点开占位图没有意义）。
 pub(crate) fn clickable_image(
     handler: &Option<ImageClickFn>,
     resolver: &ReaderImageResolver,
     dest: &str,
 ) -> Option<ImageClickFn> {
     let handler = handler.as_ref()?;
+    if dest.contains("://") || dest.starts_with("//") {
+        return None;
+    }
     let ext = std::path::Path::new(dest)
         .extension()
         .and_then(|e| e.to_str())
@@ -359,6 +363,32 @@ mod tests {
                 "正文引用的图片必须命中尺寸表: {dest}"
             );
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn clickable_image_limits_to_local_static_files() {
+        let handler: ImageClickFn = Arc::new(|_, _, _| {});
+        let resolver = ReaderImageResolver::new(
+            Some(PathBuf::from("C:/library/items/cap_a")),
+            HashMap::from([
+                (
+                    "https://example.com/far.jpg".to_string(),
+                    PathBuf::from("C:/cache/ph.jpg"),
+                ),
+                ("loop.gif".to_string(), PathBuf::from("C:/cache/frame.jpg")),
+            ]),
+        );
+        let clickable = |dest: &str| {
+            clickable_image(&Some(handler.clone()), &resolver, dest).is_some()
+        };
+        assert!(clickable("files/a.png"));
+        assert!(!clickable("loop.gif"), "动图保持静态首帧展示，不接管点击");
+        assert!(
+            !clickable("https://example.com/far.jpg"),
+            "远程图即使有本地占位映射也不接管（避免灯箱打开占位图）"
+        );
+        assert!(!clickable("//cdn.example.com/x.png"));
+        assert!(clickable_image(&None, &resolver, "files/a.png").is_none());
     }
 
     #[::core::prelude::v1::test]

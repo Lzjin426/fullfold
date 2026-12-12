@@ -911,9 +911,11 @@ impl MarkdownPlugin for CenteredImagePlugin {
         };
         let image: AnyElement = if let Some(link) = data.link.as_deref() {
             if let Some(target) = resolve_link_url(link, self.base_url.as_deref()) {
+                // 与灯箱分支同样拦下拖选冒泡，图链点击才收得到。
                 build_image()
                     .id(interactive_image_id("reader-img", node))
                     .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| cx.open_url(&target))
                     .into_any_element()
             } else {
