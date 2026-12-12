@@ -27,9 +27,10 @@ pub(crate) const CUSTOM_PROTOCOL: &str = "fullfold";
 
 /// 快照页正文图片点击 → 宿主单图灯箱的桥接脚本（每次导航前注入）。
 ///
-/// 只在「左键、无修饰键、命中渲染宽高不同时 ≤ 48px 的 `<img>`」时拦截：
-/// 取 `currentSrc || src` 原始地址经 IPC 交给宿主解析，并阻止外层 `<a>` 默认跳转
-/// （图片优先于链接）。动图与越权路径由宿主 `preview_path_for` 二次把关。
+/// 只在「左键、无修饰键、命中渲染宽高不同时 ≤ 48px 的 `<img>`、且 URL 不是动图
+/// 扩展名」时拦截：取 `currentSrc || src` 原始地址经 IPC 交给宿主解析，并阻止
+/// 外层 `<a>` 默认跳转（图片优先于链接）。动图不拦截，保留链接原有跳转行为；
+/// 越权路径由宿主 `preview_path_for` 二次把关。
 const IMAGE_PREVIEW_JS: &str = r#"(function () {
   if (window.__fullfoldImagePreview) { return; }
   window.__fullfoldImagePreview = true;
@@ -42,6 +43,9 @@ const IMAGE_PREVIEW_JS: &str = r#"(function () {
     if (rect.width <= 48 && rect.height <= 48) { return; }
     var src = img.currentSrc || img.src || '';
     if (!src) { return; }
+    var path = String(src).split('#')[0].split('?')[0].toLowerCase();
+    // 动图不开预览（GPUI 会一次性解码全部帧）：不拦截，保持外层链接的原有跳转行为。
+    if (/\.(gif|webp|apng|avif)$/.test(path)) { return; }
     try {
       if (!window.ipc || !window.ipc.postMessage) { return; }
       window.ipc.postMessage(JSON.stringify({ type: 'image-preview', src: String(src) }));
