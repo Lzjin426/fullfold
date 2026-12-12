@@ -79,8 +79,11 @@ fn quiet_link_roundtrips_and_old_items_stay_compatible() {
     let item = backend.quiet_link(&id, doc.clone()).unwrap();
     assert_eq!(item.quiet_doc.as_ref(), Some(&doc));
 
-    // 重开库（走索引重建路径）后关联仍在，且 quiet_linked 能通过索引列找回。
+    // 索引不是真相源：删掉索引后重开必须从 item.json 全量重建，quiet_path 也要填回来。
     drop(backend);
+    for name in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = std::fs::remove_file(lib.join(".fullfold").join(name));
+    }
     let backend = Fullfold::open(&lib).unwrap();
     let reloaded = backend.item(&id).unwrap();
     assert_eq!(reloaded.quiet_doc.as_ref(), Some(&doc));
@@ -165,9 +168,10 @@ fn quiet_versions_save_list_read_and_advance_pointer() {
     assert_eq!(doc.last_rev, "rev-3");
     assert_eq!(doc.last_synced_at, 1_700_000_200_000);
 
-    // 路径穿越/子目录一律拒绝。
+    // 路径穿越/子目录/盘符相对名一律拒绝。
     assert!(backend.quiet_version_read(&id, "../item.json").is_err());
     assert!(backend.quiet_version_read(&id, "sub/x.md").is_err());
+    assert!(backend.quiet_version_read(&id, "C:x.md").is_err());
     assert!(backend.quiet_version_read(&id, "x.txt").is_err());
 
     // 解除关联后版本文件保留（存档不随指针删除）。

@@ -3264,6 +3264,8 @@ impl AppView {
                             )
                             .h(px(22.))
                             .px(px(8.))
+                            .cursor_pointer()
+                            .child("重新关联")
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("rp:quiet-relink", if *h { 1. } else { 0. });
                                 cx.notify();
@@ -3283,6 +3285,8 @@ impl AppView {
                             )
                             .h(px(22.))
                             .px(px(8.))
+                            .cursor_pointer()
+                            .child("解除关联")
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("rp:quiet-unlink", if *h { 1. } else { 0. });
                                 cx.notify();
@@ -3317,6 +3321,8 @@ impl AppView {
                             text_button(&p, "rp:quiet-retry", TextButtonKind::Secondary, retry_h)
                                 .h(px(22.))
                                 .px(px(8.))
+                                .cursor_pointer()
+                                .child("立即重试")
                                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                     this.set_hover_target(
                                         "rp:quiet-retry",

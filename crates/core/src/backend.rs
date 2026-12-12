@@ -459,6 +459,7 @@ impl Backend for Fullfold {
         if file.is_empty()
             || file.contains('/')
             || file.contains('\\')
+            || file.contains(':')
             || file.contains("..")
             || !file.ends_with(".md")
         {
@@ -2101,8 +2102,6 @@ fn set_mtime(path: &Path, mtime_ms: i64) {
     let _ = file.set_times(times);
 }
 
-/// 条目原件：优先 `files/original.*`，找不到再回退为 `files/` 下第一个文件
-/// （跳过历史视频条目的 `files/poster.jpg`）。
 /// 每个条目最多保留的待推批注数；只有 Quiet 长期不可用才可能触顶。
 const QUIET_PENDING_MAX: usize = 500;
 /// 每个条目最多保留的 Quiet 版本快照数。
@@ -2127,9 +2126,13 @@ fn prune_quiet_versions(dir: &Path) {
     files.sort_by(|a, b| b.0.cmp(&a.0));
     let mut total = 0u64;
     let mut kept = 0usize;
-    for (_, size, path) in files {
+    for (ix, (_, size, path)) in files.into_iter().enumerate() {
         kept += 1;
-        if kept > QUIET_VERSIONS_MAX || total.saturating_add(size) > QUIET_VERSIONS_MAX_BYTES {
+        // 最新一份永远保留：单篇快照本身就超字节上限时也至少留下它，
+        // 否则指针已推进却没有任何存档可读。
+        let over = kept > QUIET_VERSIONS_MAX
+            || total.saturating_add(size) > QUIET_VERSIONS_MAX_BYTES;
+        if ix > 0 && over {
             let _ = fs::remove_file(&path);
         } else {
             total = total.saturating_add(size);

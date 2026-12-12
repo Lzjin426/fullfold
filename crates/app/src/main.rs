@@ -2734,19 +2734,17 @@ impl AppView {
                 self.show_notice(e);
             }
             Msg::Item { id, item, exif } => {
+                // 阅读器常开时不受选中门控：导出自动关联后立即回填 Quiet 指针。
+                if let (Some(clip), Ok(it)) = (&mut self.clip_reader, &item) {
+                    if clip.item.as_ref().is_some_and(|current| current.id == it.id) {
+                        if let Some(current) = clip.item.as_mut() {
+                            current.quiet_doc = it.quiet_doc.clone();
+                        }
+                    }
+                }
                 if self.selection.first().map(|s| s == &id).unwrap_or(false) {
                     match item {
-                        Ok(it) => {
-                            // 阅读器常开：把刷新后的 Quiet 关联同步进去（导出自动关联后立即生效）。
-                            if let Some(clip) = &mut self.clip_reader {
-                                if clip.item.as_ref().is_some_and(|current| current.id == id) {
-                                    if let Some(current) = clip.item.as_mut() {
-                                        current.quiet_doc = it.quiet_doc.clone();
-                                    }
-                                }
-                            }
-                            self.sel_item = Some((id, it, exif.and_then(|e| e.ok())));
-                        }
+                        Ok(it) => self.sel_item = Some((id, it, exif.and_then(|e| e.ok()))),
                         Err(e) => {
                             self.show_notice(e);
                             self.sel_item = None;

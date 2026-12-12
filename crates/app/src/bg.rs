@@ -16,6 +16,9 @@ pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 /// 每次资产落盘都取一个全局序号，同一纳秒内重复导出也不会互相覆盖。
 static ASSET_SEQ: AtomicUsize = AtomicUsize::new(0);
 
+/// 实时推送与启动扫描可能同时推同一篇文档：进程级串行化，避免同一批注被重复评论。
+static QUIET_PUSH_LOCK: Mutex<()> = Mutex::new(());
+
 pub enum Job {
     Open {
         path: PathBuf,
@@ -128,6 +131,8 @@ pub enum Job {
         library_root: Option<PathBuf>,
         /// 仅测试/隔离环境使用；生产必须为 None，避免 `--library` 与带库名的 target_in 冲突。
         cli_library: Option<PathBuf>,
+        /// 失联后重新关联：允许覆盖旧关联指针，新建文档并重绑。
+        relink: bool,
     },
     /// Quiet 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
     QuietSyncScan,
@@ -910,6 +915,7 @@ impl Worker {
                 open_after,
                 library_root,
                 cli_library,
+                relink,
             } => {
                 match &self.backend {
                     Some(b) => {
@@ -929,6 +935,7 @@ impl Worker {
                                     open_after,
                                     library_root.as_deref(),
                                     cli_library.as_deref(),
+                                    relink,
                                 );
                                 let _ = tx.send(Msg::QuietCliDone(result));
                             });
@@ -1222,6 +1229,7 @@ fn quiet_import(
     open_after: bool,
     library_root: Option<&std::path::Path>,
     cli_library: Option<&std::path::Path>,
+    relink: bool,
 ) -> std::result::Result<String, String> {
     let multi = ids.len() > 1;
     let mut failed: Vec<(String, String)> = Vec::new();
@@ -1237,7 +1245,8 @@ fn quiet_import(
             }
         };
         // 已关联 Quiet 的文章不重复建文档：打开/解除关联走详情入口。
-        if item.kind == ItemKind::Article && item.quiet_doc.is_some() {
+        // 失联后的「重新关联」是例外：按用户意图新建文档并覆盖旧指针。
+        if item.kind == ItemKind::Article && item.quiet_doc.is_some() && !relink {
             skipped_linked += 1;
             continue;
         }
@@ -1322,12 +1331,17 @@ fn quiet_import(
         let rev = quiet_cli::info(bin, cli_library, &doc)
             .map(|info| info.rev)
             .unwrap_or_default();
-        let synced_note_ids: Vec<String> = item
-            .highlights
-            .iter()
-            .filter(|hl| !hl.note.trim().is_empty() && !hl.quote.trim().is_empty())
-            .map(|hl| hl.id.clone())
-            .collect();
+        // 只有随本次导出真正推过批注（内联或汇总兜底）才记为已同步；
+        // 未勾选「包含高亮」时批注没进 Quiet，不能预置成已同步。
+        let synced_note_ids: Vec<String> = if include_highlights {
+            item.highlights
+                .iter()
+                .filter(|hl| !hl.note.trim().is_empty() && !hl.quote.trim().is_empty())
+                .map(|hl| hl.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let _ = backend.quiet_link(
             id,
             QuietDoc {
@@ -1371,6 +1385,23 @@ fn quiet_import(
                         anchor.as_deref(),
                         &summary,
                     ) {
+                        // 汇总没写进 Quiet：把这些批注落进待推队列，下次启动继续推，绝不丢。
+                        let queued: Vec<QuietPendingComment> = fallback
+                            .iter()
+                            .filter_map(|ix| item.highlights.get(*ix))
+                            .filter(|hl| {
+                                !hl.note.trim().is_empty() && !hl.quote.trim().is_empty()
+                            })
+                            .map(|hl| QuietPendingComment {
+                                highlight_id: hl.id.clone(),
+                                quote: hl.quote.clone(),
+                                note: hl.note.clone(),
+                                created_at: hl.created_at,
+                            })
+                            .collect();
+                        if !queued.is_empty() {
+                            let _ = backend.quiet_note_result(id, &[], queued, None);
+                        }
                         failed.push((title, format!("批注兜底写入失败：{e}")));
                         ok = ok.saturating_sub(1);
                         continue;
@@ -1911,6 +1942,16 @@ fn push_pending_quiet_comments(
     doc: &QuietDoc,
     enqueue: Vec<QuietPendingComment>,
 ) -> PushOutcome {
+    let _push_guard = QUIET_PUSH_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    // 抢到锁后重读最新队列：并发的另一笔推送可能已经推完同一批，避免重复评论。
+    let doc = backend
+        .item(id)
+        .ok()
+        .and_then(|item| item.quiet_doc)
+        .unwrap_or_else(|| doc.clone());
+    let doc = &doc;
     let mut queue: Vec<QuietPendingComment> = doc.pending.clone();
     for comment in enqueue {
         if doc.synced_note_ids.contains(&comment.highlight_id) {
@@ -2443,6 +2484,7 @@ mod tests {
             false,
             None,
             None,
+            false,
         )
         .unwrap_err();
         assert!(err.contains("item-does-not-exist"), "{err}");
@@ -2531,11 +2573,15 @@ elif cmd == 'comment':
     with open(r'{calls}', 'a', encoding='utf-8') as f:
         f.write('\t'.join(args) + '\n')
     {comment_fail}
+    (state / 'rev.txt').write_text('rev-comment', encoding='utf-8')
     print(json.dumps({{'changes': [{{'path': args[1], 'rev': 'rev-comment'}}]}}))
 elif cmd == 'insert':
+    if (state / 'insert_fail').exists():
+        print('error: insert failed by mock', file=sys.stderr); sys.exit(1)
     # 读原始字节：Windows 英文系统上 sys.stdin 按本地代码页解码，
     # 中文会变成孤立代理字符，再按 UTF-8 写出即报错。
     (state / 'summary.md').write_bytes(sys.stdin.buffer.read())
+    (state / 'rev.txt').write_text('rev-insert', encoding='utf-8')
     print(json.dumps({{'changes': [{{'path': args[1], 'rev': 'rev-insert'}}]}}))
 elif cmd == 'open':
     pass
@@ -2665,7 +2711,7 @@ else:
         backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
 
         let (bin, calls) = write_mock_quiet(&base, false);
-        let msg = quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        let msg = quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         assert!(msg.contains("已导出"), "{msg}");
         let xml = std::fs::read_to_string(base.join("docs/inbox/高亮集成.xml")).unwrap();
         assert!(xml.contains("background-color=\"light-yellow\""), "{xml}");
@@ -2684,7 +2730,7 @@ else:
         backend.quiet_unlink(&id).unwrap();
         let _ = std::fs::remove_file(&calls);
         let _ = std::fs::remove_file(base.join("summary.md"));
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, false, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, false, false, Some(&base), None, false).unwrap();
         let xml = std::fs::read_to_string(base.join("docs/inbox/高亮集成.xml")).unwrap();
         assert!(!xml.contains("background-color="), "关开关后不应有高亮：{xml}");
         assert!(!calls.exists(), "关开关后不应调用 comment");
@@ -2711,7 +2757,7 @@ else:
         backend.patch(&id, &Patch { title: Some("同词".into()), highlights: Some(hls), ..Default::default() }).unwrap();
         let (bin, calls) = write_mock_quiet(&base, false);
         // B1：target_in 带库名前缀，生产路径不得传 --library。
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "doc/00-inbox", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "doc/00-inbox", None, true, false, Some(&base), None, false).unwrap();
         let args = std::fs::read_to_string(base.join("args.log")).unwrap();
         assert!(!args.contains("--library"), "生产导出不能传 --library：{args}");
         assert!(args.contains("--in\tdoc/00-inbox") || args.contains("--in doc/00-inbox"), "{args}");
@@ -2731,7 +2777,7 @@ else:
             crate::api::Highlight { id: "n".into(), start: b, end: b + 6, quote: "同词".into(), color: "pink".into(), note: "第二次批注".into(), created_at: 2 },
         ]), ..Default::default() }).unwrap();
         let _ = std::fs::remove_file(&calls);
-        quiet_import(&backend, &bin, std::slice::from_ref(&id2), "doc", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id2), "doc", None, true, false, Some(&base), None, false).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         assert!(log.contains("第二次批注"), "{log}");
         assert!(log.contains("--occurrence\t2"), "同块内第二次应 occurrence=2：{log}");
@@ -2776,7 +2822,7 @@ else:
             ..Default::default()
         }).unwrap();
         let (bin, calls) = write_mock_quiet(&base, false);
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         assert!(log.contains(&mock_block_ref(&base, "前段 批注甲")), "前段批注被标题跳过：{log}");
         assert!(log.contains(&mock_block_ref(&base, "尾段 批注乙")), "尾段批注缺失：{log}");
@@ -2799,7 +2845,7 @@ else:
             ..Default::default()
         }).unwrap();
         let (bin, calls) = write_mock_quiet(&base, false);
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         assert!(log.contains(&mock_block_ref(&base, "正文 完全相同的短句")), "备注同句劫持了正文批注：{log}");
         assert!(!base.join("summary.md").exists(), "{log}");
@@ -2819,7 +2865,7 @@ else:
         let hls = vec![crate::api::Highlight { id: "h".into(), start: first, end: first + 6, quote: "同词".into(), color: "yellow".into(), note: "第一次批注".into(), created_at: 1 }];
         backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
         let (bin, calls) = write_mock_quiet(&base, false);
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         assert!(log.contains("--occurrence\t1"), "段内第一次必须 occurrence=1：{log}");
         drop(backend);
@@ -2838,7 +2884,7 @@ else:
         let hls = vec![crate::api::Highlight { id: "h".into(), start, end: start + "第二行 软换行词".len(), quote: "第二行 软换行词".into(), color: "green".into(), note: "软换行批注".into(), created_at: 1 }];
         backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
         let (bin, calls) = write_mock_quiet(&base, false);
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         assert!(log.contains("软换行批注"), "软换行段落应原位挂上：{log}");
         drop(backend);
@@ -2860,7 +2906,7 @@ else:
             ..Default::default()
         }).unwrap();
         let (bin, calls) = write_mock_quiet(&base, false);
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         let blocks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join("blocks.json")).unwrap()).unwrap();
         let body_ref = blocks["blocks"].as_array().unwrap().iter().find(|b| b["text"] == "三字词").unwrap()["ref"].as_str().unwrap().to_string();
         let log = std::fs::read_to_string(&calls).unwrap();
@@ -2884,7 +2930,7 @@ else:
             let start = md.find(quote_at).unwrap();
             backend.patch(&id, &Patch { highlights: Some(vec![crate::api::Highlight { id: "h".into(), start, end: start + quote_at.len(), quote: "同词".into(), color: "pink".into(), note: "不该挂正文".into(), created_at: 1 }]), ..Default::default() }).unwrap();
             let (bin, calls) = write_mock_quiet(&base, false);
-            quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+            quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
             assert!(!calls.exists(), "{label} 内划词不应挂到正文：{}", std::fs::read_to_string(&calls).unwrap_or_default());
             let summary = std::fs::read_to_string(base.join("summary.md")).unwrap();
             assert!(summary.contains("不该挂正文"), "{label} 应进兜底：{summary}");
@@ -2905,7 +2951,7 @@ else:
         backend.patch(&id, &Patch { highlights: Some(vec![crate::api::Highlight { id: "h".into(), start, end: start + 6, quote: "同词".into(), color: "yellow".into(), note: "批注".into(), created_at: 1 }]), ..Default::default() }).unwrap();
         let (bin, _calls) = write_mock_quiet(&base, false);
         // 仅测试 helper 传 --library；带库名前缀的 target 必须被 Quiet 拒绝（B1）。
-        let err = quiet_import(&backend, &bin, std::slice::from_ref(&id), "doc/00-inbox", None, true, false, Some(&base), Some(&base)).unwrap_err();
+        let err = quiet_import(&backend, &bin, std::slice::from_ref(&id), "doc/00-inbox", None, true, false, Some(&base), Some(&base), false).unwrap_err();
         assert!(err.contains("no folder") || err.contains("找不到"), "{err}");
         drop(backend);
         let _ = std::fs::remove_dir_all(&base);
@@ -2927,7 +2973,7 @@ else:
         backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
 
         let (bin, calls) = write_mock_quiet(&base, true);
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         let xml = std::fs::read_to_string(base.join("docs/inbox/高亮集成.xml")).unwrap();
         assert!(xml.contains("background-color=\"light-yellow\""), "{xml}");
         assert!(xml.contains("background-color=\"light-red\""), "{xml}");
@@ -2956,7 +3002,7 @@ else:
         hls.push(crate::api::Highlight { id: "hl1".into(), start: cross_start, end: cross_end, quote: "高亮。\n\n跨段落 引文".into(), color: "blue".into(), note: "挂不上".into(), created_at: 2 });
         backend.patch(&id, &Patch { highlights: Some(hls), ..Default::default() }).unwrap();
         let (bin, calls) = write_mock_quiet(&base, false);
-        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None).unwrap();
+        quiet_import(&backend, &bin, std::slice::from_ref(&id), "inbox", None, true, false, Some(&base), None, false).unwrap();
         let log = std::fs::read_to_string(&calls).unwrap();
         assert!(log.contains("能挂上"), "{log}");
         assert!(!log.contains("挂不上"), "定位不到的词不应硬挂：{log}");
@@ -2992,7 +3038,7 @@ else:
             .unwrap();
         std::fs::write(item_dir.join("files/inline/pic.png"), png.into_inner()).unwrap();
         let (bin, _calls) = write_mock_quiet(&base, false);
-        let err = quiet_import(&backend, &bin, std::slice::from_ref(&id), "fail", None, true, false, Some(&base), None).unwrap_err();
+        let err = quiet_import(&backend, &bin, std::slice::from_ref(&id), "fail", None, true, false, Some(&base), None, false).unwrap_err();
         assert!(err.contains("import failed"), "{err}");
         let assets = base.join(".assets");
         let leftovers: Vec<_> = std::fs::read_dir(&assets).map(|entries| entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("ff-")).collect()).unwrap_or_default();
@@ -3077,7 +3123,7 @@ else:
         let export = backend.export_quiet_docxml(&id, true).unwrap();
         std::fs::write(evidence.join("rich-real-fullfold.xml"), &export.xml).unwrap();
 
-        let msg = quiet_import(&backend, &wrapper, std::slice::from_ref(&id), "lib/00-inbox", None, true, false, Some(&base.join("lib")), None).unwrap();
+        let msg = quiet_import(&backend, &wrapper, std::slice::from_ref(&id), "lib/00-inbox", None, true, false, Some(&base.join("lib")), None, false).unwrap();
         assert!(msg.contains("已导出"), "{msg}");
         let doc = base.join("lib/00-inbox/真实标题.xml");
         assert!(doc.is_file(), "真实导入应生成文档：{}", doc.display());
@@ -3123,6 +3169,7 @@ else:
             false,
             Some(&base),
             None,
+            false,
         )
         .unwrap();
         assert!(msg.contains("已导出"), "{msg}");
@@ -3158,7 +3205,8 @@ else:
     }
 
     #[test]
-    fn quiet_export_auto_links_article_once() {        let (base, bin, backend, id) = mock_linked_article("link", false);
+    fn quiet_export_auto_links_article_once() {
+        let (base, bin, backend, id) = mock_linked_article("link", false);
         // 已关联文章再次导出：跳过，不新建文档。
         let msg = quiet_import(
             &backend,
@@ -3170,11 +3218,40 @@ else:
             false,
             Some(&base),
             None,
+            false,
         )
         .unwrap();
         assert!(msg.contains("已在 Quiet 中"), "{msg}");
         let docs = std::fs::read_dir(base.join("docs/inbox")).unwrap().count();
         assert_eq!(docs, 1, "不应重复创建 Quiet 文档");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn quiet_relink_creates_new_doc_and_rebinds_lost_pointer() {
+        let (base, bin, backend, id) = mock_linked_article("relink", false);
+        let old_path = backend.item(&id).unwrap().quiet_doc.unwrap().path;
+        // 失联后的「重新关联」：跳过逻辑必须让路，新建文档并覆盖旧指针。
+        let msg = quiet_import(
+            &backend,
+            &bin,
+            std::slice::from_ref(&id),
+            "inbox",
+            Some("重关联标题"),
+            false,
+            false,
+            Some(&base),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(msg.contains("已导出"), "{msg}");
+        let doc = backend.item(&id).unwrap().quiet_doc.expect("重关联后仍应保持关联");
+        assert!(doc.path.ends_with("重关联标题.xml"), "{}", doc.path);
+        assert_ne!(doc.path, old_path, "指针应指向新文档");
+        let docs = std::fs::read_dir(base.join("docs/inbox")).unwrap().count();
+        assert_eq!(docs, 2, "重关联应新建文档");
         drop(backend);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -3269,6 +3346,40 @@ else:
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn export_fallback_failure_queues_notes_instead_of_losing() {
+        let base = std::env::temp_dir().join(format!("ff-quiet-sync-expfail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+        let id = mock_article(&backend, "第一段有 黄色 高亮。\n\n第二段 蓝色。\n");
+        add_note_highlight(&backend, &id, "hl_lost", "导出兜底失败也不能丢");
+        let (bin, _calls) = write_mock_quiet(&base, true);
+        std::fs::write(base.join("insert_fail"), "1").unwrap();
+        let err = quiet_import(
+            &backend,
+            &bin,
+            std::slice::from_ref(&id),
+            "inbox",
+            None,
+            true,
+            false,
+            Some(&base),
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("批注兜底写入失败"), "{err}");
+        let doc = backend.item(&id).unwrap().quiet_doc.expect("导入成功应已关联");
+        assert!(
+            doc.pending.iter().any(|p| p.highlight_id == "hl_lost"),
+            "兜底失败的高亮批注必须进待推队列：{:?}",
+            doc.pending
+        );
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     fn drain_scan_msgs(rx: &async_channel::Receiver<Msg>) -> Vec<Msg> {
         let mut out = Vec::new();
         while let Ok(msg) = rx.try_recv() {
@@ -3349,6 +3460,21 @@ else:
             }
         }
         assert!(saw_item && done, "扫描应报告单项结果与完成");
+
+        // 自己推送批注推进的 rev 已回写指针：再次启动不得重复存档（防自触发循环）。
+        let msgs = scan_with(&backend, &bin);
+        let repeat_versions: Vec<bool> = msgs
+            .iter()
+            .filter_map(|msg| match msg {
+                Msg::QuietSyncItem { version, .. } => Some(version.is_some()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            repeat_versions.iter().all(|saved| !saved),
+            "无外部修改时不应重复快照：{repeat_versions:?}"
+        );
+        assert_eq!(backend.quiet_versions(&id).unwrap().len(), 1);
 
         // 文档被删：同一扫描标记失联，不崩、不建新版本。
         std::fs::write(base.join("missing"), "1").unwrap();

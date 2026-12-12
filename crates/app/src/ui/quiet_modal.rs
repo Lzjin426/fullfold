@@ -70,6 +70,8 @@ pub(crate) struct QuietExportDialog {
     pub linked: Option<crate::api::QuietDoc>,
     /// 关联的文档已失联（被删除或改名）：主操作换成「重新关联」。
     pub lost: bool,
+    /// 由「重新关联」进入：导入时允许覆盖旧的关联指针（新建文档后重绑）。
+    pub relink: bool,
 }
 
 // ---------- 纯状态机（可单测，不依赖 GPUI 上下文） ----------
@@ -418,6 +420,7 @@ impl AppView {
             new_folder_input: None,
             linked: None,
             lost: false,
+            relink: false,
         });
         // 单篇「已关联」文章：直接进状态卡，不需要库列表；失联状态显示「重新关联」。
         if ids.len() == 1 {
@@ -452,6 +455,7 @@ impl AppView {
             };
             q.linked = None;
             q.lost = false;
+            q.relink = true;
             q.error = None;
             q.libraries.clear();
             q.folders.clear();
@@ -721,6 +725,10 @@ impl AppView {
                 if let Some(q) = &self.quiet_dialog {
                     self.settings.quiet_library = Some(q.selected_lib.clone());
                     self.settings.quiet_folder = Some(q.selected_folder.clone());
+                    // 重新关联成功：清掉运行时失联标记，提示条与状态卡立即恢复。
+                    if q.ids.len() == 1 {
+                        self.quiet_lost.remove(&q.ids[0]);
+                    }
                     self.save_preferences();
                 }
                 self.quiet_dialog = None;
@@ -863,6 +871,7 @@ impl AppView {
                     .filter(|p| !p.as_os_str().is_empty()),
                 // 生产路径不传 --library：target_in 自带顶层库名，单库模式会找不到目录。
                 cli_library: None,
+                relink: qd.relink,
             })
         });
         if let Some(j) = job {
