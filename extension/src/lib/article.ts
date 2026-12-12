@@ -7,8 +7,11 @@
  *    - 补充图片真实渲染尺寸，让 Defuddle 的小图过滤准确生效；
  *    - 把大尺寸 CSS 背景图提升为 <img>（Defuddle 不解析背景图）；页首主视觉候选刻意不插入克隆，
  *      Defuddle 后正文无图时再补到开头，避免把顶部假界面容器带进正文。
- *    - 剔除营销页的假界面 mockup 容器（类名含 mock 的产品截图/桌面 App 演示），
- *      其占位文案与装饰背景图都不是正文。
+ *    - 剔除营销页的假界面 mockup 容器（类名含 mock 的产品界面）及其产品截图，
+ *      占位文案与装饰截图都不是正文。
+ *    - 落地页形态（多个 section 拼装、没有 article/main 语义容器）上，Defuddle 的
+ *      partial selector 会按类名子串误删 hero / tabs 区块；首次结果偏少时关掉
+ *      partial selectors 重跑一次，把被误删的正常文案救回来（见 shouldRelaxPartialSelectors）。
  *    - 挂载原页面 `styleSheets`，恢复 Defuddle 移动端布局识别能力。
  * 2. 对 X / Twitter 推文与长推走专用提取器（完整保留正文、外链与高清配图）。
  * 3. 其余网页交给浏览器原生版 `defuddle/full` 提取干净 HTML + Markdown + 元数据。
@@ -97,6 +100,13 @@ const CJK_LEADING_PUNCT_RE = /[、，。（《【「『]$/;
  * （如 desktop-mock、MockPanel），按类名大小写不敏感匹配。
  */
 export const DECORATIVE_MOCK_SELECTOR = '[class*="mock" i]';
+
+/**
+ * 假界面产品截图的文件名特征：营销页给产品演示截图起名常带 mock
+ * （如 desktop-mock-en-Bp--WSqP.png）。这类 `<img>` 是 mock 树的兄弟节点（同属
+ * desktop-window 外壳），删掉 mock 树后它会留下来被当成正文配图，需要一并剔除。
+ */
+export const DECORATIVE_MOCK_IMAGE_SELECTOR = 'img[src*="mock" i]';
 
 /**
  * 预处理页面 HTML 字符串：把微信/知乎等站点的懒加载属性还原到 `src`，
@@ -259,10 +269,15 @@ export function prepareLiveDocument(
       }
     }
 
-    // 4. 剔除假界面 mockup 容器：营销页拿 div 树画出的产品截图，占位文案不是正文。
+    // 4. 剔除假界面 mockup 容器：营销页拿 div 树画出的产品界面，占位文案不是正文。
     //    querySelectorAll 返回静态列表，逐个 remove 不会打断遍历（含嵌套 mock 的子孙节点）。
+    //    产品截图（文件名带 mock，如 desktop-mock-en.png）是 mock 树的兄弟节点，
+    //    不剔掉会被当成正文配图下载。
     for (const el of Array.from(cloneBody.querySelectorAll(DECORATIVE_MOCK_SELECTOR))) {
       el.remove();
+    }
+    for (const img of Array.from(cloneBody.querySelectorAll(DECORATIVE_MOCK_IMAGE_SELECTOR))) {
+      img.remove();
     }
 
     // 5. 把 Flex/Grid 容器下在浏览器中本不换行的 <br> 替换为合理的文本连接（倒序处理避免干扰）
@@ -1062,6 +1077,27 @@ export function attachSnapshotDocument(
   return article;
 }
 
+/** 落地页救援的词数门槛：首次提取内容够多时不让 partial selectors 全部放行。 */
+const LANDING_RELAX_MAX_WORDS = 200;
+
+/**
+ * 语义正文容器：命中任意一个说明页面有真正的文章结构，
+ * partial selectors 在这里删的多半是作者块、相关推荐等噪声，不该全部放行。
+ */
+const SEMANTIC_CONTENT_CONTAINER_SELECTOR =
+  'article, main, [role="article"], [role="main"], .post-content, .entry-content, .markdown-body, #content, .article-body';
+
+/**
+ * 是否是「落地页形态」且首次提取结果偏少：多个 section 拼装、没有语义正文容器、
+ * 有页面主标题。这类页面没有真正的文章结构，正文就是 hero / feature / pricing 这些
+ * section，Defuddle 的 partial selector 会按类名子串（hero-、tabs- 等）误删正文区块。
+ */
+function shouldRelaxPartialSelectors(doc: Document, wordCount: number): boolean {
+  if (wordCount >= LANDING_RELAX_MAX_WORDS) return false;
+  if (doc.querySelector(SEMANTIC_CONTENT_CONTAINER_SELECTOR) !== null) return false;
+  return doc.querySelectorAll('section').length >= 3 && doc.querySelector('h1, h2') !== null;
+}
+
 function runDefuddleOnDocument(
   doc: Document,
   pageUrl: string,
@@ -1074,13 +1110,26 @@ function runDefuddleOnDocument(
   const resolvedBaseUrl = resolveDocumentBaseUrl(doc, pageUrl);
   const trailingRelated = extractTrailingRelatedBlock(doc, pageUrl);
 
-  const defuddle = new Defuddle(doc, {
+  const defuddleOptions = {
     url: pageUrl,
     separateMarkdown: true,
     useAsync: false,
     removeSmallImages: true,
-  });
-  const result = defuddle.parse();
+  };
+  const defuddle = new Defuddle(doc, defuddleOptions);
+  let result = defuddle.parse();
+  // 落地页误删救援：Defuddle 的 partial selector 用类名子串匹配删噪声容器，
+  // 营销落地页的 hero / tabs 类名常被误伤（kimi 的 kfc-hero-content、tabs-container）。
+  // Defuddle 自带的兜底是「首次结果 < 200 词时关掉 partial selectors 重跑，且新结果
+  // 超过 2 倍才采用」，但删掉假界面 mockup 后剩下的正文不够 2 倍，误删就再也救不回来
+  // （kimi.com/code 真实回归）。这里对落地页形态放宽：关掉 partial selectors 重跑，
+  // 词数更多就采用；exact selectors（广告/脚本/表单）仍然生效，噪声不会整块灌进来。
+  if (shouldRelaxPartialSelectors(doc, result.wordCount ?? 0)) {
+    const relaxed = new Defuddle(doc, { ...defuddleOptions, removePartialSelectors: false }).parse();
+    if (relaxed && (relaxed.wordCount ?? 0) > (result.wordCount ?? 0)) {
+      result = relaxed;
+    }
+  }
 
   let html = (result.content ?? '').trim();
   if (!html) {

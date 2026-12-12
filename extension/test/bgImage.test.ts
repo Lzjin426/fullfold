@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  DECORATIVE_MOCK_IMAGE_SELECTOR,
   DECORATIVE_MOCK_SELECTOR,
   extractArticleFromLiveDocument,
   prepareLiveDocument,
@@ -656,5 +657,128 @@ describe('装饰性假界面 mockup 剔除', () => {
     const article = extractLive();
     expect(article.markdown).not.toContain(KIMI_HERO_URL);
     expect(article.html).not.toContain(KIMI_HERO_URL);
+  });
+});
+
+/** kimi.com/code 英文版真实形态（按真实 DOM 裁剪）：没有 article/main，正文由 section 拼装。 */
+const KIMI_MOCK_IMAGE_URL = 'https://statics.moonshot.cn/kimi-web/assets/desktop-mock-en-Bp--WSqP.png';
+
+function kimiLandingPageHtml(): string {
+  return `
+  <div class="kimi-code-page">
+    <header class="kfc-header"><nav class="kfc-nav"><a class="kfc-logo" href="/code">Kimi Code</a></nav></header>
+    <section class="kfc-banner">
+      <div class="banner-content">
+        <p class="banner-text">K3 will be retired from the Kimi Code Plan on 2026-12-18 at 20:00 (UTC+8). Please switch models before then.</p>
+        <p class="banner-cta">Learn More</p>
+      </div>
+    </section>
+    <section class="kfc-hero">
+      <div class="kfc-hero-content">
+        <h1 class="kfc-hero-title">Kimi Code</h1>
+        <p class="kfc-hero-subtitle">Kimi Code is now available on desktop, CLI, and IDE plugins — engineered to drop into any dev workflow, answer faster and more reliably, and get programming tasks done in record time</p>
+      </div>
+    </section>
+    <section class="kfc-install-section"><button class="main-button"><span>Install CLI</span></button></section>
+    <section class="kfc-feature-section">
+      <div class="feature-tabs-section">
+        <h2 class="section-title">One subscription, code anywhere</h2>
+        <div class="tabs-container">
+          <div class="tabs-switcher">
+            <div class="tab-item active">Desktop</div><div class="tab-item">Terminal</div><div class="tab-item">IDE</div>
+          </div>
+          <div class="content-display">
+            <div class="content-wrapper desktop">
+              <div class="desktop-view">
+                <div class="desktop-window">
+                  <img class="desktop-window-img" src="${KIMI_MOCK_IMAGE_URL}" alt="">
+                  <div class="desktop-window-dom">
+                    <div class="desktop-mock">
+                      <div class="mock">
+                        <div class="rail">New chat Search Sessions landing-page Introduce yourself</div>
+                        <div class="thread">Hero copy polish 26m Competitor page research 1h Refactor the capture pipeline</div>
+                        <div class="composer">Type a message</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="kfc-pricing-section">
+      <h2 class="kfc-pricing-title">Kimi Code is available in the following plans</h2>
+      <p class="kfc-pricing-subtitle">K3 available on Plus plans and above</p>
+      <div class="pricing-plans">
+        <div class="plan">
+          <h3>Plus</h3><p class="plan-tag">Efficiency upgrade</p>
+          <p class="plan-price">¥ 79 / month ¥99</p><p class="plan-billing">Billed annually ¥948</p>
+          <p class="plan-desc">Regularly refreshed usage quotas with multi-device login, allowing you to share your plan across devices and work efficiently on multiple projects</p>
+        </div>
+        <div class="plan">
+          <h3>Max</h3><p class="plan-tag">Premium mode</p>
+          <p class="plan-price">¥ 559 / month ¥699</p><p class="plan-billing">Billed annually ¥6,708</p>
+          <p class="plan-desc">Generous credits for everyday work and intensive development</p>
+        </div>
+        <div class="plan">
+          <h3>Ultra</h3><p class="plan-tag">Ultimate empowerment</p>
+          <p class="plan-price">¥ 1,119 / month ¥1,399</p><p class="plan-billing">Billed annually ¥13,428</p>
+          <p class="plan-desc">Our highest credit allowance for complex projects and large codebases</p>
+        </div>
+      </div>
+      <p class="kfc-pricing-footer">Purchase any of the above plans to also get other Kimi membership benefits</p>
+    </section>
+    <footer class="kfc-footer"><div class="footer-container">
+      <a href="/">Kimi</a> <a href="/code">Kimi Code</a> <a href="/pricing">Pricing</a>
+    </footer>
+  </div>`;
+}
+
+describe('kimi 落地页形态回归（假界面剔除 + 误删救援）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  it('假界面剔除后 hero 副标题与 feature 标题仍在，泄漏词与产品截图清零', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = kimiLandingPageHtml();
+
+    const article = extractLive();
+    // Defuddle 的 partial selector 按类名子串（hero-、tabs-）误删 hero / feature 区块；
+    // 首次结果偏少时必须关掉 partial selectors 重跑，把被误删的正常文案救回来。
+    expect(article.markdown).toContain('Kimi Code is now available on desktop');
+    expect(article.markdown).toContain('One subscription, code anywhere');
+    expect(article.markdown).toContain('Premium mode');
+    expect(article.markdown).toContain('will be retired');
+    for (const word of ['Type a message', 'Introduce yourself', 'landing-page']) {
+      expect(article.markdown, `markdown 不应包含：${word}`).not.toContain(word);
+      expect(article.html, `html 不应包含：${word}`).not.toContain(word);
+      expect(article.text, `text 不应包含：${word}`).not.toContain(word);
+    }
+    // 假界面产品截图（desktop-mock-en.png）是装饰，不进正文；
+    // 整页快照清单仍会收它（快照保留完整页面，属于既有设计）。
+    expect(article.markdown).not.toContain('desktop-mock-en');
+    expect(article.html).not.toContain('desktop-mock-en');
+    expect(article.markdown.match(/!\[[^\]]*\]\(/g) ?? []).toHaveLength(0);
+
+    // 预处理克隆里 mock 树与产品截图都被删除
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.doc.querySelectorAll(DECORATIVE_MOCK_SELECTOR)).toHaveLength(0);
+    expect(prepared.doc.querySelectorAll(DECORATIVE_MOCK_IMAGE_SELECTOR)).toHaveLength(0);
+    expect(prepared.doc.body.textContent).not.toContain('Type a message');
+  });
+
+  it('有 <article> 的语义文章页不触发落地页救援，partial selectors 照常清噪', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `${articleHtml()}
+      <div class="sidebar"><p>Newsletter subscribe form for the archive</p></div>`;
+    const article = extractLive();
+    expect(article.markdown).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+    // 救援若误触发（关掉 partial selectors），侧栏噪声会整块灌进正文。
+    expect(article.markdown).not.toContain('Newsletter subscribe form');
+    expect(article.text).not.toContain('Newsletter subscribe form');
   });
 });
