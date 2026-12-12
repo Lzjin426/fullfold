@@ -1,6 +1,6 @@
 /**
  * 大尺寸 CSS 背景图提升：Defuddle 只认 <img>，挂在 div 上的背景图（如 kimi 首屏主视觉）
- * 会随容器一起被丢掉。这里把够大的背景图判定为正文图片，交给克隆阶段替换成 <img>。
+ * 会随容器一起被丢掉。这里把够大的背景图判定为正文图片，交给克隆阶段在容器前插入 <img>。
  */
 import { upgradeImageUrl } from './imageFetch';
 import { isJunkImageUrl } from './imageJunk';
@@ -10,10 +10,17 @@ export const BG_IMAGE_MIN_WIDTH = 240;
 export const BG_IMAGE_MIN_HEIGHT = 140;
 export const BG_IMAGE_MIN_AREA = 60_000;
 
-/** 元素自身或后代已有真实媒体时不提升，避免和已有 <img> 重复。 */
-export const BG_IMAGE_MEDIA_SELECTOR = 'img, picture, video, canvas, iframe, svg';
+/** 候选自身就是媒体元素（带背景的 svg/canvas 等）时不提升。 */
+export const BG_IMAGE_MEDIA_SELECTOR = 'iframe, video, img, picture, svg, canvas';
+/** iframe / video 是交互内容，任意尺寸都否决。 */
+export const BG_IMAGE_ALWAYS_BLOCKING_SELECTOR = 'iframe, video';
+/** 图片类媒体只有渲染面积够大才否决：0×0 占位与 11–14px 小图标是界面装饰，不能拦下 hero。 */
+export const BG_IMAGE_AREA_SELECTOR = 'img, picture, svg, canvas';
+export const BG_IMAGE_MEDIA_MIN_AREA = 4_000;
+
 /** 导航/操作类容器里的背景图是控件装饰，不提升；header 常承载主视觉，刻意不跳过。 */
-export const BG_IMAGE_SKIP_SELECTOR = 'nav, footer, aside, button, form';
+export const BG_IMAGE_SKIP_SELECTOR =
+  'nav, footer, aside, button, form, [role="navigation"], [role="dialog"], [role="menu"]';
 
 /** 快速预筛：只有计算样式里出现 url(...) 的元素才值得继续判定。 */
 export const BG_IMAGE_URL_RE = /url\(/i;
@@ -24,14 +31,14 @@ export interface BgImageCandidate {
   backgroundSize: string;
   width: number;
   height: number;
-  hasMediaDescendant: boolean;
+  hasBlockingMedia: boolean;
   insideSkipRegion: boolean;
   pageUrl: string;
 }
 
 /** 判定元素能否提升为正文图片；返回绝对 http(s) 地址，null 表示不提升。 */
 export function pickPromotableBackgroundImage(candidate: BgImageCandidate): string | null {
-  if (candidate.hasMediaDescendant || candidate.insideSkipRegion) return null;
+  if (candidate.hasBlockingMedia || candidate.insideSkipRegion) return null;
   if (
     candidate.width < BG_IMAGE_MIN_WIDTH ||
     candidate.height < BG_IMAGE_MIN_HEIGHT ||
@@ -51,19 +58,26 @@ export function pickPromotableBackgroundImage(candidate: BgImageCandidate): stri
   return backgroundImageUrl(candidate.backgroundImage, candidate.pageUrl);
 }
 
-/** 从计算样式 background-image 里取第一个 url(...)，绝对化并升级。 */
+/**
+ * 从计算样式 background-image 的全部 url(...) 层里取第一个合法 http(s)：
+ * 跳过 data:/blob:/about:/javascript: 层与统计像素，相对路径按 pageUrl 绝对化并升级。
+ * 首层常是 data: 纹理，真实内容图可能排在后面。
+ */
 export function backgroundImageUrl(backgroundImage: string, pageUrl: string): string | null {
-  const match = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/i.exec(backgroundImage || '');
-  if (!match) return null;
-  const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
-  if (!raw || /^(?:data|blob|about|javascript):/i.test(raw)) return null;
-  let absolute: string;
-  try {
-    absolute = new URL(raw, pageUrl).href;
-  } catch {
-    return null;
+  const layers = (backgroundImage || '').matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi);
+  for (const match of layers) {
+    const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (!raw || /^(?:data|blob|about|javascript):/i.test(raw)) continue;
+    let absolute: string;
+    try {
+      absolute = new URL(raw, pageUrl).href;
+    } catch {
+      continue;
+    }
+    if (!/^https?:/i.test(absolute)) continue;
+    const upgraded = upgradeImageUrl(absolute);
+    if (isJunkImageUrl(upgraded)) continue;
+    return upgraded;
   }
-  if (!/^https?:/i.test(absolute)) return null;
-  const upgraded = upgradeImageUrl(absolute);
-  return isJunkImageUrl(upgraded) ? null : upgraded;
+  return null;
 }

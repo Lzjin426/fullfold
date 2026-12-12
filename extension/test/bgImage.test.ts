@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { prepareLiveDocumentClone } from '../src/lib/article';
 import {
+  BG_IMAGE_MEDIA_MIN_AREA,
   BG_IMAGE_MIN_AREA,
   backgroundImageUrl,
   pickPromotableBackgroundImage,
@@ -19,7 +20,7 @@ function candidate(overrides: Partial<BgImageCandidate> = {}): BgImageCandidate 
     backgroundSize: 'cover',
     width: 1000,
     height: 535,
-    hasMediaDescendant: false,
+    hasBlockingMedia: false,
     insideSkipRegion: false,
     pageUrl: PAGE_URL,
     ...overrides,
@@ -43,6 +44,31 @@ function stubRect(el: Element, width: number, height: number): void {
   });
 }
 
+/** 共用的 kimi 形态页面：容器内是约 500 字文字 + 12px 小 svg + 0×0 占位 img 的假界面 DOM。 */
+function kimiPageHtml(): string {
+  const text = 'Kimi Code 是面向开发者的智能编程伙伴，支持在你的终端与编辑器里完成代码理解、补全、重构与调试。'.repeat(
+    10,
+  );
+  return `
+    <main>
+      <h1>Kimi Code</h1>
+      <div class="desktop-view" id="hero" style='background-image: url("${KIMI_HERO_URL}"); background-size: cover'>
+        <div class="desktop-window">
+          <svg width="12" height="12" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5"></circle></svg>
+          <p>${text}</p>
+          <img src="/placeholder.gif" alt="">
+        </div>
+      </div>
+      <p>正文第一段，用于验证容器保留后文字仍在。</p>
+    </main>`;
+}
+
+function stubKimiPage(): void {
+  stubRect(document.getElementById('hero')!, 1000, 535);
+  stubRect(document.querySelector('.desktop-window svg')!, 12, 12);
+  // 占位 img 不定义 rect：jsdom 默认 0×0
+}
+
 describe('backgroundImageUrl 解析', () => {
   it('解析带引号/不带引号的 url()，相对地址按页面地址绝对化', () => {
     expect(backgroundImageUrl(`url("${KIMI_HERO_URL}")`, PAGE_URL)).toBe(KIMI_HERO_URL);
@@ -56,11 +82,21 @@ describe('backgroundImageUrl 解析', () => {
     );
   });
 
-  it('跳过 data:/blob:、非 http(s) 与统计像素', () => {
+  it('多层背景取第一个合法 http(s)：data: 纹理层被跳过，取后面的 hero', () => {
+    const layers = `url("data:image/png;base64,AAA="), url("/assets/hero.jpg")`;
+    expect(backgroundImageUrl(layers, PAGE_URL)).toBe('https://www.kimi.com/assets/hero.jpg');
+  });
+
+  it('全部层都是 data:/junk 时不提升', () => {
+    expect(
+      backgroundImageUrl(
+        'url("data:image/png;base64,AAA="), url(https://www.google-analytics.com/collect)',
+        PAGE_URL,
+      ),
+    ).toBeNull();
     expect(backgroundImageUrl('url(data:image/png;base64,AAA=)', PAGE_URL)).toBeNull();
     expect(backgroundImageUrl('url(blob:https://www.kimi.com/abc)', PAGE_URL)).toBeNull();
     expect(backgroundImageUrl('url(ftp://example.com/hero.jpg)', PAGE_URL)).toBeNull();
-    expect(backgroundImageUrl('url(https://www.google-analytics.com/collect)', PAGE_URL)).toBeNull();
     expect(backgroundImageUrl('none', PAGE_URL)).toBeNull();
     expect(backgroundImageUrl('', PAGE_URL)).toBeNull();
   });
@@ -87,9 +123,10 @@ describe('pickPromotableBackgroundImage 判定', () => {
     expect(BG_IMAGE_MIN_AREA).toBe(60_000);
   });
 
-  it('已有媒体后代或在导航/操作区域内不提升', () => {
-    expect(pickPromotableBackgroundImage(candidate({ hasMediaDescendant: true }))).toBeNull();
+  it('否决媒体或处于跳过区域时不提升', () => {
+    expect(pickPromotableBackgroundImage(candidate({ hasBlockingMedia: true }))).toBeNull();
     expect(pickPromotableBackgroundImage(candidate({ insideSkipRegion: true }))).toBeNull();
+    expect(BG_IMAGE_MEDIA_MIN_AREA).toBe(4_000);
   });
 
   it('repeat + auto 平铺纹理不提升，repeat + cover 仍提升', () => {
@@ -116,48 +153,54 @@ describe('pickPromotableBackgroundImage 判定', () => {
   });
 });
 
-describe('prepareLiveDocumentClone：背景图提升为 <img>', () => {
+describe('prepareLiveDocumentClone：背景图提升为 <img>（前置插入）', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
     document.title = 'Kimi Code';
   });
 
-  it('kimi 首屏背景图替换为 <img>，真实页面 DOM 不动', () => {
-    document.body.innerHTML = `
-      <main>
-        <h1>Kimi Code</h1>
-        <div id="hero" style='background-image: url("${KIMI_HERO_URL}"); background-size: cover'></div>
-      </main>`;
-    stubRect(document.getElementById('hero')!, 1000, 535);
+  it('kimi 形态：容器内有文字 + 12px svg + 0×0 img 时仍插入，且容器与文字保留', () => {
+    document.body.innerHTML = kimiPageHtml();
+    stubKimiPage();
 
     const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
 
-    const img = clone.querySelector('img')!;
-    expect(img).not.toBeNull();
-    expect(img.getAttribute('src')).toBe(KIMI_HERO_URL);
-    expect(img.getAttribute('width')).toBe('1000');
-    expect(img.getAttribute('height')).toBe('535');
-    expect(img.getAttribute('alt')).toBe('');
-    expect(clone.querySelector('#hero')).toBeNull();
+    const hero = clone.querySelector('#hero');
+    expect(hero).not.toBeNull();
+    const img = hero!.previousElementSibling as Element | null;
+    expect(img?.tagName).toBe('IMG');
+    expect(img!.getAttribute('src')).toBe(KIMI_HERO_URL);
+    expect(img!.getAttribute('width')).toBe('1000');
+    expect(img!.getAttribute('height')).toBe('535');
+    expect(img!.getAttribute('alt')).toBe('');
 
-    // 原页面保留背景图 div，没有被插入 <img>
-    expect(document.querySelector('#hero')).not.toBeNull();
-    expect(document.querySelectorAll('img').length).toBe(0);
+    // 容器与内部文字原样保留
+    expect(hero!.querySelector('.desktop-window')).not.toBeNull();
+    expect(hero!.textContent).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+    expect(hero!.textContent!.length).toBeGreaterThan(500);
+
+    // 真实页面 DOM 不动：原 #hero 仍存在，也没被插入 hero 背景图
+    expect(document.getElementById('hero')).not.toBeNull();
+    expect(
+      Array.from(document.querySelectorAll('img')).some(
+        (el) => el.getAttribute('src') === KIMI_HERO_URL,
+      ),
+    ).toBe(false);
   });
 
-  it('相对背景图地址按页面地址绝对化', () => {
+  it('相对背景图地址按页面地址绝对化后插入', () => {
     document.body.innerHTML =
-      '<div id="hero" style="background-image: url(/assets/hero.jpg); background-size: cover"></div>';
+      '<main><div id="hero" style="background-image: url(/assets/hero.jpg); background-size: cover"></div></main>';
     stubRect(document.getElementById('hero')!, 800, 400);
 
     const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
 
-    expect(clone.querySelector('img')!.getAttribute('src')).toBe(
-      'https://www.kimi.com/assets/hero.jpg',
-    );
+    const img = clone.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe('https://www.kimi.com/assets/hero.jpg');
+    expect(clone.querySelector('#hero')).not.toBeNull();
   });
 
-  it('小于门槛 / data: 背景图不提升', () => {
+  it('小于门槛 / 全 data: 背景图不提升', () => {
     document.body.innerHTML = `
       <div id="small" style="background-image: url(/assets/small.jpg); background-size: cover"></div>
       <div id="inline" style="background-image: url(data:image/png;base64,AAA=); background-size: cover"></div>`;
@@ -171,12 +214,33 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>', () => {
     expect(clone.querySelector('#inline')).not.toBeNull();
   });
 
-  it('nav 内的背景图不提升，header 内的提升', () => {
+  it('容器内有 200×200 真实大图时不提升；iframe 任意尺寸都否决', () => {
+    document.body.innerHTML = `
+      <div id="with-img" style="background-image: url(/assets/a.jpg); background-size: cover">
+        <img src="/real.jpg" alt="">
+      </div>
+      <div id="with-iframe" style="background-image: url(/assets/b.jpg); background-size: cover">
+        <iframe src="about:blank"></iframe>
+      </div>`;
+    stubRect(document.getElementById('with-img')!, 1000, 535);
+    stubRect(document.querySelector('#with-img img')!, 200, 200);
+    stubRect(document.getElementById('with-iframe')!, 1000, 535);
+
+    const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
+
+    const imgs = Array.from(clone.querySelectorAll('img'));
+    expect(imgs.length).toBe(1);
+    expect(imgs[0].getAttribute('src')).toBe('https://www.kimi.com/real.jpg');
+  });
+
+  it('nav / [role="dialog"] 内不提升，header 内的提升', () => {
     document.body.innerHTML = `
       <nav><div id="nav-bg" style="background-image: url(/assets/nav-bg.jpg); background-size: cover"></div></nav>
-      <header><div id="header-bg" style="background-image: url(/assets/header-bg.jpg); background-size: cover"></div></header>`;
+      <header><div id="header-bg" style="background-image: url(/assets/header-bg.jpg); background-size: cover"></div></header>
+      <div role="dialog"><div id="dialog-bg" style="background-image: url(/assets/dialog-bg.jpg); background-size: cover"></div></div>`;
     stubRect(document.getElementById('nav-bg')!, 1000, 535);
     stubRect(document.getElementById('header-bg')!, 1000, 535);
+    stubRect(document.getElementById('dialog-bg')!, 1000, 535);
 
     const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
 
@@ -184,20 +248,7 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>', () => {
     expect(imgs.length).toBe(1);
     expect(imgs[0].getAttribute('src')).toBe('https://www.kimi.com/assets/header-bg.jpg');
     expect(clone.querySelector('#nav-bg')).not.toBeNull();
-  });
-
-  it('已有 <img> 子元素的容器不提升背景图', () => {
-    document.body.innerHTML = `
-      <div id="card" style="background-image: url(/assets/card-bg.jpg); background-size: cover">
-        <img src="/real.jpg" alt="">
-      </div>`;
-    stubRect(document.getElementById('card')!, 1000, 535);
-
-    const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
-
-    const imgs = Array.from(clone.querySelectorAll('img'));
-    expect(imgs.length).toBe(1);
-    expect(imgs[0].getAttribute('src')).toBe('https://www.kimi.com/real.jpg');
+    expect(clone.querySelector('#dialog-bg')).not.toBeNull();
   });
 
   it('repeat + auto 平铺背景不提升', () => {
@@ -211,7 +262,21 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>', () => {
     expect(clone.querySelector('#tile')).not.toBeNull();
   });
 
-  it('同一 URL 的多个背景图容器只提升一次', () => {
+  it('克隆树已有同 URL 的 <img> 时不重复提升', () => {
+    document.body.innerHTML = `
+      <p><img src="${KIMI_HERO_URL}" alt="已有配图"></p>
+      <div id="hero" style="background-image: url(${KIMI_HERO_URL}); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
+
+    const imgs = Array.from(clone.querySelectorAll('img'));
+    expect(imgs.length).toBe(1);
+    expect(imgs[0].getAttribute('alt')).toBe('已有配图');
+    expect(clone.querySelector('#hero')).not.toBeNull();
+  });
+
+  it('同一 URL 出现在两个可见容器时两处都插入（宁可重复也不丢）', () => {
     document.body.innerHTML = `
       <div id="first" style="background-image: url(${KIMI_HERO_URL}); background-size: cover"></div>
       <div id="second" style="background-image: url(${KIMI_HERO_URL}); background-size: cover"></div>`;
@@ -221,9 +286,22 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>', () => {
     const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
 
     const imgs = Array.from(clone.querySelectorAll('img'));
-    expect(imgs.length).toBe(1);
-    expect(imgs[0].getAttribute('src')).toBe(KIMI_HERO_URL);
-    expect(clone.querySelector('#first')).toBeNull();
+    expect(imgs.length).toBe(2);
+    expect(imgs.every((img) => img.getAttribute('src') === KIMI_HERO_URL)).toBe(true);
+    expect(clone.querySelector('#first')).not.toBeNull();
     expect(clone.querySelector('#second')).not.toBeNull();
+  });
+
+  it('隐藏祖先内的候选不残留 <img>', () => {
+    document.body.innerHTML = `
+      <div style="display: none">
+        <div id="hero" style="background-image: url(${KIMI_HERO_URL}); background-size: cover"></div>
+      </div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
+
+    expect(clone.querySelectorAll('img').length).toBe(0);
+    expect(clone.querySelector('#hero')).toBeNull();
   });
 });

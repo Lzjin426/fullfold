@@ -13,6 +13,9 @@
 
 import Defuddle from 'defuddle/full';
 import {
+  BG_IMAGE_ALWAYS_BLOCKING_SELECTOR,
+  BG_IMAGE_AREA_SELECTOR,
+  BG_IMAGE_MEDIA_MIN_AREA,
   BG_IMAGE_MEDIA_SELECTOR,
   BG_IMAGE_SKIP_SELECTOR,
   BG_IMAGE_URL_RE,
@@ -147,7 +150,7 @@ export function prepareLiveDocumentClone(
     const count = Math.min(origEls.length, cloneEls.length);
     const flexGridBrs: Element[] = [];
     const hiddenEls: Element[] = [];
-    const promotedBgUrls = new Set<string>();
+    const bgInsertions: BgImageInsertion[] = [];
     // 克隆阶段会删除隐藏元素；给 SVG 打上活文档序号，栅格化时按序号找回真实布局尺寸。
     let liveSvgIndex = 0;
 
@@ -183,8 +186,8 @@ export function prepareLiveDocumentClone(
         continue;
       }
 
-      // 3. 大尺寸 CSS 背景图提升为 <img>：Defuddle 只认 <img>，背景图容器会被整块丢掉。
-      //    只改克隆树，真实页面 DOM 不动。
+      // 3. 收集可提升的大尺寸 CSS 背景图候选：Defuddle 只认 <img>，背景图容器会被整块丢掉。
+      //    这里只记录，等懒加载还原与隐藏移除完成后再统一插入，避免丢内容或残留。
       if (style && BG_IMAGE_URL_RE.test(style.backgroundImage || '')) {
         const rect = safeRect(origEl);
         const bgUrl = pickPromotableBackgroundImage({
@@ -193,21 +196,17 @@ export function prepareLiveDocumentClone(
           backgroundSize: style.backgroundSize || '',
           width: rect?.width ?? 0,
           height: rect?.height ?? 0,
-          hasMediaDescendant:
-            origEl.matches(BG_IMAGE_MEDIA_SELECTOR) ||
-            origEl.querySelector(BG_IMAGE_MEDIA_SELECTOR) !== null,
+          hasBlockingMedia: hasBlockingMedia(origEl),
           insideSkipRegion: origEl.closest(BG_IMAGE_SKIP_SELECTOR) !== null,
           pageUrl,
         });
-        // 同一张图只提升一次，避免同背景的多个容器在正文里生成重复 <img>
-        if (bgUrl && !promotedBgUrls.has(bgUrl)) {
-          promotedBgUrls.add(bgUrl);
-          const img = cloneDoc.createElement('img');
-          img.setAttribute('src', bgUrl);
-          img.setAttribute('width', String(Math.round(rect?.width ?? 0)));
-          img.setAttribute('height', String(Math.round(rect?.height ?? 0)));
-          img.setAttribute('alt', '');
-          cloneEl.replaceWith(img);
+        if (bgUrl && rect) {
+          bgInsertions.push({
+            anchor: cloneEl,
+            url: bgUrl,
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          });
         }
       }
 
@@ -228,9 +227,28 @@ export function prepareLiveDocumentClone(
     for (let i = hiddenEls.length - 1; i >= 0; i -= 1) {
       hiddenEls[i].remove();
     }
+
+    // 6. 统一插入背景图 <img>：一律前置插入，保留容器内的文字/链接语义；
+    //    隐藏移除后已脱离克隆树的候选作废，且不重复正文里已有的同源 <img>。
+    if (bgInsertions.length > 0) {
+      const existingImgSrcs = new Set<string>();
+      for (const img of Array.from(cloneBody.querySelectorAll('img'))) {
+        const src = (img.getAttribute('src') ?? '').trim();
+        if (src) existingImgSrcs.add(src);
+      }
+      for (const insertion of bgInsertions) {
+        if (!insertion.anchor.isConnected || existingImgSrcs.has(insertion.url)) continue;
+        const img = cloneDoc.createElement('img');
+        img.setAttribute('src', insertion.url);
+        img.setAttribute('width', String(insertion.width));
+        img.setAttribute('height', String(insertion.height));
+        img.setAttribute('alt', '');
+        insertion.anchor.before(img);
+      }
+    }
   }
 
-  // 6. 挂载原页面 styleSheets，让 Defuddle 的移动端样式分析照常工作
+  // 7. 挂载原页面 styleSheets，让 Defuddle 的移动端样式分析照常工作
   try {
     if (liveDoc.styleSheets && liveDoc.styleSheets.length > 0) {
       Object.defineProperty(cloneDoc, 'styleSheets', {
@@ -243,6 +261,28 @@ export function prepareLiveDocumentClone(
   }
 
   return cloneDoc;
+}
+
+interface BgImageInsertion {
+  /** 克隆树里的背景图容器；插入到它之前 */
+  anchor: Element;
+  url: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * 背景图容器内的媒体否决：iframe/video 是交互内容必拦；
+ * 图片类媒体只有渲染面积够大才拦（0×0 占位与 11–14px 界面小图标不能拦下 hero）。
+ */
+function hasBlockingMedia(el: Element): boolean {
+  if (el.matches(BG_IMAGE_MEDIA_SELECTOR)) return true;
+  if (el.querySelector(BG_IMAGE_ALWAYS_BLOCKING_SELECTOR) !== null) return true;
+  for (const media of Array.from(el.querySelectorAll(BG_IMAGE_AREA_SELECTOR))) {
+    const rect = safeRect(media);
+    if (rect && rect.width * rect.height >= BG_IMAGE_MEDIA_MIN_AREA) return true;
+  }
+  return false;
 }
 
 function safeComputedStyle(win: Window, el: Element): CSSStyleDeclaration | null {
