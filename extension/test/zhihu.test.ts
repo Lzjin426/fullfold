@@ -2,9 +2,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { findAdapter } from '../src/lib/sites/registry';
 import {
+  applyZhihuFormulaTokens,
+  hasPendingZhihuMath,
+  isZhihuDisplayFormula,
   isZhihuFormulaImage,
   parseZhihuContent,
+  replaceZhihuFormulasWithTokens,
   upgradeZhihuImageUrl,
+  zhihuFormulaLatex,
   zhihuPageKind,
   zhihuSiteAdapter,
 } from '../src/lib/sites/zhihu';
@@ -83,7 +88,7 @@ describe('知乎适配', () => {
     expect(upgradeZhihuImageUrl('https://cdn.example.com/a.jpg')).toBe('https://cdn.example.com/a.jpg');
   });
 
-  it('问题页：懒加载图取 data-original 原图、公式保留、头像/图标与评论区排除', async () => {
+  it('问题页：懒加载图取 data-original 原图、旧式公式图转定界 LaTeX、头像/图标与评论区排除', async () => {
     document.body.innerHTML = questionFixture();
     const result = await zhihuSiteAdapter.extractArticle(document, window, QUESTION_URL, {});
     expect(result.ok).toBe(true);
@@ -96,8 +101,9 @@ describe('知乎适配', () => {
     expect(article.markdown).not.toContain('_720w');
     // 旧行为：data: 占位与空 src 会被当成图或漏掉；新行为必须拿到真实地址
     expect(article.markdown).not.toContain('data:image/svg');
-    // 公式按图片保留
-    expect(article.markdown).toContain('https://www.zhihu.com/equation?tex=E%3Dmc%5E2');
+    // 公式不再按图片输出：方程渲染图转成带定界的 LaTeX 文本
+    expect(article.markdown).not.toContain('https://www.zhihu.com/equation?tex=');
+    expect(article.markdown).toContain('$E=mc^2$');
     // 头像 / 图标 / 评论区 / 侧栏不进正文与清单
     expect(article.markdown).not.toContain('_xl.jpg');
     expect(article.markdown).not.toContain('v2-deadbeefdeadbeef_s.jpg');
@@ -174,5 +180,119 @@ describe('知乎适配', () => {
     const [formula, icon] = Array.from(document.querySelectorAll('img'));
     expect(isZhihuFormulaImage(formula!)).toBe(true);
     expect(isZhihuFormulaImage(icon!)).toBe(false);
+  });
+});
+
+/**
+ * 现网知乎公式节点（2026-12 实测）：`span.ztext-math[data-eeimg][data-tex]`，
+ * MathJax 未渲染时 `math-holder` 显示明文 TeX；渲染后第二个 span 里
+ * 出现 `.MathJax_Preview` + `.MathJax_SVG`，holder 由页面 CSS 隐藏。
+ */
+const RENDERED_DISPLAY_TEX =
+  ' \\omega_R = \\alpha_R \\lVert i \\rVert^2 \\;\\ll\\; \\omega_\\gamma ';
+const INLINE_TEX = '\\omega_\\gamma = 2\\gamma\\psi_f^2';
+
+function newMarkupFixture(): string {
+  return `
+    <h1 class="Post-Title">磁链观测器增益整定</h1>
+    <div class="Post-RichTextContainer"><div class="RichText">
+      <p>前文说明文字，磁链观测器带宽须与 PLL 拉开量级。</p>
+      <p>行内公式<span class="ztext-math" data-eeimg="1" data-tex="${INLINE_TEX}"><span></span><span><script type="math/tex;mode=inline">${INLINE_TEX}</script><span class="tex2jax_ignore math-holder">${INLINE_TEX}</span></span></span>混排在句子里。</p>
+      <p><span class="ztext-math" data-eeimg="2" data-tex="${RENDERED_DISPLAY_TEX}"><span></span><span><span class="MathJax_Preview" style="color: inherit;"></span><span class="MathJax_SVG" data-mathml="&lt;math display=&quot;block&quot;&gt;&lt;mi&gt;omega&lt;/mi&gt;&lt;/math&gt;"><svg width="2ex" height="2ex"><g><path d="M0 0"/></g></svg></span><span class="tex2jax_ignore math-holder">${RENDERED_DISPLAY_TEX}</span></span></span></p>
+      <p>后文继续说明。</p>
+    </div></div>`;
+}
+
+describe('知乎公式定界（现网 span.ztext-math）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '<title>磁链观测器增益整定 - 知乎</title>';
+  });
+
+  it('纯净阅读：行内 $…$、块级 $$…$$ 独占一行，不残留裸 TeX / MathJax / 占位符', async () => {
+    document.body.innerHTML = newMarkupFixture();
+    const result = await zhihuSiteAdapter.extractArticle(document, window, COLUMN_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const md = result.article.markdown;
+
+    // 行内公式：带 $ 定界、下标下划线不被转义破坏
+    expect(md).toContain(`$${INLINE_TEX}$`);
+    expect(md).not.toContain('\\_');
+    // 块级公式：独占一整行
+    expect(
+      md.split('\n').some((line) => line.trim() === `$$${RENDERED_DISPLAY_TEX.trim()}$$`),
+    ).toBe(true);
+    // 裸 TeX 不能以普通文本形式漏进正文，占位符不能残留
+    expect(md).not.toContain('math-holder');
+    expect(md).not.toContain('MathJax');
+    expect(md).not.toContain('FFMATH');
+    // html 兜底同样回填定界，而不是占位符
+    expect(result.article.html).toContain('$\\omega_\\gamma');
+    expect(result.article.html).not.toContain('FFMATH');
+    // 公式不是图片，不进下载清单
+    expect(result.article.inlineImages.length).toBe(0);
+  });
+
+  it('网页快照：保留原公式 DOM（ztext-math / MathJax SVG），不做 LaTeX 转换', async () => {
+    document.body.innerHTML = newMarkupFixture();
+    const result = await zhihuSiteAdapter.extractArticle(document, window, COLUMN_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const snap = result.article.snapshotHtml ?? '';
+    expect(snap).toContain('ztext-math');
+    expect(snap).toContain('MathJax_SVG');
+    expect(snap).not.toContain('FFMATH');
+    expect(snap).not.toContain(`$${INLINE_TEX}$`);
+  });
+
+  it('公式节点提取与模式判定：data-tex 优先、旧式 equation?tex= 解码、display 启发', () => {
+    document.body.innerHTML = `
+      <span class="ztext-math" data-eeimg="2" data-tex="a = b"><script type="math/tex;mode=inline">x</script></span>
+      <span class="ztext-math"><script type="math/tex;mode=display">y</script></span>
+      <img class="eeimg" src="https://www.zhihu.com/equation?tex=E%3Dmc%5E2+%5Comega">
+      <img class="eeimg" src="https://www.zhihu.com/equation?tex=${encodeURIComponent('\\frac{a}{b} + '.repeat(8))}">`;
+    const [spanDisplay, scriptDisplay, shortImg, longImg] = Array.from(
+      document.querySelectorAll<HTMLElement>('span.ztext-math, img.eeimg'),
+    );
+    expect(zhihuFormulaLatex(spanDisplay!)).toBe('a = b');
+    expect(isZhihuDisplayFormula(spanDisplay!, 'a = b')).toBe(true);
+    expect(zhihuFormulaLatex(scriptDisplay!)).toBe('y');
+    expect(isZhihuDisplayFormula(scriptDisplay!, 'y')).toBe(true);
+    const imgTex = zhihuFormulaLatex(shortImg!);
+    expect(imgTex).toBe('E=mc^2 \\omega');
+    expect(isZhihuDisplayFormula(shortImg!, imgTex!)).toBe(false);
+    const longTex = zhihuFormulaLatex(longImg!);
+    expect(longTex!.startsWith('\\frac{a}{b}')).toBe(true);
+    expect(isZhihuDisplayFormula(longImg!, longTex!)).toBe(true);
+  });
+
+  it('replaceZhihuFormulasWithTokens 文档顺序编号，回填后 token 清零', () => {
+    const holder = document.createElement('div');
+    holder.innerHTML = newMarkupFixture();
+    const formulas = replaceZhihuFormulasWithTokens(holder);
+    expect(formulas).toHaveLength(2);
+    expect(formulas[0]!.display).toBe(false);
+    expect(formulas[0]!.latex).toBe(INLINE_TEX);
+    expect(formulas[1]!.display).toBe(true);
+    expect(holder.textContent).not.toContain('math-holder');
+    expect(holder.textContent).toContain(formulas[0]!.token);
+    const back = applyZhihuFormulaTokens(
+      `甲${formulas[0]!.token}乙\n\n${formulas[1]!.token}\n`,
+      formulas,
+      'markdown',
+    );
+    expect(back).toContain(`甲$${INLINE_TEX}$乙`);
+    expect(back).toContain(`$$${RENDERED_DISPLAY_TEX.trim()}$$`);
+    expect(back).not.toContain('FFMATH');
+  });
+
+  it('hasPendingZhihuMath：未渲染公式才触发保存前扫页', () => {
+    document.body.innerHTML = `
+      <span class="ztext-math" data-tex="a"><span class="tex2jax_ignore math-holder">a</span></span>`;
+    expect(hasPendingZhihuMath(document)).toBe(true);
+    document.body.innerHTML = `
+      <span class="ztext-math" data-tex="a"><span class="MathJax_SVG"><svg></svg></span><span class="tex2jax_ignore math-holder">a</span></span>`;
+    expect(hasPendingZhihuMath(document)).toBe(false);
   });
 });

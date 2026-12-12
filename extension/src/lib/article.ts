@@ -36,6 +36,7 @@ import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
 import { buildSnapshotDocument } from './snapshot';
 import { warmPageForSnapshot } from './snapshotSweep';
 import { findAdapter } from './sites/registry';
+import { hasPendingZhihuMath } from './sites/zhihu';
 import {
   X_MAX_THREAD,
   attachXMediaViewerImages,
@@ -582,6 +583,11 @@ export async function extractArticleFromLiveDocumentAsync(
     }
     // Pinterest 图板是无限滚动网格：扫一遍尽量把已进入视口附近的 pin 图补齐。
     if (siteAdapter.id === 'pinterest' && probe?.pageKind === 'board') {
+      await warmPageForSnapshot(liveDoc, win);
+    }
+    // 知乎公式由 MathJax 进入视口后才渲染成内联 SVG：有未渲染公式时先扫一遍，
+    // 快照里才不会留下裸 TeX 文本（math-holder 是公式的纯文本兜底）。
+    if (siteAdapter.id === 'zhihu' && hasPendingZhihuMath(liveDoc)) {
       await warmPageForSnapshot(liveDoc, win);
     }
     return siteAdapter.extractArticle(

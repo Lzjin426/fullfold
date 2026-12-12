@@ -3,8 +3,11 @@
  *
  * - 正文懒加载图优先取 `data-original` / `data-actualsrc` 里的原图地址，
  *   `src` 常是 svg 占位，不能当真；zhimg 图床统一升级到 `_r` 原图；
- * - 公式是 `www.zhihu.com/equation?tex=…` 的渲染图（img.eeimg），按正文图片保留，
- *   不受小图标尺寸过滤影响；
+ * - 公式已从渲染图（旧式 `img.eeimg` / `equation?tex=`）切换为
+ *   `span.ztext-math[data-tex]` + MathJax 内联 SVG：纯净阅读的 Markdown 在
+ *   Defuddle 之前把公式换成纯字母数字占位符、解析完成后回填带定界的
+ *   `$…$` / `$$…$$`（Defuddle 会把 `$…$` 里的 `_` 转义成 `\_`，不能直接塞文本）；
+ *   快照保留原 DOM（MathJax SVG），由保存前的扫页预热保证全部公式已渲染；
  * - 头像（`_s` / `_xl` 等尺寸后缀）与图标类小图一律不进正文、快照与下载清单；
  * - 输出标准 Markdown（问题标题 + 描述 + 各回答主体）与可离线打开的整栏快照。
  */
@@ -201,6 +204,136 @@ export function hydrateZhihuImages(root: Element, base: string): string[] {
   return dedupe(out);
 }
 
+/** 纯净阅读的公式条目：占位符 + 定界回填所需的 LaTeX 源。 */
+export interface ZhihuFormula {
+  token: string;
+  latex: string;
+  display: boolean;
+}
+
+/** 公式占位符：Defuddle 的 Markdown 转换会把 `$…$` 里的 `_`、`*` 等转义成 `\_`，
+ *  所以公式先换成纯字母数字占位符，解析完成后再回填带定界的 LaTeX。 */
+function formulaToken(index: number, display: boolean): string {
+  return `FFMATH${display ? 'D' : 'I'}${index}FF`;
+}
+
+/** 从公式节点提取 LaTeX：data-tex > math/tex 脚本 > math-holder > equation?tex=。 */
+export function zhihuFormulaLatex(el: Element): string | null {
+  const dataTex = (el.getAttribute('data-tex') ?? '').trim();
+  if (dataTex) return dataTex;
+  const scriptTex = (el.querySelector('script[type^="math/tex"]')?.textContent ?? '').trim();
+  if (scriptTex) return scriptTex;
+  const holderTex = (el.querySelector('.math-holder')?.textContent ?? '').trim();
+  if (holderTex) return holderTex;
+  const src = el.getAttribute('src') ?? '';
+  const match = /[?&]tex=([^&#]+)/i.exec(src.startsWith('//') ? `https:${src}` : src);
+  if (match) {
+    try {
+      const decoded = (new URLSearchParams(`tex=${match[1]}`).get('tex') ?? '').trim();
+      if (decoded) return decoded;
+    } catch {
+      // 解码失败按无公式处理，节点整体剔除，不留裸 TeX。
+    }
+  }
+  return null;
+}
+
+/** 行内 / 块级判定：`data-eeimg="2"` 与 `mode=display` 是站方标记；旧式公式图按长度与换行启发。 */
+export function isZhihuDisplayFormula(el: Element, latex: string): boolean {
+  if (el.getAttribute('data-eeimg') === '2') return true;
+  const scriptType = el.querySelector('script[type^="math/tex"]')?.getAttribute('type') ?? '';
+  if (/mode\s*=\s*display/i.test(scriptType)) return true;
+  if (/mode\s*=\s*inline/i.test(scriptType)) return false;
+  return latex.includes('\n') || latex.length > 60;
+}
+
+/** 段落里只有这一个公式节点（忽略空白与 `<br>`）：块级公式独占一段。 */
+function isStandaloneFormulaParent(parent: Element | null, formula: Element): boolean {
+  if (!parent) return false;
+  const tag = parent.tagName.toLowerCase();
+  if (tag !== 'p' && tag !== 'div' && tag !== 'li') return false;
+  for (const child of Array.from(parent.childNodes)) {
+    if (child === formula) continue;
+    if (child.nodeType === 3 && !(child.textContent ?? '').trim()) continue;
+    if (child.nodeType === 1) {
+      const el = child as Element;
+      if (el.tagName.toLowerCase() === 'br') continue;
+      // MathJax 的空壳预览节点放行，其余任何有内容/媒体的兄弟节点都算混排。
+      if (!(el.textContent ?? '').trim() && !el.querySelector('img, svg, .ztext-math')) continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Defuddle 之前把知乎公式换成占位符：纯净阅读靠回填的 `$…$` / `$$…$$` 渲染，
+ * 不再依赖公式渲染图和图片下载。快照路径不调用本函数，保留 MathJax SVG 原样。
+ */
+export function replaceZhihuFormulasWithTokens(root: Element): ZhihuFormula[] {
+  const formulas: ZhihuFormula[] = [];
+  const candidates = Array.from(root.querySelectorAll('span.ztext-math, img')).filter(
+    (el) => el.tagName.toLowerCase() === 'span' || isZhihuFormulaImage(el),
+  );
+  let index = 0;
+  for (const node of candidates) {
+    const latex = zhihuFormulaLatex(node);
+    if (!latex) {
+      // 取不到 LaTeX 的公式节点整体剔除：裸 TeX / 空壳都不该漏进正文。
+      node.remove();
+      continue;
+    }
+    const display = isZhihuDisplayFormula(node, latex);
+    const token = formulaToken(index, display);
+    index += 1;
+    formulas.push({ token, latex, display });
+    const doc = node.ownerDocument ?? document;
+    const tokenNode = doc.createTextNode(token);
+    const parent = node.parentElement;
+    if (display && parent && isStandaloneFormulaParent(parent, node)) {
+      while (parent.firstChild) parent.removeChild(parent.firstChild);
+      parent.appendChild(tokenNode);
+    } else {
+      node.replaceWith(tokenNode);
+    }
+  }
+  return formulas;
+}
+
+/** 把提取结果里的占位符回填为定界 LaTeX（Markdown 供纯净阅读，HTML 供快照兜底）。 */
+export function applyZhihuFormulaTokens(
+  text: string,
+  formulas: readonly ZhihuFormula[],
+  mode: 'markdown' | 'html',
+): string {
+  if (!text || formulas.length === 0) return text;
+  let out = text;
+  for (const formula of formulas) {
+    const tex = formula.latex;
+    let replacement: string;
+    if (mode === 'html') {
+      const delimited = formula.display ? `$$${tex}$$` : `$${tex}$`;
+      replacement = delimited
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    } else if (formula.display) {
+      replacement = tex.includes('\n') ? `$$\n${tex}\n$$` : `$$${tex}$$`;
+    } else {
+      replacement = `$${tex}$`;
+    }
+    out = out.split(formula.token).join(replacement);
+  }
+  return out;
+}
+
+/** 快照前是否需要扫页：知乎公式由 MathJax 在进入视口后逐步渲染成内联 SVG。 */
+export function hasPendingZhihuMath(doc: Document): boolean {
+  return Array.from(doc.querySelectorAll('span.ztext-math')).some(
+    (node) => !node.querySelector('.MathJax_SVG'),
+  );
+}
+
 /** `发布于 2024-05-01 12:00` / `编辑于 2024 年 5 月 1 日` → `YYYY-MM-DD`。 */
 export function zhihuDate(raw: string): string | null {
   const match = raw.match(/(\d{4})\s*(?:[-/.年])\s*(\d{1,2})\s*(?:[-/.月])\s*(\d{1,2})/);
@@ -327,8 +460,11 @@ function defuddleContent(
   holder.body.appendChild(wrap);
 
   const images: string[] = [];
+  const formulas: ZhihuFormula[] = [];
   const adoptBlock = (live: Element, containerClass: string): Element => {
     const clone = live.cloneNode(true) as Element;
+    // 公式先换成占位符：Defuddle 会把 $…$ 文本里的 `_` 转义，不能直接塞定界文本。
+    formulas.push(...replaceZhihuFormulasWithTokens(clone));
     images.push(...hydrateZhihuImages(clone, base));
     const section = holder.createElement('div');
     section.setAttribute('class', containerClass);
@@ -377,8 +513,8 @@ function defuddleContent(
     });
     const result = defuddle.parse();
     return {
-      markdown: (result.contentMarkdown ?? '').trim(),
-      html: (result.content ?? '').trim(),
+      markdown: applyZhihuFormulaTokens((result.contentMarkdown ?? '').trim(), formulas, 'markdown'),
+      html: applyZhihuFormulaTokens((result.content ?? '').trim(), formulas, 'html'),
       images: dedupe(images),
     };
   } catch {
@@ -397,17 +533,22 @@ function pageUrlOf(base: string): string {
   }
 }
 
-/** Markdown 兜底：Defuddle 失败时按块输出纯文本，标题仍保留。 */
+/** Markdown 兜底：Defuddle 失败时按块输出纯文本，标题仍保留；公式回填成定界 LaTeX。 */
 function plainMarkdown(content: ZhihuContent): string {
   const parts: string[] = [];
+  const blockText = (el: Element): string => {
+    const clone = el.cloneNode(true) as Element;
+    const formulas = replaceZhihuFormulasWithTokens(clone);
+    return applyZhihuFormulaTokens(textOf(clone), formulas, 'markdown');
+  };
   if (content.title) parts.push(`# ${content.title}`, '');
   if (content.detail) {
-    const detail = textOf(content.detail);
+    const detail = blockText(content.detail);
     if (detail) parts.push(detail, '');
   }
   for (const answer of content.answers) {
     if (answer.author) parts.push(`## ${answer.author}`);
-    parts.push(textOf(answer.content), '');
+    parts.push(blockText(answer.content), '');
   }
   return parts.join('\n').trim();
 }
