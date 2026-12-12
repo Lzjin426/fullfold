@@ -20,6 +20,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::time::Instant;
 
 const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
     ("收件箱", IconName::Inbox, NavSel::Inbox),
@@ -239,6 +240,25 @@ impl AppView {
         // —— 空间切换：网页剪藏（三栏 Cubox） vs 图库（瀑布流素材库） ——
         {
             let is_clips = self.space == AppSpace::Clips;
+            // 共享滑块底座：0 = 剪藏，1 = 图像。百分比定位让窄窗/宽窗都精确落在
+            // 两个等宽分段上；retarget 从当前动画位置接力，快速连点不闪跳。
+            let slide = self.space_slide.value(Instant::now()).clamp(0., 1.);
+            let muted = crate::palette::sidebar_muted_text(&p);
+            let thumb = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(slide))
+                .ml(px(2. * slide))
+                .w_full()
+                .rounded(px(crate::palette::concentric_radius(
+                    crate::palette::RADIUS_TROUGH,
+                    2.0,
+                )))
+                .bg(crate::palette::seg_thumb(&p))
+                .border_1()
+                .border_color(crate::palette::seg_thumb_border(&p))
+                .shadow(seg_thumb_shadow(p.is_dark));
             let seg = h_flex()
                 .mx(px(10.))
                 .mb(px(8.))
@@ -253,35 +273,19 @@ impl AppView {
                 .flex_shrink_0()
                 .child(
                     h_flex()
+                        .relative()
                         .id("side:space:clips")
                         .flex_1()
                         .h_full()
                         .gap(px(6.))
-                        .rounded(px(crate::palette::concentric_radius(
-                            crate::palette::RADIUS_TROUGH,
-                            2.0,
-                        )))
-                        .bg(if is_clips {
-                            crate::palette::seg_thumb(&p)
-                        } else {
-                            transparent()
-                        })
-                        .when(is_clips, |d| {
-                            d.border_1()
-                                .border_color(crate::palette::seg_thumb_border(&p))
-                                .shadow(seg_thumb_shadow(p.is_dark))
-                        })
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
+                        .child(thumb)
                         .child(icon_el(
                             IconName::BookOpen,
                             metrics::ICON_ROW,
-                            if is_clips {
-                                p.accent
-                            } else {
-                                crate::palette::sidebar_muted_text(&p)
-                            },
+                            mix(p.accent, muted, slide),
                         ))
                         .child(
                             div()
@@ -291,11 +295,7 @@ impl AppView {
                                 } else {
                                     FontWeight::NORMAL
                                 })
-                                .text_color(if is_clips {
-                                    p.text
-                                } else {
-                                    crate::palette::sidebar_muted_text(&p)
-                                })
+                                .text_color(mix(p.text, muted, slide))
                                 .child("剪藏"),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -308,31 +308,13 @@ impl AppView {
                         .flex_1()
                         .h_full()
                         .gap(px(6.))
-                        .rounded(px(crate::palette::concentric_radius(
-                            crate::palette::RADIUS_TROUGH,
-                            2.0,
-                        )))
-                        .bg(if !is_clips {
-                            crate::palette::seg_thumb(&p)
-                        } else {
-                            transparent()
-                        })
-                        .when(!is_clips, |d| {
-                            d.border_1()
-                                .border_color(crate::palette::seg_thumb_border(&p))
-                                .shadow(seg_thumb_shadow(p.is_dark))
-                        })
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
                         .child(icon_el(
                             IconName::Images,
                             metrics::ICON_ROW,
-                            if !is_clips {
-                                p.accent
-                            } else {
-                                crate::palette::sidebar_muted_text(&p)
-                            },
+                            mix(muted, p.accent, slide),
                         ))
                         .child(
                             div()
@@ -342,11 +324,7 @@ impl AppView {
                                 } else {
                                     FontWeight::NORMAL
                                 })
-                                .text_color(if !is_clips {
-                                    p.text
-                                } else {
-                                    crate::palette::sidebar_muted_text(&p)
-                                })
+                                .text_color(mix(muted, p.text, slide))
                                 .child("图像"),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {

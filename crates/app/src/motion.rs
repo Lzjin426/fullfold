@@ -5,6 +5,7 @@
 //! - 400ms cubic-bezier(.3,.2,.2,1)：`Tween::panel`
 //! - 260ms 淡入 / 180ms 淡出：`FADE_IN_MS` / `FADE_OUT_MS`
 //! - 浮层 220ms 进 / 160ms 出（下移 4px、0.98→1）：`OVERLAY_IN_MS` / `OVERLAY_OUT_MS`
+//! - 空间切换共享滑块 220ms 平移：`SEG_SLIDE_MS`
 //! - 数字滚动：`Spring` 驱动 `RollingNumber`
 
 use std::time::{Duration, Instant};
@@ -18,6 +19,8 @@ pub const OVERLAY_OUT_MS: f32 = 160.0;
 /// 浮层从锚点方向下移的像素量（规格：4px）。
 pub const OVERLAY_SHIFT_PX: f32 = 4.0;
 pub const OVERLAY_SCALE_FROM: f32 = 0.98;
+/// 「剪藏 | 图像」共享滑块底座平移时长（cubic 缓出，规格 200–260ms）。
+pub const SEG_SLIDE_MS: f32 = 220.0;
 
 pub fn ease_out_cubic(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
@@ -266,5 +269,25 @@ mod tests {
         let mut tw = Tween::new(0.0);
         tw.retarget(1.0, 220.0, Curve::EaseOut, now);
         assert!(tw.value(now + Duration::from_millis(400)) >= 0.999);
+    }
+
+    #[test]
+    fn tween_retarget_continues_from_current_position() {
+        let now = Instant::now();
+        let mut tw = Tween::new(0.0);
+        tw.retarget(1.0, SEG_SLIDE_MS, Curve::EaseOut, now);
+        let mid = tw.value(now + Duration::from_millis(110));
+        assert!(mid > 0.05 && mid < 0.99);
+        // 中途反向：必须从当前位置接力，不能闪回原点。
+        let flip_at = now + Duration::from_millis(110);
+        tw.retarget(0.0, SEG_SLIDE_MS, Curve::EaseOut, flip_at);
+        let after = tw.value(flip_at);
+        assert!((after - mid).abs() < 1e-4, "flip={after} mid={mid}");
+        assert!(tw.value(flip_at + Duration::from_millis(400)) <= 1e-3);
+    }
+
+    #[test]
+    fn seg_slide_duration_stays_in_spec_range() {
+        assert!((200.0..=260.0).contains(&SEG_SLIDE_MS));
     }
 }

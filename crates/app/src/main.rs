@@ -1187,6 +1187,8 @@ pub(crate) struct AppView {
     pub thumb_faded: HashSet<ItemId>,
     pub roll_total: RollingNumber,
     pub view_fade: Tween,
+    /// 「剪藏 | 图像」分段共享滑块相位：0 = 剪藏，1 = 图像；切换空间时从当前位置重定向。
+    pub space_slide: Tween,
     /// 017 防闪烁加载状态机（300ms 延时 / 500ms 最短展示）。
     pub loading: DelayedLoading,
     /// 014 卡片离场状态机（最多 3 张标准动画，超出快速淡出）。
@@ -1548,6 +1550,7 @@ impl AppView {
             thumb_faded: HashSet::new(),
             roll_total: RollingNumber::new(0),
             view_fade: Tween::new(1.0),
+            space_slide: Tween::new(if space == AppSpace::Clips { 0.0 } else { 1.0 }),
             loading: DelayedLoading::new(),
             card_exit: CardExitTracker::new(),
             deferred_query: None,
@@ -1923,6 +1926,15 @@ impl AppView {
         self.hovered_gallery_item = None;
         self.break_view_motion();
         self.space = next;
+        // 分段滑块与空间同源：从当前动画位置接力到新目标（快速连点不闪跳）；
+        // 系统要求减少动态效果时直接落位。
+        let slide_target = if next == AppSpace::Clips { 0.0 } else { 1.0 };
+        if cx.reduce_motion() {
+            self.space_slide.jump(slide_target);
+        } else {
+            self.space_slide
+                .retarget(slide_target, SEG_SLIDE_MS, Curve::EaseOut, Instant::now());
+        }
         // 切空间立刻释放网页快照 WebView，不等待空闲计时。
         self.snapshot_webview.destroy();
         self.clip_focus_mode = false;
@@ -6350,6 +6362,9 @@ impl AppView {
         }
 
         if !self.view_fade.done(now) {
+            active = true;
+        }
+        if !self.space_slide.done(now) {
             active = true;
         }
         if self.popup.is_some() {
