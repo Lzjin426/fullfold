@@ -5,12 +5,19 @@
  *    - 把 `display: flex / grid` 容器直属子节点的隐形 `<br>` 还原为空格/无缝连接（防止 Flex 布局 + 浏览器翻译炸碎段落）；
  *    - 用真实计算样式标记隐藏/折叠容器（display:none / visibility:hidden / opacity:0 / max-height:0）；
  *    - 补充图片真实渲染尺寸，让 Defuddle 的小图过滤准确生效；
+ *    - 把大尺寸 CSS 背景图提升为 <img>（Defuddle 不解析背景图，首屏主视觉否则整块丢失）；
  *    - 挂载原页面 `styleSheets`，恢复 Defuddle 移动端布局识别能力。
  * 2. 对 X / Twitter 推文与长推走专用提取器（完整保留正文、外链与高清配图）。
  * 3. 其余网页交给浏览器原生版 `defuddle/full` 提取干净 HTML + Markdown + 元数据。
  */
 
 import Defuddle from 'defuddle/full';
+import {
+  BG_IMAGE_MEDIA_SELECTOR,
+  BG_IMAGE_SKIP_SELECTOR,
+  BG_IMAGE_URL_RE,
+  pickPromotableBackgroundImage,
+} from './bgImage';
 import { LIVE_SVG_INDEX_ATTR, rasterizeInlineSvgs, type SvgRasterizer } from './inlineSvg';
 import { upgradeImageUrl } from './imageFetch';
 import { isJunkImageUrl } from './imageJunk';
@@ -140,6 +147,7 @@ export function prepareLiveDocumentClone(
     const count = Math.min(origEls.length, cloneEls.length);
     const flexGridBrs: Element[] = [];
     const hiddenEls: Element[] = [];
+    const promotedBgUrls = new Set<string>();
     // 克隆阶段会删除隐藏元素；给 SVG 打上活文档序号，栅格化时按序号找回真实布局尺寸。
     let liveSvgIndex = 0;
 
@@ -175,6 +183,34 @@ export function prepareLiveDocumentClone(
         continue;
       }
 
+      // 3. 大尺寸 CSS 背景图提升为 <img>：Defuddle 只认 <img>，背景图容器会被整块丢掉。
+      //    只改克隆树，真实页面 DOM 不动。
+      if (style && BG_IMAGE_URL_RE.test(style.backgroundImage || '')) {
+        const rect = safeRect(origEl);
+        const bgUrl = pickPromotableBackgroundImage({
+          backgroundImage: style.backgroundImage || '',
+          backgroundRepeat: style.backgroundRepeat || '',
+          backgroundSize: style.backgroundSize || '',
+          width: rect?.width ?? 0,
+          height: rect?.height ?? 0,
+          hasMediaDescendant:
+            origEl.matches(BG_IMAGE_MEDIA_SELECTOR) ||
+            origEl.querySelector(BG_IMAGE_MEDIA_SELECTOR) !== null,
+          insideSkipRegion: origEl.closest(BG_IMAGE_SKIP_SELECTOR) !== null,
+          pageUrl,
+        });
+        // 同一张图只提升一次，避免同背景的多个容器在正文里生成重复 <img>
+        if (bgUrl && !promotedBgUrls.has(bgUrl)) {
+          promotedBgUrls.add(bgUrl);
+          const img = cloneDoc.createElement('img');
+          img.setAttribute('src', bgUrl);
+          img.setAttribute('width', String(Math.round(rect?.width ?? 0)));
+          img.setAttribute('height', String(Math.round(rect?.height ?? 0)));
+          img.setAttribute('alt', '');
+          cloneEl.replaceWith(img);
+        }
+      }
+
       if (tag === 'br' && origEl.parentElement) {
         const parentStyle = safeComputedStyle(win, origEl.parentElement);
         if (parentStyle && FLEX_OR_GRID_RE.test(parentStyle.display || '')) {
@@ -183,18 +219,18 @@ export function prepareLiveDocumentClone(
       }
     }
 
-    // 3. 把 Flex/Grid 容器下在浏览器中本不换行的 <br> 替换为合理的文本连接（倒序处理避免干扰）
+    // 4. 把 Flex/Grid 容器下在浏览器中本不换行的 <br> 替换为合理的文本连接（倒序处理避免干扰）
     for (let i = flexGridBrs.length - 1; i >= 0; i -= 1) {
       replaceFlexBrWithText(flexGridBrs[i], cloneDoc);
     }
 
-    // 4. 移除真实计算样式中不可见或折叠收起态的元素
+    // 5. 移除真实计算样式中不可见或折叠收起态的元素
     for (let i = hiddenEls.length - 1; i >= 0; i -= 1) {
       hiddenEls[i].remove();
     }
   }
 
-  // 4. 挂载原页面 styleSheets，让 Defuddle 的移动端样式分析照常工作
+  // 6. 挂载原页面 styleSheets，让 Defuddle 的移动端样式分析照常工作
   try {
     if (liveDoc.styleSheets && liveDoc.styleSheets.length > 0) {
       Object.defineProperty(cloneDoc, 'styleSheets', {
