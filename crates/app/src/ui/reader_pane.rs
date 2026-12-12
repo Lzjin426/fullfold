@@ -530,9 +530,29 @@ impl IndentMap {
     }
 }
 
+/// 复制文本的回摆：首行缩进是展示层加的行首成对全角空格，复制时按行首还原。
+pub(crate) fn strip_render_indent(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at_line_start = true;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if at_line_start {
+            at_line_start = false;
+            if ch == '　' && chars.peek() == Some(&'　') {
+                chars.next();
+                continue;
+            }
+        }
+        out.push(ch);
+        if ch == '\n' {
+            at_line_start = true;
+        }
+    }
+    out
+}
+
 /// 顶层正文段落（排除标题、列表、代码块与纯图片段落）的起始偏移。
-fn body_paragraph_starts(markdown: &str) -> Vec<usize> {
-    use gpui_kit::component::text::markdown_ast::Node;
+fn body_paragraph_starts(markdown: &str) -> Vec<usize> {    use gpui_kit::component::text::markdown_ast::Node;
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
@@ -728,7 +748,8 @@ impl MarkdownPlugin for CenteredImagePlugin {
     }
 }
 
-/// 阅读分段「纯净 / 快照」的滑块材质：与侧栏空间切换共用同一套 seg_thumb token/// （瓷片底 + 细描边 + 滑块阴影），未激活保持透明；返回 (底色, 描边)。
+/// 阅读分段「纯净 / 快照」的滑块材质：与侧栏空间切换共用同一套 seg_thumb token
+/// （瓷片底 + 细描边 + 滑块阴影），未激活保持透明；返回 (底色, 描边)。
 pub(crate) fn reader_seg_thumb_material(
     p: &crate::palette::Palette,
     active: bool,
@@ -1583,10 +1604,13 @@ impl AppView {
             return;
         };
         let src_range = resolve_highlight_source_range(md, &hl);
+        let indent_map = clip.indent_map.clone();
         let tv = tv.clone();
         tv.update(cx, |state, cx| {
             let rendered = state.rendered_text();
             let mapped = src_range
+                // 高亮偏移在正文坐标系；TextView 源偏移是展示串坐标系（含缩进前缀），先互换。
+                .map(|r| indent_map.to_display(r))
                 .and_then(|r| rendered.range_for_source(r))
                 .or_else(|| {
                     let q = hl.quote.trim();
@@ -1635,6 +1659,16 @@ impl AppView {
             .map(|tv| tv.read(cx).selected_text())
             .filter(|s| !s.is_empty());
         if let Some(text) = selected {
+            // 首行缩进是渲染层效果：复制时把行首的成对全角空格还原掉。
+            let text = if self
+                .clip_reader
+                .as_ref()
+                .is_some_and(|c| !c.indent_map.is_empty())
+            {
+                strip_render_indent(&text)
+            } else {
+                text
+            };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.show_notice("已复制选中文字".into());
             cx.notify();
@@ -5160,6 +5194,18 @@ mod tests {
         let linked = centered_image_data(&sizes, &root.children[2]).expect("链接图片段落应居中");
         assert_eq!(linked.dest, "files/c.png");
         assert_eq!(linked.link.as_deref(), Some("https://example.com/c"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn copy_strips_rendered_indent_but_keeps_user_spaces() {
+        // 复制时行首成对全角空格被还原；段落中间与单个全角空格原样保留。
+        assert_eq!(
+            strip_render_indent("　　第一段\n\n　　第二段中间　空格"),
+            "第一段\n\n第二段中间　空格"
+        );
+        assert_eq!(strip_render_indent("没有缩进的段落"), "没有缩进的段落");
+        // 单个行首全角空格不属于缩进前缀，不动它。
+        assert_eq!(strip_render_indent("　单空格"), "　单空格");
     }
 
     #[::core::prelude::v1::test]
