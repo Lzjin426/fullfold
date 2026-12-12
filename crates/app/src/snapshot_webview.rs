@@ -25,6 +25,32 @@ use std::time::{Duration, Instant};
 /// 自定义协议名。
 pub(crate) const CUSTOM_PROTOCOL: &str = "fullfold";
 
+/// 快照页正文图片点击 → 宿主单图灯箱的桥接脚本（每次导航前注入）。
+///
+/// 只在「左键、无修饰键、命中渲染宽高不同时 ≤ 48px 的 `<img>`」时拦截：
+/// 取 `currentSrc || src` 原始地址经 IPC 交给宿主解析，并阻止外层 `<a>` 默认跳转
+/// （图片优先于链接）。动图与越权路径由宿主 `preview_path_for` 二次把关。
+const IMAGE_PREVIEW_JS: &str = r#"(function () {
+  if (window.__fullfoldImagePreview) { return; }
+  window.__fullfoldImagePreview = true;
+  document.addEventListener('click', function (ev) {
+    if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) { return; }
+    var el = ev.target;
+    var img = el && el.closest ? el.closest('img') : null;
+    if (!img) { return; }
+    var rect = img.getBoundingClientRect();
+    if (rect.width <= 48 && rect.height <= 48) { return; }
+    var src = img.currentSrc || img.src || '';
+    if (!src) { return; }
+    try {
+      if (!window.ipc || !window.ipc.postMessage) { return; }
+      window.ipc.postMessage(JSON.stringify({ type: 'image-preview', src: String(src) }));
+    } catch (err) { return; }
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
+})();"#;
+
 /// 切回「纯净阅读」后，空闲多久彻底释放 WebView 子进程。
 pub(crate) const IDLE_REAP_AFTER: Duration = Duration::from_secs(30);
 
@@ -80,6 +106,9 @@ pub(crate) struct SnapshotFrame {
     pub size: (f64, f64),
     /// 窗口 scale factor（逻辑 → 物理）。
     pub scale: f32,
+    /// 快照图片灯箱打开：WebView 隐藏时必须把键盘焦点交还宿主窗口，
+    /// 否则点击过页面后焦点留在原生子窗口里，Esc 无法关闭灯箱。
+    pub release_focus: bool,
 }
 
 impl Default for SnapshotFrame {
@@ -93,6 +122,7 @@ impl Default for SnapshotFrame {
             origin: (0.0, 0.0),
             size: (0.0, 0.0),
             scale: 1.0,
+            release_focus: false,
         }
     }
 }
@@ -290,6 +320,43 @@ pub(crate) enum NewWindowAction {
     Deny,
 }
 
+/// 快照页图片地址 → 可预览的本地文件（灯箱入口闸门）。
+///
+/// 只解析当前条目 `files/` 之内的图片（复用 `resolve_request` 的路径穿越防护），
+/// 拒绝动图扩展名（GPUI 会把全部帧一次性解码）与非图片文件；`data:`/外链
+/// 因 `split_request` 不认这些形态而自然落空。
+pub(crate) fn preview_path_for(mount: &MountedSnapshot, uri: &str) -> Option<PathBuf> {
+    let path = resolve_request(mount, uri)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if crate::is_animated_ext(&ext) {
+        return None;
+    }
+    if !mime_for_path(&path).starts_with("image/") {
+        return None;
+    }
+    Some(path)
+}
+
+/// 宿主收到的 IPC 原始消息 → 图片原始地址。
+///
+/// 仅认 `{"type":"image-preview","src":"…"}`；其余消息（未知类型/坏 JSON/空地址）
+/// 一律忽略，绝不猜测。
+pub(crate) fn parse_image_preview_message(message: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(message).ok()?;
+    if value.get("type")?.as_str()? != "image-preview" {
+        return None;
+    }
+    let src = value.get("src")?.as_str()?.trim();
+    if src.is_empty() {
+        return None;
+    }
+    Some(src.to_string())
+}
+
 /// 遮挡矩阵：只有全部「无遮挡」条件成立，才允许显示内嵌 WebView。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OcclusionInput {
@@ -316,6 +383,8 @@ pub(crate) struct OcclusionInput {
     pub hover_tip: bool,
     /// 划词浮层（高亮/批注气泡）可见时必须隐藏，否则会被原生子窗口盖住。
     pub selection_popover: bool,
+    /// 快照正文图片灯箱（点图打开的 GPUI 浮层）。
+    pub image_preview: bool,
 }
 
 /// 纯函数版本的「是否显示内嵌快照」：任一遮挡成立立即 false。
@@ -343,7 +412,8 @@ pub(crate) fn should_show_webview(input: &OcclusionInput) -> bool {
         || input.bottom_folder
         || input.notices
         || input.hover_tip
-        || input.selection_popover)
+        || input.selection_popover
+        || input.image_preview)
 }
 
 /// 顶栏纯图标按钮的向下悬停气泡是否应当渲染（单一真相源，同时供 `reader_pane` 与遮挡判定复用）。
@@ -462,6 +532,11 @@ mod platform {
 
         pub(crate) fn set_visible(&self, visible: bool) -> Result<(), String> {
             self.webview.set_visible(visible).map_err(|e| e.to_string())
+        }
+
+        /// 把键盘焦点交还宿主窗口（Windows=SetFocus 父窗口 / macOS=收回 first responder）。
+        pub(crate) fn focus_parent(&self) -> Result<(), String> {
+            self.webview.focus_parent().map_err(|e| e.to_string())
         }
 
         pub(crate) fn load(&self, url: &str) -> Result<(), String> {
@@ -681,6 +756,7 @@ mod platform {
         scale: f32,
         visible: bool,
         links: async_channel::Sender<String>,
+        ipc: async_channel::Sender<String>,
     ) -> Result<Live, String> {
         use raw_window_handle::HasWindowHandle;
         use wry::NewWindowResponse;
@@ -721,6 +797,11 @@ mod platform {
             .with_bounds(wry_rect(origin, size, scale))
             .with_visible(visible)
             .with_background_color((255, 255, 255, 255))
+            .with_initialization_script(IMAGE_PREVIEW_JS)
+            .with_ipc_handler(move |request: wry::http::Request<String>| {
+                // 平台线程回调：只做转发，解析与落盘判定全部留给 UI 线程。
+                let _ = ipc.try_send(request.body().clone());
+            })
             .with_custom_protocol(
                 CUSTOM_PROTOCOL.to_string(),
                 move |_id, request| respond(&mount_for_protocol, request),
@@ -807,6 +888,10 @@ mod platform {
         pub(crate) fn set_visible(&self, _visible: bool) -> Result<(), String> {
             Ok(())
         }
+        #[allow(dead_code)] // 桩平台永远不会真的构造它，只在类型上存在。
+        pub(crate) fn focus_parent(&self) -> Result<(), String> {
+            Ok(())
+        }
         pub(crate) fn load(&self, _url: &str) -> Result<(), String> {
             Ok(())
         }
@@ -841,6 +926,8 @@ pub(crate) struct CreateJob {
     pub size: (f64, f64),
     pub scale: f32,
     pub links: async_channel::Sender<String>,
+    /// WebView → 宿主的 IPC 原始消息（正文图片点击）。
+    pub ipc: async_channel::Sender<String>,
 }
 
 /// `install` 的代际裁决结果。
@@ -1138,6 +1225,9 @@ pub(crate) struct SnapshotHost {
     mount: SnapshotMount,
     links_tx: async_channel::Sender<String>,
     links_rx: async_channel::Receiver<String>,
+    /// WebView IPC（正文图片点击原始消息）。
+    ipc_tx: async_channel::Sender<String>,
+    ipc_rx: async_channel::Receiver<String>,
     /// 最近一次测量到的画布视口（逻辑坐标 + 尺寸 + scale）。
     viewport: Rc<Cell<(f32, f32, f32, f32, f32)>>,
     live: Option<platform::Live>,
@@ -1164,10 +1254,13 @@ impl Default for SnapshotHost {
 impl SnapshotHost {
     pub(crate) fn new() -> Self {
         let (links_tx, links_rx) = async_channel::unbounded();
+        let (ipc_tx, ipc_rx) = async_channel::unbounded();
         Self {
             mount: Arc::new(RwLock::new(None)),
             links_tx,
             links_rx,
+            ipc_tx,
+            ipc_rx,
             viewport: Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0, 0.0))),
             live: None,
             state: SnapshotState::Idle,
@@ -1220,6 +1313,11 @@ impl SnapshotHost {
     /// 收到即刻派发 `Job::OpenUrl`——不依赖 `tick_animations`（画面静止时不出帧）。
     pub(crate) fn external_links(&self) -> async_channel::Receiver<String> {
         self.links_rx.clone()
+    }
+
+    /// 正文图片点击 IPC 的接收端：由 `AppView` 起常驻循环，收到即尝试打开单图灯箱。
+    pub(crate) fn image_previews(&self) -> async_channel::Receiver<String> {
+        self.ipc_rx.clone()
     }
 
     /// 每帧同步：可见性、位置、目标文档、冻结帧与懒创建/回收。
@@ -1309,6 +1407,7 @@ impl SnapshotHost {
                 size: (rect.2, rect.3),
                 scale,
                 links: self.links_tx.clone(),
+                ipc: self.ipc_tx.clone(),
             });
             return actions;
         }
@@ -1364,6 +1463,11 @@ impl SnapshotHost {
                     frame.occluded
                 ));
                 let _ = live.set_visible(effective_visible);
+                // 灯箱把 WebView 隐去后，键盘焦点必须立刻回到宿主窗口；
+                // 否则点击过页面后焦点留在被隐藏的原生子窗口里，Esc 到不了 GPUI。
+                if !effective_visible && frame.release_focus {
+                    let _ = live.focus_parent();
+                }
             }
         }
         actions
@@ -1487,6 +1591,7 @@ pub(crate) fn create(
         // 杜绝「创建中切回纯净阅读/弹出弹窗」时的闪现穿透。
         false,
         job.links.clone(),
+        job.ipc.clone(),
     )
 }
 
@@ -1661,6 +1766,65 @@ mod tests {
     }
 
     #[test]
+    fn parses_only_image_preview_ipc_messages() {
+        assert_eq!(
+            parse_image_preview_message(
+                r#"{"type":"image-preview","src":"fullfold://localhost/cap_123/inline/a.png"}"#
+            )
+            .as_deref(),
+            Some("fullfold://localhost/cap_123/inline/a.png")
+        );
+        assert_eq!(
+            parse_image_preview_message(
+                r#"{"src":" http://fullfold.localhost/cap_123/a.png ","type":"image-preview"}"#
+            )
+            .as_deref(),
+            Some("http://fullfold.localhost/cap_123/a.png"),
+            "字段顺序无关，地址两侧空白要裁掉"
+        );
+        assert_eq!(parse_image_preview_message(r#"{"type":"other","src":"x"}"#), None);
+        assert_eq!(parse_image_preview_message(r#"{"type":"image-preview","src":"   "}"#), None);
+        assert_eq!(parse_image_preview_message(r#"{"type":"image-preview"}"#), None);
+        assert_eq!(parse_image_preview_message("not json"), None);
+        assert_eq!(parse_image_preview_message(""), None);
+    }
+
+    #[test]
+    fn preview_gate_resolves_snapshot_images_and_blocks_animated() {
+        let (_dir, mount) = mount();
+        std::fs::write(mount.files_root.join("inline").join("anim.gif"), b"gif").unwrap();
+        std::fs::write(mount.files_root.join("inline").join("anim.webp"), b"webp").unwrap();
+        std::fs::write(mount.files_root.join("inline").join("pic.svg"), b"<svg/>").unwrap();
+        std::fs::write(mount.files_root.join("inline").join("doc.pdf"), b"%PDF").unwrap();
+
+        // 两种 scheme、query/fragment 与百分号路径都归一
+        let ok = preview_path_for(
+            &mount,
+            "http://fullfold.localhost/cap_123/inline/a%20%E5%9B%BE.png?x=1#y",
+        )
+        .expect("静态图应放行");
+        assert!(ok.is_file());
+        assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/inline/pic.svg").is_some());
+
+        // 动图扩展名（大小写不敏感）与非图片文件一律拒绝
+        assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/inline/anim.gif").is_none());
+        assert!(
+            preview_path_for(&mount, "http://fullfold.localhost/cap_123/inline/anim.WEBP").is_none()
+        );
+        assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/inline/doc.pdf").is_none());
+
+        // data:/外链/越权/其他条目：绝不解析
+        assert!(preview_path_for(&mount, "data:image/png;base64,AAAA").is_none());
+        assert!(preview_path_for(&mount, "https://example.com/a.png").is_none());
+        assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/../secret.png").is_none());
+        assert!(preview_path_for(
+            &mount,
+            "http://fullfold.localhost/other/inline/a%20%E5%9B%BE.png"
+        )
+        .is_none());
+    }
+
+    #[test]
     fn occlusion_matrix_hides_on_any_overlay() {
         let base = OcclusionInput {
             space_clips: true,
@@ -1671,7 +1835,7 @@ mod tests {
         };
         assert!(should_show_webview(&base));
         // 每个遮挡开关单独打开都必须隐藏
-        let toggles: [(&str, fn(&mut OcclusionInput)); 15] = [
+        let toggles: [(&str, fn(&mut OcclusionInput)); 16] = [
             ("welcome", |i| i.welcome = true),
             ("settings", |i| i.settings = true),
             ("shortcuts", |i| i.shortcuts = true),
@@ -1687,6 +1851,7 @@ mod tests {
             ("notices", |i| i.notices = true),
             ("hover_tip", |i| i.hover_tip = true),
             ("selection_popover", |i| i.selection_popover = true),
+            ("image_preview", |i| i.image_preview = true),
         ];
         for (label, set) in toggles {
             let mut input = base.clone();
@@ -1749,6 +1914,7 @@ mod tests {
             origin: (0.0, 0.0),
             size: (640.0, 480.0),
             scale: 1.0,
+            release_focus: false,
         }
     }
 

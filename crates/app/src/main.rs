@@ -777,6 +777,32 @@ pub(crate) struct PreviewState {
     pub closing: bool,
 }
 
+/// 快照正文图片的单图灯箱状态（点图打开；缩放/拖动/Esc 关闭；不做上一张/下一张）。
+pub(crate) struct SnapshotImagePreview {
+    /// 打开时正在展示的文章条目；切文章/切模式后灯箱立即作废。
+    pub item_id: ItemId,
+    /// 快照 `files/` 内的本地原始图片。
+    pub path: PathBuf,
+    /// 打开时读出的原始像素宽高；SVG 等解不出尺寸时按适配框等比展示。
+    pub img_size: Option<(f32, f32)>,
+    pub zoom: f32,
+    pub pan: Point<Pixels>,
+    pub drag: Option<Point<Pixels>>,
+    pub dragged: bool,
+    /// Ctrl/Cmd+0 的「实际大小」状态；false = 适应窗口。
+    pub actual: bool,
+    pub anim: Tween,
+    pub closing: bool,
+}
+
+/// 灯箱图片的原始像素尺寸；SVG / 解码失败返回 None（由渲染层按适配框兜底）。
+fn preview_pixel_size(path: &std::path::Path) -> Option<(f32, f32)> {
+    image::image_dimensions(path)
+        .ok()
+        .map(|(w, h)| (w as f32, h as f32))
+        .filter(|(w, h)| *w >= 1.0 && *h >= 1.0)
+}
+
 /// 删除预览中的第 `removed` 项后，预览应停在哪一项（返回删除后的下标；`None` = 无可看项）。
 ///
 /// 优先顺延到下一条可预览素材（列表整体前移一位），没有则回退上一条。
@@ -1074,6 +1100,10 @@ pub(crate) struct AppView {
 
     pub dialog: Option<DialogState>,
     pub overlay: Option<PreviewState>,
+    /// 快照正文图片灯箱（与 QuickLook 同款缩放交互，单图，不联动图库列表）。
+    pub snapshot_image_preview: Option<SnapshotImagePreview>,
+    /// 灯箱刚打开：等下一帧把键盘焦点收回 GPUI（原生 WebView 被隐藏后 Esc 才能到达）。
+    snapshot_preview_focus_pending: bool,
     /// QuickLook 打开瞬间冻结的软件画面（Windows 真实抓帧；其它平台为 None）。
     pub quicklook_backdrop: Option<quicklook_blur::Backdrop>,
     pub reader: Option<ReaderState>,
@@ -1415,6 +1445,8 @@ impl AppView {
             load_error: None,
             dialog: None,
             overlay: None,
+            snapshot_image_preview: None,
+            snapshot_preview_focus_pending: false,
             quicklook_backdrop: None,
             reader: None,
             bridge: None,
@@ -1560,6 +1592,29 @@ impl AppView {
                 crate::snapshot_webview::trace(format!("open external {url}"));
                 let sent = this.update(cx, |this, _cx| this.bg.send(Job::OpenUrl(url)));
                 if sent.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // 内嵌快照里的正文图片点击：同样常驻等待，收到即尝试打开单图灯箱。
+        // 解析/越权/动图闸门全部在 UI 线程完成，IPC 线程只负责转发原始消息。
+        let snapshot_previews = app.snapshot_webview.image_previews();
+        cx.spawn(async move |this, cx| {
+            while let Ok(message) = snapshot_previews.recv().await {
+                let Some(src) =
+                    crate::snapshot_webview::parse_image_preview_message(&message)
+                else {
+                    continue;
+                };
+                crate::snapshot_webview::trace(format!("image preview {src}"));
+                let alive = this.update(cx, |this, cx| {
+                    if this.open_snapshot_image_preview(&src) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
                     break;
                 }
             }
@@ -3731,6 +3786,420 @@ impl AppView {
         }
     }
 
+    /// 快照正文图片灯箱入口：`src` 来自内嵌 WebView 的图片点击 IPC。
+    ///
+    /// 只接受当前文章 `files/` 内的静态图片（动图/越权/data:/外链一律忽略）；
+    /// 渲染、缩放与遮挡语义见 `render_snapshot_image_preview` 与 `OcclusionInput`。
+    fn open_snapshot_image_preview(&mut self, src: &str) -> bool {
+        let Some(clip) = &self.clip_reader else {
+            return false;
+        };
+        if clip.view_mode != ui::reader_pane::ReaderViewMode::Snapshot {
+            return false;
+        }
+        let Some(item) = clip.item.as_ref() else {
+            return false;
+        };
+        let Some(dir) = clip.dir.as_ref() else {
+            return false;
+        };
+        let files_root = dir.join("files");
+        if !files_root.is_dir() {
+            return false;
+        }
+        let mount = crate::snapshot_webview::MountedSnapshot {
+            item_id: item.id.clone(),
+            files_root,
+        };
+        let Some(path) = crate::snapshot_webview::preview_path_for(&mount, src) else {
+            return false;
+        };
+        let mut st = SnapshotImagePreview {
+            item_id: item.id.clone(),
+            img_size: preview_pixel_size(&path),
+            path,
+            zoom: 1.0,
+            pan: point(px(0.), px(0.)),
+            drag: None,
+            dragged: false,
+            actual: false,
+            anim: Tween::new(0.0),
+            closing: false,
+        };
+        st.anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        self.snapshot_image_preview = Some(st);
+        // WebView 隐藏后键盘焦点必须回到 GPUI，否则 Esc 关不掉灯箱。
+        self.snapshot_preview_focus_pending = true;
+        true
+    }
+
+    /// 关闭快照图片灯箱：淡出后由 `tick_animations` 收尾，WebView 随遮挡解除自动复显。
+    pub(crate) fn close_snapshot_image_preview(&mut self) {
+        if let Some(st) = &mut self.snapshot_image_preview {
+            st.closing = true;
+            st.anim
+                .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, Instant::now());
+        }
+    }
+
+    /// 快照灯箱的小图标按钮：与快看顶栏同款 28px 悬停底。
+    fn snapshot_preview_icon_button(
+        &self,
+        key: &'static str,
+        icon: IconName,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        div()
+            .id(key)
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(7.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(alpha_mul(p.hover, self.hover_value(key)))
+            .child(icon_el(icon, 14., p.text_secondary))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+    }
+
+    /// 快照正文图片灯箱：与图库快看同款的遮罩 + 卡片 + 缩放/拖动/双击交互（单图、无切图）。
+    fn render_snapshot_image_preview(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let now = Instant::now();
+        let (path, zoom, pan, actual, prog, img_size) = {
+            let st = self.snapshot_image_preview.as_ref()?;
+            (
+                st.path.clone(),
+                st.zoom,
+                st.pan,
+                st.actual,
+                st.anim.value(now).clamp(0.0, 1.0),
+                st.img_size,
+            )
+        };
+        let p = self.palette;
+        let frame = crate::motion::overlay_frame(prog);
+        let (_, _, card_w, card_h) =
+            crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
+        let header_h = 44.0;
+        let body_h = (card_h - header_h).max(120.0);
+        let max_w = (card_w - 24.0).max(120.0);
+        let max_h = (body_h - 24.0).max(100.0);
+        let (img_w, img_h, fit, has_size) = match img_size {
+            Some((w, h)) => {
+                let fit = (max_w / w).min(max_h / h).max(0.001);
+                (w, h, fit, true)
+            }
+            // SVG 等解不出像素尺寸：按适配框等比展示，zoom 相对适配比例。
+            None => (max_w, max_h, 1.0, false),
+        };
+        let actual_mode = actual && has_size;
+        let scale = if actual_mode { zoom } else { fit * zoom };
+        let block_w = (img_w * scale).max(40.0);
+        let block_h = (img_h * scale).max(40.0);
+        let can_pan = block_w > card_w - 0.5 || block_h > body_h - 0.5;
+        let zoom_text = crate::ui::detail_view::zoom_label(actual_mode, zoom, fit);
+        let fit_label = format!(
+            "{} ({})",
+            if actual_mode { "适应窗口" } else { "实际大小" },
+            crate::ui::shortcuts::combo_label("0", cfg!(target_os = "macos"))
+        );
+        let title = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "图片预览".to_string());
+
+        let header = h_flex()
+            .flex_shrink_0()
+            .h(px(header_h))
+            .px(px(12.))
+            .gap(px(6.))
+            .items_center()
+            .border_b_1()
+            .border_color(p.divider)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(px(3.))
+                    .items_center()
+                    .child(
+                        self.snapshot_preview_icon_button("sp:zoom-out", IconName::ZoomOut, cx)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(st) = &mut this.snapshot_image_preview {
+                                    st.zoom = (st.zoom * 0.9).clamp(0.25, 4.0);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("sp:zoom-pill")
+                            .h(px(28.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(p.text_secondary)
+                            .child(zoom_text)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(st) = &mut this.snapshot_image_preview {
+                                    st.actual = false;
+                                    st.zoom = 1.0;
+                                    st.pan = point(px(0.), px(0.));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        self.snapshot_preview_icon_button("sp:zoom-in", IconName::ZoomIn, cx)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(st) = &mut this.snapshot_image_preview {
+                                    st.zoom = (st.zoom * 1.1).clamp(0.25, 4.0);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("sp:fit")
+                            .h(px(28.))
+                            .px(px(6.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(p.text_secondary)
+                            .child(fit_label)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(st) = &mut this.snapshot_image_preview {
+                                    st.actual = !st.actual;
+                                    st.zoom = 1.0;
+                                    st.pan = point(px(0.), px(0.));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        self.snapshot_preview_icon_button("sp:close", IconName::X, cx)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_snapshot_image_preview();
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        let body_bg = if p.is_dark {
+            crate::palette::mix(p.canvas, p.raised, 0.55)
+        } else {
+            p.canvas
+        };
+        let image_box = div()
+            .id("sp:img")
+            .relative()
+            .w(px(block_w))
+            .h(px(block_h))
+            .left(pan.x)
+            .top(pan.y)
+            .rounded(px(8.))
+            .overflow_hidden()
+            .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
+            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if ev.click_count() >= 2 {
+                    if let Some(st) = &mut this.snapshot_image_preview {
+                        st.zoom = if (st.zoom - 1.0).abs() < 0.15 { 2.0 } else { 1.0 };
+                        st.actual = false;
+                        st.pan = point(px(0.), px(0.));
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(
+                img(path)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(px(8.))
+                    .object_fit(ObjectFit::Contain)
+                    .image_cache(&self.image_cache),
+            );
+
+        let mut body = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_hidden()
+            .rounded_b(px(crate::palette::inner_border_radius(
+                crate::palette::RADIUS_DIALOG,
+                1.0,
+            )))
+            .bg(body_bg)
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                if let Some(st) = &mut this.snapshot_image_preview {
+                    let dy = match ev.delta {
+                        ScrollDelta::Lines(d) => d.y,
+                        ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
+                    };
+                    st.zoom = (st.zoom * (1.0 + dy * 0.08)).clamp(0.25, 4.0);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    if !can_pan {
+                        return;
+                    }
+                    if let Some(st) = &mut this.snapshot_image_preview {
+                        st.drag = Some(ev.position);
+                        st.dragged = false;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                if !can_pan {
+                    return;
+                }
+                if let Some(st) = &mut this.snapshot_image_preview {
+                    if let Some(last) = st.drag {
+                        let dx = ev.position.x - last.x;
+                        let dy = ev.position.y - last.y;
+                        if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
+                            st.dragged = true;
+                        }
+                        st.pan = point(st.pan.x + dx, st.pan.y + dy);
+                        st.drag = Some(ev.position);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if let Some(st) = &mut this.snapshot_image_preview {
+                        st.drag = None;
+                    }
+                    cx.notify();
+                }),
+            );
+        body = body.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(image_box),
+        );
+
+        let card = v_flex()
+            .id("sp:card")
+            .w(px(card_w))
+            .h(px(card_h))
+            .rounded(px(crate::palette::RADIUS_DIALOG))
+            .overflow_hidden()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(body);
+
+        let alpha = frame.alpha;
+        let scrim_bg = hsla(0., 0., 0.02, (if p.is_dark { 0.50 } else { 0.16 }) * alpha);
+        let mut scrim = div()
+            .id("sp:scrim")
+            .absolute()
+            .inset_0()
+            .bg(scrim_bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    if let Some(st) = &mut this.snapshot_image_preview {
+                        st.drag = None;
+                        st.dragged = false;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let dragged = this
+                    .snapshot_image_preview
+                    .as_ref()
+                    .map(|st| st.dragged)
+                    .unwrap_or(false);
+                if let Some(st) = &mut this.snapshot_image_preview {
+                    st.drag = None;
+                    st.dragged = false;
+                }
+                if !dragged {
+                    this.close_snapshot_image_preview();
+                }
+                cx.notify();
+            }));
+        scrim = scrim.child(
+            v_flex()
+                .relative()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .opacity(alpha)
+                .pt(px(frame.translate_y))
+                .child(card),
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        if let Some(st) = &mut this.snapshot_image_preview {
+                            st.drag = None;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(scrim),
+        )
+    }
+
     /// 图库双击/Enter/胶片切换进入第 2 层内嵌详情。
     pub fn open_detail(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.space != AppSpace::Gallery || self.items.is_empty() {
@@ -5158,6 +5627,7 @@ impl AppView {
                         && (c.pending_sel.is_some() || c.sel_popover_pos.is_some())
                 })
                 .unwrap_or(false),
+            image_preview: self.snapshot_image_preview.is_some(),
         };
         crate::snapshot_webview::should_show_webview(&input)
     }
@@ -5191,6 +5661,7 @@ impl AppView {
         let frame = crate::snapshot_webview::SnapshotFrame {
             mode_snapshot,
             occluded: !self.should_show_webview(),
+            release_focus: self.snapshot_image_preview.is_some(),
             destroy: destroy || background.as_os_str().is_empty(),
             // 与 files_root 同源：都以正在展示的条目为准，切条目过渡期不会拿
             // 新 item_id 配旧 files_root。
@@ -5408,6 +5879,35 @@ impl AppView {
             self.overlay = None;
             self.clear_quicklook_backdrop();
             self.release_preview_image(idx);
+        }
+        // 快照图片灯箱：切文章/切模式后立即作废，绝不在窗口上残留；关闭走淡出收尾。
+        if let Some(st) = &self.snapshot_image_preview {
+            let still_valid = self.space == AppSpace::Clips
+                && self
+                    .clip_reader
+                    .as_ref()
+                    .map(|c| {
+                        c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot
+                            && c.item.as_ref().map(|i| i.id == st.item_id).unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+            if !still_valid {
+                self.snapshot_image_preview = None;
+                active = true;
+            }
+        }
+        if let Some(st) = &mut self.snapshot_image_preview {
+            if !st.anim.done(now) {
+                active = true;
+            } else if st.closing {
+                self.snapshot_image_preview = None;
+            }
+        }
+        if self.snapshot_preview_focus_pending {
+            self.snapshot_preview_focus_pending = false;
+            if self.snapshot_image_preview.is_some() {
+                self.grid_focus.focus(window, cx);
+            }
         }
         if let Some(rd) = &mut self.reader {
             if !rd.anim.done(now) {
@@ -5688,6 +6188,31 @@ impl AppView {
                 self.folder_picker_open = false;
                 cx.notify();
             }
+            return;
+        }
+
+        // 0.85 快照正文图片灯箱：Esc 关闭；单键吞掉，避免落到正文/列表。
+        if self.snapshot_image_preview.is_some() {
+            match key {
+                "escape" => self.close_snapshot_image_preview(),
+                "0" if !cmd => {
+                    if let Some(st) = &mut self.snapshot_image_preview {
+                        st.zoom = 1.0;
+                        st.actual = false;
+                        st.pan = point(px(0.), px(0.));
+                    }
+                }
+                "0" => {
+                    if let Some(st) = &mut self.snapshot_image_preview {
+                        st.actual = !st.actual;
+                        st.zoom = 1.0;
+                        st.pan = point(px(0.), px(0.));
+                    }
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
 
@@ -6247,6 +6772,7 @@ impl Render for AppView {
         let root_popup = self.render_root_popup(window, cx);
         let ctx_menu = self.render_context_menu(window, cx);
         let overlay = self.render_overlay(window, cx);
+        let snapshot_image = self.render_snapshot_image_preview(cx);
         let reader = self.render_reader(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
         let shortcuts = self.render_shortcuts_overlay(cx);
@@ -6422,6 +6948,7 @@ impl Render for AppView {
                 .children(ctx_menu)
                 .children(dialog)
                 .children(overlay)
+                .children(snapshot_image)
                 .children(reader)
                 .children(settings_dlg)
                 .children(shortcuts)
@@ -6441,6 +6968,7 @@ impl Render for AppView {
             .children(ctx_menu)
             .children(dialog)
             .children(overlay)
+            .children(snapshot_image)
             .children(reader)
             .children(settings_dlg)
             .children(shortcuts)
