@@ -539,6 +539,11 @@ mod platform {
             self.webview.focus_parent().map_err(|e| e.to_string())
         }
 
+        /// 把键盘焦点还给页面内容（灯箱关闭、WebView 复显时滚轮/键盘才能继续作用于快照）。
+        pub(crate) fn focus_webview(&self) -> Result<(), String> {
+            self.webview.focus().map_err(|e| e.to_string())
+        }
+
         pub(crate) fn load(&self, url: &str) -> Result<(), String> {
             self.webview.load_url(url).map_err(|e| e.to_string())
         }
@@ -892,6 +897,10 @@ mod platform {
         pub(crate) fn focus_parent(&self) -> Result<(), String> {
             Ok(())
         }
+        #[allow(dead_code)]
+        pub(crate) fn focus_webview(&self) -> Result<(), String> {
+            Ok(())
+        }
         pub(crate) fn load(&self, _url: &str) -> Result<(), String> {
             Ok(())
         }
@@ -1241,6 +1250,8 @@ pub(crate) struct SnapshotHost {
     create_gen: u64,
     idle_since: Option<Instant>,
     sheltered: bool,
+    /// 因灯箱隐藏过 WebView：复显帧要把键盘焦点还给页面。
+    focus_return_pending: bool,
     /// 刚挂起，需要一次 30 秒后的定时唤醒来做空闲回收。
     reap_wakeup_due: bool,
 }
@@ -1270,6 +1281,7 @@ impl SnapshotHost {
             create_gen: 0,
             idle_since: None,
             sheltered: false,
+            focus_return_pending: false,
             reap_wakeup_due: false,
         }
     }
@@ -1467,6 +1479,11 @@ impl SnapshotHost {
                 // 否则点击过页面后焦点留在被隐藏的原生子窗口里，Esc 到不了 GPUI。
                 if !effective_visible && frame.release_focus {
                     let _ = live.focus_parent();
+                    self.focus_return_pending = true;
+                } else if effective_visible && self.focus_return_pending {
+                    // 灯箱关闭、WebView 复显：焦点还给页面，滚轮/键盘继续作用于快照。
+                    self.focus_return_pending = false;
+                    let _ = live.focus_webview();
                 }
             }
         }
@@ -1554,6 +1571,7 @@ impl SnapshotHost {
         self.viewport.set((0.0, 0.0, 0.0, 0.0, 0.0));
         self.idle_since = None;
         self.sheltered = false;
+        self.focus_return_pending = false;
     }
 
     /// 测试/诊断用：当前挂载的条目。
@@ -2009,6 +2027,7 @@ mod tests {
             origin: (0.0, 0.0),
             size: (0.0, 0.0),
             scale: 1.0,
+            release_focus: false,
         };
         assert!(host.sync(&frame).create.is_none(), "0×0 不该创建 WebView");
         assert_eq!(host.state(), SnapshotState::Idle);
