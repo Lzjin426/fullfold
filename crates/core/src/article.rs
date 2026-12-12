@@ -236,6 +236,108 @@ fn lookup_local(dest: &str, mapping: &HashMap<String, String>) -> Option<String>
     lookup_local_image(dest, mapping)
 }
 
+/// 删除 Markdown 中指向给定远程图片的图片引用。
+///
+/// 全透明占位图落库时被拒（`capture::DownloadedImage::fully_transparent`），
+/// 正文里对应的 `![...](url)` 也要一并清掉，避免留下空框。
+/// 匹配口径与 `lookup_local_image` 一致：原样、反斜杠归一、去 fragment/末尾斜杠；
+/// 只做全等匹配（不做子串/前缀），代码块与行内代码原样保留。
+pub(crate) fn strip_markdown_image_urls(markdown: &str, urls: &HashSet<String>) -> String {
+    if urls.is_empty() {
+        return markdown.to_string();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut removed = false;
+    for raw_line in markdown.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some((fch, flen)) = fence {
+            lines.push(line.to_string());
+            if is_closing_fence(line, fch, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            lines.push(line.to_string());
+            continue;
+        }
+        let stripped = strip_image_dests(line, urls);
+        if stripped != line {
+            removed = true;
+            if stripped.trim().is_empty() {
+                continue;
+            }
+        }
+        lines.push(stripped);
+    }
+    let mut out = lines.join("\n");
+    if markdown.ends_with('\n') {
+        out.push('\n');
+    }
+    if removed {
+        out = collapse_extra_blank_lines(&out);
+    }
+    out
+}
+
+fn strip_image_dests(line: &str, urls: &HashSet<String>) -> String {
+    let code = quiet_md::code_ranges(line);
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    while i < line.len() {
+        if let Some(range) = code.iter().find(|range| range.contains(&i)) {
+            out.push_str(&line[i..range.end]);
+            i = range.end;
+            continue;
+        }
+        // `\![…]` 是转义后的字面量，不是图片。
+        let escaped = i > 0 && line.as_bytes()[i - 1] == b'\\';
+        if !escaped && line[i..].starts_with("![") {
+            if let Some((_alt, dest, end)) = parse_markdown_image(line, i) {
+                if image_url_rejected(&dest, urls) {
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&line[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
+fn image_url_rejected(dest: &str, urls: &HashSet<String>) -> bool {
+    if urls.contains(dest) {
+        return true;
+    }
+    let normalized = dest.replace('\\', "/");
+    if urls.contains(&normalized) {
+        return true;
+    }
+    let canonical = normalize_url(Some(dest));
+    !canonical.is_empty() && urls.contains(&canonical)
+}
+
+fn collapse_extra_blank_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut newlines = 0usize;
+    for ch in text.chars() {
+        if ch == '\n' {
+            newlines += 1;
+            if newlines > 2 {
+                continue;
+            }
+        } else {
+            newlines = 0;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// 快照文件位于条目的 `files/` 目录内，`img src` 必须相对它解析，
 /// 因此去掉本地相对路径的 `files/` 前缀，避免浏览器解析成 `files/files/...`。
 pub(crate) fn snapshot_relative(local: &str) -> &str {

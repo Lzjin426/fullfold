@@ -1,6 +1,6 @@
 //! `Backend` 实现：图库打开/重建、导入、检索、编辑、回收站、缩略图。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -1451,6 +1451,8 @@ impl Fullfold {
             // 内联图片的真实像素尺寸：阅读器据此预留版位，避免图片解码后跳页。
             let mut inline_images: Vec<crate::model::ItemInlineImage> = Vec::new();
             let mut inline_data_count = 0usize;
+            // 全透明占位图：不落盘、不进映射，正文里的引用也要删掉，避免留下空框。
+            let mut dropped_images: HashSet<String> = HashSet::new();
             for (idx, image) in payload.images.iter().enumerate() {
                 let key = capture_image_key(idx, image);
                 let outcome = resolved
@@ -1459,6 +1461,13 @@ impl Fullfold {
                     .unwrap_or_else(|| Err("missing_image".to_string()));
                 match outcome {
                     Ok(downloaded) => {
+                        if downloaded.fully_transparent {
+                            report
+                                .failed
+                                .push((image.url.clone(), "透明占位图，未保存".to_string()));
+                            add_capture_dropped_url(&mut dropped_images, source_url, &image.url);
+                            continue;
+                        }
                         // 扩展把内联 <svg> 栅格化成 data:image PNG 随正文传回；
                         // 落盘前设单张与单页上限，超限跳过并记入捕获报告。
                         if image.url.trim().starts_with("data:") {
@@ -1552,6 +1561,8 @@ impl Fullfold {
             }
 
             let rewritten = article::rewrite_markdown_urls(&article_for_closure.markdown, &mapping);
+            // 被拒的全透明占位图没有本地映射，对应的正文图片引用直接删除。
+            let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
             // 来源没有正文 HTML（提取失败、旧版扩展或平台未生成快照）时，
             // 不再把 Markdown 临时转成的替身页冒充网页快照，直接不落盘 snapshot.html，
             // 桌面端会自动只呈现「纯净阅读」。带完整 HTML 的网页照常落盘，行为不变。
@@ -1944,6 +1955,19 @@ fn add_capture_mapping(
     ] {
         if !key.is_empty() {
             mapping.insert(key, local.to_string());
+        }
+    }
+}
+
+/// 记录被拒图片的等价 URL 形式，供正文引用清理按同一口径全等匹配。
+fn add_capture_dropped_url(dropped: &mut HashSet<String>, base: &str, remote: &str) {
+    for key in [
+        remote.to_string(),
+        article::normalize_url(Some(remote)),
+        article::resolve_url(base, remote),
+    ] {
+        if !key.is_empty() {
+            dropped.insert(key);
         }
     }
 }

@@ -42,6 +42,8 @@ pub(crate) struct DownloadedImage {
     pub palette: Vec<String>,
     /// 派生 PNG（SVG/TIFF/BMP/ICO）：字节与展示尺寸，原文件仍按 `bytes` 保留。
     pub render: Option<RenderedPng>,
+    /// 解码后 alpha 通道全为 0：没有可见内容的透明占位图，落库时按无效图处理。
+    pub fully_transparent: bool,
 }
 
 /// 派生 PNG 及其展示尺寸。
@@ -219,6 +221,7 @@ pub(crate) fn decode_image_bytes(bytes: Vec<u8>) -> std::result::Result<Download
                 width: raster.width,
                 height: raster.height,
             }),
+            fully_transparent: false,
         });
     };
     let ext = image_ext(format).ok_or_else(|| "unsupported_image".to_string())?;
@@ -228,6 +231,7 @@ pub(crate) fn decode_image_bytes(bytes: Vec<u8>) -> std::result::Result<Download
     let image = meta::apply_orientation(decoded, orientation);
     let width = image.width();
     let height = image.height();
+    let fully_transparent = is_fully_transparent(&image);
     let palette = palette::extract(&image);
     let render = if crate::render::needs_render(ext) {
         let png = crate::render::render_image(&image).map_err(|_| "render_failed".to_string())?;
@@ -249,7 +253,25 @@ pub(crate) fn decode_image_bytes(bytes: Vec<u8>) -> std::result::Result<Download
         height,
         palette,
         render,
+        fully_transparent,
     })
+}
+
+/// 解码后是否 alpha 通道全为 0（完全透明的占位图）。
+///
+/// 判断刻意收窄：只有「全部像素都完全透明」才成立，半透明、白色、单色图
+/// （真实内容里常见的白底 logo）都算有效图。没有 alpha 通道的格式（JPEG / RGB）
+/// 天然不可能全透明，直接跳过额外转换。
+fn is_fully_transparent(image: &image::DynamicImage) -> bool {
+    if !image.color().has_alpha() {
+        return false;
+    }
+    let all_clear = |buf: &image::RgbaImage| buf.pixels().all(|pixel| pixel.0[3] == 0);
+    if let Some(buf) = image.as_rgba8() {
+        return all_clear(buf);
+    }
+    // 灰度+alpha、16 位 alpha 等少见色彩类型统一转 RGBA8 再判定。
+    all_clear(&image.to_rgba8())
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {

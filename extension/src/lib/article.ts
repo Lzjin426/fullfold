@@ -813,6 +813,117 @@ function normalizeImageDest(dest: string, baseUrl: string): string {
   return upgradeImageUrl(absolute);
 }
 
+/**
+ * 图片地址的可比较形式：绝对化后走 `upgradeImageUrl`，与正文图片归一化同一口径。
+ * 只用于全等比较，不做子串/路径前缀匹配。
+ */
+function comparableImageUrl(raw: string | null | undefined, baseUrl: string): string | null {
+  let value = (raw ?? '').trim();
+  if (!value) return null;
+  if (value.startsWith('<') && value.endsWith('>')) value = value.slice(1, -1).trim();
+  const absolute = absolutize(value, baseUrl);
+  return absolute ? upgradeImageUrl(absolute) : null;
+}
+
+/**
+ * 删除正文 HTML 中与指定图片 URL 完全相同的 `<img>`（封面同款图不再重复进正文）。
+ * 删空的 `<p>` / `<figure>` 一并清理，避免阅读器里留下空行。
+ */
+export function stripHtmlImagesByUrl(html: string, url: string, baseUrl: string): string {
+  const target = comparableImageUrl(url, baseUrl);
+  if (!target) return html;
+  let out = html.replace(/<img\b[^>]*>/gi, (tag) =>
+    htmlImgTagMatches(tag, target, baseUrl) ? '' : tag,
+  );
+  if (out === html) return html;
+  for (let i = 0; i < 3; i += 1) {
+    const next = out
+      .replace(/<p(?:\s[^>]*)?>\s*<\/p>/gi, '')
+      .replace(/<figure(?:\s[^>]*)?>\s*<\/figure>/gi, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function htmlImgTagMatches(tag: string, target: string, baseUrl: string): boolean {
+  const match = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(tag);
+  if (!match) return false;
+  const raw = (match[1] ?? match[2] ?? match[3] ?? '').replace(/&amp;/gi, '&');
+  return comparableImageUrl(raw, baseUrl) === target;
+}
+
+/**
+ * 删除正文 Markdown 中目标地址与指定图片 URL 完全相同的图片引用。
+ * 围栏代码块与行内代码原样保留；删除后整行变空的直接丢掉。
+ */
+export function stripMarkdownImagesByUrl(markdown: string, url: string, baseUrl: string): string {
+  const target = comparableImageUrl(url, baseUrl);
+  if (!target) return markdown;
+  const lines = markdown.split('\n');
+  let fence: { ch: string; len: number } | null = null;
+  const out: string[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    const trimmed = line.trimStart();
+    if (fence) {
+      if (isFenceClose(trimmed, fence)) fence = null;
+      out.push(rawLine);
+      continue;
+    }
+    const opened = fenceOpen(trimmed);
+    if (opened) {
+      fence = opened;
+      out.push(rawLine);
+      continue;
+    }
+    const stripped = stripImageSyntaxInLine(line, target, baseUrl);
+    // 只丢弃「本来有内容、删掉图片后空了」的行；原有空行（段落分隔）必须保留。
+    if (stripped !== line && stripped.trim() === '') continue;
+    out.push(rawLine.endsWith('\r') ? `${stripped}\r` : stripped);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function stripImageSyntaxInLine(line: string, target: string, baseUrl: string): string {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '`') {
+      let run = 1;
+      while (line[i + run] === '`') run += 1;
+      const close = findBacktickClose(line, i + run, run);
+      if (close !== -1) {
+        out += line.slice(i, close);
+        i = close;
+        continue;
+      }
+      out += line.slice(i, i + run);
+      i += run;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < line.length) {
+      out += line.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === '!' && line[i + 1] === '[') {
+      const parsed = parseImageDestRange(line, i);
+      if (parsed) {
+        const dest = line.slice(parsed.destStart, parsed.destEnd);
+        if (comparableImageUrl(dest, baseUrl) === target) {
+          i = parsed.end;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
 /** 返回图片语法里目标地址在行内的区间与图片语法结束位置；不是完整图片语法时返回 null。 */
 function parseImageDestRange(
   line: string,
@@ -1149,6 +1260,23 @@ function runDefuddleOnDocument(
     text = htmlToText(html);
   }
   let wordCount = typeof result.wordCount === 'number' ? result.wordCount : 0;
+
+  // 封面已在阅读器头部展示，正文里再引用同一张图没有意义：
+  // 页面变体常把同一张占位/纹理图在正文重复多次（kimi.com/code 用户变体就是
+  // 3 处与 og:image 同 URL 的透明占位图），Defuddle 自带的封面去重只删第一处。
+  // 这里按 URL 精确相等（absolutize + upgradeImageUrl，与正文图片归一化同一口径）
+  // 把剩余同款引用一并删掉，再让后面的「正文无图才补 hero」基于过滤结果判断。
+  // 封面为空时不删任何图，与封面不同的正常配图原样保留。
+  const coverImageUrl = absolutize(result.image, pageUrl);
+  if (coverImageUrl) {
+    const normalizedCover = upgradeImageUrl(coverImageUrl);
+    const filteredHtml = stripHtmlImagesByUrl(html, normalizedCover, pageUrl);
+    if (filteredHtml !== html) {
+      html = filteredHtml;
+      text = htmlToText(html);
+    }
+    markdown = stripMarkdownImagesByUrl(markdown, normalizedCover, pageUrl);
+  }
 
   if (
     trailingRelated &&

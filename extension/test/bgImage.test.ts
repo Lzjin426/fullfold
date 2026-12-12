@@ -782,3 +782,81 @@ describe('kimi 落地页形态回归（假界面剔除 + 误删救援）', () =>
     expect(article.text).not.toContain('Newsletter subscribe form');
   });
 });
+
+/**
+ * 真实缺陷：kimi.com/code 用户变体把与 og:image 同 URL 的透明占位图在正文重复 3 次，
+ * 扩展端「正文有图就不补 hero」被占位图骗过，用户既没有大图又有 3 个空框。
+ * 修复：封面同款引用先剔除，再基于过滤结果判断是否补页首主视觉。
+ */
+describe('正文封面同款图去重', () => {
+  const COVER_URL = 'https://example.com/placeholder.png';
+  const INLINE_URL = 'https://example.com/photo.jpg';
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  it('用户变体：3 处封面同款图被删，hero 补到正文开头，正文零残留', () => {
+    document.head.innerHTML = `<title>Kimi Code</title><meta property="og:image" content="${COVER_URL}">`;
+    document.body.innerHTML = `${articleHtml(
+      [1, 2, 3]
+        .map(() => `<p><img src="${COVER_URL}" width="120" height="64" alt=""></p>`)
+        .join(''),
+    )}
+      <div class="desktop-view" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const article = extractLive();
+    // 3 个封面同款引用全部删除（markdown 与 html 两条输出都要干净）
+    expect(article.markdown).not.toContain(COVER_URL);
+    expect(article.html).not.toContain(COVER_URL);
+    // 正文零图后 hero 补到开头，且只出现一次
+    expect(article.markdown.startsWith(`![](${KIMI_HERO_URL})`)).toBe(true);
+    expect(article.markdown.split(KIMI_HERO_URL).length - 1).toBe(1);
+    expect(article.html).toContain(`src="${KIMI_HERO_URL}"`);
+    expect(article.markdown.match(/!\[[^\]]*\]\(/g) ?? []).toHaveLength(1);
+    // 删图不能吞掉段落之间的空行（原有空行必须保留）。
+    expect((article.markdown.match(/\n\n/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    // 快照仍会保留整页（含占位图），正文下载清单以 hero 打头；占位图由核心落库时兜底丢弃。
+    expect(article.inlineImages).toContain(KIMI_HERO_URL);
+    // 扩展端封面仍按页面元数据给 og:image，全透明由核心兜底识别后丢弃。
+    expect(article.cover).toBe(COVER_URL);
+  });
+
+  it('与封面不同 URL 的正常配图原样保留，正文有图时不补 hero', () => {
+    document.head.innerHTML = `<title>Kimi Code</title><meta property="og:image" content="${COVER_URL}">`;
+    document.body.innerHTML = `${articleHtml(`
+      <p><img src="${COVER_URL}" width="120" height="64" alt=""></p>
+      <p><img src="${INLINE_URL}" width="800" height="600" alt="正文配图"></p>
+    `)}
+      <div class="desktop-view" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const article = extractLive();
+    expect(article.markdown).not.toContain(COVER_URL);
+    expect(article.html).not.toContain(COVER_URL);
+    expect(article.markdown).toContain(INLINE_URL);
+    expect(article.html).toContain(INLINE_URL);
+    expect(article.inlineImages).toContain(INLINE_URL);
+    // 正文还有一张正常配图，hero 不补。
+    expect(article.markdown).not.toContain(KIMI_HERO_URL);
+    expect(article.html).not.toContain(KIMI_HERO_URL);
+  });
+
+  it('无封面时正文同款图一律保留', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = articleHtml(
+      [1, 2, 3]
+        .map(() => `<p><img src="${COVER_URL}" width="120" height="64" alt=""></p>`)
+        .join(''),
+    );
+
+    const article = extractLive();
+    expect(article.markdown.split(COVER_URL).length - 1).toBe(3);
+    expect(article.html.split(COVER_URL).length - 1).toBe(3);
+    // 无元数据封面时兜底封面取正文首图，但正文引用不删。
+    expect(article.cover).toBe(COVER_URL);
+    expect(article.inlineImages).toContain(COVER_URL);
+  });
+});

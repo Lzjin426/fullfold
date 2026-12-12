@@ -889,3 +889,80 @@ fn page_summary_resolves_trashed_site_icon() {
         icon.display()
     );
 }
+
+/// 全透明占位图（真实缺陷里的 files/cover.png：alpha 全 0）不得进正文与封面；
+/// 半透明、白底等有真实内容的图必须正常落库。
+#[test]
+fn fully_transparent_images_are_rejected_from_body_and_cover() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+
+    let placeholder = "https://example.com/placeholder.png";
+    let half_alpha = "https://example.com/half-alpha.png";
+    let white = "https://example.com/white.png";
+    let image = |url: &str, role: &str, bytes: Vec<u8>| CaptureImage {
+        url: url.to_string(),
+        alt: String::new(),
+        caption: String::new(),
+        width: 0,
+        height: 0,
+        role: role.to_string(),
+        data_base64: Some(format!("data:image/png;base64,{}", to_base64(&bytes))),
+        author: None,
+        source_url: None,
+        exif: None,
+    };
+    let markdown = format!(
+        "# 透明占位图\n\n正文短语在这里。\n\n![占位]({placeholder})\n![半透明]({half_alpha})\n![白底]({white})\n"
+    );
+    let html = format!(
+        "<html><body><h1>透明占位图</h1><p>正文短语在这里。</p><img src=\"{placeholder}\"><img src=\"{half_alpha}\"><img src=\"{white}\"></body></html>"
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: source(),
+        images: vec![
+            // 120×64 全透明 PNG，与真实缺陷里的 cover.png 同形态。
+            image(placeholder, "cover", png(120, 64, [0, 0, 0, 0])),
+            // 半透明红与不透明白：有可见内容，必须正常落库。
+            image(half_alpha, "inline", png(8, 8, [255, 0, 0, 128])),
+            image(white, "inline", png(8, 8, [255, 255, 255, 255])),
+        ],
+        article: Some(CaptureArticle {
+            markdown,
+            html,
+            text: String::new(),
+            reading_min: 1,
+        }),
+        ..Default::default()
+    };
+
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    assert_eq!(report.failed[0].0, placeholder);
+    assert!(report.failed[0].1.contains("透明"), "{}", report.failed[0].1);
+
+    let id = report.items[0].clone();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.cover, None, "全透明封面不得占用 cover");
+    assert_eq!(item.inline_images.len(), 2, "半透明/白底图正常落库");
+    assert!(item.failed_images.iter().any(|url| url == placeholder));
+
+    let dir = dir_of(&library, &id);
+    assert!(!dir.join("files/cover.png").is_file(), "透明封面不应写盘");
+    let inline_files: Vec<PathBuf> = fs::read_dir(dir.join("files/inline"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(inline_files.len(), 2, "{inline_files:?}");
+
+    let markdown = fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert!(
+        !markdown.contains(placeholder),
+        "透明占位图引用应删除：{markdown}"
+    );
+    assert_eq!(markdown.matches("files/inline/").count(), 2, "{markdown}");
+}
