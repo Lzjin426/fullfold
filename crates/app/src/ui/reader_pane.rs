@@ -146,6 +146,84 @@ fn reader_column_pads(pane_w: f32, content_max_w: f32, side_pad: f32) -> (f32, f
     (gutter + side_pad, gutter + 28.0)
 }
 
+/// 右侧划词标注抽屉的固定宽度（与 `render_annotations_sidebar` 同源）。
+const ANNO_DRAWER_W: f32 = 276.0;
+/// 正文列可读下限：常规版宽（740）的一半。抽屉并排会把正文压到这条线以下时，
+/// 抽屉改为覆盖式浮层，不再继续挤压正文。
+const MIN_READING_COL_W: f32 = 370.0;
+/// 并排 <-> 浮层的滞回带：已浮层时，正文要宽过「下限 + 该带宽」才回到并排，
+/// 避免窗口在阈值附近拖动时抽屉来回闪烁。
+const ANNO_MODE_HYSTERESIS: f32 = 32.0;
+/// 窄于该宽度时按紧凑档给目录卡预留左侧槽位。
+const COMPACT_PANE_W: f32 = 780.0;
+/// 紧凑档为目录卡预留的左槽宽。
+const COMPACT_SIDE_PAD: f32 = 220.0;
+/// 常规档左右内边距（右侧 28 为滚动条让位，见 `reader_column_pads`）。
+const REGULAR_SIDE_PAD: f32 = 28.0;
+
+/// 右侧划词标注抽屉的布局模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnnoDrawerMode {
+    /// 抽屉作为右侧固定列并排占位（正文按并排几何收窄，但仍保可读下限）。
+    SideBySide,
+    /// 抽屉贴右缘覆盖为浮层：正文保持满宽，不再被挤压。
+    Overlay,
+}
+
+/// 左侧内边距：紧凑档为目录卡预留槽位；若留槽会让正文跌破可读下限，
+/// 收回目录槽（目录卡本就以悬停浮层展开），优先保住正文宽度。
+fn reader_side_pad(pane_w: f32, content_max_w: f32) -> f32 {
+    let reserved = if pane_w < COMPACT_PANE_W {
+        COMPACT_SIDE_PAD
+    } else {
+        REGULAR_SIDE_PAD
+    };
+    let (l, r) = reader_column_pads(pane_w, content_max_w, reserved);
+    if (pane_w - l - r).max(0.0) < MIN_READING_COL_W {
+        REGULAR_SIDE_PAD
+    } else {
+        reserved
+    }
+}
+
+/// 抽屉并排时正文列的实际宽度（按标准目录槽计算、不收槽）：
+/// 并排只在它仍不破可读下限时成立。
+fn anno_text_width(pane_w: f32, content_max_w: f32) -> f32 {
+    let narrowed = (pane_w - ANNO_DRAWER_W).max(0.0);
+    let reserved = if narrowed < COMPACT_PANE_W {
+        COMPACT_SIDE_PAD
+    } else {
+        REGULAR_SIDE_PAD
+    };
+    let (l, r) = reader_column_pads(narrowed, content_max_w, reserved);
+    (narrowed - l - r).max(0.0)
+}
+
+/// 批注抽屉布局判定：并排为默认；正文会跌破可读下限时转浮层。
+/// `prev` 为上一帧模式，用于滞回：已并排跌到下限定值才转浮层，
+/// 已浮层要宽过「下限 + 滞回带」才回并排。
+fn anno_drawer_mode(
+    pane_w: f32,
+    content_max_w: f32,
+    prev: Option<AnnoDrawerMode>,
+) -> AnnoDrawerMode {
+    let text_w = anno_text_width(pane_w, content_max_w);
+    let fits = text_w >= MIN_READING_COL_W;
+    match prev {
+        Some(AnnoDrawerMode::SideBySide) if fits => AnnoDrawerMode::SideBySide,
+        Some(AnnoDrawerMode::Overlay) if text_w < MIN_READING_COL_W + ANNO_MODE_HYSTERESIS => {
+            AnnoDrawerMode::Overlay
+        }
+        _ => {
+            if fits {
+                AnnoDrawerMode::SideBySide
+            } else {
+                AnnoDrawerMode::Overlay
+            }
+        }
+    }
+}
+
 /// 阅读区的两种呈现：打磨过的纯净正文，或原生内嵌的离线网页快照。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ReaderViewMode {
@@ -183,6 +261,8 @@ pub(crate) struct ClipReaderState {
     /// 当前呈现方式：纯净阅读 / 网页快照（无快照或非文章时固定 Clean）。
     pub view_mode: ReaderViewMode,
     pub annotations_open: bool,
+    /// 批注抽屉布局模式；None = 抽屉关闭，下次打开按当前宽度重新判定。
+    pub anno_mode: Option<AnnoDrawerMode>,
     pub bottom_folder_open: bool,
     pub tag_input: Option<(Entity<InputState>, Subscription)>,
     pub editing_hl: Option<(String, Entity<InputState>, Subscription)>,
@@ -291,6 +371,7 @@ impl ClipReaderState {
             indent_map: IndentMap::default(),
             view_mode: ReaderViewMode::Clean,
             annotations_open: false,
+            anno_mode: None,
             bottom_folder_open: false,
             tag_input: None,
             editing_hl: None,
@@ -1039,11 +1120,7 @@ impl AppView {
 
     /// 阅读正文列几何：(面板宽, 内容列最大宽, 紧凑侧距, 是否紧凑, 面板左缘)。
     fn reader_pane_geometry(&self) -> (f32, f32, f32, bool, f32) {
-        let max_w: f32 = match self.settings.reader_width.as_str() {
-            "narrow" => 620.0,
-            "wide" => 880.0,
-            _ => 740.0,
-        };
+        let max_w = self.reader_max_w();
         let sidebar = if self.clip_focus_mode {
             0.0
         } else {
@@ -1054,22 +1131,67 @@ impl AppView {
         } else {
             self.content_w
         };
-        // 与真实布局同源：信息栏宽度按弹簧当前值取（inspector.rs 以 spring.value 设宽）。
-        // 收起动画期间弹簧尚未归零，若按 collapsed() 立即取 0 会把面板估宽，正文短暂变窄。
-        let inspector = self.inspector_spring.value.max(0.0);
-        let mut pane_w = crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector);
-        if self
-            .clip_reader
-            .as_ref()
-            .map(|c| c.annotations_open)
-            .unwrap_or(false)
-        {
-            pane_w -= 276.0;
+        let mut pane_w = self.reader_pane_base_width();
+        // 抽屉并排时占掉右侧固定宽度；浮层模式不动正文几何（见 anno_drawer_mode）。
+        if self.anno_drawer_side_by_side() {
+            pane_w -= ANNO_DRAWER_W;
         }
-        let compact = pane_w < 780.0;
-        let side_pad = if compact { 220.0 } else { 28.0 };
-        // 阅读面板在窗口中的左缘（分栏分隔条净宽 0，与渲染同源）：留白点按守卫用。
+        let compact = pane_w < COMPACT_PANE_W;
+        let side_pad = reader_side_pad(pane_w, max_w);
         (pane_w, max_w, side_pad, compact, sidebar + feed)
+    }
+
+    /// 设置里的阅读版宽档位。
+    fn reader_max_w(&self) -> f32 {
+        match self.settings.reader_width.as_str() {
+            "narrow" => 620.0,
+            "wide" => 880.0,
+            _ => 740.0,
+        }
+    }
+
+    /// 阅读面板未扣除抽屉时的宽度。与真实布局同源：信息栏宽度按弹簧当前值取
+    /// （inspector.rs 以 spring.value 设宽），收起动画期间弹簧尚未归零，
+    /// 若按 collapsed() 立即取 0 会把面板估宽，正文短暂变窄。
+    fn reader_pane_base_width(&self) -> f32 {
+        let sidebar = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.sidebar_spring.value.max(0.0)
+        };
+        let feed = if self.clip_focus_mode {
+            0.0
+        } else {
+            self.content_w
+        };
+        let inspector = self.inspector_spring.value.max(0.0);
+        crate::overlay_pos::pane_width(self.viewport_w, sidebar, feed, inspector)
+    }
+
+    /// 抽屉当前是否为并排占位（打开且未进入浮层模式）。
+    fn anno_drawer_side_by_side(&self) -> bool {
+        self.clip_reader
+            .as_ref()
+            .map(|c| c.annotations_open && c.anno_mode != Some(AnnoDrawerMode::Overlay))
+            .unwrap_or(false)
+    }
+
+    /// 每帧渲染前定稿抽屉布局模式：并排仅在正文不破可读下限时成立。
+    /// 快照模式的原生子窗口恒在 GPUI 层之上，浮层会被盖住，固定并排。
+    fn resolve_anno_drawer_mode(&mut self, anno_open: bool, snapshot_mode: bool) {
+        let next = if !anno_open {
+            None
+        } else if snapshot_mode {
+            Some(AnnoDrawerMode::SideBySide)
+        } else {
+            let pane_w = self.reader_pane_base_width();
+            let max_w = self.reader_max_w();
+            let prev = self.clip_reader.as_ref().and_then(|c| c.anno_mode);
+            Some(anno_drawer_mode(pane_w, max_w, prev))
+        };
+        if let Some(clip) = &mut self.clip_reader {
+            clip.anno_mode = next;
+        }
     }
 
     /// 正文实际可用的文字宽度（面板宽减去左右内边距）。
@@ -2373,6 +2495,9 @@ impl AppView {
                 .map(|c| c.view_mode == ReaderViewMode::Snapshot)
                 .unwrap_or(false);
 
+        // 抽屉布局模式先于正文几何定稿：并排仅在正文不破可读下限时成立（带滞回）。
+        self.resolve_anno_drawer_mode(is_article && anno_open, snapshot_mode);
+
         // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
         // 网页快照模式下抑制向下伸入快照区的气泡，避免鼠标移过顶栏按钮触发整页闪白。
         let tip_base = 14.0 + controls_avoid;
@@ -2415,7 +2540,12 @@ impl AppView {
         }
 
         // ---------- 中间正文区（主阅读 + 可选右侧标注抽屉） ----------
-        let mut main_row = h_flex().flex_1().min_h(px(0.)).w_full().overflow_hidden();
+        let mut main_row = h_flex()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .overflow_hidden();
 
         // 切换条目时优先保留上一篇已加载的展示；只有「首屏还没有任何内容」才显示载入态，
         // 避免每次切文章都闪一次「正在载入内容…」并把底部归类栏挤掉。
@@ -2462,8 +2592,19 @@ impl AppView {
 
         if is_article && anno_open {
             if let Some(item) = item_opt.clone() {
-                main_row = main_row.child(self.render_annotations_sidebar(&item, window, cx));
+                let overlay = self
+                    .clip_reader
+                    .as_ref()
+                    .map(|c| c.anno_mode == Some(AnnoDrawerMode::Overlay))
+                    .unwrap_or(false);
+                main_row =
+                    main_row.child(self.render_annotations_sidebar(&item, overlay, window, cx));
             }
+        }
+        #[cfg(feature = "devtools")]
+        if !(is_article && anno_open) {
+            // 抽屉卸载后清空矩形探针，避免下一次读取到上一帧残留的抽屉位置。
+            self.devtools_hub.rects.reader_anno_drawer.set(None);
         }
 
         outer = outer.child(main_row);
@@ -3080,6 +3221,13 @@ impl AppView {
                             })),
                     ),
             );
+        }
+
+        #[cfg(feature = "devtools")]
+        {
+            head_box = head_box.child(crate::devtools::content_width_probe(
+                self.devtools_hub.rects.reader_article_col.clone(),
+            ));
         }
 
         col = col.child(head_box);
@@ -3761,6 +3909,7 @@ impl AppView {
     fn render_annotations_sidebar(
         &mut self,
         item: &Item,
+        overlay: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -3775,13 +3924,23 @@ impl AppView {
             .and_then(|c| c.editing_hl.as_ref().map(|(_, inp, _)| inp.clone()));
 
         let mut panel = v_flex()
-            .w(px(276.))
+            .relative()
+            .w(px(ANNO_DRAWER_W))
             .h_full()
             .flex_shrink_0()
             .bg(p.sidebar)
             .border_l_1()
             .border_color(p.divider)
             .overflow_hidden();
+        if overlay {
+            // 窗口放不下「可读正文 + 并排抽屉」：贴右缘覆盖为浮层，
+            // 阴影沿用现有浮层 token，正文保持满宽、不再被挤压。
+            panel = panel
+                .absolute()
+                .top_0()
+                .right_0()
+                .shadow(pill_shadow(p.is_dark));
+        }
 
         panel = panel.child(
             h_flex()
@@ -3873,6 +4032,8 @@ impl AppView {
                             .child(
                                 div()
                                     .flex_1()
+                                    // 抽屉是固定宽度：引文必须能在卡内换行，不能把卡片撑出面板。
+                                    .min_w(px(0.))
                                     .text_size(px(12.5))
                                     .line_height(relative(1.5))
                                     .text_color(p.text)
@@ -3955,7 +4116,14 @@ impl AppView {
             }
         }
 
-        panel.child(list)
+        let mut panel = panel.child(list);
+        #[cfg(feature = "devtools")]
+        {
+            panel = panel.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_anno_drawer.clone(),
+            ));
+        }
+        panel
     }
 
     fn render_reader_bottom_bar(
@@ -5018,6 +5186,90 @@ mod tests {
         // 面板恰好等于正文列宽：不产生负槽位。
         let (l, r) = reader_column_pads(740.0, 740.0, 28.0);
         assert_eq!((l, r), (28.0, 28.0));
+    }
+
+    #[::core::prelude::v1::test]
+    fn reader_side_pad_yields_toc_slot_below_readable_floor() {
+        // 标准留槽能把正文保在下限以上：维持目录槽。
+        assert_eq!(reader_side_pad(700.0, 740.0), COMPACT_SIDE_PAD);
+        // 留槽会让正文跌破下限：收回目录槽，优先保住正文。
+        assert_eq!(reader_side_pad(500.0, 740.0), REGULAR_SIDE_PAD);
+        // 非紧凑档本来就只有常规边距。
+        assert_eq!(reader_side_pad(900.0, 740.0), REGULAR_SIDE_PAD);
+        // 收回槽后，正文回到下限以上（500 - 28 - 28 = 444）。
+        let (l, r) = reader_column_pads(500.0, 740.0, reader_side_pad(500.0, 740.0));
+        assert!((500.0 - l - r) >= MIN_READING_COL_W);
+    }
+
+    #[::core::prelude::v1::test]
+    fn anno_drawer_side_by_side_keeps_readable_column() {
+        // 并排成立的门槛：正文（按标准目录槽）恰为下限 370。
+        assert!((anno_text_width(894.0, 740.0) - MIN_READING_COL_W).abs() < 0.01);
+        for pane in [894.0, 950.0, 1056.0, 1100.0, 1400.0, 1800.0] {
+            let mode = anno_drawer_mode(pane, 740.0, None);
+            assert_eq!(mode, AnnoDrawerMode::SideBySide, "pane={pane}");
+            assert!(
+                anno_text_width(pane, 740.0) + 0.01 >= MIN_READING_COL_W,
+                "pane={pane} text={}",
+                anno_text_width(pane, 740.0)
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn anno_drawer_overlays_when_column_would_break_floor() {
+        for pane in [360.0, 400.0, 480.0, 700.0, 850.0, 893.0] {
+            assert_eq!(
+                anno_drawer_mode(pane, 740.0, None),
+                AnnoDrawerMode::Overlay,
+                "pane={pane}"
+            );
+        }
+        // 版宽设置 norrow 档不影响门槛：下限取常规档的一半。
+        assert_eq!(
+            anno_drawer_mode(893.0, 620.0, None),
+            AnnoDrawerMode::Overlay
+        );
+        assert_eq!(
+            anno_drawer_mode(894.0, 880.0, None),
+            AnnoDrawerMode::SideBySide
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn anno_drawer_mode_hysteresis_band() {
+        use AnnoDrawerMode::{Overlay, SideBySide};
+        // 已并排：正文跌到下限以下才转浮层。
+        assert_eq!(anno_drawer_mode(894.0, 740.0, Some(SideBySide)), SideBySide);
+        assert_eq!(anno_drawer_mode(893.0, 740.0, Some(SideBySide)), Overlay);
+        // 已浮层：正文宽过「下限 + 滞回带」（926）才回并排。
+        assert_eq!(anno_drawer_mode(920.0, 740.0, Some(Overlay)), Overlay);
+        assert_eq!(anno_drawer_mode(925.0, 740.0, Some(Overlay)), Overlay);
+        assert_eq!(anno_drawer_mode(926.0, 740.0, Some(Overlay)), SideBySide);
+    }
+
+    #[::core::prelude::v1::test]
+    fn anno_drawer_never_compresses_column_below_floor() {
+        // 全宽度扫描：并排必保正文 ≥ 下限；浮层时正文几何与抽屉关闭完全一致。
+        let mut pane = 360.0;
+        while pane <= 1600.0 {
+            let mode = anno_drawer_mode(pane, 740.0, None);
+            let (l, r) = reader_column_pads(pane, 740.0, reader_side_pad(pane, 740.0));
+            let closed_text = (pane - l - r).max(0.0);
+            if mode == AnnoDrawerMode::SideBySide {
+                assert!(
+                    anno_text_width(pane, 740.0) + 0.01 >= MIN_READING_COL_W,
+                    "pane={pane} 并排跌破下限"
+                );
+            } else if pane >= 426.0 {
+                // 浮层时正文保持关闭抽屉的满宽；426 以下是窗口物理下限，无法再保。
+                assert!(
+                    closed_text + 0.01 >= MIN_READING_COL_W,
+                    "pane={pane} 浮层正文 {closed_text} 跌破下限"
+                );
+            }
+            pane += 2.0;
+        }
     }
 
     #[::core::prelude::v1::test]

@@ -28,7 +28,8 @@
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
 //!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean` /
-//!   `welcome=switch|close` / `theme=light|dark|system`，
+//!   `welcome=switch|close` / `theme=light|dark|system` /
+//!   `anno=open|close|toggle` / `focus=toggle` / `notice=dismiss`，
 //!   应用每 150ms 轮询执行一次更大的 `seq`。
 //!
 //! 示例：
@@ -74,6 +75,10 @@ pub(crate) struct RectSlots {
     pub toc_panel: RectSlot,
     /// 左缘刻度条（收起态）。
     pub toc_rail: RectSlot,
+    /// 阅读区正文列的内容盒宽度（标题区同宽，用于核验可读下限）。
+    pub reader_article_col: RectSlot,
+    /// 右侧划词标注抽屉整体（开合、宽度恒定与并排/浮层取证）。
+    pub reader_anno_drawer: RectSlot,
     /// 浮动目录第一条标题行（用于真实点击跳转）。
     pub toc_first_item: RectSlot,
     /// 图库第一张卡片（用于真实拖拽框选）。
@@ -155,6 +160,27 @@ fn rect_json(slot: &RectSlot) -> serde_json::Value {
         Some([x, y, w, h]) => serde_json::json!([x, y, w, h]),
         None => serde_json::Value::Null,
     }
+}
+
+/// 内容盒宽度探针：作为普通流内 0 高子元素，量到的是父元素去掉内边距后的宽度
+/// （rect_probe 走绝对定位、量到的是含内边距的整盒，不能用于正文列宽）。
+pub(crate) fn content_width_probe(slot: RectSlot) -> impl IntoElement {
+    canvas(
+        move |bounds, _window, _cx| {
+            let next = [
+                bounds.origin.x.as_f32(),
+                bounds.origin.y.as_f32(),
+                bounds.size.width.as_f32(),
+                bounds.size.height.as_f32(),
+            ];
+            if slot.get() != Some(next) {
+                slot.set(Some(next));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .w_full()
+    .h(px(0.))
 }
 
 thread_local! {
@@ -721,6 +747,45 @@ fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context
                 app.set_theme_pref(pref, cx);
                 acted = true;
             }
+            // 阅读器划词标注抽屉开合（与顶栏批注按钮同一状态路径）。
+            "anno" => {
+                let Some(clip) = &mut app.clip_reader else {
+                    continue;
+                };
+                let next = match value.to_ascii_lowercase().as_str() {
+                    "open" | "1" | "true" => true,
+                    "close" | "0" | "false" => false,
+                    "toggle" => !clip.annotations_open,
+                    _ => continue,
+                };
+                if clip.annotations_open != next {
+                    clip.annotations_open = next;
+                    // 与真实按钮一致：状态变化必须调度重绘，否则矩形探针停在旧帧。
+                    cx.notify();
+                }
+                acted = true;
+            }
+            // 阅读器专注模式（侧栏与剪藏列表收起），用于核验超宽窗口下的并排布局。
+            "focus" => {
+                if value.eq_ignore_ascii_case("toggle") {
+                    app.toggle_clip_focus(cx);
+                    acted = true;
+                }
+            }
+            // 收起启动提示卡（如全局快捷键冲突），避免遮挡阅读区右上角的取证。
+            "notice" | "notices" => {
+                if app.notices.cards.is_empty() {
+                    continue;
+                }
+                if matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "dismiss" | "clear" | "close" | "1" | "true"
+                ) {
+                    app.notices.cards.clear();
+                    cx.notify();
+                    acted = true;
+                }
+            }
             // 打开设置页签（`seq=<n>;settings=extension`），供真实点击前后的截图核对。
             "settings" => {
                 if let Some(tab) = settings_tab(value) {
@@ -857,8 +922,12 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "selection": app.selection.len(),
         "marquee_active": app.marquee.as_ref().map(|m| m.active).unwrap_or(false),
         "toc_len": clip.map(|c| c.toc.len()).unwrap_or(0),
-        "toc_current": clip.and_then(|c| c.toc_current),
-        "toc_open": clip.map(|c| c.toc_open()).unwrap_or(false),
+        "anno_open": clip.map(|c| c.annotations_open).unwrap_or(false),
+        "anno_mode": clip.and_then(|c| c.anno_mode).map(|m| match m {
+            crate::ui::reader_pane::AnnoDrawerMode::SideBySide => "side",
+            crate::ui::reader_pane::AnnoDrawerMode::Overlay => "overlay",
+        }),
+        "toc_current": clip.and_then(|c| c.toc_current),        "toc_open": clip.map(|c| c.toc_open()).unwrap_or(false),
         "toc_pinned": clip.map(|c| c.toc_pinned).unwrap_or(false),
         "toc_hovered": clip.map(|c| c.toc_hovered).unwrap_or(false),
         "toc_dismissed": clip.map(|c| c.toc_dismissed).unwrap_or(false),
@@ -954,6 +1023,8 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "toc_panel": rect_json(&rects.toc_panel),
             "toc_rail": rect_json(&rects.toc_rail),
             "toc_first_item": rect_json(&rects.toc_first_item),
+            "reader_article_col": rect_json(&rects.reader_article_col),
+            "reader_anno_drawer": rect_json(&rects.reader_anno_drawer),
             "gallery_tile_first": rect_json(&rects.gallery_tile_first),
             "clip_card_first": rect_json(&rects.clip_card_first),
             "drag_ghost": rect_json(&drag_ghost_slot()),
