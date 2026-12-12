@@ -5,7 +5,8 @@
  *    - 把 `display: flex / grid` 容器直属子节点的隐形 `<br>` 还原为空格/无缝连接（防止 Flex 布局 + 浏览器翻译炸碎段落）；
  *    - 用真实计算样式标记隐藏/折叠容器（display:none / visibility:hidden / opacity:0 / max-height:0）；
  *    - 补充图片真实渲染尺寸，让 Defuddle 的小图过滤准确生效；
- *    - 把大尺寸 CSS 背景图提升为 <img>（Defuddle 不解析背景图，首屏主视觉否则整块丢失）；
+ *    - 把大尺寸 CSS 背景图提升为 <img>（Defuddle 不解析背景图）；页首主视觉候选刻意不插入克隆，
+ *      Defuddle 后正文无图时再补到开头，避免把顶部假界面容器带进正文。
  *    - 挂载原页面 `styleSheets`，恢复 Defuddle 移动端布局识别能力。
  * 2. 对 X / Twitter 推文与长推走专用提取器（完整保留正文、外链与高清配图）。
  * 3. 其余网页交给浏览器原生版 `defuddle/full` 提取干净 HTML + Markdown + 元数据。
@@ -145,10 +146,14 @@ export function prepareLiveDocumentClone(
   return prepareLiveDocument(liveDoc, win, pageUrl).doc;
 }
 
-/** 预处理结果：克隆文档 + 背景图候选（含尺寸与是否已插入），供 Defuddle 后补页首主视觉。 */
+/**
+ * 预处理结果：克隆文档 + 背景图候选（含尺寸与是否已插入）。
+ * `heroImage` 是刻意不插入克隆文档的页首主视觉，Defuddle 后正文无图时补到开头。
+ */
 export interface PreparedLiveDocument {
   doc: Document;
   bgImages: BgImagePromotion[];
+  heroImage: BgImagePromotion | null;
 }
 
 /** 同 `prepareLiveDocumentClone`，但额外带出背景图候选，供无图文章补页首主视觉。 */
@@ -161,6 +166,7 @@ export function prepareLiveDocument(
   const origBody = liveDoc.body;
   const cloneBody = cloneDoc.body;
   const bgImages: BgImagePromotion[] = [];
+  let heroImage: BgImagePromotion | null = null;
 
   if (origBody && cloneBody) {
     const origEls = Array.from(origBody.querySelectorAll('*'));
@@ -249,6 +255,9 @@ export function prepareLiveDocument(
     }
 
     // 6. 统一插入背景图 <img>：一律前置插入，保留容器内的文字/链接语义。
+    //    但页面主视觉候选例外：它插进克隆 DOM 会让所在容器（如顶部假界面 header）
+    //    被 Defuddle 判为正文，把 mockup 界面文案带进正文；所以主视觉不插入，
+    //    等 Defuddle 之后正文无图时再补到开头。
     //    隐藏移除后已脱离克隆树的候选作废；与页面封面同款或 ≥3 个容器共用的纹理不插入，
     //    避免计划卡片底纹被当成正文图重复灌入。
     if (bgInsertions.length > 0) {
@@ -259,10 +268,15 @@ export function prepareLiveDocument(
         const src = (img.getAttribute('src') ?? '').trim();
         if (src) existingImgSrcs.add(src);
       }
-      for (const insertion of bgInsertions) {
+      const insertable = bgInsertions.filter(({ anchor, image }) => {
+        if (!anchor.isConnected || existingImgSrcs.has(image.url)) return false;
+        return !coverUrls.has(image.url) && !sharedTextureUrls.has(image.url);
+      });
+      // 页首主视觉在「本可插入」的候选里选面积最大且达标的一张，随后从插入列表移除。
+      heroImage = pickHeroBackgroundImage(insertable.map((insertion) => insertion.image));
+      for (const insertion of insertable) {
         const { anchor, image } = insertion;
-        if (!anchor.isConnected || existingImgSrcs.has(image.url)) continue;
-        if (coverUrls.has(image.url) || sharedTextureUrls.has(image.url)) continue;
+        if (image === heroImage) continue;
         const img = cloneDoc.createElement('img');
         img.setAttribute('src', image.url);
         img.setAttribute('width', String(image.width));
@@ -286,7 +300,7 @@ export function prepareLiveDocument(
     // 某些环境不允许覆盖只读属性，静默跳过即可
   }
 
-  return { doc: cloneDoc, bgImages };
+  return { doc: cloneDoc, bgImages, heroImage };
 }
 
 interface BgImageInsertion {
@@ -571,7 +585,7 @@ export async function extractArticleFromLiveDocumentAsync(
         pageUrl,
         liveDoc.title || '',
         replacements,
-        prepared.bgImages,
+        prepared.heroImage,
       );
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -922,7 +936,7 @@ export function extractArticleFromLiveDocument(
       pageUrl,
       pageTitle,
       undefined,
-      prepared.bgImages,
+      prepared.heroImage,
     );
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -937,9 +951,9 @@ function extractFromPreparedDocument(
   pageUrl: string,
   pageTitle: string,
   replacements?: ReadonlyMap<string, string>,
-  bgImages?: readonly BgImagePromotion[],
+  heroImage?: BgImagePromotion | null,
 ): ArticleExtraction {
-  const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements, bgImages);
+  const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements, heroImage);
   if (result.ok) attachSnapshot(result.article, liveDoc, pageUrl);
   return result;
 }
@@ -1032,7 +1046,7 @@ function runDefuddleOnDocument(
   pageUrl: string,
   pageTitle: string,
   replacements?: ReadonlyMap<string, string>,
-  bgImages?: readonly BgImagePromotion[],
+  pageHeroImage?: BgImagePromotion | null,
 ): ArticleExtraction {
   // 在 Defuddle 之前解析文档基准 URL 并采集 <main> 内紧跟主 </article> 的文末相关推荐/延伸阅读块，
   // 避免 Defuddle 只保留 <article> 时遗漏 “You might also enjoy / 您可能也会喜欢” 等延伸阅读列表。
@@ -1078,16 +1092,15 @@ function runDefuddleOnDocument(
   }
 
   // 无图文章补页首主视觉：Defuddle 只保留正文区，正文区外的大背景图（如 kimi 首屏横幅）
-  // 会随容器一起丢失；此时把渲染面积最大且达标的已提升背景图前置补进正文。
+  // 会随容器一起丢失。页首主视觉刻意不插入克隆文档（否则会把所在容器带进正文），
+  // 只在正文零图时补到正文开头；正文已有图则不补。
   let heroImage: BgImagePromotion | null = null;
-  if (bgImages && bgImages.length > 0) {
+  if (pageHeroImage) {
     const hasContentImage = /<img\b/i.test(html) || /!\[[^\]]*\]\(/.test(markdown);
     if (!hasContentImage) {
-      heroImage = pickHeroBackgroundImage(bgImages, `${html}\n${markdown}`);
-      if (heroImage) {
-        html = `<p><img src="${escapeHtml(heroImage.url)}" width="${heroImage.width}" height="${heroImage.height}" alt=""></p>\n${html}`;
-        markdown = `![](${heroImage.url})\n\n${markdown}`;
-      }
+      heroImage = pageHeroImage;
+      html = `<p><img src="${escapeHtml(heroImage.url)}" width="${heroImage.width}" height="${heroImage.height}" alt=""></p>\n${html}`;
+      markdown = `![](${heroImage.url})\n\n${markdown}`;
     }
   }
 

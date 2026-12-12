@@ -28,28 +28,25 @@ export const BG_IMAGE_URL_RE = /url\(/i;
 /** 无图文章补页首主视觉的最小渲染面积（约 534×375）：低于此值多是横幅装饰，不补。 */
 export const HERO_BG_IMAGE_MIN_AREA = 200_000;
 
-/** 背景图提升结果：带出渲染尺寸与是否已插入，供无图文章补页首主视觉。 */
+/** 是否已作为 <img> 插入克隆正文；页首主视觉与被封面同款/共用纹理规则过滤的候选为 false。 */
 export interface BgImagePromotion {
   url: string;
   width: number;
   height: number;
-  /** 是否已作为 <img> 插入克隆正文；被封面同款/共用纹理规则过滤的候选为 false。 */
   inserted: boolean;
 }
 
 /**
- * 从已插入的背景图候选里挑渲染面积最大的一张作页首主视觉：
- * 面积必须达标，且同一 URL 未出现在正文里（避免与内容图重复）。
+ * 从「本可插入」的背景图候选里挑渲染面积最大的一张作页首主视觉：
+ * 面积必须达标。主视觉不会插入克隆 DOM（插进去会让所在容器被 Defuddle 判为正文，
+ * 把顶部假界面的 UI 文案带进正文），只在 Defuddle 后正文零图时补到正文开头。
  */
 export function pickHeroBackgroundImage(
   candidates: readonly BgImagePromotion[],
-  content: string,
 ): BgImagePromotion | null {
   let best: BgImagePromotion | null = null;
   for (const candidate of candidates) {
-    if (!candidate.inserted) continue;
     if (candidate.width * candidate.height < HERO_BG_IMAGE_MIN_AREA) continue;
-    if (content.includes(candidate.url)) continue;
     if (!best || candidate.width * candidate.height > best.width * best.height) {
       best = candidate;
     }

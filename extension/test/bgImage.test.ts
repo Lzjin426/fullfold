@@ -86,8 +86,8 @@ function kimiPageHtml(): string {
     </main>`;
 }
 
-function stubKimiPage(): void {
-  stubRect(document.getElementById('hero')!, 1000, 535);
+function stubKimiPage(width = 1000, height = 535): void {
+  stubRect(document.getElementById('hero')!, width, height);
   stubRect(document.querySelector('.desktop-window svg')!, 12, 12);
   // 占位 img 不定义 rect：jsdom 默认 0×0
 }
@@ -184,7 +184,8 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>（前置插入）'
 
   it('kimi 形态：容器内有文字 + 12px svg + 0×0 img 时仍插入，且容器与文字保留', () => {
     document.body.innerHTML = kimiPageHtml();
-    stubKimiPage();
+    // 500 × 380 = 190000：低于页首主视觉门槛，按普通候选前置插入。
+    stubKimiPage(500, 380);
 
     const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
 
@@ -193,8 +194,8 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>（前置插入）'
     const img = hero!.previousElementSibling as Element | null;
     expect(img?.tagName).toBe('IMG');
     expect(img!.getAttribute('src')).toBe(KIMI_HERO_URL);
-    expect(img!.getAttribute('width')).toBe('1000');
-    expect(img!.getAttribute('height')).toBe('535');
+    expect(img!.getAttribute('width')).toBe('500');
+    expect(img!.getAttribute('height')).toBe('380');
     expect(img!.getAttribute('alt')).toBe('');
 
     // 容器与内部文字原样保留
@@ -211,10 +212,29 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>（前置插入）'
     ).toBe(false);
   });
 
+  it('页首主视觉（1000×535）不插入克隆 DOM，候选与容器文字保留', () => {
+    document.body.innerHTML = kimiPageHtml();
+    stubKimiPage();
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+
+    expect(prepared.heroImage?.url).toBe(KIMI_HERO_URL);
+    expect(prepared.heroImage?.width).toBe(1000);
+    expect(prepared.heroImage?.height).toBe(535);
+    // 主视觉刻意不插入：插进去会把所在容器带进正文。
+    expect(prepared.bgImages).toHaveLength(1);
+    expect(prepared.bgImages[0].inserted).toBe(false);
+    // 克隆里只剩页面原有的 0×0 占位图，没有主视觉。
+    expect(prepared.doc.querySelectorAll('img').length).toBe(1);
+    expect(prepared.doc.querySelector(`img[src="${KIMI_HERO_URL}"]`)).toBeNull();
+    expect(prepared.doc.querySelector('#hero')).not.toBeNull();
+    expect(prepared.doc.querySelector('#hero')!.textContent).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+  });
+
   it('相对背景图地址按页面地址绝对化后插入', () => {
     document.body.innerHTML =
       '<main><div id="hero" style="background-image: url(/assets/hero.jpg); background-size: cover"></div></main>';
-    stubRect(document.getElementById('hero')!, 800, 400);
+    stubRect(document.getElementById('hero')!, 500, 380);
 
     const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
 
@@ -262,7 +282,8 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>（前置插入）'
       <header><div id="header-bg" style="background-image: url(/assets/header-bg.jpg); background-size: cover"></div></header>
       <div role="dialog"><div id="dialog-bg" style="background-image: url(/assets/dialog-bg.jpg); background-size: cover"></div></div>`;
     stubRect(document.getElementById('nav-bg')!, 1000, 535);
-    stubRect(document.getElementById('header-bg')!, 1000, 535);
+    // 400 × 240 = 96000：低于页首主视觉门槛，按普通候选插入。
+    stubRect(document.getElementById('header-bg')!, 400, 240);
     stubRect(document.getElementById('dialog-bg')!, 1000, 535);
 
     const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
@@ -299,20 +320,40 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>（前置插入）'
     expect(clone.querySelector('#hero')).not.toBeNull();
   });
 
-  it('同一 URL 出现在两个可见容器时两处都插入（宁可重复也不丢）', () => {
+  it('同一 URL 出现在两个可见容器：主视觉只跳过一张，另一张照常插入', () => {
     document.body.innerHTML = `
       <div id="first" style="background-image: url(${KIMI_HERO_URL}); background-size: cover"></div>
       <div id="second" style="background-image: url(${KIMI_HERO_URL}); background-size: cover"></div>`;
     stubRect(document.getElementById('first')!, 1000, 535);
     stubRect(document.getElementById('second')!, 1000, 535);
 
-    const clone = prepareLiveDocumentClone(document, window, PAGE_URL);
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    const clone = prepared.doc;
 
+    // 面积并列时第一张成为页首主视觉（不插入），第二张照常前置插入。
+    expect(prepared.heroImage?.url).toBe(KIMI_HERO_URL);
     const imgs = Array.from(clone.querySelectorAll('img'));
-    expect(imgs.length).toBe(2);
-    expect(imgs.every((img) => img.getAttribute('src') === KIMI_HERO_URL)).toBe(true);
+    expect(imgs.length).toBe(1);
+    expect(imgs[0].getAttribute('src')).toBe(KIMI_HERO_URL);
     expect(clone.querySelector('#first')).not.toBeNull();
     expect(clone.querySelector('#second')).not.toBeNull();
+  });
+
+  it('hero 与普通候选并存时只跳过 hero，其余候选仍前置插入', () => {
+    document.body.innerHTML = `
+      <div id="hero" style="background-image: url(${KIMI_HERO_URL}); background-size: cover"></div>
+      <div id="card" style="background-image: url(/assets/card.jpg); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+    stubRect(document.getElementById('card')!, 400, 240);
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+
+    expect(prepared.heroImage?.url).toBe(KIMI_HERO_URL);
+    const imgs = Array.from(prepared.doc.querySelectorAll('img'));
+    expect(imgs.length).toBe(1);
+    expect(imgs[0].getAttribute('src')).toBe('https://www.kimi.com/assets/card.jpg');
+    expect(prepared.bgImages.find((candidate) => candidate.url === KIMI_HERO_URL)?.inserted).toBe(false);
+    expect(prepared.bgImages.find((candidate) => candidate.url === 'https://www.kimi.com/assets/card.jpg')?.inserted).toBe(true);
   });
 
   it('隐藏祖先内的候选不残留 <img>', () => {
@@ -402,7 +443,8 @@ describe('封面同款与共用纹理过滤', () => {
     document.body.innerHTML =
       articleHtml() +
       `<div id="hero" style="background-image: url('${textureUrl}'); background-size: cover"></div>`;
-    stubRect(document.getElementById('hero')!, 1000, 535);
+    // 500 × 380 = 190000：低于页首主视觉门槛，按普通候选插入。
+    stubRect(document.getElementById('hero')!, 500, 380);
 
     const prepared = prepareLiveDocument(document, window, PAGE_URL);
     expect(prepared.bgImages).toHaveLength(1);
@@ -433,11 +475,53 @@ describe('无图文章补页首主视觉', () => {
     expect(article.inlineImages).toContain(KIMI_HERO_URL);
   });
 
+  it('顶部假界面 header 的文字不泄漏：主视觉不插入克隆，正文零图时补到开头', () => {
+    const bodyText =
+      'Kimi Code is an intelligent coding companion for developers, helping you understand, complete, refactor and debug code in your terminal and editor.';
+    // 真实缺陷形态：首屏是带背景大图的假界面 header，里面是 mockup 的 UI 文案。
+    // 主视觉若插进这个 header，Defuddle 的 header 删除规则（不含 img 才删）失效，
+    // 假界面文字会整块漏进正文。
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `
+      <main>
+        <header>
+          <div class="stage" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover">
+            <div class="frame">
+              <span>New chat</span><span>Introduce yourself</span><span>landing-page</span><span>Type a message</span>
+            </div>
+          </div>
+        </header>
+        <h1>Kimi Code</h1>
+        <p>${bodyText}</p><p>${bodyText}</p><p>${bodyText}</p><p>${bodyText}</p>
+      </main>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const article = extractLive();
+    expect(article.markdown.startsWith(`![](${KIMI_HERO_URL})`)).toBe(true);
+    expect(article.markdown.split(KIMI_HERO_URL).length - 1).toBe(1);
+    expect(article.markdown).toContain('intelligent coding companion');
+    expect(article.markdown).not.toContain('Type a message');
+    expect(article.markdown).not.toContain('landing-page');
+    expect(article.text).not.toContain('Type a message');
+    expect(article.text).not.toContain('landing-page');
+    expect(article.html).toContain(`src="${KIMI_HERO_URL}"`);
+
+    // 主视觉从未进克隆文档：Defuddle 看不到这块区域里的图片。
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.heroImage?.url).toBe(KIMI_HERO_URL);
+    expect(prepared.doc.querySelectorAll('img').length).toBe(0);
+  });
+
   it('文章本身已有 <img> 时不再补页首主视觉', () => {
     document.head.innerHTML = '<title>Kimi Code</title>';
     document.body.innerHTML = `${articleHtml('<p><img src="/inline.jpg" width="800" height="600" alt="正文图"></p>')}
       <div class="desktop-view" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>`;
     stubRect(document.getElementById('hero')!, 1000, 535);
+
+    // 主视觉既不会插进克隆文档，也不会在正文已有图时被补进去。
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.heroImage?.url).toBe(KIMI_HERO_URL);
+    expect(prepared.doc.querySelector(`img[src="${KIMI_HERO_URL}"]`)).toBeNull();
 
     const article = extractLive();
     expect(article.markdown).toMatch(/!\[[^\]]*\]\(.*inline\.jpg/);
