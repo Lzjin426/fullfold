@@ -7,6 +7,8 @@
  *    - 补充图片真实渲染尺寸，让 Defuddle 的小图过滤准确生效；
  *    - 把大尺寸 CSS 背景图提升为 <img>（Defuddle 不解析背景图）；页首主视觉候选刻意不插入克隆，
  *      Defuddle 后正文无图时再补到开头，避免把顶部假界面容器带进正文。
+ *    - 剔除营销页的假界面 mockup 容器（类名含 mock 的产品截图/桌面 App 演示），
+ *      其占位文案与装饰背景图都不是正文。
  *    - 挂载原页面 `styleSheets`，恢复 Defuddle 移动端布局识别能力。
  * 2. 对 X / Twitter 推文与长推走专用提取器（完整保留正文、外链与高清配图）。
  * 3. 其余网页交给浏览器原生版 `defuddle/full` 提取干净 HTML + Markdown + 元数据。
@@ -87,6 +89,14 @@ const LAZY_SRC_ATTRS = LAZY_IMAGE_ATTRS;
 const FLEX_OR_GRID_RE = /^(?:inline-)?(?:flex|grid)$/i;
 const CJK_TRAILING_PUNCT_RE = /^[、，。；：！？）》】」』]/;
 const CJK_LEADING_PUNCT_RE = /[、，。（《【「『]$/;
+
+/**
+ * 营销页的「假界面 / 产品截图」装饰容器：营销页常用 div + CSS 画一个桌面 App 界面来演示产品，
+ * 里面的 "Type a message…"、"Introduce yourself" 等只是占位文案，不是正文。
+ * 这类容器通常没有 aria-hidden / inert / pointer-events:none 信号，唯一可靠特征是类名含 mock
+ * （如 desktop-mock、MockPanel），按类名大小写不敏感匹配。
+ */
+export const DECORATIVE_MOCK_SELECTOR = '[class*="mock" i]';
 
 /**
  * 预处理页面 HTML 字符串：把微信/知乎等站点的懒加载属性还原到 `src`，
@@ -212,7 +222,12 @@ export function prepareLiveDocument(
 
       // 3. 收集可提升的大尺寸 CSS 背景图候选：Defuddle 只认 <img>，背景图容器会被整块丢掉。
       //    这里只记录，等懒加载还原与隐藏移除完成后再统一插入，避免丢内容或残留。
-      if (style && BG_IMAGE_URL_RE.test(style.backgroundImage || '')) {
+      //    假界面 mockup 里的背景图是装饰截图的一部分，跳过，免得被提升成正文配图或页首主视觉。
+      if (
+        style &&
+        BG_IMAGE_URL_RE.test(style.backgroundImage || '') &&
+        origEl.closest(DECORATIVE_MOCK_SELECTOR) === null
+      ) {
         const rect = safeRect(origEl);
         const bgUrl = pickPromotableBackgroundImage({
           backgroundImage: style.backgroundImage || '',
@@ -244,17 +259,23 @@ export function prepareLiveDocument(
       }
     }
 
-    // 4. 把 Flex/Grid 容器下在浏览器中本不换行的 <br> 替换为合理的文本连接（倒序处理避免干扰）
+    // 4. 剔除假界面 mockup 容器：营销页拿 div 树画出的产品截图，占位文案不是正文。
+    //    querySelectorAll 返回静态列表，逐个 remove 不会打断遍历（含嵌套 mock 的子孙节点）。
+    for (const el of Array.from(cloneBody.querySelectorAll(DECORATIVE_MOCK_SELECTOR))) {
+      el.remove();
+    }
+
+    // 5. 把 Flex/Grid 容器下在浏览器中本不换行的 <br> 替换为合理的文本连接（倒序处理避免干扰）
     for (let i = flexGridBrs.length - 1; i >= 0; i -= 1) {
       replaceFlexBrWithText(flexGridBrs[i], cloneDoc);
     }
 
-    // 5. 移除真实计算样式中不可见或折叠收起态的元素
+    // 6. 移除真实计算样式中不可见或折叠收起态的元素
     for (let i = hiddenEls.length - 1; i >= 0; i -= 1) {
       hiddenEls[i].remove();
     }
 
-    // 6. 统一插入背景图 <img>：一律前置插入，保留容器内的文字/链接语义。
+    // 7. 统一插入背景图 <img>：一律前置插入，保留容器内的文字/链接语义。
     //    但页面主视觉候选例外：它插进克隆 DOM 会让所在容器（如顶部假界面 header）
     //    被 Defuddle 判为正文，把 mockup 界面文案带进正文；所以主视觉不插入，
     //    等 Defuddle 之后正文无图时再补到开头。
@@ -288,7 +309,7 @@ export function prepareLiveDocument(
     }
   }
 
-  // 7. 挂载原页面 styleSheets，让 Defuddle 的移动端样式分析照常工作
+  // 8. 挂载原页面 styleSheets，让 Defuddle 的移动端样式分析照常工作
   try {
     if (liveDoc.styleSheets && liveDoc.styleSheets.length > 0) {
       Object.defineProperty(cloneDoc, 'styleSheets', {

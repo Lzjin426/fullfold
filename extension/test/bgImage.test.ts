@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  DECORATIVE_MOCK_SELECTOR,
   extractArticleFromLiveDocument,
   prepareLiveDocument,
   prepareLiveDocumentClone,
@@ -540,5 +541,120 @@ describe('无图文章补页首主视觉', () => {
     expect(article.markdown).not.toMatch(/!\[[^\]]*\]\(/);
     expect(article.html).not.toContain('<img');
     // 快照链路仍会把页面背景图收进下载清单，这里只断言正文没有被补图。
+  });
+});
+
+/** kimi 英文版真实形态：正文前有一棵用 div 画出来的「假桌面 App 界面」，无 aria-hidden/inert。 */
+function kimiMockupPageHtml(): string {
+  return `
+    <main>
+      <div class="desktop-view">
+        <div class="desktop-window">
+          <div class="desktop-window-dom">
+            <div class="desktop-mock">
+              <div class="mock-sidebar"><div class="mock-row">Introduce yourself</div></div>
+              <div class="mock-main">
+                <div class="mock-thread"><span class="mock-chip">landing-page</span></div>
+                <div class="mock-composer">Type a message…</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      ${articleHtml()}
+    </main>`;
+}
+
+describe('装饰性假界面 mockup 剔除', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  it('kimi 形态：.desktop-mock 假界面树整棵剔除，占位文案不进正文，正文段落保留', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = kimiMockupPageHtml();
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    // 预处理后的克隆文档里已无任何 mock 容器与占位文案
+    expect(prepared.doc.querySelectorAll(DECORATIVE_MOCK_SELECTOR)).toHaveLength(0);
+    const cloneText = prepared.doc.body.textContent ?? '';
+    expect(cloneText).not.toContain('Type a message');
+    expect(cloneText).not.toContain('Introduce yourself');
+    expect(cloneText).not.toContain('landing-page');
+
+    const article = extractLive();
+    for (const word of ['Type a message', 'Introduce yourself', 'landing-page']) {
+      expect(article.markdown, `markdown 不应包含：${word}`).not.toContain(word);
+      expect(article.html, `html 不应包含：${word}`).not.toContain(word);
+      expect(article.text, `text 不应包含：${word}`).not.toContain(word);
+    }
+    // 正常 article 正文完整保留
+    expect(article.markdown).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+    expect(article.html).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+    expect(article.text).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+  });
+
+  it('大小写变体 class="MockPanel" 同样被剔除', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `<main>
+      <div class="MockPanel"><div>Introduce yourself</div><div>landing-page</div></div>
+      ${articleHtml()}
+    </main>`;
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.doc.querySelector('.MockPanel')).toBeNull();
+    expect(prepared.doc.body.textContent).not.toContain('Introduce yourself');
+
+    const article = extractLive();
+    expect(article.markdown).not.toContain('Introduce yourself');
+    expect(article.text).not.toContain('landing-page');
+    expect(article.markdown).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+  });
+
+  it('不误杀：类名不含 mock 的正常正文容器原样保留', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `<main>
+      <div class="article-body"><section class="content"><p>正常正文容器里的段落，必须原样保留。</p></section></div>
+      <div class="desktop-mock"><div>Type a message…</div></div>
+      ${articleHtml()}
+    </main>`;
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.doc.querySelector('.article-body')).not.toBeNull();
+    expect(prepared.doc.body.textContent).toContain('正常正文容器里的段落，必须原样保留。');
+    expect(prepared.doc.querySelector('.desktop-mock')).toBeNull();
+
+    const article = extractLive();
+    expect(article.markdown).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+    expect(article.text).not.toContain('Type a message');
+  });
+
+  it('mock 树内的 CSS 背景图不进入 bgImages / heroImage 候选', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `${articleHtml()}
+      <div class="desktop-view">
+        <div class="desktop-mock">
+          <div id="mock-hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>
+        </div>
+      </div>
+      <div id="card" style="background-image: url('/assets/card.jpg'); background-size: cover"></div>`;
+    // mock 内的背景图即使达到页首主视觉门槛（1000×535）也不收集
+    stubRect(document.getElementById('mock-hero')!, 1000, 535);
+    // mock 外的正常候选照常收集并前置插入（400×240 低于主视觉门槛）
+    stubRect(document.getElementById('card')!, 400, 240);
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.bgImages.map((candidate) => candidate.url)).toEqual([
+      'https://www.kimi.com/assets/card.jpg',
+    ]);
+    expect(prepared.bgImages[0].inserted).toBe(true);
+    expect(prepared.heroImage).toBeNull();
+    expect(prepared.doc.querySelector('#mock-hero')).toBeNull();
+    expect(prepared.doc.querySelector(`img[src="${KIMI_HERO_URL}"]`)).toBeNull();
+
+    const article = extractLive();
+    expect(article.markdown).not.toContain(KIMI_HERO_URL);
+    expect(article.html).not.toContain(KIMI_HERO_URL);
   });
 });
