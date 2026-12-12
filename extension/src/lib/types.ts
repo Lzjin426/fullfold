@@ -94,8 +94,47 @@ export interface BridgeHealth {
   edition?: string;
   /** 桌面端内置的最新插件版本；用来提示当前插件是否落后，老桌面端没有该字段。 */
   extension_version?: string | null;
+  /** 能力位；老桌面端没有该字段（= 不支持）。 */
+  capabilities?: BridgeCapabilities | null;
   library: string | null;
   inbox: number;
+}
+
+/** 桌面端能力位：缺失的键一律视为不支持。 */
+export interface BridgeCapabilities {
+  /** 视频捕获（`POST /v1/capture/video`）；只在为 true 时显示「存视频」菜单。 */
+  video_capture?: boolean;
+}
+
+/** 视频来源平台。 */
+export type VideoPlatform = 'x' | 'weibo' | 'xiaohongshu' | 'generic';
+
+/**
+ * 视频捕获载荷：只有元数据，绝不包含视频字节。
+ * 契约见 `crates/bridge/src/video.rs`（`POST /v1/capture/video`，<16KB）。
+ */
+export interface VideoCapturePayload {
+  page_url: string;
+  /** 页面里读到的 http(s) 视频直链；blob:/data: 一律丢弃后缺省。 */
+  media_url?: string;
+  title: string;
+  /** 封面地址（http/https）。 */
+  poster?: string;
+  platform: VideoPlatform;
+  captured_at: string;
+}
+
+/** `202` 受理结果；`need_session` 表示桌面端下载前需要一次性登录态。 */
+export interface VideoSubmitResult {
+  jobId: string;
+  needSession: string | null;
+}
+
+/** 一次性登录态转交载荷（`POST /v1/video/session-cookies`）。 */
+export interface VideoSessionPayload {
+  platform: 'xiaohongshu';
+  cookie_header: string;
+  expires_at: string;
 }
 
 export interface BridgeFolder {

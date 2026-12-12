@@ -1,7 +1,7 @@
 import { extractArticleFromTab, isCapturablePage } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
 import type { ExtractedArticle } from './lib/article';
-import { probeBridge, sendCapture } from './lib/bridge';
+import { probeBridge, sendCapture, sendVideoCapture, sendVideoSession } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
 import { captureBestSiteIcon, defaultSiteIconUrl } from './lib/siteIcon';
 import {
@@ -18,44 +18,53 @@ import {
   enqueueOffline,
   loadOfflineQueue,
   loadToken,
+  loadVideoCookieConsent,
   saveLastResult,
   saveOfflineQueue,
+  saveVideoCookieConsent,
 } from './lib/session';
-import type { CapturePayload, CaptureReport } from './lib/types';
-import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, savingNotice } from './lib/notify';
+import type { CapturePayload, CaptureReport, VideoCapturePayload } from './lib/types';
+import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, offlineQueuedNotice, savingNotice, unpairedNotice } from './lib/notify';
 import type { Notice } from './lib/notify';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
 import { SWEEP_OVERLAY_MESSAGE } from './lib/snapshotSweep';
+import {
+  MENU_SAVE_ARTICLE,
+  MENU_SAVE_IMAGE,
+  MENU_SAVE_VIDEO,
+  installMenus,
+} from './lib/menus';
+import {
+  buildCookieHeader,
+  buildVideoPayload,
+  checkVideoPayloadSize,
+  collectPageVideo,
+  isHttpUrl,
+  platformFromUrl,
+  showVideoCookieConsent,
+} from './lib/video';
+import type { PageVideoInfo } from './lib/video';
 
-const MENU_SAVE_IMAGE = 'fullfold-save-image';
-const MENU_SAVE_ARTICLE = 'fullfold-save-article';
 const OFFLINE_ALARM = 'fullfold-flush-offline';
 const UNSUPPORTED_PAGE_ERROR = '当前页面不支持保存文章（仅支持 http/https 网页）。';
+const VIDEO_SESSION_TTL_MS = 10 * 60 * 1000;
 
 let menuChain: Promise<void> = Promise.resolve();
 
-/** 所有菜单重建都走同一条串行链，避免 removeAll 与创建交错。 */
+/**
+ * 所有菜单重建都走同一条串行链，避免 removeAll 与创建交错。
+ * 视频菜单依赖桌面端能力位：探测不到（未启动 / 旧版）时只注册存图与存文章。
+ */
 function ensureMenus(): Promise<void> {
   menuChain = menuChain
-    .then(
-      () =>
-        new Promise<void>((resolve) => {
-          chrome.contextMenus.removeAll(() => {
-            chrome.contextMenus.create({
-              id: MENU_SAVE_IMAGE,
-              title: '存入 Fullfold（保存图片）',
-              contexts: ['image'],
-            });
-            chrome.contextMenus.create({
-              id: MENU_SAVE_ARTICLE,
-              title: '存入 Fullfold（保存整页文章）',
-              contexts: ['page'],
-            });
-            resolve();
-          });
-        }),
-    )
+    .then(async () => {
+      try {
+        await installMenus(chrome.contextMenus, () => probeBridge());
+      } catch {
+        // 菜单注册失败不影响其它功能；下次 onInstalled / onStartup / 弹窗打开会重试。
+      }
+    })
     .catch(() => undefined);
   return menuChain;
 }
@@ -81,6 +90,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     void handleSaveImage(info.srcUrl, tab);
   } else if (info.menuItemId === MENU_SAVE_ARTICLE) {
     void handleSaveArticle(tab);
+  } else if (info.menuItemId === MENU_SAVE_VIDEO) {
+    void handleSaveVideo(info, tab);
   }
 });
 
@@ -99,6 +110,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
+  if (typeof msg === 'object' && msg !== null && (msg as { type?: string }).type === 'refresh-menus') {
+    void ensureMenus().then(() => sendResponse({ ok: true }));
+    return true;
+  }
   if (typeof msg === 'object' && msg !== null && (msg as { type?: string }).type === 'flush-offline') {
     void flushOfflineQueue().then((res) => sendResponse(res));
     return true;
@@ -158,7 +173,11 @@ export async function flushOfflineQueue(): Promise<{ synced: number; remaining: 
   let synced = 0;
   for (let i = 0; i < queue.length; i += 1) {
     const item = queue[i];
-    const res = await sendCapture(probe.port, token, item.payload);
+    // 视频条目只投递元数据请求；会话转交只在用户已同意时补做（不弹窗打扰）。
+    const res =
+      item.route === 'video'
+        ? await flushVideoItem(probe.port, token, item.payload as VideoCapturePayload)
+        : await sendCapture(probe.port, token, item.payload as CapturePayload);
     if (res.ok) {
       synced += 1;
     } else if (res.code === 'not_running' || res.code === 'network_error') {
@@ -391,6 +410,165 @@ async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
   } catch (error) {
     await failWith(error, tabId, '保存文章失败：');
   }
+}
+
+// ---------- 视频封面登记（M1：只存元数据，视频字节由桌面端手动下载） ----------
+
+/** 右键「存视频」：采集页面 / <video> 元数据 → 桌面端 202 受理 → 必要时转交一次性登录态。 */
+async function handleSaveVideo(
+  info: chrome.contextMenus.OnClickData,
+  tab: chrome.tabs.Tab,
+): Promise<void> {
+  const tabId = tab.id ?? null;
+  try {
+    const pageUrl = tab.url || '';
+    if (!tab.id || !isCapturablePage(pageUrl)) {
+      await failWith(UNSUPPORTED_PAGE_ERROR, null);
+      return;
+    }
+    await showSaving('正在登记视频封面…', tabId);
+    let details: PageVideoInfo | null = null;
+    try {
+      const [injection] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: collectPageVideo,
+      });
+      details = (injection?.result as PageVideoInfo | null) ?? null;
+    } catch {
+      details = null;
+    }
+    // 右键点在 <video> 上时优先用它给的直链；blob:/data: 由 buildVideoPayload 丢弃。
+    const payload = buildVideoPayload({
+      pageUrl,
+      mediaUrl: isHttpUrl(info.srcUrl) ? info.srcUrl : details?.mediaUrl ?? null,
+      poster: details?.poster ?? null,
+      title: tab.title || details?.pageTitle || '',
+      platform: platformFromUrl(pageUrl),
+    });
+    const limitIssue = checkVideoPayloadSize(payload);
+    if (limitIssue) {
+      await failWith(limitIssue, tabId);
+      return;
+    }
+    await deliverVideoPayload(payload, tabId);
+  } catch (error) {
+    await failWith(error, tabId, '保存视频失败：');
+  }
+}
+
+/** 投递视频元数据；桥未开时只把元数据排入现有离线队列。 */
+async function deliverVideoPayload(
+  payload: VideoCapturePayload,
+  tabId: number | null,
+): Promise<void> {
+  const token = await loadToken();
+  if (!token) {
+    const notice = unpairedNotice();
+    await announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+    return;
+  }
+  const probe = await probeBridge();
+  if (!probe.ok) {
+    await queueVideoPayload(payload, tabId);
+    return;
+  }
+  const result = await sendVideoCapture(probe.port, token, payload);
+  if (!result.ok) {
+    if (result.code === 'network_error' || result.code === 'not_running') {
+      await queueVideoPayload(payload, tabId);
+      return;
+    }
+    if (result.code === 'unauthorized') {
+      await clearToken();
+      const notice = unpairedNotice();
+      await announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+      return;
+    }
+    const reason = describeFailure(result.message).message;
+    await announce(captureFailureNotice(reason), reason, false, tabId);
+    return;
+  }
+  // 桌面端判定需要登录态时，才读取并一次性转交当前站点 Cookie（首次弹隐私说明）。
+  let sessionNote = '';
+  if (result.needSession === 'xiaohongshu' && payload.platform === 'xiaohongshu') {
+    const agreed = (await loadVideoCookieConsent()) || (await askVideoCookieConsent(tabId));
+    if (agreed) {
+      const transferred = await transferVideoSession(probe.port, token, payload.page_url, 'xiaohongshu');
+      if (transferred) sessionNote = '，登录状态已一次性转交';
+    } else {
+      sessionNote = '；未转交登录状态，小红书视频可能下载失败';
+    }
+  }
+  await announce(
+    captureSuccessNotice('已存视频封面', `视频可在桌面端手动下载${sessionNote}。`),
+    `已登记视频 ${result.jobId}${sessionNote}`,
+    true,
+    tabId,
+  );
+}
+
+async function queueVideoPayload(payload: VideoCapturePayload, tabId: number | null): Promise<void> {
+  const count = await enqueueOffline(payload, '已存视频封面', 'video');
+  await scheduleOfflineAlarmIfNeeded();
+  const notice = offlineQueuedNotice(count);
+  notice.sub = `${notice.sub} 视频只暂存元数据，打开桌面端后自动登记。`;
+  await announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+}
+
+/** 离线队列里的视频条目：投递元数据；已同意且桌面端要求时补做会话转交。 */
+async function flushVideoItem(
+  port: number,
+  token: string,
+  payload: VideoCapturePayload,
+) {
+  const result = await sendVideoCapture(port, token, payload);
+  if (!result.ok) return result;
+  if (result.needSession === 'xiaohongshu' && payload.platform === 'xiaohongshu') {
+    if (await loadVideoCookieConsent()) {
+      await transferVideoSession(port, token, payload.page_url, 'xiaohongshu');
+    }
+  }
+  return { ok: true as const };
+}
+
+/** 首次使用前弹一次隐私说明；同意后记住（只记布尔值）。 */
+async function askVideoCookieConsent(tabId: number | null): Promise<boolean> {
+  if (tabId === null) return false;
+  try {
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: showVideoCookieConsent,
+    });
+    const agreed = injection?.result === true;
+    if (agreed) await saveVideoCookieConsent();
+    return agreed;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 读取当前站点的 Cookie 并一次性交给桌面端。
+ * `chrome.cookies.getAll({url})` 天然限定在该页面所属站点；Cookie 内容不进日志、不落盘。
+ */
+async function transferVideoSession(
+  port: number,
+  token: string,
+  pageUrl: string,
+  platform: 'xiaohongshu',
+): Promise<boolean> {
+  if (!isHttpUrl(pageUrl)) return false;
+  const cookieApi = chrome.cookies;
+  if (!cookieApi?.getAll) return false;
+  const cookies = await cookieApi.getAll({ url: pageUrl }).catch(() => []);
+  const header = buildCookieHeader(cookies);
+  if (!header) return false;
+  const result = await sendVideoSession(port, token, {
+    platform,
+    cookie_header: header,
+    expires_at: new Date(Date.now() + VIDEO_SESSION_TTL_MS).toISOString(),
+  });
+  return result.ok;
 }
 
 let badgeTimer: ReturnType<typeof setTimeout> | undefined;

@@ -960,6 +960,8 @@ async function refreshBridgeState(): Promise<void> {
   state.port = probe.port;
   state.edition = editionOf(probe.health);
   state.bundledExtension = bundledExtensionOf(probe.health);
+  // 桌面端在线时顺带让后台重建右键菜单：视频菜单依赖 /v1/health 的能力位。
+  void chrome.runtime.sendMessage({ type: 'refresh-menus' }).catch(() => undefined);
 
   if (!state.token) {
     state.conn = 'unpaired';

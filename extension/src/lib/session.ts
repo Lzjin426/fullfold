@@ -1,8 +1,9 @@
-import type { CapturePayload } from './types';
+import type { CapturePayload, VideoCapturePayload } from './types';
 
 const TOKEN_KEY = 'Fullfold.bridgeToken';
 const LAST_RESULT_KEY = 'Fullfold.lastResult';
 const OFFLINE_QUEUE_KEY = 'Fullfold.offlineQueue';
+const VIDEO_CONSENT_KEY = 'Fullfold.videoCookieConsent';
 const MAX_OFFLINE_ITEMS = 20;
 
 export type LastResultKind = 'ok' | 'warn' | 'err' | 'info';
@@ -15,11 +16,16 @@ export interface LastCaptureResult {
   kind?: LastResultKind;
 }
 
+export type OfflineRoute = 'capture' | 'video';
+
 export interface OfflineQueueItem {
   id: string;
   at: number;
   label: string;
-  payload: CapturePayload;
+  /** 视频条目只含元数据（无视频字节）。 */
+  payload: CapturePayload | VideoCapturePayload;
+  /** 投递路由；旧数据缺省按 'capture' 走 `/v1/capture`。 */
+  route?: OfflineRoute;
 }
 
 export async function loadToken(): Promise<string | null> {
@@ -74,19 +80,35 @@ export async function saveOfflineQueue(items: OfflineQueueItem[]): Promise<void>
 /**
  * 桌面端未运行时暂存到本地离线队列。
  * 为避免超出 chrome.storage.local 配额，超大单条会自动剥离过大的 base64 仅保留 URL 兜底。
+ * 视频条目（route='video'）只有元数据，不做剥离。
  */
-export async function enqueueOffline(payload: CapturePayload, label: string): Promise<number> {
+export async function enqueueOffline(
+  payload: CapturePayload | VideoCapturePayload,
+  label: string,
+  route: OfflineRoute = 'capture',
+): Promise<number> {
   const queue = await loadOfflineQueue();
-  const compact = shrinkIfHuge(payload);
+  const compact = route === 'video' ? payload : shrinkIfHuge(payload as CapturePayload);
   queue.push({
     id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     at: Date.now(),
     label,
     payload: compact,
+    ...(route === 'video' ? { route } : {}),
   });
   const trimmed = queue.slice(-MAX_OFFLINE_ITEMS);
   await saveOfflineQueue(trimmed);
   return trimmed.length;
+}
+
+/** 是否已同意「一次性转交小红书登录态」；只记布尔值，不存任何 Cookie。 */
+export async function loadVideoCookieConsent(): Promise<boolean> {
+  const data = await chrome.storage.local.get(VIDEO_CONSENT_KEY).catch(() => ({}));
+  return (data as Record<string, unknown>)[VIDEO_CONSENT_KEY] === true;
+}
+
+export async function saveVideoCookieConsent(): Promise<void> {
+  await chrome.storage.local.set({ [VIDEO_CONSENT_KEY]: true }).catch(() => undefined);
 }
 
 function shrinkIfHuge(payload: CapturePayload): CapturePayload {

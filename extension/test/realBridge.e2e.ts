@@ -19,9 +19,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { checkUrl, fetchStatus, pairBridge, probeBridge, sendCapture } from '../src/lib/bridge';
+import { checkUrl, fetchStatus, pairBridge, probeBridge, sendCapture, sendVideoCapture, sendVideoSession } from '../src/lib/bridge';
 import { deliverCaptureWithReport } from '../src/lib/captureFlow';
 import type { Notice } from '../src/lib/notify';
+import { buildVideoPayload } from '../src/lib/video';
 import {
   buildArticlePayload,
   buildImagesPayload,
@@ -311,7 +312,8 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(probe.ok).toBe(true);
     if (!probe.ok) return;
     expect(probe.health.app).toBe('fullfold');
-    expect(probe.health.protocol).toBe(3);
+    expect(probe.health.protocol).toBe(4);
+    expect(probe.health.capabilities?.video_capture).toBe(true);
     expect(probe.health.library).toBe(bridge.library);
     expect(probe.health.inbox).toBe(0);
 
@@ -658,6 +660,45 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     if (unknown.ok) return;
     expect(unknown.code).toBe('unsupported');
     expect(unknown.httpStatus).toBe(422);
+  });
+});
+
+describe('视频端点（真 Rust 桥，M1 协议 4）', () => {
+  it('视频元数据 → 202 job_id；小红书附带 need_session 触发会话转交', async () => {
+    const payload = buildVideoPayload({
+      pageUrl: 'https://www.xiaohongshu.com/explore/e2e',
+      mediaUrl: 'https://sns-video.example.com/e2e.mp4',
+      poster: 'https://sns-img.example.com/e2e.jpg',
+      title: '真桥视频联调',
+      platform: 'xiaohongshu',
+      capturedAt: new Date('2026-12-12T20:00:00Z'),
+    });
+    const accepted = await sendVideoCapture(bridge.port, token, payload);
+    expect(accepted.ok).toBe(true);
+    if (!accepted.ok) return;
+    expect(accepted.jobId.length).toBeGreaterThan(0);
+    expect(accepted.needSession).toBe('xiaohongshu');
+
+    const rejected = await sendVideoCapture(bridge.port, token, {
+      ...payload,
+      media_url: 'blob:https://www.xiaohongshu.com/e2e',
+    });
+    expect(rejected.ok).toBe(false);
+    if (rejected.ok) return;
+    expect(rejected.httpStatus).toBe(400);
+  });
+
+  it('一次性会话 → 204 不回显；真桥日志不含 Cookie 内容', async () => {
+    const secret = 'web_session=E2E_SECRET_123; a1=E2E_SECRET_456';
+    const result = await sendVideoSession(bridge.port, token, {
+      platform: 'xiaohongshu',
+      cookie_header: secret,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(result.ok).toBe(true);
+    // 真桥只在 stderr 记录平台与字节数；等待子进程输出刷新后断言内容未泄漏。
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(bridge.stderr()).not.toContain('E2E_SECRET');
   });
 });
 

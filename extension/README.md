@@ -4,6 +4,13 @@ Manifest V3 + TypeScript + Vite 的 Chrome/Edge 扩展，配合 Fullfold 桌面�
 （同源协议常量见 `crates/bridge/src/lib.rs`，载荷限额多处同步，以 `scripts/payload_limits.py` 为准）。
 
 - 右键图片「存入 Fullfold」：带页面标题、URL、alt、figure 图注、宽高。
+- 右键「存视频」（协议 4）：秒存**封面 + 元数据**，视频字节由桌面端在用户手动点击下载时获取；
+  载荷只有 `page_url / media_url? / title / poster? / platform / captured_at`，<16KB，
+  `blob:` / `data:` 直链一律丢弃。菜单只在桌面端 `/v1/health` 广播
+  `capabilities.video_capture = true` 时出现（旧桌面端 / 未启动不显示）。
+- 小红书一次性登录态：仅当桌面端对某次视频受理返回 `need_session: "xiaohongshu"` 时，
+  扩展才读取**当前站点**的 Cookie（`cookies` 权限 + 按页面 URL 过滤），首次弹一次隐私说明并记住同意，
+  经 `POST /v1/video/session-cookies` 交给桌面端；桥只在内存转交、不落盘、不回显、不打印内容。
 - 弹窗列出当前页图片：`currentSrc`、`srcset` 最大候选（含 `<picture><source>`）、
   `data-src`/`data-original` 等懒加载属性、`background-image`；打开弹窗时先自动滚一遍
   触发懒加载，再收集；页面批量多选保存上限 50 张，文章/整页快照内联图片上限 500 张。
@@ -13,26 +20,41 @@ Manifest V3 + TypeScript + Vite 的 Chrome/Edge 扩展，配合 Fullfold 桌面�
   收件箱数量；app 未启动、未配对、令牌失效均有明确提示，不静默失败。
 - 本地桥客户端：依次探测 `127.0.0.1` 的 47800–47809（正式版）与 47810–47819
   （开发版 Fullfold Dev，正式版没开时才连），`GET /v1/health` 确认
-  `app: "fullfold"`；其余请求带 `Authorization: Bearer <token>`，调 `/v1/status` 与
-  `/v1/capture`，错误码按契约映射（400/401/409/413/422/500）。请求头附带
+  `app: "fullfold"`；其余请求带 `Authorization: Bearer <token>`，调 `/v1/status`、
+  `/v1/capture`、`/v1/capture/video` 与 `/v1/video/session-cookies`，错误码按契约映射
+  （400/401/409/413/422/503/500）。请求头附带
   `X-Fullfold-Extension: <manifest 版本>` 与 `X-Fullfold-Browser: <浏览器标识>`
   （chrome / edge / firefox / safari / ego …，旧桥按 User-Agent 兜底），桌面端按浏览器
   分别记录版本与最近连接时间，并在设置页与启动时提醒落后于内置版本的浏览器。
   `/v1/health` 的 `extension_version` 是桌面端内置的最新插件版本，弹窗据此提示升级。
 
+## 本地桥协议（v4 摘要）
+
+| 端点 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /v1/health` | 无 | 返回 `protocol: 4`、`capabilities.video_capture`、图库与收件箱；旧桌面端没有 `capabilities` → 扩展不显示存视频菜单 |
+| `POST /v1/pair` | 配对码 | 换 Bearer token |
+| `GET /v1/status` | Bearer | 图库、文件夹、标签 |
+| `GET /v1/check?url=` | Bearer | 是否已保存 |
+| `POST /v1/capture` | Bearer | 图片 / 文章剪藏（既有） |
+| `POST /v1/capture/video` | Bearer | 视频元数据 <16KB → `202 {job_id, need_session?}`；blob/data 直链 400 |
+| `POST /v1/video/session-cookies` | Bearer | 一次性登录态，仅 `xiaohongshu`；成功 `204` 无响应体，只进内存、不回显 |
+
 ## 目录结构
 
 ```
 extension/
-  public/manifest.json   MV3 清单（contextMenus, activeTab, scripting, storage；host 仅 127.0.0.1）
+  public/manifest.json   MV3 清单（contextMenus, activeTab, scripting, storage, cookies；host 仅 127.0.0.1）
   popup.html             弹窗入口
-  src/background.ts      右键菜单、单图捕获、角标反馈
+  src/background.ts      右键菜单、单图捕获、视频封面登记、角标反馈
   src/popup/             弹窗 UI（配对、图片网格、存文章）
-  src/lib/bridge.ts      本地桥客户端（探测 / 配对 / 状态 / 捕获）
+  src/lib/bridge.ts      本地桥客户端（探测 / 配对 / 状态 / 捕获 / 视频）
+  src/lib/menus.ts       右键菜单定义与能力位门控
+  src/lib/video.ts       视频元数据构建、页面采集、一次性登录态隐私弹窗
   src/lib/collect.ts     页面图片收集（作为注入函数在页面执行）
   src/lib/article.ts     Defuddle 文章提取（弹窗内解析页面 HTML）
   src/lib/payload.ts     契约载荷构建与大小/数量预检
-  test/mock-bridge.mjs   本地假桥（可配对、收捕获、打印 payload）
+  test/mock-bridge.mjs   本地假桥（可配对、收捕获/视频、打印 payload）
   test/*.test.ts         自动化测试
 ```
 
@@ -72,11 +94,11 @@ npm run test:real-bridge  # 真 Rust 本地桥 + 真临时图库联调（需要 
 ```bash
 cd extension
 npm run mock-bridge -- --code 123456 --library lib-demo
-# 可选：--port 47800、--no-library
+# 可选：--port 47800、--no-library、--no-video（关闭 video_capture 能力位）
 ```
 
-终端会打印监听端口与配对码。在扩展弹窗输入该配对码，之后存图 / 存文章，
-mock 桥会把收到的 JSON payload 打印在终端。
+终端会打印监听端口与配对码。在扩展弹窗输入该配对码，之后存图 / 存文章 / 存视频，
+mock 桥会把收到的 JSON payload 打印在终端（会话端点只打印平台与字节数，从不打印 Cookie 内容）。
 
 ## 调试
 

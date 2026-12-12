@@ -5,6 +5,9 @@ import type {
   CapturePayload,
   CaptureReport,
   CheckUrlResult,
+  VideoCapturePayload,
+  VideoSessionPayload,
+  VideoSubmitResult,
 } from './types';
 import { detectBrowser } from './browser';
 const HOST = '127.0.0.1';
@@ -32,6 +35,7 @@ export type BridgeErrorCode =
   | 'payload_too_large'
   | 'unsupported'
   | 'bad_request'
+  | 'unavailable'
   | 'server_error';
 
 export interface BridgeFailure {
@@ -55,6 +59,7 @@ const MESSAGES: Record<BridgeErrorCode, string> = {
   payload_too_large: '内容超过大小限制，请减少图片数量或换更短的页面。',
   unsupported: 'Fullfold 不支持这种捕获类型。',
   bad_request: '请求格式有误。',
+  unavailable: '桌面端视频模块尚未就绪，请稍后重试。',
   server_error: 'Fullfold 内部错误，请稍后重试。',
 };
 
@@ -125,6 +130,8 @@ function mapHttpError(status: number, context: 'pair' | 'status' | 'capture'): B
       return bridgeFailure('payload_too_large', 413);
     case 422:
       return bridgeFailure('unsupported', 422);
+    case 503:
+      return bridgeFailure('unavailable', 503);
     default:
       return bridgeFailure('server_error', status);
   }
@@ -278,6 +285,78 @@ export async function sendCapture(
       items: Array.isArray(v.items) ? (v.items as string[]) : [],
     };
     return { ok: true, report };
+  } catch {
+    return bridgeFailure('network_error');
+  }
+}
+
+/**
+ * 视频封面登记（协议 4）：只发元数据，桌面端 202 受理并回 job_id。
+ * `need_session` 非空时表示桌面端下载前需要一次性登录态。
+ */
+export async function sendVideoCapture(
+  port: number,
+  token: string,
+  payload: VideoCapturePayload,
+): Promise<BridgeResult<VideoSubmitResult>> {
+  try {
+    const res = await fetchWithTimeout(
+      urlFor(port, '/v1/capture/video'),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...extensionHeaders(),
+        },
+        body: JSON.stringify(payload),
+      },
+      REQUEST_TIMEOUT_MS,
+    );
+    if (!res.ok) return mapHttpError(res.status, 'capture');
+    const data: unknown = await res.json().catch(() => null);
+    if (typeof data !== 'object' || data === null) {
+      return bridgeFailure('server_error', res.status);
+    }
+    const v = data as Record<string, unknown>;
+    if (typeof v.job_id !== 'string' || v.job_id.length === 0) {
+      return bridgeFailure('server_error', res.status);
+    }
+    return {
+      ok: true,
+      jobId: v.job_id,
+      needSession: typeof v.need_session === 'string' && v.need_session.length > 0 ? v.need_session : null,
+    };
+  } catch {
+    return bridgeFailure('network_error');
+  }
+}
+
+/**
+ * 一次性登录态转交（协议 4）：成功为 204 无响应体，桥不回显任何内容。
+ * 调用方只在「用户已同意 + 桌面端要求 need_session + 平台匹配」时调用。
+ */
+export async function sendVideoSession(
+  port: number,
+  token: string,
+  payload: VideoSessionPayload,
+): Promise<BridgeResult<{ accepted: true }>> {
+  try {
+    const res = await fetchWithTimeout(
+      urlFor(port, '/v1/video/session-cookies'),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...extensionHeaders(),
+        },
+        body: JSON.stringify(payload),
+      },
+      REQUEST_TIMEOUT_MS,
+    );
+    if (!res.ok) return mapHttpError(res.status, 'capture');
+    return { ok: true, accepted: true };
   } catch {
     return bridgeFailure('network_error');
   }

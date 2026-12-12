@@ -2,13 +2,15 @@
 /**
  * Fullfold 本地桥的假实现，用于扩展联调与自动化测试。
  * 协议见 extension/README.md（本地桥 /v1/*）与 crates/bridge/src/http.rs：
- *   GET  /v1/health  （无需鉴权）
+ *   GET  /v1/health  （无需鉴权；协议 4，含 capabilities.video_capture）
  *   POST /v1/pair    {"code":"123456"} -> {"token":"<hex>"}
  *   GET  /v1/status  （Bearer）
  *   POST /v1/capture （Bearer，收到后打印 payload）
+ *   POST /v1/capture/video （Bearer，<16KB 元数据）-> 202 {job_id, need_session?}
+ *   POST /v1/video/session-cookies （Bearer）-> 204；只记平台与字节数，绝不记录内容
  *
  * 用法：
- *   node test/mock-bridge.mjs [--code 123456] [--library lib-demo] [--port 47800] [--no-library]
+ *   node test/mock-bridge.mjs [--code 123456] [--library lib-demo] [--port 47800] [--no-library] [--no-video]
  */
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -19,7 +21,10 @@ const DEFAULT_PORTS = [47800, 47801, 47802, 47803, 47804, 47805, 47806, 47807, 4
 // 必须与真桥 `crates/bridge/src/lib.rs` 的 MAX_BODY_BYTES 及扩展 `src/lib/payload.ts`
 // 的 MAX_BODY_BYTES 一致；`python3 scripts/payload_limits.py` 会拦截漏同步。
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
+// 视频元数据上限：与 `crates/bridge/src/video.rs` 和 `extension/src/lib/video.ts` 一致。
+const MAX_VIDEO_BYTES = 16 * 1024;
 const HANDLED = Symbol('handled');
+const VIDEO_PLATFORMS = new Set(['x', 'weibo', 'xiaohongshu', 'generic']);
 
 function randomCode() {
   return String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
@@ -84,7 +89,7 @@ async function listenOnFirstFreePort(server, ports) {
   throw new Error('47800–47809 端口全部被占用');
 }
 
-async function readJson(req, res) {
+async function readJsonWithSize(req, res) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -95,12 +100,18 @@ async function readJson(req, res) {
     }
     chunks.push(chunk);
   }
+  const raw = Buffer.concat(chunks);
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return { body: JSON.parse(raw.toString('utf8')), size: raw.length };
   } catch {
     sendJson(res, 400, { error: 'bad_json' });
     return HANDLED;
   }
+}
+
+async function readJson(req, res) {
+  const result = await readJsonWithSize(req, res);
+  return result === HANDLED ? HANDLED : result.body;
 }
 
 function tokenFrom(req) {
@@ -114,12 +125,18 @@ export async function startMockBridge(options = {}) {
   const library = Object.prototype.hasOwnProperty.call(options, 'library') ? options.library : 'lib-demo';
   const captures = [];
   const pairRequests = [];
+  /** 视频元数据受理记录（无视频字节、无 Cookie）。 */
+  const videoCaptures = [];
+  /** 会话端点只记 {platform, bytes}：测试据此断言 Cookie 内容没有进入任何存储。 */
+  const sessionRequests = [];
   const tokens = new Set();
   let inbox = typeof options.inbox === 'number' ? options.inbox : 0;
   let itemSeq = 0;
-  const protocol = options.protocol ?? 3;
+  let videoSeq = 0;
+  const protocol = options.protocol ?? 4;
   const edition = options.edition ?? 'release';
   const extensionVersion = options.extensionVersion ?? null;
+  const videoCapture = options.videoCapture ?? true;
 
   function logCapture(record) {
     console.log(`\n[mock] ── 收到捕获 #${captures.length}（kind=${record.kind}） ──`);
@@ -142,6 +159,7 @@ export async function startMockBridge(options = {}) {
         ...(extensionVersion ? { extension_version: extensionVersion } : {}),
         library,
         inbox,
+        capabilities: { video_capture: videoCapture },
       });
     }
 
@@ -159,7 +177,12 @@ export async function startMockBridge(options = {}) {
       return sendJson(res, 401, { error: 'bad_code' });
     }
 
-    if (pathname === '/v1/status' || pathname === '/v1/capture') {
+    if (
+      pathname === '/v1/status' ||
+      pathname === '/v1/capture' ||
+      pathname === '/v1/capture/video' ||
+      pathname === '/v1/video/session-cookies'
+    ) {
       const token = tokenFrom(req);
       if (!token || !tokens.has(token)) {
         return sendJson(res, 401, { error: 'unauthorized' });
@@ -193,6 +216,59 @@ export async function startMockBridge(options = {}) {
       return sendJson(res, 200, { accepted, duplicates: 0, failed: [], items });
     }
 
+    if (req.method === 'POST' && pathname === '/v1/capture/video') {
+      if (library === null) return sendJson(res, 409, { error: 'no_library' });
+      const parsed = await readJsonWithSize(req, res);
+      if (parsed === HANDLED) return;
+      if (parsed.size > MAX_VIDEO_BYTES) {
+        return sendJson(res, 413, { error: 'too_large' });
+      }
+      const body = parsed.body;
+      if (
+        typeof body?.page_url !== 'string' ||
+        !/^https?:\/\//i.test(body.page_url) ||
+        typeof body.title !== 'string' ||
+        typeof body.captured_at !== 'string' ||
+        !VIDEO_PLATFORMS.has(body.platform)
+      ) {
+        return sendJson(res, 400, { error: 'bad_json' });
+      }
+      for (const field of ['media_url', 'poster']) {
+        if (body[field] !== undefined && (typeof body[field] !== 'string' || !/^https?:\/\//i.test(body[field]))) {
+          return sendJson(res, 400, { error: field === 'media_url' ? 'bad_media_url' : 'bad_poster_url' });
+        }
+      }
+      const record = { at: Date.now(), body };
+      videoCaptures.push(record);
+      const job_id = `mock-vjob-${++videoSeq}`;
+      const need_session = body.platform === 'xiaohongshu' ? { need_session: 'xiaohongshu' } : {};
+      console.log(`\n[mock] ── 收到视频元数据 #${videoCaptures.length}（platform=${body.platform}） ──`);
+      console.log(JSON.stringify(body, null, 2));
+      return sendJson(res, 202, { job_id, ...need_session });
+    }
+
+    if (req.method === 'POST' && pathname === '/v1/video/session-cookies') {
+      const parsed = await readJsonWithSize(req, res);
+      if (parsed === HANDLED) return;
+      if (parsed.size > MAX_VIDEO_BYTES) {
+        return sendJson(res, 413, { error: 'too_large' });
+      }
+      const body = parsed.body;
+      if (body?.platform !== 'xiaohongshu') {
+        return sendJson(res, 400, { error: 'unsupported_platform' });
+      }
+      if (typeof body.cookie_header !== 'string' || body.cookie_header.length === 0) {
+        return sendJson(res, 400, { error: 'missing_cookie_header' });
+      }
+      if (/[\r\n\0]/.test(body.cookie_header)) {
+        return sendJson(res, 400, { error: 'bad_cookie_header' });
+      }
+      // 与真桥一致：只记平台与字节数，不保存、不打印 Cookie 内容。
+      sessionRequests.push({ platform: body.platform, bytes: Buffer.byteLength(body.cookie_header) });
+      console.log(`[mock] 收到一次性会话（platform=${body.platform}，${Buffer.byteLength(body.cookie_header)} 字节，不记录内容）`);
+      return sendNoContent(res);
+    }
+
     return sendJson(res, 404, { error: 'not_found' });
   }
 
@@ -214,6 +290,8 @@ export async function startMockBridge(options = {}) {
     code,
     captures,
     pairRequests,
+    videoCaptures,
+    sessionRequests,
     async close() {
       await new Promise((resolve) => {
         server.closeAllConnections?.();
@@ -240,6 +318,7 @@ if (invoked && invoked.toLowerCase() === self.toLowerCase()) {
     code: codeArg,
     ...(libraryArg !== undefined ? { library: libraryArg } : {}),
     ...(extensionVersionArg ? { extensionVersion: extensionVersionArg } : {}),
+    ...(args.includes('--no-video') ? { videoCapture: false } : {}),
   });
   console.log('\n[mock] Fullfold mock bridge 已启动');
   console.log(`[mock] 地址: http://127.0.0.1:${bridge.port}`);
