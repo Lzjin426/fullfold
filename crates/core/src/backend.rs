@@ -1461,10 +1461,8 @@ impl Fullfold {
                     .unwrap_or_else(|| Err("missing_image".to_string()));
                 match outcome {
                     Ok(downloaded) => {
+                        // 透明占位图静默跳过：它不是下载失败，不该出现在「未本地化图」提示里。
                         if downloaded.fully_transparent {
-                            report
-                                .failed
-                                .push((image.url.clone(), "透明占位图，未保存".to_string()));
                             add_capture_dropped_url(&mut dropped_images, source_url, &image.url);
                             continue;
                         }

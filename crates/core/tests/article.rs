@@ -940,15 +940,14 @@ fn fully_transparent_images_are_rejected_from_body_and_cover() {
 
     let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
     assert_eq!(report.accepted, 1);
-    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
-    assert_eq!(report.failed[0].0, placeholder);
-    assert!(report.failed[0].1.contains("透明"), "{}", report.failed[0].1);
+    // 透明占位图静默跳过：不算「未本地化图」失败，避免信息栏出现无意义的提示。
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
 
     let id = report.items[0].clone();
     let item = backend.item(&id).unwrap();
     assert_eq!(item.cover, None, "全透明封面不得占用 cover");
     assert_eq!(item.inline_images.len(), 2, "半透明/白底图正常落库");
-    assert!(item.failed_images.iter().any(|url| url == placeholder));
+    assert!(!item.failed_images.iter().any(|url| url == placeholder));
 
     let dir = dir_of(&library, &id);
     assert!(!dir.join("files/cover.png").is_file(), "透明封面不应写盘");
