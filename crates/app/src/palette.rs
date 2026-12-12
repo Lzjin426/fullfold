@@ -64,6 +64,12 @@ pub struct Palette {
     pub is_dark: bool,
 }
 
+/// 未自定义颜色时的文件夹默认色：石板灰（即色盘最后一项）。
+///
+/// 所有没有自定义颜色的文件夹（含历史库中已有的）统一显示为灰，
+/// 不再按 id 哈希从色盘随机取色；槽位与色盘最后一项保持一致。
+pub const DEFAULT_FOLDER_COLOR: u32 = 0x64748B;
+
 /// 干净明快的文件夹图标色盘（直接上色到文件夹图标本身，不画泥巴色方块底壳）。
 pub const FOLDER_COLORS: [u32; 8] = [
     0xF59E0B, // 暖琥珀（Dieter Rams 风格）
@@ -73,7 +79,7 @@ pub const FOLDER_COLORS: [u32; 8] = [
     0xF43F5E, // 玫瑰红
     0x06B6D4, // 青蓝
     0xEA580C, // 橘橙
-    0x64748B, // 石板灰
+    DEFAULT_FOLDER_COLOR, // 石板灰（默认）
 ];
 
 // ---------- 递进式同心圆角（004） ----------
@@ -444,16 +450,15 @@ fn parse_hex_rgb(hex: &str) -> Option<Hsla> {
     u32::from_str_radix(h, 16).ok().map(c)
 }
 
-/// 文件夹图标颜色：按 id 哈希取明快 8 色盘。
-pub fn folder_color(id: &str) -> Hsla {
-    let mut h: u32 = 0;
-    for b in id.bytes() {
-        h = h.wrapping_mul(131).wrapping_add(b as u32);
-    }
-    c(FOLDER_COLORS[(h as usize) % FOLDER_COLORS.len()])
+/// 文件夹图标颜色：统一默认石板灰。
+///
+/// 历史实现按 id 哈希从 8 色盘取色，会让未自定义颜色的文件夹五颜六色；
+/// 现统一为 `DEFAULT_FOLDER_COLOR`。`id` 参数保留（阅读区等调用点沿用旧签名）。
+pub fn folder_color(_id: &str) -> Hsla {
+    c(DEFAULT_FOLDER_COLOR)
 }
 
-/// 文件夹图标颜色：自定义合法 `#RRGGBB` 优先，否则按 id 哈希回退。
+/// 文件夹图标颜色：自定义合法 `#RRGGBB` 优先，否则回退默认石板灰。
 pub fn folder_tint(custom: Option<&str>, id: &str) -> Hsla {
     custom
         .and_then(parse_hex_rgb)
@@ -473,7 +478,9 @@ mod tests {
     }
 
     mod folder_colors {
-        use super::super::{Hsla, c, folder_color, folder_tint, hex_to_hsla};
+        use super::super::{
+            c, folder_color, folder_tint, hex_to_hsla, Hsla, DEFAULT_FOLDER_COLOR, FOLDER_COLORS,
+        };
 
         fn assert_same(actual: Hsla, expected: Hsla) {
             assert_eq!(
@@ -483,16 +490,28 @@ mod tests {
         }
 
         #[test]
-        fn custom_color_wins_and_falls_back_to_hash() {
+        fn default_folder_color_is_slate_gray() {
+            // 默认灰 = 石板灰 #64748B，且就是色盘最后一项；不同 id 不再哈希取色。
+            assert_eq!(DEFAULT_FOLDER_COLOR, 0x64748B);
+            assert_eq!(FOLDER_COLORS[FOLDER_COLORS.len() - 1], DEFAULT_FOLDER_COLOR);
+            let gray = hex_to_hsla("#64748B");
+            assert_same(folder_color("fld_01"), gray);
+            assert_same(folder_color("fld_02"), gray);
+            assert_same(folder_tint(None, "fld_01"), gray);
+            assert_same(folder_tint(None, "fld_zz"), gray);
+        }
+
+        #[test]
+        fn custom_color_wins_and_invalid_falls_back_to_default_gray() {
             assert_same(
                 folder_tint(Some("#3B82F6"), "fld_01"),
                 hex_to_hsla("#3B82F6"),
             );
             assert_same(
                 folder_tint(Some("not-a-color"), "fld_01"),
-                folder_color("fld_01"),
+                hex_to_hsla("#64748B"),
             );
-            assert_same(folder_tint(None, "fld_01"), folder_color("fld_01"));
+            assert_same(folder_tint(None, "fld_01"), c(DEFAULT_FOLDER_COLOR));
         }
 
         #[test]

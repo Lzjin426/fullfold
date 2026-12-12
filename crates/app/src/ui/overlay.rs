@@ -61,6 +61,37 @@ fn scrim_alphas(has_backdrop: bool, is_dark: bool, alpha: f32) -> (f32, f32) {
     }
 }
 
+/// 「文件夹颜色」左键浮层在右键菜单槽位里的标记名。
+///
+/// 左键点侧栏文件夹图标时，复用 `ContextMenuKind::Folder` 槽位打开一个只含色板的浮层；
+/// 判定靠这个不可见前缀（不会进入任何渲染文本）。Esc、点外关闭与「单键不穿透」
+/// 全部沿用右键菜单的现成机制，浮层状态互斥与状态文件口径也自动一致。
+/// 不用 Window keyed state：`use_keyed_state` 只允许在渲染阶段调用，事件处理器里调用会直接 panic。
+pub(crate) const FOLDER_COLOR_POPOVER_MARKER: &str = "\u{1}folder-color-popover";
+
+/// 构造「只含色板」的文件夹菜单槽位：`anchor` 为图标点击位置，浮层贴其右侧展开，
+/// 越界由 `overlay_pos::clamp_into` 统一收进窗口安全区。
+pub(crate) fn folder_color_popover_menu(
+    id: crate::api::FolderId,
+    anchor: gpui_kit::Point<gpui_kit::Pixels>,
+) -> crate::ContextMenu {
+    crate::ContextMenu {
+        kind: ContextMenuKind::Folder {
+            id,
+            name: FOLDER_COLOR_POPOVER_MARKER.to_string(),
+        },
+        pos: gpui_kit::point(
+            anchor.x + gpui_kit::px(8.0),
+            anchor.y - gpui_kit::px(32.0),
+        ),
+    }
+}
+
+/// 打开中的文件夹菜单是否应渲染成只含色板的浮层。
+pub(crate) fn is_folder_color_popover_name(name: &str) -> bool {
+    name == FOLDER_COLOR_POPOVER_MARKER
+}
+
 impl AppView {
     // ---------- 高清空格大图预览 ----------
 
@@ -1280,91 +1311,7 @@ impl AppView {
                         panel.push(item, menu_metrics::ROW_H);
                     }
                     MenuEntry::FolderColor => {
-                        let current = self
-                            .folders
-                            .iter()
-                            .find(|f| f.id == id)
-                            .and_then(|f| f.color.clone());
-                        // 标题行右侧放「恢复默认」，把整行宽度留给下方 8 个色块。
-                        let reset_key = "ctx:f:color:default";
-                        let reset_hover = self.hover_value(reset_key);
-                        let id_reset = id.clone();
-                        panel.push(
-                            h_flex()
-                                .flex_shrink_0()
-                                .h(px(menu_metrics::SECTION_H))
-                                .px(px(menu_metrics::ROW_PAD_X))
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(menu_metrics::SECTION_FONT))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.text_tertiary)
-                                        .child("文件夹颜色"),
-                                )
-                                .child(
-                                    div()
-                                        .id(reset_key)
-                                        .text_size(px(11.))
-                                        .text_color(mix(p.text_tertiary, p.text, reset_hover))
-                                        .when(current.is_none(), |d| d.text_color(p.text))
-                                        .cursor_pointer()
-                                        .child("恢复默认")
-                                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                            this.set_hover_target(
-                                                "ctx:f:color:default",
-                                                if *h { 1. } else { 0. },
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.apply_folder_color(id_reset.clone(), None, cx);
-                                        })),
-                                ),
-                            menu_metrics::SECTION_H,
-                        );
-                        let mut swatches = h_flex()
-                            .flex_shrink_0()
-                            .h(px(menu_metrics::ROW_H))
-                            .px(px(menu_metrics::ROW_PAD_X))
-                            .gap(px(4.))
-                            .items_center();
-                        for hex in FOLDER_COLORS {
-                            let value = format!("#{hex:06X}");
-                            let active = current.as_deref() == Some(value.as_str());
-                            let value_click = value.clone();
-                            let id_click = id.clone();
-                            swatches = swatches.child(
-                                div()
-                                    .id(format!("ctx:f:color:{value}"))
-                                    .w(px(16.))
-                                    .h(px(16.))
-                                    .flex_shrink_0()
-                                    .rounded(px(8.))
-                                    .bg(hex_to_hsla(&value))
-                                    .border_2()
-                                    .border_color(if active {
-                                        p.text
-                                    } else {
-                                        alpha_mul(p.text, 0.0)
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|s| s.border_color(p.text_secondary))
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.apply_folder_color(
-                                                id_click.clone(),
-                                                Some(value_click.clone()),
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            );
-                        }
-                        panel.push(swatches, menu_metrics::ROW_H);
+                        self.push_folder_color_section(&mut *panel, &id, cx);
                     }
                     MenuEntry::DeleteFolder => {
                         let id_del = id.clone();
@@ -1411,6 +1358,106 @@ impl AppView {
         cx.notify();
     }
 
+    /// 「文件夹颜色」区块：标题行（含「恢复默认」）+ 8 色色板。
+    ///
+    /// 右键菜单的 `MenuEntry::FolderColor` 与左键图标色板浮层共用同一套 UI；
+    /// 选中后经 `apply_folder_color` 落盘，若浮层正开着则选色后立即收起。
+    fn push_folder_color_section(
+        &mut self,
+        panel: &mut MenuPanel,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let p = self.palette;
+        let current = self
+            .folders
+            .iter()
+            .find(|f| f.id == id)
+            .and_then(|f| f.color.clone());
+        // 标题行右侧放「恢复默认」，把整行宽度留给下方 8 个色块。
+        let reset_key = "ctx:f:color:default";
+        let reset_hover = self.hover_value(reset_key);
+        let id_reset = id.to_string();
+        panel.push(
+            h_flex()
+                .flex_shrink_0()
+                .h(px(menu_metrics::SECTION_H))
+                .px(px(menu_metrics::ROW_PAD_X))
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(menu_metrics::SECTION_FONT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_tertiary)
+                        .child("文件夹颜色"),
+                )
+                .child(
+                    div()
+                        .id(reset_key)
+                        .text_size(px(11.))
+                        .text_color(mix(p.text_tertiary, p.text, reset_hover))
+                        .when(current.is_none(), |d| d.text_color(p.text))
+                        .cursor_pointer()
+                        .child("恢复默认")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target(
+                                "ctx:f:color:default",
+                                if *h { 1. } else { 0. },
+                            );
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.apply_folder_color(id_reset.clone(), None, cx);
+                        })),
+                ),
+            menu_metrics::SECTION_H,
+        );
+        let mut swatches = h_flex()
+            .flex_shrink_0()
+            .h(px(menu_metrics::ROW_H))
+            .px(px(menu_metrics::ROW_PAD_X))
+            .gap(px(4.))
+            .items_center();
+        for hex in FOLDER_COLORS {
+            let value = format!("#{hex:06X}");
+            let active = current.as_deref() == Some(value.as_str());
+            let value_click = value.clone();
+            let id_click = id.to_string();
+            swatches = swatches.child(
+                div()
+                    .id(format!("ctx:f:color:{value}"))
+                    .w(px(16.))
+                    .h(px(16.))
+                    .flex_shrink_0()
+                    .rounded(px(8.))
+                    .bg(hex_to_hsla(&value))
+                    .border_2()
+                    .border_color(if active {
+                        p.text
+                    } else {
+                        alpha_mul(p.text, 0.0)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(p.text_secondary))
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.apply_folder_color(
+                                id_click.clone(),
+                                Some(value_click.clone()),
+                                cx,
+                            );
+                        },
+                    )),
+            );
+        }
+        panel.push(swatches, menu_metrics::ROW_H);
+    }
+
+    // ---------- 文件夹颜色左键浮层 ----------
+
     pub fn render_context_menu(
         &mut self,
         _window: &mut Window,
@@ -1425,7 +1472,12 @@ impl AppView {
                 self.build_item_context_menu(&mut menu, primary_id, cx);
             }
             ContextMenuKind::Folder { id, name } => {
-                self.build_folder_context_menu(&mut menu, id, name, cx);
+                if is_folder_color_popover_name(&name) {
+                    // 左键图标色板浮层：只有色板区块；锚点已在打开时贴到图标右侧。
+                    self.push_folder_color_section(&mut menu, &id, cx);
+                } else {
+                    self.build_folder_context_menu(&mut menu, id, name, cx);
+                }
             }
             ContextMenuKind::Tag(name) => {
                 for block in tag_menu_plan() {
@@ -2031,7 +2083,11 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{copyable_source_url, quicklook_card_rect, scrim_alphas};
+    use super::{
+        copyable_source_url, folder_color_popover_menu, is_folder_color_popover_name,
+        quicklook_card_rect, scrim_alphas,
+    };
+    use gpui_kit::{point, px};
 
     #[::core::prelude::v1::test]
     fn quicklook_card_is_centered_and_inside_safe_margins() {
@@ -2069,4 +2125,28 @@ mod tests {
         assert_eq!(outer, 0.50);
         assert_eq!(inner, 0.0);
     }
+
+    #[::core::prelude::v1::test]
+    fn folder_color_popover_menu_is_marked_and_anchored_next_to_icon() {
+        // 左键图标入口复用右键菜单槽位：kind 保持 Folder，但 name 是专用标记。
+        let anchor = point(px(40.0), px(300.0));
+        let menu = folder_color_popover_menu("fld_a".to_string(), anchor);
+        match &menu.kind {
+            crate::ContextMenuKind::Folder { id, name } => {
+                assert_eq!(id, "fld_a");
+                assert!(
+                    is_folder_color_popover_name(name),
+                    "左键入口必须带色板浮层标记：{name:?}"
+                );
+            }
+            _ => panic!("色板浮层必须复用 Folder 槽位"),
+        }
+        // 锚点 = 图标右侧 8px、纵向以图标为中线的面板左上角（越界由 clamp_into 收口）。
+        assert_eq!(menu.pos.x.as_f32(), 48.0);
+        assert_eq!(menu.pos.y.as_f32(), 268.0);
+        // 普通右键菜单不受影响。
+        assert!(!is_folder_color_popover_name("alpha"));
+        assert!(!is_folder_color_popover_name("文件夹颜色"));
+    }
+
 }
