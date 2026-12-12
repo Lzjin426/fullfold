@@ -9,7 +9,11 @@
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import type { ZhihuContent } from './zhihu';
-import { MAX_ZHIHU_ANSWERS, hydrateZhihuImages } from './zhihu';
+import {
+  MAX_ZHIHU_ANSWERS,
+  hydrateZhihuImages,
+  renderPendingZhihuFormulasAsImages,
+} from './zhihu';
 import {
   SOCIAL_SNAPSHOT_FALLBACK_CSS,
   absolutizeSnapshotLinks,
@@ -62,6 +66,8 @@ const ZHIHU_SNAPSHOT_EXTRA_CSS = `
 /** 回答主体的清洗 + 图片绝对化：与正文 markdown 共用同一套规则。 */
 function fixBlock(clone: Element, base: string): void {
   removeSnapshotNodes(clone, ZHIHU_SNAPSHOT_NOISE);
+  // MathJax 未及时渲染的公式先改回 equation 渲染图，离线快照不露裸 TeX。
+  renderPendingZhihuFormulasAsImages(clone);
   hydrateZhihuImages(clone, base);
   absolutizeSnapshotLinks(clone, base);
 }

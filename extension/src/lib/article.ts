@@ -587,8 +587,9 @@ export async function extractArticleFromLiveDocumentAsync(
     }
     // 知乎公式由 MathJax 进入视口后才渲染成内联 SVG：有未渲染公式时先扫一遍，
     // 快照里才不会留下裸 TeX 文本（math-holder 是公式的纯文本兜底）。
+    // 公式密集的长文给更长的扫页预算；个别仍未渲染的由快照兜底改回 equation 渲染图。
     if (siteAdapter.id === 'zhihu' && hasPendingZhihuMath(liveDoc)) {
-      await warmPageForSnapshot(liveDoc, win);
+      await warmPageForSnapshot(liveDoc, win, { maxDurationMs: 6000, settleMs: 120 });
     }
     return siteAdapter.extractArticle(
       liveDoc,

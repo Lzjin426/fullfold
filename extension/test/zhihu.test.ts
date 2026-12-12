@@ -7,6 +7,7 @@ import {
   isZhihuDisplayFormula,
   isZhihuFormulaImage,
   parseZhihuContent,
+  renderPendingZhihuFormulasAsImages,
   replaceZhihuFormulasWithTokens,
   upgradeZhihuImageUrl,
   zhihuFormulaLatex,
@@ -230,20 +231,46 @@ describe('知乎公式定界（现网 span.ztext-math）', () => {
     // html 兜底同样回填定界，而不是占位符
     expect(result.article.html).toContain('$\\omega_\\gamma');
     expect(result.article.html).not.toContain('FFMATH');
-    // 公式不是图片，不进下载清单
-    expect(result.article.inlineImages.length).toBe(0);
+    // 公式不作为正文图片下载：只保留快照兜底要用的 equation 渲染图（此处仅未渲染的行内公式一条）
+    expect(result.article.markdown).not.toContain('https://www.zhihu.com/equation?tex=');
+    expect(result.article.inlineImages).toEqual([
+      `https://www.zhihu.com/equation?tex=${encodeURIComponent(INLINE_TEX)}`,
+    ]);
   });
 
-  it('网页快照：保留原公式 DOM（ztext-math / MathJax SVG），不做 LaTeX 转换', async () => {
+  it('网页快照：渲染好的公式保留 MathJax SVG，未渲染的改回 equation 渲染图进下载清单', async () => {
     document.body.innerHTML = newMarkupFixture();
     const result = await zhihuSiteAdapter.extractArticle(document, window, COLUMN_URL, {});
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const snap = result.article.snapshotHtml ?? '';
-    expect(snap).toContain('ztext-math');
+    // 已渲染的块级公式：SVG 原样进快照
     expect(snap).toContain('MathJax_SVG');
+    expect(snap).toContain('ztext-math');
+    // 未渲染的行内公式：改回 equation 渲染图，离线可下载显示
+    const fallbackUrl = `https://www.zhihu.com/equation?tex=${encodeURIComponent(INLINE_TEX)}`;
+    expect(snap).toContain(fallbackUrl.replace(/&/g, '&amp;'));
+    expect(result.article.inlineImages).toContain(fallbackUrl);
+    // 快照不做 LaTeX 文本转换
     expect(snap).not.toContain('FFMATH');
     expect(snap).not.toContain(`$${INLINE_TEX}$`);
+  });
+
+  it('renderPendingZhihuFormulasAsImages 只替换未渲染公式，渲染好的保持原样', () => {
+    const holder = document.createElement('div');
+    holder.innerHTML = newMarkupFixture();
+    const converted = renderPendingZhihuFormulasAsImages(holder);
+    expect(converted).toBe(1);
+    const spans = Array.from(holder.querySelectorAll('span.ztext-math'));
+    const pendingImg = spans[0]!.querySelector('img');
+    expect(pendingImg?.getAttribute('src')).toBe(
+      `https://www.zhihu.com/equation?tex=${encodeURIComponent(INLINE_TEX)}`,
+    );
+    // 明文 TeX 兜底节点被整体清掉，不会在离线快照里露出来
+    expect(spans[0]!.textContent).toBe('');
+    // 已渲染的块级公式不动
+    expect(spans[1]!.querySelector('.MathJax_SVG')).not.toBeNull();
+    expect(spans[1]!.querySelector('img')).toBeNull();
   });
 
   it('公式节点提取与模式判定：data-tex 优先、旧式 equation?tex= 解码、display 启发', () => {

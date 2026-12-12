@@ -334,6 +334,31 @@ export function hasPendingZhihuMath(doc: Document): boolean {
   );
 }
 
+/**
+ * 快照兜底：MathJax 尚未渲染的公式（后台标签页 rAF 冻结、扫页超时）改回
+ * `equation?tex=` 渲染图，随快照一起下载、离线可看；已渲染的 SVG 原样保留。
+ * 必须在 `hydrateZhihuImages` 之前调用，新插入的 img 才会进下载清单。
+ */
+export function renderPendingZhihuFormulasAsImages(root: Element): number {
+  let converted = 0;
+  for (const span of Array.from(root.querySelectorAll('span.ztext-math'))) {
+    if (span.querySelector('.MathJax_SVG')) continue;
+    const latex = zhihuFormulaLatex(span);
+    if (!latex) continue;
+    const doc = span.ownerDocument ?? document;
+    const img = doc.createElement('img');
+    img.setAttribute('class', 'eeimg');
+    img.setAttribute('eeimg', '1');
+    img.setAttribute('alt', '');
+    img.setAttribute('src', `https://www.zhihu.com/equation?tex=${encodeURIComponent(latex)}`);
+    // 保留外层 span 的 data-eeimg：块级公式的居中/独占样式挂在它身上。
+    while (span.firstChild) span.removeChild(span.firstChild);
+    span.appendChild(img);
+    converted += 1;
+  }
+  return converted;
+}
+
 /** `发布于 2024-05-01 12:00` / `编辑于 2024 年 5 月 1 日` → `YYYY-MM-DD`。 */
 export function zhihuDate(raw: string): string | null {
   const match = raw.match(/(\d{4})\s*(?:[-/.年])\s*(\d{1,2})\s*(?:[-/.月])\s*(\d{1,2})/);
