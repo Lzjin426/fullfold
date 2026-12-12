@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { prepareLiveDocumentClone } from '../src/lib/article';
+import {
+  extractArticleFromLiveDocument,
+  prepareLiveDocument,
+  prepareLiveDocumentClone,
+} from '../src/lib/article';
 import {
   BG_IMAGE_MEDIA_MIN_AREA,
   BG_IMAGE_MIN_AREA,
@@ -12,6 +16,25 @@ import {
 const PAGE_URL = 'https://www.kimi.com/code';
 // 真实缺陷样本：kimi 首屏主视觉挂在 div 上的背景图
 const KIMI_HERO_URL = 'https://statics.moonshot.cn/kimi-web/assets/desktop-marble-D4w90rXh.jpg';
+const KIMI_TEXT =
+  'Kimi Code 是面向开发者的智能编程伙伴，支持在你的终端与编辑器里完成代码理解、补全、重构与调试。';
+
+/** Defuddle 需要的正文长度：两段长文足以稳定命中 article 内容区。 */
+function articleHtml(extra = ''): string {
+  return `<article>
+    <h1>Kimi Code</h1>
+    <p>${KIMI_TEXT.repeat(10)}</p>
+    <p>${KIMI_TEXT.repeat(10)}</p>
+    ${extra}
+  </article>`;
+}
+
+function extractLive() {
+  const result = extractArticleFromLiveDocument(document, window);
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(result.error);
+  return result.article;
+}
 
 function candidate(overrides: Partial<BgImageCandidate> = {}): BgImageCandidate {
   return {
@@ -303,5 +326,135 @@ describe('prepareLiveDocumentClone：背景图提升为 <img>（前置插入）'
 
     expect(clone.querySelectorAll('img').length).toBe(0);
     expect(clone.querySelector('#hero')).toBeNull();
+  });
+});
+
+describe('封面同款与共用纹理过滤', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  it('与 og:image 相同的背景封面不提升（计划卡片纹理不与封面同图）', () => {
+    const coverUrl = 'https://statics.moonshot.cn/kimi-web/assets/cover.png';
+    document.head.innerHTML = `<title>Kimi Code</title><meta property="og:image" content="${coverUrl}">`;
+    document.body.innerHTML =
+      articleHtml() +
+      [1, 2, 3, 4]
+        .map(
+          (i) =>
+            `<div id="card-${i}" style="background-image: url('${coverUrl}'); background-size: cover"></div>`,
+        )
+        .join('');
+    for (let i = 1; i <= 4; i += 1) {
+      stubRect(document.getElementById(`card-${i}`)!, 400, 240);
+    }
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.bgImages).toHaveLength(4);
+    expect(prepared.bgImages.every((candidate) => !candidate.inserted)).toBe(true);
+    expect(prepared.doc.querySelectorAll('img').length).toBe(0);
+
+    const article = extractLive();
+    expect(article.markdown).not.toMatch(/!\[[^\]]*\]\(/);
+    expect(article.html).not.toContain('<img');
+  });
+
+  it('twitter:image 封面同样过滤', () => {
+    const coverUrl = 'https://cdn.example.com/cover.jpg';
+    document.head.innerHTML = `<meta name="twitter:image" content="${coverUrl}">`;
+    document.body.innerHTML =
+      articleHtml() +
+      `<div id="hero" style="background-image: url('${coverUrl}'); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.bgImages).toHaveLength(1);
+    expect(prepared.bgImages[0].inserted).toBe(false);
+    expect(prepared.doc.querySelectorAll('img').length).toBe(0);
+  });
+
+  it('4 个兄弟容器共用非封面纹理时全部不提升', () => {
+    const textureUrl = 'https://statics.moonshot.cn/kimi-web/assets/card-texture.png';
+    document.body.innerHTML =
+      articleHtml() +
+      [1, 2, 3, 4]
+        .map(
+          (i) =>
+            `<div id="card-${i}" style="background-image: url('${textureUrl}'); background-size: cover"></div>`,
+        )
+        .join('');
+    for (let i = 1; i <= 4; i += 1) {
+      stubRect(document.getElementById(`card-${i}`)!, 400, 240);
+    }
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.bgImages).toHaveLength(4);
+    expect(prepared.bgImages.every((candidate) => !candidate.inserted)).toBe(true);
+    expect(prepared.doc.querySelectorAll('img').length).toBe(0);
+
+    const article = extractLive();
+    expect(article.markdown).not.toMatch(/!\[[^\]]*\]\(/);
+  });
+
+  it('同一 URL 只出现 1 个容器时照常提升', () => {
+    const textureUrl = 'https://statics.moonshot.cn/kimi-web/assets/hero-texture.png';
+    document.body.innerHTML =
+      articleHtml() +
+      `<div id="hero" style="background-image: url('${textureUrl}'); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const prepared = prepareLiveDocument(document, window, PAGE_URL);
+    expect(prepared.bgImages).toHaveLength(1);
+    expect(prepared.bgImages[0].inserted).toBe(true);
+    expect(prepared.doc.querySelectorAll('img').length).toBe(1);
+  });
+});
+
+describe('无图文章补页首主视觉', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  it('kimi 形态：正文无图时把正文区外的大背景图补到页首，且只出现一次', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `${articleHtml()}
+      <div class="desktop-view" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const article = extractLive();
+    expect(article.markdown.startsWith(`![](${KIMI_HERO_URL})`)).toBe(true);
+    expect(article.markdown.split(KIMI_HERO_URL).length - 1).toBe(1);
+    expect(article.markdown).toContain('Kimi Code 是面向开发者的智能编程伙伴');
+    expect(article.html).toContain(`src="${KIMI_HERO_URL}"`);
+    expect(article.html).toContain('width="1000"');
+    expect(article.html).toContain('height="535"');
+    expect(article.inlineImages).toContain(KIMI_HERO_URL);
+  });
+
+  it('文章本身已有 <img> 时不再补页首主视觉', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `${articleHtml('<p><img src="/inline.jpg" width="800" height="600" alt="正文图"></p>')}
+      <div class="desktop-view" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const article = extractLive();
+    expect(article.markdown).toMatch(/!\[[^\]]*\]\(.*inline\.jpg/);
+    expect(article.markdown).not.toContain(KIMI_HERO_URL);
+    expect(article.html).not.toContain(KIMI_HERO_URL);
+  });
+
+  it('最大候选面积低于 200_000 时不补', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `${articleHtml()}
+      <div class="desktop-view" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>`;
+    // 500 × 380 = 190000，超过背景图提升门槛但不足页首主视觉门槛
+    stubRect(document.getElementById('hero')!, 500, 380);
+
+    const article = extractLive();
+    expect(article.markdown).not.toMatch(/!\[[^\]]*\]\(/);
+    expect(article.html).not.toContain('<img');
+    // 快照链路仍会把页面背景图收进下载清单，这里只断言正文没有被补图。
   });
 });

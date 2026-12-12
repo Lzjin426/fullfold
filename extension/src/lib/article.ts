@@ -19,7 +19,9 @@ import {
   BG_IMAGE_MEDIA_SELECTOR,
   BG_IMAGE_SKIP_SELECTOR,
   BG_IMAGE_URL_RE,
+  pickHeroBackgroundImage,
   pickPromotableBackgroundImage,
+  type BgImagePromotion,
 } from './bgImage';
 import { LIVE_SVG_INDEX_ATTR, rasterizeInlineSvgs, type SvgRasterizer } from './inlineSvg';
 import { upgradeImageUrl } from './imageFetch';
@@ -140,9 +142,25 @@ export function prepareLiveDocumentClone(
   win: Window,
   pageUrl: string,
 ): Document {
+  return prepareLiveDocument(liveDoc, win, pageUrl).doc;
+}
+
+/** 预处理结果：克隆文档 + 背景图候选（含尺寸与是否已插入），供 Defuddle 后补页首主视觉。 */
+export interface PreparedLiveDocument {
+  doc: Document;
+  bgImages: BgImagePromotion[];
+}
+
+/** 同 `prepareLiveDocumentClone`，但额外带出背景图候选，供无图文章补页首主视觉。 */
+export function prepareLiveDocument(
+  liveDoc: Document,
+  win: Window,
+  pageUrl: string,
+): PreparedLiveDocument {
   const cloneDoc = liveDoc.cloneNode(true) as Document;
   const origBody = liveDoc.body;
   const cloneBody = cloneDoc.body;
+  const bgImages: BgImagePromotion[] = [];
 
   if (origBody && cloneBody) {
     const origEls = Array.from(origBody.querySelectorAll('*'));
@@ -201,12 +219,14 @@ export function prepareLiveDocumentClone(
           pageUrl,
         });
         if (bgUrl && rect) {
-          bgInsertions.push({
-            anchor: cloneEl,
+          const promotion: BgImagePromotion = {
             url: bgUrl,
             width: Math.round(rect.width),
             height: Math.round(rect.height),
-          });
+            inserted: false,
+          };
+          bgImages.push(promotion);
+          bgInsertions.push({ anchor: cloneEl, image: promotion });
         }
       }
 
@@ -228,22 +248,28 @@ export function prepareLiveDocumentClone(
       hiddenEls[i].remove();
     }
 
-    // 6. 统一插入背景图 <img>：一律前置插入，保留容器内的文字/链接语义；
-    //    隐藏移除后已脱离克隆树的候选作废，且不重复正文里已有的同源 <img>。
+    // 6. 统一插入背景图 <img>：一律前置插入，保留容器内的文字/链接语义。
+    //    隐藏移除后已脱离克隆树的候选作废；与页面封面同款或 ≥3 个容器共用的纹理不插入，
+    //    避免计划卡片底纹被当成正文图重复灌入。
     if (bgInsertions.length > 0) {
+      const coverUrls = collectCoverImageUrls(liveDoc, pageUrl);
+      const sharedTextureUrls = sharedBackgroundUrls(bgImages);
       const existingImgSrcs = new Set<string>();
       for (const img of Array.from(cloneBody.querySelectorAll('img'))) {
         const src = (img.getAttribute('src') ?? '').trim();
         if (src) existingImgSrcs.add(src);
       }
       for (const insertion of bgInsertions) {
-        if (!insertion.anchor.isConnected || existingImgSrcs.has(insertion.url)) continue;
+        const { anchor, image } = insertion;
+        if (!anchor.isConnected || existingImgSrcs.has(image.url)) continue;
+        if (coverUrls.has(image.url) || sharedTextureUrls.has(image.url)) continue;
         const img = cloneDoc.createElement('img');
-        img.setAttribute('src', insertion.url);
-        img.setAttribute('width', String(insertion.width));
-        img.setAttribute('height', String(insertion.height));
+        img.setAttribute('src', image.url);
+        img.setAttribute('width', String(image.width));
+        img.setAttribute('height', String(image.height));
         img.setAttribute('alt', '');
-        insertion.anchor.before(img);
+        anchor.before(img);
+        image.inserted = true;
       }
     }
   }
@@ -260,15 +286,37 @@ export function prepareLiveDocumentClone(
     // 某些环境不允许覆盖只读属性，静默跳过即可
   }
 
-  return cloneDoc;
+  return { doc: cloneDoc, bgImages };
 }
 
 interface BgImageInsertion {
   /** 克隆树里的背景图容器；插入到它之前 */
   anchor: Element;
-  url: string;
-  width: number;
-  height: number;
+  image: BgImagePromotion;
+}
+
+/** 页面封面候选（og:image / twitter:image），按页面地址绝对化后与背景图候选比对。 */
+function collectCoverImageUrls(doc: Document, pageUrl: string): Set<string> {
+  const urls = new Set<string>();
+  const metas = doc.querySelectorAll('meta[property="og:image"], meta[name="twitter:image"]');
+  for (const meta of Array.from(metas)) {
+    const absolute = absolutize(meta.getAttribute('content'), pageUrl);
+    if (absolute) urls.add(upgradeImageUrl(absolute));
+  }
+  return urls;
+}
+
+/** 同一 URL 出现在 ≥3 个候选容器时视为共用纹理；1–2 个容器保留（正文 hero 常只出现一次）。 */
+function sharedBackgroundUrls(candidates: readonly BgImagePromotion[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const candidate of candidates) {
+    counts.set(candidate.url, (counts.get(candidate.url) ?? 0) + 1);
+  }
+  const shared = new Set<string>();
+  for (const [url, count] of counts) {
+    if (count >= 3) shared.add(url);
+  }
+  return shared;
 }
 
 /**
@@ -496,13 +544,13 @@ export async function extractArticleFromLiveDocumentAsync(
       return { ok: false, error: `不支持的内容类型：${contentType}` };
     }
     await warmPageForSnapshot(liveDoc, win);
-    const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl);
+    const prepared = prepareLiveDocument(liveDoc, win, pageUrl);
     // 内联 <svg> 在 Defuddle 前用 canvas 栅格化成 PNG <img>，
     // 纯净阅读（Markdown → 本地图片）才能看到矢量插图；快照仍保留原始 SVG。
     let replacements: ReadonlyMap<string, string> | undefined;
     try {
       const stats = await rasterizeInlineSvgs(
-        preparedDoc,
+        prepared.doc,
         liveDoc,
         options.rasterizeSvg,
       );
@@ -519,10 +567,11 @@ export async function extractArticleFromLiveDocumentAsync(
     try {
       return extractFromPreparedDocument(
         liveDoc,
-        preparedDoc,
+        prepared.doc,
         pageUrl,
         liveDoc.title || '',
         replacements,
+        prepared.bgImages,
       );
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -866,8 +915,15 @@ export function extractArticleFromLiveDocument(
       return { ok: false, error: xEmptyStateMessage(liveDoc, pageUrl) };
     }
 
-    const preparedDoc = prepareLiveDocumentClone(liveDoc, win, pageUrl);
-    return extractFromPreparedDocument(liveDoc, preparedDoc, pageUrl, pageTitle);
+    const prepared = prepareLiveDocument(liveDoc, win, pageUrl);
+    return extractFromPreparedDocument(
+      liveDoc,
+      prepared.doc,
+      pageUrl,
+      pageTitle,
+      undefined,
+      prepared.bgImages,
+    );
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { ok: false, error: `正文提取失败：${detail}` };
@@ -881,8 +937,9 @@ function extractFromPreparedDocument(
   pageUrl: string,
   pageTitle: string,
   replacements?: ReadonlyMap<string, string>,
+  bgImages?: readonly BgImagePromotion[],
 ): ArticleExtraction {
-  const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements);
+  const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements, bgImages);
   if (result.ok) attachSnapshot(result.article, liveDoc, pageUrl);
   return result;
 }
@@ -975,6 +1032,7 @@ function runDefuddleOnDocument(
   pageUrl: string,
   pageTitle: string,
   replacements?: ReadonlyMap<string, string>,
+  bgImages?: readonly BgImagePromotion[],
 ): ArticleExtraction {
   // 在 Defuddle 之前解析文档基准 URL 并采集 <main> 内紧跟主 </article> 的文末相关推荐/延伸阅读块，
   // 避免 Defuddle 只保留 <article> 时遗漏 “You might also enjoy / 您可能也会喜欢” 等延伸阅读列表。
@@ -1019,8 +1077,26 @@ function runDefuddleOnDocument(
     wordCount += countTextWords(rendered.text);
   }
 
+  // 无图文章补页首主视觉：Defuddle 只保留正文区，正文区外的大背景图（如 kimi 首屏横幅）
+  // 会随容器一起丢失；此时把渲染面积最大且达标的已提升背景图前置补进正文。
+  let heroImage: BgImagePromotion | null = null;
+  if (bgImages && bgImages.length > 0) {
+    const hasContentImage = /<img\b/i.test(html) || /!\[[^\]]*\]\(/.test(markdown);
+    if (!hasContentImage) {
+      heroImage = pickHeroBackgroundImage(bgImages, `${html}\n${markdown}`);
+      if (heroImage) {
+        html = `<p><img src="${escapeHtml(heroImage.url)}" width="${heroImage.width}" height="${heroImage.height}" alt=""></p>\n${html}`;
+        markdown = `![](${heroImage.url})\n\n${markdown}`;
+      }
+    }
+  }
+
   const inlineImages = extractInlineImages(html, pageUrl);
-  const cover = absolutize(result.image, pageUrl) ?? inlineImages[0] ?? null;
+  if (heroImage && !inlineImages.includes(heroImage.url)) {
+    inlineImages.push(heroImage.url);
+  }
+  const cover =
+    absolutize(result.image, pageUrl) ?? heroImage?.url ?? inlineImages[0] ?? null;
 
   return {
     ok: true,
