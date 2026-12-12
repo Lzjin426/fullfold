@@ -14,6 +14,7 @@ use crate::fake::{fmt_datetime_cn, fmt_num, fmt_size};
 use crate::motion::Spring;
 use crate::palette::{alpha_mul, hex_to_hsla, mix, transparent};
 use crate::ui::menu::list_natural_height;
+use crate::ui::metrics;
 use crate::ui::widgets::*;
 use crate::{AppView, DialogKind, DialogState, EditField, EditInput, Editing, NavSel};
 use gpui_kit::assets::IconName;
@@ -34,8 +35,8 @@ pub(crate) fn show_inspector_preview(mode: Option<crate::PreviewMode>) -> bool {
     mode != Some(crate::PreviewMode::Detail)
 }
 
-/// 多选操作按钮的最小可读宽度：「完成整理」4 个汉字 + 图标 + 内边距约 75，
-/// 取 84 留出字体回退余量。
+/// 多选操作按钮的最小可读宽度：4 个汉字 52 + 图标 14 + 间距 6 + 左右内边距 12 = 84。
+/// 再小会挤掉「完成整理」，再大会把 3 个按钮挤成两行。
 const INSP_ACTION_MIN_W: f32 = 84.0;
 const INSP_ACTION_GAP: f32 = 6.0;
 
@@ -111,12 +112,12 @@ impl AppView {
         let (_, fg, _) = text_button_style(&p, kind, hover);
         text_button(&p, key, kind, hover)
             .flex_1()
-            .h(px(28.))
+            .h(px(metrics::CONTROL_STD))
             .px(px(6.))
-            .gap(px(4.))
+            .gap(px(6.))
             .cursor_pointer()
-            .child(icon_el(icon, 13., fg))
-            .child(div().text_size(px(12.)).child(label.to_string()))
+            .child(icon_el(icon, metrics::ICON_ROW, fg))
+            .child(t_body().child(label.to_string()))
     }
 
     pub fn render_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -170,8 +171,9 @@ impl AppView {
                             .flex()
                             .items_center()
                             .window_control_area(WindowControlArea::Drag)
-                            .text_size(px(13.5))
+                            .text_size(px(metrics::TEXT_TITLE_M))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(relative(metrics::LH_TITLE))
                             .text_color(p.text)
                             .child(header_title),
                     ),
@@ -182,7 +184,7 @@ impl AppView {
             .id("insp-scroll")
             .px(px(16.))
             .pb(px(20.))
-            .gap(px(14.))
+            .gap(px(metrics::SPACE_12))
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scrollbar();
@@ -193,7 +195,7 @@ impl AppView {
                     .pt(px(40.))
                     .flex()
                     .justify_center()
-                    .text_size(px(12.5))
+                    .text_size(px(metrics::TEXT_BODY))
                     .text_color(p.text_tertiary)
                     .child("选择素材以查看详细信息"),
             );
@@ -346,7 +348,7 @@ impl AppView {
                     .pt(px(32.))
                     .flex()
                     .justify_center()
-                    .text_size(px(12.))
+                    .text_size(px(metrics::TEXT_BODY))
                     .text_color(p.text_tertiary)
                     .child("加载中…"),
             );
@@ -474,11 +476,11 @@ impl AppView {
         // 这是图库的「按主色筛选」入口，剪藏文章不显示。
         if !is_article && !item.palette.is_empty() {
             let last_swatch = item.palette.len().min(8).saturating_sub(1);
-            let mut pal_block = v_flex().gap(px(5.)).child(
+            let mut pal_block = v_flex().gap(px(metrics::SPACE_6)).child(
                 h_flex()
                     .w_full()
-                    .h(px(20.))
-                    .rounded(px(7.))
+                    .h(px(22.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .border_1()
                     .border_color(p.card_border)
                     .overflow_hidden()
@@ -493,8 +495,18 @@ impl AppView {
                             .flex_1()
                             .h_full()
                             .bg(mix(color, white(), hover * 0.14))
-                            .when(i == 0, |d| d.rounded_l(px(6.)))
-                            .when(i == last_swatch, |d| d.rounded_r(px(6.)))
+                            .when(i == 0, |d| {
+                                d.rounded_l(px(crate::palette::inner_border_radius(
+                                    crate::palette::RADIUS_CONTROL,
+                                    1.0,
+                                )))
+                            })
+                            .when(i == last_swatch, |d| {
+                                d.rounded_r(px(crate::palette::inner_border_radius(
+                                    crate::palette::RADIUS_CONTROL,
+                                    1.0,
+                                )))
+                            })
                             .cursor_pointer()
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                 this.set_hover_target(&key, if *h { 1. } else { 0. });
@@ -519,14 +531,14 @@ impl AppView {
             if let Some((hex, _)) = &self.clipboard_hint {
                 pal_block = pal_block.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(metrics::TEXT_CAPTION))
                         .text_color(p.accent)
                         .child(format!("已复制色值 {hex}")),
                 );
             } else {
                 pal_block = pal_block.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(metrics::TEXT_CAPTION))
                         .text_color(p.text_tertiary)
                         .child("左键复制色值 · 右键按该色筛选相似素材"),
                 );
@@ -560,8 +572,9 @@ impl AppView {
                     .id("edit-title")
                     .flex_1()
                     .min_w(px(0.))
-                    .text_size(px(15.))
+                    .text_size(px(metrics::TEXT_TITLE_L))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(metrics::LH_TITLE))
                     .text_color(p.text)
                     .cursor_text()
                     .child(title)
@@ -581,13 +594,14 @@ impl AppView {
 
         // 多行备注（Enter 换行，Cmd/Ctrl+Enter 或失焦保存）
         {
-            let mut note_sec = v_flex().gap(px(5.)).child(section_label("备注", &p));
+            let mut note_sec =
+                v_flex().gap(px(metrics::SPACE_6)).child(section_label("备注", &p));
             if matches!(self.editing.as_ref().map(|e| e.field), Some(EditField::Note)) {
                 if let Some(ed) = &self.editing {
                     if let EditInput::Multi(ta) = &ed.input {
                         note_sec = note_sec.child(Textarea::new(ta)).child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p.text_tertiary)
                                 .child("回车换行 · Cmd/Ctrl + Enter 或点外部保存"),
                         );
@@ -606,9 +620,10 @@ impl AppView {
                         .w_full()
                         .px(px(10.))
                         .py(px(8.))
-                        .rounded(px(9.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
                         .bg(p.subtle)
-                        .text_size(px(12.5))
+                        .text_size(px(metrics::TEXT_BODY))
+                        .line_height(relative(metrics::LH_BODY))
                         .text_color(if is_empty {
                             p.text_tertiary
                         } else {
@@ -626,7 +641,8 @@ impl AppView {
 
         // 来源链接（支持原地编辑 + 一键在浏览器打开）
         {
-            let mut url_sec = v_flex().gap(px(5.)).child(section_label("来源链接", &p));
+            let mut url_sec =
+                v_flex().gap(px(metrics::SPACE_6)).child(section_label("来源链接", &p));
             if matches!(
                 self.editing.as_ref().map(|e| e.field),
                 Some(EditField::SourceUrl)
@@ -642,11 +658,11 @@ impl AppView {
                 url_sec = url_sec.child(
                     h_flex()
                         .w_full()
-                        .min_h(px(30.))
+                        .min_h(px(metrics::CONTROL_STD))
                         .px(px(10.))
                         .py(px(5.))
                         .gap(px(6.))
-                        .rounded(px(9.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
                         .bg(p.subtle)
                         .items_center()
                         .child(
@@ -654,7 +670,7 @@ impl AppView {
                                 .id("edit-url")
                                 .flex_1()
                                 .min_w(px(0.))
-                                .text_size(px(12.))
+                                .text_size(px(metrics::TEXT_BODY))
                                 .text_color(if url_opt.is_some() {
                                     p.accent
                                 } else {
@@ -674,15 +690,19 @@ impl AppView {
                         .children(url_opt.map(|u| {
                             div()
                                 .id("insp:url-open")
-                                .w(px(22.))
-                                .h(px(22.))
+                                .w(px(24.))
+                                .h(px(24.))
                                 .rounded(px(crate::palette::RADIUS_CONTROL))
                                 .bg(alpha_mul(p.hover, open_hover))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .child(icon_el(IconName::ExternalLink, 12., p.accent))
+                                .child(icon_el(
+                                    IconName::ExternalLink,
+                                    metrics::ICON_ROW,
+                                    p.accent,
+                                ))
                                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                     this.set_hover_target(
                                         "insp:url-open",
@@ -707,8 +727,8 @@ impl AppView {
         if item.kind == crate::api::ItemKind::Article {
             let mut info_card = v_flex()
                 .w_full()
-                .p(px(10.))
-                .gap(px(7.))
+                .p(px(12.))
+                .gap(px(metrics::SPACE_8))
                 .rounded(px(crate::palette::RADIUS_CARD))
                 .bg(p.raised)
                 .border_1()
@@ -743,15 +763,16 @@ impl AppView {
             }
             col = col.child(
                 v_flex()
-                    .gap(px(6.))
+                    .mt(px(metrics::SPACE_4))
+                    .gap(px(metrics::SPACE_8))
                     .child(section_label("文章信息", &p))
                     .child(info_card),
             );
         } else {
             let mut info_card = v_flex()
                 .w_full()
-                .p(px(10.))
-                .gap(px(7.))
+                .p(px(12.))
+                .gap(px(metrics::SPACE_8))
                 .rounded(px(crate::palette::RADIUS_CARD))
                 .bg(p.raised)
                 .border_1()
@@ -771,7 +792,8 @@ impl AppView {
             }
             col = col.child(
                 v_flex()
-                    .gap(px(6.))
+                    .mt(px(metrics::SPACE_4))
+                    .gap(px(metrics::SPACE_8))
                     .child(section_label("详细信息", &p))
                     .child(info_card),
             );
@@ -780,11 +802,11 @@ impl AppView {
             let key = "insp:exif";
             let hover = self.hover_value(key);
             let open = self.exif_open;
-            let mut exif_sec = v_flex().gap(px(6.)).child(
+            let mut exif_sec = v_flex().gap(px(metrics::SPACE_8)).child(
                 h_flex()
                     .id(key)
-                    .h(px(26.))
-                    .px(px(4.))
+                    .h(px(28.))
+                    .px(px(6.))
                     .rounded(px(crate::palette::RADIUS_CONTROL))
                     .bg(alpha_mul(p.hover, hover))
                     .gap(px(6.))
@@ -798,7 +820,7 @@ impl AppView {
                         } else {
                             IconName::ChevronRight
                         },
-                        13.,
+                        metrics::ICON_ROW,
                         mix(p.text_tertiary, p.text_secondary, hover),
                     ))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -813,8 +835,8 @@ impl AppView {
             if open {
                 let mut card = v_flex()
                     .w_full()
-                    .p(px(10.))
-                    .gap(px(6.))
+                    .p(px(12.))
+                    .gap(px(metrics::SPACE_8))
                     .rounded(px(crate::palette::RADIUS_CARD))
                     .bg(p.raised)
                     .border_1()
@@ -851,7 +873,7 @@ impl AppView {
                 if !any {
                     card = card.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::TEXT_BODY))
                             .text_color(p.text_tertiary)
                             .child("无 EXIF 数据"),
                     );
@@ -873,9 +895,9 @@ impl AppView {
             .items_start()
             .child(
                 div()
-                    .w(px(52.))
+                    .w(px(56.))
                     .flex_shrink_0()
-                    .text_size(px(11.5))
+                    .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_tertiary)
                     .child(label.to_string()),
             )
@@ -883,7 +905,7 @@ impl AppView {
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .text_size(px(12.))
+                    .text_size(px(metrics::TEXT_BODY))
                     .text_color(p.text_secondary)
                     .text_ellipsis()
                     .child(value),
@@ -918,7 +940,7 @@ impl AppView {
                     .top(px(i as f32 * 2.))
                     .w(px(56.))
                     .h(px(56.))
-                    .rounded(px(9.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     // 有图时不再垫占位底色，避免圆角边缘透出一圈颜色。
                     .when(!has_thumb, |d| d.bg(color))
                     .border_2()
@@ -928,8 +950,11 @@ impl AppView {
                     .children(thumb.map(|path| {
                         img(path.as_path())
                             .size_full()
-                            // 外框 9 + border 2：内图 7 才能完全落在边框以内。
-                            .rounded(px(7.))
+                            // 外框 8 + border 2：内图 6 才能完全落在边框以内。
+                            .rounded(px(crate::palette::inner_border_radius(
+                                crate::palette::RADIUS_CONTROL,
+                                2.0,
+                            )))
                             .object_fit(ObjectFit::Cover)
                             .image_cache(&self.image_cache)
                     })),
@@ -937,11 +962,11 @@ impl AppView {
         }
 
         v_flex()
-            .gap(px(6.))
+            .gap(px(metrics::SPACE_8))
             .child(thumbs)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_tertiary)
                     .child(format!(
                         "共 {} 项 · 总大小 {}",
@@ -958,7 +983,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let mut sec = v_flex().gap(px(7.)).child(section_label("标签", &p));
+        let mut sec =
+            v_flex().gap(px(metrics::SPACE_8)).child(section_label("标签", &p));
 
         let mut current: Vec<String> = Vec::new();
         if batch {
@@ -992,11 +1018,11 @@ impl AppView {
             row = row.child(
                 h_flex()
                     .id(key.clone())
-                    .h(px(24.))
-                    .pl(px(9.))
-                    .pr(px(5.))
-                    .gap(px(4.))
-                    .rounded(px(12.))
+                    .h(px(26.))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .gap(px(6.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(mix(p.subtle, p.hover, hover * 0.5))
                     .border_1()
                     .border_color(alpha_mul(p.border, hover))
@@ -1004,7 +1030,7 @@ impl AppView {
                     .child(
                         div()
                             .id(format!("pill:tag:go:{tag}"))
-                            .text_size(px(12.))
+                            .text_size(px(metrics::TEXT_BODY))
                             .text_color(p.text_secondary)
                             .cursor_pointer()
                             .child(format!("#{tag}"))
@@ -1015,15 +1041,15 @@ impl AppView {
                     .child(
                         div()
                             .id(rm_key.clone())
-                            .w(px(15.))
-                            .h(px(15.))
-                            .rounded(px(8.))
+                            .w(px(18.))
+                            .h(px(18.))
+                            .rounded(px(crate::palette::RADIUS_PILL))
                             .bg(alpha_mul(p.hover, rm_hover))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icon_el(IconName::X, 10., p.text_tertiary))
+                            .child(icon_el(IconName::X, metrics::ICON_INLINE, p.text_tertiary))
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                 this.set_hover_target(&rm_key, if *h { 1. } else { 0. });
                                 cx.notify();
@@ -1049,9 +1075,9 @@ impl AppView {
             row = row.child(
                 div()
                     .id(key)
-                    .w(px(24.))
-                    .h(px(24.))
-                    .rounded(px(12.))
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(if self.tag_picker_open {
                         p.accent_soft
                     } else {
@@ -1063,7 +1089,7 @@ impl AppView {
                     .cursor_pointer()
                     .child(icon_el(
                         IconName::Plus,
-                        12.,
+                        metrics::ICON_ROW,
                         if self.tag_picker_open {
                             p.accent
                         } else {
@@ -1104,13 +1130,13 @@ impl AppView {
                 picker = picker.child(
                     div()
                         .id("pick:tag:new")
-                        .h(px(26.))
+                        .h(px(28.))
                         .px(px(6.))
                         .rounded(px(crate::palette::RADIUS_CONTROL))
                         .flex()
                         .items_center()
                         .cursor_text()
-                        .text_size(px(12.))
+                        .text_size(px(metrics::TEXT_BODY))
                         .text_color(p.accent)
                         .child("＋ 新建标签…")
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1131,7 +1157,7 @@ impl AppView {
                 list = list.child(
                     h_flex()
                         .id(key.clone())
-                        .h(px(26.))
+                        .h(px(28.))
                         .px(px(6.))
                         .rounded(px(crate::palette::RADIUS_CONTROL))
                         .gap(px(6.))
@@ -1142,17 +1168,19 @@ impl AppView {
                             transparent()
                         })
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(px(metrics::TEXT_BODY))
                         .text_color(if checked { p2.text } else { p2.text_secondary })
                         .child(format!("#{}", tc.name))
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(11.))
+                                .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p2.text_tertiary)
                                 .child(fmt_num(tc.count)),
                         )
-                        .when(checked, |d| d.child(icon_el(IconName::Check, 12., p2.accent)))
+                        .when(checked, |d| {
+                            d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
+                        })
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -1167,7 +1195,7 @@ impl AppView {
                 );
             }
             // 短列表不挂滚动：Scrollable 的外壳会把列表撑到 max_h 留白。
-            let natural = list_natural_height(tags.len(), 26.0, 1.0);
+            let natural = list_natural_height(tags.len(), 28.0, 1.0);
             picker = picker.child(if natural > 164.0 {
                 list.max_h(px(164.)).overflow_y_scrollbar().into_any_element()
             } else {
@@ -1175,7 +1203,8 @@ impl AppView {
             });
             sec = sec.child(picker);
         }
-        sec
+        // 标签组是「归属」块的起点：比组内间距多 4px，形成组间呼吸。
+        sec.mt(px(metrics::SPACE_4))
     }
 
     fn render_folders_section(
@@ -1185,7 +1214,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let mut sec = v_flex().gap(px(7.)).child(section_label("文件夹", &p));
+        let mut sec =
+            v_flex().gap(px(metrics::SPACE_8)).child(section_label("文件夹", &p));
 
         let mut current: Vec<String> = Vec::new();
         if batch {
@@ -1226,11 +1256,11 @@ impl AppView {
             row = row.child(
                 h_flex()
                     .id(key.clone())
-                    .h(px(24.))
-                    .pl(px(8.))
-                    .pr(px(5.))
-                    .gap(px(4.))
-                    .rounded(px(12.))
+                    .h(px(26.))
+                    .pl(px(9.))
+                    .pr(px(6.))
+                    .gap(px(6.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(mix(p.subtle, p.hover, hover * 0.5))
                     .border_1()
                     .border_color(alpha_mul(p.border, hover))
@@ -1238,13 +1268,13 @@ impl AppView {
                     .child(
                         h_flex()
                             .id(format!("pill:folder:go:{fid}"))
-                            .gap(px(5.))
+                            .gap(px(6.))
                             .items_center()
                             .cursor_pointer()
-                            .child(icon_el(IconName::Folder, 12., tint))
+                            .child(icon_el(IconName::Folder, metrics::ICON_ROW, tint))
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(metrics::TEXT_BODY))
                                     .text_color(p.text_secondary)
                                     .child(name),
                             )
@@ -1255,15 +1285,15 @@ impl AppView {
                     .child(
                         div()
                             .id(rm_key.clone())
-                            .w(px(15.))
-                            .h(px(15.))
-                            .rounded(px(8.))
+                            .w(px(18.))
+                            .h(px(18.))
+                            .rounded(px(crate::palette::RADIUS_PILL))
                             .bg(alpha_mul(p.hover, rm_hover))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(icon_el(IconName::X, 10., p.text_tertiary))
+                            .child(icon_el(IconName::X, metrics::ICON_INLINE, p.text_tertiary))
                             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                 this.set_hover_target(&rm_key, if *h { 1. } else { 0. });
                                 cx.notify();
@@ -1289,9 +1319,9 @@ impl AppView {
             row = row.child(
                 div()
                     .id(key)
-                    .w(px(24.))
-                    .h(px(24.))
-                    .rounded(px(12.))
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
                     .bg(if self.folder_picker_open {
                         p.accent_soft
                     } else {
@@ -1303,7 +1333,7 @@ impl AppView {
                     .cursor_pointer()
                     .child(icon_el(
                         IconName::Plus,
-                        12.,
+                        metrics::ICON_ROW,
                         if self.folder_picker_open {
                             p.accent
                         } else {
@@ -1360,7 +1390,7 @@ impl AppView {
                 list = list.child(
                     h_flex()
                         .id(key.clone())
-                        .h(px(26.))
+                        .h(px(28.))
                         .pl(px(pad_left))
                         .pr(px(6.))
                         .rounded(px(crate::palette::RADIUS_CONTROL))
@@ -1372,19 +1402,21 @@ impl AppView {
                             transparent()
                         })
                         .cursor_pointer()
-                        .text_size(px(12.))
+                        .text_size(px(metrics::TEXT_BODY))
                         .text_color(if checked { p2.text } else { p2.text_secondary })
-                        .child(icon_el(IconName::Folder, 13., tint))
+                        .child(icon_el(IconName::Folder, metrics::ICON_ROW, tint))
                         .child(div().flex_1().min_w(px(0.)).text_ellipsis().child(name))
                         .when(count > 0, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(metrics::TEXT_CAPTION))
                                     .text_color(p2.text_tertiary)
                                     .child(fmt_num(count)),
                             )
                         })
-                        .when(checked, |d| d.child(icon_el(IconName::Check, 12., p2.accent)))
+                        .when(checked, |d| {
+                            d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
+                        })
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -1398,9 +1430,9 @@ impl AppView {
                         })),
                 );
             }
-            let natural = 12.0 + list_natural_height(folder_rows, 26.0, 1.0);
-            sec = sec.child(if natural > 180.0 {
-                list.max_h(px(180.)).overflow_y_scrollbar().into_any_element()
+            let natural = 12.0 + list_natural_height(folder_rows, 28.0, 1.0);
+            sec = sec.child(if natural > 192.0 {
+                list.max_h(px(192.)).overflow_y_scrollbar().into_any_element()
             } else {
                 list.into_any_element()
             });
@@ -1941,8 +1973,8 @@ mod tests {
         assert_eq!(balanced_action_rows(3, avail), vec![3], "全部三项单行");
         assert_eq!(balanced_action_rows(2, avail), vec![2], "回收站两项单行");
         assert_eq!(balanced_action_rows(0, avail), Vec::<usize>::new());
-        // 任意可用宽度下，每行最小总宽都不超过该行宽度（硬断言：不横向裁切）。
-        for width in 84..=500 {
+        // 从单个按钮的最小可读宽度起，任意可用宽度下每行都不横向裁切。
+        for width in INSP_ACTION_MIN_W.ceil() as usize..=500 {
             let avail = width as f32;
             let rows = balanced_action_rows(5, avail);
             assert_eq!(rows.iter().sum::<usize>(), 5, "按钮不能丢");

@@ -8,6 +8,7 @@ use crate::api::Folder;
 use crate::bg::Job;
 use crate::fake::fmt_num;
 use crate::palette::{alpha_mul, folder_tint, mix, transparent};
+use crate::ui::metrics;
 use crate::ui::widgets::*;
 use crate::update;
 use crate::{
@@ -28,7 +29,7 @@ const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
 
 /// 侧栏行统一左内边距、图标槽与图标/文字间距；三组行共用同一套轴线。
 const SIDEBAR_ROW_PAD: f32 = 10.0;
-const SIDEBAR_ICON_SLOT: f32 = 15.0;
+const SIDEBAR_ICON_SLOT: f32 = 16.0;
 const SIDEBAR_ROW_GAP: f32 = 8.0;
 
 const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
@@ -39,8 +40,7 @@ const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
 
 /// 侧栏专用分组标题：浅色玻璃底上加深一档，保证「文件夹 / 标签」清晰可读。
 fn sidebar_section_label(text: &str, p: &crate::palette::Palette) -> Div {
-    div()
-        .text_size(px(11.))
+    t_caption()
         .font_weight(FontWeight::MEDIUM)
         .text_color(crate::palette::sidebar_section_text(p))
         .child(text.to_string())
@@ -93,13 +93,13 @@ impl AppView {
             .id(key.to_string())
             .w(px(26.))
             .h(px(24.))
-            .rounded(px(12.))
+            .rounded(px(crate::palette::RADIUS_PILL))
             .bg(bg)
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(icon_el(icon, 14., fg))
+            .child(icon_el(icon, metrics::ICON_ROW, fg))
     }
 
     pub fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -244,7 +244,7 @@ impl AppView {
                 .mb(px(8.))
                 .p(px(2.))
                 .h(px(30.))
-                .rounded(px(10.))
+                .rounded(px(crate::palette::RADIUS_TROUGH))
                 .bg(crate::palette::seg_trough(&p))
                 .border_1()
                 .border_color(crate::palette::seg_trough_border(&p))
@@ -256,8 +256,11 @@ impl AppView {
                         .id("side:space:clips")
                         .flex_1()
                         .h_full()
-                        .gap(px(5.))
-                        .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                        .gap(px(6.))
+                        .rounded(px(crate::palette::concentric_radius(
+                            crate::palette::RADIUS_TROUGH,
+                            2.0,
+                        )))
                         .bg(if is_clips {
                             crate::palette::seg_thumb(&p)
                         } else {
@@ -273,7 +276,7 @@ impl AppView {
                         .cursor_pointer()
                         .child(icon_el(
                             IconName::BookOpen,
-                            13.,
+                            metrics::ICON_ROW,
                             if is_clips {
                                 p.accent
                             } else {
@@ -282,9 +285,9 @@ impl AppView {
                         ))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(metrics::TEXT_BODY))
                                 .font_weight(if is_clips {
-                                    FontWeight::SEMIBOLD
+                                    FontWeight::MEDIUM
                                 } else {
                                     FontWeight::NORMAL
                                 })
@@ -304,8 +307,11 @@ impl AppView {
                         .id("side:space:gallery")
                         .flex_1()
                         .h_full()
-                        .gap(px(5.))
-                        .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                        .gap(px(6.))
+                        .rounded(px(crate::palette::concentric_radius(
+                            crate::palette::RADIUS_TROUGH,
+                            2.0,
+                        )))
                         .bg(if !is_clips {
                             crate::palette::seg_thumb(&p)
                         } else {
@@ -321,7 +327,7 @@ impl AppView {
                         .cursor_pointer()
                         .child(icon_el(
                             IconName::Images,
-                            13.,
+                            metrics::ICON_ROW,
                             if !is_clips {
                                 p.accent
                             } else {
@@ -330,9 +336,9 @@ impl AppView {
                         ))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(metrics::TEXT_BODY))
                                 .font_weight(if !is_clips {
-                                    FontWeight::SEMIBOLD
+                                    FontWeight::MEDIUM
                                 } else {
                                     FontWeight::NORMAL
                                 })
@@ -392,7 +398,7 @@ impl AppView {
             let nav_target = target.clone();
             let mut row = self
                 .row_shell(&key, 0., selected, hover, fullscreen)
-                .child(icon_el(icon, 15., icon_fg))
+                .child(icon_el(icon, metrics::ICON_TOOLBAR, icon_fg))
                 .child(
                     div()
                         .flex_1()
@@ -440,7 +446,7 @@ impl AppView {
                     .pl(px(10.))
                     .pr(px(4.))
                     .h(px(24.))
-                    .rounded(px(6.))
+                    .rounded(px(crate::palette::RADIUS_CHIP))
                     .border_1()
                     .border_color(transparent())
                     .items_center()
@@ -462,7 +468,7 @@ impl AppView {
                             .id(add_key)
                             .w(px(22.))
                             .h(px(22.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::palette::RADIUS_CHIP))
                             .bg(alpha_mul(p.hover, add_hover))
                             .flex()
                             .items_center()
@@ -470,7 +476,7 @@ impl AppView {
                             .cursor_pointer()
                             .child(icon_el(
                                 IconName::Plus,
-                                13.,
+                                metrics::ICON_ROW,
                                 mix(crate::palette::sidebar_section_text(&p), p.text, add_hover),
                             ))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -565,7 +571,7 @@ impl AppView {
                                 } else {
                                     IconName::ChevronDown
                                 },
-                                11.,
+                                metrics::ICON_INLINE,
                                 crate::palette::sidebar_section_text(&p),
                             ))
                             .on_mouse_down(
@@ -714,7 +720,7 @@ impl AppView {
                             .id(add_tag_key)
                             .w(px(22.))
                             .h(px(22.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::palette::RADIUS_CHIP))
                             .bg(alpha_mul(p.hover, add_tag_hover))
                             .flex()
                             .items_center()
@@ -722,7 +728,7 @@ impl AppView {
                             .cursor_pointer()
                             .child(icon_el(
                                 IconName::Plus,
-                                13.,
+                                metrics::ICON_ROW,
                                 mix(crate::palette::sidebar_section_text(&p), p.text, add_tag_hover),
                             ))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -772,7 +778,7 @@ impl AppView {
                                 .justify_center()
                                 .child(icon_el(
                                     IconName::Hash,
-                                    13.,
+                                    metrics::ICON_ROW,
                                     if selected {
                                         p.accent
                                     } else {
@@ -839,7 +845,7 @@ impl AppView {
                         .id(more_key)
                         .h(px(28.))
                         .px(px(10.))
-                        .rounded(px(7.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
                         .bg(alpha_mul(p.hover, more_hover))
                         .flex()
                         .items_center()
@@ -974,11 +980,15 @@ impl AppView {
                             .items_center()
                             .gap(px(6.))
                             .cursor_pointer()
-                            .child(icon_el(IconName::Folders, 14., p.text_secondary))
+                            .child(icon_el(
+                                IconName::Folders,
+                                metrics::ICON_TOOLBAR,
+                                p.text_secondary,
+                            ))
                             .child(
                                 div()
-                                    .max_w(px(102.))
-                                    .text_size(px(12.))
+                                    .max_w(px(108.))
+                                    .text_size(px(metrics::TEXT_BODY))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text_secondary)
                                     .text_ellipsis()
@@ -1009,7 +1019,11 @@ impl AppView {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .child(icon_el(theme_icon, 15., p.text_secondary))
+                                    .child(icon_el(
+                                        theme_icon,
+                                        metrics::ICON_TOOLBAR,
+                                        p.text_secondary,
+                                    ))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target("nav:theme", if *h { 1. } else { 0. });
                                         cx.notify();
@@ -1035,7 +1049,11 @@ impl AppView {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .child(icon_el(IconName::Settings, 15., p.text_secondary))
+                                    .child(icon_el(
+                                        IconName::Settings,
+                                        metrics::ICON_TOOLBAR,
+                                        p.text_secondary,
+                                    ))
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                         this.set_hover_target(
                                             "nav:settings",
@@ -1124,7 +1142,7 @@ impl AppView {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(px(11.5))
+                    .text_size(px(metrics::TEXT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .child(model.text),
@@ -1133,7 +1151,7 @@ impl AppView {
                 d.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(11.))
+                        .text_size(px(metrics::TEXT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if available { available_fg } else { p.text_tertiary })
                         .child(trailing),
@@ -1206,16 +1224,16 @@ impl AppView {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(11.5))
-                                .line_height(relative(1.45))
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .line_height(relative(metrics::LH_BODY))
                                 .text_color(p.text_tertiary)
                                 .child("·"),
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(px(metrics::TEXT_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
-                                .line_height(relative(1.45))
+                                .line_height(relative(metrics::LH_BODY))
                                 .text_color(p.text_secondary)
                                 .child(highlight.title),
                         ),
@@ -1249,8 +1267,8 @@ impl AppView {
             // 手动唤出但当前版本还没登记亮点：给一句轻提示，不能点完毫无反馈。
             body = body.child(
                 div()
-                    .text_size(px(11.))
-                    .line_height(relative(1.5))
+                    .text_size(px(metrics::TEXT_CAPTION))
+                    .line_height(relative(metrics::LH_BODY))
                     .text_color(p.text_tertiary)
                     .child("这一版还没有整理更新亮点。"),
             );
@@ -1281,8 +1299,8 @@ impl AppView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(metrics::TEXT_BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
                             .child(if release.is_some() {
                                 format!("新版本 v{}", version)
@@ -1304,7 +1322,7 @@ impl AppView {
                             .cursor_pointer()
                             .child(icon_el(
                                 IconName::X,
-                                11.,
+                                metrics::ICON_INLINE,
                                 mix(p.text_tertiary, p.text, close_hover),
                             ))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -1330,16 +1348,16 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn top_level_rows_share_one_text_axis() {
-        // 系统导航 / 顶级文件夹 / 标签：图标槽 15 + 间距 8 + 左内边距 10 = 33。
-        assert_eq!(text_left(0.0), 33.0);
-        assert_eq!(SIDEBAR_ICON_SLOT, 15.0);
+        // 系统导航 / 顶级文件夹 / 标签：图标槽 16 + 间距 8 + 左内边距 10 = 34。
+        assert_eq!(text_left(0.0), 34.0);
+        assert_eq!(SIDEBAR_ICON_SLOT, 16.0);
         assert_eq!(SIDEBAR_ROW_GAP, 8.0);
     }
 
     #[::core::prelude::v1::test]
     fn nested_folders_indent_by_fourteen() {
-        assert_eq!(text_left(14.0), 47.0);
-        assert_eq!(text_left(28.0), 61.0);
+        assert_eq!(text_left(14.0), 48.0);
+        assert_eq!(text_left(28.0), 62.0);
         assert!(text_left(14.0) > text_left(0.0));
     }
 }

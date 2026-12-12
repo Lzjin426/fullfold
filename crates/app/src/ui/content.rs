@@ -337,7 +337,7 @@ impl AppView {
                 .h(px(34.))
                 .px(px(4.))
                 .gap(px(2.))
-                .rounded(px(17.))
+                .rounded(px(crate::palette::RADIUS_PILL))
                 .bg(p.raised)
                 .border_1()
                 .border_color(p.border)
@@ -365,13 +365,13 @@ impl AppView {
                         .id(key)
                         .w(px(28.))
                         .h(px(26.))
-                        .rounded(px(13.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
                         .bg(bg)
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .child(icon_el(icon, 14.5, fg))
+                        .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -406,7 +406,7 @@ impl AppView {
                         .id("fg:zoom:out")
                         .w(px(24.))
                         .h(px(24.))
-                        .rounded(px(12.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
                         .bg(if can_zoom_out {
                             alpha_mul(p.hover, zoom_out_h)
                         } else {
@@ -416,7 +416,7 @@ impl AppView {
                         .items_center()
                         .justify_center()
                         .when(can_zoom_out, |d| d.cursor_pointer())
-                        .text_size(px(14.))
+                        .text_size(px(metrics::ICON_TOOLBAR))
                         .text_color(if can_zoom_out {
                             p.text_secondary
                         } else {
@@ -439,7 +439,7 @@ impl AppView {
                         .id("fg:zoom:in")
                         .w(px(24.))
                         .h(px(24.))
-                        .rounded(px(12.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
                         .bg(if can_zoom_in {
                             alpha_mul(p.hover, zoom_in_h)
                         } else {
@@ -449,7 +449,7 @@ impl AppView {
                         .items_center()
                         .justify_center()
                         .when(can_zoom_in, |d| d.cursor_pointer())
-                        .text_size(px(14.))
+                        .text_size(px(metrics::ICON_TOOLBAR))
                         .text_color(if can_zoom_in {
                             p.text_secondary
                         } else {
@@ -1415,15 +1415,17 @@ impl AppView {
         let drag_h = height;
         let _ = window;
 
-        // 选中态：外框 12 − 2px 描边 − 2.5px 垫 = 7.5，取 8.0 与既有视觉一致；
-        // 普通态内外同为 10，避免圆角抗锯齿白角渗边。
-        let inner_radius = if selected { 8.0 } else { 10.0 };
-        // 图片/底罩紧贴 1px 内边框时用精确内圆角；选中态外层有 2px 描边 + 2.5px
-        // 垫，继续用既有 8.0，避免内容圆角超过外框。
+        // 卡片统一 RADIUS_CARD(12)：选中态外框 12 − 2px 描边 − 2.5px 垫 ≈ 8；
+        // 普通态内层紧贴 1px 边框，用精确内圆角避免抗锯齿白角渗边。
+        let inner_radius = if selected {
+            8.0
+        } else {
+            crate::palette::RADIUS_CARD
+        };
         let media_radius = if selected {
             inner_radius
         } else {
-            inner_border_radius(10.0, 1.0)
+            inner_border_radius(crate::palette::RADIUS_CARD, 1.0)
         };
         let is_article = item.kind == ItemKind::Article;
         let article_meta = if is_article {
@@ -1483,15 +1485,16 @@ impl AppView {
                         .when(has_cover, |d| d.bg(hsla(0., 0., 0., 0.52)))
                         .child(
                             div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(metrics::TEXT_TITLE_M))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(relative(metrics::LH_OBJECT))
                                 .line_clamp(2)
                                 .text_color(if has_cover { white() } else { p.text })
                                 .child(item.title.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(if has_cover {
                                     hsla(0., 0., 1., 0.72)
                                 } else {
@@ -1539,7 +1542,7 @@ impl AppView {
                             spread_radius: px(0.),
                             inset: false,
                         }])
-                        .child(icon_el(IconName::Check, 11., white())),
+                        .child(icon_el(IconName::Check, metrics::ICON_INLINE, white())),
                 )
             })
             .when(hover > 0.02 && !is_article, |d| {
@@ -1557,7 +1560,7 @@ impl AppView {
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(10.))
+                                .text_size(px(metrics::TEXT_BADGE))
                                 .text_color(hsla(0., 0., 1., 0.92))
                                 .child(size_text),
                         ),
@@ -1579,7 +1582,7 @@ impl AppView {
             .h(px(exit_h))
             .left(px(exit_dx))
             .top(px(exit.shift_y))
-            .rounded(px(if selected { 12. } else { 10. }))
+            .rounded(px(crate::palette::RADIUS_CARD))
             .when(selected, |d| {
                 d.bg(p.canvas)
                     .p(px(2.5))
@@ -1704,7 +1707,7 @@ impl AppView {
             .w_full()
             .h(px(46.))
             .px(px(10.))
-            .rounded(px(9.))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
             .gap(px(12.))
             .items_center()
             .bg(bg)

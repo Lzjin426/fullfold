@@ -6,6 +6,7 @@
 
 use crate::fake::fmt_num;
 use crate::palette::{alpha_mul, transparent};
+use crate::ui::metrics;
 use crate::ui::widgets::*;
 use crate::{AppSpace, AppView, NavSel, PopupKind};
 use gpui_kit::assets::IconName;
@@ -51,15 +52,15 @@ impl AppView {
         div()
             .id(key.to_string())
             .relative()
-            .w(px(28.))
-            .h(px(26.))
-            .rounded(px(13.))
+            .w(px(30.))
+            .h(px(28.))
+            .rounded(px(crate::palette::RADIUS_PILL))
             .bg(bg)
             .flex()
             .items_center()
             .justify_center()
             .when(enabled, |d| d.cursor_pointer())
-            .child(icon_el(icon, 15., fg))
+            .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
             .when(dot, |d| {
                 d.child(
                     div()
@@ -205,23 +206,28 @@ impl AppView {
             bar = bar.child(
                 div()
                     .id(key)
-                    .h(px(30.))
+                    .h(px(metrics::CONTROL_TALL))
                     .px(px(title_px))
                     .min_w(px(0.))
                     .max_w(px(if self.space == AppSpace::Clips { 180. } else { 320. }))
                     .overflow_hidden()
-                    .rounded(px(8.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
                     .bg(alpha_mul(p.hover, hover))
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(6.))
                     .cursor_pointer()
-                    .child(div().flex_shrink_0().child(icon_el(title_icon, 15., title_icon_color)))
+                    .child(div().flex_shrink_0().child(icon_el(
+                        title_icon,
+                        metrics::ICON_TOOLBAR,
+                        title_icon_color,
+                    )))
                     .child(
                         div()
                             .min_w(px(0.))
-                            .text_size(px(13.5))
+                            .text_size(px(metrics::TEXT_TITLE_M))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(relative(metrics::LH_TITLE))
                             .text_color(p.text)
                             .text_ellipsis()
                             .child(self.nav_name()),
@@ -229,7 +235,7 @@ impl AppView {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .text_size(px(metrics::TEXT_CAPTION))
                             .text_color(p.text_tertiary)
                             .child(total_label),
                     )

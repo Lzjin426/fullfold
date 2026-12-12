@@ -1,6 +1,7 @@
 //! 通用小部件与苹果/Resurf 级微阴影、胶囊原语。
 
 use crate::palette::{alpha_mul, mix, Palette, RADIUS_CONTROL};
+use crate::ui::metrics;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder;
@@ -16,13 +17,44 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
         .child(name)
 }
 
+/// 页面/弹窗标题：17 / 600 / 1.3。调用点只补 `.text_color()` 与内容。
+pub(crate) fn t_title_l() -> Div {
+    div()
+        .text_size(px(metrics::TEXT_TITLE_L))
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(relative(metrics::LH_TITLE))
+}
+
+/// 对象/分区标题：15 / 600 / 1.35。
+pub(crate) fn t_title_m() -> Div {
+    div()
+        .text_size(px(metrics::TEXT_TITLE_M))
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(relative(metrics::LH_OBJECT))
+}
+
+/// 正文与控件：13 / 400 / 1.45。
+pub(crate) fn t_body() -> Div {
+    div()
+        .text_size(px(metrics::TEXT_BODY))
+        .font_weight(FontWeight::NORMAL)
+        .line_height(relative(metrics::LH_BODY))
+}
+
+/// 辅助信息：12 / 400 / 1.35。
+pub(crate) fn t_caption() -> Div {
+    div()
+        .text_size(px(metrics::TEXT_CAPTION))
+        .font_weight(FontWeight::NORMAL)
+        .line_height(relative(metrics::LH_CAPTION))
+}
+
 pub(crate) fn sep(p: &Palette) -> Div {
     div().h(px(1.)).w_full().bg(p.divider).flex_shrink_0()
 }
 
 pub(crate) fn section_label(text: &str, p: &Palette) -> Div {
-    div()
-        .text_size(px(11.))
+    t_caption()
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text_tertiary)
         .child(text.to_string())
@@ -30,14 +62,14 @@ pub(crate) fn section_label(text: &str, p: &Palette) -> Div {
 
 pub(crate) fn pill(label: impl Into<String>, p: &Palette) -> Div {
     div()
-        .h(px(24.))
+        .h(px(metrics::CONTROL_CHIP))
         .px(px(9.))
         .rounded(px(crate::palette::RADIUS_PILL))
         .bg(p.subtle)
         .flex()
         .items_center()
         .gap(px(4.))
-        .text_size(px(12.))
+        .text_size(px(metrics::TEXT_CAPTION))
         .text_color(p.text_secondary)
         .child(label.into())
 }
@@ -235,14 +267,14 @@ pub(crate) fn text_button(
     let (bg, fg, border) = text_button_style(p, kind, hover);
     let mut btn = h_flex()
         .id(key.to_string())
-        .h(px(30.))
+        .h(px(metrics::CONTROL_STD))
         .px(px(13.))
         .rounded(px(RADIUS_CONTROL))
         .bg(bg)
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .text_size(px(12.5))
+        .text_size(px(metrics::TEXT_BODY))
         .font_weight(match kind {
             TextButtonKind::Primary | TextButtonKind::Danger | TextButtonKind::AccentSoft => {
                 FontWeight::MEDIUM

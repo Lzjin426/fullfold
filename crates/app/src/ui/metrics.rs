@@ -1,8 +1,9 @@
 //! 全软件共享的间距 / 行高 / 菜单 / 圆角尺度。
 //!
 //! 约定：
-//! - 间距只用 2 / 4 / 6 / 8 / 12 / 16 / 20 这几档（菜单分隔块的 3 是冻结规范里的特例）；
+//! - 间距只用 2 / 4 / 6 / 8 / 12 / 16 / 20 / 24 / 32 这几档（菜单分隔块的 3 是冻结规范里的特例）；
 //! - 菜单、列表、弹层的行高与字号从这里取，调用点不再写散数；
+//! - 全应用排印、图标、控件高度只取下方阶梯；动态字号（阅读器设置、缩放）除外；
 //! - 圆角一律引用 `palette` 的同心圆角常量，避免同一种表面在不同文件里
 //!   出现 16 与 20 两套写法。
 
@@ -14,6 +15,50 @@ pub const SPACE_8: f32 = 8.0;
 pub const SPACE_12: f32 = 12.0;
 pub const SPACE_16: f32 = 16.0;
 pub const SPACE_20: f32 = 20.0;
+pub const SPACE_24: f32 = 24.0;
+pub const SPACE_32: f32 = 32.0;
+
+// ---------- 排印 / 图标 / 控件高度阶梯 ----------
+
+/// 展示：阅读器文章标题、引导页大标题。
+pub const TEXT_DISPLAY: f32 = 24.0;
+/// 页面与弹窗标题。
+pub const TEXT_TITLE_L: f32 = 17.0;
+/// 对象标题：卡片标题、分区标题。
+pub const TEXT_TITLE_M: f32 = 15.0;
+/// 正文与控件：侧栏行、按钮、输入框、选项。
+pub const TEXT_BODY: f32 = 13.0;
+/// 辅助信息：时间、域名、计数、字段标签、快捷键提示。
+pub const TEXT_CAPTION: f32 = 12.0;
+/// 极小数字徽章（仅计数）。
+pub const TEXT_BADGE: f32 = 11.0;
+
+/// 标题行高。
+pub const LH_TITLE: f32 = 1.3;
+/// 对象标题行高。
+pub const LH_OBJECT: f32 = 1.35;
+/// 正文行高。
+pub const LH_BODY: f32 = 1.45;
+/// 辅助信息行高。
+pub const LH_CAPTION: f32 = 1.35;
+
+/// 行内小图标。
+pub const ICON_INLINE: f32 = 12.0;
+/// 行与按钮图标。
+pub const ICON_ROW: f32 = 14.0;
+/// 工具栏图标。
+pub const ICON_TOOLBAR: f32 = 16.0;
+/// 大按钮图标。
+pub const ICON_LARGE: f32 = 20.0;
+/// 空态图标。
+pub const ICON_EMPTY: f32 = 24.0;
+
+/// 胶囊标签高度。
+pub const CONTROL_CHIP: f32 = 24.0;
+/// 标准按钮 / 输入框高度。
+pub const CONTROL_STD: f32 = 30.0;
+/// 顶栏、分段控件高度。
+pub const CONTROL_TALL: f32 = 32.0;
 
 /// 菜单与菜单内列表的统一尺度（冻结方案）。
 pub mod menu {

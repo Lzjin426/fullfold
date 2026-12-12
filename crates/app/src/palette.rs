@@ -90,6 +90,8 @@ pub const RADIUS_CARD: f32 = 12.0;
 pub const RADIUS_CONTROL: f32 = 8.0;
 /// 小组件、标签、色块。
 pub const RADIUS_CHIP: f32 = 6.0;
+/// 侧栏空间切换凹槽（与 8px 滑块同心：10 − 2）。
+pub const RADIUS_TROUGH: f32 = 10.0;
 /// 顶部 Toast。
 pub const RADIUS_TOAST: f32 = 14.0;
 /// 右上角持久通知卡。
@@ -295,7 +297,7 @@ pub fn sidebar_section_text(p: &Palette) -> Hsla {
     if p.is_dark {
         p.text_tertiary
     } else {
-        c(0x5F5F67)
+        c(0x66666E)
     }
 }
 
@@ -304,7 +306,7 @@ pub fn sidebar_muted_text(p: &Palette) -> Hsla {
     if p.is_dark {
         p.text_secondary
     } else {
-        c(0x43434A)
+        c(0x6A6A72)
     }
 }
 
@@ -383,7 +385,7 @@ impl Palette {
             active: with_alpha(0x000000, 0.082),
             text: c(0x1D1D1F),
             text_secondary: c(0x4E4E55),
-            text_tertiary: c(0x82828A),
+            text_tertiary: c(0x707078),
             accent: c(0x2F7CF6),
             accent_soft: with_alpha(0x2F7CF6, 0.13),
             danger: c(0xE5484D),
@@ -405,7 +407,7 @@ impl Palette {
             active: with_alpha(0xFFFFFF, 0.13),
             text: c(0xF5F5F7),
             text_secondary: c(0xA6A6AD),
-            text_tertiary: c(0x74747C),
+            text_tertiary: c(0x8A8A92),
             accent: c(0x409CFF),
             accent_soft: with_alpha(0x409CFF, 0.18),
             danger: c(0xFF5A5F),
