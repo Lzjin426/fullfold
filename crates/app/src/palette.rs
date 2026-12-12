@@ -306,7 +306,7 @@ pub fn sidebar_muted_text(p: &Palette) -> Hsla {
     if p.is_dark {
         p.text_secondary
     } else {
-        c(0x6A6A72)
+        c(0x52525A)
     }
 }
 

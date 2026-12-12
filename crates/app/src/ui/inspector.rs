@@ -1196,8 +1196,8 @@ impl AppView {
             }
             // 短列表不挂滚动：Scrollable 的外壳会把列表撑到 max_h 留白。
             let natural = list_natural_height(tags.len(), 28.0, 1.0);
-            picker = picker.child(if natural > 164.0 {
-                list.max_h(px(164.)).overflow_y_scrollbar().into_any_element()
+            picker = picker.child(if natural > 192.0 {
+                list.max_h(px(192.)).overflow_y_scrollbar().into_any_element()
             } else {
                 list.into_any_element()
             });
