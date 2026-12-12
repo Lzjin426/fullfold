@@ -320,7 +320,7 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     if (!status.ok) return;
     expect(status.status.library).toBe(bridge.library);
     expect(status.status.inbox).toBe(0);
-    expect(status.status.version).toBe('0.0.4');
+    expect(status.status.version).toBe('0.0.5');
     expect(status.status.folders).toEqual([
       { id: bridge.folderId, name: '联调文件夹', parent: null },
     ]);

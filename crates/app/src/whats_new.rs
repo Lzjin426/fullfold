@@ -26,6 +26,39 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.0.5",
+        highlights: &[
+            Highlight {
+                title: "七站深度剪藏",
+                detail: "知乎、微博、Pinterest、飞书文档、少数派、掘金与 CSDN 专项适配，正文、原图与离线快照一次存全。",
+            },
+            Highlight {
+                title: "站点图标自动采集",
+                detail: "剪藏时自动找到网站图标并随条目保存，图库卡片与检查器一眼认出出处。",
+            },
+            Highlight {
+                title: "更多图片格式",
+                detail: "SVG、TIFF、BMP、ICO 入库自动转出 PNG，灯箱、剪贴板与导出都能正常使用。",
+            },
+            Highlight {
+                title: "图片还原更完整",
+                detail: "懒加载、srcset 与 noscript 回退图都能正确取回，X 图片查看页不再缺图。",
+            },
+            Highlight {
+                title: "文章图片上限 500",
+                detail: "单篇文章最多可存 500 张图，超限时明确提醒，长图集不再半途截断。",
+            },
+            Highlight {
+                title: "长文滚动更稳",
+                detail: "正文图片先按真实尺寸占位，加载完成不再跳动打乱阅读位置。",
+            },
+            Highlight {
+                title: "界面细节打磨",
+                detail: "图库空间更名「图像」，文件夹可自定义图标颜色，快捷键速查表按平台显示。",
+            },
+        ],
+    },
+    Release {
         version: "0.0.4",
         highlights: &[
             Highlight {

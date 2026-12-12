@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Fullfold捕获",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "把网页图片与整页文章稳定存入本地 Fullfold：浏览器内直拉防盗链图片、X/微信/知乎专项提取、快捷键剪藏与离线队列。",
   "icons": {
     "16": "icons/16.png",
