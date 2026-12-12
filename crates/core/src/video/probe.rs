@@ -295,7 +295,9 @@ pub(crate) fn classify_stderr(stderr: &str) -> VideoError {
         || lower.contains("no video formats found")
         || lower.contains("no such format")
         || lower.contains("is not a valid url")
+        || lower.contains("http error 410")
     {
+        // 410 Gone 是永久失效，重试没有意义。
         VideoError::Unsupported(snippet())
     } else if lower.contains("timed out")
         || lower.contains("timeout")
@@ -305,6 +307,11 @@ pub(crate) fn classify_stderr(stderr: &str) -> VideoError {
         || lower.contains("http error 5")
         || lower.contains("http error 4")
         || lower.contains("unable to download")
+        || lower.contains("incomplete read")
+        || lower.contains("content too short")
+        || lower.contains("reset by peer")
+        || lower.contains("remote end closed")
+        || lower.contains("broken pipe")
     {
         VideoError::Network(snippet())
     } else {
@@ -392,6 +399,20 @@ mod tests {
         assert!(matches!(
             classify_stderr("ERROR: Unable to download video data: HTTP Error 503"),
             VideoError::Network(_)
+        ));
+        // 断流 / 连接重置是可重试的网络类。
+        assert!(matches!(
+            classify_stderr("ERROR: unable to download video data: [Errno 104] Connection reset by peer"),
+            VideoError::Network(_)
+        ));
+        assert!(matches!(
+            classify_stderr("ERROR: unable to download video data: Remote end closed connection without response"),
+            VideoError::Network(_)
+        ));
+        // 410 是永久失效，不进入重试。
+        assert!(matches!(
+            classify_stderr("ERROR: unable to download video data: HTTP Error 410: Gone"),
+            VideoError::Unsupported(_)
         ));
         assert!(matches!(
             classify_stderr("ERROR: something odd"),

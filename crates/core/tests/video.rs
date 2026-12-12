@@ -217,7 +217,14 @@ fn main() {
         std::process::exit(2);
     };
     let path = pattern.replace("%(ext)s", "mp4");
-    std::fs::write(&path, vec![7u8; 65536]).unwrap();
+    let data = if url.contains("av1bad") {
+        b"AV1-BAD".to_vec()
+    } else if url.contains("av1") {
+        b"AV1".to_vec()
+    } else {
+        vec![7u8; 65536]
+    };
+    std::fs::write(&path, data).unwrap();
     println!("download:32768 NA");
     println!("download:65536 65536");
 }
@@ -234,9 +241,32 @@ fn main() {
         }
     }
     let Some(input) = input else { std::process::exit(2) };
+    let data = std::fs::read(&input).unwrap_or_default();
+    let av1 = data.starts_with(b"AV1");
+    // 探测调用（`-hide_banner -i <file>`，没有 -y）按内容伪造真实 ffmpeg 的流信息。
+    if !args.iter().any(|a| a == "-y") {
+        if av1 {
+            eprintln!("Input #0, matroska,webm, from '{}':", input);
+            eprintln!("  Stream #0:0: Video: av1 (libdav1d), yuv420p, 640x360, 25 fps");
+            eprintln!("  Stream #0:1: Audio: opus, 48000 Hz, stereo");
+        } else {
+            eprintln!("Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '{}':", input);
+            eprintln!("  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p, 1280x720, 30 fps");
+            eprintln!("  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706d), 48000 Hz, stereo");
+        }
+        eprintln!("At least one output file must be specified");
+        std::process::exit(1);
+    }
     let Some(output) = args.last() else { std::process::exit(2) };
-    let data = std::fs::read(&input).unwrap();
-    std::fs::write(output, data).unwrap();
+    let transcode = args.iter().any(|a| a == "libx264");
+    if transcode && data.starts_with(b"AV1-BAD") {
+        // 模拟转码失败：产物仍是 AV1，必须被最终校验拦下。
+        std::fs::write(output, b"AV1-BAD-TRANSCODE-FAILED").unwrap();
+    } else if transcode {
+        std::fs::write(output, b"H264-AAC-FIXED").unwrap();
+    } else {
+        std::fs::write(output, data).unwrap();
+    }
 }
 "#;
 
@@ -323,6 +353,63 @@ fn video_download_upgrades_entry_to_playable() {
     let page = backend.query(&clips, Sort::AddedDesc, 0, 10).unwrap();
     assert!(page.items[0].video_ready);
     assert!(backend.video_state(&id).unwrap().ready);
+}
+
+#[test]
+fn video_download_transcodes_av1_source_to_h264_aac() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let tools = fake_tools();
+    let outcome = backend
+        .save_video_clipping(&sample_request("https://example.com/av1/clip"))
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut events: Vec<VideoDownloadEvent> = Vec::new();
+    let summary = backend
+        .download_video(
+            &outcome.id,
+            tools,
+            &VideoDownloadOptions::default(),
+            &cancel,
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert!(!summary.already_ready);
+    // 假 ffmpeg 的转码产物：校验通过后才会成为 original.mp4。
+    let video_path = item_files_dir(&backend, &outcome.id).join("original.mp4");
+    assert_eq!(fs::read(&video_path).unwrap(), b"H264-AAC-FIXED");
+    assert!(backend.video_state(&outcome.id).unwrap().ready);
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Remuxing))));
+}
+
+#[test]
+fn video_download_fails_and_stays_not_ready_when_transcode_is_non_compliant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let tools = fake_tools();
+    let outcome = backend
+        .save_video_clipping(&sample_request("https://example.com/av1bad/clip"))
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let error = backend
+        .download_video(
+            &outcome.id,
+            tools,
+            &VideoDownloadOptions::default(),
+            &cancel,
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, VideoError::Other(ref message) if message.contains("编码校验失败")),
+        "转码后仍不合规必须明确失败：{error}"
+    );
+    let files = item_files_dir(&backend, &outcome.id);
+    assert!(!files.join("original.mp4").exists(), "不得留下可播放文件");
+    assert!(!backend.video_state(&outcome.id).unwrap().ready, "不得标记 ready");
+    assert!(!files.join(".video-dl").exists(), "失败也要清理下载工作区");
 }
 
 #[test]

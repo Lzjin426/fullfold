@@ -215,7 +215,12 @@ pub fn video_download(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> 
             }
             VideoDownloadEvent::Phase(VideoPhase::Remuxing) => {
                 if !json {
-                    eprintln!("合流中（ffmpeg remux faststart）…");
+                    eprintln!("封装 / 转码中（ffmpeg remux faststart）…");
+                }
+            }
+            VideoDownloadEvent::Retry { attempt, reason } => {
+                if !json {
+                    eprintln!("  {reason}，开始第 {attempt} 次尝试（.part 续传）");
                 }
             }
             VideoDownloadEvent::Progress { downloaded, total } => {

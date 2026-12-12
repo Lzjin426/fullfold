@@ -1037,6 +1037,8 @@ impl Worker {
                                                 downloaded,
                                                 total,
                                             } => ("download", downloaded, total),
+                                            // 重试提示走 CLI / 日志；卡片进度由 UI 线接入，这里不刷消息。
+                                            VideoDownloadEvent::Retry { .. } => return,
                                         };
                                         // 进度回执节流到 1MB 粒度，避免大文件刷爆消息通道。
                                         let big_step =
