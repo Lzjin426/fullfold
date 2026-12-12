@@ -3,7 +3,7 @@ import { X_THREAD_PREF_KEY } from './lib/x';
 import type { ExtractedArticle } from './lib/article';
 import { probeBridge, sendCapture } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
-import { captureSiteIcon } from './lib/siteIcon';
+import { captureBestSiteIcon, defaultSiteIconUrl } from './lib/siteIcon';
 import {
   articleImageOverflowNotice,
   articleImageQueuedNotice,
@@ -289,14 +289,18 @@ async function failWith(raw: unknown, tabId: number | null, prefix = ''): Promis
 /** 把提取好的整页文章构建为载荷、本地化图片并发送。 */
 async function sendExtractedArticle(
   article: ExtractedArticle,
-  page: { url: string; title: string },
+  page: { url: string; title: string; iconCandidates?: string[] },
   tab: chrome.tabs.Tab,
   label: string,
   options: { deferSuccess?: boolean; note?: string } = {},
 ): Promise<{ report: CaptureReport; imagesSent: number } | null> {
   const tabId = tab.id ?? null;
-  // 站点图标失败不影响文章保存，只是条目里没有图标。
-  const siteIcon = await captureSiteIcon(tab.favIconUrl);
+  // 站点图标：页面声明的 icon → 浏览器 favIconUrl → 站点根兜底；失败不影响保存。
+  const siteIcon = await captureBestSiteIcon([
+    ...(page.iconCandidates ?? []),
+    tab.favIconUrl,
+    defaultSiteIconUrl(page.url || tab.url || ''),
+  ]);
   const rawPayload = buildExtractedArticlePayload(article, page, tab, { siteIcon });
   await showSaving(`正在本地化 ${rawPayload.images.length} 张配图与快照…`, tabId);
   const { payload } = await enrichPayloadWithImageBytes(rawPayload, rawPayload.source.url);
@@ -308,6 +312,7 @@ async function sendExtractedArticle(
 type ExtractedPage = {
   url: string;
   title: string;
+  iconCandidates: string[];
   extraction: { ok: true; article: ExtractedArticle } | { ok: false; error: string };
 };
 

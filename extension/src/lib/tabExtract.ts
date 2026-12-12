@@ -158,6 +158,7 @@ export async function extractArticleFromTab(
         return {
           url: location.href,
           title: document.title,
+          iconCandidates: [],
           extraction: { ok: false as const, error: '页面提取脚本未能初始化，请刷新页面后重试。' },
         };
       }
@@ -167,6 +168,7 @@ export async function extractArticleFromTab(
         : {
             url: location.href,
             title: document.title,
+            iconCandidates: [],
             extraction: { ok: false as const, error: '页面提取脚本未能初始化，请刷新页面后重试。' },
           };
     },
@@ -205,6 +207,7 @@ export async function extractArticleFromTab(
     return {
       url: '',
       title: '',
+      iconCandidates: [],
       extraction: { ok: false, error: PROTECTED_PAGE_ERROR },
     };
   }

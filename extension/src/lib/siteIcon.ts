@@ -91,3 +91,67 @@ export async function captureSiteIcon(
     }
   }
 }
+
+/**
+ * 从页面 `<head>` 收集图标候选：优先 apple-touch-icon（尺寸大、缩到 64 最清晰），
+ * 其次普通 icon / shortcut icon。只返回 http(s) 绝对地址，顺序即尝试顺序。
+ */
+export function collectIconCandidates(doc: Document, baseUrl: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string | null | undefined): void => {
+    const value = (raw ?? '').trim();
+    if (!value) return;
+    try {
+      const url = new URL(value, baseUrl);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+      if (seen.has(url.href)) return;
+      seen.add(url.href);
+      out.push(url.href);
+    } catch {
+      // 非法 href 直接跳过
+    }
+  };
+  const links = Array.from(doc.querySelectorAll('link[rel]'));
+  for (const link of links) {
+    if (/(^|\s)apple-touch-icon(-precomposed)?(\s|$)/i.test(link.getAttribute('rel') ?? '')) {
+      push(link.getAttribute('href'));
+    }
+  }
+  for (const link of links) {
+    if (/(^|\s)(shortcut\s+)?icon(\s|$)/i.test(link.getAttribute('rel') ?? '')) {
+      push(link.getAttribute('href'));
+    }
+  }
+  return out;
+}
+
+/** 站点根 favicon 兜底：绝大多数站点都会在根路径提供 /favicon.ico。 */
+export function defaultSiteIconUrl(pageUrl: string): string | null {
+  try {
+    const url = new URL(pageUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return `${url.origin}/favicon.ico`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 依次尝试候选图标，第一个成功转成 64×64 PNG 的胜出。
+ * 典型顺序：页面声明的 icon → 浏览器 favIconUrl → 站点根 /favicon.ico。
+ */
+export async function captureBestSiteIcon(
+  candidates: Array<string | null | undefined>,
+  deps: SiteIconDeps = {},
+): Promise<string | null> {
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    const url = (raw ?? '').trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const icon = await captureSiteIcon(url, deps);
+    if (icon) return icon;
+  }
+  return null;
+}

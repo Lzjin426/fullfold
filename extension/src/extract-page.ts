@@ -16,10 +16,13 @@ import { detectXPageKind, type XPageKind, type XProgress } from './lib/x';
 import { collectPageImages, type CollectOptions, type CollectPageImagesResult } from './lib/collect';
 import { findAdapter } from './lib/sites/registry';
 import type { SiteProbeResult } from './lib/sites/types';
+import { collectIconCandidates } from './lib/siteIcon';
 
 export interface LivePageExtractOutput {
   url: string;
   title: string;
+  /** 页面声明的站点图标候选（apple-touch-icon / icon），供后台拼上 favIconUrl 与 /favicon.ico 兜底。 */
+  iconCandidates: string[];
   extraction: ArticleExtraction;
 }
 
@@ -31,6 +34,7 @@ export function extractCurrentPage(): LivePageExtractOutput {
   return {
     url: location.href,
     title: document.title,
+    iconCandidates: collectIconCandidates(document, location.href),
     extraction: extractArticleFromLiveDocument(document, window),
   };
 }
@@ -44,6 +48,7 @@ export function extractCurrentPageAsync(options: LiveXOptions = {}): Promise<Liv
   }).then((extraction) => ({
     url: location.href,
     title: document.title,
+    iconCandidates: collectIconCandidates(document, location.href),
     extraction,
   }));
 }

@@ -23,7 +23,7 @@ import {
 } from '../lib/tabExtract';
 import type { ExtractedArticle } from '../lib/article';
 import { enrichPayloadWithImageBytes, fetchPreviewThumbnails, upgradeImageUrl } from '../lib/imageFetch';
-import { captureSiteIcon } from '../lib/siteIcon';
+import { captureBestSiteIcon, defaultSiteIconUrl } from '../lib/siteIcon';
 import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
 import { describeFailure } from '../lib/errors';
 import {
@@ -1343,13 +1343,17 @@ async function handleSaveImages(): Promise<void> {
  */
 async function sendExtractedArticle(
   article: ExtractedArticle,
-  page: { url: string; title: string },
+  page: { url: string; title: string; iconCandidates?: string[] },
   tab: chrome.tabs.Tab,
   label: string,
   options: { deferSuccess?: boolean } = {},
 ): Promise<{ report: CaptureReport; imagesSent: number; overflow: string } | null> {
-  // 站点图标失败不影响文章保存，只是条目里没有图标。
-  const siteIcon = await captureSiteIcon(tab.favIconUrl);
+  // 站点图标：页面声明的 icon → 浏览器 favIconUrl → 站点根兜底；失败不影响保存。
+  const siteIcon = await captureBestSiteIcon([
+    ...(page.iconCandidates ?? []),
+    tab.favIconUrl,
+    defaultSiteIconUrl(page.url || tab.url || ''),
+  ]);
   const rawPayload = buildExtractedArticlePayload(article, page, tab, {
     ...currentCaptureOptions(),
     siteIcon,
@@ -1412,6 +1416,7 @@ function warnUnsupportedPage(): void {
 type ExtractedPage = {
   url: string;
   title: string;
+  iconCandidates: string[];
   extraction: { ok: true; article: ExtractedArticle } | { ok: false; error: string };
 };
 

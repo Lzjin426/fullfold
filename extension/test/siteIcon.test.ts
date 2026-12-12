@@ -1,5 +1,12 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { captureSiteIcon, SITE_ICON_MAX_BYTES } from '../src/lib/siteIcon';
+import {
+  captureBestSiteIcon,
+  captureSiteIcon,
+  collectIconCandidates,
+  defaultSiteIconUrl,
+  SITE_ICON_MAX_BYTES,
+} from '../src/lib/siteIcon';
 
 const pngBlob = (bytes = [137, 80, 78, 71]) =>
   new Blob([new Uint8Array(bytes)], { type: 'image/png' });
@@ -70,5 +77,58 @@ describe('站点图标采集', () => {
         encode: async () => new Blob(['webp'], { type: 'image/webp' }),
       }),
     ).toBeNull();
+  });
+});
+
+describe('站点图标候选（通用采集，不按站点适配）', () => {
+  const parseHead = (html: string): Document =>
+    new DOMParser().parseFromString(`<!doctype html><html><head>${html}</head><body></body></html>`, 'text/html');
+
+  it('优先 apple-touch-icon，其次普通 icon，按页面顺序去重', () => {
+    const doc = parseHead(`
+      <link rel="icon" href="/favicon-32.png">
+      <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+      <link rel="shortcut icon" href="favicon.ico">
+      <link rel="stylesheet" href="/style.css">
+      <link rel="icon" href="https://cdn.example.com/icon.png">
+    `);
+    expect(collectIconCandidates(doc, 'https://www.example.com/post/1')).toEqual([
+      'https://www.example.com/apple-touch-icon.png',
+      'https://www.example.com/favicon-32.png',
+      'https://www.example.com/post/favicon.ico',
+      'https://cdn.example.com/icon.png',
+    ]);
+  });
+
+  it('忽略 data: 与非法 href', () => {
+    const doc = parseHead(`
+      <link rel="icon" href="data:image/png;base64,AAAA">
+      <link rel="icon" href="javascript:alert(1)">
+      <link rel="icon" href="">
+    `);
+    expect(collectIconCandidates(doc, 'https://example.com/')).toEqual([]);
+  });
+
+  it('站点根 favicon 兜底只认 http(s)', () => {
+    expect(defaultSiteIconUrl('https://www.example.com/a/b?c=1')).toBe('https://www.example.com/favicon.ico');
+    expect(defaultSiteIconUrl('chrome://newtab')).toBeNull();
+  });
+
+  it('按顺序尝试，第一个成功即返回', async () => {
+    const tried: string[] = [];
+    const icon = await captureBestSiteIcon(
+      [null, 'https://a.example/favicon.ico', 'https://b.example/favicon.ico'],
+      {
+        fetch: async (url) => {
+          tried.push(String(url));
+          if (String(url).includes('a.example')) return new Response('nope', { status: 404 });
+          return new Response(new Uint8Array([1]), { status: 200, headers: { 'content-type': 'image/png' } });
+        },
+        decode: async () => ({ width: 64, height: 64 }),
+        encode: async () => new Blob([new Uint8Array([1])], { type: 'image/png' }),
+      },
+    );
+    expect(tried).toEqual(['https://a.example/favicon.ico', 'https://b.example/favicon.ico']);
+    expect(icon).toContain('data:image/png;base64,');
   });
 });
