@@ -220,6 +220,12 @@ pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
     }
 }
 
+/// 玻璃模式下不透底色块（垫在除侧栏外全部栏区下方）的左缘：压进侧栏 1px，
+/// 盖住侧栏右缘 1px 分隔线下的玻璃透底，避免分隔线缝隙直接透出桌面。
+pub fn glass_base_left(sidebar_w: f32) -> f32 {
+    (sidebar_w - 1.0).max(0.0)
+}
+
 /// Windows 11 22H2+ Acrylic 侧栏薄雾色。
 ///
 /// 纯函数、不依赖平台与全局开关，便于在任意 CI 平台锁定 Quiet.md 的取值：
@@ -524,8 +530,9 @@ mod tests {
 
     mod glass {
         use super::super::{
-            glass_enabled, glass_panel, platform_glass_supported, set_translucent_glass,
-            translucent_glass, windows_glass_panel_tint, with_alpha, Palette,
+            glass_base_left, glass_enabled, glass_panel, platform_glass_supported,
+            set_translucent_glass, translucent_glass, windows_glass_panel_tint, with_alpha,
+            Palette,
         };
         use std::sync::{Mutex, MutexGuard};
 
@@ -534,6 +541,14 @@ mod tests {
 
         fn lock() -> MutexGuard<'static, ()> {
             LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        #[test]
+        fn glass_base_left_overlaps_divider_and_never_goes_negative() {
+            assert_eq!(glass_base_left(0.0), 0.0);
+            assert_eq!(glass_base_left(0.5), 0.0);
+            assert_eq!(glass_base_left(1.0), 0.0);
+            assert_eq!(glass_base_left(224.0), 223.0);
         }
 
         #[test]

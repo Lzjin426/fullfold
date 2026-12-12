@@ -7470,7 +7470,29 @@ impl Render for AppView {
                     this.drag_count = ev.drag(cx).paths().len();
                     cx.notify();
                 },
-            ))
+            ));
+        if crate::palette::glass_enabled() && !is_fullscreen {
+            // 玻璃模式根窗整层透明：列间缝隙与 1px 分隔线下方原本是透空的，
+            // Windows 系统模糊不可用时桌面会从缝里直接透出成亮线。垫一层与画布同色的
+            // 不透明基底；左缘压进侧栏 1px 盖住侧栏右缘分隔线，其余三边外扩 2px
+            // 让窗口边缘抗锯齿像素也落在实体底色上。
+            let live_sidebar_w = if is_clips && self.clip_focus_mode {
+                0.0
+            } else {
+                self.sidebar_spring.value.clamp(0.0, 400.0)
+            };
+            let base_left = crate::palette::glass_base_left(live_sidebar_w);
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .bottom(px(-2.))
+                    .left(px(base_left))
+                    .right(px(-2.))
+                    .bg(self.palette.canvas),
+            );
+        }
+        root = root
             .child(sidebar)
             .children(sb_splitter)
             .child(content);
