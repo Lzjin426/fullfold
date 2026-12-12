@@ -19,6 +19,9 @@ Fullfold 命令行 —— 不启动桌面程序也能读写本地图库
   file <id…>                 整理：设为已整理，可同时归入文件夹
   note <id> [文字…]          写备注（--clear 清空）
   export-quiet <id>          导出为 Quiet 文档（Markdown 或 DocxXML）
+  video-intake <url>         秒存网页视频（只存封面与元数据，不下载）
+  video-download <id>        手动下载视频剪藏并升级为可离线播放
+  video-engines [status|install]  查看 / 安装视频引擎（yt-dlp + ffmpeg）
   guide                      输出完整 AI 使用指南
 
 全局选项：
@@ -124,6 +127,28 @@ pub fn for_command(command: &str) -> Option<&'static str> {
 默认格式 md：写出一份 Quiet 可导入的 Markdown（图片同目录），含来源、备注、
 划词高亮与批注。
 --format xml：写出 DocxXML 富文本文档，图片放 <目录>/.assets/。
+",
+        "video-intake" => "\
+用法：fullfold-cli video-intake <url> [--engines <目录>] [--cookie <请求头>]
+
+秒存网页视频到剪藏栏：用 yt-dlp 探测标题 / 封面 / 时长后只写封面与元数据，
+绝不触发视频下载。支持普通网页、X、微博、小红书。
+同来源 URL 不重复入库。--cookie 只传给本次 yt-dlp 探测，不落盘。
+",
+        "video-download" => "\
+用法：fullfold-cli video-download <id> [--engines <目录>] [--cookie <请求头>]
+
+手动下载单条视频：yt-dlp 选最佳 mp4 合流 + ffmpeg remux faststart，
+落盘为条目内的 files/original.mp4（临时文件 + 原子改名），完成后条目原地升级为可播放。
+进度写到 stderr；--json 时 stdout 只输出最终结果。
+检测到 DRM / 会员内容会明确拒绝；失败可重试。
+",
+        "video-engines" => "\
+用法：fullfold-cli video-engines [status|install] [--engines <目录>] [--tool <yt-dlp|ffmpeg>]
+
+status：查看引擎安装状态与下载体积；
+install：按固定版本下载并校验 SHA-256（3 次退避重试、临时文件 + 原子 rename）。
+已安装的引擎直接复用；安装目录默认 %LOCALAPPDATA%/fullfold/engines（可用 --engines 覆盖）。
 ",
         "guide" => "\
 用法：fullfold-cli guide

@@ -34,6 +34,9 @@ pub fn run(command: &str, args: Vec<String>, backend: &Fullfold, json: bool) -> 
         "file" => file(backend, json, rest),
         "note" => note(backend, json, rest),
         "export-quiet" => export_quiet(backend, json, rest),
+        "video-intake" => crate::video_commands::video_intake(backend, json, rest),
+        "video-download" => crate::video_commands::video_download(backend, json, rest),
+        "video-engines" => crate::video_commands::video_engines(json, rest),
         other => Err(CliError::Usage(format!(
             "未知命令：{other}（运行 fullfold-cli --help 查看命令）"
         ))),
@@ -418,6 +421,9 @@ fn summary_json(item: &fullfold_core::ItemSummary) -> Value {
         "read": item.read,
         "highlight_count": item.highlight_count,
         "has_cover": item.has_cover,
+        "duration_ms": item.duration_ms,
+        "platform": item.platform,
+        "video_ready": item.video_ready,
     })
 }
 

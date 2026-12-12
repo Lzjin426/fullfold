@@ -38,6 +38,9 @@ fullfold-cli unarchive <id…>
 fullfold-cli file <id…> [--folder F]… [--remove-folder F]… [--status filed|inbox]
 fullfold-cli note <id> [文字…] [--clear]
 fullfold-cli export-quiet <id> --out <目录> [--format md|xml]
+fullfold-cli video-intake <url> [--engines 目录] [--cookie 请求头]
+fullfold-cli video-download <id> [--engines 目录] [--cookie 请求头]
+fullfold-cli video-engines status|install [--engines 目录]
 fullfold-cli guide
 ```
 
@@ -120,6 +123,20 @@ fullfold-cli import ./图片文件夹 --json
 - 重复图片按 SHA-256 去重；文章按 Markdown 内容与来源 URL 去重。
 - 单个文件失败不会中断整批；失败项在输出与 JSON 的 `failed` 里。
 - HTML 暂不直接导入，请先转成 Markdown。
+
+### 视频剪藏（手动单条，合规护栏）
+
+```sh
+fullfold-cli video-engines install          # 首次安装引擎（yt-dlp + ffmpeg，固定版本 + SHA-256 校验）
+fullfold-cli video-intake <url>             # 秒存：只存封面与元数据，不触发下载
+fullfold-cli video-download <id>            # 手动下载并原地升级为可离线播放
+```
+
+- 支持普通网页、X、微博、小红书；视频剪藏进入「网页剪藏」空间，不进图库。
+- 下载只能由用户手动、单条触发：不批量、不追更；检测到 DRM / 会员内容会明确拒绝。
+- 下载用临时文件 + 原子改名落盘；失败保留卡片，可重试；`--cookie` 只传给本次
+  探测 / 下载，不落盘。
+- 抓取的视频仅供个人离线归档，不得再分发。
 
 ## 5. 整理
 

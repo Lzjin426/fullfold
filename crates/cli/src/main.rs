@@ -7,6 +7,7 @@ mod guide;
 mod help;
 mod output;
 mod settings;
+mod video_commands;
 
 use args::parse_globals;
 use errors::{CliError, Result};
