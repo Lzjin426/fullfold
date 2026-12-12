@@ -729,6 +729,22 @@ pub(crate) fn preview_underlay(path: &std::path::Path, thumb: Option<PathBuf>) -
     thumb.filter(|thumb| thumb != path)
 }
 
+/// 检查器数据是否可以跳过重载：仅当单选同一项且 `sel_item` 已是该项时。
+/// 快看开/切都会重选当前项，无条件清空 `sel_item` 会让信息栏整块
+/// 塌成「加载中…」再重建，表现为预览闪烁、面板跳动。
+fn selection_already_loaded(selection: &[ItemId], sel_item_id: Option<&str>, target: &str) -> bool {
+    selection.len() == 1 && selection[0] == target && sel_item_id == Some(target)
+}
+
+/// 灯箱关闭/切图时是否可以立刻释放图片资源：信息栏正展示同一路径时不能释放，
+/// 否则纹理被 drop 后下一帧整图重新解码，预览闪烁；改由图片缓存 LRU 淘汰回收。
+fn preview_release_allowed(
+    inspector_preview: Option<&std::path::Path>,
+    released: &std::path::Path,
+) -> bool {
+    inspector_preview != Some(released)
+}
+
 pub(crate) struct PreviewState {
     pub mode: PreviewMode,
     pub index: usize,
@@ -872,6 +888,11 @@ impl ThumbCache {
             q.push_back(id.to_string());
         }
         Some(path)
+    }
+
+    /// 只读查询、不刷新 LRU 顺序：供「能否释放」判定使用，避免副作用把条目触热。
+    fn peek(&self, id: &str, px: u32) -> Option<PathBuf> {
+        self.entries.get(&(id.to_string(), px)).cloned()
     }
 
     fn insert(&mut self, id: String, px: u32, path: PathBuf) {
@@ -3394,11 +3415,20 @@ impl AppView {
                 (ix, anchor)
             };
             self.selection = self.items[lo..=hi].iter().map(|i| i.id.clone()).collect();
+            self.load_selection();
         } else {
+            let already = selection_already_loaded(
+                &self.selection,
+                self.sel_item.as_ref().map(|(id, _, _)| id.as_str()),
+                &self.items[ix].id,
+            );
             self.selection = vec![self.items[ix].id.clone()];
             self.anchor_ix = Some(ix);
+            // 同一项重复选中（快看开关/切图）不重载检查器数据，避免预览区熄灭再重建。
+            if !already {
+                self.load_selection();
+            }
         }
-        self.load_selection();
         if self.space == AppSpace::Clips && self.selection.len() == 1 {
             self.open_clip_in_pane(self.selection[0].clone(), cx);
         }
@@ -3798,7 +3828,23 @@ impl AppView {
     }
 
     fn release_preview_image(&mut self, idx: usize) {
-        if let Some(path) = self.preview_image_path(idx) {
+        let Some(path) = self.preview_image_path(idx) else {
+            return;
+        };
+        // 信息栏正展示同一路径（动图/webp 的灯箱资源就是它的 1024 预览）时不能立刻
+        // 释放：纹理被 drop 后下一帧整图重新解码，预览闪烁；留给图片缓存 LRU 淘汰。
+        let inspector_visible = crate::ui::inspector::show_inspector_preview(
+            self.overlay.as_ref().map(|ov| ov.mode),
+        );
+        let mut shown_by_inspector = None;
+        if inspector_visible {
+            if let Some(id) = self.items.get(idx).map(|item| item.id.clone()) {
+                if matches!(&self.sel_item, Some((sel_id, _, _)) if sel_id == &id) {
+                    shown_by_inspector = self.thumbs.peek(&id, 1024);
+                }
+            }
+        }
+        if preview_release_allowed(shown_by_inspector.as_deref(), &path) {
             self.pending_image_releases.push(path);
         }
     }
@@ -6679,12 +6725,40 @@ fn main() {
 mod selection_tests {
     // 不能 `use super::*`：会把 `gpui_kit::*` 里的测试宏带进来遮住 `#[test]`。
     use super::{
-        original_needs_request, preview_index_after_refresh, preview_target_after_removal,
-        preview_underlay, selection_all_archived, ItemId, ItemStatus,
+        original_needs_request, preview_index_after_refresh, preview_release_allowed,
+        preview_target_after_removal, preview_underlay, selection_already_loaded,
+        selection_all_archived, ItemId, ItemStatus,
     };
 
     fn ids(list: &[&str]) -> Vec<ItemId> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn reselect_same_item_skips_inspector_reload() {
+        let single = ids(&["a"]);
+        // 快看开/切会重选当前项：同一项且检查器已加载时跳过，避免预览熄灭重建。
+        assert!(selection_already_loaded(&single, Some("a"), "a"));
+        // 检查器还没加载该项（刚打开图库/上次失败）时必须重新发请求。
+        assert!(!selection_already_loaded(&single, None, "a"));
+        assert!(!selection_already_loaded(&single, Some("b"), "a"));
+        // 多选、空选区一律走重载。
+        assert!(!selection_already_loaded(&ids(&["a", "b"]), Some("a"), "a"));
+        assert!(!selection_already_loaded(&[], Some("a"), "a"));
+    }
+
+    #[test]
+    fn preview_release_skips_paths_still_shown_by_inspector() {
+        let shared = std::path::PathBuf::from("/lib/cache/thumb-1024.jpg");
+        // 信息栏还在展示同一路径时释放 = 下一帧整图重新解码（闪烁），必须拒绝。
+        assert!(!preview_release_allowed(Some(shared.as_path()), &shared));
+        // 原图/512 与信息栏的 1024 预览不同路径，正常释放。
+        assert!(preview_release_allowed(
+            Some(shared.as_path()),
+            std::path::Path::new("/lib/files/original.jpg")
+        ));
+        // 信息栏没有展示（未选中/详情模式）：正常释放。
+        assert!(preview_release_allowed(None, &shared));
     }
 
     #[test]
