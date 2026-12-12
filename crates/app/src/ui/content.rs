@@ -19,7 +19,7 @@ use crate::ui::widgets::*;
 use crate::{
     AppSpace, AppView, DragItems, DragThumbGhost, MarqueeDrag, MarqueeState, NavSel, PopupKind,
     Sort, ViewMode, CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X, MASONRY_BAND,
-    TOP_BANNER_EXTRA_H, TOP_SAFE_H,
+    TOP_SAFE_H,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -589,12 +589,7 @@ impl AppView {
         let top_h = if is_clips {
             self.clips_top_h()
         } else {
-            TOP_SAFE_H
-                + if self.has_top_banner() {
-                    TOP_BANNER_EXTRA_H
-                } else {
-                    0.0
-                }
+            TOP_SAFE_H + self.top_banner_extra()
         };
         let mut layer = v_flex()
             .absolute()
@@ -642,12 +637,17 @@ impl AppView {
         let is_clips = self.space == AppSpace::Clips;
         let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
 
-        // 剪藏模式下搜索框展开时由搜索栏占据该行；条件条下移一行，保持可见可清除。
+        // 回收站横幅与条件条可以上下叠放；剪辑搜索栏展开时整体下移一行。
         let search_row = is_clips && self.search_open;
-        if search_row && self.nav != NavSel::Trash && !self.has_active_filters() {
-            return None;
-        }
         let banner_top = if search_row { 92.0 } else { 52.0 };
+        let mut rows = v_flex()
+            .absolute()
+            .top(px(banner_top))
+            .left(px(pad_x))
+            .right(px(pad_x))
+            .gap(px(6.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut has_rows = false;
 
         // 1. 回收站常驻横幅
         if self.nav == NavSel::Trash {
@@ -755,12 +755,9 @@ impl AppView {
                 );
             }
 
-            return Some(
+            rows = rows.child(
                 h_flex()
-                    .absolute()
-                    .top(px(banner_top))
-                    .left(px(pad_x))
-                    .right(px(pad_x))
+                    .w_full()
                     .h(px(34.))
                     .px(px(10.))
                     .gap(px(6.))
@@ -771,7 +768,6 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .flex_1()
@@ -787,21 +783,18 @@ impl AppView {
                     )
                     .child(right_actions),
             );
+            has_rows = true;
         }
 
         // 2. 已选条件条（唯一）：搜索词 + 文件夹/标签/类型/颜色/格式/整理状态芯片。
         //    所有入口都写同一份 `conds`；清除只有一处（连同搜索词一起清空）。
         if self.has_active_filters() {
             let mut bar = h_flex()
-                .absolute()
-                .top(px(banner_top))
-                .left(px(pad_x))
-                .right(px(pad_x))
+                .w_full()
                 .h(px(30.))
                 .gap(px(6.))
                 .items_center()
-                .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                .overflow_hidden();
 
             if !self.search_text.trim().is_empty() {
                 let text = self.search_text.trim().to_string();
@@ -966,10 +959,11 @@ impl AppView {
             }
             bar = bar.child(clear_btn);
 
-            return Some(bar);
+            rows = rows.child(bar);
+            has_rows = true;
         }
 
-        None
+        has_rows.then_some(rows)
     }
 
     pub fn render_row_range(
@@ -2751,12 +2745,7 @@ impl AppView {
         if self.items.is_empty() || x1 <= x0 || y1 <= y0 {
             return Vec::new();
         }
-        let top_h = TOP_SAFE_H
-            + if self.has_top_banner() {
-                TOP_BANNER_EXTRA_H
-            } else {
-                0.0
-            };
+        let top_h = TOP_SAFE_H + self.top_banner_extra();
         let layout = MarqueeLayout {
             mode: self.view_mode,
             cols: self.cols,

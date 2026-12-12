@@ -125,6 +125,8 @@ pub struct SearchPanel {
     /// 平铺选择下标：先图像行，再剪藏行，末位为「查看全部」。
     pub selected: usize,
     pub debounce_at: Option<Instant>,
+    /// 最近一次真正执行查询时的去前缀词；渲染期间与新输入不一致视为「搜索中」。
+    pub queried_text: String,
     pub error: Option<String>,
     pub anim: Spring,
     pub closing: bool,
@@ -215,6 +217,7 @@ impl AppView {
             total: 0,
             selected: 0,
             debounce_at: None,
+            queried_text: String::new(),
             error: None,
             anim,
             closing: false,
@@ -270,6 +273,7 @@ impl AppView {
         let text = text.trim().to_string();
         panel.scope = scope;
         panel.text = text.clone();
+        panel.queried_text = text.clone();
         panel.selected = 0;
         panel.error = None;
         if text.is_empty() {
@@ -514,7 +518,6 @@ impl AppView {
         let selected = panel.selected.min(rows.saturating_sub(1));
         let images_len = panel.images_shown();
         let clips_len = panel.clips_shown();
-        let total = panel.total;
         let error = panel.error.clone();
         let recents = self.panel_recents.clone();
         let input = panel.input.clone();
@@ -589,6 +592,15 @@ impl AppView {
                 }
                 body = body.child(div().h(px(8.)));
             }
+        } else if error.is_none() && query_text != panel.queried_text {
+            body = body.child(
+                div()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child("搜索中…"),
+            );
         } else if error.is_none() && images_len + clips_len == 0 {
             body = body
                 .child(
@@ -722,7 +734,7 @@ impl AppView {
                             div()
                                 .text_size(px(11.))
                                 .text_color(p.text_tertiary)
-                                .child(format!("{dest} · {total} 条")),
+                                .child(dest),
                         )
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target("sp:view-all", if *h { 1. } else { 0. });

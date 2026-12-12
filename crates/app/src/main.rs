@@ -83,7 +83,6 @@ pub(crate) const MASONRY_BAND: f32 = 800.0;
 pub(crate) const GRID_GAP: f32 = 12.0;
 pub(crate) const GRID_PAD_X: f32 = 16.0;
 pub(crate) const TOP_SAFE_H: f32 = 56.0;
-pub(crate) const TOP_BANNER_EXTRA_H: f32 = 42.0;
 pub(crate) const BOTTOM_SAFE_H: f32 = 72.0;
 /// 就地搜索输入去抖毫秒数；面板另有自己的去抖常量。
 pub(crate) const SEARCH_DEBOUNCE_MS: u64 = 160;
@@ -1944,18 +1943,61 @@ impl AppView {
             || self.has_active_filters()
     }
 
-    /// 剪藏列表顶部让位高度：搜索栏（52..86）与条件条（92..122）可能叠两行。
-    pub fn clips_top_h(&self) -> f32 {
-        if self.search_open {
-            if self.has_active_filters() || self.nav == NavSel::Trash {
-                132.0
-            } else {
-                94.0
-            }
-        } else if self.has_top_banner() {
-            94.0
+    /// 顶部浮层行（回收站横幅 / 条件条）各自的逻辑高度；两行可上下叠放。
+    fn overlay_banner_heights(&self) -> Vec<f32> {
+        let mut hs = Vec::new();
+        if self.nav == NavSel::Trash {
+            hs.push(34.0);
+        }
+        if self.has_active_filters() {
+            hs.push(30.0);
+        }
+        hs
+    }
+
+    /// 浮层起始 y：默认 52；剪藏搜索栏展开时搜索栏占据 52..86，整体下移一行。
+    fn overlay_banner_top(&self) -> f32 {
+        if self.space == AppSpace::Clips && self.search_open {
+            92.0
         } else {
-            54.0
+            52.0
+        }
+    }
+
+    /// 浮层最底边；无浮层返回 None。
+    fn overlay_banner_bottom(&self) -> Option<f32> {
+        let hs = self.overlay_banner_heights();
+        if hs.is_empty() {
+            return None;
+        }
+        let mut y = self.overlay_banner_top();
+        for (ix, h) in hs.iter().enumerate() {
+            if ix > 0 {
+                y += 6.0;
+            }
+            y += h;
+        }
+        Some(y)
+    }
+
+    /// 画廊内容区在 TOP_SAFE_H 之外再让出的高度（单行 42，双行随时间增长）。
+    pub fn top_banner_extra(&self) -> f32 {
+        self.overlay_banner_bottom()
+            .map(|bottom| (bottom - 52.0) + 8.0)
+            .unwrap_or(0.0)
+    }
+
+    /// 剪藏列表顶部让位高度：无浮层 54（搜索栏展开 94），有浮层取浮层底边 + 8。
+    pub fn clips_top_h(&self) -> f32 {
+        match self.overlay_banner_bottom() {
+            Some(bottom) => bottom + 8.0,
+            None => {
+                if self.search_open {
+                    94.0
+                } else {
+                    54.0
+                }
+            }
         }
     }
 
@@ -3761,7 +3803,7 @@ impl AppView {
                 if let Some(card) = self.mason.get(ix) {
                     let viewport = self.list_handle.bounds().size.height.as_f32().max(200.0);
                     let cur_y = -self.list_handle.offset().y.as_f32();
-                    let top_safe = TOP_SAFE_H + if self.has_top_banner() { TOP_BANNER_EXTRA_H } else { 0.0 };
+                    let top_safe = TOP_SAFE_H + self.top_banner_extra();
                     if card.y < cur_y + top_safe {
                         let target = (card.y - top_safe - 12.0).max(0.0);
                         self.list_handle.set_offset(point(px(0.), px(-target)));
@@ -5716,12 +5758,7 @@ impl AppView {
     fn rebuild_rows(&mut self) {
         let n = self.items.len();
         let gap = GRID_GAP;
-        let top_h = TOP_SAFE_H
-            + if self.has_top_banner() {
-                TOP_BANNER_EXTRA_H
-            } else {
-                0.0
-            };
+        let top_h = TOP_SAFE_H + self.top_banner_extra();
         let mut rows = Vec::new();
         if self.space == AppSpace::Clips {
             rows.push(size(px(self.avail_w), px(self.clips_top_h())));
