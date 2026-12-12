@@ -43,3 +43,5 @@ reports/
 .claude/
 .qoder/
 .codex/
+.oil-ui/
+.wrangler/
