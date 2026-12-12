@@ -335,6 +335,8 @@ pub fn add_comment(
         occurrence.to_string(),
         "--author".to_string(),
         author.to_string(),
+        // 不带 --json 时真 CLI 只打人类文本，rev 解析不到、指针不会推进。
+        "--json".to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, None).map(|out| parse_new_rev(&out))
@@ -362,6 +364,7 @@ pub fn add_block_comment(
         note.to_string(),
         "--author".to_string(),
         author.to_string(),
+        "--json".to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, None).map(|out| parse_new_rev(&out))
@@ -388,7 +391,7 @@ pub fn insert_summary(
     } else {
         args.push("--end".to_string());
     }
-    args.extend(["--md".to_string(), "-".to_string()]);
+    args.extend(["--md".to_string(), "-".to_string(), "--json".to_string()]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, Some(markdown.as_bytes())).map(|out| parse_new_rev(&out))
 }
@@ -1146,8 +1149,13 @@ fn quiet_error_message(text: &str) -> Option<String> {
             if let Some(msg) = msg.as_str() {
                 return Some(msg.to_string());
             }
-            if let Some(msg) = msg.get("message").and_then(|m| m.as_str()) {
-                return Some(msg.to_string());
+            if let Some(message) = msg.get("message").and_then(|m| m.as_str()) {
+                // 带上错误码：分类器靠 bad_args / usage 等判定（--json 模式下
+                // stderr 只有对象，不带码会把块级拒绝误判成普通失败）。
+                return Some(match msg.get("code").and_then(|c| c.as_str()) {
+                    Some(code) if !code.is_empty() => format!("{code}: {message}"),
+                    _ => message.to_string(),
+                });
             }
         }
         if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
@@ -1422,10 +1430,11 @@ mod tests {
 
     #[test]
     fn reads_error_message_from_stderr_json() {
+        // 分类器依赖错误码（bad_args / usage / not_found），必须在消息里保留。
         let stderr = "{\"error\":{\"code\":\"not_found\",\"message\":\"[[x]]: no such document\",\"hint\":null}}";
         assert_eq!(
             quiet_error_message(stderr).as_deref(),
-            Some("[[x]]: no such document")
+            Some("not_found: [[x]]: no such document")
         );
         let as_string = "{\"error\":\"标题不能为空\"}";
         assert_eq!(quiet_error_message(as_string).as_deref(), Some("标题不能为空"));

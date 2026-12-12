@@ -3280,6 +3280,8 @@ else:
         assert!(calls.contains("comment"), "应调用 Quiet comment：{calls}");
         assert!(calls.contains("--quote\t黄色"), "应带 quote 锚定：{calls}");
         assert!(calls.contains("--occurrence\t1"), "{calls}");
+        // 真 CLI 只在 --json 下输出 changes[].rev；缺它会静默丢掉 rev 推进。
+        assert!(calls.contains("--json"), "comment 必须带 --json：{calls}");
 
         // 2) 锚不上：兜底写文末「批注汇总」，仍算推成功、绝不留待推队列。
         let second = QuietPendingComment {
