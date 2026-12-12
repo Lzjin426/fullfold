@@ -1209,6 +1209,30 @@ function shouldRelaxPartialSelectors(doc: Document, wordCount: number): boolean 
   return doc.querySelectorAll('section').length >= 3 && doc.querySelector('h1, h2') !== null;
 }
 
+/** 正文「大图」面积门槛：面积达标才算正文有内容图，小图标/占位图不算。 */
+const CONTENT_IMAGE_MIN_AREA = 60_000;
+
+/**
+ * 正文是否已有大图（决定要不要补页首主视觉）。只评估 html 里的 <img>：
+ * - 缺 width/height 属性 → 保守视为大图（避免和正文图重复）；
+ * - 面积达门槛 → 大图；
+ * - 全是小尺寸装饰图（计划卡图标、透明占位图）→ 视为没有内容图；
+ * - html 无 <img> 但 markdown 有图片语法 → 保守视为有图。
+ */
+function hasLargeContentImage(html: string, markdown: string): boolean {
+  const tags = html.match(/<img\b[^>]*>/gi) ?? [];
+  if (tags.length === 0) {
+    return /!\[[^\]]*\]\(/.test(markdown);
+  }
+  for (const tag of tags) {
+    const width = /width\s*=\s*"?(\d+)/i.exec(tag);
+    const height = /height\s*=\s*"?(\d+)/i.exec(tag);
+    if (!width || !height) return true;
+    if (Number(width[1]) * Number(height[1]) >= CONTENT_IMAGE_MIN_AREA) return true;
+  }
+  return false;
+}
+
 function runDefuddleOnDocument(
   doc: Document,
   pageUrl: string,
@@ -1291,15 +1315,13 @@ function runDefuddleOnDocument(
 
   // 无图文章补页首主视觉：Defuddle 只保留正文区，正文区外的大背景图（如 kimi 首屏横幅）
   // 会随容器一起丢失。页首主视觉刻意不插入克隆文档（否则会把所在容器带进正文），
-  // 只在正文零图时补到正文开头；正文已有图则不补。
+  // 只在正文没有「大图」时补到正文开头。小尺寸装饰图（计划卡图标、透明占位图）
+  // 不算内容图——它们曾挡住 kimi 用户变体的主视觉补位，留下 3 个空框却没有大图。
   let heroImage: BgImagePromotion | null = null;
-  if (pageHeroImage) {
-    const hasContentImage = /<img\b/i.test(html) || /!\[[^\]]*\]\(/.test(markdown);
-    if (!hasContentImage) {
-      heroImage = pageHeroImage;
-      html = `<p><img src="${escapeHtml(heroImage.url)}" width="${heroImage.width}" height="${heroImage.height}" alt=""></p>\n${html}`;
-      markdown = `![](${heroImage.url})\n\n${markdown}`;
-    }
+  if (pageHeroImage && !hasLargeContentImage(html, markdown)) {
+    heroImage = pageHeroImage;
+    html = `<p><img src="${escapeHtml(heroImage.url)}" width="${heroImage.width}" height="${heroImage.height}" alt=""></p>\n${html}`;
+    markdown = `![](${heroImage.url})\n\n${markdown}`;
   }
 
   const inlineImages = extractInlineImages(html, pageUrl);

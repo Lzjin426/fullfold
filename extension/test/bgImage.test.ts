@@ -859,4 +859,33 @@ describe('正文封面同款图去重', () => {
     expect(article.cover).toBe(COVER_URL);
     expect(article.inlineImages).toContain(COVER_URL);
   });
+
+  it('无封面且正文只有小尺寸装饰图时，hero 仍补到开头（透明占位图不能挡住补位）', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `${articleHtml(
+      [1, 2, 3]
+        .map(() => `<p><img src="${COVER_URL}" width="120" height="64" alt=""></p>`)
+        .join(''),
+    )}
+      <div class="desktop-view" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const article = extractLive();
+    // 120×64 的小图不算正文内容图：hero 补到开头，小图引用保留（透明与否由核心落库兜底）。
+    expect(article.markdown.startsWith(`![](${KIMI_HERO_URL})`)).toBe(true);
+    expect(article.markdown.split(KIMI_HERO_URL).length - 1).toBe(1);
+    expect(article.markdown.split(COVER_URL).length - 1).toBe(3);
+    expect(article.html).toContain(`src="${KIMI_HERO_URL}"`);
+  });
+
+  it('正文 <img> 缺尺寸属性时保守视为有图，不补 hero', () => {
+    document.head.innerHTML = '<title>Kimi Code</title>';
+    document.body.innerHTML = `${articleHtml('<p><img src="/inline.jpg" alt="正文图"></p>')}
+      <div class="desktop-view" id="hero" style="background-image: url('${KIMI_HERO_URL}'); background-size: cover"></div>`;
+    stubRect(document.getElementById('hero')!, 1000, 535);
+
+    const article = extractLive();
+    expect(article.markdown).not.toContain(KIMI_HERO_URL);
+    expect(article.html).not.toContain(KIMI_HERO_URL);
+  });
 });
