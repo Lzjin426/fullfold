@@ -8,7 +8,7 @@
 //! - 多选：真实缩略图叠卡、总体积统计、批量复制/导出/删除、原子批量标签与文件夹归属。
 //! - 统一弹窗创建/重命名/删除确认方法。
 
-use crate::api::{Folder, ItemStatus, Patch};
+use crate::api::{Exif, Folder, ItemStatus, Patch};
 use crate::bg::Job;
 use crate::fake::{fmt_datetime_cn, fmt_num, fmt_size};
 use crate::motion::Spring;
@@ -77,6 +77,34 @@ fn wrapped_action_rows(buttons: Vec<Stateful<Div>>) -> Vec<Div> {
         rows.push(row);
     }
     rows
+}
+
+/// EXIF 段是否有任意可展示字段；全空时整段隐藏，不再显示「无 EXIF 数据」占位。
+fn exif_has_any(exif: &Exif) -> bool {
+    exif.camera.is_some()
+        || exif.lens.is_some()
+        || exif.taken_at.is_some()
+        || exif.iso.is_some()
+        || exif.aperture.is_some()
+        || exif.shutter.is_some()
+        || exif.focal.is_some()
+}
+
+/// 预览卡内图片的内圆角。
+///
+/// 渲染器（gpui-pre）把 `rounded` 作用到「元素框 ∩ 图片内容框」上，再按交集矩形钳制：
+/// - 宽图上下留边（内容条高度 < 卡片高）时，圆角落在内容条的角上，会在留边处刻出
+///   弧形缺口（底部两角最明显）→ 此时不给图片圆角（0），留白交给卡片自己的色板渐变；
+/// - 图片高度贴满或超出卡片（同比例、竖图、4:3 等）时，可见区域就是整个元素框，
+///   圆角正好作用在卡片四角 → 给 1px 内圆角，避免直角顶穿外框圆角。
+fn preview_image_radius(image_w: u32, image_h: u32, box_w: f32, box_h: f32) -> f32 {
+    let image_ratio = image_w.max(1) as f32 / image_h.max(1) as f32;
+    let draw_h = box_w / image_ratio;
+    if draw_h >= box_h - 0.5 {
+        crate::palette::inner_border_radius(crate::palette::RADIUS_CARD, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn open_url_in_browser(url: &str) {
@@ -371,6 +399,9 @@ impl AppView {
         } else {
             None
         };
+        // 卡片内盒宽高（16px 列内边距 + 1px 边框内）：图片贴满四角时才需要内圆角。
+        let preview_img_radius =
+            preview_image_radius(item.width, item.height, crate::INSPECTOR_W - 34.0, 182.0);
 
         // 预览图（详情工作区打开时不重复展示，检查器直接进入色板与元数据）
         let c0 = item
@@ -395,10 +426,10 @@ impl AppView {
                 .cursor_pointer()
                 .children(preview_thumb.map(|path| {
                     // 统一等比缩放进 184 高预览框：竖版封面完整显示，留边由色板渐变兜底。
+                    // 有留边时图片不给自身圆角（见 preview_image_radius），避免留边上刻出弧形缺口。
                     img(path.as_path())
                         .size_full()
-                        // 比外框小 1px：抗锯齿边缘不压住 border，圆角处不渗白边。
-                        .rounded(px(crate::palette::RADIUS_CARD - 1.0))
+                        .rounded(px(preview_img_radius))
                         .object_fit(ObjectFit::Contain)
                         .image_cache(&self.image_cache)
                 }))
@@ -798,89 +829,75 @@ impl AppView {
                     .child(info_card),
             );
 
-            // EXIF 折叠（仅图片显示）
-            let key = "insp:exif";
-            let hover = self.hover_value(key);
-            let open = self.exif_open;
-            let mut exif_sec = v_flex().gap(px(metrics::SPACE_8)).child(
-                h_flex()
-                    .id(key)
-                    .h(px(28.))
-                    .px(px(6.))
-                    .rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, hover))
-                    .gap(px(6.))
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .child(section_label("EXIF 拍摄参数", &p))
-                    .child(icon_el(
-                        if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        metrics::ICON_ROW,
-                        mix(p.text_tertiary, p.text_secondary, hover),
-                    ))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("insp:exif", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.exif_open = !this.exif_open;
-                        cx.notify();
-                    })),
-            );
-            if open {
-                let mut card = v_flex()
-                    .w_full()
-                    .p(px(12.))
-                    .gap(px(metrics::SPACE_8))
-                    .rounded(px(crate::palette::RADIUS_CARD))
-                    .bg(p.raised)
-                    .border_1()
-                    .border_color(p.card_border);
-                let mut any = false;
-                if let Some(v) = &exif.camera {
-                    any = true;
-                    card = card.child(self.detail_row("相机", v.clone()));
+            // EXIF 折叠（仅图片且至少有一个字段时显示；全空整段隐藏，不留占位与大空隙）
+            if exif_has_any(&exif) {
+                let key = "insp:exif";
+                let hover = self.hover_value(key);
+                let open = self.exif_open;
+                let mut exif_sec = v_flex().gap(px(metrics::SPACE_8)).child(
+                    h_flex()
+                        .id(key)
+                        .h(px(28.))
+                        .px(px(6.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
+                        .bg(alpha_mul(p.hover, hover))
+                        .gap(px(6.))
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .child(section_label("EXIF 拍摄参数", &p))
+                        .child(icon_el(
+                            if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            },
+                            metrics::ICON_ROW,
+                            mix(p.text_tertiary, p.text_secondary, hover),
+                        ))
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("insp:exif", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.exif_open = !this.exif_open;
+                            cx.notify();
+                        })),
+                );
+                if open {
+                    let mut card = v_flex()
+                        .w_full()
+                        .p(px(12.))
+                        .gap(px(metrics::SPACE_8))
+                        .rounded(px(crate::palette::RADIUS_CARD))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.card_border);
+                    if let Some(v) = &exif.camera {
+                        card = card.child(self.detail_row("相机", v.clone()));
+                    }
+                    if let Some(v) = &exif.lens {
+                        card = card.child(self.detail_row("镜头", v.clone()));
+                    }
+                    if let Some(v) = &exif.taken_at {
+                        card = card.child(self.detail_row("拍摄于", v.clone()));
+                    }
+                    if let Some(v) = exif.iso {
+                        card = card.child(self.detail_row("ISO", v.to_string()));
+                    }
+                    if let Some(v) = &exif.aperture {
+                        card = card.child(self.detail_row("光圈", v.clone()));
+                    }
+                    if let Some(v) = &exif.shutter {
+                        card = card.child(self.detail_row("快门", v.clone()));
+                    }
+                    if let Some(v) = &exif.focal {
+                        card = card.child(self.detail_row("焦距", v.clone()));
+                    }
+                    exif_sec = exif_sec.child(card);
                 }
-                if let Some(v) = &exif.lens {
-                    any = true;
-                    card = card.child(self.detail_row("镜头", v.clone()));
-                }
-                if let Some(v) = &exif.taken_at {
-                    any = true;
-                    card = card.child(self.detail_row("拍摄于", v.clone()));
-                }
-                if let Some(v) = exif.iso {
-                    any = true;
-                    card = card.child(self.detail_row("ISO", v.to_string()));
-                }
-                if let Some(v) = &exif.aperture {
-                    any = true;
-                    card = card.child(self.detail_row("光圈", v.clone()));
-                }
-                if let Some(v) = &exif.shutter {
-                    any = true;
-                    card = card.child(self.detail_row("快门", v.clone()));
-                }
-                if let Some(v) = &exif.focal {
-                    any = true;
-                    card = card.child(self.detail_row("焦距", v.clone()));
-                }
-                if !any {
-                    card = card.child(
-                        div()
-                            .text_size(px(metrics::TEXT_BODY))
-                            .text_color(p.text_tertiary)
-                            .child("无 EXIF 数据"),
-                    );
-                }
-                exif_sec = exif_sec.child(card);
+                col = col.child(exif_sec);
             }
-            col = col.child(exif_sec);
         }
 
         outer = outer.child(col);
@@ -1962,6 +1979,66 @@ mod tests {
         assert_eq!(image_author(Some("Jane Doe")), Some("Jane Doe"));
         assert_eq!(image_author(Some("   ")), None);
         assert_eq!(image_author(None), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn exif_section_hides_only_when_every_field_is_empty() {
+        let empty = Exif::default();
+        assert!(!exif_has_any(&empty), "全空必须整段隐藏");
+        // 任意一个字段有值都必须照常展示。
+        let cases: Vec<Exif> = vec![
+            Exif {
+                camera: Some("Canon EOS R6".into()),
+                ..Default::default()
+            },
+            Exif {
+                lens: Some("RF 35mm F1.8".into()),
+                ..Default::default()
+            },
+            Exif {
+                taken_at: Some("2026-10-07 15:55".into()),
+                ..Default::default()
+            },
+            Exif {
+                iso: Some(400),
+                ..Default::default()
+            },
+            Exif {
+                aperture: Some("f/2.8".into()),
+                ..Default::default()
+            },
+            Exif {
+                shutter: Some("1/250 s".into()),
+                ..Default::default()
+            },
+            Exif {
+                focal: Some("35 mm".into()),
+                ..Default::default()
+            },
+        ];
+        for exif in cases {
+            assert!(exif_has_any(&exif), "{exif:?} 不应隐藏");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn preview_image_radius_only_when_content_reaches_card_corners() {
+        // 卡片内盒：308 − 2×16 − 2×1 边框 = 274 × 182。渲染器按宽度铺满、高度随比例：
+        // 内容高度 < 卡片高（上下留边）时圆角会刻在内容条上，必须为 0；
+        // 高度贴满/超出（含竖图溢出裁切）时可见区=元素框，圆角落在卡片四角，必须给内圆角。
+        let (bw, bh) = (274.0, 182.0);
+        let inner = crate::palette::inner_border_radius(crate::palette::RADIUS_CARD, 1.0);
+        // 3:2：高度 182.7 ≥ 182 → 贴满四角，需要内圆角。
+        assert_eq!(preview_image_radius(1500, 1000, bw, bh), inner);
+        // 16:9 宽图：内容高 154 < 182 → 上下留边，不给图片圆角。
+        assert_eq!(preview_image_radius(1600, 900, bw, bh), 0.0);
+        // 3:4 竖图：内容高 365 溢出裁切 → 可见区是整框，需要内圆角。
+        assert_eq!(preview_image_radius(900, 1200, bw, bh), inner);
+        // 方图：内容高 274 溢出 → 内圆角。
+        assert_eq!(preview_image_radius(1000, 1000, bw, bh), inner);
+        // 防御：宽高为 0 时按 1 计算，不出现 NaN/除零。
+        let r = preview_image_radius(0, 0, bw, bh);
+        assert!(r == 0.0 || r == inner, "0 尺寸不应产生非法圆角：{r}");
     }
 
     #[::core::prelude::v1::test]
