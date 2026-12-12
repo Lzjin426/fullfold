@@ -400,6 +400,7 @@ def render_full(result: dict, base: str, head: str, version: str | None) -> str:
         [
             "`python scripts/check.py` 全绿",
             "`python scripts/hygiene.py --tag <版本>` 通过（本次要发版时必做）",
+            "README.md 与 README.zh-CN.md 的功能描述与「Recent updates / 更新记录」已同步本次版本；面向用户的 docs/ 如接口或用法有变一并更新",
             "本机隔离库跑通本次改动的功能路径（配置目录指向临时目录，不碰真实图库）",
             "已知未覆盖项写在本 Issue 评论里，交给设备 B 重点补测",
         ]

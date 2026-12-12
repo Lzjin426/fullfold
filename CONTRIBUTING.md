@@ -215,6 +215,7 @@ rustc-wrapper = "sccache"
 
 1. **设备 A：开发自检与交棒**
    - `python scripts/check.py` 全绿；
+   - README.md 与 README.zh-CN.md 的功能描述与「Recent updates / 更新记录」已同步本次版本；面向用户的 `docs/`（如 `CORE-API.md`）在接口或用法有变时一并更新；
    - 本机隔离库真机验（配置目录指向临时目录，不碰真实图库）；
    - 生成检查单：`python scripts/release_checklist.py --version v<版本>`，把输出粘进 Issue（模板见 `.github/ISSUE_TEMPLATE/release-checklist.md`），勾掉已测项、写清未覆盖项。
 2. **云端三端 CI**：PR 上 `hygiene-and-extension` 与 `rust (ubuntu-22.04 / windows-2022 / macos-15)` 全绿。
