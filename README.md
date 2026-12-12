@@ -45,7 +45,9 @@
 ### Clip
 
 - **Live-DOM extraction**: The companion Chrome / Edge / Arc MV3 extension runs [Defuddle](https://github.com/kepano/defuddle) directly against the live page DOM (matching Obsidian Web Clipper's architecture), preserving real computed visibility, mobile layout heuristics, math, code blocks, and X / Twitter threads while preventing broken flexbox line wraps.
-- **Anti-hotlink image localization**: Images are fetched inside your browser session with automatic Referer handling (WeChat, X / Twitter, Zhihu, Xiaohongshu) and AVIF / HEIC / SVG transcoding to PNG, stored locally so clipped articles never rot.
+- **Anti-hotlink image localization**: Images are fetched inside your browser session with automatic Referer handling (WeChat, X / Twitter, Zhihu, Xiaohongshu, Weibo, Pinterest) and AVIF / HEIC / SVG transcoding to PNG, stored locally so clipped articles never rot.
+- **Dedicated site adapters**: Zhihu questions / answers / columns, Weibo posts, Pinterest pins & boards, Sspai, Juejin and CSDN articles, and Feishu docs each get a tailored extractor that brings back full text, original-resolution images, and complete offline snapshots.
+- **Site icons & broader formats**: Every clip records the site icon for cards and the inspector; inline SVG is rasterized on capture, and SVG / TIFF / BMP / ICO originals are stored with PNG derivatives.
 - **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Browser Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
 
 ### Read
@@ -54,6 +56,7 @@
 - **Clean Reading & embedded Web Snapshot**: Toggle seamlessly between distraction-free Markdown (with built-in KaTeX inline/block math typesetting) and a native embedded offline web snapshot (`WKWebView` on macOS, `WebView2` on Windows) that lazy-loads on demand and reclaims memory automatically when idle.
 - **Zero-jump floating highlights & annotations**: Select text anywhere in an article to pop up a compact two-tier floating pill (5 highlight colors, note editor, copy) without shifting a single pixel of text. Review and jump to annotations from the right-hand drawer, or search across highlight quotes and notes.
 - **Focused typography**: Tune font size (`Cmd/Ctrl +` / `-` / `0`), line height, and column width in the reader or **Settings → Reader**, jump back to the original URL (`O`), or copy dual-format Markdown + HTML.
+- **Stable long-form scrolling**: Inline images reserve their exact place from the dimensions recorded at capture, so decoding never shifts blocks or your scroll position.
 
 ### Collect
 
@@ -156,6 +159,21 @@ scripts/      # Self-check gates, real-window smoke, dual-platform packaging (se
 
 ## Recent updates
 
+- **0.0.5** (Dec 12, 2026): seven-site deep clipping, site icons, broader image formats, and a clipping-quality pass for marketing pages.
+  - **More sites**: Zhihu questions / answers / columns, Weibo posts, Pinterest pins & boards, Sspai, Juejin, CSDN and Feishu docs now clip full text, original images and complete offline snapshots.
+  - **Site icons**: the icon of each clipped site is captured and shown on cards and in the inspector.
+  - **Formats**: inline SVG is rasterized on capture; SVG / TIFF / BMP / ICO originals are stored with PNG derivatives (AVIF / HEIC are rejected with a clear message).
+  - **Long-form scrolling**: the reader reserves exact image space up front, so images never shift text or scroll position while loading.
+  - **Image limit**: up to 500 images per article, with a clear notice when a page exceeds it.
+  - **Clipping quality**: large CSS hero backgrounds are promoted into the article body, image-less articles get their hero back, and promo-page fake-UI mockups and transparent placeholder images no longer leak into the text.
+  - **Inspector & lightbox**: portrait covers display in full, and previews no longer flicker while opening the lightbox or switching items.
+  - **Typography**: a unified type scale across the gallery, inspector and sidebar, with better contrast for secondary text.
+- **0.0.4** (Dec 11, 2026): auto-update with a sidebar capsule, an in-reader outline rail, card drag ghosts, redesigned Quiet export and extension popups, plus gallery box-selection.
+  - **Updates**: the update entry becomes a capsule at the bottom of the sidebar; downloads verify, install silently and restart automatically, and failures persist instead of retrying forever.
+  - **Reading**: a Notion-style outline rail follows your position in long articles and adapts its tick spacing.
+  - **Gallery**: drag a selection box across empty space to multi-select cards; Unsplash pages store camera / aperture / shutter / ISO metadata.
+  - **Extension**: the desktop app now points out outdated extensions per browser, and the popup gets a calmer neutral-gray redesign.
+  - **Quiet export**: a redesigned export dialog with folder search and highlight inclusion.
 - **0.0.3** (Dec 11, 2026): multi-platform clipping, four-colour Quiet highlights, a quick-look and detail gallery, and a clean split between the release and dev editions, plus a polish pass.
   - **More sites**: X long posts and threads, Xiaohongshu notes, Bilibili columns/dynamics, and WeChat articles/picture posts now bring back full text and original images.
   - **Offline snapshots**: X, Xiaohongshu, Bilibili and WeChat pages are saved as full offline snapshots that keep images and layout.
