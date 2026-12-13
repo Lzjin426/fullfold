@@ -1219,6 +1219,8 @@ pub(crate) struct AppView {
     pub quiet_enter: Option<(String, Tween)>,
     /// 仅 devtools：把微动效冻结在指定进度用于逐帧取证；正常运行为空。
     pub quiet_motion_hold: crate::motion::QuietMotionHold,
+    /// 阅读器「纯净阅读 | 网页快照」分段共享滑块相位：0 = 纯净，1 = 快照。
+    pub reader_seg_slide: SegSlide,
     /// 017 防闪烁加载状态机（300ms 延时 / 500ms 最短展示）。
     pub loading: DelayedLoading,
     /// 014 卡片离场状态机（最多 3 张标准动画，超出快速淡出）。
@@ -1608,6 +1610,7 @@ impl AppView {
             quiet_hover_tweens: HashMap::new(),
             quiet_enter: None,
             quiet_motion_hold: crate::motion::QuietMotionHold::default(),
+            reader_seg_slide: SegSlide::new(0.0),
             loading: DelayedLoading::new(),
             card_exit: CardExitTracker::new(),
             deferred_query: None,
@@ -6696,6 +6699,9 @@ impl AppView {
             active = true;
         }
         if !self.space_slide.done(now) {
+            active = true;
+        }
+        if !self.reader_seg_slide.done(now) {
             active = true;
         }
         if self.popup.is_some() {

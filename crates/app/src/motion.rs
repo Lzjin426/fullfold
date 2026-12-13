@@ -5,7 +5,7 @@
 //! - 400ms cubic-bezier(.3,.2,.2,1)：`Tween::panel`
 //! - 260ms 淡入 / 180ms 淡出：`FADE_IN_MS` / `FADE_OUT_MS`
 //! - 浮层 220ms 进 / 160ms 出（下移 4px、0.98→1）：`OVERLAY_IN_MS` / `OVERLAY_OUT_MS`
-//! - 空间切换共享滑块 220ms 平移：`SEG_SLIDE_MS`
+//! - 分段控件共享滑块 220ms 平移：`SEG_SLIDE_MS` / `SegSlide`
 //! - 数字滚动：`Spring` 驱动 `RollingNumber`
 
 use std::time::{Duration, Instant};
@@ -251,6 +251,46 @@ impl Tween {
     }
 }
 
+/// 分段控件共享滑块相位：0..=1 的底座位置，切换时按 `SEG_SLIDE_MS` 缓出平移；
+/// 目标变化从当前行程位置接力（快速连点可中途反向），减少动态效果时瞬时落位。
+#[derive(Clone)]
+pub struct SegSlide {
+    tween: Tween,
+}
+
+impl SegSlide {
+    pub fn new(initial: f32) -> Self {
+        let initial = initial.clamp(0., 1.);
+        Self {
+            tween: Tween::new(initial),
+        }
+    }
+
+    /// 目标相位变化：正常动画从当前位置接力；`reduce_motion` 为真时直接落位。
+    pub fn set(&mut self, target: f32, reduce_motion: bool, now: Instant) {
+        let target = target.clamp(0., 1.);
+        if reduce_motion {
+            self.tween.jump(target);
+        } else {
+            self.tween
+                .retarget(target, SEG_SLIDE_MS, Curve::EaseOut, now);
+        }
+    }
+
+    /// 无动画落位（打开新文章复位等）。
+    pub fn jump(&mut self, value: f32) {
+        self.tween.jump(value.clamp(0., 1.));
+    }
+
+    pub fn value(&self, now: Instant) -> f32 {
+        self.tween.value(now).clamp(0., 1.)
+    }
+
+    pub fn done(&self, now: Instant) -> bool {
+        self.tween.done(now)
+    }
+}
+
 /// 数量滚动：目标变化时按弹簧滚过整数值。
 #[derive(Clone)]
 pub struct RollingNumber {
@@ -368,5 +408,57 @@ mod tests {
         assert_eq!((dy0, op0), (QUIET_ENTER_SHIFT_PX, 0.0));
         let (dy1, op1) = quiet_enter_frame(1.0);
         assert_eq!((dy1, op1), (0.0, 1.0), "入场终态与静态行完全一致");
+    }
+
+    #[test]
+    fn seg_slide_maps_phase_endpoints_and_clamps() {
+        let now = Instant::now();
+        let mut seg = SegSlide::new(0.0);
+        assert_eq!(seg.value(now), 0.0);
+        seg.set(1.0, false, now);
+        assert_eq!(seg.value(now + Duration::from_millis(400)), 1.0);
+        // 越界输入一律钳制在 0..=1，滑块不会跑出槽底。
+        seg.set(5.0, true, now);
+        assert_eq!(seg.value(now), 1.0);
+        seg.set(-3.0, true, now);
+        assert_eq!(seg.value(now), 0.0);
+        assert_eq!(SegSlide::new(9.0).value(now), 1.0);
+    }
+
+    #[test]
+    fn seg_slide_interrupt_is_continuous_and_reaches_target() {
+        let now = Instant::now();
+        let mut seg = SegSlide::new(0.0);
+        seg.set(1.0, false, now);
+        let flip_at = now + Duration::from_millis(100);
+        let mid = seg.value(flip_at);
+        assert!(mid > 0.05 && mid < 0.99, "mid={mid}");
+        // 中途反向：从当前位置接力，不回原点重来。
+        seg.set(0.0, false, flip_at);
+        assert!((seg.value(flip_at) - mid).abs() < 1e-4);
+        assert!(seg.value(flip_at + Duration::from_millis(60)) < mid);
+        assert!(seg.value(flip_at + Duration::from_millis(400)) <= 1e-3);
+        // 中途再次正向：同样从当前位置直接接力。
+        let again = flip_at + Duration::from_millis(60);
+        let pos = seg.value(again);
+        seg.set(1.0, false, again);
+        assert!((seg.value(again) - pos).abs() < 1e-4);
+        assert!(seg.value(again + Duration::from_millis(400)) >= 0.999);
+    }
+
+    #[test]
+    fn seg_slide_reduce_motion_lands_immediately() {
+        let now = Instant::now();
+        let mut seg = SegSlide::new(0.0);
+        seg.set(1.0, false, now);
+        let mid = now + Duration::from_millis(80);
+        assert!(!seg.done(mid) && seg.value(mid) < 1.0);
+        // 动画途中切到「减少动态效果」：下一次 set 立刻落位，不再补帧。
+        seg.set(0.0, true, mid);
+        assert_eq!(seg.value(mid), 0.0);
+        assert!(seg.done(mid));
+        seg.set(1.0, true, mid);
+        assert_eq!(seg.value(mid), 1.0);
+        assert!(seg.done(mid));
     }
 }

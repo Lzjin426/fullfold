@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -1026,22 +1026,8 @@ fn reader_image_click_handler(
     })
 }
 
-/// 阅读分段「纯净 / 快照」的滑块材质：与侧栏空间切换共用同一套 seg_thumb token
-/// （瓷片底 + 细描边 + 滑块阴影），未激活保持透明；返回 (底色, 描边)。
-pub(crate) fn reader_seg_thumb_material(
-    p: &crate::palette::Palette,
-    active: bool,
-) -> (Hsla, Option<Hsla>) {
-    if active {
-        (
-            crate::palette::seg_thumb(p),
-            Some(crate::palette::seg_thumb_border(p)),
-        )
-    } else {
-        (transparent(), None)
-    }
-}
-
+/// 阅读分段「纯净 / 快照」与侧栏空间切换共用 `widgets::seg_slide_thumb`
+/// （瓷片底 + 细描边 + 滑块阴影 + 百分比定位），材质只认 seg_thumb token。
 impl AppView {
     pub fn open_clip_in_pane(&mut self, id: ItemId, cx: &mut Context<Self>) {
         self.flush_highlight_note(cx);
@@ -1147,6 +1133,8 @@ impl AppView {
         clip.sel_popover_pos = None;
         // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
         clip.view_mode = ReaderViewMode::Clean;
+        // 文章复位不带动画：滑块直接回到「纯净阅读」，不从上一次的旧相位滑过来。
+        self.reader_seg_slide.jump(0.0);
         true
     }
 
@@ -1171,6 +1159,7 @@ impl AppView {
         clip.error = Some(message);
         clip.loading = false;
         clip.view_mode = ReaderViewMode::Clean;
+        self.reader_seg_slide.jump(0.0);
         true
     }
 
@@ -3045,9 +3034,9 @@ impl AppView {
         outer
     }
 
-    /// 「纯净阅读 | 网页快照」分段切换：材质与侧栏空间切换同一套
-    /// seg 槽底 / 滑块 token（凹槽 + 描边 + 内阴影；滑块瓷片 + 描边 + 投影），
-    /// 尺寸与交互保持原样。
+    /// 「纯净阅读 | 网页快照」分段切换：材质与侧栏空间切换同一套 seg 槽底 / 滑块
+    /// token（凹槽 + 描边 + 内阴影；滑块瓷片 + 描边 + 投影），底座随切换缓出平移、
+    /// 文字颜色与滑块同相过渡；尺寸与交互保持原样。
     fn reader_view_mode_toggle(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let current = self
@@ -3055,7 +3044,9 @@ impl AppView {
             .as_ref()
             .map(|c| c.view_mode)
             .unwrap_or(ReaderViewMode::Clean);
+        let slide = self.reader_seg_slide.value(Instant::now());
         let mut seg = h_flex()
+            .relative()
             .p(px(2.))
             .gap(px(2.))
             .rounded(px(10.))
@@ -3063,14 +3054,25 @@ impl AppView {
             .border_1()
             .border_color(crate::palette::seg_trough_border(&p))
             .shadow(seg_trough_shadow(p.is_dark));
-        for (id, label, value) in [
+        #[cfg(feature = "devtools")]
+        {
+            seg = seg.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_seg.clone(),
+            ));
+        }
+        for (ix, (id, label, value)) in [
             ("rvm:clean", "纯净阅读", ReaderViewMode::Clean),
             ("rvm:snapshot", "网页快照", ReaderViewMode::Snapshot),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let active = current == value;
-            let (thumb_bg, thumb_border) = reader_seg_thumb_material(&p, active);
+            // 等宽分段是共享滑块百分比定位的结构前提；两个标签同为四字，视觉宽度不变。
             let mut tab = div()
                 .id(id)
+                .relative()
+                .flex_1()
                 .px(px(10.))
                 .h(px(24.))
                 .flex()
@@ -3083,19 +3085,19 @@ impl AppView {
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if active { p.text } else { p.text_secondary })
-                .cursor_pointer()
-                .bg(thumb_bg)
-                .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_reader_view_mode(value, cx);
-                }));
-            if let Some(border) = thumb_border {
-                tab = tab
-                    .border_1()
-                    .border_color(border)
-                    .shadow(seg_thumb_shadow(p.is_dark));
+                .text_color(if ix == 0 {
+                    crate::palette::mix(p.text, p.text_secondary, slide)
+                } else {
+                    crate::palette::mix(p.text_secondary, p.text, slide)
+                })
+                .cursor_pointer();
+            // 滑块必须先画：它是绝对定位底色层，排在文字之后会把标签盖成水洗色。
+            if ix == 0 {
+                tab = tab.child(seg_slide_thumb(&p, slide, 2, 2.0, 10.0));
             }
+            tab = tab.child(label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_reader_view_mode(value, cx);
+            }));
             seg = seg.child(tab);
         }
         seg
@@ -3303,6 +3305,15 @@ impl AppView {
         clip.typography_open = false;
         clip.archive_confirm_open = false;
         clip.bottom_folder_open = false;
+        // 分段共享滑块与模式同源：从当前动画位置接力（快速连点可中途反向）；
+        // 系统要求减少动态效果时直接落位。
+        let slide_target = if mode == ReaderViewMode::Snapshot {
+            1.0
+        } else {
+            0.0
+        };
+        self.reader_seg_slide
+            .set(slide_target, cx.reduce_motion(), Instant::now());
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -5120,28 +5131,22 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn reader_seg_thumb_material_matches_space_switch_tokens() {
+    fn reader_seg_uses_space_switch_tokens() {
         let light = crate::palette::Palette::light();
         let dark = crate::palette::Palette::dark();
-        // 激活滑块和侧栏空间切换共用 seg_thumb token（瓷片 + 细描边），
-        // 旧实现是 p.raised 实底 + pill_shadow，两者必须可区分。
-        let (bg, border) = reader_seg_thumb_material(&light, true);
-        assert_eq!(bg, crate::palette::seg_thumb(&light));
-        assert!((bg.a - 0.92).abs() < 0.01, "浅色滑块应为 92% 瓷白");
-        let border = border.expect("激活滑块必须有描边");
-        assert!((border.a - 0.08).abs() < 0.01, "浅色描边为 8% 墨");
-        let (bg, border) = reader_seg_thumb_material(&dark, true);
-        assert!((bg.a - 0.22).abs() < 0.01, "深色滑块为 22% 白");
-        assert!((border.expect("深色描边").a - 0.18).abs() < 0.01);
+        // 滑块与槽底和侧栏空间切换共用 seg_thumb / seg_trough token（瓷片 + 细描边 +
+        // 凹槽），旧实现是 p.raised 实底 + pill_shadow，两者必须可区分。
+        assert!((crate::palette::seg_thumb(&light).a - 0.92).abs() < 0.01, "浅色滑块应为 92% 瓷白");
+        assert!((crate::palette::seg_thumb(&dark).a - 0.22).abs() < 0.01, "深色滑块为 22% 白");
+        assert!((crate::palette::seg_thumb_border(&light).a - 0.08).abs() < 0.01);
+        assert!((crate::palette::seg_thumb_border(&dark).a - 0.18).abs() < 0.01);
         assert_ne!(crate::palette::seg_thumb(&light), light.raised);
         assert_ne!(crate::palette::seg_thumb(&dark), dark.raised);
-        // 槽底同样换成凹槽 token，不能再退回 subtle 平底。
+        // 槽底必须用凹槽 token，不能退回 subtle 平底。
         assert_ne!(crate::palette::seg_trough(&light), light.subtle);
         assert_ne!(crate::palette::seg_trough(&dark), dark.subtle);
-        // 未激活滑块保持透明，不改变布局与交互。
-        let (bg, border) = reader_seg_thumb_material(&light, false);
-        assert_eq!(bg.a, 0.0);
-        assert!(border.is_none());
+        // 滑块圆角与槽底同心：外 10 − 内边距 2。
+        assert_eq!(crate::palette::concentric_radius(10.0, 2.0), 8.0);
     }
 
     fn bare_item(id: &str) -> Item {

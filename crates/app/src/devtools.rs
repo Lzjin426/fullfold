@@ -23,7 +23,7 @@
 //!   `scale_factor` / `viewport` / `search` / `search_open` / `welcome_open` /
 //!   `welcome_can_cancel` / `rects`（逻辑 px 的 `inspector_toggle`、
 //!   `inspector_panel`、`sidebar_inbox_row`、`sidebar_title`、
-//!   `sidebar_add_btn`、`reader_header`、`reader_pane`、`clip_card_first`、
+//!   `sidebar_add_btn`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
 //!   `drag_ghost`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
@@ -66,6 +66,8 @@ pub(crate) struct RectSlots {
     pub sidebar_add_btn: RectSlot,
     pub reader_header: RectSlot,
     pub reader_pane: RectSlot,
+    /// 阅读器「纯净 / 快照」分段槽（含内边距）；共享滑块逐帧取证用。
+    pub reader_seg: RectSlot,
     /// 信息栏内的封面预览块；文章无封面时不渲染，槽位保持 None。
     pub inspector_preview: RectSlot,
     /// 图库专属色板区块；剪藏文章不渲染，槽位保持 None。
@@ -1287,6 +1289,7 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),
             "reader_header": rect_json(&rects.reader_header),
             "reader_pane": rect_json(&rects.reader_pane),
+            "reader_seg": rect_json(&rects.reader_seg),
             "inspector_preview": rect_json(&rects.inspector_preview),
             "inspector_palette": rect_json(&rects.inspector_palette),
 

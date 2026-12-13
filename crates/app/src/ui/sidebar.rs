@@ -244,21 +244,7 @@ impl AppView {
             // 两个等宽分段上；retarget 从当前动画位置接力，快速连点不闪跳。
             let slide = self.space_slide.value(Instant::now()).clamp(0., 1.);
             let muted = crate::palette::sidebar_muted_text(&p);
-            let thumb = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative(slide))
-                .ml(px(2. * slide))
-                .w_full()
-                .rounded(px(crate::palette::concentric_radius(
-                    crate::palette::RADIUS_TROUGH,
-                    2.0,
-                )))
-                .bg(crate::palette::seg_thumb(&p))
-                .border_1()
-                .border_color(crate::palette::seg_thumb_border(&p))
-                .shadow(seg_thumb_shadow(p.is_dark));
+            let thumb = seg_slide_thumb(&p, slide, 2, 2.0, crate::palette::RADIUS_TROUGH);
             let seg = h_flex()
                 .mx(px(10.))
                 .mb(px(8.))

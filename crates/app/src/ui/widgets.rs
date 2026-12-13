@@ -246,6 +246,40 @@ pub(crate) fn seg_trough_shadow(is_dark: bool) -> Vec<BoxShadow> {
     }]
 }
 
+/// 共享滑块在等宽分段槽里的定位参数：`(left 相对单段宽度的百分比, 左外边距 px)`。
+///
+/// 滑块宽 = 单段宽，因此 left 以「单段宽度」为 100%；第 k 段（0 起）的理论位置是
+/// `k*(段宽+gap)`，拆成百分比 + gap 补偿两段，窗口缩放与等宽 flex 分段自动对齐，
+/// 全程不依赖测量。`segments` 为 1 时恒为 (0, 0)，不会除零或跑出槽底。
+pub(crate) fn seg_thumb_offset(slide: f32, segments: usize, gap_px: f32) -> (f32, f32) {
+    let k = slide.clamp(0., 1.) * segments.saturating_sub(1) as f32;
+    (k, gap_px * k)
+}
+
+/// 分段槽共享滑块（瓷片材质 + 百分比定位）。调用方把它作为**第一个分段**的子层：
+/// 其父分段必须是等宽 `flex_1` 且 `relative`，滑块才按百分比精确覆盖当前选中段。
+pub(crate) fn seg_slide_thumb(
+    p: &Palette,
+    slide: f32,
+    segments: usize,
+    gap_px: f32,
+    outer_radius: f32,
+) -> Div {
+    let (left, ml) = seg_thumb_offset(slide, segments, gap_px);
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(relative(left))
+        .ml(px(ml))
+        .w_full()
+        .rounded(px(crate::palette::concentric_radius(outer_radius, 2.0)))
+        .bg(crate::palette::seg_thumb(p))
+        .border_1()
+        .border_color(crate::palette::seg_thumb_border(p))
+        .shadow(seg_thumb_shadow(p.is_dark))
+}
+
 /// 浮层 / 搜索框 / 对话框的大弥散阴影。
 pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
     let (a1, a2) = if is_dark { (0.35, 0.45) } else { (0.06, 0.14) };    vec![
@@ -459,7 +493,7 @@ pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::{nat_cmp, text_button_style, TextButtonKind};
+    use super::{nat_cmp, seg_thumb_offset, text_button_style, TextButtonKind};
     use crate::palette::Palette;
 
     #[test]
@@ -482,5 +516,20 @@ mod tests {
             assert!(text_button_style(&palette, TextButtonKind::DangerSoft, 0.).2.is_none());
             assert!(text_button_style(&palette, TextButtonKind::AccentSoft, 0.).2.is_none());
         }
+    }
+
+    #[test]
+    fn seg_thumb_offset_tracks_equal_segments() {
+        // 两段（剪藏 | 图像、纯净 | 快照）：终点恰好越过段间 gap。
+        assert_eq!(seg_thumb_offset(0.0, 2, 2.0), (0.0, 0.0));
+        assert_eq!(seg_thumb_offset(1.0, 2, 2.0), (1.0, 2.0));
+        let (left, ml) = seg_thumb_offset(0.5, 2, 2.0);
+        assert!((left - 0.5).abs() < 1e-6 && (ml - 1.0).abs() < 1e-6);
+        // 三段：全局位置 = k*(段宽+gap)，换算为单段百分比 + gap 补偿。
+        assert_eq!(seg_thumb_offset(1.0, 3, 3.0), (2.0, 6.0));
+        // 单段与越界输入都安全收敛，不会除零或跑出槽底。
+        assert_eq!(seg_thumb_offset(0.7, 1, 2.0), (0.0, 0.0));
+        assert_eq!(seg_thumb_offset(5.0, 2, 2.0), (1.0, 2.0));
+        assert_eq!(seg_thumb_offset(-4.0, 2, 2.0), (0.0, 0.0));
     }
 }
