@@ -171,6 +171,37 @@ GUI 场景通过 `FULLFOLD_DEMO_LIB` 打开合成库，并把 `APPDATA` / `LOCAL
 - **入库**：单篇 1 MB Markdown 文章（保存 + 索引）**48 ms**；50 张 1600×1000 JPEG 导入 1,037 ms（20.7 ms/张）+ 512 px 缩略图 756 ms（15.1 ms/张），合计 1,842 ms。
 - 200 KB 长文滚动在 Apple M5 120 Hz 屏上 P95 压到 **8.56 ms**（几乎满 120 fps）；4,884 张图库连续快速滚动内存峰值稳定在 **220.9 MB**。
 
+## 存储占用、待机 CPU 与退化红线（perf-suite v2）
+
+基准套件新增第五组指标与自动体检；全部由 `tools/perf/run.py` 统一采集，证据仍只写仓库外。
+
+### 存储与回收站（`perf_bench storage`，无窗口可跑）
+
+| 指标 | 口径 |
+|---|---|
+| 原始素材字节 | 全部条目目录的 `files/` + `item.json` 之和（不含 `.fullfold`） |
+| 索引占比 | `.fullfold/index.db` + `index.db-wal` 字节 / 原始素材字节（关库 checkpoint 后量） |
+| 缩略图体积 | `cache/thumbs/` 总字节、张数与张均 KB（先对图库全套 512 px 幂等预热） |
+| 回收站闭环 | 隔离临时库：先量条目字节 → `trash` 只改名不释放磁盘（校验保留集字节不变）→ `empty_trash` 后量真实回收字节，并校验删除条目目录 / 回收站残留 / 孤儿文件（必须为 0）→ 清空 `cache/thumbs/` 验证可删重建 |
+| Quiet 轻量扫描 | 合成 1,000 张非正方形图（40 篇文档引用）的临时仓库：首扫毫秒数（全量解析）、增量扫描毫秒数（0 篇重解析）、`image_dimensions` 宽高解析 µs/张 |
+| 短词全局搜索 | `search_groups` 对 1 字「景」与 2 字「风景」的 P50 / P95 / Max（短词走 LIKE，不受 FTS 覆盖） |
+
+### 应用侧新打点（仅 `FULLFOLD_PERF` 生效，默认零开销）
+
+- `ARTICLE_FIRST_OPEN_MS`：切到文章（或启动自动打开首篇）→ 正文提交 → **含正文的第一帧渲染完成**（经 `window.on_next_frame` 钩子，包含 200 KB 长文的文本布局耗时）后输出 `ARTICLE_FIRST_OPEN_MS <ms> bytes=<n>`；只对文章条目输出。
+- `idle_cpu_pct`：GUI 场景 READY 后静置一个窗口（smoke 5 s / full 30 s），用相邻采样的累计 CPU 时间差求占用率（macOS `proc_pid_rusage` 的 user+system，Windows `GetProcessTimes`），报中位数与最大值。
+- `memory_reclaim`：图库滚动结束后按 Enter 打开详情大图（峰值包含原点解码），再 Esc 关闭视图、等 3 s，比较峰值与稳态私有内存，报回落字节与回落比；键注入失败只记「跳过」，不判场景无效。
+
+### 退化红线与基线对比
+
+- `tools/perf/thresholds.json` 定义 `smoke` / `full` 两档硬阈值（`max` / `min` / `required`），覆盖热启动、中文 2/4 字搜索 P95、1 MB 入库、索引占比、回收站回收率与孤儿文件、Quiet 扫描、短词搜索、待机 CPU、内存回落比与长文首开；
+- `--check-thresholds`：逐项体检，超标或必需项缺测会在 `summary.md` 标 **超标**，进程以退出码 1 结束；
+- `--compare <基线.json>`：与上次 `results/metrics.json`（或 `summary.json`）逐指标对比，恶化超过 `regression_pct`（默认 20%）标 **回归**；方向由阈值语义决定（只有 `min` 的指标越大越好）；
+- `--self-test`：纯 Python 自检阈值判定、对比方向、指标拍平与 `ARTICLE_FIRST_OPEN_MS` 解析，不构建、不启动窗口；
+- `results/metrics.json` 是机器可读的扁平指标表（`指标名 → {value, unit}`）：把每次发版前的它留档，下次即可 `--compare`。
+
+`--skip-scroll` 不再构建/要求桌面端二进制：核心、存储、Quiet 扫描、短词搜索与阈值体检可在无窗口环境一键跑通。
+
 ## 瓶颈观察（治理前基线；第 3 项已解决）
 
 1. **冷启动索引重建是最大成本**：万级库 37.2 s，应用层 39.7 s 才 READY。热启动仅 0.6 s，说明问题集中在“无索引时重建”而非日常打开。可选方向：增量/后台重建、先出列表后补全文索引、降低每篇正文索引上限或延迟索引。
@@ -181,14 +212,15 @@ GUI 场景通过 `FULLFOLD_DEMO_LIB` 打开合成库，并把 `APPDATA` / `LOCAL
 
 ## 证据与复现
 
-一键入口（脚本会先构建 release、生成合成库、跑核心指标与四个 GUI 场景，再输出汇总；任一场景无效、对象校验失败或用户设置被改写则以非零退出码结束）：
+一键入口（脚本会先构建 release、生成合成库、跑核心指标、存储/回收站/Quiet 扫描与四个 GUI 场景，再输出汇总与机器可读的 `results/metrics.json`；任一场景无效、对象校验失败或用户设置被改写则以非零退出码结束）：
 
 ```sh
-python tools/perf/run.py --mode smoke   # 1,000 条快速验证，约 1 分钟
-python tools/perf/run.py --mode full    # 10,000 条完整基准，约 4 分钟
+python tools/perf/run.py --mode smoke   # 1,000 条快速验证
+python tools/perf/run.py --mode full    # 10,000 条完整基准
+python tools/perf/run.py --mode smoke --skip-scroll --check-thresholds   # 无窗口实跑 + 红线体检
 ```
 
-GUI 滚动场景需要**已解锁的交互桌面**，并且基准窗口能拿到前台；锁屏、远程会话或前台被抢占时，脚本会判定数据无效并重试，仍失败则以退出码 1 结束。只跑核心指标可加 `--skip-scroll`：
+GUI 滚动场景需要**已解锁的交互桌面**，并且基准窗口能拿到前台；锁屏、远程会话或前台被抢占时，脚本会判定数据无效并重试，仍失败则以退出码 1 结束。只跑核心/存储/检索/入库/Quiet 扫描等无窗口指标可加 `--skip-scroll`（不再构建或要求桌面端二进制，证据目录同样在仓库外）：
 
 ```sh
 python tools/perf/run.py --mode full --skip-scroll
@@ -219,7 +251,7 @@ cargo build --release --locked -p fullfold-app
 ## 已知局限
 
 - **帧指标是“帧间隔/呈现节奏”**，来自应用动画帧回调，不等同于 GPU 绘制或合成耗时；没有接入 GPU timestamp，因此无法区分“应用没跟上”与“呈现被阻塞”。
-- **长文首次打开未单独计时**：200 KB 文章首次布局会占住 UI 线程数秒，当前滚动测量在 `CLIP_READY` 后等待 8 s 再开始；首次打开的耗时未作为指标，后续应补一条“长文首帧/可交互”指标。
+- **长文首开指标覆盖“首帧渲染完成”，不含后续交互**：`ARTICLE_FIRST_OPEN_MS` 从切换条目计到含正文的第一帧渲染完成（包含文本布局）；滚动测量仍在 `CLIP_READY` 后等待 8 s 再开始，两者口径不同。
 - **图库内存峰值取决于连续滚动行程**：现行 `BudgetedImageCache` 按解码字节预算（默认 112 MB），600 格快速滚动会接近预算上限；日常慢速滚动未必达到同一峰值。该数字是上限观察，不是稳态。
 - **单机数据**：空载复跑冷启动 36.9–38.7 s、中文两字 66.6–68.0 ms，绝对值会随共享桌面负载波动；后台有负载时曾观测到冷启动 68 s、查询约 2×（该组数据已被本轮修复版覆盖，不再作为证据）。
 - **合成图片复用 200 张基础 JPEG 硬链接**：解码是真实的，但内容多样性低于真实图库，缩略图缓存命中模式可能偏乐观。
