@@ -5,7 +5,7 @@
 //! - 连接：Quiet.md CLI 状态与默认导出偏好 + 当前 Fullfold 库目录
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -241,32 +241,43 @@ impl AppView {
     }
 
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        self.popup = None;
-        if self.settings_tab.is_none() {
-            // 只从关闭态打开时复位：弹窗内切页签不打断正在进行的滑块动画。
-            self.sync_settings_seg_slides();
-        }
-        #[cfg(feature = "devtools")]
+        #[cfg(target_family = "wasm")]
         {
-            self.dev_dirty = true;
+            let _ = (tab, cx);
+            self.show_notice("在线试玩暂不开放设置，下载桌面端体验完整功能".to_string());
         }
-        let entering_ext = tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);
-        if tab == SettingsTab::Connections && self.settings_tab != Some(SettingsTab::Connections) {
-            // 每次切入连接页只探测一次 CLI，不在渲染循环里扫 PATH。
-            self.quiet_bin_cache = None;
-            self.cli_bin_cache = None;
-            // 视频引擎同样只检测一次（本地文件检查，不联网）。
-            self.request_video_engines_status();
-        }
-        if entering_ext {
-            if let Some(handle) = &self.bridge {
-                handle.refresh_pair_code();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.context_menu = None;
+            self.popup = None;
+            if self.settings_tab.is_none() {
+                // 只从关闭态打开时复位：弹窗内切页签不打断正在进行的滑块动画。
+                self.sync_settings_seg_slides();
             }
-            self.pair_conn_at = None;
+            #[cfg(feature = "devtools")]
+            {
+                self.dev_dirty = true;
+            }
+            let entering_ext =
+                tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);
+            if tab == SettingsTab::Connections
+                && self.settings_tab != Some(SettingsTab::Connections)
+            {
+                // 每次切入连接页只探测一次 CLI，不在渲染循环里扫 PATH。
+                self.quiet_bin_cache = None;
+                self.cli_bin_cache = None;
+                // 视频引擎同样只检测一次（本地文件检查，不联网）。
+                self.request_video_engines_status();
+            }
+            if entering_ext {
+                if let Some(handle) = &self.bridge {
+                    handle.refresh_pair_code();
+                }
+                self.pair_conn_at = None;
+            }
+            self.settings_tab = Some(tab);
+            cx.notify();
         }
-        self.settings_tab = Some(tab);
-        cx.notify();
     }
 
     pub fn close_settings(&mut self) {
@@ -535,7 +546,7 @@ impl AppView {
         let outdated_summary = crate::extension_version::outdated_summary(&outdated_browsers);
 
         // 按浏览器分组的版本列表：浏览器名 + 插件版本 + 最近连接时间，旧的标出来。
-        let now = std::time::SystemTime::now();
+        let now = web_time::SystemTime::now();
         let browser_list = if reports.is_empty() {
             None
         } else {

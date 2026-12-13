@@ -182,8 +182,8 @@ pub struct FakeBackend {
 impl FakeBackend {
     pub fn new_seeded(n: usize) -> Self {
         let mut rng = Rng::new(0x7A_55_1A_c0_de_1234);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(1_760_000_000_000);
 
@@ -329,8 +329,8 @@ impl FakeBackend {
     /// 模拟导入：追加 n 条新素材（导入进度条的界面演示用）。
     pub fn add_fake_items(&self, n: usize) -> usize {
         let mut data = self.data.lock().unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let mut rng = Rng::new(data.next_item ^ 0xF00D);
@@ -709,8 +709,8 @@ impl Backend for FakeBackend {
 
     fn trash(&self, ids: &[ItemId]) -> Result<()> {
         let mut data = self.data.lock().unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         for item in data.items.iter_mut() {

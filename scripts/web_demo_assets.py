@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""准备网页演示包里的静态资源（图标子集、字体、演示图片）。
+
+图标按前端源码里实际用到的 `IconName` 从 gpui-kit-assets 注册表里挑出来复制，
+这样升级 gpui-kit 后重跑一次打包脚本即可同步，不需要人工维护清单。
+"""
+
+import pathlib
+import re
+import shutil
+import sys
+
+
+def variant(stem: str) -> str:
+    # 与 gpui-kit-assets/build.rs 的命名规则保持一致。
+    return "".join(part[:1].upper() + part[1:].lower() for part in re.split(r"[-_.]", stem) if part)
+
+
+def find_assets_crate() -> pathlib.Path:
+    candidates = sorted(
+        (pathlib.Path.home() / ".cargo" / "registry" / "src").glob("*/gpui-kit-assets-0.12.0")
+    )
+    if not candidates:
+        sys.exit("找不到 gpui-kit-assets-0.12.0 源码目录（先 cargo fetch 一次）")
+    return candidates[0]
+
+
+def copy_icons(repo: pathlib.Path, out: pathlib.Path) -> int:
+    ga = find_assets_crate()
+    icons_dir = ga / "assets" / "icons"
+    mapping = {variant(f.stem): f for f in icons_dir.glob("*.svg")}
+    used = set()
+    for f in (repo / "crates" / "app" / "src").rglob("*.rs"):
+        for m in re.finditer(r"IconName::(\w+)", f.read_text()):
+            used.add(m.group(1))
+    missing = sorted(v for v in used if v not in mapping)
+    if missing:
+        sys.exit(f"图标名未在 gpui-kit-assets 中注册：{missing}")
+    defaults = [
+        line.strip().split("/", 1)[-1]
+        for line in (ga / "default-icons.txt").read_text().splitlines()
+        if line.strip()
+    ]
+    dest = out / "assets" / "icons"
+    dest.mkdir(parents=True, exist_ok=True)
+    files = {mapping[v] for v in used} | {icons_dir / d for d in defaults if (icons_dir / d).is_file()}
+    print(f"icons: {len(used)} used, {len(defaults)} defaults, {len(files)} total")
+    for f in sorted(files):
+        shutil.copy2(f, dest / f.name)
+    return len(files)
+
+
+def copy_fonts(repo: pathlib.Path, out: pathlib.Path) -> int:
+    src = repo / "assets" / "fonts" / "web"
+    dest = out / "fonts"
+    dest.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for f in sorted(src.iterdir()):
+        if f.suffix.lower() in {".ttf", ".otf"}:
+            shutil.copy2(f, dest / f.name)
+            n += 1
+    return n
+
+
+def copy_demo_images(repo: pathlib.Path, out: pathlib.Path) -> int:
+    names = [
+        "gallery_botanical.jpg",
+        "cover_ocean_glass.jpg",
+        "gallery_vertical_arch.jpg",
+        "gallery_pixel_lighthouse.jpg",
+        "cover_typography_grid.jpg",
+        "cover_architecture.jpg",
+        "gallery_amber_dune.png",
+        "gallery_neon_grid.png",
+    ]
+    dest = out / "demo-assets" / "showcase"
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        src = repo / "assets" / "showcase" / name
+        if not src.is_file():
+            sys.exit(f"缺少演示素材：{src}")
+        shutil.copy2(src, dest / name)
+    return len(names)
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit("用法：web_demo_assets.py <dist/web-demo>")
+    repo = pathlib.Path(__file__).resolve().parent.parent
+    out = pathlib.Path(sys.argv[1]).resolve()
+    icons = copy_icons(repo, out)
+    fonts = copy_fonts(repo, out)
+    images = copy_demo_images(repo, out)
+    print(f"web-demo assets: {icons} icons, {fonts} fonts, {images} images")
+
+
+if __name__ == "__main__":
+    main()

@@ -7,18 +7,31 @@
 #![deny(missing_docs)]
 
 mod extension_reports;
+
+#[cfg(not(target_family = "wasm"))]
 mod http;
 mod pairing;
+#[cfg(not(target_family = "wasm"))]
 mod token;
+#[cfg(not(target_family = "wasm"))]
 mod video;
+#[cfg(not(target_family = "wasm"))]
 mod wire;
 
+#[cfg(not(target_family = "wasm"))]
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::net::Ipv4Addr;
+use std::net::SocketAddr;
+use std::sync::mpsc::SyncSender;
+#[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Mutex;
+#[cfg(not(target_family = "wasm"))]
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -31,7 +44,9 @@ pub use video::{
 };
 pub use fullfold_core::{CapturePayload, CaptureReport};
 
+use std::path::{Path, PathBuf};
 use pairing::PairState;
+#[cfg(not(target_family = "wasm"))]
 use token::TokenStore;
 
 /// 桥协议版本：4 起提供视频捕获（`/v1/capture/video`）与一次性登录态会话
@@ -119,6 +134,7 @@ pub struct CaptureRequest {
 }
 
 /// 启动桥的配置。
+#[cfg(not(target_family = "wasm"))]
 pub struct BridgeConfig {
     /// app 生成的 6 位配对码。
     pub pair_code: String,
@@ -144,6 +160,7 @@ pub struct BridgeConfig {
     pub video_sink: Option<Arc<dyn VideoCaptureSink>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl BridgeConfig {
     /// 以默认 5 分钟有效期创建配置。
     pub fn new(
@@ -218,7 +235,42 @@ impl BridgeConfig {
     }
 }
 
+/// 网页演示的桥句柄空桩：浏览器里没有本地桥，应用从不构造它。
+#[cfg(target_family = "wasm")]
+pub struct BridgeHandle {
+    status: Arc<dyn StatusProvider>,
+}
+
+#[cfg(target_family = "wasm")]
+impl BridgeHandle {
+    /// 占位监听地址。
+    pub fn addr(&self) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 0))
+    }
+
+    /// 占位配对码。
+    pub fn pair_code(&self) -> PairCodeState {
+        PairState::new("000000", Duration::ZERO).snapshot()
+    }
+
+    /// 网页版没有配对流程。
+    pub fn refresh_pair_code(&self) -> String {
+        "000000".to_string()
+    }
+
+    /// 当前库状态。
+    pub fn status(&self) -> BridgeStatus {
+        self.status.status()
+    }
+
+    /// 网页演示没有浏览器插件上报。
+    pub fn extension_info(&self) -> ExtensionInfo {
+        ExtensionInfo::default()
+    }
+}
+
 /// 桥启动后的控制句柄。drop 时停止 accept 线程。
+#[cfg(not(target_family = "wasm"))]
 pub struct BridgeHandle {
     addr: SocketAddr,
     pair: Arc<Mutex<PairState>>,
@@ -230,6 +282,7 @@ pub struct BridgeHandle {
     join: Option<JoinHandle<()>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl BridgeHandle {
     /// 实际监听地址。
     pub fn addr(&self) -> SocketAddr {
@@ -296,6 +349,7 @@ impl BridgeHandle {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for BridgeHandle {
     fn drop(&mut self) {
         self.stop();
@@ -303,6 +357,7 @@ impl Drop for BridgeHandle {
 }
 
 /// 启动桥；先加载 token，再探测端口并启动后台线程。
+#[cfg(not(target_family = "wasm"))]
 pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
     if !is_valid_pair_code(&config.pair_code) {
         return Err(BridgeError::InvalidPairCode);
@@ -350,6 +405,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn bind_listener(
     override_addr: Option<SocketAddr>,
     port_range: (u16, u16),
@@ -379,11 +435,13 @@ fn bind_listener(
 }
 
 /// 端口探测顺序：闭区间内从小到大；范围写反时为空（启动即报 `NoPort`）。
+#[cfg(not(target_family = "wasm"))]
 fn port_candidates((start, end): (u16, u16)) -> impl Iterator<Item = u16> {
     start..=end
 }
 
 /// 生成 6 位数字配对码。
+#[cfg(not(target_family = "wasm"))]
 pub fn generate_pair_code() -> String {
     let mut bytes = [0u8; 4];
     if getrandom::fill(&mut bytes).is_err() {
@@ -403,11 +461,19 @@ pub fn is_valid_pair_code(code: &str) -> bool {
 }
 
 /// 库的 token 文件路径：优先 `<root>/.fullfold/bridge.json`，若存在旧 `.fullfold` 则向后兼容。
+#[cfg(not(target_family = "wasm"))]
 pub fn token_path_for(library_root: impl AsRef<Path>) -> PathBuf {
     fullfold_core::meta_dir(library_root.as_ref()).join("bridge.json")
 }
 
+/// 网页演示没有本地桥与 token 文件，路径只用于界面占位。
+#[cfg(target_family = "wasm")]
+pub fn token_path_for(library_root: impl AsRef<Path>) -> PathBuf {
+    library_root.as_ref().join(".fullfold").join("bridge.json")
+}
+
 /// 桥错误。
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug, thiserror::Error)]
 pub enum BridgeError {
     /// 网络或文件 IO 失败。

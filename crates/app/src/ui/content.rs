@@ -28,7 +28,7 @@ use gpui_kit::component::v_virtual_list;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::time::Instant;
+use web_time::Instant;
 
 const POPUP_COLORS: [(&str, &str); 12] = [
     ("#EF4444", "红"),
@@ -128,7 +128,7 @@ fn site_row_icon(site_icon: Option<&std::path::Path>) -> SiteRowIcon {
 /// 站点行图标元素：12px、3px 内圆角、Cover 裁切，尺寸与站点文字行对齐。
 fn site_row_icon_el(icon: SiteRowIcon, p: &crate::palette::Palette) -> AnyElement {
     match icon {
-        SiteRowIcon::Favicon(path) => img(path)
+        SiteRowIcon::Favicon(path) => crate::ui::widgets::asset_img(path)
             .w(px(12.))
             .h(px(12.))
             .flex_shrink_0()
@@ -1227,7 +1227,7 @@ impl AppView {
                 .overflow_hidden();
             if let Some(path) = thumb.clone() {
                 cover = cover.child(
-                    img(path.as_path())
+                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded_t(px(inner_border_radius(10.0, 1.0)))
                         .object_fit(ObjectFit::Cover),
@@ -1534,7 +1534,7 @@ impl AppView {
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
                 .children(cover.map(|path| {
-                    img(path)
+                    crate::ui::widgets::asset_img(path)
                         .size_full()
                         .rounded(px(media_radius))
                         .object_fit(ObjectFit::Cover)
@@ -1581,7 +1581,7 @@ impl AppView {
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
                 .children(thumb.map(|path| {
-                    img(path.as_path())
+                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded(px(media_radius))
                         .object_fit(ObjectFit::Cover)
@@ -1790,7 +1790,7 @@ impl AppView {
                     .border_color(p.card_border)
                     .overflow_hidden()
                     .children(thumb.map(|path| {
-                        img(path.as_path())
+                        crate::ui::widgets::asset_img(path.as_path())
                             .size_full()
                             .rounded(px(inner_border_radius(6.0, 1.0)))
                             .object_fit(ObjectFit::Cover)
@@ -2338,33 +2338,8 @@ impl AppView {
                             this.close_popup();
                             let target_folder = this.current_folder_id();
                             cx.spawn(async move |this, cx| {
-                                let picked: Vec<std::path::PathBuf> = if files {
-                                    rfd::AsyncFileDialog::new()
-                                        .set_title("选择要导入的图片")
-                                        .add_filter(
-                                            "图片",
-                                            &[
-                                                "jpg", "jpeg", "png", "webp", "gif", "bmp",
-                                                "tif", "tiff", "ico", "svg",
-                                            ],
-                                        )
-                                        .pick_files()
-                                        .await
-                                        .map(|handles| {
-                                            handles
-                                                .into_iter()
-                                                .map(|h| h.path().to_path_buf())
-                                                .collect()
-                                        })
-                                        .unwrap_or_default()
-                                } else {
-                                    rfd::AsyncFileDialog::new()
-                                        .set_title("选择要导入的文件夹（递归）")
-                                        .pick_folder()
-                                        .await
-                                        .map(|h| vec![h.path().to_path_buf()])
-                                        .unwrap_or_default()
-                                };
+                                let picked: Vec<std::path::PathBuf> =
+                                    crate::pick::images_or_folder(files).await;
                                 if !picked.is_empty() {
                                     let _ = this.update(cx, |this, cx| {
                                         this.start_import_into(

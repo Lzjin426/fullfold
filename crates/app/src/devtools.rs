@@ -1096,7 +1096,7 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
                 "version": report.version.clone(),
                 "seen_at": report
                     .seen_at
-                    .duration_since(std::time::UNIX_EPOCH)
+                    .duration_since(web_time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0),
             }))

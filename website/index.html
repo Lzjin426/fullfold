@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Fullfold 是 Rust + GPUI 原生打造的网页剪藏与本地图库。仅 14 MB，不套 Electron，所有文章、离线快照与原图都以普通文件存在你的硬盘里。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Fullfold · 网页剪藏与本地图库">
+  <meta property="og:description" content="Rust + GPUI 原生打造，14 MB 安装包，不套 Electron。网页剪藏、离线快照、纯净阅读与本地视觉图库。">
+  <meta property="og:url" content="https://fullfold.xyz/">
+  <meta property="og:image" content="https://fullfold.xyz/assets/gallery.webp">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>Fullfold · 网页剪藏与本地图库</title>
+  <link rel="icon" type="image/webp" href="assets/fullfold.webp">
+  <link rel="preload" as="image" href="assets/gallery.webp?v=mac04">
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        var t = localStorage.getItem('fullfold-theme');
+        if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) {
+          root.dataset.theme = 'dark';
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css?v=mac04">
+  <script src="app.js?v=mac04" defer></script>
+</head>
+<body>
+  <div class="ambient-wash" aria-hidden="true"></div>
+
+  <!-- 极简顶栏 -->
+  <header class="topbar-wrap">
+    <div class="topbar" id="topbar">
+      <a class="brand" href="#top">
+        <img src="assets/fullfold.webp" alt="" width="24" height="24">
+        <span>Fullfold</span>
+      </a>
+      <nav class="nav" aria-label="主导航 / Primary navigation">
+        <a href="#features" data-en="Features">功能</a>
+        <a href="#files" data-en="Local files">本地文件</a>
+        <button class="nav-link-btn" type="button" data-open="extension" aria-haspopup="dialog" data-en="Extension">浏览器扩展</button>
+      </nav>
+      <div class="nav-tools">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深色/浅色模式 / Toggle dark mode" title="切换深色/浅色模式">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></svg>
+        </button>
+        <button class="lang-btn" id="langToggle" type="button" aria-label="切换语言 / Switch language">EN</button>
+        <a class="gh-pill" href="https://github.com/Lzjin426/fullfold">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- 第一幕：首屏（直白克制文案 + 两侧 4 张点缀小卡 + 三端平等下载 + 平正无外框软件主窗） -->
+    <section class="hero" id="hero" aria-labelledby="headline">
+      <div class="orbit-layer" aria-hidden="true">
+        <button class="float-card fc1" type="button" data-hero-jump="gallery" tabindex="-1" aria-label="查看图库示例：钴蓝玻璃">
+          <div class="fc-media"><img src="assets/glass.webp" alt="" width="1000" height="747"></div>
+          <span class="float-badge"><i style="background:#2672B2"></i><code>#2672B2</code></span>
+        </button>
+
+        <button class="float-card fc2" type="button" data-hero-jump="gallery" tabindex="-1" aria-label="查看图库示例：建筑原图">
+          <div class="fc-media"><img src="assets/arch.webp" alt="" width="747" height="1000"></div>
+          <span class="float-badge"><i style="background:#74B6E0"></i><span data-en="Original">原图</span></span>
+        </button>
+
+        <button class="float-card fc3" type="button" data-hero-jump="gallery" tabindex="-1" aria-label="查看图库示例：几何配色">
+          <div class="fc-media"><img src="assets/grid.webp" alt="" width="1280" height="714"></div>
+          <span class="float-badge"><i style="background:#C35C41"></i><span data-en="Palette">几何配色</span></span>
+        </button>
+
+        <button class="float-card fc4" type="button" data-hero-jump="clips" tabindex="-1" aria-label="查看剪藏示例：网页划词批注">
+          <div class="fc4-head"><i></i><span data-en="Highlight">划词批注</span></div>
+          <p data-en="<mark>Every saved page</mark> stays readable offline."><mark>每一篇剪藏</mark>，离线也能原样重读。</p>
+        </button>
+      </div>
+
+      <div class="hero-head">
+        <h1 id="headline" data-en="Save anything, effortlessly.">轻松存下 anything</h1>
+        <p class="hero-sub" data-en="Native Rust + GPUI · Zero Electron">Rust + GPUI 原生构建 · 零 Electron</p>
+
+        <div class="hero-actions" id="downloads">
+          <div class="platform-dock" role="group" aria-label="下载 Fullfold 桌面端 / Download Fullfold">
+            <a class="dl-btn" data-os="mac" data-download="mac-arm64" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/Fullfold-v0.0.5-macos-arm64.dmg">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.1 1c.2 1.2-.4 2.6-1.1 3.5-.8 1-2.1 1.8-3.4 1.7-.2-1.2.5-2.7 1.2-3.5.8-.9 2.2-1.6 3.3-1.7Zm3.4 7.6a5.2 5.2 0 0 0-2.5 4.3c.1 2.6 2.1 4 3.1 4.4-.4 1.2-1 2.3-1.7 3.3-1 1.4-2 2.5-3.5 2.4-1.4 0-1.9-.8-3.7-.8s-2.4.8-3.7.8c-1.5 0-2.6-1.4-3.5-2.7C2.6 16.8 1 11.1 4.1 8c1-1 2.3-1.6 3.9-1.6 1.5 0 3 1 4 1 1 0 2.8-1.1 4.5-1.1 1.8 0 3.2.8 4 2.3Z"/></svg>
+              <span>macOS</span>
+            </a>
+            <a class="dl-btn" data-os="win" data-download="win-setup" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/Fullfold-v0.0.5-windows-x64-setup.exe">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h9.2v8.4H2zm10.8 0H22v8.4h-9.2zM2 12.6h9.2V21H2zm10.8 0H22V21h-9.2z"/></svg>
+              <span>Windows</span>
+            </a>
+            <a class="dl-btn" data-os="linux" data-download="linux" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/Fullfold-v0.0.5-linux-x86_64.tar.gz">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 1.5C7.9 1.5 7.2 5.3 7.2 8.2c0 1.9-1.8 3.6-2.8 5.8-.9 1.9-1.2 3.3-.7 4.4l-1.1 1.9c-.4.8.3 1.2 1.3 1.3l4.5.9c1.1.2 2-.4 2.2-1h2.8c.3.7 1.1 1.2 2.2 1l4.5-.9c1-.2 1.7-.5 1.3-1.3l-1.1-1.9c.5-1.1.1-2.5-.7-4.4-1-2.2-2.8-3.9-2.8-5.8 0-2.9-.7-6.7-4.8-6.7Z"/></svg>
+              <span>Linux</span>
+            </a>
+          </div>
+          <div class="sub-links">
+            <a data-download="mac-x64" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/Fullfold-v0.0.5-macos-x86_64.dmg">Intel Mac</a>
+            <span class="sep" aria-hidden="true">·</span>
+            <button class="inline-ext" type="button" data-open="extension" aria-haspopup="dialog" data-en="Browser Extension">浏览器扩展</button>
+            <span class="sep" aria-hidden="true">·</span>
+            <a href="https://github.com/Lzjin426/fullfold/releases" data-en="All Releases ↗">全部版本 ↗</a>
+          </div>
+        </div>
+      </div>
+
+      <!-- 绝对平正、无外围玻璃框、带可视化四周拖动栏的真软件主窗口 -->
+      <figure class="hero-stage" id="heroStage" data-view="gallery" data-demo="idle">
+        <div class="window-shell" id="heroWindowShell">
+          <div class="window-frame" id="heroWindowFrame">
+            <img class="window-slide active" data-s="gallery" data-light="assets/gallery.webp?v=mac04" data-dark="assets/gallery-dark.webp?v=mac04" src="assets/gallery.webp?v=mac04" width="1440" height="900" alt="Fullfold 本地视觉图库与右侧主色信息栏" data-en="Fullfold local visual gallery and color inspector" fetchpriority="high">
+            <img class="window-slide" data-s="clips" data-light="assets/clips.webp?v=mac04" data-dark="assets/clips-dark.webp?v=mac04" src="assets/clips.webp?v=mac04" width="1440" height="900" alt="Fullfold 网页剪藏与三栏纯净阅读" data-en="Fullfold three-pane web clipper and clean Markdown reader" loading="lazy">
+            <iframe class="demo-frame" id="liveDemoFrame" title="Fullfold 浏览器在线试玩 / Fullfold live browser demo" allow="clipboard-write"></iframe>
+          </div>
+          <!-- 四周可见拖动栏（左/右/下胶囊拉手 + 四角隐形热区） -->
+          <div class="resize-handle rh-w" data-resize="w" title="左右拖拽调整窗口宽度" aria-hidden="true"><span></span></div>
+          <div class="resize-handle rh-e" data-resize="e" title="左右拖拽调整窗口宽度" aria-hidden="true"><span></span></div>
+          <div class="resize-handle rh-s" data-resize="s" title="上下拖拽调整窗口高度" aria-hidden="true"><span></span></div>
+          <div class="resize-handle rh-n" data-resize="n" aria-hidden="true"></div>
+          <div class="resize-handle rh-ne" data-resize="ne" aria-hidden="true"></div>
+          <div class="resize-handle rh-nw" data-resize="nw" aria-hidden="true"></div>
+          <div class="resize-handle rh-se" data-resize="se" aria-hidden="true"></div>
+          <div class="resize-handle rh-sw" data-resize="sw" aria-hidden="true"></div>
+        </div>
+        <figcaption class="stage-bar">
+          <div class="stage-controls">
+            <button class="reset-size-btn" id="resetSizeBtn" type="button" hidden data-en="Reset size">重置尺寸</button>
+            <div class="seg-control" id="heroSwitcher" data-active="0" role="tablist" aria-label="切换软件视图 / Switch view">
+              <span class="seg-thumb" aria-hidden="true"></span>
+              <button class="active" type="button" role="tab" aria-selected="true" data-t="gallery" data-en="Gallery">图库视图</button>
+              <button type="button" role="tab" aria-selected="false" data-t="clips" data-en="Web Clips">剪藏视图</button>
+            </div>
+            <button class="zoom-btn" type="button" data-open="zoom" aria-haspopup="dialog" aria-label="放大查看大图 / Enlarge preview" title="查看大图">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg>
+            </button>
+          </div>
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- 第二幕：原创精炼双空间便当格（零重复、零冗余、直接可点选体验） -->
+    <section class="section" id="features" aria-labelledby="feat-title">
+      <div class="container">
+        <div class="sec-head-inline">
+          <h2 id="feat-title" class="sec-title" data-en="Clips and images, cleanly separated.">剪藏与图库，各归其位</h2>
+        </div>
+
+        <div class="bento-grid">
+          <!-- 左卡：网页剪藏互动体验（纯净阅读 ↔ 离线快照 + 5 色划词） -->
+          <article class="bento-card bento-clips" id="readerDemo" data-mode="clean" data-hl="amber">
+            <div class="bc-head">
+              <div>
+                <h3 data-en="Web Clips">网页剪藏</h3>
+                <p data-en="Clean reading, plus full offline snapshots.">纯净阅读，同时留存离线快照。</p>
+              </div>
+              <div class="seg-control seg-sm" id="rdSeg" data-active="0" role="tablist" aria-label="切换阅读模式 / Reader mode">
+                <span class="seg-thumb" aria-hidden="true"></span>
+                <button class="active" type="button" role="tab" aria-selected="true" data-rmode="clean" data-en="Reader">纯净阅读</button>
+                <button type="button" role="tab" aria-selected="false" data-rmode="snapshot" data-en="Snapshot">离线快照</button>
+              </div>
+            </div>
+
+            <div class="bc-body">
+              <!-- 纯净阅读交互视图 -->
+              <div class="rd-pane active" data-rpane="clean">
+                <div class="rd-sheet">
+                  <div class="rd-article">
+                    <h4 data-en="Plain files outlast links">普通文件比链接更长久</h4>
+                    <p class="rd-para" data-en="<mark>Every clip is saved as local Markdown and images</mark>, readable even when the original page disappears.">
+                      <mark>每篇剪藏直接存成本地 Markdown 与配图</mark>，原网页失效也能随时重读。
+                    </p>
+                    <div class="rd-math">
+                      <span>T<sub>frame</sub> = 1000 / 120 ≈ 8.33 ms</span>
+                      <small>KaTeX</small>
+                    </div>
+                  </div>
+                  <div class="rd-hl-row">
+                    <span class="rd-hl-label" data-en="5-color highlight">5 色划词高亮</span>
+                    <div class="rd-swatches" role="group" aria-label="体验 5 色划词高亮 / Try 5 highlight colors">
+                      <button class="rd-sw active" type="button" data-hl="amber" style="--c:#F5C542" aria-label="琥珀黄" aria-pressed="true"></button>
+                      <button class="rd-sw" type="button" data-hl="mint" style="--c:#34C77B" aria-label="薄荷绿" aria-pressed="false"></button>
+                      <button class="rd-sw" type="button" data-hl="sky" style="--c:#2F7CF6" aria-label="系统蓝" aria-pressed="false"></button>
+                      <button class="rd-sw" type="button" data-hl="violet" style="--c:#9B6BFF" aria-label="淡紫" aria-pressed="false"></button>
+                      <button class="rd-sw" type="button" data-hl="rose" style="--c:#F05D7B" aria-label="珊瑚粉" aria-pressed="false"></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 离线快照视图 -->
+              <div class="rd-pane" data-rpane="snapshot">
+                <div class="rd-sheet rd-snap">
+                  <div class="rd-snap-top">
+                    <code>snapshot.html</code>
+                    <span data-en="0 external requests">离线零外链</span>
+                  </div>
+                  <div class="rd-snap-img">
+                    <img src="assets/lake.webp" alt="本地化防盗链配图示例" width="2880" height="1920" loading="lazy">
+                  </div>
+                  <div class="rd-snap-foot" data-en="Images localized to inline/ with original layout intact.">配图自动本地化，保留原页排版。</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="bc-foot">
+              <span class="bc-sites" data-en="Works on major sites and any webpage">适配主流平台与任意网页</span>
+              <button class="bc-link-btn" type="button" data-open="extension" aria-haspopup="dialog" data-en="Get extension ›">安装扩展 ›</button>
+            </div>
+          </article>
+
+          <!-- 右卡：视觉图库互动体验（12 色板筛选 + 空格透明快看） -->
+          <article class="bento-card bento-gallery" id="galleryDemo" data-quicklook="false">
+            <div class="bc-head">
+              <div>
+                <h3 data-en="Visual Gallery">视觉图库</h3>
+                <p data-en="Filter by color. Quick Look over translucent glass.">按主色找图，空格透明快看原图。</p>
+              </div>
+              <button class="space-btn" id="gdSpaceBtn" type="button">
+                <kbd>Space</kbd>
+                <span data-en="Quick Look">快看</span>
+              </button>
+            </div>
+
+            <div class="bc-body gd-stage">
+              <div class="gd-filter-bar">
+                <div class="gd-swatches" role="group" aria-label="按色调筛选图库 / Filter by color">
+                  <button class="gd-all active" type="button" data-gfilter="all" data-en="All">全部</button>
+                  <button class="gd-dot" type="button" data-gfilter="0" style="--sw:#2672B2" aria-label="筛选钴蓝 #2672B2"></button>
+                  <button class="gd-dot" type="button" data-gfilter="1" style="--sw:#C35C41" aria-label="筛选赭红 #C35C41"></button>
+                  <button class="gd-dot" type="button" data-gfilter="2" style="--sw:#D9C9AA" aria-label="筛选暖米 #EFE4CE"></button>
+                  <button class="gd-dot" type="button" data-gfilter="3" style="--sw:#7BBCE6" aria-label="筛选天蓝 #98C8E9"></button>
+                </div>
+                <button class="gd-hex-btn" id="copyHexBtn" type="button">
+                  <i id="copyHexDot" style="background:#2672B2"></i>
+                  <code id="paletteHex">#2672B2</code>
+                  <span data-en="Copy">复制</span>
+                </button>
+              </div>
+
+              <div class="gd-grid" id="gdGrid">
+                <button class="gd-tile active" type="button" data-idx="0" aria-label="透明快看：钴蓝玻璃">
+                  <img src="assets/glass.webp" alt="钴蓝玻璃参考图" width="1000" height="747" loading="lazy">
+                </button>
+                <button class="gd-tile" type="button" data-idx="1" aria-label="透明快看：几何配色">
+                  <img src="assets/grid.webp" alt="几何配色参考图" width="1280" height="714" loading="lazy">
+                </button>
+                <button class="gd-tile" type="button" data-idx="2" aria-label="透明快看：博物插画">
+                  <img src="assets/botanical.webp" alt="博物插画参考图" width="747" height="1000" loading="lazy">
+                </button>
+                <button class="gd-tile" type="button" data-idx="3" aria-label="透明快看：极简建筑">
+                  <img src="assets/arch.webp" alt="极简建筑参考图" width="747" height="1000" loading="lazy">
+                </button>
+              </div>
+
+              <div class="gd-ribbon" id="gdRibbon" aria-hidden="true"></div>
+
+              <!-- 透明快看叠层 -->
+              <div class="gd-quicklook" id="gdQuicklook" aria-hidden="true">
+                <div class="gd-ql-card">
+                  <img id="gdQlImg" src="assets/glass.webp" alt="" width="1000" height="747">
+                  <div class="gd-ql-bar">
+                    <span id="gdQlTitle">钴蓝玻璃 · 1000 × 747</span>
+                    <button class="gd-ql-close" id="gdQlClose" type="button" data-en="Close">收起</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="bc-foot">
+              <span class="gd-exif" id="gdExif">1000 × 747 · WEBP · 35 KB</span>
+              <span data-en="12-color auto palette">12 色主色自动提取</span>
+            </div>
+          </article>
+
+          <!-- 底横条：克制干净的原生性能实测带 -->
+          <div class="bento-perf">
+            <div class="bp-left">
+              <div class="bp-title-row">
+                <strong data-en="Native Rust + GPUI">Rust + GPUI 原生</strong>
+                <div class="seg-control seg-sm" id="benchSwitch" data-active="0" role="tablist" aria-label="切换实测平台 / Benchmark platform">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button class="active" type="button" role="tab" aria-selected="true" data-bench="mac">macOS</button>
+                  <button type="button" role="tab" aria-selected="false" data-bench="win">Windows</button>
+                </div>
+              </div>
+              <p id="benchFootnote" data-en="10,000-item library · Apple M5 · 221 MB peak RAM">Apple M5 · 万条库 221 MB 内存</p>
+              <a class="bp-link" href="https://github.com/Lzjin426/fullfold/blob/main/docs/PERFORMANCE-BENCH.md" data-en="Benchmarks ↗">实测报告 ↗</a>
+            </div>
+            <div class="bp-nums">
+              <div class="bp-stat">
+                <div class="bp-val">~14<small>MB</small></div>
+                <div class="bp-key" data-en="Installer">安装包</div>
+              </div>
+              <div class="bp-stat">
+                <div class="bp-val"><span id="metricLaunch">232</span><small>ms</small></div>
+                <div class="bp-key" data-en="Warm launch">热启动</div>
+              </div>
+              <div class="bp-stat">
+                <div class="bp-val"><span id="metricSearch">15.7</span><small>ms</small></div>
+                <div class="bp-key" data-en="Full-text search">全文检索</div>
+              </div>
+              <div class="bp-stat">
+                <div class="bp-val"><span id="metricHz">120</span><small>Hz</small></div>
+                <div class="bp-key" data-en="Gallery scroll">图库滚动</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第三幕：本地普通文件与开放连接 -->
+    <section class="section" id="files" aria-labelledby="files-title">
+      <div class="container">
+        <div class="sec-head-inline">
+          <h2 id="files-title" class="sec-title" data-en="Plain files, always yours.">数据全在你的硬盘里</h2>
+          <p class="sec-lead" data-en="No account. Sync freely with iCloud, Git, or Syncthing.">无账号，可用 iCloud、Git 或 Syncthing 自由同步。</p>
+        </div>
+
+        <div class="folder-card">
+          <div class="fc-tabs" role="tablist" aria-label="查看本地资料库真实文件 / Inspect library files">
+            <button class="ftab active" type="button" role="tab" aria-selected="true" data-file="md">
+              <code>content.md</code>
+              <span data-en="Markdown">剪藏正文</span>
+            </button>
+            <button class="ftab" type="button" role="tab" aria-selected="false" data-file="html">
+              <code>snapshot.html</code>
+              <span data-en="Snapshot">离线快照</span>
+            </button>
+            <button class="ftab" type="button" role="tab" aria-selected="false" data-file="item">
+              <code>item.json</code>
+              <span data-en="Highlights">批注与色板</span>
+            </button>
+            <button class="ftab" type="button" role="tab" aria-selected="false" data-file="img">
+              <code>original.webp</code>
+              <span data-en="Original">无损原图</span>
+            </button>
+          </div>
+
+          <div class="fc-preview" aria-live="polite">
+            <div class="fpane active" data-fpane="md">
+              <pre class="code-box"><code><span class="tk-h"># 为什么剪藏应该是普通文件</span>
+<span class="tk-meta">&gt; example.com/local-first · 2026-12-12</span>
+
+每篇剪藏直接存成标准 Markdown 与本地配图：<span class="tk-hl">==原站打不开时依然完整可读==</span>。
+
+<span class="tk-img">![cover](inline/01-cover.webp)</span>
+<span class="tk-math">$T_{\text{frame}} = 1000 / 120 \approx 8.33\text{ ms}$</span></code></pre>
+            </div>
+
+            <div class="fpane" data-fpane="html">
+              <pre class="code-box"><code><span class="tk-tag">&lt;!doctype html&gt;</span>
+<span class="tk-tag">&lt;html</span> <span class="tk-attr">lang</span>=<span class="tk-str">"zh-CN"</span><span class="tk-tag">&gt;</span>
+  <span class="tk-tag">&lt;head&gt;&lt;style&gt;</span><span class="tk-com">/* 原站样式完整保留，已剔除脚本 */</span><span class="tk-tag">&lt;/style&gt;&lt;/head&gt;</span>
+  <span class="tk-tag">&lt;body&gt;</span>
+    <span class="tk-tag">&lt;img</span> <span class="tk-attr">src</span>=<span class="tk-str">"./inline/cover.webp"</span> <span class="tk-attr">width</span>=<span class="tk-str">"1200"</span><span class="tk-tag">&gt;</span>
+  <span class="tk-tag">&lt;/body&gt;</span>
+<span class="tk-tag">&lt;/html&gt;</span></code></pre>
+            </div>
+
+            <div class="fpane" data-fpane="item">
+              <pre class="code-box"><code>{
+  <span class="tk-key">"space"</span>: <span class="tk-str">"clips"</span>,
+  <span class="tk-key">"source_url"</span>: <span class="tk-str">"https://example.com/local-first"</span>,
+  <span class="tk-key">"tags"</span>: [<span class="tk-str">"local-first"</span>, <span class="tk-str">"gpui"</span>],
+  <span class="tk-key">"highlights"</span>: [{ <span class="tk-key">"color"</span>: <span class="tk-str">"amber"</span>, <span class="tk-key">"quote"</span>: <span class="tk-str">"原站打不开时依然完整可读"</span> }]
+}</code></pre>
+            </div>
+
+            <div class="fpane" data-fpane="img">
+              <div class="img-file-view">
+                <img src="assets/glass.webp" alt="original.webp 无损原图预览" width="1000" height="747" loading="lazy">
+                <div class="img-file-meta">
+                  <strong>original.webp</strong>
+                  <span data-en="Untouched original · 1000 × 747 · 35.6 KB · No cloud recompression">保留原始画质与 EXIF · 1000 × 747 · 35.6 KB</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="fc-eco-bar">
+            <div class="eco-item">
+              <strong data-en="Export to Quiet">导出到 Quiet</strong>
+              <span data-en="Markdown, images and highlights in one click.">正文、配图与高亮一键送入。</span>
+            </div>
+            <div class="eco-item eco-cli">
+              <div>
+                <strong>fullfold-cli</strong>
+                <code>$ fullfold search "液态玻璃" --json</code>
+              </div>
+              <button class="cli-copy-btn" id="copyCliBtn" type="button" data-en="Copy">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 收尾下载 -->
+    <section class="closing-sec" aria-labelledby="closing-title">
+      <div class="container closing-inner">
+        <h2 id="closing-title" class="closing-title" data-en="Download Fullfold">下载 Fullfold</h2>
+        <p class="closing-sub" data-en="GPLv3 open source · Works offline">GPLv3 免费开源 · 完全离线</p>
+        <div class="platform-dock" role="group" aria-label="下载 Fullfold 桌面端 / Download Fullfold">
+          <a class="dl-btn" data-os="mac" data-download="mac-arm64" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/Fullfold-v0.0.5-macos-arm64.dmg">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.1 1c.2 1.2-.4 2.6-1.1 3.5-.8 1-2.1 1.8-3.4 1.7-.2-1.2.5-2.7 1.2-3.5.8-.9 2.2-1.6 3.3-1.7Zm3.4 7.6a5.2 5.2 0 0 0-2.5 4.3c.1 2.6 2.1 4 3.1 4.4-.4 1.2-1 2.3-1.7 3.3-1 1.4-2 2.5-3.5 2.4-1.4 0-1.9-.8-3.7-.8s-2.4.8-3.7.8c-1.5 0-2.6-1.4-3.5-2.7C2.6 16.8 1 11.1 4.1 8c1-1 2.3-1.6 3.9-1.6 1.5 0 3 1 4 1 1 0 2.8-1.1 4.5-1.1 1.8 0 3.2.8 4 2.3Z"/></svg>
+            <span>macOS</span>
+          </a>
+          <a class="dl-btn" data-os="win" data-download="win-setup" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/Fullfold-v0.0.5-windows-x64-setup.exe">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h9.2v8.4H2zm10.8 0H22v8.4h-9.2zM2 12.6h9.2V21H2zm10.8 0H22V21h-9.2z"/></svg>
+            <span>Windows</span>
+          </a>
+          <a class="dl-btn" data-os="linux" data-download="linux" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/Fullfold-v0.0.5-linux-x86_64.tar.gz">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 1.5C7.9 1.5 7.2 5.3 7.2 8.2c0 1.9-1.8 3.6-2.8 5.8-.9 1.9-1.2 3.3-.7 4.4l-1.1 1.9c-.4.8.3 1.2 1.3 1.3l4.5.9c1.1.2 2-.4 2.2-1h2.8c.3.7 1.1 1.2 2.2 1l4.5-.9c1-.2 1.7-.5 1.3-1.3l-1.1-1.9c.5-1.1.1-2.5-.7-4.4-1-2.2-2.8-3.9-2.8-5.8 0-2.9-.7-6.7-4.8-6.7Z"/></svg>
+            <span>Linux</span>
+          </a>
+        </div>
+        <div class="sub-links">
+          <a data-download="mac-x64" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/Fullfold-v0.0.5-macos-x86_64.dmg">Intel Mac</a>
+          <span class="sep" aria-hidden="true">·</span>
+          <button class="inline-ext" type="button" data-open="extension" aria-haspopup="dialog" data-en="Browser Extension">浏览器扩展</button>
+          <span class="sep" aria-hidden="true">·</span>
+          <a href="https://github.com/Lzjin426/fullfold/releases" data-en="All Releases ↗">全部版本 ↗</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="#top"><img src="assets/fullfold.webp" alt="" width="24" height="24"><span>Fullfold</span></a>
+      <div class="footer-links">
+        <a href="https://github.com/Lzjin426/fullfold/blob/main/LICENSE">GPLv3</a>
+        <a href="https://github.com/Lzjin426/fullfold/blob/main/docs/PERFORMANCE-BENCH.md" data-en="Benchmarks">实测报告</a>
+        <a href="https://github.com/Lzjin426/fullfold/releases" data-en="Releases">全部版本</a>
+        <a href="https://github.com/Lzjin426/fullfold">GitHub ↗</a>
+        <a href="#top" data-en="Top ↑">回到顶部 ↑</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- 原生无障碍弹窗：查看大图 -->
+  <dialog id="zoom" class="modal zoom-modal" aria-label="界面大图预览 / Full-size preview">
+    <div class="modal-head">
+      <span class="modal-title" data-en="Fullfold interface preview">Fullfold 界面预览</span>
+      <form method="dialog"><button class="modal-close" type="submit" aria-label="关闭 / Close">×</button></form>
+    </div>
+    <div class="zoom-viewport" tabindex="0">
+      <img src="assets/gallery.webp" width="2440" height="1524" alt="">
+    </div>
+  </dialog>
+
+  <!-- 原生无障碍弹窗：浏览器扩展安装指引 -->
+  <dialog id="extension" class="modal ext-modal" aria-labelledby="extension-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="extension-title" data-en="Browser extension">浏览器扩展</h2>
+        <p class="ext-browsers">Chrome · Edge · Arc · Brave</p>
+      </div>
+      <form method="dialog"><button class="modal-close" type="submit" aria-label="关闭 / Close">×</button></form>
+    </div>
+    <ol class="ext-steps">
+      <li data-en="Download and unzip the extension package.">下载并解压扩展安装包。</li>
+      <li data-en="Open Extensions, enable Developer mode, and load the unzipped folder.">打开浏览器扩展页，开启「开发者模式」并加载已解压文件夹。</li>
+      <li data-en="Paste the 6-digit pairing code from Fullfold → Settings → Browser Extension.">在 Fullfold「设置 → 浏览器扩展」复制六位配对码粘贴连接。</li>
+    </ol>
+    <a class="ext-dl" data-download="extension" href="https://github.com/Lzjin426/fullfold/releases/download/v0.0.5/fullfold-extension-chromium-v0.0.5.zip" data-en="Download extension · ZIP">下载扩展 · ZIP</a>
+  </dialog>
+</body>
+</html>

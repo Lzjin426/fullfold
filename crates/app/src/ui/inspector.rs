@@ -26,7 +26,7 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::process::Command;
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 /// 检查器顶部预览图的显示条件：
 /// 内嵌详情工作区已经有大画布，检查器不再重复展示同一张图，把空间留给
@@ -427,7 +427,7 @@ impl AppView {
                 .children(preview_thumb.map(|path| {
                     // 统一等比缩放进 184 高预览框：竖版封面完整显示，留边由色板渐变兜底。
                     // 有留边时图片不给自身圆角（见 preview_image_radius），避免留边上刻出弧形缺口。
-                    img(path.as_path())
+                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded(px(preview_img_radius))
                         .object_fit(ObjectFit::Contain)
@@ -970,7 +970,7 @@ impl AppView {
                     .shadow(pill_shadow(p.is_dark))
                     .overflow_hidden()
                     .children(thumb.map(|path| {
-                        img(path.as_path())
+                        crate::ui::widgets::asset_img(path.as_path())
                             .size_full()
                             // 外框 8 + border 2：内图 6 才能完全落在边框以内。
                             .rounded(px(crate::palette::inner_border_radius(

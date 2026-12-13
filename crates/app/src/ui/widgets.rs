@@ -7,6 +7,24 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+/// 图片元素：桌面端按本地路径加载；网页演示把 `demo-assets/…` 伪路径
+/// 映射成同源静态 URL 再交给 GPUI 的 HTTP 资源加载器。
+#[allow(unused_variables)]
+pub(crate) fn asset_img(path: impl AsRef<std::path::Path>) -> gpui_kit::Img {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        gpui_kit::img(path.as_ref())
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let path = path.as_ref();
+        match crate::web_demo::asset_url(path) {
+            Some(url) => gpui_kit::img(url),
+            None => gpui_kit::img(path),
+        }
+    }
+}
+
 pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElement {
     div()
         .flex()

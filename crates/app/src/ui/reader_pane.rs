@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -140,10 +140,13 @@ fn toc_tick_layout(count: usize, max_rail_h: f32) -> (f32, f32) {
 
 /// 正文列左右内边距：滚动条由 TextView 内建、贴自身右缘绘制，滚动视口必须拉满
 /// 整个面板，滚动条才能贴住面板右缘；文字排版宽度用内边距还原成原先
-/// 「居中 `max_w` 列 + 左 `side_pad` + 右 28」的几何，换行位置不变。
+/// 「居中 `max_w` 列 + 两侧 `side_pad`」的几何，换行位置不变。
+///
+/// 两侧内边距必须等宽：折叠态目录只是左缘刻度条，不占布局宽度；目录卡展开时
+/// 绝对定位悬浮，绝不能再把正文整体推向右側（窄窗尤其明显）。
 fn reader_column_pads(pane_w: f32, content_max_w: f32, side_pad: f32) -> (f32, f32) {
     let gutter = ((pane_w - content_max_w) * 0.5).max(0.0);
-    (gutter + side_pad, gutter + 28.0)
+    (gutter + side_pad, gutter + side_pad)
 }
 
 /// 右侧划词标注抽屉的固定宽度（与 `render_annotations_sidebar` 同源）。
@@ -154,10 +157,10 @@ const MIN_READING_COL_W: f32 = 370.0;
 /// 并排 <-> 浮层的滞回带：已浮层时，正文要宽过「下限 + 该带宽」才回到并排，
 /// 避免窗口在阈值附近拖动时抽屉来回闪烁。
 const ANNO_MODE_HYSTERESIS: f32 = 32.0;
-/// 窄于该宽度时按紧凑档给目录卡预留左侧槽位。
+/// 窄于该宽度时按紧凑档给刻度条留对称侧距（不再为目录卡预留左槽）。
 const COMPACT_PANE_W: f32 = 780.0;
-/// 紧凑档为目录卡预留的左槽宽。
-const COMPACT_SIDE_PAD: f32 = 220.0;
+/// 紧凑档对称侧距（刻度条贴在左缘 28px 内）。
+const COMPACT_SIDE_PAD: f32 = 32.0;
 /// 常规档左右内边距（右侧 28 为滚动条让位，见 `reader_column_pads`）。
 const REGULAR_SIDE_PAD: f32 = 28.0;
 
@@ -170,32 +173,20 @@ pub(crate) enum AnnoDrawerMode {
     Overlay,
 }
 
-/// 左侧内边距：紧凑档为目录卡预留槽位；若留槽会让正文跌破可读下限，
-/// 收回目录槽（目录卡本就以悬停浮层展开），优先保住正文宽度。
-fn reader_side_pad(pane_w: f32, content_max_w: f32) -> f32 {
-    let reserved = if pane_w < COMPACT_PANE_W {
+/// 正文列在给定面板宽度下的对称侧距：窄窗 32、常规 28。
+fn reader_side_pad(pane_w: f32) -> f32 {
+    if pane_w < COMPACT_PANE_W {
         COMPACT_SIDE_PAD
     } else {
         REGULAR_SIDE_PAD
-    };
-    let (l, r) = reader_column_pads(pane_w, content_max_w, reserved);
-    if (pane_w - l - r).max(0.0) < MIN_READING_COL_W {
-        REGULAR_SIDE_PAD
-    } else {
-        reserved
     }
 }
 
-/// 抽屉并排时正文列的实际宽度（按标准目录槽计算、不收槽）：
+/// 抽屉并排时正文列的实际宽度（按对称侧距计算）：
 /// 并排只在它仍不破可读下限时成立。
 fn anno_text_width(pane_w: f32, content_max_w: f32) -> f32 {
     let narrowed = (pane_w - ANNO_DRAWER_W).max(0.0);
-    let reserved = if narrowed < COMPACT_PANE_W {
-        COMPACT_SIDE_PAD
-    } else {
-        REGULAR_SIDE_PAD
-    };
-    let (l, r) = reader_column_pads(narrowed, content_max_w, reserved);
+    let (l, r) = reader_column_pads(narrowed, content_max_w, reader_side_pad(narrowed));
     (narrowed - l - r).max(0.0)
 }
 
@@ -1409,7 +1400,10 @@ impl AppView {
             pane_w -= ANNO_DRAWER_W;
         }
         let compact = pane_w < COMPACT_PANE_W;
-        let side_pad = reader_side_pad(pane_w, max_w);
+        // 窄窗只留出刻度条所需的对称侧距（刻度条贴在左缘 28px 内），
+        // 目录卡展开时悬浮覆盖，不再长期挤占正文宽度。
+        let side_pad = reader_side_pad(pane_w);
+        // 阅读面板在窗口中的左缘（分栏分隔条净宽 0，与渲染同源）：留白点按守卫用。
         (pane_w, max_w, side_pad, compact, sidebar + feed)
     }
 
@@ -1518,7 +1512,10 @@ impl AppView {
             ))
             .plugin(crate::ui::reader_inline_html::InlineHtmlPlugin);
         let extensions =
-            crate::ui::reader_blocks::register_reader_blocks(extensions, &item_key, resolver);
+            crate::ui::reader_blocks::register_reader_blocks(extensions, &item_key, resolver)
+                // 版位随内容列宽变化：TextView 只有在 parser_revision 变化时
+                // 才会对同名插件重新解析（否则沿用旧图片版位）。
+                .parser_revision(content_w.to_bits() as u64);
         let ext_width = if has_sizes { Some(content_w) } else { None };
         (extensions, ext_width)
     }
@@ -3405,7 +3402,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        // 目录刻度条贴阅读区左缘；窄窗为目录卡预留左槽，正文列右移。
+        // 目录刻度条贴阅读区左缘；目录卡展开时绝对定位悬浮，正文始终左右对称居中。
         let (pane_w, max_w, side_pad, compact, pane_x0) = self.reader_pane_geometry();
         let font_size = self.settings.reader_font_size.clamp(13, 22) as f32;
         let line_height = (self.settings.reader_line_height.clamp(145, 215) as f32) / 100.0;
@@ -4808,7 +4805,7 @@ impl AppView {
                 }
             }))
             .children(orig.map(|path| {
-                img(path)
+                crate::ui::widgets::asset_img(path)
                     .max_w_full()
                     .max_h(px(540.))
                     .rounded(px(12.))
@@ -5782,8 +5779,8 @@ mod tests {
         std::env::temp_dir().join(format!(
             "fullfold-reader-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ))
@@ -6080,56 +6077,61 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn reader_column_pads_preserve_centered_text_geometry() {
+    fn reader_column_pads_keep_text_centered_and_symmetric() {
         // 标题区与正文共用这对内边距（同一 reader_column_pads 调用）；
-        // 下面按「内容盒宽度 + 左缘」两个不变量断言其与旧居中 max_w 列逐点一致。
-        // 面板宽于正文列：内边距吃掉两侧居中槽位后，排版宽度仍等于原先居中列。
-        // 覆盖紧凑档（side_pad=220）与居中槽位叠加的组合，防止两段逻辑脱钩。
+        // 两侧必须等宽，换行宽度仍等于原先居中 max_w 列减两侧侧距。
         for (pane, max_w, side_pad) in [
             (1400.0, 740.0, 28.0),
             (900.0, 620.0, 28.0),
             (1200.0, 880.0, 28.0),
             (781.0, 740.0, 28.0),
-            (760.0, 740.0, 220.0),
+            // 窄窗（compact）只留刻度条所需的对称侧距，不再为目录预留 220px 左槽。
+            (760.0, 740.0, 32.0),
+            (600.0, 740.0, 32.0),
         ] {
             let (l, r) = reader_column_pads(pane, max_w, side_pad);
+            assert!(
+                (l - r).abs() < 0.01,
+                "pane={pane} max_w={max_w} side_pad={side_pad} l={l} r={r}"
+            );
+            let gutter = ((pane - max_w) * 0.5).max(0.0);
+            assert!((l - (gutter + side_pad)).abs() < 0.01);
+            assert!((r - (gutter + side_pad)).abs() < 0.01);
             let text_w = pane - l - r;
             assert!(
-                (text_w - (max_w - side_pad - 28.0)).abs() < 0.01,
+                (text_w - ((max_w.min(pane)) - side_pad * 2.0)).abs() < 0.01,
                 "pane={pane} max_w={max_w} side_pad={side_pad} text_w={text_w}"
             );
-            // 文字块与居中列位置一致：左内边距 = 居中偏移 + side_pad。
-            assert!((l - ((pane - max_w) * 0.5 + side_pad)).abs() < 0.01);
-            // 两侧槽位等宽：标题与正文共用这对内边距后仍与原居中列对称。
-            assert!(((l - side_pad) - (r - 28.0)).abs() < 0.01);
         }
-        // 面板窄于正文列：不加槽位，回到原左右内边距，排版宽度随面板收缩。
-        let (l, r) = reader_column_pads(600.0, 740.0, 220.0);
-        assert_eq!((l, r), (220.0, 28.0));
-        assert!(((600.0 - l - r) - (600.0 - 220.0 - 28.0)).abs() < 0.01);
+        // 窄窗正文列居中：左右内边距完全相等，正文不再整体右移。
+        let (l, r) = reader_column_pads(600.0, 740.0, 32.0);
+        assert_eq!((l, r), (32.0, 32.0));
         // 面板恰好等于正文列宽：不产生负槽位。
         let (l, r) = reader_column_pads(740.0, 740.0, 28.0);
         assert_eq!((l, r), (28.0, 28.0));
     }
 
     #[::core::prelude::v1::test]
-    fn reader_side_pad_yields_toc_slot_below_readable_floor() {
-        // 标准留槽能把正文保在下限以上：维持目录槽。
-        assert_eq!(reader_side_pad(700.0, 740.0), COMPACT_SIDE_PAD);
-        // 留槽会让正文跌破下限：收回目录槽，优先保住正文。
-        assert_eq!(reader_side_pad(500.0, 740.0), REGULAR_SIDE_PAD);
-        // 非紧凑档本来就只有常规边距。
-        assert_eq!(reader_side_pad(900.0, 740.0), REGULAR_SIDE_PAD);
-        // 收回槽后，正文回到下限以上（500 - 28 - 28 = 444）。
-        let (l, r) = reader_column_pads(500.0, 740.0, reader_side_pad(500.0, 740.0));
-        assert!((500.0 - l - r) >= MIN_READING_COL_W);
+    fn reader_side_pad_is_compact_32_and_regular_28_symmetric() {
+        // 窄窗只留刻度条所需的对称侧距 32；常规档 28。
+        assert_eq!(reader_side_pad(700.0), COMPACT_SIDE_PAD);
+        assert_eq!(reader_side_pad(779.0), COMPACT_SIDE_PAD);
+        assert_eq!(reader_side_pad(780.0), REGULAR_SIDE_PAD);
+        assert_eq!(reader_side_pad(900.0), REGULAR_SIDE_PAD);
+        // 两侧内边距完全相等，正文始终对称居中（窄窗不再整体右移）。
+        for pane in [500.0, 600.0, 760.0, 900.0, 1400.0] {
+            let (l, r) = reader_column_pads(pane, 740.0, reader_side_pad(pane));
+            assert_eq!(l, r, "pane={pane}");
+        }
+        let (l, r) = reader_column_pads(500.0, 740.0, reader_side_pad(500.0));
+        assert_eq!((l, r), (32.0, 32.0));
     }
 
     #[::core::prelude::v1::test]
     fn anno_drawer_side_by_side_keeps_readable_column() {
-        // 并排成立的门槛：正文（按标准目录槽）恰为下限 370。
-        assert!((anno_text_width(894.0, 740.0) - MIN_READING_COL_W).abs() < 0.01);
-        for pane in [894.0, 950.0, 1056.0, 1100.0, 1400.0, 1800.0] {
+        // 并排成立的门槛：收窄后的正文（对称 32 侧距）恰为下限 370。
+        assert!((anno_text_width(710.0, 740.0) - MIN_READING_COL_W).abs() < 0.01);
+        for pane in [710.0, 800.0, 950.0, 1100.0, 1400.0, 1800.0] {
             let mode = anno_drawer_mode(pane, 740.0, None);
             assert_eq!(mode, AnnoDrawerMode::SideBySide, "pane={pane}");
             assert!(
@@ -6142,20 +6144,20 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn anno_drawer_overlays_when_column_would_break_floor() {
-        for pane in [360.0, 400.0, 480.0, 700.0, 850.0, 893.0] {
+        for pane in [360.0, 400.0, 480.0, 600.0, 700.0, 709.0] {
             assert_eq!(
                 anno_drawer_mode(pane, 740.0, None),
                 AnnoDrawerMode::Overlay,
                 "pane={pane}"
             );
         }
-        // 版宽设置 norrow 档不影响门槛：下限取常规档的一半。
+        // 版宽设置不影响门槛：下限取常规档的一半，收窄后低于下限即转浮层。
         assert_eq!(
-            anno_drawer_mode(893.0, 620.0, None),
+            anno_drawer_mode(709.0, 620.0, None),
             AnnoDrawerMode::Overlay
         );
         assert_eq!(
-            anno_drawer_mode(894.0, 880.0, None),
+            anno_drawer_mode(710.0, 880.0, None),
             AnnoDrawerMode::SideBySide
         );
     }
@@ -6164,12 +6166,12 @@ mod tests {
     fn anno_drawer_mode_hysteresis_band() {
         use AnnoDrawerMode::{Overlay, SideBySide};
         // 已并排：正文跌到下限以下才转浮层。
-        assert_eq!(anno_drawer_mode(894.0, 740.0, Some(SideBySide)), SideBySide);
-        assert_eq!(anno_drawer_mode(893.0, 740.0, Some(SideBySide)), Overlay);
-        // 已浮层：正文宽过「下限 + 滞回带」（926）才回并排。
-        assert_eq!(anno_drawer_mode(920.0, 740.0, Some(Overlay)), Overlay);
-        assert_eq!(anno_drawer_mode(925.0, 740.0, Some(Overlay)), Overlay);
-        assert_eq!(anno_drawer_mode(926.0, 740.0, Some(Overlay)), SideBySide);
+        assert_eq!(anno_drawer_mode(710.0, 740.0, Some(SideBySide)), SideBySide);
+        assert_eq!(anno_drawer_mode(709.0, 740.0, Some(SideBySide)), Overlay);
+        // 已浮层：正文宽过「下限 + 滞回带」（402）才回并排。
+        assert_eq!(anno_drawer_mode(740.0, 740.0, Some(Overlay)), Overlay);
+        assert_eq!(anno_drawer_mode(741.0, 740.0, Some(Overlay)), Overlay);
+        assert_eq!(anno_drawer_mode(742.0, 740.0, Some(Overlay)), SideBySide);
     }
 
     #[::core::prelude::v1::test]
@@ -6178,15 +6180,16 @@ mod tests {
         let mut pane = 360.0;
         while pane <= 1600.0 {
             let mode = anno_drawer_mode(pane, 740.0, None);
-            let (l, r) = reader_column_pads(pane, 740.0, reader_side_pad(pane, 740.0));
+            let (l, r) = reader_column_pads(pane, 740.0, reader_side_pad(pane));
             let closed_text = (pane - l - r).max(0.0);
             if mode == AnnoDrawerMode::SideBySide {
                 assert!(
                     anno_text_width(pane, 740.0) + 0.01 >= MIN_READING_COL_W,
                     "pane={pane} 并排跌破下限"
                 );
-            } else if pane >= 426.0 {
-                // 浮层时正文保持关闭抽屉的满宽；426 以下是窗口物理下限，无法再保。
+            } else if pane >= 434.0 {
+                // 浮层时正文保持关闭抽屉的满宽；434（对称 32 侧距下的下限宽度）
+                // 以下是窗口物理下限，无法再保。
                 assert!(
                     closed_text + 0.01 >= MIN_READING_COL_W,
                     "pane={pane} 浮层正文 {closed_text} 跌破下限"

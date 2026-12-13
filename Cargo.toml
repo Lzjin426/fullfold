@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/app", "crates/bridge", "crates/cli"]
+members = ["crates/core", "crates/app", "crates/bridge", "crates/cli", "crates/web"]
+
+# 网页演示真透明毛玻璃：仓库内最小补丁，开启 gpui-pre-web 的透明画布合成
+# （上游 0.3.15 把 WgpuSurfaceConfig.transparent 写死为 false）。
+# 仅在 wasm 构建的依赖图中生效，桌面端不受影响。
+[patch.crates-io]
+gpui-pre-web = { path = "patches/gpui-pre-web" }
 
 [workspace.package]
 version = "0.0.5"
@@ -21,6 +27,17 @@ opt-level = 3
 # 带 --target 时为 target/<triple>/dist）。LTO 在 rustc/LLVM 层完成，与后端链接器无关；
 # strip 也由 rustc 自身完成，不依赖各平台的外部 strip 命令，三端通用。
 # 保持默认的 panic 策略（unwind）：后台线程 panic 不该带走整个进程。
+# 网页演示（scripts/build_web_demo.sh）：体积优先，首屏下载越小越好。
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+# 保留 target_features 段：wasm-bindgen 靠它判断启用的 wasm 特性。
+strip = false
+debug = false
+panic = "abort"
+
 [profile.dist]
 inherits = "release"
 lto = "fat"

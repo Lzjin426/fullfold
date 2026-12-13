@@ -226,6 +226,54 @@ pub fn glass_base_left(sidebar_w: f32) -> f32 {
     (sidebar_w - 1.0).max(0.0)
 }
 
+/// 网页演示版侧栏的真半透明玻璃雾面色：浅色冷白雾、深色深炭雾。
+/// 画布本身透明（见 patches/gpui-pre-web），这里的 alpha 直接决定
+/// 宿主页毛玻璃背板透出的比例。
+#[cfg(target_family = "wasm")]
+pub fn web_glass_panel(p: &Palette) -> Hsla {
+    if p.is_dark {
+        with_alpha(0x181A20, 0.58)
+    } else {
+        with_alpha(0xF8FAFD, 0.56)
+    }
+}
+
+/// 网页演示版侧栏右缘的玻璃内高光：贴着分割线的一线亮边。
+#[cfg(target_family = "wasm")]
+pub fn web_glass_rim(p: &Palette) -> gpui_kit::Background {
+    if p.is_dark {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.12), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
+        )
+    } else {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.70), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
+        )
+    }
+}
+
+/// 网页演示版侧栏顶部的玻璃高光（自上而下淡出），模拟弯折面的反光。
+#[cfg(target_family = "wasm")]
+pub fn web_glass_sheen(p: &Palette) -> gpui_kit::Background {
+    if p.is_dark {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.08), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
+        )
+    } else {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.24), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
+        )
+    }
+}
+
 /// Windows 11 22H2+ Acrylic 侧栏薄雾色。
 ///
 /// 纯函数、不依赖平台与全局开关，便于在任意 CI 平台锁定 Quiet.md 的取值：
@@ -292,6 +340,16 @@ pub fn sidebar_active(p: &Palette, fullscreen: bool) -> Hsla {
 /// 侧栏内轻质胶囊（顶部 +/- 按钮与空间切换滑块）：
 /// 在液态玻璃侧栏上降低白色不透明度，避免出现刺眼的纯白补丁。
 pub fn sidebar_pill(p: &Palette, fullscreen: bool) -> Hsla {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = fullscreen;
+        if p.is_dark {
+            with_alpha(0xFFFFFF, 0.12)
+        } else {
+            with_alpha(0xFFFFFF, 0.46)
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
     if glass_enabled() && !fullscreen {
         if p.is_dark {
             with_alpha(0xFFFFFF, 0.14)

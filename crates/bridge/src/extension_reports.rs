@@ -10,10 +10,16 @@
 //! 路径等任何个人数据；文件损坏或不可写时静默降级为内存记录。
 
 use std::collections::BTreeMap;
+#[cfg(not(target_family = "wasm"))]
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_family = "wasm")]
+use web_time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_family = "wasm"))]
 use serde::{Deserialize, Serialize};
 
 /// 上报文件名；app 与桥共用同一位置。
@@ -82,12 +88,14 @@ impl ExtensionInfo {
 }
 
 /// 桥内部的记录仓库：内存快照 + 节流落盘。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct ExtensionRegistry {
     path: Option<PathBuf>,
     info: ExtensionInfo,
     last_persist: BTreeMap<String, SystemTime>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl ExtensionRegistry {
     /// 从持久化文件加载；缺失或损坏时从空记录开始。
     pub(crate) fn load(path: Option<PathBuf>) -> Self {
@@ -150,6 +158,7 @@ impl ExtensionRegistry {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize, Deserialize)]
 struct ReportFile {
     #[serde(default = "schema_version")]
@@ -158,10 +167,12 @@ struct ReportFile {
     browsers: BTreeMap<String, StoredReport>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn schema_version() -> u32 {
     SCHEMA_VERSION
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize, Deserialize)]
 struct StoredReport {
     #[serde(default)]
@@ -170,6 +181,7 @@ struct StoredReport {
     seen_at: u64,
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn to_file(info: &ExtensionInfo) -> ReportFile {
     ReportFile {
         schema_version: SCHEMA_VERSION,
@@ -199,6 +211,7 @@ pub fn reports_path(config_dir: impl AsRef<Path>) -> PathBuf {
 }
 
 /// 只读加载上报文件；缺失、损坏或条目非法时跳过，绝不报错阻塞启动。
+#[cfg(not(target_family = "wasm"))]
 pub fn load_extension_reports(path: &Path) -> Vec<ExtensionBrowserReport> {
     let Ok(bytes) = fs::read(path) else {
         return Vec::new();
@@ -221,6 +234,12 @@ pub fn load_extension_reports(path: &Path) -> Vec<ExtensionBrowserReport> {
             })
         })
         .collect()
+}
+
+/// 网页演示没有本地配置文件：始终返回空列表。
+#[cfg(target_family = "wasm")]
+pub fn load_extension_reports(_path: &Path) -> Vec<ExtensionBrowserReport> {
+    Vec::new()
 }
 
 /// 浏览器标识归一化：保留已知别名并限制字符集/长度，非法值返回 `None`。

@@ -1291,11 +1291,11 @@ box_el = box_el.children(img(p));
         (
             "content cover",
             "crates/app/src/ui/content.rs",
-            """                    img(path.as_path())
+            """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded_t(px(inner_border_radius(10.0, 1.0)))
                         .object_fit(ObjectFit::Cover)""",
-            """                    img(path.as_path())
+            """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .object_fit(ObjectFit::Cover)""",
             check_gpui_rounding,
@@ -1303,23 +1303,23 @@ box_el = box_el.children(img(p));
         (
             "detail filmstrip",
             "crates/app/src/ui/detail_view.rs",
-            """                    img(path.as_path())
+            """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded(px(inner_border_radius(7.0, 2.0)))
                         .object_fit(ObjectFit::Cover)""",
-            """                    img(path.as_path())
+            """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .object_fit(ObjectFit::Cover)""",
             check_gpui_rounding,
         ),
         (
             "drag ghost",
-            "crates/app/src/main.rs",
-            """                    img(p.as_path())
+            "crates/app/src/lib.rs",
+            """                    crate::ui::widgets::asset_img(p.as_path())
                         .size_full()
                         .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
                         .object_fit(ObjectFit::Cover)""",
-            """                    img(p.as_path())
+            """                    crate::ui::widgets::asset_img(p.as_path())
                         .size_full()
                         .object_fit(ObjectFit::Cover)""",
             check_gpui_rounding,
@@ -1367,11 +1367,11 @@ box_el = box_el.children(img(p));
     # 同一行同语句/跨语句双命中只保留一条。
     content_source = (ROOT / "crates/app/src/ui/content.rs").read_text(encoding="utf-8")
     content_fallback = content_source.replace(
-        """                    img(path.as_path())
+        """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded_t(px(inner_border_radius(10.0, 1.0)))
                         .object_fit(ObjectFit::Cover)""",
-        """                    img(path.as_path())
+        """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .object_fit(ObjectFit::Cover)""",
         1,

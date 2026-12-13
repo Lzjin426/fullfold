@@ -2129,6 +2129,7 @@ dependencies = [
  "fullfold-core",
  "gpui-kit",
  "image",
+ "js-sys",
  "katex-rs",
  "markdown",
  "objc",
@@ -2145,6 +2146,10 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "windows 0.62.2",
  "wry",
 ]
@@ -2159,6 +2164,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -2192,6 +2198,14 @@ dependencies = [
  "ureq",
  "url",
  "walkdir",
+]
+
+[[package]]
+name = "fullfold-web"
+version = "0.0.5"
+dependencies = [
+ "fullfold-app",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3492,8 +3506,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-web"
 version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "783412df5ac80b51280852095362bd50fb02147e97090d319d6f9e347f56c2c7"
 dependencies = [
  "anyhow",
  "async-channel",

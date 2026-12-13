@@ -8,7 +8,10 @@
   ],
   "installer": "packaging/windows/fullfold.iss",
   "release_workflow": ".github/workflows/release.yml",
-  "changelogs": ["README.md", "README.zh-CN.md"],
+  "changelogs": [
+    "README.md",
+    "README.zh-CN.md"
+  ],
   "whats_new": "crates/app/src/whats_new.rs",
   "independent": [
     {
@@ -22,6 +25,12 @@
     {
       "path": "skills/fullfold/version.json",
       "why": "AI 技能包独立编号：技能内容变更时单独升级，不随应用版本联动"
+    }
+  ],
+  "link_assets": [
+    {
+      "path": "website/index.html",
+      "why": "官网下载按钮直连 GitHub Release 资产（vX.Y.Z 直接出现在下载 URL 里），发版必须与应用版本同步改写"
     }
   ],
   "scan_ignore": [

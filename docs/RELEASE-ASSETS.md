@@ -17,6 +17,7 @@
 | 安装包人工验证（macOS） | 本机 / 设备 B | 每次发版 | dmg 挂载、拖入 `/Applications`；未公证版 Gatekeeper 提示与 `xattr` 放行步骤有效；随包 `fullfold-cli` 可执行 |
 | 扩展上架与 zip | 商店后台 + Release | 扩展有改动 | 扩展独立编号：改动后单独 bump（`scripts/extension_version.py` 校验 manifest 与 package 一致）、重建 extension zip 随 Release 发布；商店上传由维护者执行 |
 | CI 告警 | GitHub Actions | 持续 | `release.yml` 失败必须查明后再重跑/重发；Node / action 版本弃用告警在下一个发版窗口内升级，不得静默忽略 |
+| 官网下载直链（`website/index.html`） | 仓库内（git） | 每次发版（`--set` 自动改写） | 下载按钮直连 Release 资产名（URL 含 `vX.Y.Z`），必须与应用版本一致；已进登记表 `link_assets`，`version_assets.py --check` 强校验 |
 
 ## 截图重拍细则（商店与 README 共用口径）
 

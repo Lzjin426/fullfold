@@ -28,10 +28,17 @@ const DISPLAY_MAX_EDGE: u32 = 1600;
 const REMOTE_PLACEHOLDER: &str = "remote-placeholder.jpg";
 
 /// 首帧缓存目录：`<库根>/.fullfold/cache/reader-frames`。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn cache_dir(library_root: &Path) -> PathBuf {
     fullfold_core::meta_dir(library_root)
         .join("cache")
         .join("reader-frames")
+}
+
+/// 网页演示没有磁盘缓存。
+#[cfg(target_family = "wasm")]
+pub(crate) fn cache_dir(library_root: &Path) -> PathBuf {
+    library_root.join(".fullfold").join("cache").join("reader-frames")
 }
 
 /// 解码百分号编码（`%20` 等），非法序列原样保留。
@@ -134,6 +141,7 @@ pub(crate) fn collect_remote_image_targets(markdown: &str) -> Vec<String> {
 }
 
 /// 图片文件头部记录的像素尺寸；只读头部，不解码像素。
+#[cfg(not(target_family = "wasm"))]
 fn image_max_edge(source: &Path) -> Option<u32> {
     let reader = ImageReader::open(source).ok()?.with_guessed_format().ok()?;
     let (width, height) = reader.into_dimensions().ok()?;
@@ -141,17 +149,19 @@ fn image_max_edge(source: &Path) -> Option<u32> {
 }
 
 /// 静态图是否需要生成 ≤1600px 的阅读副本。
+#[cfg(not(target_family = "wasm"))]
 fn oversized_static(source: &Path) -> bool {
     image_max_edge(source).is_some_and(|edge| edge > STATIC_DISPLAY_THRESHOLD)
 }
 
 /// 动图首帧缓存路径：源文件路径 + mtime + 长度共同做键，源图更新后自然换新。
+#[cfg(not(target_family = "wasm"))]
 fn frame_cache_path(cache_dir: &Path, source: &Path) -> Option<PathBuf> {
     let meta = std::fs::metadata(source).ok()?;
     let modified = meta
         .modified()
         .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -165,9 +175,10 @@ fn frame_cache_path(cache_dir: &Path, source: &Path) -> Option<PathBuf> {
 
 /// 唯一临时名 + 原子 rename 落盘，避免并发/重入互相覆盖；
 /// 目标已存在（被另一任务写好）或本次写入失败时，都以「目标是否就绪」为准。
+#[cfg(not(target_family = "wasm"))]
 fn write_atomic(dest: &Path, bytes: &[u8]) -> bool {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let unique = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = dest.with_file_name(format!(
@@ -189,6 +200,7 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> bool {
 
 /// 生成（或复用）阅读用静态图：动图取首帧、静态大图整图缩放，统一落成 ≤1600px JPEG。
 /// 解码失败返回 `None`，调用方回退原图。
+#[cfg(not(target_family = "wasm"))]
 fn ensure_static_frame(source: &Path, cache_dir: &Path) -> Option<PathBuf> {
     let dest = frame_cache_path(cache_dir, source)?;
     if dest.is_file() {
@@ -235,6 +247,23 @@ pub(crate) enum HydratePlan {
 /// 扫描正文里的本地图片，返回已命中缓存的映射，以及是否还有图片需要现解码。
 ///
 /// 只做路径解析与文件头读取（尺寸），不解码像素；因此可以在 UI 线程同步调用。
+/// 网页演示不做动图首帧预处理：正文图片本来就是静态资源。
+#[cfg(target_family = "wasm")]
+pub(crate) fn plan(_markdown: &str, _dir: &Path, _cache_dir: &Path) -> HydratePlan {
+    HydratePlan::Ready(HashMap::new())
+}
+
+/// 网页演示没有需要后台生成的图片副本。
+#[cfg(target_family = "wasm")]
+pub(crate) fn hydrate(
+    _markdown: &str,
+    _dir: &Path,
+    _cache_dir: &Path,
+) -> HashMap<String, PathBuf> {
+    HashMap::new()
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn scan_local_overrides(
     markdown: &str,
     dir: &Path,
@@ -269,6 +298,7 @@ fn scan_local_overrides(
 }
 
 /// 规划一次正文载入：能同步就绪就返回完整映射，需要解码则交给后台。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn plan(markdown: &str, dir: &Path, cache_dir: &Path) -> HydratePlan {
     let (mut overrides, pending) = scan_local_overrides(markdown, dir, cache_dir);
     if pending {
@@ -280,11 +310,13 @@ pub(crate) fn plan(markdown: &str, dir: &Path, cache_dir: &Path) -> HydratePlan 
 
 /// 扫描期间是否确实有图片需要现解码（动图首帧 / 超 2048px 且未命中缓存的静态图）。
 #[cfg(test)]
+#[cfg(not(target_family = "wasm"))]
 fn needs_preprocess(markdown: &str, dir: &Path, cache_dir: &Path) -> bool {
     scan_local_overrides(markdown, dir, cache_dir).1
 }
 
 /// 远程图片在当前应用里没有网络加载器：为正文里每个远程地址准备同一张可见占位图。
+#[cfg(not(target_family = "wasm"))]
 fn add_remote_placeholders(
     markdown: &str,
     cache_dir: &Path,
@@ -303,6 +335,7 @@ fn add_remote_placeholders(
 }
 
 /// 生成（或复用）远程图片占位图：640×360 浅灰卡片 + 细边框，替代纯空白。
+#[cfg(not(target_family = "wasm"))]
 fn ensure_remote_placeholder(cache_dir: &Path) -> Option<PathBuf> {
     let dest = cache_dir.join(REMOTE_PLACEHOLDER);
     if dest.is_file() {
@@ -358,6 +391,7 @@ fn ensure_remote_placeholder(cache_dir: &Path) -> Option<PathBuf> {
 
 /// 为文章正文生成「图片 URI -> 阅读用缓存图」映射：
 /// 动图取静态首帧、超 2048px 的静态大图缩放为 ≤1600px 副本、远程图给占位图。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn hydrate(
     markdown: &str,
     dir: &Path,
@@ -529,8 +563,8 @@ mod tests {
         let base = std::env::temp_dir().join(format!(
             "fullfold-reader-frames-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
@@ -580,8 +614,8 @@ mod tests {
         std::env::temp_dir().join(format!(
             "fullfold-frames-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ))

@@ -17,7 +17,9 @@
   6. 独立编号的扩展（manifest.json 与 package.json 两处一致）与技能包
      （skills/fullfold/version.json）只做自身一致性登记，不随应用版本联动；
   7. 覆盖兜底：扫描全部 git 跟踪文件，出现当前版本字面量却未登记的位置报红
-     （测试夹具等已登记豁免）。
+     （测试夹具等已登记豁免）；
+  8. `link_assets`：正文里直接写着 Release 下载直链（`vX.Y.Z` 出现在 URL 中）
+     的资产（官网下载按钮），版本必须与当前一致，`--set` 一并改写。
 
 用法：
   python3 scripts/version_assets.py --check       # 门禁：任何不一致即退出 1
@@ -57,6 +59,7 @@ VERSION_ITEM_RE = re.compile(r"^- \*\*(\d+\.\d+\.\d+)\*\*")
 ISS_APPVERSION_RE = re.compile(r'(#define\s+AppVersion\s+)"[^"]*"')
 ISS_APPTAG_RE = re.compile(r'(#define\s+AppTag\s+)"[^"]*"')
 RELEASE_WORKFLOW_DEFAULT_RE = re.compile(r"default:\s*'v(\d+\.\d+\.\d+)'")
+LINK_VERSION_RE = re.compile(r"v(\d+\.\d+\.\d+)")
 PLACEHOLDER_MARKERS = ("（发布前补写", "TODO(release-notes)")
 MAX_OLD_BLOCK_LINES = 3
 # 英文 README 的日期写法：Dec 12, 2026。
@@ -293,6 +296,26 @@ def version_literal_re(version: str) -> re.Pattern[str]:
     return re.compile(r"(?<![\d.])" + re.escape(version) + r"(?![\d.])")
 
 
+def link_asset_problems(rel: str, text: str, expected: str) -> list[str]:
+    """下载直链资产：URL 里的 vX.Y.Z 必须全部等于当前版本。"""
+    found = set(LINK_VERSION_RE.findall(text))
+    if not found:
+        return [f"{rel}：登记为版本直链资产，但找不到 vX.Y.Z 下载直链"]
+    bad = sorted(v for v in found if v != expected)
+    if bad:
+        return [
+            f"{rel}：下载直链版本 {', '.join(bad)} 与当前 {expected} 不一致"
+        ]
+    return []
+
+
+def set_link_versions(text: str, current: str, version: str) -> str:
+    """把直链里的 v{current} 全部改写为 v{version}（不动其它版本号）。"""
+    return re.sub(
+        r"v" + re.escape(current) + r"(?![\d.])", f"v{version}", text
+    )
+
+
 def scan_untracked_mentions(root: Path, expected: str, allowed: set[str]) -> list[str]:
     """git 跟踪文件中出现当前版本字面量、却未登记也未豁免的位置。"""
     result = subprocess.run(
@@ -391,6 +414,15 @@ def run_check(root: Path) -> int:
         return 2
     problems.extend(whats_new_problems(whats_new_text, expected))
 
+    link_assets = registry.get("link_assets", [])
+    for entry in link_assets:
+        try:
+            text = read_text(root / entry["path"])
+        except OSError as error:
+            problems.append(f"{entry['path']}：读取失败（{error}）")
+            continue
+        problems.extend(link_asset_problems(entry["path"], text, expected))
+
     allowed = {
         "Cargo.toml",
         "Cargo.lock",
@@ -400,6 +432,7 @@ def run_check(root: Path) -> int:
         *registry.get("scan_ignore", []),
         REGISTRY_PATH,
         *(entry["path"] for entry in registry["independent"]),
+        *(entry["path"] for entry in link_assets),
         *([registry["release_workflow"]] if registry.get("release_workflow") else []),
     }
     for entry in registry["independent"]:
@@ -500,6 +533,15 @@ def run_set(root: Path, version: str) -> int:
                 )
             planned[workflow_path] = set_release_workflow(workflow_text, version)
 
+        for entry in registry.get("link_assets", []):
+            link_path = root / entry["path"]
+            link_text = read_text(link_path)
+            if f"v{current}" not in link_text:
+                raise RegistryError(
+                    f"{entry['path']} 里找不到 v{current} 下载直链，无法同步"
+                )
+            planned[link_path] = set_link_versions(link_text, current, version)
+
         now = datetime.now(timezone.utc)
         zh_date = now.strftime("%Y-%m-%d")
         en_date = f"{EN_MONTHS[now.month - 1]} {now.day}, {now.year}"
@@ -575,6 +617,8 @@ def run_set(root: Path, version: str) -> int:
     targets = "Cargo.toml、Cargo.lock、fullfold.iss、两份 README、whats_new"
     if registry.get("release_workflow"):
         targets += "、release.yml dispatch 默认 tag"
+    if registry.get("link_assets"):
+        targets += "、官网下载直链"
     print(f"✓ 已同步到 {version}：{targets}")
     print("ℹ 扩展与技能包为独立编号，未改动；扩展有变更时单独 bump 并重建 zip")
     print(
@@ -665,6 +709,20 @@ def self_test() -> int:
     expect("lock 命中版本", lock_block_problem(lock, "fullfold-app", "0.0.5") is None)
     expect("lock 版本漂移报红", lock_block_problem(lock, "fullfold-core", "0.0.6") is not None)
     expect("lock 缺条目报红", lock_block_problem(lock, "fullfold-cli", "0.0.5") is not None)
+
+    web = 'href="https://github.com/o/r/releases/download/v0.0.5/Fullfold-v0.0.5-macos.dmg"'
+    expect("官网直链版本一致", link_asset_problems("w", web, "0.0.5") == [])
+    expect("官网直链版本漂移报红", link_asset_problems("w", web, "0.0.6") != [])
+    expect("官网直链缺失报红", link_asset_problems("w", "no links here", "0.0.5") != [])
+    web_updated = set_link_versions(web, "0.0.5", "0.0.6")
+    expect(
+        "官网直链同步替换全部出现",
+        "v0.0.6" in web_updated and "v0.0.5" not in web_updated,
+    )
+    expect(
+        "官网直链同步后通过检查",
+        link_asset_problems("w", web_updated, "0.0.6") == [],
+    )
 
     pattern = version_literal_re("0.0.5")
     expect("字面量扫描命中 v0.0.5", pattern.search("Fullfold-v0.0.5-windows.zip") is not None)

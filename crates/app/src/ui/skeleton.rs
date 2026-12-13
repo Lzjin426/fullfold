@@ -9,7 +9,8 @@
 use crate::palette::{alpha_mul, Palette};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// 出现骨架前的静默期。
 pub const SKELETON_DELAY_MS: u64 = 300;
@@ -211,7 +212,8 @@ pub fn skeleton_list_row(p: &Palette, w: f32, h: f32, phase: f32) -> Div {
 mod tests {
     // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
     use super::{shimmer_phase, DelayedLoading};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+use web_time::Instant;
 
     fn at(base: Instant, ms: u64) -> Instant {
         base + Duration::from_millis(ms)

@@ -12,13 +12,18 @@
 //! 自动检查由调用方负责节流（[`auto_check_due`]，10 分钟防抖）与静默降级；性能基准
 //! （`FULLFOLD_PERF`）模式下调用方不应发起联网检查。开发版（Fullfold Dev）不参与更新。
 
+#[cfg(not(target_family = "wasm"))]
 use std::fs;
+#[cfg(not(target_family = "wasm"))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(not(target_family = "wasm"))]
+use std::time::Duration;
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_family = "wasm"))]
 use sha2::{Digest, Sha256};
 
 /// 默认更新检查地址（GitHub Releases API）。
@@ -580,6 +585,7 @@ pub fn auto_download_allowed(can_auto_install: bool, same_blocked_version: bool,
 }
 
 /// 下载缓存目录（系统临时目录下的 `fullfold-updates`，不写入用户设置目录）。
+#[cfg(not(target_family = "wasm"))]
 pub fn download_dir() -> PathBuf {
     std::env::temp_dir().join("fullfold-updates")
 }
@@ -651,6 +657,7 @@ pub fn validate_asset_name(name: &str) -> Result<(), String> {
 // ---------- HTTP ----------
 
 /// 元数据请求：短总超时（release JSON、SHA256SUMS）。
+#[cfg(not(target_family = "wasm"))]
 fn api_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .redirects(0)
@@ -659,6 +666,7 @@ fn api_agent() -> ureq::Agent {
 }
 
 /// 安装包下载：只限制连接与单次读取，避免真实网络下大包被整次超时掐断。
+#[cfg(not(target_family = "wasm"))]
 fn download_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .redirects(0)
@@ -668,6 +676,7 @@ fn download_agent() -> ureq::Agent {
 }
 
 /// 手动跟随重定向：每一跳都先做协议校验，杜绝 HTTPS → HTTP 降级（不以事后检查代替）。
+#[cfg(not(target_family = "wasm"))]
 fn call_following(url: &str, agent: &ureq::Agent, accept_json: bool) -> Result<ureq::Response, String> {
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
@@ -705,6 +714,7 @@ fn call_following(url: &str, agent: &ureq::Agent, accept_json: bool) -> Result<u
 }
 
 /// 解析 `Location`：支持绝对地址与以 `/` 开头的站内路径。
+#[cfg(not(target_family = "wasm"))]
 fn resolve_location(base: &str, location: &str) -> String {
     let loc = location.trim();
     if loc.starts_with("https://") || loc.starts_with("http://") {
@@ -723,6 +733,7 @@ fn resolve_location(base: &str, location: &str) -> String {
     loc.to_string()
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn http_get_text(url: &str) -> Result<String, String> {
     let resp = call_following(url, &api_agent(), true)?;
     resp.into_string()
@@ -730,6 +741,7 @@ fn http_get_text(url: &str) -> Result<String, String> {
 }
 
 /// 检查最新版本；无更新返回 `Ok(None)`，网络/解析问题返回 `Err`（调用方决定是否静默）。
+#[cfg(not(target_family = "wasm"))]
 pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, String> {
     let current_version =
         Version::parse(current).ok_or_else(|| format!("当前版本号无法解析：{current}"))?;
@@ -796,6 +808,7 @@ pub fn find_sha256(sums: &str, name: &str) -> Option<String> {
 }
 
 /// 计算文件 SHA-256（小写十六进制）。
+#[cfg(not(target_family = "wasm"))]
 pub fn sha256_file(path: &Path) -> Result<String, String> {
     let mut f = fs::File::open(path).map_err(|e| format!("打开文件失败：{e}"))?;
     let mut hasher = Sha256::new();
@@ -847,6 +860,7 @@ fn exceeds_download_cap(bytes: u64) -> bool {
 
 /// 下载安装包并按 `SHA256SUMS.txt` 校验（无进度回调版本，供单测与脚本复用）。
 #[cfg(test)]
+#[cfg(not(target_family = "wasm"))]
 pub fn download(offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
     download_with_progress(offer, dir, &CancelFlag::new(), &mut |_| {})
 }
@@ -855,6 +869,7 @@ pub fn download(offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
 ///
 /// 进度回调在 UI 线程之外被调用（下载线程），调用方通过通道把事件送回界面；
 /// 取消标记在每次读取分片之间检查，最多等一个读取超时（30s）就会中止。
+#[cfg(not(target_family = "wasm"))]
 pub fn download_with_progress(
     offer: &Offer,
     dir: &Path,
@@ -876,6 +891,7 @@ pub fn download_with_progress(
     result.map(|_| dest)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn download_inner(
     offer: &Offer,
     name: &str,
@@ -959,6 +975,7 @@ fn download_inner(
 }
 
 /// 打开安装包所在文件夹（Windows 资源管理器 / macOS Finder）。
+#[cfg(not(target_family = "wasm"))]
 pub fn reveal_installer(path: &Path) {
     #[cfg(target_os = "windows")]
     {
@@ -979,6 +996,33 @@ pub fn reveal_installer(path: &Path) {
         }
     }
 }
+
+/// 网页演示不连更新服务器。
+#[cfg(target_family = "wasm")]
+pub fn check(_api: &str, _current: &str, _target: Target) -> Result<Option<Offer>, String> {
+    Err("网页演示版不检查更新".to_string())
+}
+
+/// 网页演示没有安装包下载。
+#[cfg(target_family = "wasm")]
+pub fn download_dir() -> PathBuf {
+    PathBuf::from("web-demo-downloads")
+}
+
+/// 网页演示没有安装包下载。
+#[cfg(target_family = "wasm")]
+pub fn download_with_progress(
+    _offer: &Offer,
+    _dir: &Path,
+    _cancel: &CancelFlag,
+    _on_event: &mut dyn FnMut(DownloadEvent),
+) -> Result<PathBuf, String> {
+    Err("网页演示版不支持下载更新".to_string())
+}
+
+/// 网页演示没有本地安装包可定位。
+#[cfg(target_family = "wasm")]
+pub fn reveal_installer(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {

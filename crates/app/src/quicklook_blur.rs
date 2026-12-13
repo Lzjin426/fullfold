@@ -37,7 +37,7 @@ pub fn replace_backdrop(
 #[cfg(target_os = "windows")]
 pub fn capture(window: &gpui_kit::Window) -> Option<Backdrop> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::time::Instant;
+    use web_time::Instant;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
         BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC,

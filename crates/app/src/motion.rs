@@ -8,7 +8,8 @@
 //! - 分段控件共享滑块 220ms 平移：`SEG_SLIDE_MS` / `SegSlide`
 //! - 数字滚动：`Spring` 驱动 `RollingNumber`
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 pub const HOVER_MS: f32 = 150.0;
 pub const PANEL_MS: f32 = 400.0;

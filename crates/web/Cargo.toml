@@ -1,0 +1,14 @@
+[package]
+name = "fullfold-web"
+description = "Fullfold 网页演示（wasm32，内置内存演示图库）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+fullfold-app = { path = "../app" }
+wasm-bindgen = "0.2"

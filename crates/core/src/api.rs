@@ -684,6 +684,21 @@ pub struct QuietExport {
     pub blocks: Vec<crate::QuietXmlBlock>,
 }
 
+/// DocxXML 中一个可被 Quiet `blocks` 识别的正文块（用于批注定位）。
+#[derive(Debug, Clone)]
+pub struct QuietXmlBlock {
+    /// 块内纯文本（不含标签），与 `quiet blocks --json` 的 text 对齐。
+    pub text: String,
+    /// 块在 Markdown 源码中的起始字节。
+    pub start: usize,
+    /// 块在 Markdown 源码中的结束字节。
+    pub end: usize,
+    /// 是否允许挂原生批注（标题/表格/代码块不挂）。
+    pub commentable: bool,
+    /// 块在 Markdown 源码中的原始切片（用于计算 quote 在块内的第几次出现）。
+    pub source_text: String,
+}
+
 /// 面向 `quiet` CLI 导入的 Markdown 打包结果（支持文章与图片）。
 #[derive(Debug, Clone)]
 pub struct QuietMarkdownExport {
