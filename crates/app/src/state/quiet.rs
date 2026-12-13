@@ -1,0 +1,55 @@
+//! Quiet gallery state scoped to the main window.
+
+use crate::*;
+
+pub(crate) struct QuietState {
+    /// Quiet 图库：已导入仓库列表（侧栏条目来源）、当前所处仓库、行模型与缩略图缓存。
+    pub(crate) phase: ui::quiet_gallery_view::QuietGalleryPhase,
+    pub(crate) root: Option<PathBuf>,
+    pub(crate) pending: bool,
+    /// 已导入侧栏的 Quiet 仓库（与 settings.quiet_repos 同步持久化）。
+    pub(crate) repos: Vec<ui::quiet_gallery_view::QuietRepo>,
+    /// 已扫描过仓库的图片计数（侧栏行用；切走不丢，换库时重建）。
+    pub(crate) repo_counts: HashMap<String, usize>,
+    /// 当前扫描结果对应的仓库 id；切仓库后旧结果据此丢弃。
+    pub(crate) loaded_repo: Option<String>,
+    /// 平铺视图的图片序列（跨文档去重后按文件名/路径稳定排序）。
+    pub(crate) flat: Rc<Vec<fullfold_core::quiet_gallery::QuietImage>>,
+    /// 仓库选择器弹窗（+ 菜单 → 导入 Quiet 仓库…）。
+    pub(crate) repo_picker: Option<ui::quiet_repo_picker::QuietRepoPicker>,
+    /// 最近一次扫描耗时与缓存命中（性能取证用）。
+    pub(crate) scan_ms: u64,
+    pub(crate) cache_used: bool,
+    /// 正在进行的扫描的取消开关（仓库 id + 标志）；重新扫描 / 手动取消 / 离开视图时置位。
+    pub(crate) scan_cancel: Option<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// 最近一次取消来自「离开 Quiet 视图」：回到视图时应自动重扫；手动取消则不重扫。
+    pub(crate) cancel_auto: bool,
+    /// 扫描进度（仅扫描期间有意义，后台 150ms 节流上报）。
+    pub(crate) scan_progress: Option<fullfold_core::quiet_gallery::ScanProgress>,
+    /// 平铺顺序图片 → 所属文档（rel → 文档相对路径；未归类不在此表）。
+    pub(crate) owners: HashMap<String, String>,
+    pub(crate) epoch: u64,
+    /// Quiet 布局键：(视图模式, 列数, 世代, tile 宽度×2)。
+    pub(crate) layout_key: (u8, usize, u64, u32),
+    pub(crate) rows: Rc<Vec<ui::quiet_gallery_view::QuietFlatRow>>,
+    pub(crate) sizes: Rc<Vec<Size<Pixels>>>,
+    pub(crate) scroll: VirtualListScrollHandle,
+    pub(crate) thumbs: ui::quiet_gallery_view::QuietThumbCache,
+}
+
+impl QuietState {
+    /// Reset the library-specific view while preserving the original cancellation order.
+    pub(crate) fn reset_for_library(&mut self) {
+        self.thumbs.clear();
+        self.epoch += 1;
+        self.layout_key = (0, 0, self.epoch, 0);
+        self.phase = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
+        self.root = None;
+        self.pending = false;
+        self.loaded_repo = None;
+        self.flat = Rc::new(Vec::new());
+        self.owners.clear();
+        self.repo_counts.clear();
+        self.cancel_auto = false;
+    }
+}

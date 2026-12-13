@@ -1,0 +1,339 @@
+//! Main-window coordination.
+
+use crate::*;
+
+impl AppView {
+    pub(crate) fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pump_bg(window, cx);
+
+        let now = Instant::now();
+        // 弹簧动画用夹紧后的 dt，避免后台恢复时一次跳太远；性能打点记录未夹紧的真实帧间隔。
+        let raw_dt = (now - self.presentation.last_frame).as_secs_f32();
+        let dt = raw_dt.clamp(0.0, 0.05);
+        self.presentation.last_frame = now;
+        let mut active = false;
+
+        // 窗口尺寸变化后冻结帧会拉伸错位：立即退役，改用单层降级遮罩。
+        if let Some(backdrop) = &self.quicklook_backdrop {
+            let stale = (backdrop.viewport_w - self.viewport_w).abs() >= 1.0
+                || (backdrop.viewport_h - self.viewport_h).abs() >= 1.0;
+            if stale {
+                self.clear_quicklook_backdrop();
+                active = true;
+            }
+        }
+
+        if !cx.has_active_drag() {
+            self.interaction.drag_count = 0;
+        }
+
+        active |= self.chrome.sidebar_spring.step(dt);
+        active |= self.chrome.inspector_spring.step(dt);
+        active |= self.presentation.roll_total.step(dt);
+
+        // 025：悬停意图帧时钟。等待 500ms 期间保持帧推进，到点自动弹出；
+        // 相邻切换/关闭由指针事件即时完成，不阻塞主线程。
+        self.hover_intent.tick(now);
+        if self.hover_intent.pending() {
+            active = true;
+        }
+        // 016：Toast 倒计时与通知卡入场淡入需要帧；静止后自动停帧。
+        if self.notices.tick(now) {
+            active = true;
+        }
+        // 撤销数据严格绑定当前 Undo Toast：悬停暂停多久都有效，Toast 被覆盖/
+        // 过期/撤销后立即清理，不再使用独立墙钟清空。
+        if !self.notices.undo_active() {
+            self.undo_trash = None;
+            self.undo_status = None;
+        }
+
+        // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
+        if let Some(at) = self.navigation.search_debounce_at {
+            if at.elapsed() >= Duration::from_millis(SEARCH_DEBOUNCE_MS) {
+                self.navigation.search_debounce_at = None;
+                if self.navigation.search_text != self.navigation.last_query_text {
+                    self.request_query(true);
+                }
+            } else {
+                active = true;
+            }
+        }
+        // Ctrl+K 面板：入场/收场弹簧与输入去抖。
+        if self.tick_search_panel(dt, cx) {
+            active = true;
+        }
+
+        // 搜索历史防抖（停顿 450ms 记录一次历史，避免击键污染）
+        if let Some(dirty_at) = self.navigation.search_dirty_at {
+            if dirty_at.elapsed() >= Duration::from_millis(450) {
+                self.navigation.search_dirty_at = None;
+                self.hist_push();
+            } else {
+                active = true;
+            }
+        }
+
+        let mut dialog_closed = false;
+        if let Some(d) = &mut self.modal.dialog {
+            active |= d.anim.step(dt);
+            if d.closing && d.anim.value < 0.02 {
+                self.modal.dialog = None;
+                dialog_closed = true;
+            }
+        }
+        // 确认弹窗的焦点在弹窗壳上；关掉后把键盘焦点还给网格，避免后续快捷键失灵。
+        if dialog_closed {
+            self.grid_focus.focus(window, cx);
+        }
+        if let Some(w) = &mut self.welcome {
+            active |= w.anim.step(dt);
+            if w.closing && w.anim.value < 0.02 {
+                self.welcome = None;
+            }
+        }
+
+        let mut done = Vec::new();
+        for (k, (v, t)) in self.presentation.hover.iter_mut() {
+            *v = approach(*v, *t, dt, HOVER_MS);
+            if (*v - *t).abs() > 0.002 {
+                active = true;
+            } else if *t == 0.0 {
+                done.push(k.clone());
+            }
+        }
+        for k in done {
+            self.presentation.hover.remove(&k);
+        }
+
+        // Quiet 仓库行微动效：逐行悬停补间与一次性入场都以当前时间为唯一来源，
+        // 未播完持续要帧；悬停回落到 0 的行当场回收，入场播完即清。
+        if self.presentation.quiet_motion_hold.hover.is_none() && !self.presentation.quiet_hover_tweens.is_empty() {
+            let mut idle_keys = Vec::new();
+            for (k, tw) in self.presentation.quiet_hover_tweens.iter() {
+                if !tw.done(now) {
+                    active = true;
+                } else if tw.value(now) <= 0.001 {
+                    idle_keys.push(k.clone());
+                }
+            }
+            for k in idle_keys {
+                self.presentation.quiet_hover_tweens.remove(&k);
+            }
+        }
+        if self.presentation.quiet_motion_hold.enter.is_none() {
+            let mut enter_done = false;
+            if let Some((_, tw)) = &self.presentation.quiet_enter {
+                if tw.done(now) {
+                    enter_done = true;
+                } else {
+                    active = true;
+                }
+            }
+            if enter_done {
+                self.presentation.quiet_enter = None;
+            }
+        }
+
+        if !self.presentation.thumb_fade.is_empty() {
+            let mut finished = Vec::new();
+            for (id, p) in self.presentation.thumb_fade.iter_mut() {
+                *p = (*p + dt / (FADE_IN_MS / 1000.0)).min(1.0);
+                active = true;
+                if *p >= 1.0 {
+                    finished.push(id.clone());
+                }
+            }
+            for id in finished {
+                self.presentation.thumb_fade.remove(&id);
+                self.presentation.thumb_faded.insert(id);
+            }
+        }
+
+        if !self.presentation.view_fade.done(now) {
+            active = true;
+        }
+        if !self.presentation.space_slide.done(now) {
+            active = true;
+        }
+        if !self.presentation.reader_seg_slide.done(now) {
+            active = true;
+        }
+        if !self.presentation.settings_theme_slide.done(now)
+            || !self.presentation.settings_space_slide.done(now)
+            || !self.presentation.settings_lh_slide.done(now)
+            || !self.presentation.settings_rw_slide.done(now)
+        {
+            active = true;
+        }
+        if self.navigation.popup.is_some() {
+            if !self.navigation.popup_anim.done(now) {
+                active = true;
+            } else if self.navigation.popup_anim.value(now) <= 0.001 {
+                self.navigation.popup = None;
+            }
+        }
+        let mut overlay_closed_at = None;
+        if let Some(ov) = &mut self.modal.overlay {
+            if !ov.anim.done(now) {
+                active = true;
+            } else if ov.closing {
+                overlay_closed_at = Some(ov.index);
+            }
+        }
+        if let Some(idx) = overlay_closed_at {
+            self.modal.overlay = None;
+            self.clear_quicklook_backdrop();
+            self.release_preview_image(idx);
+        }
+        // 图片灯箱：宿主失效（切文章/切模式/离开 Quiet 图库）后立即作废；关闭走淡出收尾。
+        if let Some(st) = &self.modal.image_preview {
+            let still_valid = match &st.anchor {
+                ImagePreviewAnchor::Reader { item_id, mode } => {
+                    self.space == AppSpace::Clips
+                        && self
+                            .clip_reader
+                            .as_ref()
+                            .map(|c| {
+                                c.view_mode == *mode
+                                    && c.item.as_ref().map(|i| &i.id == item_id).unwrap_or(false)
+                            })
+                            .unwrap_or(false)
+                }
+                ImagePreviewAnchor::QuietGallery => {
+                    self.space == AppSpace::Gallery && matches!(self.navigation.nav, NavSel::QuietRepo(_))
+                }
+            };
+            if !still_valid {
+                self.modal.image_preview = None;
+                active = true;
+            }
+        }
+        if let Some(st) = &mut self.modal.image_preview {
+            if !st.anim.done(now) {
+                active = true;
+            } else if st.closing {
+                self.modal.image_preview = None;
+                #[cfg(feature = "devtools")]
+                {
+                    self.dev_dirty = true;
+                }
+            }
+        }
+        if self.snapshot_preview_focus_pending {
+            self.snapshot_preview_focus_pending = false;
+            if self.modal.image_preview.is_some() {
+                self.grid_focus.focus(window, cx);
+            }
+        }
+        if let Some(rd) = &mut self.reader {
+            if !rd.anim.done(now) {
+                active = true;
+            } else if rd.closing {
+                self.reader = None;
+            }
+        }
+        if let Some(im) = &mut self.interaction.import {
+            active = true;
+            im.progress = approach(im.progress, im.target, dt, 240.0);
+        }
+        if let Some((_, at)) = &self.interaction.clipboard_hint {
+            if at.elapsed() > Duration::from_millis(1600) {
+                self.interaction.clipboard_hint = None;
+            } else {
+                active = true;
+            }
+        }
+        if let Some((_, at)) = &self.interaction.import_hint {
+            if at.elapsed() > Duration::from_millis(4500) {
+                self.interaction.import_hint = None;
+            } else {
+                active = true;
+            }
+        }
+
+        let can_show_skeleton =
+            self.collection.items.is_empty() && self.presentation.load_error.is_none() && self.lib.is_some();
+        active |= self.presentation.loading.tick(now, can_show_skeleton);
+        active |= self.presentation.card_exit.step(now);
+        if let Some((due, clear, generation)) = self.presentation.deferred_query {
+            if now >= due {
+                self.presentation.deferred_query = None;
+                if generation == self.presentation.view_gen {
+                    self.request_query(clear);
+                }
+            }
+            active = true;
+        }
+
+        // busy 只覆盖「Job 尚未跑完」；消息已到但还没被 pump_bg 消费的瞬间也要出帧，
+        // 否则最后一帧 layout 发出的缩略图请求可能永远等不到下一次重绘。
+        if self.bg.busy() || self.bg.has_pending_msgs() {
+            active = true;
+        }
+
+        if self.perf_on {
+            println!("FRAME_DT {:.3}", raw_dt * 1000.0);
+            self.frame_dts
+                .push_back(Duration::from_secs_f32(raw_dt.max(0.0)));
+            if self.frame_dts.len() > 240 {
+                self.frame_dts.pop_front();
+            }
+            self.frames_since_report += 1;
+            if self.frames_since_report >= 120 {
+                let mut ms: Vec<f32> = self
+                    .frame_dts
+                    .iter()
+                    .map(|d| d.as_secs_f32() * 1000.0)
+                    .collect();
+                ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let avg = ms.iter().sum::<f32>() / ms.len() as f32;
+                let p50 = ms[ms.len() / 2];
+                let p95 = ms[(ms.len() * 95 / 100).min(ms.len() - 1)];
+                let max = ms[ms.len() - 1];
+                let over_8 = ms.iter().filter(|v| **v > 8.3).count();
+                let over_16 = ms.iter().filter(|v| **v > 16.7).count();
+                println!(
+                    "FRAME n={} p50={p50:.2}ms p95={p95:.2}ms avg={avg:.2}ms max={max:.2}ms over8.3={over_8} over16.7={over_16}",
+                    ms.len()
+                );
+                self.frame_dts.clear();
+                self.frames_since_report = 0;
+            }
+        }
+
+        if !self.library.pending_image_releases.is_empty() {
+            let paths = std::mem::take(&mut self.library.pending_image_releases);
+            let cache = self.library.image_cache.clone();
+            cache.update(cx, |cache, cx| {
+                for path in paths {
+                    cache.release(&Resource::Path(path.into()), window, cx);
+                }
+            });
+        }
+        if !self.library.pending_backdrop_releases.is_empty() {
+            let retired = std::mem::take(&mut self.library.pending_backdrop_releases);
+            let count = retired.len();
+            for image in retired {
+                cx.drop_image(image, Some(window));
+            }
+            logging::line(
+                "INFO",
+                &format!("quicklook backdrop retired {count} image(s)"),
+            );
+        }
+
+        // 必须在所有浮层/弹窗/菜单/气泡/通知/拖拽状态更新与清零之后再同步内嵌快照：
+        // 否则关闭动画最后一帧清零（如 popup/dialog/overlay/reader）且停帧时，
+        // WebView 永远收不到 set_visible(true) 而永久白屏。
+        active |= self.sync_snapshot_webview(window, cx);
+        self.snapshot_webview.maybe_reap_idle(now);
+        self.snapshot_webview.flush_retired_images(window, cx);
+
+        if active {
+            window.request_animation_frame();
+        }
+    }
+
+
+}

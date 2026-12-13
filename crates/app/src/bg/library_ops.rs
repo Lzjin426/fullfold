@@ -1,0 +1,287 @@
+//! Background library ops.
+
+use super::*;
+
+impl Worker {
+    pub(super) fn run_library_ops(&mut self, job: Job) {
+        match job {
+            #[cfg(not(target_family = "wasm"))]
+            Job::Open { path } => match Fullfold::open(&path) {
+                Ok(core) => {
+                    let shared: SharedBackend = Arc::new(core);
+                    self.set_backend(shared.clone());
+                    let _ = self.tx.send(Msg::Opened(Ok(shared.info())));
+                }
+                Err(e) => {
+                    let _ = self.tx.send(Msg::Opened(Err(err(e))));
+                }
+            },
+            #[cfg(fullfold_dev_edition)]
+            Job::SeedDevSamples { ffmpeg } => {
+                let result = match &self.backend {
+                    Some(backend) => backend
+                        .dev_samples_seed(ffmpeg.as_deref())
+                        .map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::DevSamples(result));
+            }
+            Job::SetFake => {
+                #[cfg(not(target_family = "wasm"))]
+                let fake: SharedBackend = Arc::new(FakeBackend::new_seeded(10_000));
+                #[cfg(target_family = "wasm")]
+                let fake: SharedBackend = Arc::new(crate::web_demo::DemoBackend::new());
+                self.set_backend(fake.clone());
+                let _ = self.tx.send(Msg::Opened(Ok(fake.info())));
+            }
+            Job::Query {
+                generation,
+                filter,
+                sort,
+            } => {
+                let page = match &self.backend {
+                    Some(b) => b.query(&filter, sort, 0, 50_000).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::Query { generation, page });
+            }
+            Job::Counts(scope) => {
+                let r = match &self.backend {
+                    Some(b) => b.counts_for(scope).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::Counts(r));
+            }
+            Job::Tags(scope) => {
+                let r = match &self.backend {
+                    Some(b) => b.tags_for(scope).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::Tags(r));
+            }
+            Job::Folders(scope) => {
+                let r = match &self.backend {
+                    Some(b) => b.folders_for(scope).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::Folders(r));
+            }
+            Job::Item { id, want_exif } => match &self.backend {
+                Some(b) => {
+                    let item = b.item(&id).map_err(err);
+                    let exif = if want_exif {
+                        Some(b.exif(&id).map_err(err))
+                    } else {
+                        None
+                    };
+                    let _ = self.tx.send(Msg::Item { id, item, exif });
+                }
+                None => {
+                    let _ = self.tx.send(Msg::Item {
+                        id,
+                        item: Err("尚未打开图库".into()),
+                        exif: None,
+                    });
+                }
+            },
+            Job::Items(ids) => {
+                let mut out = Vec::new();
+                if let Some(b) = &self.backend {
+                    for id in ids {
+                        if let Ok(item) = b.item(&id) {
+                            out.push(item);
+                        }
+                    }
+                }
+                let _ = self.tx.send(Msg::Items(out));
+            }
+            Job::Patch { id, patch } => {
+                let result = match &self.backend {
+                    Some(b) => b.patch(&id, &patch).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::Patched { id, result });
+            }
+            Job::PatchMany { ids, patch } => {
+                let result = match &self.backend {
+                    Some(b) => b.patch_many(&ids, &patch).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "patch_many",
+                    result,
+                });
+            }
+            Job::Trash(ids) => {
+                let result = match &self.backend {
+                    Some(b) => b.trash(&ids).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "trash",
+                    result,
+                });
+            }
+            Job::Restore(ids) => {
+                let result = match &self.backend {
+                    Some(b) => b.restore(&ids).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "restore",
+                    result,
+                });
+            }
+            Job::Purge(ids) => {
+                let result = match &self.backend {
+                    Some(b) => b.purge(&ids).map(|_| ()).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "purge",
+                    result,
+                });
+            }
+            Job::EmptyTrash => {
+                let result = match &self.backend {
+                    Some(b) => b.empty_trash().map(|_| ()).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "empty_trash",
+                    result,
+                });
+            }
+            Job::CreateFolder {
+                name,
+                parent,
+                scope,
+            } => {
+                let result = match &self.backend {
+                    Some(b) => b
+                        .create_folder_in(&name, parent.as_ref(), scope)
+                        .map(|_| ())
+                        .map_err(err),
+                    None => Err("尚未打开库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "create_folder",
+                    result,
+                });
+            }
+            Job::CreateTag { name, scope } => {
+                let result = match &self.backend {
+                    Some(b) => b.create_tag(&name, scope).map(|_| ()).map_err(err),
+                    None => Err("尚未打开库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "create_tag",
+                    result,
+                });
+            }
+            Job::DeleteTag { name, scope } => {
+                let result = match &self.backend {
+                    Some(b) => b.delete_tag(&name, scope).map_err(err),
+                    None => Err("尚未打开库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "delete_tag",
+                    result,
+                });
+            }
+            Job::RenameFolder { id, name } => {
+                let result = match &self.backend {
+                    Some(b) => b.rename_folder(&id, &name).map(|_| ()).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "rename_folder",
+                    result,
+                });
+            }
+            Job::SetFolderColor { id, color } => {
+                let result = match &self.backend {
+                    Some(b) => b
+                        .set_folder_color(&id, color.as_deref())
+                        .map(|_| ())
+                        .map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "set_folder_color",
+                    result,
+                });
+            }
+            Job::DeleteFolder(id) => {
+                let result = match &self.backend {
+                    Some(b) => b.delete_folder(&id).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "delete_folder",
+                    result,
+                });
+            }
+            Job::MoveFolder { id, new_parent } => {
+                let result = match &self.backend {
+                    Some(b) => b
+                        .move_folder(&id, new_parent.as_ref())
+                        .map(|_| ())
+                        .map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OpDone {
+                    what: "move_folder",
+                    result,
+                });
+            }
+            Job::ImportInto { sources, folder } => match &self.backend {
+                Some(b) => {
+                    let tx = self.tx.clone();
+                    let mut progress = |p: ImportProgress| {
+                        let _ = tx.send(Msg::ImportProgress(p));
+                    };
+                    let result = b.import(sources, &mut progress).map_err(err);
+                    if let (Ok(report), Some(fid)) = (&result, folder) {
+                        if !report.imported_ids.is_empty() {
+                            let patch = Patch {
+                                add_folders: vec![fid],
+                                ..Default::default()
+                            };
+                            let _ = b.patch_many(&report.imported_ids, &patch);
+                        }
+                    }
+                    let _ = self.tx.send(Msg::ImportDone(result));
+                }
+                None => {
+                    let _ = self.tx.send(Msg::ImportDone(Err("尚未打开图库".into())));
+                }
+            },
+            Job::Thumb { id, px } => {
+                let result = match &self.backend {
+                    Some(b) => {
+                        let thumb = b.thumbnail(&id, px).map_err(err);
+                        #[cfg(not(target_family = "wasm"))]
+                        let thumb = thumb.map(|path| article_card_cover(b, &id, px, &path));
+                        thumb
+                    }
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::Thumb {
+                    id,
+                    px,
+                    path: result,
+                });
+            }
+            Job::OriginalForPreview(id) => {
+                let result = match &self.backend {
+                    // 灯箱展示派生 PNG（SVG/TIFF/BMP/ICO）；复制/导出仍走 original_path。
+                    Some(b) => b.preview_path(&id).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::OriginalPath { id, path: result });
+            }
+            _ => unreachable!("job dispatched to wrong worker"),
+        }
+    }
+}

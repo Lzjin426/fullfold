@@ -1,0 +1,369 @@
+//! Main-window coordination.
+
+use crate::*;
+
+impl AppView {
+    /// 收起侧栏底部更新卡片（本次会话内不再出现，版本已提前记入已读）。
+    pub fn dismiss_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.updates.whats_new_open = false;
+        self.updates.whats_new_measured = false;
+        cx.notify();
+    }
+
+    pub fn save_preferences(&mut self) {
+        if self.is_fake {
+            return;
+        }
+        self.settings.theme = self.theme_pref.as_str().to_string();
+        self.settings.space = self.space.as_str().to_string();
+        self.settings.view_mode = self.navigation.view_mode.as_str().to_string();
+        self.settings.tile_scale = self.navigation.tile_scale.round().clamp(140.0, 360.0) as u32;
+        self.settings.sidebar_width = self
+            .chrome.sidebar_w
+            .round()
+            .clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W) as u32;
+        self.settings.clip_feed_width = self
+            .chrome.clip_feed_w
+            .round()
+            .clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W) as u32;
+        self.settings.gallery_inspector_open = self.chrome.inspector_state.gallery_open();
+        self.settings.clips_inspector_open = self.chrome.inspector_state.clips_open();
+        self.settings.set_sort(self.navigation.sort);
+        self.settings.sidebar_collapsed = self.chrome.sidebar_collapsed;
+        settings::save(&self.settings);
+    }
+
+    /// 立即把窗口矩形写进设置并落盘（防抖到期或关闭窗口时用）。
+    pub(crate) fn persist_window_bounds(&mut self, bounds: window_state::SavedBounds) {
+        if self.is_fake || !bounds.is_valid() {
+            return;
+        }
+        self.window_controls.bounds_saved = Some(bounds);
+        settings::set_window_bounds(&mut self.settings, bounds);
+        settings::save(&self.settings);
+    }
+
+    /// 窗口移动/缩放（`cx.observe_window_bounds`）：只记最新矩形，
+    /// 由一次性 2s 防抖任务统一落盘；不做帧轮询，空闲不产生任何写盘与帧。
+    pub(crate) fn note_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.is_fake {
+            return;
+        }
+        let Some(saved) = saved_window_bounds(window) else {
+            return;
+        };
+        if self.window_controls.bounds_saved == Some(saved) && self.window_controls.bounds_pending.is_none() {
+            return;
+        }
+        self.window_controls.bounds_pending = Some(saved);
+        self.ensure_bounds_debounce(cx);
+    }
+
+    /// 起一个 2s 后落盘的防抖任务；已在跑就不再重复起（拖拽时事件再多也只有一个）。
+    pub(crate) fn ensure_bounds_debounce(&mut self, cx: &mut Context<Self>) {
+        if self.window_controls.bounds_debounce_active || self.window_controls.bounds_pending.is_none() {
+            return;
+        }
+        self.window_controls.bounds_debounce_active = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |this, _cx| {
+                this.window_controls.bounds_debounce_active = false;
+                this.flush_pending_window_bounds();
+            });
+        })
+        .detach();
+    }
+
+    /// 把防抖期间攒下的最终矩形落盘；与上次一致时什么都不写。
+    pub(crate) fn flush_pending_window_bounds(&mut self) {
+        let Some(saved) = self.window_controls.bounds_pending.take() else {
+            return;
+        };
+        if self.window_controls.bounds_saved == Some(saved) {
+            return;
+        }
+        self.persist_window_bounds(saved);
+    }
+
+    /// 侧栏收起/展开（工具栏胶囊、侧栏按钮、Cmd+\ 共用），并持久化偏好。
+    pub(crate) fn set_sidebar_collapsed(&mut self, collapsed: bool) {
+        self.chrome.sidebar_collapsed = collapsed;
+        self.chrome.sidebar_spring
+            .set(if collapsed { 0.0 } else { self.chrome.sidebar_w });
+        self.save_preferences();
+    }
+
+    /// 把当前阅读页的正文首帧与大图登记为待释放，切文章/离开剪藏/关闭阅读时调用。
+    pub(crate) fn queue_reader_image_releases(&mut self) {
+        let old_item = self.clip_reader.as_ref().and_then(|c| c.item.clone());
+        let mut paths: Vec<PathBuf> = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.image_overrides.values().cloned().collect())
+            .unwrap_or_default();
+        if let Some(item) = old_item.filter(|i| i.kind == ItemKind::Image) {
+            if let Some(path) = self.library.orig_cache.get(&item.id) {
+                paths.push(path.clone());
+            }
+            if let Some(path) = self.library.thumbs.get(&item.id, 1024) {
+                paths.push(path);
+            }
+            if let Some(path) = self.library.thumbs.get(&item.id, 512) {
+                paths.push(path);
+            }
+        }
+        self.library.pending_image_releases.extend(paths);
+    }
+
+    pub fn set_space(&mut self, next: AppSpace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space == next {
+            return;
+        }
+        if self.space == AppSpace::Clips && next == AppSpace::Gallery {
+            self.queue_reader_image_releases();
+        }
+        self.dismiss_preview_immediately();
+        self.collection.hovered_gallery_item = None;
+        self.break_view_motion();
+        self.space = next;
+        // 分段滑块与空间同源：从当前动画位置接力到新目标（快速连点不闪跳）；
+        // 系统要求减少动态效果时直接落位。
+        let slide_target = if next == AppSpace::Clips { 0.0 } else { 1.0 };
+        if cx.reduce_motion() {
+            self.presentation.space_slide.jump(slide_target);
+            self.presentation.settings_space_slide.jump(slide_target);
+        } else {
+            self.presentation.space_slide
+                .retarget(slide_target, SEG_SLIDE_MS, Curve::EaseOut, Instant::now());
+            self.presentation.settings_space_slide
+                .set(slide_target, false, Instant::now());
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        // 切空间立刻释放网页快照 WebView，不等待空闲计时。
+        self.snapshot_webview.destroy();
+        self.clip_focus_mode = false;
+        self.navigation.context_menu = None;
+        self.navigation.popup = None;
+        self.hover_intent.reset();
+        // 剪藏与图库的文件夹和标签互相隔离，切换空间时重置跨空间的导航与筛选
+        if matches!(
+            self.navigation.nav,
+            NavSel::Unread
+                | NavSel::Highlighted
+                | NavSel::Folder(_)
+                | NavSel::Tag(_)
+                | NavSel::QuietRepo(_)
+        ) {
+            self.navigation.nav = NavSel::All;
+        }
+        // 条件是单一状态：切空间一并清空（芯片条随之消失，不会出现不可清除的空列表）。
+        self.navigation.conds.clear();
+        // 两个空间都回到各自的偏好状态；切空间不写偏好。
+        self.chrome.inspector_state.switch_space(next);
+        self.chrome.inspector_spring
+            .set(self.chrome.inspector_state.target_width());
+        self.collection.layout_sig = (255, 0, 0, 0, false);
+        self.collection.reset_scroll_pending = true;
+        self.save_preferences();
+        self.refresh_stats();
+        self.request_query(true);
+        self.restart_view_fade();
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn has_top_banner(&self) -> bool {
+        (self.space == AppSpace::Clips && self.navigation.search_open)
+            || self.navigation.nav == NavSel::Trash
+            || self.has_active_filters()
+    }
+
+    /// 顶部浮层行（回收站横幅 / 条件条）各自的逻辑高度；两行可上下叠放。
+    pub(crate) fn overlay_banner_heights(&self) -> Vec<f32> {
+        let mut hs = Vec::new();
+        if self.navigation.nav == NavSel::Trash {
+            hs.push(34.0);
+        }
+        if self.has_active_filters() {
+            hs.push(30.0);
+        }
+        hs
+    }
+
+    /// 浮层起始 y：默认 52；剪藏搜索栏展开时搜索栏占据 52..86，整体下移一行。
+    pub(crate) fn overlay_banner_top(&self) -> f32 {
+        if self.space == AppSpace::Clips && self.navigation.search_open {
+            92.0
+        } else {
+            52.0
+        }
+    }
+
+    /// 浮层最底边；无浮层返回 None。
+    pub(crate) fn overlay_banner_bottom(&self) -> Option<f32> {
+        let hs = self.overlay_banner_heights();
+        if hs.is_empty() {
+            return None;
+        }
+        let mut y = self.overlay_banner_top();
+        for (ix, h) in hs.iter().enumerate() {
+            if ix > 0 {
+                y += 6.0;
+            }
+            y += h;
+        }
+        Some(y)
+    }
+
+    /// 画廊内容区在 TOP_SAFE_H 之外再让出的高度（单行 42，双行随时间增长）。
+    pub fn top_banner_extra(&self) -> f32 {
+        self.overlay_banner_bottom()
+            .map(|bottom| (bottom - 52.0) + 8.0)
+            .unwrap_or(0.0)
+    }
+
+    /// 剪藏列表顶部让位高度：无浮层 54（搜索栏展开 94），有浮层取浮层底边 + 8。
+    pub fn clips_top_h(&self) -> f32 {
+        match self.overlay_banner_bottom() {
+            Some(bottom) => bottom + 8.0,
+            None => {
+                if self.navigation.search_open {
+                    94.0
+                } else {
+                    54.0
+                }
+            }
+        }
+    }
+
+    pub fn has_active_filters(&self) -> bool {
+        !self.navigation.search_text.trim().is_empty() || !self.navigation.conds.is_empty()
+    }
+
+    pub fn current_folder_id(&self) -> Option<FolderId> {
+        // 单一文件夹芯片视作当前文件夹（导入默认归入）；多枚时不猜。
+        if self.navigation.conds.folders.len() == 1 {
+            return self.navigation.conds.folders.first().cloned();
+        }
+        match &self.navigation.nav {
+            NavSel::Folder(id) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    // ---------- 库与欢迎层 ----------
+
+    pub fn open_welcome(&mut self, can_cancel: bool) {
+        // 欢迎页/换库都要立刻释放内嵌快照子进程。
+        self.snapshot_webview.destroy();
+        if self.welcome.is_some() {
+            if let Some(w) = &mut self.welcome {
+                w.can_cancel = can_cancel;
+                w.busy = false;
+                w.error = None;
+                // 关闭动画未收尾时重新打开：必须复位，否则透明度停在 0、卡片不可见。
+                if w.closing {
+                    w.closing = false;
+                    w.anim = Spring::new(0.0);
+                    w.anim.set(1.0);
+                }
+            }
+            return;
+        }
+        let mut anim = Spring::new(0.0);
+        anim.set(1.0);
+        self.welcome = Some(Welcome {
+            anim,
+            closing: false,
+            busy: false,
+            error: None,
+            can_cancel,
+        });
+    }
+
+    pub fn close_welcome(&mut self) {
+        if let Some(w) = &mut self.welcome {
+            if crate::ui::onboarding::onboarding_can_dismiss(w.can_cancel) {
+                w.closing = true;
+                w.anim.set(0.0);
+            }
+        }
+    }
+
+    // ---------- Quiet 双向同步 ----------
+
+    /// 只更新条目上的 Quiet 关联（阅读器 / 单选详情 / 多选列表三处，避免整条覆盖）。
+    pub(crate) fn apply_quiet_doc(&mut self, id: &ItemId, doc: Option<QuietDoc>) {
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.item.as_ref().is_some_and(|item| &item.id == id) {
+                if let Some(item) = clip.item.as_mut() {
+                    item.quiet_doc = doc.clone();
+                }
+            }
+        }
+        if let Some((current, item, _)) = &mut self.collection.sel_item {
+            if current == id {
+                item.quiet_doc = doc.clone();
+            }
+        }
+        if let Some(slot) = self.collection.sel_items.iter_mut().find(|item| &item.id == id) {
+            slot.quiet_doc = doc;
+        }
+    }
+
+    /// 高亮补丁落库后：把未推过、也不在待推队列里的批注立即推送。
+    /// 先把待推条目写进当前内存状态并落盘任务，推送失败也不丢。
+    pub(crate) fn maybe_queue_quiet_notes(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let Some(doc) = item.quiet_doc.as_ref() else {
+            return;
+        };
+        let enqueue: Vec<QuietPendingComment> = item
+            .highlights
+            .iter()
+            .filter(|hl| !hl.note.trim().is_empty() && !hl.quote.trim().is_empty())
+            .filter(|hl| !doc.synced_note_ids.contains(&hl.id))
+            .filter(|hl| {
+                !doc.pending
+                    .iter()
+                    .any(|pending| pending.highlight_id == hl.id)
+            })
+            .map(|hl| QuietPendingComment {
+                highlight_id: hl.id.clone(),
+                quote: hl.quote.clone(),
+                note: hl.note.clone(),
+                created_at: hl.created_at,
+            })
+            .collect();
+        if enqueue.is_empty() {
+            return;
+        }
+        if let Some(clip) = &mut self.clip_reader {
+            if let Some(current) = clip.item.as_mut().filter(|current| current.id == item.id) {
+                if let Some(doc) = current.quiet_doc.as_mut() {
+                    for comment in &enqueue {
+                        if !doc
+                            .pending
+                            .iter()
+                            .any(|pending| pending.highlight_id == comment.highlight_id)
+                        {
+                            doc.pending.push(comment.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.bg.send(Job::QuietPushNotes {
+            id: item.id.clone(),
+            enqueue,
+        });
+        cx.notify();
+    }
+
+
+}

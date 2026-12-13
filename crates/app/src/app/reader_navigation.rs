@@ -1,0 +1,573 @@
+//! Main-window coordination.
+
+use crate::*;
+
+impl AppView {
+    pub fn request_article_meta(&mut self, id: &ItemId) {
+        if self.article_meta.contains_key(id) || self.article_meta_pending.contains(id) {
+            return;
+        }
+        self.article_meta_pending.insert(id.clone());
+        self.bg.send(Job::ArticleMeta(id.clone()));
+    }
+
+    /// 渲染期间调用：返回缓存，未命中则触发后台加载。
+    pub fn article_meta_for(&mut self, id: &ItemId) -> Option<ArticleMeta> {
+        if let Some(meta) = self.article_meta.get(id) {
+            return meta.clone();
+        }
+        self.request_article_meta(id);
+        None
+    }
+
+    pub fn open_reader(&mut self, ix: usize) {
+        let Some(summary) = self.collection.items.get(ix) else {
+            return;
+        };
+        if summary.kind != ItemKind::Article {
+            return;
+        }
+        let id = summary.id.clone();
+        let title = summary.title.clone();
+        let meta = self.article_meta.get(&id).cloned().flatten();
+        let mut st = ReaderState {
+            id: id.clone(),
+            title,
+            author: meta.as_ref().and_then(|m| m.author.clone()),
+            published_at: meta.as_ref().and_then(|m| m.published_at.clone()),
+            source_url: meta.as_ref().and_then(|m| m.source_url.clone()),
+            reading_min: meta.as_ref().map(|m| m.reading_min).unwrap_or(0),
+            dir: meta.as_ref().and_then(|m| m.dir.clone()),
+            cover: meta.as_ref().and_then(|m| m.cover.clone()),
+            markdown: None,
+            error: None,
+            anim: Tween::new(0.0),
+            closing: false,
+        };
+        st.anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        self.reader = Some(st);
+        if meta.is_none() {
+            self.request_article_meta(&id);
+        }
+        self.bg.send(Job::ArticleDoc(id));
+    }
+
+    pub fn close_reader(&mut self) {
+        if let Some(rd) = &mut self.reader {
+            rd.closing = true;
+            let now = Instant::now();
+            rd.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+        }
+    }
+
+    /// 来源行：站点 · 作者 · 日期（缺项跳过）。
+    pub(crate) fn reader_source_line(&self) -> String {
+        let Some(rd) = &self.reader else {
+            return String::new();
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(site) = site_name(rd.source_url.as_deref()) {
+            parts.push(site);
+        }
+        if let Some(author) = rd.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(author.to_string());
+        }
+        if let Some(date) = rd
+            .published_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(date.to_string());
+        }
+        if rd.reading_min > 0 {
+            parts.push(format!("{} 分钟", rd.reading_min));
+        }
+        parts.join(" · ")
+    }
+
+    /// 阅读页「复制」：text/plain（正文 Markdown，图片改绝对 file 路径）+ text/html。
+    pub fn reader_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(rd) = &self.reader else {
+            return;
+        };
+        let Some(markdown) = rd.markdown.clone() else {
+            self.show_notice("正文还在加载，稍后再试".into());
+            cx.notify();
+            return;
+        };
+        let title = rd.title.clone();
+        let source = self.reader_source_line();
+        let dir = rd.dir.clone();
+        let plain = match &dir {
+            Some(dir) => absolutize_markdown_images(&markdown, dir),
+            None => markdown.clone(),
+        };
+        let img_src = {
+            let dir = dir.clone();
+            move |dest: &str| match &dir {
+                Some(dir) if !dest.contains("://") => clipboard::file_url(&dir.join(dest)),
+                _ => dest.to_string(),
+            }
+        };
+        let html = clipboard::render_html(&title, &source, &markdown, img_src);
+        let dual = clipboard::write_text_and_html(&plain, &html);
+        if !dual {
+            cx.write_to_clipboard(ClipboardItem::new_string(plain));
+            self.show_notice("已复制到剪贴板（Markdown）".into());
+        } else {
+            self.show_notice("已复制到剪贴板（Markdown + HTML）".into());
+        }
+        cx.notify();
+    }
+
+    /// 导出本地 Quiet `.xml` + `.assets/` 文件（无 CLI 时的兜底方式）。
+    pub fn export_quiet_xml_file(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.flush_highlight_note(cx);
+        let title = self
+            .clip_reader
+            .as_ref()
+            .filter(|c| c.id == id)
+            .and_then(|c| c.item.as_ref())
+            .map(|i| i.title.clone())
+            .or_else(|| {
+                self.reader
+                    .as_ref()
+                    .filter(|r| r.id == id)
+                    .map(|r| r.title.clone())
+            })
+            .or_else(|| {
+                self.collection.items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|i| i.title.clone())
+            })
+            .unwrap_or_else(|| "article".into());
+        let default_name = format!("{}.xml", clipboard::slugify(&title));
+        cx.spawn(async move |this, cx| {
+            let Some(dest) = crate::pick::save_xml(&default_name).await else {
+                #[cfg(target_family = "wasm")]
+                let _ = this.update(cx, |this, cx| {
+                    this.show_notice("网页演示版不支持导出到 Quiet".to_string());
+                    cx.notify();
+                });
+                #[cfg(not(target_family = "wasm"))]
+                let _ = &this;
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.bg.send(Job::QuietExport {
+                    id: id.clone(),
+                    dest,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 阅读页「导出到 Quiet」：直接打开新版导出弹窗，不再绕过它走丢批注的 `.xml` 旧流程。
+    pub fn reader_export_quiet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rd) = &self.reader else {
+            return;
+        };
+        let id = rd.id.clone();
+        self.open_quiet_export_dialog(vec![id], window, cx);
+    }
+
+    pub fn open_popup(&mut self, kind: PopupKind, anchor_left: bool) {
+        self.navigation.context_menu = None;
+        self.navigation.popup = Some(kind);
+        self.navigation.popup_anchor_left = anchor_left;
+        // 弹层展开时收起所有悬停说明与悬停底色，避免气泡压住菜单首项。
+        self.hover_intent.reset();
+        for value in self.presentation.hover.values_mut() {
+            value.0 = 0.0;
+            value.1 = 0.0;
+        }
+        let now = Instant::now();
+        self.navigation.popup_anim.jump(0.0);
+        self.navigation.popup_anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, now);
+    }
+
+    pub fn close_popup(&mut self) {
+        let now = Instant::now();
+        self.navigation.popup_anim
+            .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+    }
+
+    pub fn nav_name(&self) -> String {
+        match &self.navigation.nav {
+            NavSel::All => "全部".into(),
+            NavSel::Unread => "未读".into(),
+            NavSel::Inbox => "收件箱".into(),
+            NavSel::Archived => "归档".into(),
+            NavSel::Highlighted => "标注".into(),
+            NavSel::Uncategorized => "未分类".into(),
+            NavSel::Untagged => "未标签".into(),
+            NavSel::Tag(t) => format!("#{t}"),
+            NavSel::Folder(id) => self
+                .collection.folders
+                .iter()
+                .find(|f| &f.id == id)
+                .map(|f| f.name.clone())
+                .unwrap_or_else(|| "文件夹".into()),
+            NavSel::Trash => "回收站".into(),
+            NavSel::QuietRepo(id) => self
+                .quiet.repos
+                .iter()
+                .find(|repo| &repo.id == id)
+                .map(|repo| repo.name.clone())
+                .unwrap_or_else(|| "Quiet 仓库".into()),
+        }
+    }
+
+    /// 仅关闭搜索输入浮层、失焦回画廊，保留当前搜索词与匹配结果！
+    pub fn dismiss_search_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.navigation.search_dirty_at.take().is_some() {
+            self.hist_push();
+        }
+        self.navigation.search_open = false;
+        self.navigation.search_focused = false;
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 彻底清空搜索词并重新查询。
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.search_open = false;
+        self.navigation.search_focused = false;
+        self.navigation.search_dirty_at = None;
+        self.break_view_motion();
+        let had = !self.navigation.search_text.trim().is_empty();
+        self.navigation.search_text.clear();
+        let input = self.navigation.search.clone();
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+        if had {
+            self.request_query(true);
+            self.hist_push();
+        }
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn clear_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.break_view_motion();
+        self.navigation.conds.clear();
+        self.navigation.search_text.clear();
+        self.navigation.search_open = false;
+        self.navigation.search_focused = false;
+        self.navigation.search_debounce_at = None;
+        let input = self.navigation.search.clone();
+        input.update(cx, |state, cx| state.set_value("", window, cx));
+        self.request_query(true);
+        self.hist_push();
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn set_nav(&mut self, nav: NavSel, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_preview_immediately();
+        self.collection.hovered_gallery_item = None;
+        self.navigation.context_menu = None;
+        self.break_view_motion();
+        // 旧版保存的「未分类 / 未标签」导航：安全回退到「全部」并自动勾选对应筛选。
+        let (mut nav, legacy_uncategorized, legacy_untagged) = nav.normalize_legacy();
+        if legacy_uncategorized {
+            self.navigation.conds.uncategorized = true;
+        }
+        if legacy_untagged {
+            self.navigation.conds.untagged = true;
+        }
+        // 标签 / 文件夹入口统一产出条件芯片（再点一次移除）；侧栏不再维护独立选中态。
+        if let NavSel::Tag(tag) = &nav {
+            self.navigation.conds.toggle_tag(tag);
+            nav = NavSel::All;
+        }
+        if let NavSel::Folder(id) = &nav {
+            self.navigation.conds.toggle_folder(id);
+            nav = NavSel::All;
+        }
+        // Quiet 仓库里的选中语义属于图库条目，进入特殊视图时收起选区并确保扫描该仓库。
+        if let NavSel::QuietRepo(id) = &nav {
+            self.collection.selection.clear();
+            self.collection.sel_item = None;
+            self.collection.sel_items.clear();
+            let same_loaded = self.quiet.loaded_repo.as_deref() == Some(id.as_str());
+            let ready = matches!(
+                self.quiet.phase,
+                ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
+            );
+            // 首次进入 / 失联后重试才扫描；已就绪或正在扫的仓库不重复发任务。
+            if !same_loaded || (!self.quiet.pending && !ready) {
+                self.request_quiet_repo_scan(&id.clone());
+            }
+        }
+        self.navigation.nav = nav;
+        if !matches!(self.navigation.nav, NavSel::QuietRepo(_)) {
+            // 离开视图触发的取消标记为「自动」：马上回来看不到 Ready 时应自动重扫。
+            self.quiet.cancel_auto = self.quiet.scan_cancel.is_some();
+            self.cancel_quiet_scan();
+        }
+        self.collection.reset_scroll_pending = true;
+        self.request_query(true);
+        self.hist_push();
+        self.restart_view_fade();
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn hist_push(&mut self) {
+        let snap = NavSnap {
+            nav: self.navigation.nav.clone(),
+            text: self.navigation.search_text.clone(),
+            sort: self.navigation.sort,
+            conds: self.navigation.conds.clone(),
+        };
+        if self.navigation.hist_ix < self.navigation.hist.len() {
+            self.navigation.hist.truncate(self.navigation.hist_ix);
+        }
+        if let Some(last) = self.navigation.hist.last() {
+            if last.nav == snap.nav
+                && last.text == snap.text
+                && last.sort == snap.sort
+                && last.conds == snap.conds
+            {
+                return;
+            }
+        }
+        self.navigation.hist.push(snap);
+        if self.navigation.hist.len() > 50 {
+            self.navigation.hist.remove(0);
+        }
+        self.navigation.hist_ix = self.navigation.hist.len();
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.navigation.hist_ix > 1
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.navigation.hist_ix < self.navigation.hist.len()
+    }
+
+    pub(crate) fn hist_apply(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snap) = self.navigation.hist.get(ix).cloned() else {
+            return;
+        };
+        self.break_view_motion();
+        // 历史快照也可能来自升级前：旧导航同样安全回退到「全部」，标签/文件夹折成芯片。
+        let (mut nav, legacy_uncategorized, legacy_untagged) = snap.nav.normalize_legacy();
+        let mut conds = snap.conds.clone();
+        conds.uncategorized |= legacy_uncategorized;
+        conds.untagged |= legacy_untagged;
+        if let NavSel::Tag(tag) = &nav {
+            if !conds.tags.contains(tag) {
+                conds.tags.push(tag.clone());
+            }
+            nav = NavSel::All;
+        }
+        if let NavSel::Folder(id) = &nav {
+            if !conds.folders.contains(id) {
+                conds.folders.push(id.clone());
+            }
+            nav = NavSel::All;
+        }
+        self.navigation.nav = nav;
+        self.navigation.search_text = snap.text.clone();
+        self.navigation.sort = snap.sort;
+        self.navigation.conds = conds;
+        let text = snap.text.clone();
+        self.navigation.search
+            .clone()
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.navigation.hist_ix = ix + 1;
+        self.collection.reset_scroll_pending = true;
+        self.request_query(true);
+        self.restart_view_fade();
+        cx.notify();
+    }
+
+    pub fn hist_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_go_back() {
+            self.hist_apply(self.navigation.hist_ix - 2, window, cx);
+        }
+    }
+
+    pub fn hist_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_go_forward() {
+            self.hist_apply(self.navigation.hist_ix, window, cx);
+        }
+    }
+
+    pub fn restart_view_fade(&mut self) {
+        let now = Instant::now();
+        self.presentation.view_fade.jump(0.0);
+        self.presentation.view_fade
+            .retarget(1.0, FADE_IN_MS, Curve::EaseOut, now);
+    }
+
+    pub fn set_hover_target(&mut self, key: &str, target: f32) {
+        let entry = self
+            .presentation.hover
+            .entry(key.to_string())
+            .or_insert((0.0f32, 0.0f32));
+        entry.1 = target;
+    }
+
+    pub fn hover_value(&self, key: &str) -> f32 {
+        self.presentation.hover.get(key).map(|(v, _)| *v).unwrap_or(0.0)
+    }
+
+    /// Quiet 仓库行悬停进度：devtools 冻结值（按仓库名）优先，否则取该行 180ms ease-out 补间。
+    pub fn quiet_hover_progress(&self, key: &str, repo_name: &str) -> f32 {
+        if let Some((name, p)) = &self.presentation.quiet_motion_hold.hover {
+            if name == repo_name {
+                return p.clamp(0., 1.);
+            }
+        }
+        self.presentation.quiet_hover_tweens
+            .get(key)
+            .map(|tw| tw.value(Instant::now()))
+            .unwrap_or(0.0)
+    }
+
+    /// 该仓库行的一次性入场进度；不在入场中（或已播完）返回 None。
+    /// devtools 冻结按仓库名或 id 匹配（E2E 用名字，真实入场记 id）。
+    pub fn quiet_enter_progress(&self, repo_id: &str, repo_name: &str) -> Option<f32> {
+        if let Some((name, p)) = &self.presentation.quiet_motion_hold.enter {
+            if name == repo_name || name == repo_id {
+                return Some(p.clamp(0., 1.));
+            }
+        }
+        self.presentation.quiet_enter
+            .as_ref()
+            .filter(|(id, _)| id == repo_id)
+            .map(|(_, tw)| tw.value(Instant::now()))
+    }
+
+    /// 仓库行悬停进出：160–220ms ease-out 只动视觉；减少动态效果时直接落位。
+    pub fn set_quiet_row_hover(&mut self, key: &str, hovered: bool, cx: &Context<Self>) {
+        if self.presentation.quiet_motion_hold.hover.is_some() {
+            return;
+        }
+        let target = if hovered { 1.0 } else { 0.0 };
+        let now = Instant::now();
+        let tw = self
+            .presentation.quiet_hover_tweens
+            .entry(key.to_string())
+            .or_insert_with(|| Tween::new(0.0));
+        if cx.reduce_motion() {
+            tw.jump(target);
+        } else {
+            tw.retarget(target, QUIET_HOVER_MS, Curve::EaseOut, now);
+        }
+    }
+
+    /// 首次导入后的仓库行入场（淡入 + 2px 轻位移，一次即止）；减少动态效果时静置终态。
+    pub fn start_quiet_row_entrance(&mut self, repo_id: &str, cx: &Context<Self>) {
+        if cx.reduce_motion() {
+            self.presentation.quiet_enter = None;
+            return;
+        }
+        let mut tw = Tween::new(0.0);
+        tw.retarget(1.0, QUIET_ENTER_MS, Curve::EaseOut, Instant::now());
+        self.presentation.quiet_enter = Some((repo_id.to_string(), tw));
+    }
+
+    pub fn set_theme_pref(&mut self, pref: ThemePref, cx: &mut Context<Self>) {
+        if self.theme_pref == pref {
+            return;
+        }
+        self.theme_pref = pref;
+        apply_theme(self.theme_pref, cx);
+        self.palette = resolve_palette(self.theme_pref, cx);
+        self.sync_clip_highlights(cx);
+        // 设置里「主题外观」滑块与偏好同源：从当前相位接力；减少动态效果时直接落位。
+        let theme_target = match self.theme_pref {
+            ThemePref::Light => 0.0,
+            ThemePref::Dark => 0.5,
+            ThemePref::System => 1.0,
+        };
+        self.presentation.settings_theme_slide
+            .set(theme_target, cx.reduce_motion(), Instant::now());
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        self.save_preferences();
+        cx.notify();
+    }
+
+    // ---------- 设置：透明玻璃 / 命令行 / 软件更新 ----------
+
+    /// 「透明玻璃效果」开关：同步全局玻璃标记、主题根底与窗口背景外观。
+    pub fn set_translucent_glass(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.translucent_glass == on {
+            return;
+        }
+        self.settings.translucent_glass = on;
+        crate::palette::set_translucent_glass(on);
+        self.native_glass
+            .sync(0.0, self.palette.is_dark, window.is_fullscreen(), window);
+        apply_theme(self.theme_pref, cx);
+        self.palette = resolve_palette(self.theme_pref, cx);
+        let platform_glass = crate::palette::platform_glass_supported();
+        if !platform_glass {
+            // 平台不支持原生玻璃：始终纯净底色，窗口外观无需切换。
+        } else if on {
+            // macOS 原生液态玻璃用 Transparent；旧版 macOS 与 Windows 11 22H2+ 用 Blurred。
+            window.set_background_appearance(if cfg!(target_os = "macos")
+                && crate::native_glass::supported()
+            {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Blurred
+            });
+        } else {
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        }
+        self.save_preferences();
+        if !platform_glass {
+            self.show_notice("已保存透明玻璃偏好（当前系统使用纯净底色）".into());
+        } else {
+            self.show_notice(if on {
+                "已开启透明玻璃效果".into()
+            } else {
+                "已关闭透明玻璃效果，窗口使用纯净底色".into()
+            });
+        }
+        cx.notify();
+    }
+
+    /// 命令行工具总开关：写入 `cli_enabled`，`fullfold-cli` 读同一份设置。
+    pub fn set_cli_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.cli_enabled = on;
+        self.save_preferences();
+        self.show_notice(if on {
+            "命令行工具已开启，fullfold-cli 现在可用".into()
+        } else {
+            "命令行工具已关闭，fullfold-cli 将返回退出码 5".into()
+        });
+        cx.notify();
+    }
+
+    pub fn set_auto_check_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        // 开发版固定关闭自动更新：设置页已置灰，这里是防绕过兜底。
+        if on && crate::edition::current().is_dev() {
+            return;
+        }
+        self.settings.auto_check_updates = on;
+        self.save_preferences();
+        cx.notify();
+    }
+
+
+}

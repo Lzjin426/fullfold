@@ -6,3 +6,17 @@ use gpui_kit::*;
 pub(crate) fn backdrop(color: Hsla) -> Div {
     div().absolute().inset_0().bg(color)
 }
+
+/// Full-window hit target; callers attach their existing close and key handlers.
+pub(crate) fn frame() -> Div {
+    div().absolute().inset_0().occlude()
+}
+
+/// Center the dialog while keeping its own hit testing and appearance.
+pub(crate) fn centered() -> Div {
+    gpui_kit::component::v_flex()
+        .relative()
+        .size_full()
+        .items_center()
+        .justify_center()
+}

@@ -295,16 +295,16 @@ pub(crate) fn startup_value(key: &str) -> Option<String> {
 
 fn open_target(app: &AppView, target: &str) -> Option<usize> {
     if target.eq_ignore_ascii_case("first") {
-        return (!app.items.is_empty()).then_some(0);
+        return (!app.collection.items.is_empty()).then_some(0);
     }
-    app.items
+    app.collection.items
         .iter()
         .position(|item| item.id == target || item.title.contains(target))
 }
 
 /// 第一条可全屏预览的素材（图片）；文章不能进快看或内嵌详情。
 fn preview_target(app: &AppView) -> Option<usize> {
-    app.items.iter().position(|item| item.kind == ItemKind::Image)
+    app.collection.items.iter().position(|item| item.kind == ItemKind::Image)
 }
 
 fn popup_kind(name: &str) -> Option<PopupKind> {
@@ -372,11 +372,11 @@ pub(crate) fn apply_after_list(
             "trash" | "回收站" => Some(crate::NavSel::Trash),
             // Quiet 仓库是用户导入的多个来源：导航值写 `quiet-gallery` 或仓库名。
             "quiet-gallery" | "quiet_gallery" | "quiet" | "quiet-repo" => app
-                .quiet_repos
+                .quiet.repos
                 .first()
                 .map(|repo| crate::NavSel::QuietRepo(repo.id.clone())),
             other => app
-                .quiet_repos
+                .quiet.repos
                 .iter()
                 .find(|repo| repo.name.to_ascii_lowercase() == other)
                 .map(|repo| crate::NavSel::QuietRepo(repo.id.clone())),
@@ -391,7 +391,7 @@ pub(crate) fn apply_after_list(
     }
     if let Some(name) = value(&spec, "nav_folder") {
         if let Some(folder) = app
-            .folders
+            .collection.folders
             .iter()
             .find(|f| f.name == name || f.id == name)
             .cloned()
@@ -401,11 +401,11 @@ pub(crate) fn apply_after_list(
     }
     if let Some(target) = value(&spec, "open") {
         if let Some(ix) = open_target(app, &target) {
-            let item = app.items[ix].clone();
+            let item = app.collection.items[ix].clone();
             opened = item.id.clone();
             if app.space == AppSpace::Clips {
-                app.selection = vec![item.id.clone()];
-                app.anchor_ix = Some(ix);
+                app.collection.selection = vec![item.id.clone()];
+                app.collection.anchor_ix = Some(ix);
                 app.load_selection();
                 app.open_clip_in_pane(item.id, cx);
             } else {
@@ -417,51 +417,51 @@ pub(crate) fn apply_after_list(
     // 搜索 P1 截图证据：就地搜索词 / 条件芯片 / Ctrl+K 面板。
     if let Some(text) = value(&spec, "search") {
         app.apply_inplace_search_text(&text, window, cx);
-        app.search_open = value(&spec, "search_open").as_deref().map(truthy) != Some(false);
+        app.navigation.search_open = value(&spec, "search_open").as_deref().map(truthy) != Some(false);
         app.request_query(true);
         cx.notify();
     }
     if value(&spec, "search_open").as_deref().map(truthy) == Some(true) {
-        app.search_open = true;
+        app.navigation.search_open = true;
         cx.notify();
     }
     if let Some(tag) = value(&spec, "chip_tag") {
         // spec 解析器本身按逗号切分，这里用 `|` 分隔多枚标签。
         for name in tag.split('|').map(str::trim).filter(|t| !t.is_empty()) {
-            app.conds.toggle_tag(name);
+            app.navigation.conds.toggle_tag(name);
         }
         app.request_query(true);
         cx.notify();
     }
     if let Some(folder) = value(&spec, "chip_folder") {
         if let Some(f) = app
-            .folders
+            .collection.folders
             .iter()
             .find(|f| f.name == folder || f.id == folder)
             .cloned()
         {
-            app.conds.toggle_folder(&f.id);
+            app.navigation.conds.toggle_folder(&f.id);
             app.request_query(true);
             cx.notify();
         }
     }
     if let Some(hex) = value(&spec, "chip_color") {
-        app.conds.toggle_color(&hex);
+        app.navigation.conds.toggle_color(&hex);
         app.request_query(true);
         cx.notify();
     }
     if let Some(ext) = value(&spec, "chip_ext") {
-        app.conds.toggle_ext(&ext);
+        app.navigation.conds.toggle_ext(&ext);
         app.request_query(true);
         cx.notify();
     }
     if value(&spec, "chip_uncategorized").as_deref().map(truthy) == Some(true) {
-        app.conds.uncategorized = true;
+        app.navigation.conds.uncategorized = true;
         app.request_query(true);
         cx.notify();
     }
     if value(&spec, "chip_untagged").as_deref().map(truthy) == Some(true) {
-        app.conds.untagged = true;
+        app.navigation.conds.untagged = true;
         app.request_query(true);
         cx.notify();
     }
@@ -503,7 +503,7 @@ pub(crate) fn apply_after_list(
 
     // 仅自动化：直接展开信息栏的「EXIF 拍摄参数」折叠区（截图证据用）。
     if value(&spec, "exif").as_deref().map(truthy) == Some(true) {
-        app.exif_open = true;
+        app.interaction.exif_open = true;
         cx.notify();
     }
 
@@ -538,17 +538,17 @@ pub(crate) fn apply_after_list(
         let pos = point(px(x), px(y));
         match menu.to_ascii_lowercase().as_str() {
             "item" => {
-                if !app.items.is_empty() {
+                if !app.collection.items.is_empty() {
                     app.on_tile_right_click(0, pos, window, cx);
                 }
             }
             "folder" => {
                 let folder = app
-                    .folders
+                    .collection.folders
                     .first()
                     .map(|f| (f.id.clone(), f.name.clone()));
                 if let Some((id, name)) = folder {
-                    app.context_menu = Some(ContextMenu {
+                    app.navigation.context_menu = Some(ContextMenu {
                         kind: ContextMenuKind::Folder { id, name },
                         pos,
                     });
@@ -556,9 +556,9 @@ pub(crate) fn apply_after_list(
                 }
             }
             "tag" => {
-                let tag = app.tags.first().map(|t| t.name.clone());
+                let tag = app.collection.tags.first().map(|t| t.name.clone());
                 if let Some(name) = tag {
-                    app.context_menu = Some(ContextMenu {
+                    app.navigation.context_menu = Some(ContextMenu {
                         kind: ContextMenuKind::Tag(name),
                         pos,
                     });
@@ -594,7 +594,7 @@ pub(crate) fn apply_after_list(
             }
             "newtag" | "new-tag" => app.open_new_tag_dialog(window, cx),
             "rename" => {
-                if let Some(folder) = app.folders.first() {
+                if let Some(folder) = app.collection.folders.first() {
                     app.open_rename_folder_dialog(
                         folder.id.clone(),
                         folder.name.clone(),
@@ -604,7 +604,7 @@ pub(crate) fn apply_after_list(
                 }
             }
             "deletefolder" | "delete-folder" => {
-                if let Some(folder) = app.folders.first() {
+                if let Some(folder) = app.collection.folders.first() {
                     app.open_confirm_delete_folder_dialog(
                         folder.id.clone(),
                         folder.name.clone(),
@@ -614,10 +614,10 @@ pub(crate) fn apply_after_list(
             }
             "purge" => {
                 if let Some(id) = app
-                    .selection
+                    .collection.selection
                     .first()
                     .cloned()
-                    .or_else(|| app.items.first().map(|item| item.id.clone()))
+                    .or_else(|| app.collection.items.first().map(|item| item.id.clone()))
                 {
                     app.open_confirm_purge_dialog(vec![id], cx);
                 }
@@ -635,10 +635,10 @@ pub(crate) fn apply_after_list(
             "open" | "1" | "true" | "first"
         ) {
             let id = app
-                .selection
+                .collection.selection
                 .first()
                 .cloned()
-                .or_else(|| app.items.first().map(|item| item.id.clone()));
+                .or_else(|| app.collection.items.first().map(|item| item.id.clone()));
             if let Some(id) = id {
                 app.open_quiet_export_dialog(vec![id], window, cx);
                 cx.notify();

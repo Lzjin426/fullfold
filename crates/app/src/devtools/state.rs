@@ -18,12 +18,12 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
 /// Quiet 图库状态：阶段、分组映射与总量，供 E2E 断言入口、分组与计数。
 fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
     use crate::ui::quiet_gallery_view::QuietGalleryPhase;
-    let active_repo = match &app.nav {
+    let active_repo = match &app.navigation.nav {
         crate::NavSel::QuietRepo(id) => Some(id.clone()),
         _ => None,
     };
     let repos = app
-        .quiet_repos
+        .quiet.repos
         .iter()
         .map(|repo| {
             serde_json::json!({
@@ -31,11 +31,11 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
                 "name": repo.name,
                 "path": repo.path,
                 "available": repo.available,
-                "count": app.quiet_repo_counts.get(&repo.id),
+                "count": app.quiet.repo_counts.get(&repo.id),
             })
         })
         .collect::<Vec<_>>();
-    let mut value = match &app.quiet_gallery {
+    let mut value = match &app.quiet.phase {
         QuietGalleryPhase::Hidden => serde_json::json!({"phase": "hidden"}),
         QuietGalleryPhase::Loading => serde_json::json!({"phase": "loading"}),
         QuietGalleryPhase::Error(message) => serde_json::json!({
@@ -45,12 +45,12 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
         QuietGalleryPhase::Ready(gallery) => serde_json::json!({
             "phase": "ready",
             "total": gallery.total_images,
-            "root": app.quiet_gallery_root.as_ref().map(|r| r.display().to_string()),
-            "scan_ms": app.quiet_scan_ms,
-            "cache_used": app.quiet_cache_used,
+            "root": app.quiet.root.as_ref().map(|r| r.display().to_string()),
+            "scan_ms": app.quiet.scan_ms,
+            "cache_used": app.quiet.cache_used,
             // 平铺视图（当前形态）：去重排序后的前 40 条，供 E2E 断言顺序与去重。
-            "flat_total": app.quiet_flat.len(),
-            "flat": app.quiet_flat.iter().take(40).map(|i| i.rel.clone()).collect::<Vec<_>>(),
+            "flat_total": app.quiet.flat.len(),
+            "flat": app.quiet.flat.iter().take(40).map(|i| i.rel.clone()).collect::<Vec<_>>(),
             // 按文档分组（保留的旧模型）：入口不再展示，仅供回归对照。
             "groups": gallery.groups.iter().map(|doc| serde_json::json!({
                 "title": doc.title,
@@ -59,15 +59,15 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
                 "rels": doc.images.iter().map(|i| i.rel.clone()).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "uncategorized": gallery.uncategorized.len(),
-            "pending": app.quiet_gallery_pending,
+            "pending": app.quiet.pending,
             // 布局映射（与图库同一套计算）：模式/列数/瓦片宽/行数，供 E2E 断言滑块与模式生效。
             "layout": {
-                "mode": app.quiet_layout_key.0,
-                "cols": app.quiet_layout_key.1,
-                "tile_w": app.quiet_layout_key.3 as f32 / 2.0,
-                "rows": app.quiet_rows.len(),
+                "mode": app.quiet.layout_key.0,
+                "cols": app.quiet.layout_key.1,
+                "tile_w": app.quiet.layout_key.3 as f32 / 2.0,
+                "rows": app.quiet.rows.len(),
             },
-            "progress": app.quiet_scan_progress.map(|p| serde_json::json!({
+            "progress": app.quiet.scan_progress.map(|p| serde_json::json!({
                 "phase": match p.phase {
                     fullfold_core::quiet_gallery::ScanPhase::Walking => "walking",
                     fullfold_core::quiet_gallery::ScanPhase::ParsingDocs => "parsing",
@@ -77,25 +77,25 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
                 "docs_done": p.docs_done,
                 "docs_total": p.docs_total,
             })),
-            "scan_cancel": app.quiet_scan_cancel.is_some(),
+            "scan_cancel": app.quiet.scan_cancel.is_some(),
         }),
     };
     if let Some(obj) = value.as_object_mut() {
         obj.insert("active_repo".into(), serde_json::json!(active_repo));
-        obj.insert("loaded_repo".into(), serde_json::json!(app.quiet_loaded_repo));
+        obj.insert("loaded_repo".into(), serde_json::json!(app.quiet.loaded_repo));
         obj.insert("repos".into(), serde_json::json!(repos));
         obj.insert(
             "picker_open".into(),
-            serde_json::json!(app.quiet_repo_picker.is_some()),
+            serde_json::json!(app.quiet.repo_picker.is_some()),
         );
         obj.insert(
             "preview".into(),
-            match &app.image_preview {
+            match &app.modal.image_preview {
                 Some(st) if matches!(st.anchor, crate::ImagePreviewAnchor::QuietGallery) => {
                     serde_json::json!({
                         "open": true,
                         "index": st.quiet_index,
-                        "total": app.quiet_flat.len(),
+                        "total": app.quiet.flat.len(),
                         "info_open": st.info_open,
                         "path": st.path.display().to_string(),
                     })
@@ -109,7 +109,7 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
 
 /// 第一张 Quiet 图片（平铺顺序）；E2E 命令用。
 pub(super) fn first_quiet_image(app: &crate::AppView) -> Option<fullfold_core::quiet_gallery::QuietImage> {
-    app.quiet_flat.first().cloned()
+    app.quiet.flat.first().cloned()
 }
 
 fn nav_name(nav: &crate::NavSel) -> &'static str {
@@ -139,17 +139,17 @@ fn snapshot_state_name(state: &crate::snapshot_webview::SnapshotState) -> String
 }
 
 pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str) {
-    let overlay = app.overlay.as_ref();
+    let overlay = app.modal.overlay.as_ref();
     let clip = app.clip_reader.as_ref();
     let displayed = clip.and_then(|c| c.item.as_ref()).map(|i| i.id.clone());
     let opened = clip
         .map(|c| c.id.clone())
-        .or_else(|| app.sel_item.as_ref().map(|(id, _, _)| id.clone()))
+        .or_else(|| app.collection.sel_item.as_ref().map(|(id, _, _)| id.clone()))
         .or_else(|| overlay.and_then(|o| o.item_id.clone()))
         .unwrap_or_else(|| opened_fallback.to_string());
-    let counts = &app.counts;
+    let counts = &app.collection.counts;
     let folders: Vec<serde_json::Value> = app
-        .folders
+        .collection.folders
         .iter()
         .map(|folder| {
             serde_json::json!({
@@ -198,14 +198,14 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "version": crate::version::display(),
         "space": app.space.as_str(),
         "theme": app.theme_pref.as_str(),
-        "settings_tab": app.settings_tab.map(settings_tab_name),
+        "settings_tab": app.window_controls.settings_tab.map(settings_tab_name),
         "dev_samples": app.dev_samples_state,
         "reader_line_height": app.settings.reader_line_height,
         "reader_width": app.settings.reader_width,
-        "total": app.total,
-        "nav": nav_name(&app.nav),
+        "total": app.collection.total,
+        "nav": nav_name(&app.navigation.nav),
         "opened": opened,
-        "settings_open": app.settings_tab.is_some(),
+        "settings_open": app.window_controls.settings_tab.is_some(),
         "notices": app
             .notices
             .cards
@@ -229,8 +229,8 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "snapshot_state": snapshot_state_name(&app.snapshot_webview.state()),
         "scale_factor": app.dev_scale,
         "viewport": { "w": app.viewport_w, "h": app.viewport_h },
-        "selection": app.selection.len(),
-        "image_preview": app.image_preview.as_ref().map(|p| serde_json::json!({
+        "selection": app.collection.selection.len(),
+        "image_preview": app.modal.image_preview.as_ref().map(|p| serde_json::json!({
             "open": true,
             "path": p.path.display().to_string(),
             "anchor": match &p.anchor {
@@ -240,31 +240,31 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         })),
         "quiet_gallery": quiet_gallery_json(app),
         "quiet_motion": {
-            "hover": app.quiet_motion_hold.hover.as_ref().map(|(_, p)| *p).unwrap_or_else(|| {
-                app.quiet_hover_tweens
+            "hover": app.presentation.quiet_motion_hold.hover.as_ref().map(|(_, p)| *p).unwrap_or_else(|| {
+                app.presentation.quiet_hover_tweens
                     .values()
                     .map(|tw| tw.value(std::time::Instant::now()))
                     .fold(0.0f32, f32::max)
             }),
             "hover_rows": app
-                .quiet_hover_tweens
+                .presentation.quiet_hover_tweens
                 .iter()
                 .map(|(k, tw)| (k.clone(), serde_json::json!(tw.value(std::time::Instant::now()))))
                 .collect::<serde_json::Map<String, serde_json::Value>>(),
-            "enter": app.quiet_enter.as_ref().map(|(id, tw)| serde_json::json!({
+            "enter": app.presentation.quiet_enter.as_ref().map(|(id, tw)| serde_json::json!({
                 "repo": id,
                 "value": tw.value(std::time::Instant::now()),
             })),
-            "hold_hover": app.quiet_motion_hold.hover.as_ref().map(|(name, p)| serde_json::json!({
+            "hold_hover": app.presentation.quiet_motion_hold.hover.as_ref().map(|(name, p)| serde_json::json!({
                 "repo": name,
                 "value": p,
             })),
-            "hold_enter": app.quiet_motion_hold.enter.as_ref().map(|(name, p)| serde_json::json!({
+            "hold_enter": app.presentation.quiet_motion_hold.enter.as_ref().map(|(name, p)| serde_json::json!({
                 "repo": name,
                 "value": p,
             })),
         },
-        "quiet_repo_picker": app.quiet_repo_picker.as_ref().map(|picker| serde_json::json!({
+        "quiet_repo_picker": app.quiet.repo_picker.as_ref().map(|picker| serde_json::json!({
             "loading": picker.loading,
             "has_cli": picker.bin.is_some(),
             "error": picker.error,
@@ -275,7 +275,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
                 "default": lib.is_default,
             })).collect::<Vec<_>>(),
         })),
-        "marquee_active": app.marquee.as_ref().map(|m| m.active).unwrap_or(false),
+        "marquee_active": app.collection.marquee.as_ref().map(|m| m.active).unwrap_or(false),
         "toc_len": clip.map(|c| c.toc.len()).unwrap_or(0),
         "anno_open": clip.map(|c| c.annotations_open).unwrap_or(false),
         "anno_mode": clip.and_then(|c| c.anno_mode).map(|m| match m {
@@ -294,18 +294,18 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             PreviewMode::Detail => "detail",
         }),
         "overlay_item": overlay.and_then(|o| o.item_id.clone()),
-        "popup": app.popup.map(popup_name),
-        "context_menu": app.context_menu.as_ref().map(context_menu_name),
-        "inspector_open": !app.inspector_state.collapsed(),
-        "exif_open": app.exif_open,
-        "view_mode": app.view_mode.as_str(),
-        "search": (!app.search_text.trim().is_empty()).then(|| app.search_text.trim()),
-        "search_open": app.search_open,
+        "popup": app.navigation.popup.map(popup_name),
+        "context_menu": app.navigation.context_menu.as_ref().map(context_menu_name),
+        "inspector_open": !app.chrome.inspector_state.collapsed(),
+        "exif_open": app.interaction.exif_open,
+        "view_mode": app.navigation.view_mode.as_str(),
+        "search": (!app.navigation.search_text.trim().is_empty()).then(|| app.navigation.search_text.trim()),
+        "search_open": app.navigation.search_open,
         "conditions": {
-            "tags": app.conds.tags.clone(),
-            "folders": app.conds.folders.clone(),
+            "tags": app.navigation.conds.tags.clone(),
+            "folders": app.navigation.conds.folders.clone(),
             "kinds": app
-                .conds
+                .navigation.conds
                 .kinds
                 .iter()
                 .map(|k| match k {
@@ -314,47 +314,47 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
                     crate::api::ItemKind::Video => "video",
                 })
                 .collect::<Vec<_>>(),
-            "colors": app.conds.colors.clone(),
-            "exts": app.conds.exts.clone(),
-            "uncategorized": app.conds.uncategorized,
-            "untagged": app.conds.untagged,
-            "count": app.conds.count(),
+            "colors": app.navigation.conds.colors.clone(),
+            "exts": app.navigation.conds.exts.clone(),
+            "uncategorized": app.navigation.conds.uncategorized,
+            "untagged": app.navigation.conds.untagged,
+            "count": app.navigation.conds.count(),
         },
-        "panel_open": app.search_panel.is_some(),
-        "panel_query": app.search_panel.as_ref().map(|p| p.query.clone()),
-        "panel_scope": app.search_panel.as_ref().map(|p| format!("{:?}", p.scope)),
-        "panel_selected": app.search_panel.as_ref().map(|p| p.selected),
+        "panel_open": app.navigation.search_panel.is_some(),
+        "panel_query": app.navigation.search_panel.as_ref().map(|p| p.query.clone()),
+        "panel_scope": app.navigation.search_panel.as_ref().map(|p| format!("{:?}", p.scope)),
+        "panel_selected": app.navigation.search_panel.as_ref().map(|p| p.selected),
         "panel_hits": app
-            .search_panel
+            .navigation.search_panel
             .as_ref()
             .map(|p| p.title_hits.len() + p.body_hits.len()),
-        "panel_title_hits": app.search_panel.as_ref().map(|p| p.title_hits.len()),
-        "panel_title_total": app.search_panel.as_ref().map(|p| p.title_total),
-        "panel_body_hits": app.search_panel.as_ref().map(|p| p.body_hits.len()),
-        "panel_body_total": app.search_panel.as_ref().map(|p| p.body_total),
+        "panel_title_hits": app.navigation.search_panel.as_ref().map(|p| p.title_hits.len()),
+        "panel_title_total": app.navigation.search_panel.as_ref().map(|p| p.title_total),
+        "panel_body_hits": app.navigation.search_panel.as_ref().map(|p| p.body_hits.len()),
+        "panel_body_total": app.navigation.search_panel.as_ref().map(|p| p.body_total),
         "panel_body_snippets": app
-            .search_panel
+            .navigation.search_panel
             .as_ref()
             .map(|p| p.body_hits.iter().map(|b| b.snippet.clone()).collect::<Vec<_>>()),
-        "panel_recents": app.panel_recents.clone(),
+        "panel_recents": app.navigation.panel_recents.clone(),
         "welcome_open": app.welcome.is_some(),
         "welcome_can_cancel": app.welcome.as_ref().map(|w| w.can_cancel),
-        "quiet_open": app.quiet_dialog.is_some(),
-        "quiet_exporting": app.quiet_dialog.as_ref().map(|q| q.exporting),
-        "quiet_library": app.quiet_dialog.as_ref().map(|q| q.selected_lib.clone()),
-        "quiet_folder": app.quiet_dialog.as_ref().map(|q| q.selected_folder.clone()),
-        "quiet_search": app.quiet_dialog.as_ref().map(|q| q.search_text.clone()),
-        "quiet_highlight": app.quiet_dialog.as_ref().map(|q| q.include_highlights),
-        "quiet_open_after": app.quiet_dialog.as_ref().map(|q| q.open_after),
-        "quiet_lib_menu": app.quiet_dialog.as_ref().map(|q| q.lib_menu_open),
-        "quiet_folder_count": app.quiet_dialog.as_ref().map(|q| q.folders.len()),
+        "quiet_open": app.quiet_integration.quiet_dialog.is_some(),
+        "quiet_exporting": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.exporting),
+        "quiet_library": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.selected_lib.clone()),
+        "quiet_folder": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.selected_folder.clone()),
+        "quiet_search": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.search_text.clone()),
+        "quiet_highlight": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.include_highlights),
+        "quiet_open_after": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.open_after),
+        "quiet_lib_menu": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.lib_menu_open),
+        "quiet_folder_count": app.quiet_integration.quiet_dialog.as_ref().map(|q| q.folders.len()),
         "quiet_libraries": app
-            .quiet_dialog
+            .quiet_integration.quiet_dialog
             .as_ref()
             .map(|q| q.libraries.iter().map(|l| l.name.clone()).collect::<Vec<_>>())
             .unwrap_or_default(),
         "quiet_error": app
-            .quiet_dialog
+            .quiet_integration.quiet_dialog
             .as_ref()
             .and_then(|q| q.error.clone()),
         "counts": {

@@ -1,0 +1,307 @@
+//! Main-window preview coordination.
+
+use crate::*;
+
+impl AppView {
+    /// 图库双击/Enter/胶片切换进入第 2 层内嵌详情。
+    pub fn open_detail(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.space != AppSpace::Gallery || self.collection.items.is_empty() {
+            return;
+        }
+        let idx = ix.min(self.collection.items.len() - 1);
+        let Some(kind) = self.collection.items.get(idx).map(|item| item.kind) else {
+            return;
+        };
+        if kind != ItemKind::Image {
+            return;
+        }
+        self.open_preview(idx);
+        if let Some(ov) = &mut self.modal.overlay {
+            ov.mode = PreviewMode::Detail;
+            ov.actual = false;
+        }
+        self.collection.space_hold_opened_at = None;
+        self.select_index(idx, false, cx);
+    }
+
+    /// 空格快看入口：优先已选，其次悬停；短按保留，长按松手关闭。
+    pub(crate) fn open_quicklook_from_gallery(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space != AppSpace::Gallery || self.collection.items.is_empty() {
+            return;
+        }
+        let idx = ix.min(self.collection.items.len() - 1);
+        let Some(kind) = self.collection.items.get(idx).map(|item| item.kind) else {
+            return;
+        };
+        if kind != ItemKind::Image {
+            return;
+        }
+        // 在浮层出现前抓当前屏幕：此时画面仍是完整图库，不是半透明浮层。
+        let backdrop = quicklook_blur::capture(window);
+        self.open_preview(idx);
+        self.replace_quicklook_backdrop(backdrop);
+        // 快看与详情共用同一个当前项：空格从悬停卡片进入时，右侧检查器一起跟上。
+        self.select_index(idx, false, cx);
+        self.collection.space_hold_opened_at = Some(Instant::now());
+    }
+
+    /// 立即关闭任何预览层级（切空间/切导航用，不走关闭动画）。
+    pub(crate) fn dismiss_preview_immediately(&mut self) {
+        self.collection.space_hold_opened_at = None;
+        // 立即关闭也必须归还当前图片资源；QuickLook 的动画关闭在 tick 里单独释放。
+        // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
+        let release = self.modal.overlay.take().map(|ov| ov.index);
+        self.clear_quicklook_backdrop();
+        if let Some(idx) = release {
+            self.release_preview_image(idx);
+        }
+    }
+
+    /// 灯箱当前展示的图片资源路径；动图永远走静态缩略图。
+    pub(crate) fn preview_image_path(&mut self, idx: usize) -> Option<PathBuf> {
+        let (id, ext) = {
+            let item = self.collection.items.get(idx)?;
+            (item.id.clone(), item.ext.clone())
+        };
+        if is_animated_ext(&ext) {
+            return self.library.thumbs.get(&id, 1024);
+        }
+        self.library.orig_cache
+            .get(&id)
+            .cloned()
+            .or_else(|| self.library.thumbs.get(&id, 512))
+    }
+
+    /// QuickLook/Detail 共用的原图加载入口：动图走 1024 静态首帧，静态图优先原图。
+    /// 失败会落到 `Missing`，示范库直接 `Placeholder`，不会每帧重发后台任务。
+    pub(crate) fn preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
+        let Some((id, ext)) = self.collection.items.get(idx).map(|item| (item.id.clone(), item.ext.clone()))
+        else {
+            return PreviewAssetState::Placeholder;
+        };
+        if is_animated_ext(&ext) {
+            if self.fake_backend {
+                return PreviewAssetState::Placeholder;
+            }
+            if let Some(path) = self.thumb_for(&id, 1024) {
+                return PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                };
+            }
+            if self.library.thumbs.failed(&id, 1024) {
+                return PreviewAssetState::Missing("动图首帧缩略图生成失败".into());
+            }
+            return PreviewAssetState::Loading;
+        }
+        if let Some(reason) = self.library.orig_failed.get(&id) {
+            return PreviewAssetState::Missing(reason.clone());
+        }
+        if let Some(path) = self.library.orig_cache.get(&id).cloned() {
+            // 原图可能还在后台解码出第一帧：先放大垫上图库网格已解码的 512 缩略图，
+            // 解码完成后原图盖住它，点开即有画面（不额外触发 1024 缩略图的全图解码）。
+            let underlay = preview_underlay(&path, self.thumb_for(&id, 512));
+            return PreviewAssetState::Ready { path, underlay };
+        }
+        if self.fake_backend {
+            return PreviewAssetState::Placeholder;
+        }
+        // 原图未就绪时先展示图库已有的 512 缩略图，同时只发一次原图请求。
+        let thumb = self.thumb_for(&id, 512);
+        if !self.library.orig_pending.contains(&id) && !self.library.orig_failed.contains_key(&id) {
+            let _ = self.original_for_preview(&id);
+        }
+        match thumb {
+            Some(path) => PreviewAssetState::Ready {
+                path,
+                underlay: None,
+            },
+            None => PreviewAssetState::Loading,
+        }
+    }
+
+    pub(crate) fn release_preview_image(&mut self, idx: usize) {
+        let Some(path) = self.preview_image_path(idx) else {
+            return;
+        };
+        // 按操作完成后的状态判定：关闭路径必须先把 overlay 清空再调这里。
+        // 信息栏将重新展示同一路径（动图/webp 的灯箱资源就是它的 1024 预览）时
+        // 不能立刻释放：纹理被 drop 后下一帧整图重新解码，预览闪烁；留给 LRU 淘汰。
+        let mode_after = self.modal.overlay.as_ref().map(|ov| ov.mode);
+        let sel_id = self.collection.sel_item.as_ref().map(|(id, _, _)| id.as_str());
+        let shown_by_inspector = self
+            .collection.items
+            .get(idx)
+            .map(|item| item.id.clone())
+            .filter(|id| inspector_shows_after_action(mode_after, id, sel_id))
+            .and_then(|id| self.library.thumbs.peek(&id, 1024));
+        if preview_release_allowed(shown_by_inspector.as_deref(), &path) {
+            self.library.pending_image_releases.push(path);
+        }
+    }
+
+    /// 图库空格/Enter 的目标：优先已选，其次悬停卡片。
+    pub(crate) fn gallery_target_index(&self) -> Option<usize> {
+        self.collection.selection
+            .first()
+            .and_then(|id| self.collection.items.iter().position(|item| &item.id == id))
+            .or(self.collection.hovered_gallery_item)
+            .filter(|ix| *ix < self.collection.items.len())
+    }
+
+    /// Ctrl/Cmd+0：在适应窗口与实际大小之间切换。
+    pub(crate) fn toggle_preview_actual(&mut self) {
+        if let Some(ov) = &mut self.modal.overlay {
+            ov.actual = !ov.actual;
+            ov.zoom = 1.0;
+            ov.pan = point(px(0.), px(0.));
+        }
+    }
+
+    pub fn preview_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.collection.items.len();
+        if n == 0 {
+            return;
+        }
+        let step = if delta >= 0 { 1isize } else { -1isize };
+        let old_idx = self.modal.overlay.as_ref().map(|ov| ov.index);
+        let new_idx = if let Some(ov) = &mut self.modal.overlay {
+            let mut candidate = ov.index;
+            for _ in 0..n {
+                candidate = ((candidate as isize + step).rem_euclid(n as isize)) as usize;
+                if self
+                    .collection.items
+                    .get(candidate)
+                    .map(|i| i.kind == ItemKind::Image)
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+            ov.index = candidate;
+            ov.zoom = 1.0;
+            ov.actual = false;
+            ov.pan = point(px(0.), px(0.));
+            candidate
+        } else {
+            return;
+        };
+        // 左右切图保留当前冻结背景，避免瞬间跳回纯色遮罩；只在关闭/尺寸变化时释放。
+        let new_id = self.collection.items.get(new_idx).map(|item| item.id.clone());
+        if let Some(ov) = &mut self.modal.overlay {
+            ov.item_id = new_id;
+        }
+        if let Some(old) = old_idx.filter(|old| *old != new_idx) {
+            self.release_preview_image(old);
+        }
+        // 同步更新主画廊选区，关闭预览后直接停留在最后看到的那张
+        self.select_index(new_idx, false, cx);
+        if let Some(it) = self.collection.items.get(new_idx).cloned() {
+            let id = it.id.clone();
+            if let Some(ov) = &mut self.modal.overlay {
+                ov.zoom = 1.0;
+                ov.pan = point(px(0.), px(0.));
+            }
+            if !is_animated_ext(&it.ext) {
+                let _ = self.original_for_preview(&id);
+            }
+        }
+    }
+
+    /// 预览中删除当前素材：GPUI 快捷键与 WebView 转发共用同一条路径。
+    ///
+    /// - 回收站里删除是彻底清除，先走确认弹窗；
+    /// - 普通视图删除后停在原位置（下一条顶上来），最后一条回退上一条，删空则关预览。
+    pub(crate) fn delete_current_preview_item(&mut self, cx: &mut Context<Self>) {
+        let Some(ov) = self.modal.overlay.as_ref() else {
+            return;
+        };
+        self.collection.space_hold_opened_at = None;
+        let ov_idx = ov.index;
+        let mode = ov.mode;
+        let Some(id) = self.collection.items.get(ov_idx).map(|i| i.id.clone()) else {
+            return;
+        };
+        if self.navigation.nav == NavSel::Trash {
+            self.close_preview();
+            self.open_confirm_purge_dialog(vec![id], cx);
+            return;
+        }
+        let previewable: Vec<bool> = self
+            .collection.items
+            .iter()
+            .map(|i| i.kind == ItemKind::Image)
+            .collect();
+        let target = preview_target_after_removal(ov_idx, &previewable);
+        match target {
+            Some(target) => {
+                // 目标项此刻还在删除前的列表里：位于删除位之后就再 +1。
+                let source = if target >= ov_idx { target + 1 } else { target };
+                self.open_preview(source);
+                // 预扣：`Msg::Query` 刷新后目标项正好落在 `target`，不会二次偏移。
+                // 目标项此刻还在删除前的列表里（source）；选中它的稳定 ID，
+                // 等 Msg::Query 回来后按 ID 对齐，绝不能先选中待删的 A。
+                let target_id = self.collection.items.get(source).map(|item| item.id.clone());
+                if let Some(ov) = self.modal.overlay.as_mut() {
+                    ov.mode = mode;
+                    // 查询回来前 source 仍是列表里真实存在的那一项；预扣 target 会
+                    // 让这一帧渲染到待删的 A 上。等 Query 按 ID 对齐后再更新下标。
+                    ov.index = source;
+                    ov.item_id = target_id.clone();
+                }
+                if let Some(id) = target_id {
+                    self.collection.selection = vec![id];
+                    self.collection.anchor_ix = Some(target);
+                    self.load_selection();
+                }
+                self.scroll_index_into_view(target);
+                cx.notify();
+            }
+            None => self.close_preview(),
+        }
+        self.trash_items(vec![id], cx);
+    }
+
+    pub fn close_preview(&mut self) {
+        self.collection.space_hold_opened_at = None;
+        let detail = self
+            .modal.overlay
+            .as_ref()
+            .map(|ov| ov.mode == PreviewMode::Detail)
+            .unwrap_or(false);
+        if detail {
+            // 详情是内嵌工作区，没有浮层动画；立刻恢复图库，避免中间区闪一帧。
+            // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
+            let release = self.modal.overlay.take().map(|ov| ov.index);
+            self.clear_quicklook_backdrop();
+            if let Some(idx) = release {
+                self.release_preview_image(idx);
+            }
+        } else if let Some(ov) = &mut self.modal.overlay {
+            ov.closing = true;
+            let now = Instant::now();
+            ov.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+        }
+    }
+
+    // ---------- 文章卡与阅读页 ----------
+
+    /// 双击/回车入口：剪藏模式下打开右栏阅读（图片进全屏灯箱）；图库模式走大图预览。
+    pub fn open_any(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space == AppSpace::Clips {
+            if let Some(it) = self.collection.items.get(ix).cloned() {
+                if it.kind == ItemKind::Article {
+                    self.open_clip_in_pane(it.id, cx);
+                } else {
+                    self.open_preview_with_window(ix, window);
+                }
+            }
+            return;
+        }
+        match self.collection.items.get(ix).map(|it| it.kind) {
+            Some(ItemKind::Article) => self.open_reader(ix),
+            _ => self.open_preview_with_window(ix, window),
+        }
+    }
+
+}

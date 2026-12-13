@@ -11,8 +11,8 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                 let Some(name) = value.strip_prefix("first:") else {
                     continue;
                 };
-                let folder = app.folders.iter().find(|f| f.name == name).cloned();
-                let item = app.items.first().cloned();
+                let folder = app.collection.folders.iter().find(|f| f.name == name).cloned();
+                let item = app.collection.items.first().cloned();
                 match (folder, item) {
                     (Some(folder), Some(item)) => {
                         app.add_items_to_folder(vec![item.id.clone()], folder.id.clone(), cx);
@@ -70,7 +70,7 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                 if let Some((name, p)) = value.rsplit_once(':') {
                     if let Ok(p) = p.trim().parse::<f32>() {
                         if p.is_finite() {
-                            app.quiet_motion_hold.hover =
+                            app.presentation.quiet_motion_hold.hover =
                                 Some((name.to_string(), p.clamp(0.0, 1.0)));
                             cx.notify();
                             acted = true;
@@ -82,7 +82,7 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                 if let Some((name, p)) = value.rsplit_once(':') {
                     if let Ok(p) = p.trim().parse::<f32>() {
                         if p.is_finite() {
-                            app.quiet_motion_hold.enter =
+                            app.presentation.quiet_motion_hold.enter =
                                 Some((name.to_string(), p.clamp(0.0, 1.0)));
                             cx.notify();
                             acted = true;
@@ -91,9 +91,9 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                 }
             }
             "quiet_motion_clear" => {
-                app.quiet_motion_hold = crate::motion::QuietMotionHold::default();
-                app.quiet_hover_tweens.clear();
-                app.quiet_enter = None;
+                app.presentation.quiet_motion_hold = crate::motion::QuietMotionHold::default();
+                app.presentation.quiet_hover_tweens.clear();
+                app.presentation.quiet_enter = None;
                 cx.notify();
                 acted = true;
             }
@@ -161,7 +161,7 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                     app.devtools_hub.action_error = Some("no-quiet-images".to_string());
                     continue;
                 };
-                let root = match &app.quiet_gallery_root {
+                let root = match &app.quiet.root {
                     Some(root) => root.clone(),
                     None => {
                         app.devtools_hub.action_error = Some("no-quiet-root".to_string());
@@ -172,7 +172,7 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                 let folder = if matches!(target, "" | "-" | "inbox" | "收件箱") {
                     None
                 } else {
-                    app.folders
+                    app.collection.folders
                         .iter()
                         .find(|f| f.name == target)
                         .map(|f| f.id.clone())
@@ -191,13 +191,13 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
             }
             // Quiet 图库：重新扫描（与页头刷新按钮同一路径）。
             "quiet_refresh" => {
-                if let crate::NavSel::QuietRepo(id) = app.nav.clone() {
+                if let crate::NavSel::QuietRepo(id) = app.navigation.nav.clone() {
                     app.request_quiet_repo_scan(&id);
                 }
                 acted = true;
             }
             "quiet_close_preview" => {
-                if app.image_preview.is_some() {
+                if app.modal.image_preview.is_some() {
                     app.close_image_preview();
                     // 真实键盘/点击会持续出帧，tick 能收尾；后台命令没有帧源，
                     // 淡出时长后异步强制收尾，保证 E2E 状态可观测。
@@ -209,12 +209,12 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                             .await;
                         let _ = this.update(cx, |app, cx| {
                             let closing = app
-                                .image_preview
+                                .modal.image_preview
                                 .as_ref()
                                 .map(|preview| preview.closing)
                                 .unwrap_or(false);
                             if closing {
-                                app.image_preview = None;
+                                app.modal.image_preview = None;
                                 #[cfg(feature = "devtools")]
                                 {
                                     app.dev_dirty = true;
