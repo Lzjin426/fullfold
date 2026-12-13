@@ -44,7 +44,8 @@ mod reader_images;
 mod settings;
 #[doc(hidden)]
 pub use platform::webview as snapshot_webview;
-mod update;
+#[doc(hidden)]
+pub mod update;
 #[doc(hidden)]
 pub mod update_install;
 mod ui;

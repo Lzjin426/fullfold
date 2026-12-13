@@ -21,7 +21,6 @@
       "crates/app/src/ui/search_panel.rs": 1185,
       "crates/app/src/ui/settings_modal.rs": 3027,
       "crates/app/src/ui/sidebar.rs": 1585,
-      "crates/app/src/update.rs": 1778,
       "crates/app/src/web_demo.rs": 1377
     }
   },
@@ -46,8 +45,7 @@
       "crates/app/src/ui/menu.rs": 253,
       "crates/app/src/ui/notifications.rs": 207,
       "crates/app/src/ui/quiet_gallery_view.rs": 273,
-      "crates/app/src/ui/reader_pane.rs": 856,
-      "crates/app/src/update.rs": 774
+      "crates/app/src/ui/reader_pane.rs": 856
     }
   },
   "duplicated_patterns": {
