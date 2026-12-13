@@ -18,13 +18,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::Value;
 
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt as _;
-
+use crate::platform::process;
 use crate::settings;
 use crate::update;
 
@@ -34,9 +31,6 @@ pub const HELPER_FLAG: &str = "--fullfold-apply-update";
 pub const RESULT_PARAM: &str = "FULLFOLD_UPDATE_RESULT";
 /// 静默安装完成后拉起新版的命令行参数名（同上）。
 pub const RESTART_PARAM: &str = "FULLFOLD_RESTART";
-/// Windows：创建无控制台窗口的子进程。
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 // ---------- 待办标记与结果 ----------
 
@@ -540,16 +534,13 @@ pub fn run_windows_helper(job: &HelperJob) -> i32 {
     wait_for_process_exit(job.parent_pid, 20_000);
     append_helper_log(&job.log, "parent exited; running installer");
     let command_line = windows_installer_command_line(&job.install_dir, &job.result, &job.log);
-    let status = Command::new(&job.installer)
-        .raw_arg(&command_line)
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+    let status = process::run_raw_arg_status(&job.installer, &command_line);
     let exit_code = match status {
         Ok(status) => status.code().unwrap_or(-1),
         Err(error) => {
             append_helper_log(&job.log, &format!("spawn installer failed: {error}"));
             let _ = write_result(&format!("failed spawn: {error}"));
-            let _ = Command::new(&job.relaunch).spawn();
+            let _ = process::new_command(&job.relaunch).spawn();
             return 2;
         }
     };
@@ -563,7 +554,7 @@ pub fn run_windows_helper(job: &HelperJob) -> i32 {
         &job.log,
         &format!("install failed (setup exit {exit_code}); relaunching previous app"),
     );
-    let _ = Command::new(&job.relaunch).spawn();
+    let _ = process::new_command(&job.relaunch).spawn();
     1
 }
 
@@ -606,9 +597,8 @@ pub fn start_windows_install(version: &str, installer: &Path) -> Result<(), Stri
         relaunch: current_exe,
         parent_pid: std::process::id(),
     };
-    let spawned = Command::new(&helper)
+    let spawned = process::new_command(&helper)
         .args(windows_helper_args(&job))
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn();
     if let Err(error) = spawned {
         clear_pending();
@@ -775,7 +765,7 @@ pub fn start_mac_install(version: &str, installer: &Path) -> Result<MacInstallPl
 
 /// macOS：挂载 dmg → 复制新 app → 原子换名替换当前 app → detach → 写成功结果。
 pub fn run_mac_install(plan: &MacInstallPlan) -> Result<(), String> {
-    let attach = Command::new("hdiutil")
+    let attach = process::new_command("hdiutil")
         .args(mac_attach_args(plan))
         .output()
         .map_err(|e| format!("无法执行 hdiutil：{e}"))?;
@@ -792,7 +782,7 @@ pub fn run_mac_install(plan: &MacInstallPlan) -> Result<(), String> {
                 plan.staged_app.display()
             ));
         }
-        let ditto = Command::new("ditto")
+        let ditto = process::new_command("ditto")
             .args(mac_ditto_args(plan))
             .output()
             .map_err(|e| format!("无法执行 ditto：{e}"))?;
@@ -814,7 +804,7 @@ pub fn run_mac_install(plan: &MacInstallPlan) -> Result<(), String> {
         }
         Ok(())
     })();
-    let _ = Command::new("hdiutil")
+    let _ = process::new_command("hdiutil")
         .args(mac_detach_args(plan))
         .status();
     let _ = fs::remove_dir_all(&plan.mount_point);
@@ -836,7 +826,7 @@ pub fn run_mac_install(plan: &MacInstallPlan) -> Result<(), String> {
 
 /// macOS：延迟 1s 后由 LaunchServices 启动新版（旧进程随后退出）。
 pub fn spawn_mac_relaunch(app: &Path) {
-    let _ = Command::new("/bin/sh")
+    let _ = process::new_command("/bin/sh")
         .args(["-c", &mac_relaunch_shell_command(app)])
         .spawn();
 }

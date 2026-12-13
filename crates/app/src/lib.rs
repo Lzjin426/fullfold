@@ -33,7 +33,8 @@ mod native_glass;
 mod overlay_pos;
 mod palette;
 mod pick;
-mod platform;
+#[doc(hidden)]
+pub mod platform;
 #[doc(hidden)]
 pub mod quiet_cli;
 mod quicklook_blur;
@@ -42,7 +43,7 @@ mod reader_frames;
 mod reader_images;
 mod settings;
 #[doc(hidden)]
-pub mod snapshot_webview;
+pub use platform::webview as snapshot_webview;
 mod update;
 mod update_install;
 mod ui;

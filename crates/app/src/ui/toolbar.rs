@@ -80,7 +80,8 @@ impl AppView {
         let top_bg_solid = alpha_mul(p.canvas, 0.94);
         let top_bg_clear = alpha_mul(p.canvas, 0.0);
 
-        let left_pad = if cfg!(target_os = "macos") {
+        let is_macos = crate::platform::caps().is_macos;
+        let left_pad = if is_macos {
             (crate::MAC_TRAFFIC_LIGHT_SAFE_W - self.sidebar_spring.value.max(0.0)).max(
                 if self.space == AppSpace::Clips { 10.0 } else { 16.0 },
             )
@@ -94,7 +95,7 @@ impl AppView {
         let window_controls_avoid = window_controls_avoid(
             self.space == AppSpace::Gallery,
             self.inspector_spring.value,
-            cfg!(target_os = "macos"),
+            is_macos,
         );
         let right_pad = if self.space == AppSpace::Clips {
             10.0

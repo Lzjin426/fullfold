@@ -240,7 +240,7 @@ impl AppView {
 
             #[cfg(not(target_family = "wasm"))]
             {
-                if cfg!(target_os = "macos") {
+                if crate::platform::caps().is_macos {
                     header = header.child(
                         div()
                             .flex_1()

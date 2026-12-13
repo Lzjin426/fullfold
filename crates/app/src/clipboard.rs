@@ -287,7 +287,8 @@ mod win {
 #[cfg(target_os = "macos")]
 mod mac {
     use std::fs;
-    use std::process::Command;
+
+    use crate::platform::process;
 
     pub fn write(plain: &str, html: &str) -> bool {
         let dir = std::env::temp_dir().join(format!("fullfold-cb-{}", std::process::id()));
@@ -299,7 +300,7 @@ mod mac {
         let full_html = format!("<!doctype html><html><head><meta charset=\"utf-8\"></head><body>{html}</body></html>");
         let ok = fs::write(&plain_path, plain.as_bytes()).is_ok()
             && fs::write(&html_path, full_html.as_bytes()).is_ok()
-            && Command::new("osascript")
+            && process::new_command("osascript")
                 .args([
                     "-l",
                     "JavaScript",

@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::palette::{alpha_mul, inner_border_radius, transparent, Palette};
-use crate::ui::shortcuts::combo_label;
+use crate::ui::shortcuts::current_combo_label;
 use crate::ui::widgets::*;
 use crate::update::{self, State as UpdateState};
 use crate::{AppSpace, AppView, ThemePref};
@@ -124,26 +124,7 @@ fn find_extension_dist_dir() -> Option<PathBuf> {
 
 /// 探测随应用分发的 `fullfold-cli`（安装包同级目录或 PATH）。
 fn find_fullfold_cli() -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) {
-        "fullfold-cli.exe"
-    } else {
-        "fullfold-cli"
-    };
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(path_var) = std::env::var("PATH") {
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        for dir in path_var.split(sep) {
-            if !dir.is_empty() {
-                candidates.push(PathBuf::from(dir).join(exe_name));
-            }
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(exe_name));
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
+    crate::platform::caps::find_fullfold_cli()
 }
 
 /// 预留扩展位卡片（Notion / Obsidian）：状态「即将支持」，不可配置。
@@ -328,7 +309,7 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
-                            .child(combo_label(",", cfg!(target_os = "macos"))),
+                            .child(current_combo_label(",")),
                     ),
             );
 

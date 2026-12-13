@@ -81,7 +81,7 @@ pub(crate) fn quiet_repo_id(path: &str) -> String {
     } else if let Some(rest) = text.strip_prefix("//?/") {
         text = rest.to_string();
     }
-    if cfg!(windows) {
+    if crate::platform::caps().case_insensitive_fs {
         text = text.to_ascii_lowercase();
     }
     text
@@ -1495,7 +1495,7 @@ mod tests {
         // verbatim 前缀一律剥掉；Windows 再统一小写（canonicalize 本身按平台行为）。
         let id = quiet_repo_id(r"\\?\C:\tmp\NotExistingDir\Lib");
         assert!(!id.starts_with("//?/"), "不应保留 verbatim 前缀：{id}");
-        if cfg!(windows) {
+        if crate::platform::caps().case_insensitive_fs {
             assert_eq!(id, "c:/tmp/notexistingdir/lib");
         } else {
             assert_eq!(id, "C:/tmp/NotExistingDir/Lib");

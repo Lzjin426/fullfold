@@ -44,6 +44,16 @@ pub(crate) fn new_command(program: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
+/// Windows：以原始未转义命令行参数执行子进程并等待退出码（自动附带 `CREATE_NO_WINDOW`）。
+#[cfg(target_os = "windows")]
+pub(crate) fn run_raw_arg_status(
+    program: impl AsRef<OsStr>,
+    raw_args: &str,
+) -> io::Result<ExitStatus> {
+    use std::os::windows::process::CommandExt;
+    new_command(program).raw_arg(raw_args).status()
+}
+
 /// 分离启动子进程（标准流重定向到空设备，不等待退出、不阻塞调用线程）。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn spawn_detached(cmd: &mut Command) -> io::Result<()> {

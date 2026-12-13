@@ -576,24 +576,7 @@ pub(crate) const READER_FONT_PRESETS: [(&str, &str); 4] = [
 /// Windows 中文环境的字体族名会被 DirectWrite 本地化（“宋体/楷体/幼圆”），
 /// 因此英文族名与本地化族名都要列上。
 fn font_candidates(preset: &str) -> &'static [&'static str] {
-    #[cfg(target_os = "macos")]
-    {
-        match preset {
-            "serif" => &["Songti SC", "STSong", "SimSun", "宋体"],
-            "kai" => &["Kaiti SC", "STKaiti", "KaiTi", "楷体"],
-            "round" => &["Yuanti SC", "STYuanti", "YouYuan", "幼圆"],
-            _ => &[],
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        match preset {
-            "serif" => &["SimSun", "宋体", "NSimSun", "新宋体", "Songti SC"],
-            "kai" => &["KaiTi", "楷体", "STKaiti", "Kaiti SC"],
-            "round" => &["YouYuan", "幼圆", "Yuanti SC", "STYuanti"],
-            _ => &[],
-        }
-    }
+    crate::platform::caps::reader_font_candidates(preset)
 }
 
 static AVAILABLE_FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -2485,8 +2468,9 @@ impl AppView {
             .unwrap_or(false);
         let more_open = self.popup == Some(crate::PopupKind::ReaderMore);
         let share_open = self.popup == Some(crate::PopupKind::ReaderShare);
-        let mac = cfg!(target_os = "macos");
-        let k = if mac { "⌘" } else { "Ctrl+" };
+        let platform = crate::platform::caps();
+        let mac = platform.is_macos;
+        let k = platform.mod_key_prefix;
         let focus_tip = format!("专注阅读（{k}⇧F）");
         let origin_tip = format!("打开原文（{k}O）");
         let typo_tip = format!("排版与字号（{k}= / {k}-）");
@@ -5299,11 +5283,7 @@ impl AppView {
             feed,
             inspector,
         );
-        let controls = if cfg!(target_os = "macos") {
-            14.0
-        } else {
-            14.0 + crate::WINDOW_CONTROLS_W
-        };
+        let controls = crate::platform::caps::topbar_right_inset(14.0);
         let desired_x = (pane_w - controls - 90.0 - 236.0).max(16.0);
         let view = crate::overlay_pos::Rect::new(
             0.0,

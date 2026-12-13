@@ -26,13 +26,7 @@ use crate::{AppSpace, AppView, NavSel};
 const PICKER_W: f32 = 480.0;
 const ROW_H: f32 = 48.0;
 
-const CLI_MISSING_HINT: &str = if cfg!(target_os = "windows") {
-    "未检测到 quiet 命令。请确认已安装 Quiet 桌面版，并在 Quiet 设置里安装命令行工具后点「重新检测」。"
-} else if cfg!(target_os = "macos") {
-    "未检测到 quiet 命令。请在 Quiet「设置 → Agent」中安装命令行工具后点「重新检测」。"
-} else {
-    "未检测到 quiet 命令。请安装 Quiet CLI 并确保它在 PATH 中，然后点「重新检测」。"
-};
+const CLI_MISSING_HINT: &str = crate::platform::caps().quiet_cli_missing_hint;
 
 /// 选择器状态：库列表来自后台 `quiet folders --json`，只存本弹窗生命周期内。
 pub(crate) struct QuietRepoPicker {
