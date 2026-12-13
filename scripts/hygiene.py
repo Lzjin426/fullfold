@@ -7,7 +7,9 @@
   3. 不该进入公开仓库的内部目录与文件（含任意层级的 node_modules、.env*）；
   4. 超过 1 MB 的大文件（白名单除外）；
   5. AGENTS.md 与 CLAUDE.md 缺失或不同步；
-  6. 版本号不是合法 semver，或与发布 tag 不匹配。
+  6. 版本号不是合法 semver，或与发布 tag 不匹配；
+  7. 结构防膨胀棘轮（R1 文件行数上限 / R2 禁止裸 Command::new / R3 UI target_os 泄漏 /
+     R4 内嵌 #[cfg(test)] 膨胀 / R5 重复弹窗遮罩与多平台域名表）。
 
 用法：
   python3 scripts/hygiene.py              # 扫描工作区全部跟踪文件
@@ -32,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SELF_REL = "scripts/hygiene.py"
+RATCHET_REL = "scripts/hygiene_ratchet.json"
 MAX_FILE_BYTES = 1024 * 1024
 BIG_FILE_ALLOW = {
     "assets/icons/fullfold.icns",
@@ -866,7 +869,263 @@ def check_full_drag_overlay(text: str) -> list[tuple[int, str]]:
         )
     return problems
 
+# ---------------------------------------------------------------- 结构防膨胀棘轮（R1-R5）
+
+RAW_COMMAND_RE = re.compile(r"\bCommand\s*::\s*new\b|\bstd\s*::\s*process\s*::\s*Command\b")
+UI_TARGET_OS_RE = re.compile(
+    r"#\[\s*cfg\s*\([^\]]*(?:target_os|\bwindows\b)[^\]]*\)"
+    r"|\bcfg!\s*\([^)]*(?:target_os|\bwindows\b)[^)]*\)"
+)
+CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+MODAL_BACKDROP_RE = re.compile(r"\.absolute\(\)\s*\.inset_0\(\)\s*\.bg\(")
+PLATFORM_DOMAINS = (
+    "x.com",
+    "twitter.com",
+    "xiaohongshu.com",
+    "xhslink.com",
+    "bilibili.com",
+    "b23.tv",
+    "mp.weixin.qq.com",
+    "weibo.com",
+    "weibo.cn",
+    "unsplash.com",
+    "zhihu.com",
+    "douyin.com",
+    "youtube.com",
+    "youtu.be",
+)
+
+
+def load_ratchet(source: WorkTree | Index, report: Report) -> dict:
+    """从当前扫描源读取结构棘轮基线；缺失或损坏时记录门禁错误。"""
+    blob = source.blob(RATCHET_REL)
+    if blob is None:
+        report.add(RATCHET_REL, "结构棘轮基线文件缺失")
+        return {}
+    try:
+        data = json.loads(blob.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        report.add(RATCHET_REL, f"结构棘轮基线 JSON 解析失败：{exc}")
+        return {}
+    if not isinstance(data, dict):
+        report.add(RATCHET_REL, "结构棘轮基线顶层必须是 JSON 对象")
+        return {}
+    return data
+
+
+def _cfg_test_spans(masked: str) -> list[tuple[int, int]]:
+    """返回非重叠的 `#[cfg(test)]` 项起止字节偏移（使用已掩码文本防注释/字面量误报）。"""
+    spans: list[tuple[int, int]] = []
+    last_end = 0
+    n = len(masked)
+    for match in CFG_TEST_RE.finditer(masked):
+        if match.start() < last_end:
+            continue
+        i = match.end()
+        brace = -1
+        semi = -1
+        while i < n:
+            if masked[i] == "{":
+                brace = i
+                break
+            if masked[i] == ";":
+                semi = i
+                break
+            i += 1
+        if brace >= 0:
+            depth = 0
+            end = n
+            for j in range(brace, n):
+                if masked[j] == "{":
+                    depth += 1
+                elif masked[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = j + 1
+                        break
+            spans.append((match.start(), end))
+            last_end = end
+        elif semi >= 0:
+            end = semi + 1
+            spans.append((match.start(), end))
+            last_end = end
+    return spans
+
+
+def _strip_rust_comments(text: str) -> str:
+    """只剥离 Rust 注释，保留字符串字面量（供 R5 域名表识别使用）。"""
+    out = list(text)
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            i = j
+            continue
+        if c == "/" and nxt == "/":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+            continue
+        if c == "/" and nxt == "*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _strip_cfg_test_blocks(text: str) -> str:
+    """把源码中全部 `#[cfg(test)]` 块置空（保留换行），只保留生产代码。"""
+    masked = _mask_rust_literals(text)
+    spans = _cfg_test_spans(masked)
+    if not spans:
+        return text
+    out = list(text)
+    for start, end in spans:
+        for k in range(start, min(end, len(out))):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
+def check_file_line_budget(rel_path: str, text: str, ratchet: dict) -> list[str]:
+    """R1：crates/app/src/**/*.rs 新文件硬上限 <= 800 行，存量只准降不准涨。"""
+    if not (rel_path.startswith("crates/app/src/") and rel_path.endswith(".rs")):
+        return []
+    cfg = ratchet.get("file_line_budget", {})
+    default_max = int(cfg.get("default_max", 800))
+    overrides = cfg.get("overrides", {})
+    limit = int(overrides.get(rel_path, default_max))
+    lines = len(text.splitlines())
+    if lines > limit:
+        kind = "存量棘轮上限" if rel_path in overrides else "新文件硬上限"
+        return [
+            f"[R1] 文件行数超标：{lines} 行 > {kind} {limit} 行（请拆分模块，禁止继续膨胀）"
+        ]
+    return []
+
+
+def check_raw_command_new(rel_path: str, text: str, ratchet: dict) -> list[tuple[int, str]]:
+    """R2：禁止 crates/app/src/ 新增裸 Command::new / std::process::Command。"""
+    if not (rel_path.startswith("crates/app/src/") and rel_path.endswith(".rs")):
+        return []
+    cfg = ratchet.get("raw_command_new", {})
+    whitelist = set(cfg.get("whitelist", ["crates/app/src/platform/process.rs"]))
+    if rel_path in whitelist:
+        return []
+    overrides = cfg.get("overrides", {})
+    limit = int(overrides.get(rel_path, 0))
+    masked = _mask_rust_literals(text)
+    hits = list(RAW_COMMAND_RE.finditer(masked))
+    if len(hits) > limit:
+        line_no = _line_of(masked, hits[limit].start())
+        return [
+            (
+                line_no,
+                f"[R2] 禁止新增裸 Command::new / std::process::Command（当前 {len(hits)} 处 > 上限 {limit} 处；请统一走 platform::process / platform::shell）",
+            )
+        ]
+    return []
+
+
+def check_ui_target_os_leak(rel_path: str, text: str, ratchet: dict) -> list[tuple[int, str]]:
+    """R3：禁止 crates/app/src/ui/ 新增 target_os / windows 平台条件判断。"""
+    if not (rel_path.startswith("crates/app/src/ui/") and rel_path.endswith(".rs")):
+        return []
+    cfg = ratchet.get("ui_target_os_leak", {})
+    overrides = cfg.get("overrides", {})
+    limit = int(overrides.get(rel_path, 0))
+    masked = _mask_rust_literals(text)
+    hits = list(UI_TARGET_OS_RE.finditer(masked))
+    if len(hits) > limit:
+        line_no = _line_of(masked, hits[limit].start())
+        return [
+            (
+                line_no,
+                f"[R3] 禁止在 ui/ 新增平台条件分支 target_os/windows（当前 {len(hits)} 处 > 上限 {limit} 处；请下沉到 platform/ 或非 UI 模块）",
+            )
+        ]
+    return []
+
+
+def check_embedded_test_bloat(rel_path: str, text: str, ratchet: dict) -> list[str]:
+    """R4：crates/app/src/**/*.rs 内嵌 #[cfg(test)] 块新文件 <= 200 行，存量只准降不准涨。"""
+    if not (rel_path.startswith("crates/app/src/") and rel_path.endswith(".rs")):
+        return []
+    cfg = ratchet.get("embedded_test_bloat", {})
+    default_max = int(cfg.get("default_max", 200))
+    overrides = cfg.get("overrides", {})
+    limit = int(overrides.get(rel_path, default_max))
+    masked = _mask_rust_literals(text)
+    total_lines = 0
+    for start, end in _cfg_test_spans(masked):
+        start_line = _line_of(masked, start)
+        end_line = _line_of(masked, max(start, end - 1))
+        total_lines += end_line - start_line + 1
+    if total_lines > limit:
+        kind = "存量棘轮上限" if rel_path in overrides else "新文件硬上限"
+        return [
+            f"[R4] 内嵌 #[cfg(test)] 块行数超标：{total_lines} 行 > {kind} {limit} 行（重型测试请迁到 crates/app/tests/）"
+        ]
+    return []
+
+
+def check_duplicated_patterns(rel_path: str, text: str, ratchet: dict) -> list[str]:
+    """R5：拦截新增重复全屏弹窗遮罩与 app/src 内重复多平台域名表。"""
+    if not (rel_path.startswith("crates/app/src/") and rel_path.endswith(".rs")):
+        return []
+    problems: list[str] = []
+    cfg = ratchet.get("duplicated_patterns", {})
+
+    # R5a：重复全屏弹窗遮罩（.absolute().inset_0().bg(...)）
+    backdrop_cfg = cfg.get("modal_backdrop", {})
+    backdrop_limit = int(backdrop_cfg.get("overrides", {}).get(rel_path, 0))
+    masked = _mask_rust_literals(text)
+    backdrop_hits = list(MODAL_BACKDROP_RE.finditer(masked))
+    if len(backdrop_hits) > backdrop_limit:
+        problems.append(
+            f"[R5] 禁止新增重复全屏弹窗遮罩 .absolute().inset_0().bg(...)（当前 {len(backdrop_hits)} 处 > 上限 {backdrop_limit} 处）"
+        )
+
+    # R5b：重复多平台域名表（非测试代码中命中 >= N 个不同平台域名）
+    domain_cfg = cfg.get("platform_domain_table", {})
+    min_domains = int(domain_cfg.get("min_distinct_domains", 3))
+    domain_limit = int(domain_cfg.get("overrides", {}).get(rel_path, 0))
+    prod_code = _strip_rust_comments(_strip_cfg_test_blocks(text))
+    matched_domains = [
+        d
+        for d in PLATFORM_DOMAINS
+        if f'"{d}"' in prod_code or f".{d}" in prod_code or f"/{d}" in prod_code
+    ]
+    has_table = 1 if len(matched_domains) >= min_domains else 0
+    if has_table > domain_limit:
+        sample = ", ".join(matched_domains[:5])
+        problems.append(
+            f"[R5] 禁止在 app/src 新增重复多平台域名表（命中 {len(matched_domains)} 个域名：{sample}；请复用单一真相源）"
+        )
+
+    return problems
+
+
 def scan(source: WorkTree | Index, report: Report) -> int:
+    ratchet = load_ratchet(source, report)
     for rel_path in source.files:
         report.extend(rel_path, check_forbidden_path(rel_path))
 
@@ -897,6 +1156,14 @@ def scan(source: WorkTree | Index, report: Report) -> int:
             )
             for line_no, problem in rounding:
                 report.add(f"{rel_path}:{line_no}", problem)
+            if ratchet:
+                report.extend(rel_path, check_file_line_budget(rel_path, text, ratchet))
+                for line_no, problem in check_raw_command_new(rel_path, text, ratchet):
+                    report.add(f"{rel_path}:{line_no}", problem)
+                for line_no, problem in check_ui_target_os_leak(rel_path, text, ratchet):
+                    report.add(f"{rel_path}:{line_no}", problem)
+                report.extend(rel_path, check_embedded_test_bloat(rel_path, text, ratchet))
+                report.extend(rel_path, check_duplicated_patterns(rel_path, text, ratchet))
 
     # 文档同步：两份都必须存在且逐字节一致。
     agents = source.blob("AGENTS.md")
@@ -1409,6 +1676,225 @@ box_el = box_el.children(img(p));
     expect(
         "大文件阈值",
         (2 * 1024 * 1024 > MAX_FILE_BYTES) and not (100 * 1024 > MAX_FILE_BYTES),
+    )
+
+    # ---- R1-R5 结构防膨胀棘轮正反自测 ----
+    mock_ratchet = {
+        "file_line_budget": {
+            "default_max": 800,
+            "overrides": {"crates/app/src/legacy.rs": 950},
+        },
+        "raw_command_new": {
+            "whitelist": ["crates/app/src/platform/process.rs"],
+            "overrides": {"crates/app/src/legacy.rs": 1},
+        },
+        "ui_target_os_leak": {
+            "overrides": {"crates/app/src/ui/legacy_ui.rs": 1},
+        },
+        "embedded_test_bloat": {
+            "default_max": 200,
+            "overrides": {"crates/app/src/legacy.rs": 260},
+        },
+        "duplicated_patterns": {
+            "modal_backdrop": {
+                "overrides": {"crates/app/src/ui/legacy_ui.rs": 1},
+            },
+            "platform_domain_table": {
+                "min_distinct_domains": 3,
+                "overrides": {"crates/app/src/lib.rs": 1},
+            },
+        },
+    }
+
+    # R1: 文件行数上限 + 棘轮
+    expect(
+        "R1 新文件 800 行放行",
+        not check_file_line_budget("crates/app/src/fresh.rs", "fn a() {}\n" * 800, mock_ratchet),
+    )
+    expect(
+        "R1 新文件 801 行拦截",
+        bool(check_file_line_budget("crates/app/src/fresh.rs", "fn a() {}\n" * 801, mock_ratchet)),
+    )
+    expect(
+        "R1 存量文件持平棘轮放行",
+        not check_file_line_budget("crates/app/src/legacy.rs", "fn a() {}\n" * 950, mock_ratchet),
+    )
+    expect(
+        "R1 存量文件突破棘轮拦截",
+        bool(check_file_line_budget("crates/app/src/legacy.rs", "fn a() {}\n" * 951, mock_ratchet)),
+    )
+
+    # R2: 禁止裸 Command::new / std::process::Command
+    expect(
+        "R2 裸 Command::new 拦截",
+        bool(check_raw_command_new("crates/app/src/foo.rs", 'fn f() { Command::new("ls"); }', mock_ratchet)),
+    )
+    expect(
+        "R2 std::process::Command 拦截",
+        bool(check_raw_command_new("crates/app/src/foo.rs", "use std::process::Command;", mock_ratchet)),
+    )
+    expect(
+        "R2 platform/process.rs 白名单放行",
+        not check_raw_command_new(
+            "crates/app/src/platform/process.rs",
+            'use std::process::Command;\nfn f() { Command::new("ls"); }',
+            mock_ratchet,
+        ),
+    )
+    expect(
+        "R2 注释与字符串里的 Command::new 不误报",
+        not check_raw_command_new(
+            "crates/app/src/foo.rs",
+            '// Command::new("ls")\nlet s = "std::process::Command::new";\n',
+            mock_ratchet,
+        ),
+    )
+    expect(
+        "R2 存量棘轮持平放行、新增拦截",
+        not check_raw_command_new("crates/app/src/legacy.rs", 'Command::new("a");', mock_ratchet)
+        and bool(
+            check_raw_command_new(
+                "crates/app/src/legacy.rs",
+                'Command::new("a"); Command::new("b");',
+                mock_ratchet,
+            )
+        ),
+    )
+
+    # R3: ui/ 禁止新增 target_os / windows
+    expect(
+        "R3 ui/ 新增 #[cfg(target_os)] 拦截",
+        bool(
+            check_ui_target_os_leak(
+                "crates/app/src/ui/new_panel.rs",
+                '#[cfg(target_os = "macos")] fn f() {}',
+                mock_ratchet,
+            )
+        ),
+    )
+    expect(
+        "R3 ui/ 新增 cfg!(windows) 拦截",
+        bool(
+            check_ui_target_os_leak(
+                "crates/app/src/ui/new_panel.rs",
+                "let w = cfg!(windows);",
+                mock_ratchet,
+            )
+        ),
+    )
+    expect(
+        "R3 非 ui/ 模块放行",
+        not check_ui_target_os_leak(
+            "crates/app/src/platform/shell.rs",
+            '#[cfg(target_os = "macos")] fn f() {}',
+            mock_ratchet,
+        ),
+    )
+    expect(
+        "R3 注释与字符串里的 target_os 不误报",
+        not check_ui_target_os_leak(
+            "crates/app/src/ui/new_panel.rs",
+            '// #[cfg(target_os = "macos")] cfg!(windows)\nlet s = "cfg!(target_os = \\"macos\\")";\n',
+            mock_ratchet,
+        ),
+    )
+    expect(
+        "R3 ui/ 存量棘轮持平放行、新增拦截",
+        not check_ui_target_os_leak(
+            "crates/app/src/ui/legacy_ui.rs",
+            'let m = cfg!(target_os = "macos");',
+            mock_ratchet,
+        )
+        and bool(
+            check_ui_target_os_leak(
+                "crates/app/src/ui/legacy_ui.rs",
+                'let m = cfg!(target_os = "macos"); let w = cfg!(windows);',
+                mock_ratchet,
+            )
+        ),
+    )
+
+    # R4: 内嵌 #[cfg(test)] 膨胀
+    small_test = "fn prod() {}\n#[cfg(test)]\nmod tests {\n" + "    // line\n" * 100 + "}\n"
+    bloated_test = "fn prod() {}\n#[cfg(test)]\nmod tests {\n" + "    // line\n" * 205 + "}\n"
+    comment_test = '// #[cfg(test)] mod fake {\n' + '// x\n' * 250 + '// }\n'
+    nested_test = (
+        "#[cfg(test)]\nmod tests {\n    #[cfg(test)]\n    fn helper() {\n"
+        + "        let _ = 1;\n" * 120
+        + "    }\n}\n"
+    )
+    expect(
+        "R4 内嵌测试 <= 200 行放行",
+        not check_embedded_test_bloat("crates/app/src/fresh.rs", small_test, mock_ratchet),
+    )
+    expect(
+        "R4 内嵌测试 > 200 行拦截",
+        bool(check_embedded_test_bloat("crates/app/src/fresh.rs", bloated_test, mock_ratchet)),
+    )
+    expect(
+        "R4 注释里的 #[cfg(test)] 不误报",
+        not check_embedded_test_bloat("crates/app/src/fresh.rs", comment_test, mock_ratchet),
+    )
+    expect(
+        "R4 嵌套 #[cfg(test)] 不重复计数",
+        not check_embedded_test_bloat("crates/app/src/fresh.rs", nested_test, mock_ratchet),
+    )
+    expect(
+        "R4 存量内嵌测试持平棘轮放行、突破拦截",
+        not check_embedded_test_bloat("crates/app/src/legacy.rs", bloated_test, mock_ratchet)
+        and bool(
+            check_embedded_test_bloat(
+                "crates/app/src/legacy.rs",
+                "#[cfg(test)]\nmod tests {\n" + "    let _ = 1;\n" * 265 + "}\n",
+                mock_ratchet,
+            )
+        ),
+    )
+
+    # R5: 重复全屏弹窗遮罩与多平台域名表
+    backdrop_src = "div().absolute().inset_0().bg(hsla(0., 0., 0.04, 0.48));\n"
+    expect(
+        "R5a 新文件重复全屏遮罩拦截",
+        bool(check_duplicated_patterns("crates/app/src/ui/new_modal.rs", backdrop_src, mock_ratchet)),
+    )
+    expect(
+        "R5a 注释与字符串里的遮罩不误报",
+        not check_duplicated_patterns(
+            "crates/app/src/ui/new_modal.rs",
+            '// div().absolute().inset_0().bg(hsla(0., 0., 0., 0.5))\nlet s = ".absolute().inset_0().bg(";\n',
+            mock_ratchet,
+        ),
+    )
+    expect(
+        "R5a 存量遮罩持平放行、新增拦截",
+        not check_duplicated_patterns("crates/app/src/ui/legacy_ui.rs", backdrop_src, mock_ratchet)
+        and bool(
+            check_duplicated_patterns(
+                "crates/app/src/ui/legacy_ui.rs",
+                backdrop_src * 2,
+                mock_ratchet,
+            )
+        ),
+    )
+    domain_table_src = 'match host { "x.com" => "X", "xiaohongshu.com" => "小红书", "bilibili.com" => "B站", _ => "" }\n'
+    domain_in_test_only = (
+        "fn ok() {}\n#[cfg(test)]\nmod tests {\n"
+        '    const A: &str = "https://x.com/1";\n'
+        '    const B: &str = "https://xiaohongshu.com/2";\n'
+        '    const C: &str = "https://bilibili.com/3";\n'
+        "}\n"
+    )
+    expect(
+        "R5b 新文件重复多平台域名表拦截",
+        bool(check_duplicated_patterns("crates/app/src/other.rs", domain_table_src, mock_ratchet)),
+    )
+    expect(
+        "R5b 存量唯一域名表 lib.rs 放行",
+        not check_duplicated_patterns("crates/app/src/lib.rs", domain_table_src, mock_ratchet),
+    )
+    expect(
+        "R5b 仅出现在 #[cfg(test)] 里的多平台 URL 不误报",
+        not check_duplicated_patterns("crates/app/src/other.rs", domain_in_test_only, mock_ratchet),
     )
 
     failed = [name for name, ok, _ in cases if not ok]
