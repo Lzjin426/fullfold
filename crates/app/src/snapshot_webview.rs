@@ -1232,6 +1232,9 @@ mod platform {
         ) -> Result<(), String> {
             Ok(())
         }
+        pub(crate) fn set_corner_radius(&self, _radius: Option<u32>) -> Result<(), String> {
+            Ok(())
+        }
         pub(crate) fn set_visible(&self, _visible: bool) -> Result<(), String> {
             Ok(())
         }

@@ -7,7 +7,7 @@
 
 核对范围：
   1. `Cargo.toml` 的 `workspace.package.version`（唯一版本来源）；
-  2. `Cargo.lock` 里四个工作区包与来源一致（`--set` 会重新生成 lock）；
+  2. `Cargo.lock` 里全部工作区包（与根 `Cargo.toml` 的 `[workspace] members` 逐一对齐）与来源一致（`--set` 会重新生成 lock）；
   3. Windows 安装器 `packaging/windows/fullfold.iss` 的 AppVersion / AppTag 默认值，
      以及 `.github/workflows/release.yml` 手动触发的默认 tag；
   4. `README.md` / `README.zh-CN.md` 滚动式更新记录：最新一节与版本一致，
@@ -53,6 +53,14 @@ REGISTRY_PATH = "release/version-assets.json"
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 CARGO_SECTION_RE = re.compile(
     r"^\[workspace\.package\][^\[]*?^version\s*=\s*\"([^\"]+)\"",
+    re.MULTILINE | re.DOTALL,
+)
+WORKSPACE_MEMBERS_RE = re.compile(
+    r"^\[workspace\][^\[]*?^members\s*=\s*\[([^\]]*)\]",
+    re.MULTILINE | re.DOTALL,
+)
+PACKAGE_NAME_RE = re.compile(
+    r"^\[package\][^\[]*?^name\s*=\s*\"([^\"]+)\"",
     re.MULTILINE | re.DOTALL,
 )
 VERSION_ITEM_RE = re.compile(r"^- \*\*(\d+\.\d+\.\d+)\*\*")
@@ -246,6 +254,50 @@ def lock_block_problem(text: str, crate: str, expected: str) -> str | None:
     return None
 
 
+def workspace_member_paths(cargo_text: str) -> list[str]:
+    match = WORKSPACE_MEMBERS_RE.search(cargo_text)
+    if not match:
+        return []
+    return re.findall(r'"([^"]+)"', match.group(1))
+
+
+def package_name(member_toml: str) -> str | None:
+    match = PACKAGE_NAME_RE.search(member_toml)
+    return match.group(1) if match else None
+
+
+def check_workspace_crates_alignment(
+    root: Path, cargo_text: str, registered: list[str]
+) -> list[str]:
+    """核对 release/version-assets.json 的 workspace_crates 与 Cargo.toml members 完全对齐。"""
+    problems: list[str] = []
+    discovered: list[str] = []
+    for rel_dir in workspace_member_paths(cargo_text):
+        manifest = root / rel_dir / "Cargo.toml"
+        try:
+            name = package_name(read_text(manifest))
+        except OSError as error:
+            problems.append(f"{rel_dir}/Cargo.toml：读取失败（{error}）")
+            continue
+        if not name:
+            problems.append(f"{rel_dir}/Cargo.toml：找不到 [package] name")
+            continue
+        discovered.append(name)
+    reg_set = set(registered)
+    disc_set = set(discovered)
+    missing = sorted(disc_set - reg_set)
+    extra = sorted(reg_set - disc_set)
+    if missing:
+        problems.append(
+            f"{REGISTRY_PATH}：workspace_crates 遗漏工作区包 {', '.join(missing)}"
+        )
+    if extra:
+        problems.append(
+            f"{REGISTRY_PATH}：workspace_crates 包含不存在的工作区包 {', '.join(extra)}"
+        )
+    return problems
+
+
 # ---------------------------------------------------------------- whats_new
 
 
@@ -353,7 +405,8 @@ def run_check(root: Path) -> int:
     print(f"▶ 版本资产登记表：{REGISTRY_PATH}")
     try:
         registry = load_registry(root)
-        expected = app_version(read_text(root / "Cargo.toml"))
+        cargo_text = read_text(root / "Cargo.toml")
+        expected = app_version(cargo_text)
     except (RegistryError, OSError) as error:
         print(f"✗ {error}", file=sys.stderr)
         return 2
@@ -362,6 +415,9 @@ def run_check(root: Path) -> int:
         return 1
 
     problems: list[str] = []
+    problems.extend(
+        check_workspace_crates_alignment(root, cargo_text, registry["workspace_crates"])
+    )
 
     try:
         lock_text = read_text(root / "Cargo.lock")
@@ -704,11 +760,22 @@ def self_test() -> int:
 
     lock = (
         '[[package]]\nname = "fullfold-app"\nversion = "0.0.5"\n\n'
-        '[[package]]\nname = "fullfold-core"\nversion = "0.0.5"\n'
+        '[[package]]\nname = "fullfold-core"\nversion = "0.0.5"\n\n'
+        '[[package]]\nname = "fullfold-web"\nversion = "0.0.5"\n'
     )
     expect("lock 命中版本", lock_block_problem(lock, "fullfold-app", "0.0.5") is None)
+    expect("lock 命中 fullfold-web", lock_block_problem(lock, "fullfold-web", "0.0.5") is None)
     expect("lock 版本漂移报红", lock_block_problem(lock, "fullfold-core", "0.0.6") is not None)
     expect("lock 缺条目报红", lock_block_problem(lock, "fullfold-cli", "0.0.5") is not None)
+    sample_ws = '[workspace]\nmembers = ["crates/core", "crates/web"]\n'
+    expect(
+        "workspace members 解析",
+        workspace_member_paths(sample_ws) == ["crates/core", "crates/web"],
+    )
+    expect(
+        "package name 解析",
+        package_name('[package]\nname = "fullfold-web"\nversion.workspace = true\n') == "fullfold-web",
+    )
 
     web = 'href="https://github.com/o/r/releases/download/v0.0.5/Fullfold-v0.0.5-macos.dmg"'
     expect("官网直链版本一致", link_asset_problems("w", web, "0.0.5") == [])
