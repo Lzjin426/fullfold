@@ -801,7 +801,8 @@ body.is-resizing .demo-frame {
 }
 
 @media (max-width: 959px) {
-  .demo-toggle-btn { display: none; }
+  .demo-toggle-btn,
+  .demo-open-link { display: none; }
 }
 
 .stage-note {
@@ -1814,7 +1815,7 @@ dialog.modal.is-open::backdrop {
   .hero h1 { font-size: 32px; line-height: 1.22; }
   .platform-dock { width: 100%; }
   .dl-btn { flex: 1 1 104px; min-width: 104px; padding: 0 14px; height: 42px; }
-  .stage-bar { flex-direction: column; align-items: flex-start; }
+  .stage-bar { justify-content: center; margin-top: 16px; }
   .section { margin-top: 76px; }
   .bento-card { padding: 18px; }
   .bc-head { flex-direction: column; }
@@ -1823,6 +1824,9 @@ dialog.modal.is-open::backdrop {
   .bp-stat { padding-left: 0; border-left: 0; }
   .fc-tabs { grid-template-columns: repeat(2, 1fr); }
   .ftab { border-bottom: 1px solid var(--border); }
+  .fc-preview { padding: 18px; }
+  .code-box { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .eco-item code { font-size: 11.5px; }
   .img-file-view { flex-direction: column; align-items: flex-start; }
   .img-file-view img { width: 100%; height: 160px; }
   .closing-sec { margin-top: 76px; margin-bottom: 56px; }

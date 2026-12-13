@@ -18,20 +18,29 @@
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2100);
   }
 
-  /* 1. 浅/深双模式切换 */
+  /* 1. 浅/深双模式切换（同步切换静态截图浅/深版本与在线试玩主题） */
   let reloadLiveDemoForTheme = null;
+  function syncHeroSlidesTheme() {
+    const dark = root.dataset.theme === 'dark';
+    document.querySelectorAll('.window-slide[data-light][data-dark]').forEach(img => {
+      const next = dark ? img.dataset.dark : img.dataset.light;
+      if (next && img.getAttribute('src') !== next) img.setAttribute('src', next);
+    });
+  }
   function setTheme(theme, persist) {
     if (theme === 'dark') {
       root.dataset.theme = 'dark';
     } else {
       delete root.dataset.theme;
     }
+    syncHeroSlidesTheme();
     if (themeToggle) themeToggle.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
     if (persist) {
       try { localStorage.setItem('fullfold-theme', theme); } catch {}
     }
     if (typeof reloadLiveDemoForTheme === 'function') reloadLiveDemoForTheme();
   }
+  syncHeroSlidesTheme();
   if (themeToggle) {
     themeToggle.setAttribute('aria-pressed', root.dataset.theme === 'dark' ? 'true' : 'false');
     themeToggle.addEventListener('click', () => {
