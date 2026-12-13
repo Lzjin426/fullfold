@@ -10,6 +10,8 @@ pub(crate) struct SelectionSummary {
     pub total: usize,
     pub images: usize,
     pub articles: usize,
+    /// 视频条目：走专用「下载/播放」菜单，不带图片导出项。
+    pub videos: usize,
 }
 
 /// 右键菜单的语义条目；渲染层负责换成图标、快捷键与点击行为。
@@ -34,15 +36,18 @@ pub(crate) enum MenuEntry {
     DeleteFolder,
     DeleteTag,
     EmptyTrash,
+    /// 下载/重新下载视频本体。
+    DownloadVideo,
+    /// 用系统播放器打开已下载的视频。
+    OpenSystemPlayer,
 }
 
-/// 打开类菜单项文案：文章打开阅读、图片预览。
+/// 打开类菜单项文案：文章打开阅读、图片预览、视频进播放面板。
 pub(crate) fn open_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Article => "打开阅读",
         ItemKind::Image => "预览大图",
-        // 历史视频条目不会出现在列表中，仅为枚举穷举保留。
-        ItemKind::Video => "打开",
+        ItemKind::Video => "打开视频",
     }
 }
 
@@ -104,10 +109,38 @@ pub(crate) fn item_menu_plan(
     sel: &SelectionSummary,
     primary: Option<ItemKind>,
     primary_url: Option<&str>,
+    primary_video_ready: bool,
     in_trash: bool,
     has_folders: bool,
 ) -> Vec<Vec<MenuEntry>> {
     let single = sel.total == 1;
+
+    // 视频条目专用菜单：下载 / 系统播放器 / 原网页 / 复制链接，绝不出现图片类导出。
+    if single && primary == Some(ItemKind::Video) {
+        let mut open = vec![MenuEntry::Open(ItemKind::Video), MenuEntry::DownloadVideo];
+        if primary_video_ready {
+            open.push(MenuEntry::OpenSystemPlayer);
+        }
+        if primary_url.is_some() {
+            open.push(MenuEntry::OpenUrl);
+        }
+        let mut copy = Vec::new();
+        if primary_url.is_some() {
+            copy.push(MenuEntry::CopyUrl);
+        }
+        let mut organize = Vec::new();
+        if in_trash {
+            organize.push(MenuEntry::Restore);
+        } else if has_folders {
+            organize.push(MenuEntry::FolderPicker(folder_picker_label(sel.total)));
+        }
+        let danger = if in_trash {
+            vec![MenuEntry::Purge]
+        } else {
+            vec![MenuEntry::Trash(trash_label(sel.total))]
+        };
+        return vec![open, copy, organize, danger];
+    }
 
     // ① 打开 → ② 跳回原网页 → ③ 导出 / 分享
     let mut open = Vec::new();

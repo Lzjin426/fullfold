@@ -381,6 +381,8 @@ pub(crate) struct VideoDlUi {
     pub phase: &'static str,
     /// 用户已点取消，等待后台确认。
     pub cancelling: bool,
+    /// 本次下载取用了哪个平台的登录态；结束后据此清空会话。
+    pub session_platform: Option<String>,
 }
 
 impl VideoDlUi {
@@ -399,4 +401,8 @@ pub(crate) struct VideoEngineInstallUi {
     pub stage: &'static str,
     pub downloaded: u64,
     pub total: Option<u64>,
+    /// 与后台安装共享的取消旗标。
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// 用户已点取消，等待后台确认。
+    pub cancelling: bool,
 }

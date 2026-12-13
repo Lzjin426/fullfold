@@ -72,7 +72,8 @@ pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
     use fullfold_core::video::VideoError as E;
     match error {
         E::EngineMissing(_) => {
-            "视频下载引擎未安装或不可用：到设置 → 连接安装 yt-dlp 与 ffmpeg 后重试。".to_string()
+            "视频引擎未安装：到 设置 → 连接 → 视频下载引擎 一键安装，或从本地文件导入后重试。"
+                .to_string()
         }
         E::LoginRequired(_) => {
             "该视频需要登录或会员权限：在浏览器登录后重新「存视频」并重试。".to_string()
@@ -82,11 +83,34 @@ pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
         E::Unsupported(_) => {
             "这个链接暂不支持下载：可能是直播、已删除或不支持的站点。".to_string()
         }
-        E::Network(_) => "网络中断或站点无响应：检查网络后重试。".to_string(),
+        E::Network(_) => {
+            "网络中断或站点无响应：检查网络（或代理设置）后重试。".to_string()
+        }
         E::Cancelled => "已取消下载".to_string(),
         E::Other(message) if starts_with_cjk(message) => message.clone(),
         // 未识别的 yt-dlp 英文原始报错（snippet）只进日志，界面给通用人话。
         E::Other(_) => "下载失败：未识别的错误，可重试；若持续失败请查看日志。".to_string(),
+    }
+}
+
+/// 引擎安装/导入失败的文案：同样禁止透出英文 stderr、SHA-256 与 ffprobe 等黑话。
+pub fn engine_error_text(error: &fullfold_core::video::VideoError) -> String {
+    use fullfold_core::video::VideoError as E;
+    match error {
+        E::Cancelled => "已取消安装".to_string(),
+        E::EngineMissing(_) => {
+            "当前平台暂不提供这个引擎的下载源：可以改用「从本地文件导入」。".to_string()
+        }
+        E::Network(_) => {
+            "网络中断或下载源不可达：已尝试国内镜像；检查网络/代理后可点「重试」。".to_string()
+        }
+        E::Other(message) if starts_with_cjk(message) => message.clone(),
+        E::LoginRequired(_) | E::DrmProtected(_) | E::RegionBlocked(_) | E::Unsupported(_) => {
+            "安装没能完成：可以点「重试」，或改用「从本地文件导入」。".to_string()
+        }
+        E::Other(_) => {
+            "安装没能完成：可以点「重试」，或改用「从本地文件导入」。".to_string()
+        }
     }
 }
 

@@ -197,12 +197,29 @@ pub enum Job {
         id: ItemId,
         cancel: Arc<AtomicBool>,
         cookie: Option<String>,
+        /// 已下载时也重新抓取（「重新下载视频」）。
+        force: bool,
     },
     /// 检测视频引擎（yt-dlp / ffmpeg）安装状态；进入设置页时触发一次。
     VideoEnginesStatus,
     /// 安装一个视频引擎（显式同意体积后触发，后台线程执行）。
     VideoEnginesInstall {
         tool: fullfold_core::video::EngineTool,
+        /// 取消标志：置 true 后下载尽快中止，界面显示「取消中」。
+        cancel: Arc<AtomicBool>,
+    },
+    /// 从本地文件导入一个视频引擎（断网 / 无梯子兜底）。
+    VideoEngineImport {
+        tool: fullfold_core::video::EngineTool,
+        path: PathBuf,
+    },
+    /// 网络代理连通性测试（设置页「测试连接」按钮）。
+    ProxyTest {
+        config: fullfold_core::net::ProxyConfig,
+    },
+    /// 扩展「在 Fullfold 中打开」：按条目 ID 定位并选中。
+    OpenItemFromBridge {
+        id: ItemId,
     },
     /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
     BodyBackfill,
@@ -220,10 +237,14 @@ pub struct ReaderVideoState {
 #[derive(Debug, Clone)]
 pub struct VideoEngineRow {
     pub tool: fullfold_core::video::EngineTool,
-    /// 是否已安装且校验标记一致。
+    /// 是否已安装且校验标记一致（应用管理或本地导入都算）。
     pub installed: bool,
+    /// 安装来源；未安装为 `None`。
+    pub kind: Option<fullfold_core::video::InstalledKind>,
     /// 已安装的可执行文件路径。
     pub path: Option<PathBuf>,
+    /// 本机 PATH 里找到的同名引擎（可直接复用，未安装时兜底）。
+    pub system_path: Option<PathBuf>,
     /// 安装包版本。
     pub version: Option<String>,
     /// 安装包体积（字节）；清单未记录时为 `None`。
@@ -383,6 +404,15 @@ pub enum Msg {
     VideoIntakeDone {
         result: std::result::Result<VideoIntakeNotice, String>,
     },
+    /// 视频秒存失败（含桥「存视频」）：桌面端给持久通知，绝不只写日志。
+    VideoIntakeFailed {
+        title: String,
+        reason: String,
+    },
+    /// 视频引擎未安装：给带「一键去安装」的持久通知。
+    VideoEngineRequired {
+        message: String,
+    },
     /// 视频下载进度；`phase` 为 `download` / `remux`。
     VideoDownloadProgress {
         id: ItemId,
@@ -410,6 +440,19 @@ pub enum Msg {
     VideoEngineInstalled {
         tool: fullfold_core::video::EngineTool,
         result: std::result::Result<PathBuf, String>,
+    },
+    /// 视频引擎本地导入结束。
+    VideoEngineImported {
+        tool: fullfold_core::video::EngineTool,
+        result: std::result::Result<PathBuf, String>,
+    },
+    /// 网络代理连通性测试结果（中文人话）。
+    ProxyTestResult {
+        result: std::result::Result<String, String>,
+    },
+    /// 扩展请求「在 Fullfold 中打开」某条目。
+    BridgeOpenItem {
+        id: ItemId,
     },
     Notice(String),
     Rescanned(std::result::Result<(), String>),

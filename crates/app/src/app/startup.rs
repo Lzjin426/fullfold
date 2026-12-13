@@ -334,6 +334,7 @@ impl AppView {
             conn_quiet_open: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
+            proxy_input: None,
             subscriptions: Vec::new(),
             settings,
             viewport_w: 1280.0,

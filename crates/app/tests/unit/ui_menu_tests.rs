@@ -6,6 +6,7 @@ fn summary(total: usize, images: usize, articles: usize) -> SelectionSummary {
         total,
         images,
         articles,
+        videos: 0,
     }
 }
 
@@ -31,6 +32,8 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             MenuEntry::DeleteFolder => "删除文件夹…".into(),
             MenuEntry::DeleteTag => "删除标签…".into(),
             MenuEntry::EmptyTrash => "清空回收站…".into(),
+            MenuEntry::DownloadVideo => "下载视频".into(),
+            MenuEntry::OpenSystemPlayer => "用系统播放器打开".into(),
         })
         .collect()
 }
@@ -57,8 +60,8 @@ fn folder_list_is_flat_until_five_rows_then_fixed_134() {
 #[::core::prelude::v1::test]
 fn mixed_multi_select_menu_is_independent_of_primary_card() {
     let sel = summary(3, 2, 1);
-    let primary_article = item_menu_plan(&sel, Some(ItemKind::Article), None, false, true);
-    let primary_image = item_menu_plan(&sel, Some(ItemKind::Image), None, false, true);
+    let primary_article = item_menu_plan(&sel, Some(ItemKind::Article), None, false, false, true);
+    let primary_image = item_menu_plan(&sel, Some(ItemKind::Image), None, false, false, true);
     assert_eq!(
         primary_article, primary_image,
         "右键落在文章或图片上，菜单项必须完全一致"
@@ -101,6 +104,7 @@ fn item_menu_follows_frozen_section_order() {
         Some(ItemKind::Image),
         Some("https://example.com/a"),
         false,
+        false,
         true,
     );
     assert_eq!(
@@ -122,6 +126,55 @@ fn item_menu_follows_frozen_section_order() {
 }
 
 #[::core::prelude::v1::test]
+fn video_item_menu_has_download_play_and_link_without_image_export() {
+    let sel = SelectionSummary {
+        total: 1,
+        images: 0,
+        articles: 0,
+        videos: 1,
+    };
+    let plan = item_menu_plan(
+        &sel,
+        Some(ItemKind::Video),
+        Some("https://x.com/u/status/1"),
+        true,
+        false,
+        true,
+    );
+    let text = labels(&plan);
+    assert_eq!(
+        text,
+        vec![
+            "打开视频",
+            "下载视频",
+            "用系统播放器打开",
+            "跳回原网页",
+            "复制原网页链接",
+            "归入文件夹",
+            "移入回收站",
+        ],
+        "视频菜单必须是下载/播放/原网页/链接，绝不出现复制原图或导出原图"
+    );
+    for banned in ["复制原图", "导出原图…", "导出到 Quiet…"] {
+        assert!(!text.iter().any(|label| label == banned), "不得出现：{banned}");
+    }
+
+    // 未下载的视频不给「用系统播放器打开」（没有文件可放）。
+    let not_ready = item_menu_plan(
+        &sel,
+        Some(ItemKind::Video),
+        Some("https://x.com/u/status/1"),
+        false,
+        false,
+        false,
+    );
+    let text = labels(&not_ready);
+    assert!(!text.contains(&"用系统播放器打开".to_string()), "{text:?}");
+    assert!(text.contains(&"打开视频".to_string()));
+    assert!(text.contains(&"复制原网页链接".to_string()));
+}
+
+#[::core::prelude::v1::test]
 fn folder_menu_offers_color_picker_before_delete() {
     let root = folder_menu_plan(false);
     assert_eq!(root.len(), 3, "整理 / 颜色 / 删除三块");
@@ -139,6 +192,7 @@ fn danger_actions_are_last_in_every_menu() {
         None,
         false,
         false,
+        false,
     );
     assert_eq!(
         item.last().unwrap(),
@@ -148,6 +202,7 @@ fn danger_actions_are_last_in_every_menu() {
         &summary(1, 1, 0),
         Some(ItemKind::Image),
         None,
+        false,
         true,
         false,
     );
@@ -169,6 +224,7 @@ fn empty_organize_block_does_not_draw_an_extra_separator() {
         &summary(1, 1, 0),
         Some(ItemKind::Image),
         None,
+        false,
         false,
         false,
     );

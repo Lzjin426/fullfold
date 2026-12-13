@@ -76,9 +76,10 @@ pub(crate) fn supported() -> bool {
     cfg!(any(target_os = "windows", target_os = "macos"))
 }
 
-/// 视频播放是否走内嵌 WebView2：只有 Windows；macOS 预留 AVPlayer 宿主（桩）。
+/// 视频播放是否走内嵌 WebView：Windows WebView2 与 macOS WKWebView 均已打通
+/// （本地协议支持 206 Range 流式播放）；Linux 走系统播放器兜底。
 pub(crate) fn video_webview_supported() -> bool {
-    cfg!(target_os = "windows")
+    cfg!(any(target_os = "windows", target_os = "macos"))
 }
 
 /// 视频播放框的圆角（逻辑像素，与阅读区播放容器的 `.rounded()` 同源）。

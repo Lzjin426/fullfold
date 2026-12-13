@@ -455,7 +455,17 @@ impl AppView {
                         self.collection.space_hold_opened_at.is_some(),
                     )
                 {
-                    self.open_quicklook_from_gallery(ix, window, cx);
+                    // 视频没有图片灯箱：Space 直接进阅读栏/播放器。
+                    if self
+                        .collection
+                        .items
+                        .get(ix)
+                        .is_some_and(|item| item.kind == crate::api::ItemKind::Video)
+                    {
+                        self.open_any(ix, window, cx);
+                    } else {
+                        self.open_quicklook_from_gallery(ix, window, cx);
+                    }
                     cx.notify();
                 }
             }
@@ -513,9 +523,9 @@ impl AppView {
                     // Quiet 图库是只读浏览视图：Enter 不打开图库条目，也不产生隐藏选中。
                 } else if self.space == AppSpace::Gallery {
                     if let Some(ix) = self.gallery_target_index() {
-                        self.open_detail(ix, cx);
+                        self.open_gallery_item(ix, window, cx);
                     } else if !self.collection.items.is_empty() {
-                        self.open_detail(0, cx);
+                        self.open_gallery_item(0, window, cx);
                     }
                 } else if let Some(ix) = self
                     .collection.selection

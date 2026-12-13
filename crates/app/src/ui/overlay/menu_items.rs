@@ -16,8 +16,7 @@ impl AppView {
             match it.kind {
                 ItemKind::Image => sel.images += 1,
                 ItemKind::Article => sel.articles += 1,
-                // 历史视频条目不会出现在列表中。
-                ItemKind::Video => {}
+                ItemKind::Video => sel.videos += 1,
             }
         }
         sel
@@ -46,10 +45,14 @@ impl AppView {
             primary.as_ref().and_then(|i| i.source_url.as_deref()),
         );
         let sel = self.selection_summary(&sel_ids);
+        let primary_video_ready = primary
+            .as_ref()
+            .is_some_and(|item| item.kind == ItemKind::Video && item.video_ready);
         let plan = item_menu_plan(
             &sel,
             primary_kind,
             primary_url.as_deref(),
+            primary_video_ready,
             in_trash,
             !self.collection.folders.is_empty(),
         );
@@ -80,6 +83,51 @@ impl AppView {
                             if let Some(ix) = this.collection.items.iter().position(|i| i.id == pid) {
                                 this.open_any(ix, window, cx);
                             }
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::DownloadVideo => {
+                        let pid = primary_id.clone();
+                        let key = "ctx:video-dl";
+                        let label = if primary_video_ready {
+                            "重新下载视频"
+                        } else {
+                            "下载视频"
+                        };
+                        let item = menu_item(
+                            key,
+                            IconName::Download,
+                            label,
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            this.start_video_download_force(pid.clone(), true, cx);
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::OpenSystemPlayer => {
+                        let pid = primary_id.clone();
+                        let key = "ctx:video-play";
+                        let item = menu_item(
+                            key,
+                            IconName::Video,
+                            "用系统播放器打开",
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            this.bg.send(Job::OpenExternal(pid.clone()));
                             cx.notify();
                         }));
                         panel.push(item, menu_metrics::ROW_H);

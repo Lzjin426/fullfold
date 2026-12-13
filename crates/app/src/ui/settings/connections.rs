@@ -19,7 +19,11 @@ impl AppView {
         self.cli_bin_cache.clone().flatten()
     }
 
-    pub(super) fn render_settings_connections(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_settings_connections(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette;
         let green = hsla(142. / 360., 0.65, 0.45, 1.);
         let green_text = if p.is_dark {
@@ -505,10 +509,12 @@ impl AppView {
                     .child("把指令粘贴给 Agent 即可安装技能；开关与 fullfold-cli 共用同一份 settings.json。"),
             );
 
-        let engines_card = self.render_video_engines_card(cx);
+        let engines_card = self.render_video_engines_card(window, cx);
 
         v_flex()
             .gap(px(6.))
+            .child(section_label("网络代理", &p))
+            .child(self.render_proxy_card(window, cx))
             .child(section_label("视频下载引擎", &p))
             .child(engines_card)
             .child(section_label("导出与连接目标", &p))

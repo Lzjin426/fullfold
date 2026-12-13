@@ -268,6 +268,7 @@ fn xml_assets_get_unique_names_and_escape_ampersands() {
 fn mock_article(backend: &SharedBackend, markdown: &str) -> ItemId {
     use fullfold_core::{CaptureArticle, CaptureKind, CapturePayload, CaptureSource};
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource { url: "https://example.com/hl".into(), title: "高亮集成".into(), ..Default::default() },
         article: Some(CaptureArticle { markdown: markdown.into(), html: "<p>x</p>".into(), ..Default::default() }),
@@ -672,6 +673,7 @@ fn real_quiet_prefixed_target_with_isolated_folders() {
     let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
     let md = "# 真实标题\n\n开头 **粗体跨** 与 \"引号\" &copy; 实体。\n\n![图](files/inline/pic.png)\n";
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://example.com/real".into(),

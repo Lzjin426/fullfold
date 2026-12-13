@@ -24,6 +24,25 @@ impl AppView {
         self.select_index(idx, false, cx);
     }
 
+    /// 图库 Enter：图片进详情灯箱，视频进阅读栏/播放器（视频没有图片灯箱）。
+    pub(crate) fn open_gallery_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .collection
+            .items
+            .get(ix)
+            .is_some_and(|item| item.kind == ItemKind::Video)
+        {
+            self.open_any(ix, window, cx);
+        } else {
+            self.open_detail(ix, cx);
+        }
+    }
+
     /// 空格快看入口：优先已选，其次悬停；短按保留，长按松手关闭。
     pub(crate) fn open_quicklook_from_gallery(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.space != AppSpace::Gallery || self.collection.items.is_empty() {
@@ -287,10 +306,11 @@ impl AppView {
     // ---------- 文章卡与阅读页 ----------
 
     /// 双击/回车入口：剪藏模式下打开右栏阅读（图片进全屏灯箱）；图库模式走大图预览。
+    /// 视频条目进阅读区的播放面板，绝不送进图片灯箱。
     pub fn open_any(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.space == AppSpace::Clips {
             if let Some(it) = self.collection.items.get(ix).cloned() {
-                if it.kind == ItemKind::Article {
+                if matches!(it.kind, ItemKind::Article | ItemKind::Video) {
                     self.open_clip_in_pane(it.id, cx);
                 } else {
                     self.open_preview_with_window(ix, window);
@@ -300,6 +320,7 @@ impl AppView {
         }
         match self.collection.items.get(ix).map(|it| it.kind) {
             Some(ItemKind::Article) => self.open_reader(ix),
+            Some(ItemKind::Video) => self.open_clip_in_pane(self.collection.items[ix].id.clone(), cx),
             _ => self.open_preview_with_window(ix, window),
         }
     }

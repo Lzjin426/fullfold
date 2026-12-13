@@ -348,6 +348,11 @@ impl AppView {
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.close_popup();
+                        // 与 Cmd/Ctrl+V、全局捕获同一条入口：视频链接优先秒存。
+                        if this.paste_video_link(cx) {
+                            cx.notify();
+                            return;
+                        }
                         let folder = this.current_folder_id();
                         this.import_from_clipboard(folder, cx);
                         cx.notify();

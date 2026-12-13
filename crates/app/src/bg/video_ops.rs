@@ -38,10 +38,31 @@ impl Worker {
                     let _ = thread::Builder::new()
                         .name("fullfold-video-intake".into())
                         .spawn(move || {
-                            let result = (|| -> std::result::Result<VideoIntakeNotice, String> {
-                                let tools = crate::video_extras::installed_probe_toolset()?;
+                            enum ProbeFailure {
+                                EngineMissing,
+                                Failed(String),
+                            }
+                            let result = (|| -> std::result::Result<
+                                VideoIntakeNotice,
+                                ProbeFailure,
+                            > {
+                                use fullfold_core::video::VideoError as V;
+                                let tools =
+                                    crate::video_extras::resolved_probe_toolset().map_err(
+                                        |_| ProbeFailure::EngineMissing,
+                                    )?;
                                 let probe = fullfold_core::video::probe_url(&tools, &url, None)
-                                    .map_err(|error| error.to_string())?;
+                                    .map_err(|error| {
+                                        // 原始 stderr 只进日志，界面只给人话。
+                                        eprintln!("[video] probe failed url={url}: {error}");
+                                        if matches!(error, V::EngineMissing(_)) {
+                                            ProbeFailure::EngineMissing
+                                        } else {
+                                            ProbeFailure::Failed(
+                                                crate::video_intake::download_error_text(&error),
+                                            )
+                                        }
+                                    })?;
                                 let request = fullfold_core::video::VideoClippingRequest {
                                     page_url: probe.webpage_url.clone().unwrap_or(url),
                                     media_url: None,
@@ -51,10 +72,12 @@ impl Worker {
                                     captured_at: None,
                                     duration_ms: Some(probe.duration_ms),
                                     expected_bytes: probe.expected_bytes,
+                                    tags: Vec::new(),
+                                    folders: Vec::new(),
                                 };
                                 let outcome = backend
                                     .save_video_clipping(&request)
-                                    .map_err(|error| error.to_string())?;
+                                    .map_err(|error| ProbeFailure::Failed(error.to_string()))?;
                                 Ok(VideoIntakeNotice {
                                     id: outcome.id,
                                     title: probe.title,
@@ -62,7 +85,19 @@ impl Worker {
                                     expected_bytes: probe.expected_bytes,
                                 })
                             })();
-                            let _ = tx.send(Msg::VideoIntakeDone { result });
+                            match result {
+                                Ok(notice) => {
+                                    let _ = tx.send(Msg::VideoIntakeDone { result: Ok(notice) });
+                                }
+                                Err(ProbeFailure::EngineMissing) => {
+                                    let _ = tx.send(Msg::VideoEngineRequired {
+                                        message: "粘贴视频链接需要视频引擎：安装后即可自动解析标题、封面并入库。".to_string(),
+                                    });
+                                }
+                                Err(ProbeFailure::Failed(reason)) => {
+                                    let _ = tx.send(Msg::VideoIntakeDone { result: Err(reason) });
+                                }
+                            }
                         });
                 }
                 None => {
@@ -78,21 +113,18 @@ impl Worker {
                     let _ = thread::Builder::new()
                         .name("fullfold-video-bridge".into())
                         .spawn(move || {
-                            let platform = match request.platform {
-                                fullfold_bridge::VideoPlatform::X => "x",
-                                fullfold_bridge::VideoPlatform::Weibo => "weibo",
-                                fullfold_bridge::VideoPlatform::Xiaohongshu => "xiaohongshu",
-                                fullfold_bridge::VideoPlatform::Generic => "generic",
-                            };
+                            let title = request.title.clone();
                             let core_request = fullfold_core::video::VideoClippingRequest {
                                 page_url: request.page_url,
                                 media_url: request.media_url,
                                 title: request.title,
                                 poster: request.poster,
-                                platform: Some(platform.to_string()),
+                                platform: Some(request.platform.tag().to_string()),
                                 captured_at: Some(request.captured_at),
                                 duration_ms: None,
                                 expected_bytes: None,
+                                tags: request.tags,
+                                folders: request.folders,
                             };
                             match backend.save_video_clipping(&core_request) {
                                 Ok(outcome) => {
@@ -105,18 +137,34 @@ impl Worker {
                                         }),
                                     });
                                 }
-                                // 契约：桥「存视频」入库失败只写日志，不回显给扩展。
+                                // 桥已经回过 202；这里必须给桌面端一条可见通知，绝不吞错。
                                 Err(error) => {
-                                    eprintln!("[bridge] video intake failed job={job_id}: {error}");
+                                    eprintln!(
+                                        "[bridge] video intake failed job={job_id}: {error}"
+                                    );
+                                    let _ = tx.send(Msg::VideoIntakeFailed {
+                                        title,
+                                        reason: crate::video_intake::download_error_text(&error),
+                                    });
                                 }
                             }
                         });
                 }
                 None => {
                     eprintln!("[bridge] video intake skipped job={job_id}: 尚未打开图库");
+                    let _ = self.tx.send(Msg::VideoIntakeFailed {
+                        title: "浏览器「存视频」".to_string(),
+                        reason: "桌面端尚未打开图库：先在 Fullfold 里打开或新建图库，再从浏览器重试。"
+                            .to_string(),
+                    });
                 }
             },
-            Job::VideoDownload { id, cancel, cookie } => match &self.backend {
+            Job::VideoDownload {
+                id,
+                cancel,
+                cookie,
+                force,
+            } => match &self.backend {
                 Some(b) => {
                     let backend = b.clone();
                     let tx = self.tx.clone();
@@ -127,9 +175,13 @@ impl Worker {
                                 fullfold_core::video::VideoDownloadSummary,
                                 String,
                             > {
-                                let tools = crate::video_extras::installed_toolset()?;
+                                let tools = crate::video_extras::resolved_toolset()
+                                    .map_err(|error| {
+                                        crate::video_intake::download_error_text(&error)
+                                    })?;
                                 let options = fullfold_core::video::VideoDownloadOptions {
                                     cookie_header: cookie,
+                                    force,
                                 };
                                 let mut last_sent = 0u64;
                                 backend
@@ -151,9 +203,9 @@ impl Worker {
                                             // 重试提示走 CLI / 日志；卡片进度不因重试刷新。
                                             VideoDownloadEvent::Retry { .. } => return,
                                         };
-                                        // 进度回执节流到 1MB 粒度，避免大文件刷爆消息通道。
+                                        // 进度回执节流到 128KB 粒度：弱网下也足够丝滑。
                                         let big_step =
-                                            downloaded.saturating_sub(last_sent) >= 1024 * 1024;
+                                            downloaded.saturating_sub(last_sent) >= 128 * 1024;
                                         let phase_change = matches!(phase, "remux");
                                         if big_step || phase_change {
                                             last_sent = downloaded;
@@ -191,23 +243,18 @@ impl Worker {
                     fullfold_core::video::EngineTool::Ffmpeg,
                 ] {
                     let preview = fullfold_core::video::engine_preview(tool);
-                    let installed = fullfold_core::video::is_installed(tool, &dir);
-                    let path = if installed {
-                        let mut skip = |_: fullfold_core::video::EngineInstallEvent| {};
-                        fullfold_core::video::ensure_engine(
-                            tool,
-                            &dir,
-                            &fullfold_core::video::EngineInstallOptions::default(),
-                            &mut skip,
-                        )
-                        .ok()
+                    let installed = fullfold_core::video::installed_engine(tool, &dir);
+                    let system_path = if installed.is_none() {
+                        crate::video_extras::system_tool(tool)
                     } else {
                         None
                     };
                     rows.push(VideoEngineRow {
                         tool,
-                        installed,
-                        path,
+                        installed: installed.is_some(),
+                        kind: installed.as_ref().map(|(_, kind)| *kind),
+                        path: installed.map(|(path, _)| path),
+                        system_path,
                         version: preview.as_ref().map(|p| p.version.clone()),
                         bytes: preview.and_then(|p| p.bytes),
                     });
@@ -216,29 +263,51 @@ impl Worker {
                     result: Ok(VideoEnginesReport { dir, rows }),
                 });
             }
-            Job::VideoEnginesInstall { tool } => {
+            Job::VideoEnginesInstall { tool, cancel } => {
                 let dir = crate::video_extras::engines_dir();
                 let tx = self.tx.clone();
+                // 磁盘空间预检：引擎包体积已知时先确认放得下，避免下到一半写满盘。
+                if let Some(preview) = fullfold_core::video::engine_preview(tool)
+                    && let Some(bytes) = preview.bytes
+                    && let Some(free) = crate::video_extras::free_bytes(&dir)
+                {
+                    let margin = 256 * 1024 * 1024u64;
+                    if free < bytes.saturating_add(margin) {
+                        let _ = tx.send(Msg::VideoEngineInstalled {
+                            tool,
+                            result: Err(format!(
+                                "磁盘空间不足：安装{}约需 {}，当前可用 {}。清理磁盘后重试。",
+                                tool.label(),
+                                crate::video_intake::bytes_label(
+                                    bytes.saturating_add(margin)
+                                ),
+                                crate::video_intake::bytes_label(free)
+                            )),
+                        });
+                        return;
+                    }
+                }
                 let _ = thread::Builder::new()
                     .name("fullfold-video-engine-install".into())
                     .spawn(move || {
                         let mut last_sent = 0u64;
-                        let result = fullfold_core::video::ensure_engine(
+                        let result = fullfold_core::video::ensure_engine_with_cancel(
                             tool,
                             &dir,
                             &fullfold_core::video::EngineInstallOptions::default(),
+                            &cancel,
                             &mut |event| {
                                 use fullfold_core::video::EngineInstallEvent as E;
                                 let (stage, downloaded, total) = match event {
-                                    E::Downloading { downloaded, total } => {
-                                        ("download", downloaded, total)
-                                    }
+                                    E::Downloading {
+                                        downloaded, total, ..
+                                    } => ("download", downloaded, total),
                                     E::Verifying => ("verify", last_sent, None),
                                     E::Extracting => ("extract", last_sent, None),
                                     E::Retry { .. } => ("retry", last_sent, None),
                                 };
                                 let big_step =
-                                    downloaded.saturating_sub(last_sent) >= 1024 * 1024;
+                                    downloaded.saturating_sub(last_sent) >= 128 * 1024;
                                 let phase_change = !matches!(stage, "download");
                                 if big_step || phase_change {
                                     last_sent = downloaded;
@@ -251,10 +320,40 @@ impl Worker {
                                 }
                             },
                         )
-                        .map_err(|error| error.to_string());
+                        .map_err(|error| {
+                            crate::video_intake::engine_error_text(&error)
+                        });
                         let _ = tx.send(Msg::VideoEngineInstalled { tool, result });
                     });
-            },
+            }
+            Job::VideoEngineImport { tool, path } => {
+                let dir = crate::video_extras::engines_dir();
+                let tx = self.tx.clone();
+                let _ = thread::Builder::new()
+                    .name("fullfold-video-engine-import".into())
+                    .spawn(move || {
+                        let result = fullfold_core::video::install_from_file(tool, &path, &dir)
+                            .map_err(|error| crate::video_intake::engine_error_text(&error));
+                        let _ = tx.send(Msg::VideoEngineImported { tool, result });
+                    });
+            }
+            Job::ProxyTest { config } => {
+                let tx = self.tx.clone();
+                let _ = thread::Builder::new()
+                    .name("fullfold-proxy-test".into())
+                    .spawn(move || {
+                        // 校验通过后立刻生效：测试按钮本身就是「保存并验证」。
+                        fullfold_core::net::set_proxy_config(config);
+                        let result =
+                            fullfold_core::net::probe_connectivity().map(|status| {
+                                format!("网络连接正常（HTTP {status}）")
+                            });
+                        let _ = tx.send(Msg::ProxyTestResult { result });
+                    });
+            }
+            Job::OpenItemFromBridge { id } => {
+                let _ = self.tx.send(Msg::BridgeOpenItem { id });
+            }
 
             Job::BodyBackfill => {
                 if let Some(b) = &self.backend {

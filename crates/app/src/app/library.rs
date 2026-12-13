@@ -194,7 +194,16 @@ impl AppView {
             std::sync::Arc::new(crate::video_bridge::AppVideoSink::new(
                 video_jobs,
                 video_pending,
+                self.bridge_status.clone(),
             ));
+        // 扩展「在 Fullfold 中打开」：经后台通道回主窗口定位条目。
+        let (open_jobs, _open_pending) = self.bg.forwarder();
+        let open_item: std::sync::Arc<dyn fullfold_bridge::OpenItemHandler> =
+            std::sync::Arc::new(move |id: &str| {
+                open_jobs
+                    .send(Job::OpenItemFromBridge { id: id.to_string() })
+                    .map_err(|_| "后台任务通道已关闭".to_string())
+            });
         let mut config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
             .with_token_path(fullfold_bridge::token_path_for(root))
             .with_port_range(port_start, port_end)
@@ -202,7 +211,8 @@ impl AppView {
             .with_extension_version(
                 crate::extension_version::bundled_version().map(str::to_string),
             )
-            .with_video_sink(video_sink);
+            .with_video_sink(video_sink)
+            .with_open_item(open_item);
         // 插件版本按浏览器持久化在配置目录（正式版 `fullfold`，开发版 `fullfold-dev`），
         // 不写用户图库；下次启动的旧插件提醒据此判定。
         if let Some(path) = crate::extension_version::reports_path() {
@@ -220,7 +230,8 @@ impl AppView {
                     "本地桥启动失败",
                     format!("浏览器扩展暂时无法连接：{error}"),
                     true,
-                    Some(ui::notifications::NoticeAction::OpenConnections),
+                    // 插件连不上时直接落到「浏览器扩展」页，而不是让用户去连接页找。
+                    Some(ui::notifications::NoticeAction::OpenExtension),
                 );
             }
         }

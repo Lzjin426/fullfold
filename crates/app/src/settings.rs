@@ -29,7 +29,10 @@ pub fn load() -> Settings {
 
 #[cfg(not(target_family = "wasm"))]
 pub fn load() -> Settings {
-    fullfold_core::config::settings::load_for_edition(crate::edition::current())
+    let settings = fullfold_core::config::settings::load_for_edition(crate::edition::current());
+    // 进程级网络出口跟随设置为准：视频探测/下载、抓图与引擎安装共用同一套代理。
+    fullfold_core::net::set_proxy_config(settings.proxy_config());
+    settings
 }
 
 #[cfg(target_family = "wasm")]
@@ -38,6 +41,7 @@ pub fn save(_settings: &Settings) {}
 #[cfg(not(target_family = "wasm"))]
 pub fn save(settings: &Settings) {
     fullfold_core::config::settings::save_for_edition(crate::edition::current(), settings);
+    fullfold_core::net::set_proxy_config(settings.proxy_config());
 }
 
 /// 四个窗口字段齐全且尺寸为正时，返回可恢复的矩形。

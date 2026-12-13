@@ -231,9 +231,6 @@ impl AppView {
     /// 剪贴板只有文本且含「视频类」链接时，按「粘贴视频链接」秒存进剪藏栏；
     /// 普通网页链接返回 false，保持改动前的图片导入 / 无图提示行为。
     pub fn paste_video_link(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.lib.is_none() {
-            return false;
-        }
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
@@ -251,6 +248,7 @@ impl AppView {
         let Some(url) = video_intake::video_url_from_text(&text) else {
             return false;
         };
+        // 未开库也要接管：给出「先打开图库」的明确提示，而不是退回图片导入。
         self.start_video_intake(url, cx);
         true
     }
@@ -269,11 +267,18 @@ impl AppView {
 
     /// 手动下载单条视频剪藏：引擎缺失先去设置引导；已下载/下载中不重复触发。
     pub fn start_video_download(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.start_video_download_force(id, false, cx);
+    }
+
+    /// 下载或「重新下载」视频（`force` 时忽略已有播放文件）。
+    pub fn start_video_download_force(&mut self, id: ItemId, force: bool, cx: &mut Context<Self>) {
         if self.video.downloads.contains_key(&id) {
             return;
         }
-        if crate::video_extras::installed_toolset().is_err() {
-            self.show_notice("视频下载引擎未安装：先在设置 → 连接 页安装 yt-dlp 与 ffmpeg".into());
+        if crate::video_extras::resolved_toolset().is_err() {
+            self.show_notice(
+                "视频下载引擎未安装：先在 设置 → 连接 → 视频下载引擎 安装或从本地导入".into(),
+            );
             self.open_settings(ui::settings_modal::SettingsTab::Connections, cx);
             self.request_video_engines_status();
             cx.notify();
@@ -325,15 +330,18 @@ impl AppView {
                 return;
             }
         }
-        // 小红书下载需要登录态：一次性会话在这里消费，绝不落盘。
-        let cookie = match platform.as_deref() {
-            Some("xiaohongshu") => self
-                .bridge
+        // 需要登录态的平台（X / 微博 / 小红书 / 哔哩哔哩）：按平台取一次性会话，
+        // 10 分钟内可重试复用，下载结束后清空，绝不落盘。
+        let session_platform = platform
+            .as_deref()
+            .filter(|p| fullfold_core::sites::video_platform_needs_session(p))
+            .map(ToOwned::to_owned);
+        let cookie = session_platform.as_deref().and_then(|p| {
+            self.bridge
                 .as_ref()
-                .and_then(|bridge| bridge.take_video_session())
-                .map(|session| session.cookie_header),
-            _ => None,
-        };
+                .and_then(|bridge| bridge.video_session_for(p))
+                .map(|session| session.cookie_header)
+        });
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.video.failures.remove(&id);
         self.video.downloads.insert(
@@ -344,10 +352,16 @@ impl AppView {
                 total: expected,
                 phase: "download",
                 cancelling: false,
+                session_platform,
             },
         );
         self.show_notice("开始下载视频…".into());
-        self.bg.send(Job::VideoDownload { id, cancel, cookie });
+        self.bg.send(Job::VideoDownload {
+            id,
+            cancel,
+            cookie,
+            force,
+        });
         cx.notify();
     }
 
@@ -376,13 +390,69 @@ impl AppView {
         if self.video.install.is_some() {
             return;
         }
+        self.video.install_error = None;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.video.install = Some(VideoEngineInstallUi {
             tool,
             stage: "download",
             downloaded: 0,
             total: None,
+            cancel: cancel.clone(),
+            cancelling: false,
         });
-        self.bg.send(Job::VideoEnginesInstall { tool });
+        self.bg.send(Job::VideoEnginesInstall { tool, cancel });
+        cx.notify();
+    }
+
+    /// 取消正在进行的引擎安装（后台轮询取消旗标后尽快中止）。
+    pub(crate) fn cancel_video_engine_install(&mut self, cx: &mut Context<Self>) {
+        if let Some(install) = &mut self.video.install
+            && !install.cancelling
+        {
+            install
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            install.cancelling = true;
+            cx.notify();
+        }
+    }
+
+    /// 从本地文件导入引擎（断网/无梯子兜底）：系统文件对话框选可执行文件。
+    pub(crate) fn start_video_engine_import(
+        &mut self,
+        tool: fullfold_core::video::EngineTool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.video.importing {
+            return;
+        }
+        self.video.importing = true;
+        self.video.install_error = None;
+        let label = tool.label();
+        cx.spawn(async move |this, cx| {
+            let picked = crate::pick::executable(&format!("选择本机已下载的 {label}")).await;
+            let _ = this.update(cx, |this, cx| {
+                this.video.importing = false;
+                if let Some(path) = picked {
+                    this.bg.send(Job::VideoEngineImport { tool, path });
+                    this.show_notice(format!("正在导入 {label}…"));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 按当前设置测试代理连通性（结果留在设置卡片里）。
+    pub(crate) fn test_proxy(&mut self, cx: &mut Context<Self>) {
+        if self.video.proxy_testing {
+            return;
+        }
+        self.video.proxy_testing = true;
+        self.video.proxy_result = None;
+        self.bg.send(Job::ProxyTest {
+            config: self.settings.proxy_config(),
+        });
         cx.notify();
     }
 
@@ -392,6 +462,10 @@ impl AppView {
         if self.lib.is_none() {
             self.show_notice("先打开一个图库".into());
             cx.notify();
+            return;
+        }
+        // 与顶栏「从剪贴板粘贴」和 Cmd/Ctrl+V 同一条入口：视频链接优先走秒存。
+        if self.paste_video_link(cx) {
             return;
         }
         let Some(item) = cx.read_from_clipboard() else {

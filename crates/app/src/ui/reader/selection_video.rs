@@ -265,13 +265,21 @@ impl AppView {
             .map(|dl| (dl.percent(), dl.phase, dl.cancelling, dl.downloaded, dl.total));
         let fail = self.video.failures.get(&id).cloned();
         let platform = video_platform_label(item);
-        let is_xhs = item
+        let session_platform = item
             .source_url
             .as_deref()
             .and_then(fullfold_core::video::detect_platform)
+            .filter(|platform| fullfold_core::sites::video_platform_needs_session(platform));
+        let platform_label = session_platform
             .as_deref()
-            == Some("xiaohongshu");
-        let has_session = self.bridge.as_ref().is_some_and(|bridge| bridge.has_video_session());
+            .and_then(fullfold_core::sites::video_platform_display_name)
+            .unwrap_or("该平台");
+        let has_session = session_platform.as_deref().is_some_and(|platform| {
+            self.bridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.has_video_session(platform))
+        });
+        let needs_session = session_platform.is_some() && !has_session;
         let source_url = item.source_url.clone();
         let thumb = self.thumb_for(&id, 1024);
 
@@ -435,10 +443,10 @@ impl AppView {
                 }
             }
         } else if ready {
-            // macOS：AVPlayer 宿主桩，先用系统播放器兜底（未验证，交付标注）。
+            // Linux 等暂无内嵌播放器的平台：明确给出系统播放器兜底。
             player = player.child(video_scrim_text(
                 &p,
-                "macOS 内置播放暂未开放，可用系统播放器打开",
+                "当前平台暂不支持内置播放，可用系统播放器打开",
                 false,
             ));
         } else if let Some((percent, phase, cancelling, downloaded, total)) = dl_state {
@@ -630,8 +638,8 @@ impl AppView {
             );
         }
 
-        // 小红书登录态说明：只在未下载且确有需要时出现，已就绪则给绿色状态。
-        if is_xhs && !ready {
+        // 需要登录态的平台（X / 微博 / 小红书 / 哔哩哔哩）说明：只在未下载且确有需要时出现。
+        if needs_session {
             col = col.child(
                 h_flex()
                     .w_full()
@@ -645,11 +653,7 @@ impl AppView {
                             .h(px(7.))
                             .flex_shrink_0()
                             .rounded(px(4.))
-                            .bg(if has_session {
-                                hsla(142. / 360., 0.65, 0.45, 1.)
-                            } else {
-                                hsla(38. / 360., 0.85, 0.50, 1.)
-                            }),
+                            .bg(hsla(38. / 360., 0.85, 0.50, 1.)),
                     )
                     .child(
                         div()
@@ -658,11 +662,35 @@ impl AppView {
                             .text_size(px(12.))
                             .line_height(relative(1.5))
                             .text_color(p.text_secondary)
-                            .child(if has_session {
-                                "已收到浏览器登录态，下载时将一次性使用（不落盘）。"
-                            } else {
-                                "小红书视频需要登录态：在浏览器登录小红书后，用扩展重新「存视频」并同意转交登录态，再回来下载。"
-                            }),
+                            .child(format!(
+                                "{platform_label}视频通常需要登录态：在浏览器登录后，用扩展重新「存视频」并同意临时借用登录状态（仅本机、用过即清空），再回来下载。"
+                            )),
+                    ),
+            );
+        } else if session_platform.is_some() && !ready {
+            col = col.child(
+                h_flex()
+                    .w_full()
+                    .max_w(px(900.))
+                    .gap(px(7.))
+                    .items_start()
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .w(px(7.))
+                            .h(px(7.))
+                            .flex_shrink_0()
+                            .rounded(px(4.))
+                            .bg(hsla(142. / 360., 0.65, 0.45, 1.)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(12.))
+                            .line_height(relative(1.5))
+                            .text_color(p.text_secondary)
+                            .child("已收到浏览器登录态：下载时临时使用，结束后立即清空、不落盘。"),
                     ),
             );
         }

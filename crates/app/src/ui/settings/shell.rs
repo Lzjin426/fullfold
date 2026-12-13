@@ -46,10 +46,9 @@ impl AppView {
                 // 视频引擎同样只检测一次（本地文件检查，不联网）。
                 self.request_video_engines_status();
             }
+            // 配对码只在自然过期、配对成功或用户点「重新生成」时变化：
+            // 打开/关闭设置弹窗绝不作废仍在有效期内的配对码。
             if entering_ext {
-                if let Some(handle) = &self.bridge {
-                    handle.refresh_pair_code();
-                }
                 self.pair_conn_at = None;
             }
             self.window_controls.settings_tab = Some(tab);
@@ -58,13 +57,9 @@ impl AppView {
     }
 
     pub fn close_settings(&mut self) {
-        if let Some(tab) = self.window_controls.settings_tab.take() {
-            if tab == SettingsTab::Extension {
-                if let Some(handle) = &self.bridge {
-                    handle.refresh_pair_code();
-                }
-            }
-        }
+        // 关闭设置绝不能刷新配对码：用户常常只是回来拿一次码/看一眼状态，
+        // 一开一关就让浏览器里还没填的码失效，是过去配对反复失败的主因。
+        self.window_controls.settings_tab = None;
     }
 
     pub fn render_settings_modal(
@@ -191,7 +186,7 @@ impl AppView {
             SettingsTab::Extension => self.render_settings_extension(cx),
             SettingsTab::General => self.render_settings_general(window, cx),
             SettingsTab::Reader => self.render_settings_reader(cx),
-            SettingsTab::Connections => self.render_settings_connections(cx),
+            SettingsTab::Connections => self.render_settings_connections(window, cx),
         };
 
         let close_hover = self.hover_value("set:close");

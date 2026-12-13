@@ -426,6 +426,19 @@ impl AppView {
             self.bg.send(Job::CopyItems(vec![item.id.clone()]));
             return true;
         }
+        // 视频条目没有正文：复制来源链接，绝不报「正文还在加载」。
+        if item.kind == ItemKind::Video {
+            let source = item.source_url.clone();
+            match source.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
+                Some(url) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                    self.show_notice("已复制视频链接".into());
+                }
+                None => self.show_notice("这个视频条目没有来源链接".into()),
+            }
+            cx.notify();
+            return true;
+        }
         let Some(markdown) = clip.markdown.clone() else {
             self.show_notice("正文还在加载，稍后再试".into());
             cx.notify();

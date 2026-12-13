@@ -135,6 +135,18 @@ for binary in "${BINARIES[@]}"; do
 done
 cp "$ICNS_PATH" "$APP/Contents/Resources/fullfold-dev.icns"
 
+# 随应用包内置浏览器扩展：设置页「打开扩展文件夹」直接指向这里，
+# 用户无需知道仓库或 extension/dist 的存在。未构建扩展时跳过并提示。
+EXT_DIST="$ROOT/extension/dist"
+if [ -f "$EXT_DIST/manifest.json" ]; then
+    rm -rf "$APP/Contents/Resources/extension"
+    cp -R "$EXT_DIST" "$APP/Contents/Resources/extension"
+    EXT_VERSION="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$EXT_DIST/manifest.json" 2>/dev/null || echo '?')"
+    echo "Bundled browser extension: v$EXT_VERSION"
+else
+    echo "warning: extension/dist not built; skipping bundled browser extension (run: cd extension && npm run build)" >&2
+fi
+
 # Same plist keys as package_release.sh; only the dev name, bundle id and icon differ.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -97,26 +97,36 @@ fn reveal_in_file_manager(path: &Path) {
     let _ = crate::platform::shell::open_path(path);
 }
 
+/// 随应用包内置的扩展目录优先；开发环境回退到仓库里构建好的 `extension/dist`。
 fn find_extension_dist_dir() -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd);
-    }
     if let Ok(exe) = std::env::current_exe() {
-        for anc in exe.ancestors().take(5) {
+        for anc in exe.ancestors().take(6) {
             roots.push(anc.to_path_buf());
         }
     }
+    // macOS：<App>.app/Contents/MacOS/<exe> → Contents/Resources/extension
+    // Windows：安装目录旁 resources/extension。
     for root in &roots {
-        let dist = root.join("extension").join("dist");
-        if dist.is_dir() {
-            return Some(dist);
+        for rel in [
+            "Contents/Resources/extension",
+            "Resources/extension",
+            "resources/extension",
+        ] {
+            let dir = root.join(rel);
+            if dir.join("manifest.json").is_file() {
+                return Some(dir);
+            }
         }
     }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    // 开发环境：仓库里已构建好的扩展目录。
     for root in &roots {
-        let ext = root.join("extension");
-        if ext.is_dir() {
-            return Some(ext);
+        let dist = root.join("extension").join("dist");
+        if dist.join("manifest.json").is_file() {
+            return Some(dist);
         }
     }
     None
@@ -202,6 +212,7 @@ mod updates_tab;
 mod reader;
 mod connections;
 mod video;
+mod proxy;
 
 
 #[cfg(test)]

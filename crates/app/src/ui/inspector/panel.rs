@@ -241,6 +241,8 @@ impl AppView {
 
         let exif = exif.unwrap_or_default();
         let is_article = item.kind == crate::api::ItemKind::Article;
+        let is_image = item.kind == crate::api::ItemKind::Image;
+        let is_video = item.kind == crate::api::ItemKind::Video;
         // 文章只有真封面才配预览；没有封面时绝不渲染占位灰框。
         let has_cover = item
             .cover
@@ -303,8 +305,8 @@ impl AppView {
             col = col.child(preview);
         }
 
-        // 快捷输出栏：文章没有独立原图文件，去掉「复制」避免误复制封面/文件路径；
-        // 定位 / 外部打开 / 导出 两个类型都保留。
+        // 快捷输出栏：文章没有独立原图文件，视频没有图片原图；
+        // 只有图片保留「复制」，图片/视频都保留「定位」与「用默认应用打开」。
         {
             let id_copy = item.id.clone();
             let id_finder = item.id.clone();
@@ -312,7 +314,7 @@ impl AppView {
             let id_export = item.id.clone();
             // 四项在固定面板宽度内本就能一行放下；flex_wrap 兜底极窄动画帧与字体异常。
             let mut actions = h_flex().gap(px(5.)).flex_wrap();
-            if !is_article {
+            if is_image {
                 actions = actions.child(
                     self.insp_action_btn("insp:act:copy", IconName::Copy, "复制", false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -336,16 +338,23 @@ impl AppView {
                         })),
                 )
                 .child(
-                    self.insp_action_btn("insp:act:open", IconName::ExternalLink, "打开", false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("insp:act:open", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                            this.bg.send(Job::OpenExternal(id_open.clone()));
-                        })),
-                )
-                .child(
+                    self.insp_action_btn(
+                        "insp:act:open",
+                        IconName::ExternalLink,
+                        if is_video { "播放" } else { "打开" },
+                        false,
+                    )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("insp:act:open", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                        this.bg.send(Job::OpenExternal(id_open.clone()));
+                    })),
+                );
+            // 「导出」只是图片原图导出：视频条目绝不出现图片导出钮。
+            if is_image {
+                actions = actions.child(
                     self.insp_action_btn("insp:act:exp", IconName::Download, "导出", false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("insp:act:exp", if *h { 1. } else { 0. });
@@ -355,12 +364,13 @@ impl AppView {
                             this.export_items(vec![id_export.clone()], cx);
                         })),
                 );
+            }
             col = col.child(actions);
         }
 
         // 一体式圆角色带（左键复制 HEX · 右键按此色搜索相似素材）。
-        // 这是图库的「按主色筛选」入口，剪藏文章不显示。
-        if !is_article && !item.palette.is_empty() {
+        // 这是图库的「按主色筛选」入口，剪藏文章与视频都不显示。
+        if is_image && !item.palette.is_empty() {
             let last_swatch = item.palette.len().min(8).saturating_sub(1);
             let mut pal_block = v_flex().gap(px(metrics::SPACE_6)).child(
                 h_flex()
@@ -614,7 +624,7 @@ impl AppView {
         col = col.child(self.render_tags_section(false, window, cx));
         col = col.child(self.render_folders_section(false, window, cx));
 
-        // 详细信息卡片（按 文章 / 图片 区分，文章不再错误显示 0×0 与 EXIF）
+        // 详细信息卡片（文章 / 视频 / 图片 各自一套字段，互不串味）
         if item.kind == crate::api::ItemKind::Article {
             let mut info_card = v_flex()
                 .w_full()
@@ -659,6 +669,8 @@ impl AppView {
                     .child(section_label("文章信息", &p))
                     .child(info_card),
             );
+        } else if is_video {
+            col = col.child(self.render_video_info_section(&item, &p));
         } else {
             let mut info_card = v_flex()
                 .w_full()

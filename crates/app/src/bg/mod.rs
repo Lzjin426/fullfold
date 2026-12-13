@@ -191,6 +191,9 @@ impl Worker {
             job @ Job::VideoDownload { .. } => self.run_video_ops(job),
             job @ Job::VideoEnginesStatus => self.run_video_ops(job),
             job @ Job::VideoEnginesInstall { .. } => self.run_video_ops(job),
+            job @ Job::VideoEngineImport { .. } => self.run_video_ops(job),
+            job @ Job::ProxyTest { .. } => self.run_video_ops(job),
+            job @ Job::OpenItemFromBridge { .. } => self.run_video_ops(job),
             job @ Job::BodyBackfill => self.run_video_ops(job),
             job @ Job::Rescan => self.run_video_ops(job),
             #[cfg(target_family = "wasm")]

@@ -170,6 +170,18 @@ impl AppView {
                 }
                 Err(message) => self.show_notice(format!("视频秒存失败：{message}")),
             },
+            Msg::VideoIntakeFailed { title, reason } => {
+                self.notify_important("video-intake-failed", &title, reason, true, None);
+            }
+            Msg::VideoEngineRequired { message } => {
+                self.notify_important(
+                    "video-engine-required",
+                    "视频引擎未安装",
+                    message,
+                    false,
+                    Some(ui::notifications::NoticeAction::OpenVideoSettings),
+                );
+            }
             Msg::VideoDownloadProgress {
                 id,
                 phase,
@@ -185,7 +197,16 @@ impl AppView {
                 }
             }
             Msg::VideoDownloadDone { id, result } => {
+                let session_platform = self
+                    .video
+                    .downloads
+                    .get(&id)
+                    .and_then(|dl| dl.session_platform.clone());
                 self.video.downloads.remove(&id);
+                // 下载结束（成功/失败/取消）即清空本次借用的登录态；不在内存里留 Cookie。
+                if let (Some(platform), Some(bridge)) = (session_platform, self.bridge.as_ref()) {
+                    bridge.clear_video_session(&platform);
+                }
                 match result {
                     Ok(summary) => {
                         self.video.failures.remove(&id);
@@ -257,20 +278,12 @@ impl AppView {
                 downloaded,
                 total,
             } => {
-                match &mut self.video.install {
-                    Some(ui) if ui.tool == tool => {
-                        ui.stage = stage;
-                        ui.downloaded = downloaded;
-                        ui.total = total;
-                    }
-                    _ => {
-                        self.video.install = Some(VideoEngineInstallUi {
-                            tool,
-                            stage,
-                            downloaded,
-                            total,
-                        });
-                    }
+                if let Some(ui) = &mut self.video.install
+                    && ui.tool == tool
+                {
+                    ui.stage = stage;
+                    ui.downloaded = downloaded;
+                    ui.total = total;
                 }
                 cx.notify();
             }
@@ -279,18 +292,68 @@ impl AppView {
                     self.video.install = None;
                 }
                 match result {
-                    Ok(path) => self.show_notice(format!(
-                        "{} 已安装：{}",
-                        tool.label(),
-                        path.display()
-                    )),
-                    Err(message) => self.show_notice(format!(
-                        "{} 安装失败：{message}",
-                        tool.label()
-                    )),
+                    Ok(path) => {
+                        self.video.install_error = None;
+                        self.show_notice(format!(
+                            "{} 已安装：{}",
+                            tool.label(),
+                            path.display()
+                        ));
+                    }
+                    Err(message) => {
+                        // 取消不算失败；其余错误持久留在卡片下方，可一键重试。
+                        if message.contains("已取消") {
+                            self.show_notice(message);
+                        } else {
+                            self.video.install_error = Some(format!(
+                                "{} 安装失败：{message}",
+                                tool.label()
+                            ));
+                        }
+                    }
                 }
                 // 安装结束立即复检一次，行状态与按钮随之更新。
                 self.bg.send(Job::VideoEnginesStatus);
+                cx.notify();
+            }
+            Msg::VideoEngineImported { tool, result } => {
+                self.video.importing = false;
+                match result {
+                    Ok(path) => {
+                        self.video.install_error = None;
+                        self.show_notice(format!(
+                            "{} 已从本地导入：{}",
+                            tool.label(),
+                            path.display()
+                        ));
+                    }
+                    Err(message) => {
+                        self.video.install_error =
+                            Some(format!("{} 导入失败：{message}", tool.label()));
+                    }
+                }
+                self.bg.send(Job::VideoEnginesStatus);
+                cx.notify();
+            }
+            Msg::ProxyTestResult { result } => {
+                self.video.proxy_testing = false;
+                self.video.proxy_result = Some(result);
+                cx.notify();
+            }
+            Msg::BridgeOpenItem { id } => {
+                if let Some(ix) = self.collection.items.iter().position(|item| item.id == id) {
+                    self.collection.selection = vec![id.clone()];
+                    self.collection.anchor_ix = Some(ix);
+                    self.load_selection();
+                    self.open_any(ix, window, cx);
+                    self.show_notice("已在 Fullfold 中打开".into());
+                } else {
+                    // 当前筛选看不到该条目：回到全部视图并刷新，用户能在收件箱里找到它。
+                    self.navigation.nav = NavSel::All;
+                    self.navigation.search_text.clear();
+                    self.request_query(true);
+                    self.show_notice("已定位到条目所在视图，请在收件箱中查看".into());
+                }
                 cx.notify();
             }
             Msg::Items(items) => {

@@ -417,6 +417,7 @@ fn end_to_end_rich_doc_export_with_local_quiet_cli_if_installed() {
 
     let backend = Fullfold::open(&clip_lib).unwrap();
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://example.com/a_(b)".into(),
@@ -604,6 +605,7 @@ fn end_to_end_docxml_highlights_with_local_quiet_if_installed() {
     let md = "第一段有 黄色 与 绿色 高亮。\n\n第二段有 蓝色 和 粉色。\n\n![图](files/inline/pic.png)\n";
     let backend = Fullfold::open(&base.join("clip")).unwrap();
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource { url: "https://example.com/hl".into(), title: "原位高亮".into(), ..Default::default() },
         article: Some(CaptureArticle {

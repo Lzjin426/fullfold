@@ -36,6 +36,22 @@ pub(crate) async fn save_xml(_default_name: &str) -> Option<PathBuf> {
     None
 }
 
+/// 选择单个可执行文件（视频引擎「从本地文件导入」）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn executable(title: &str) -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .pick_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+/// 网页演示不支持导入本地文件。
+#[cfg(target_family = "wasm")]
+pub(crate) async fn executable(_title: &str) -> Option<PathBuf> {
+    None
+}
+
 /// 选择多张图片。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn images() -> Vec<PathBuf> {

@@ -112,6 +112,8 @@ pub enum NoticeAction {
     OpenConnections,
     /// 打开「设置 → 浏览器扩展」，查看插件升级步骤与各浏览器版本。
     OpenExtension,
+    /// 打开「设置 → 连接 → 视频下载引擎」，一键安装/导入视频引擎。
+    OpenVideoSettings,
 }
 
 #[derive(Debug, Clone)]

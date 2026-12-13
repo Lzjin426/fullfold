@@ -159,8 +159,9 @@ impl AppView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
                                     .child(match &bridge_addr {
-                                        Some(addr) => format!("本地桥接运行中 · {addr}"),
-                                        None => "本地桥接未启动".to_string(),
+                                        // 面向普通用户：不露出端口等实现细节。
+                                        Some(_) => "插件连接服务正常（仅本机通信）".to_string(),
+                                        None => "插件连接服务未启动".to_string(),
                                     }),
                             ),
                     )
@@ -426,8 +427,13 @@ impl AppView {
         let ext_dir = find_extension_dist_dir();
         let ext_open_hover = self.hover_value("set:ext:open-dir");
         let ext_dir_for_click = ext_dir.clone();
+        let chrome_copy_hover = self.hover_value("set:ext:copy-chrome");
+        let edge_copy_hover = self.hover_value("set:ext:copy-edge");
+        let download_hover = self.hover_value("set:ext:download");
+        let check_hover = self.hover_value("set:ext:check");
+        let clear_hover = self.hover_value("set:ext:clear");
 
-        let guide_card = v_flex()
+        let mut guide_card = v_flex()
             .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
@@ -443,7 +449,7 @@ impl AppView {
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child("在浏览器中配对步骤"),
+                            .child("在浏览器中安装并配对"),
                     )
                     .when(ext_dir.is_some(), |d| {
                         let (_, fg, _) =
@@ -461,7 +467,7 @@ impl AppView {
                             .text_size(px(11.5))
                             .cursor_pointer()
                             .child(icon_el(IconName::FolderOpen, 12., fg))
-                            .child("打开扩展目录")
+                            .child("打开扩展文件夹")
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target(
                                     "set:ext:open-dir",
@@ -471,9 +477,9 @@ impl AppView {
                             }))
                             .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
                                 if let Some(dir) = &ext_dir_for_click {
-                                        reveal_in_file_manager(dir);
-                                    }
-                                })),
+                                    reveal_in_file_manager(dir);
+                                }
+                            })),
                         )
                     }),
             )
@@ -482,10 +488,182 @@ impl AppView {
                     .gap(px(4.))
                     .text_size(px(11.5))
                     .text_color(p.text_secondary)
-                    .child("1. 在 Chrome / Edge / Arc 打开 chrome://extensions 并开启「开发者模式」。")
-                    .child("2. 点击「加载已解压的扩展程序」，选择本项目的 extension/dist 目录。")
-                    .child("3. 点击工具栏中的「Fullfold捕获」图标，粘贴上方 6 位配对码即可完成连接。"),
+                    .child("1. 打开 Chrome / Edge 的扩展管理页（下方可一键复制地址），开启「开发者模式」。")
+                    .child("2. 点「加载已解压的扩展程序」，选择 Fullfold 随附的扩展文件夹。")
+                    .child("3. 点浏览器工具栏的 Fullfold 图标，填入上方 6 位配对码即可完成连接。"),
             );
+
+        // 一键复制扩展管理页地址（Chrome / Edge 各一个）。
+        let mut link_row = h_flex().gap(px(6.)).flex_wrap();
+        {
+            let (_, fg, _) = text_button_style(&p, TextButtonKind::Secondary, chrome_copy_hover);
+            link_row = link_row.child(
+                text_button(
+                    &p,
+                    "set:ext:copy-chrome",
+                    TextButtonKind::Secondary,
+                    chrome_copy_hover,
+                )
+                .h(px(26.))
+                .px(px(9.))
+                .gap(px(5.))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .child(icon_el(IconName::Copy, 11.5, fg))
+                .child("复制 Chrome 扩展页")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:ext:copy-chrome", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        "chrome://extensions".to_string(),
+                    ));
+                    this.show_notice("已复制 chrome://extensions".into());
+                    cx.notify();
+                })),
+            );
+        }
+        {
+            let (_, fg, _) = text_button_style(&p, TextButtonKind::Secondary, edge_copy_hover);
+            link_row = link_row.child(
+                text_button(
+                    &p,
+                    "set:ext:copy-edge",
+                    TextButtonKind::Secondary,
+                    edge_copy_hover,
+                )
+                .h(px(26.))
+                .px(px(9.))
+                .gap(px(5.))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .child(icon_el(IconName::Copy, 11.5, fg))
+                .child("复制 Edge 扩展页")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:ext:copy-edge", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        "edge://extensions".to_string(),
+                    ));
+                    this.show_notice("已复制 edge://extensions".into());
+                    cx.notify();
+                })),
+            );
+        }
+        {
+            let (_, fg, _) = text_button_style(&p, TextButtonKind::Secondary, download_hover);
+            link_row = link_row.child(
+                text_button(
+                    &p,
+                    "set:ext:download",
+                    TextButtonKind::Secondary,
+                    download_hover,
+                )
+                .h(px(26.))
+                .px(px(9.))
+                .gap(px(5.))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .child(icon_el(IconName::ExternalLink, 11.5, fg))
+                .child("还没装插件？去下载")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:ext:download", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.bg.send(crate::bg::Job::OpenUrl(
+                        crate::whats_new::RELEASES_URL.to_string(),
+                    ));
+                    cx.notify();
+                })),
+            );
+        }
+        guide_card = guide_card.child(link_row);
+
+        // 连接状态自检与清理：用户不必靠反复开关设置来「碰运气」。
+        let mut manage_row = h_flex().gap(px(6.)).flex_wrap();
+        {
+            let (_, fg, _) = text_button_style(&p, TextButtonKind::Secondary, check_hover);
+            manage_row = manage_row.child(
+                text_button(
+                    &p,
+                    "set:ext:check",
+                    TextButtonKind::Secondary,
+                    check_hover,
+                )
+                .h(px(26.))
+                .px(px(9.))
+                .gap(px(5.))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .child(icon_el(IconName::RefreshCw, 11.5, fg))
+                .child("检测插件连接状态")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:ext:check", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pair_conn_at = None;
+                    this.pair_connected = this.pair_connected_now();
+                    if this.pair_connected {
+                        this.show_notice("插件连接正常".into());
+                    } else {
+                        this.show_notice(
+                            "还没有收到插件连接：确认浏览器已安装插件并完成配对".into(),
+                        );
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        {
+            let (_, fg, _) = text_button_style(&p, TextButtonKind::Secondary, clear_hover);
+            manage_row = manage_row.child(
+                text_button(
+                    &p,
+                    "set:ext:clear",
+                    TextButtonKind::Secondary,
+                    clear_hover,
+                )
+                .h(px(26.))
+                .px(px(9.))
+                .gap(px(5.))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .child(icon_el(IconName::Trash, 11.5, fg))
+                .child("清除全部已配对浏览器")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:ext:clear", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let result = this
+                        .bridge
+                        .as_ref()
+                        .map(|handle| handle.revoke_all_tokens())
+                        .unwrap_or(Err("连接服务未启动".to_string()));
+                    match result {
+                        Ok(()) => {
+                            this.pair_connected = false;
+                            this.pair_conn_at = None;
+                            this.show_notice(
+                                "已清除全部已配对浏览器，请用新的配对码重新连接".into(),
+                            );
+                        }
+                        Err(error) => {
+                            this.show_notice(format!("清除配对失败：{error}"));
+                        }
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        guide_card = guide_card
+            .child(crate::ui::menu::menu_sep(&p))
+            .child(manage_row);
 
         let mut column = v_flex().gap(px(12.)).child(status_card);
         if let Some(update_card) = update_hint_card {

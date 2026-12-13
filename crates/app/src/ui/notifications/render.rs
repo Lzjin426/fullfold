@@ -148,6 +148,7 @@ impl AppView {
                     Some(NoticeAction::RetryRescan) => Some("重试扫描"),
                     Some(NoticeAction::OpenConnections) => Some("连接设置"),
                     Some(NoticeAction::OpenExtension) => Some("插件设置"),
+                    Some(NoticeAction::OpenVideoSettings) => Some("一键去安装"),
                     None => None,
                 };
                 let card_id = card.id;
@@ -264,6 +265,10 @@ impl AppView {
                                     }
                                     Some(NoticeAction::OpenExtension) => {
                                         this.open_settings(SettingsTab::Extension, cx);
+                                    }
+                                    Some(NoticeAction::OpenVideoSettings) => {
+                                        this.open_settings(SettingsTab::Connections, cx);
+                                        this.request_video_engines_status();
                                     }
                                     None => {}
                                 }
