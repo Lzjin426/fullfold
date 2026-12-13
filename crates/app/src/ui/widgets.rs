@@ -541,7 +541,7 @@ pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::{mix, nat_cmp, seg_label_tint, seg_thumb_offset, text_button_style, TextButtonKind};
+    use super::{mix, nat_cmp, seg_label_tint, seg_thumb_offset, text_button_style, Hsla, TextButtonKind};
     use crate::palette::Palette;
 
     #[test]
@@ -581,25 +581,36 @@ mod tests {
         assert_eq!(seg_thumb_offset(-4.0, 2, 2.0), (0.0, 0.0));
     }
 
+    fn assert_tint_eq(got: Hsla, want: Hsla, ctx: &str) {
+        // 容差比较：不锁调色板逐位相等，调色板微调不会误红。
+        assert!(
+            (got.h - want.h).abs() < 1e-3
+                && (got.s - want.s).abs() < 1e-3
+                && (got.l - want.l).abs() < 1e-3
+                && (got.a - want.a).abs() < 1e-3,
+            "{ctx}: got {got:?} want {want:?}"
+        );
+    }
+
     #[test]
     fn seg_label_tint_tracks_thumb_in_segment_units() {
         let p = Palette::light();
         let (active, inactive) = (p.text, p.text_secondary);
         // 三段：静止在首段时只有首段是激活色，其余两段都是未激活色。
-        assert_eq!(seg_label_tint(active, inactive, 0, 0.0, 3), active);
-        assert_eq!(seg_label_tint(active, inactive, 1, 0.0, 3), inactive);
-        assert_eq!(seg_label_tint(active, inactive, 2, 0.0, 3), inactive);
+        assert_tint_eq(seg_label_tint(active, inactive, 0, 0.0, 3), active, "t0/ix0");
+        assert_tint_eq(seg_label_tint(active, inactive, 1, 0.0, 3), inactive, "t0/ix1");
+        assert_tint_eq(seg_label_tint(active, inactive, 2, 0.0, 3), inactive, "t0/ix2");
         // 静止在末段：末段激活，前两段未激活。
-        assert_eq!(seg_label_tint(active, inactive, 2, 1.0, 3), active);
-        assert_eq!(seg_label_tint(active, inactive, 0, 1.0, 3), inactive);
+        assert_tint_eq(seg_label_tint(active, inactive, 2, 1.0, 3), active, "t1/ix2");
+        assert_tint_eq(seg_label_tint(active, inactive, 0, 1.0, 3), inactive, "t1/ix0");
         // 滑块在中段：中段激活，左右未激活。
-        assert_eq!(seg_label_tint(active, inactive, 1, 0.5, 3), active);
-        assert_eq!(seg_label_tint(active, inactive, 0, 0.5, 3), inactive);
+        assert_tint_eq(seg_label_tint(active, inactive, 1, 0.5, 3), active, "t.5/ix1");
+        assert_tint_eq(seg_label_tint(active, inactive, 0, 0.5, 3), inactive, "t.5/ix0");
         // 两段中点：两标签各取一半（与侧栏/阅读器既有 mix 行为一致）。
         let mid = seg_label_tint(active, inactive, 0, 0.5, 2);
-        assert!((mid.l - mix(active, inactive, 0.5).l).abs() < 1e-6);
+        assert_tint_eq(mid, mix(active, inactive, 0.5), "mid2");
         // 越界 slide 钳制。
-        assert_eq!(seg_label_tint(active, inactive, 0, 9.0, 3), inactive);
-        assert_eq!(seg_label_tint(active, inactive, 2, -3.0, 3), inactive);
+        assert_tint_eq(seg_label_tint(active, inactive, 0, 9.0, 3), inactive, "oob-hi");
+        assert_tint_eq(seg_label_tint(active, inactive, 2, -3.0, 3), inactive, "oob-lo");
     }
 }

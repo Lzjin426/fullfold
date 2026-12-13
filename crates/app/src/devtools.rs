@@ -1122,7 +1122,6 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "nav": nav_name(&app.nav),
         "opened": opened,
         "settings_open": app.settings_tab.is_some(),
-        "settings_tab": app.settings_tab.map(settings_tab_name),
         "notices": app
             .notices
             .cards
