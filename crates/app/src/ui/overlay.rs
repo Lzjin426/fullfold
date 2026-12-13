@@ -1605,6 +1605,155 @@ impl AppView {
                     menu.push(item, menu_metrics::ROW_H);
                 }
             }
+            ContextMenuKind::FolderAdd => {
+                // 「文件夹 +」：新建文件夹恒可用；导入 Quiet 仓库需本机 CLI。
+                let has_cli = match &self.quiet_bin_cache {
+                    Some(bin) => bin.is_some(),
+                    None => {
+                        let bin = crate::quiet_cli::find_quiet_bin();
+                        let has = bin.is_some();
+                        self.quiet_bin_cache = Some(bin);
+                        has
+                    }
+                };
+                for item in folder_add_menu_items(has_cli) {
+                    let (key, icon) = match item.entry {
+                        FolderAddEntry::NewFolder => ("ctx:folder-add:new", IconName::FolderPlus),
+                        FolderAddEntry::ImportQuiet => {
+                            ("ctx:folder-add:quiet", IconName::FolderInput)
+                        }
+                    };
+                    menu.block();
+                    let hover = self.hover_value(key);
+                    let mut row = div()
+                        .id(key)
+                        .h(px(40.))
+                        .flex_shrink_0()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .rounded(px(menu_metrics::ROW_RADIUS))
+                        .bg(alpha_mul(p.hover, if item.enabled { hover } else { 0.0 }))
+                        .flex()
+                        .items_center()
+                        .gap(px(menu_metrics::ROW_PAD_X))
+                        .opacity(if item.enabled { 1.0 } else { 0.5 })
+                        .child(match item.entry {
+                            FolderAddEntry::ImportQuiet => {
+                                quiet_icon_el(menu_metrics::ICON, p.text_secondary)
+                                    .into_any_element()
+                            }
+                            FolderAddEntry::NewFolder => {
+                                icon_el(icon, menu_metrics::ICON, p.text_secondary)
+                                    .into_any_element()
+                            }
+                        })
+                        .child(
+                            v_flex()
+                                .min_w(px(0.))
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .text_size(px(menu_metrics::FONT))
+                                        .text_color(p.text)
+                                        .child(item.label),
+                                )
+                                .when_some(item.hint, |d, hint| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(p.text_tertiary)
+                                            .child(hint),
+                                    )
+                                }),
+                        );
+                    if item.enabled {
+                        row = row
+                            .cursor_pointer()
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.context_menu = None;
+                                match item.entry {
+                                    FolderAddEntry::NewFolder => {
+                                        this.open_new_folder_dialog(None, None, window, cx);
+                                    }
+                                    FolderAddEntry::ImportQuiet => {
+                                        this.open_quiet_repo_picker(cx);
+                                    }
+                                }
+                                cx.notify();
+                            }));
+                    }
+                    #[cfg(feature = "devtools")]
+                    {
+                        let probe = match item.entry {
+                            FolderAddEntry::NewFolder => {
+                                self.devtools_hub.rects.folder_add_new.clone()
+                            }
+                            FolderAddEntry::ImportQuiet => {
+                                self.devtools_hub.rects.folder_add_quiet.clone()
+                            }
+                        };
+                        row = row.child(crate::devtools::rect_probe(probe));
+                    }
+                    menu.push(row, 40.0);
+                }
+            }
+            ContextMenuKind::QuietRepo { id, name, path } => {
+                // 仓库条目右键：只允许移除引用，绝不触碰 Quiet 文件。
+                menu.block();
+                menu.push(
+                    v_flex()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .py(px(4.))
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(menu_metrics::FONT))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(200.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(10.5))
+                                .text_color(p.text_tertiary)
+                                .child(path.clone()),
+                        ),
+                    menu_metrics::SECTION_H + 22.0,
+                );
+                menu.block();
+                let key = "ctx:quiet-repo:remove";
+                let hover = self.hover_value(key);
+                let id_for_click = id.clone();
+                let mut remove_item =
+                    menu_item(key, IconName::Trash, "移除此仓库", None, true, &p, hover, cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.context_menu = None;
+                            this.remove_quiet_repo(&id_for_click, window, cx);
+                        }));
+                #[cfg(feature = "devtools")]
+                {
+                    remove_item = remove_item.child(crate::devtools::rect_probe(
+                        self.devtools_hub.rects.quiet_repo_remove_item.clone(),
+                    ));
+                }
+                menu.push(remove_item, menu_metrics::ROW_H);
+                menu.push(
+                    div()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .pt(px(2.))
+                        .text_size(px(10.5))
+                        .text_color(p.text_tertiary)
+                        .child("仅移除侧栏引用，不删除 Quiet 库文件"),
+                    26.0,
+                );
+            }
         }
 
         let est_h = menu.est_height();
@@ -2169,8 +2318,7 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
 /// Quiet 图库「导入到图库」菜单的文件夹清单：按父子树展开，层级用全角空格缩进。
 pub(crate) fn quiet_import_folder_choices(
     folders: &[crate::api::Folder],
-) -> Vec<(crate::api::FolderId, String)> {
-    fn walk(
+) -> Vec<(crate::api::FolderId, String)> {    fn walk(
         folders: &[crate::api::Folder],
         parent: Option<&str>,
         depth: usize,
@@ -2194,13 +2342,78 @@ pub(crate) fn quiet_import_folder_choices(
     out
 }
 
+/// 侧栏「文件夹 +」菜单项：新建文件夹恒可用；导入 Quiet 仓库按 CLI 是否就绪启用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderAddEntry {
+    NewFolder,
+    ImportQuiet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FolderAddItem {
+    pub entry: FolderAddEntry,
+    pub label: &'static str,
+    /// 副标题：导入项给出「可用 / 未安装」引导。
+    pub hint: Option<&'static str>,
+    pub enabled: bool,
+}
+
+pub(crate) fn folder_add_menu_items(quiet_cli_present: bool) -> Vec<FolderAddItem> {
+    vec![
+        FolderAddItem {
+            entry: FolderAddEntry::NewFolder,
+            label: "新建文件夹",
+            hint: None,
+            enabled: true,
+        },
+        FolderAddItem {
+            entry: FolderAddEntry::ImportQuiet,
+            label: "导入 Quiet 仓库…",
+            hint: Some(if quiet_cli_present {
+                "把本机 Quiet 库作为只读图库来源"
+            } else {
+                "未检测到 quiet CLI · 安装后可用"
+            }),
+            enabled: quiet_cli_present,
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        copyable_source_url, folder_color_popover_menu, is_folder_color_popover_name,
-        quicklook_card_rect, scrim_alphas,
+        copyable_source_url, folder_add_menu_items, folder_color_popover_menu,
+        is_folder_color_popover_name, quicklook_card_rect, scrim_alphas, FolderAddEntry,
     };
     use gpui_kit::{point, px};
+
+    #[::core::prelude::v1::test]
+    fn folder_add_menu_disables_quiet_import_without_cli() {
+        // CLI 就绪：两项都可点，导入项带一句可用说明。
+        let ready = folder_add_menu_items(true);
+        assert_eq!(ready.len(), 2);
+        assert!(ready.iter().all(|item| item.enabled));
+        let quiet_ready = ready
+            .iter()
+            .find(|item| item.entry == FolderAddEntry::ImportQuiet)
+            .expect("必须提供导入 Quiet 仓库项");
+        assert!(quiet_ready.hint.unwrap().contains("只读"));
+
+        // CLI 缺失：导入项禁用并附安装引导；新建文件夹不受影响。
+        let missing = folder_add_menu_items(false);
+        let quiet_missing = missing
+            .iter()
+            .find(|item| item.entry == FolderAddEntry::ImportQuiet)
+            .unwrap();
+        assert!(!quiet_missing.enabled, "未装 CLI 时导入项必须禁用");
+        assert!(quiet_missing.hint.unwrap().contains("未检测到 quiet CLI"));
+        let new_folder = missing
+            .iter()
+            .find(|item| item.entry == FolderAddEntry::NewFolder)
+            .unwrap();
+        assert!(new_folder.enabled, "新建文件夹不受 quiet CLI 影响");
+        assert_eq!(new_folder.label, "新建文件夹");
+    }
 
     #[::core::prelude::v1::test]
     fn quicklook_card_is_centered_and_inside_safe_margins() {

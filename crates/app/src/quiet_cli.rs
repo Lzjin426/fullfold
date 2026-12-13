@@ -171,39 +171,6 @@ pub fn open_doc(bin: &Path, path: &str, library: Option<&Path>) -> Result<(), St
     run_quiet(bin, &arg_refs, None).map(|_| ())
 }
 
-/// Quiet 图库扫描根：优先设置里手动指定的库路径，其次 `quiet folders --json` 里
-/// 设置选中的库，最后默认库。`Ok(None)` 表示没有可用库（入口隐藏）；
-/// 手动路径明确但不可用时返回 `Err`，让界面给出可修复的提示。
-pub fn locate_gallery_root(
-    bin: Option<&Path>,
-    saved: Option<&Path>,
-    prefer_name: Option<&str>,
-) -> Result<Option<PathBuf>, String> {
-    if let Some(path) = saved {
-        if path.is_dir() {
-            return Ok(Some(path.to_path_buf()));
-        }
-        return Err(format!(
-            "设置的 Quiet 库路径不存在：{}（可在 设置 → 连接 → Quiet 图库 里修改或清空）",
-            path.display()
-        ));
-    }
-    let Some(bin) = bin else {
-        return Ok(None);
-    };
-    let libs = match list_libraries(bin) {
-        Ok(libs) => libs,
-        // CLI 存在但列库失败（升级中/权限等）按「暂无可用库」处理，不打扰界面。
-        Err(_) => return Ok(None),
-    };
-    let usable = |l: &QuietLibrary| l.available && Path::new(&l.path).is_dir();
-    let chosen = prefer_name
-        .and_then(|name| libs.iter().find(|l| l.name == name && usable(l)))
-        .or_else(|| libs.iter().find(|l| l.is_default && usable(l)))
-        .or_else(|| libs.iter().find(|l| usable(l)));
-    Ok(chosen.map(|l| PathBuf::from(&l.path)))
-}
-
 /// 解析 Quiet 的 JSON 输出：兼容多行、前后夹日志/空行的情况。
 fn parse_quiet_json(out: &str) -> Option<serde_json::Value> {
     let trimmed = out.trim();
@@ -1708,23 +1675,6 @@ mod tests {
         // 代码块里的图片语法不动
         assert_eq!(lines[5], format!("![]({})", tiff.display()));
         drop(guard);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn locate_gallery_root_prefers_saved_and_reports_missing_saved() {
-        let base = temp_dir("locate");
-        let lib = base.join("lib");
-        std::fs::create_dir_all(&lib).unwrap();
-        // 手动路径有效：优先使用，不需要 CLI。
-        let found = locate_gallery_root(None, Some(&lib), None).unwrap();
-        assert_eq!(found.as_deref(), Some(lib.as_path()));
-        // 手动路径失效：明确报错（界面显示可修复提示），不回退到其它库。
-        let missing = base.join("missing");
-        let err = locate_gallery_root(None, Some(&missing), None).unwrap_err();
-        assert!(err.contains("不存在"), "{err}");
-        // 没有手动路径、也没有 CLI：入口隐藏。
-        assert_eq!(locate_gallery_root(None, None, None).unwrap(), None);
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -15,6 +15,8 @@ pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
 /// Quiet 图库一次成功扫描的结果。
 pub struct QuietGalleryOutcome {
+    /// 发起扫描的仓库 id（多仓库并存时用于归属结果）。
+    pub repo_id: String,
     /// 实际扫描的 Quiet 库根。
     pub root: PathBuf,
     /// 分组与未归类结果。
@@ -120,10 +122,10 @@ pub enum Job {
     },
     /// Quiet CLI：探测 CLI 并列出所有 Quiet 库。
     QuietLoadLibraries,
-    /// Quiet 图库：定位扫描根（设置路径优先，其次 Quiet 默认库）并增量扫描图片与文档引用。
+    /// Quiet 图库：增量扫描指定仓库根（只读；结果按仓库 id 归属）。
     QuietGalleryScan {
-        saved_path: Option<PathBuf>,
-        library_name: Option<String>,
+        repo_id: String,
+        root: PathBuf,
         cache: PathBuf,
     },
     /// Quiet 图库：为库外图片生成/取回缩略图（缓存键按路径，mtime 变化自动失效）。
@@ -270,9 +272,10 @@ pub enum Msg {
     /// 写出的 xml 路径。
     QuietDone(std::result::Result<PathBuf, String>),
     QuietLibraries(std::result::Result<(PathBuf, Vec<QuietLibrary>), String>),
-    /// Quiet 图库扫描结果：`Ok(None)` = 没有可用库（入口隐藏）。
+    /// Quiet 图库扫描结果：携带仓库 id，界面侧据此丢弃切走后返回的旧结果。
     QuietGalleryScanned {
-        result: std::result::Result<Option<QuietGalleryOutcome>, String>,
+        repo_id: String,
+        result: std::result::Result<QuietGalleryOutcome, String>,
     },
     /// Quiet 图库缩略图生成结果。
     QuietThumb {
@@ -927,37 +930,25 @@ impl Worker {
                 let _ = self.tx.send(Msg::QuietLibraries(result));
             }
             Job::QuietGalleryScan {
-                saved_path,
-                library_name,
+                repo_id,
+                root,
                 cache,
             } => {
-                let bin = quiet_cli::find_quiet_bin();
-                let result = quiet_cli::locate_gallery_root(
-                    bin.as_deref(),
-                    saved_path.as_deref(),
-                    library_name.as_deref(),
+                let started = std::time::Instant::now();
+                let result = fullfold_core::quiet_gallery::scan(
+                    &root,
+                    Some(&cache),
+                    fullfold_core::quiet_gallery::IMAGE_LIMIT,
                 )
-                .and_then(|root| match root {
-                    None => Ok(None),
-                    Some(root) => {
-                        let started = std::time::Instant::now();
-                        fullfold_core::quiet_gallery::scan(
-                            &root,
-                            Some(&cache),
-                            fullfold_core::quiet_gallery::IMAGE_LIMIT,
-                        )
-                        .map(|scan| {
-                            Some(QuietGalleryOutcome {
-                                root,
-                                gallery: scan.gallery,
-                                scan_ms: started.elapsed().as_millis() as u64,
-                                cache_used: scan.stats.cache_loaded,
-                            })
-                        })
-                        .map_err(|e| e.to_string())
-                    }
-                });
-                let _ = self.tx.send(Msg::QuietGalleryScanned { result });
+                .map(|scan| QuietGalleryOutcome {
+                    repo_id: repo_id.clone(),
+                    root,
+                    gallery: scan.gallery,
+                    scan_ms: started.elapsed().as_millis() as u64,
+                    cache_used: scan.stats.cache_loaded,
+                })
+                .map_err(|e| e.to_string());
+                let _ = self.tx.send(Msg::QuietGalleryScanned { repo_id, result });
             }
             Job::QuietThumb { source, px } => {
                 let result = match &self.backend {

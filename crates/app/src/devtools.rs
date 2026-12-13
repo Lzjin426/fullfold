@@ -88,6 +88,17 @@ pub(crate) struct RectSlots {
     /// Quiet 图库右键菜单「收件箱」行与第一个文件夹行；E2E 真点导入用。
     pub quiet_import_inbox_row: RectSlot,
     pub quiet_import_folder_first: RectSlot,
+    /// 侧栏「文件夹 +」按钮、「新建文件夹 / 导入 Quiet 仓库…」两行：E2E 真点走导入流程。
+    pub sidebar_folder_add: RectSlot,
+    pub folder_add_new: RectSlot,
+    pub folder_add_quiet: RectSlot,
+    /// Quiet 仓库选择器外壳与第一个库行；E2E 真点选库导入。
+    pub quiet_repo_picker: RectSlot,
+    pub quiet_repo_picker_first: RectSlot,
+    /// 侧栏第一个 Quiet 仓库条目；E2E 右键「移除此仓库」用。
+    pub sidebar_quiet_repo_first: RectSlot,
+    /// Quiet 仓库右键菜单「移除此仓库」行。
+    pub quiet_repo_remove_item: RectSlot,
 
     /// 剪藏列表第一张卡片（用于真实拖拽幽灵取证）。
     pub clip_card_first: RectSlot,
@@ -340,10 +351,16 @@ pub(crate) fn apply_after_list(
             "inbox" | "收件箱" => Some(crate::NavSel::Inbox),
             "archived" | "archive" | "归档" => Some(crate::NavSel::Archived),
             "trash" | "回收站" => Some(crate::NavSel::Trash),
-            "quiet-gallery" | "quiet_gallery" | "quiet" | "图库qu计划" => {
-                Some(crate::NavSel::QuietGallery)
-            }
-            _ => None,
+            // Quiet 仓库是用户导入的多个来源：导航值写 `quiet-gallery` 或仓库名。
+            "quiet-gallery" | "quiet_gallery" | "quiet" | "quiet-repo" => app
+                .quiet_repos
+                .first()
+                .map(|repo| crate::NavSel::QuietRepo(repo.id.clone())),
+            other => app
+                .quiet_repos
+                .iter()
+                .find(|repo| repo.name.to_ascii_lowercase() == other)
+                .map(|repo| crate::NavSel::QuietRepo(repo.id.clone())),
         };
         if let Some(nav) = target {
             app.set_nav(nav, window, cx);
@@ -801,7 +818,7 @@ fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context
                     acted = true;
                 }
             }
-            // 打开「设置 → 连接」并展开 Quiet 卡片（截图 Quiet 图库路径行）。
+            // 打开「设置 → 连接」并展开 Quiet 卡片（截图导出目标与命令行入口）。
             "conn_quiet" => {
                 if matches!(
                     value.to_ascii_lowercase().as_str(),
@@ -849,7 +866,9 @@ fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context
             }
             // Quiet 图库：重新扫描（与页头刷新按钮同一路径）。
             "quiet_refresh" => {
-                app.request_quiet_gallery();
+                if let crate::NavSel::QuietRepo(id) = app.nav.clone() {
+                    app.request_quiet_repo_scan(&id);
+                }
                 acted = true;
             }
             "quiet_close_preview" => {
@@ -895,6 +914,8 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::Folder { .. } => "folder",
         ContextMenuKind::Tag(_) => "tag",
         ContextMenuKind::TrashNav => "trash",
+        ContextMenuKind::FolderAdd => "folder-add",
+        ContextMenuKind::QuietRepo { .. } => "quiet-repo",
         ContextMenuKind::QuietImage { .. } => "quiet-image",
     }
 }
@@ -902,7 +923,24 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
 /// Quiet 图库状态：阶段、分组映射与总量，供 E2E 断言入口、分组与计数。
 fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
     use crate::ui::quiet_gallery_view::QuietGalleryPhase;
-    match &app.quiet_gallery {
+    let active_repo = match &app.nav {
+        crate::NavSel::QuietRepo(id) => Some(id.clone()),
+        _ => None,
+    };
+    let repos = app
+        .quiet_repos
+        .iter()
+        .map(|repo| {
+            serde_json::json!({
+                "id": repo.id,
+                "name": repo.name,
+                "path": repo.path,
+                "available": repo.available,
+                "count": app.quiet_repo_counts.get(&repo.id),
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut value = match &app.quiet_gallery {
         QuietGalleryPhase::Hidden => serde_json::json!({"phase": "hidden"}),
         QuietGalleryPhase::Loading => serde_json::json!({"phase": "loading"}),
         QuietGalleryPhase::Error(message) => serde_json::json!({
@@ -916,6 +954,10 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
             "root": app.quiet_gallery_root.as_ref().map(|r| r.display().to_string()),
             "scan_ms": app.quiet_scan_ms,
             "cache_used": app.quiet_cache_used,
+            // 平铺视图（当前形态）：去重排序后的前 40 条，供 E2E 断言顺序与去重。
+            "flat_total": app.quiet_flat.len(),
+            "flat": app.quiet_flat.iter().take(40).map(|i| i.rel.clone()).collect::<Vec<_>>(),
+            // 按文档分组（保留的旧模型）：入口不再展示，仅供回归对照。
             "groups": gallery.groups.iter().map(|doc| serde_json::json!({
                 "title": doc.title,
                 "folder": doc.folder,
@@ -925,21 +967,22 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
             "uncategorized": gallery.uncategorized.len(),
             "pending": app.quiet_gallery_pending,
         }),
+    };
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("active_repo".into(), serde_json::json!(active_repo));
+        obj.insert("loaded_repo".into(), serde_json::json!(app.quiet_loaded_repo));
+        obj.insert("repos".into(), serde_json::json!(repos));
+        obj.insert(
+            "picker_open".into(),
+            serde_json::json!(app.quiet_repo_picker.is_some()),
+        );
     }
+    value
 }
 
-/// 第一张 Quiet 图片（按分组顺序，其次未归类）；E2E 命令用。
+/// 第一张 Quiet 图片（平铺顺序）；E2E 命令用。
 fn first_quiet_image(app: &crate::AppView) -> Option<fullfold_core::quiet_gallery::QuietImage> {
-    use crate::ui::quiet_gallery_view::QuietGalleryPhase;
-    let QuietGalleryPhase::Ready(gallery) = &app.quiet_gallery else {
-        return None;
-    };
-    gallery
-        .groups
-        .first()
-        .and_then(|doc| doc.images.first())
-        .or_else(|| gallery.uncategorized.first())
-        .cloned()
+    app.quiet_flat.first().cloned()
 }
 
 fn nav_name(nav: &crate::NavSel) -> &'static str {
@@ -954,7 +997,7 @@ fn nav_name(nav: &crate::NavSel) -> &'static str {
         crate::NavSel::Tag(_) => "tag",
         crate::NavSel::Folder(_) => "folder",
         crate::NavSel::Trash => "trash",
-        crate::NavSel::QuietGallery => "quiet-gallery",
+        crate::NavSel::QuietRepo(_) => "quiet-repo",
     }
 }
 
@@ -1064,6 +1107,17 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             },
         })),
         "quiet_gallery": quiet_gallery_json(app),
+        "quiet_repo_picker": app.quiet_repo_picker.as_ref().map(|picker| serde_json::json!({
+            "loading": picker.loading,
+            "has_cli": picker.bin.is_some(),
+            "error": picker.error,
+            "libraries": picker.libraries.iter().map(|lib| serde_json::json!({
+                "name": lib.name,
+                "path": lib.path,
+                "available": lib.available,
+                "default": lib.is_default,
+            })).collect::<Vec<_>>(),
+        })),
         "marquee_active": app.marquee.as_ref().map(|m| m.active).unwrap_or(false),
         "toc_len": clip.map(|c| c.toc.len()).unwrap_or(0),
         "anno_open": clip.map(|c| c.annotations_open).unwrap_or(false),
@@ -1174,6 +1228,13 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "quiet_card_first": rect_json(&rects.quiet_card_first),
             "quiet_import_inbox_row": rect_json(&rects.quiet_import_inbox_row),
             "quiet_import_folder_first": rect_json(&rects.quiet_import_folder_first),
+            "sidebar_folder_add": rect_json(&rects.sidebar_folder_add),
+            "folder_add_new": rect_json(&rects.folder_add_new),
+            "folder_add_quiet": rect_json(&rects.folder_add_quiet),
+            "quiet_repo_picker": rect_json(&rects.quiet_repo_picker),
+            "quiet_repo_picker_first": rect_json(&rects.quiet_repo_picker_first),
+            "sidebar_quiet_repo_first": rect_json(&rects.sidebar_quiet_repo_first),
+            "quiet_repo_remove_item": rect_json(&rects.quiet_repo_remove_item),
             "clip_card_first": rect_json(&rects.clip_card_first),
             "drag_ghost": rect_json(&drag_ghost_slot()),
 

@@ -1,10 +1,12 @@
-//! Quiet 图库视图：只读浏览 Quiet 库内的图片，按文档分组；点图看单图灯箱，单张导入图库。
+//! Quiet 图库视图：只读浏览已导入 Quiet 仓库里的图片，常规图库式平铺网格；
+//! 点图看单图灯箱，单张导入图库。
 //!
-//! 扫描、分组与增量缓存都在 `fullfold_core::quiet_gallery` 与后台线程完成；
-//! 这里只负责排版、缩略图请求与交互。不做轮询：启动时与手动刷新触发扫描。
+//! 扫描与增量缓存都在 `fullfold_core::quiet_gallery` 与后台线程完成；
+//! 这里只负责排版、缩略图请求与交互。不做轮询：进入仓库与手动刷新触发扫描。
+//! 按文档归属的分组代码与测试保留（`build_quiet_rows` 等），当前入口不再使用。
 
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
@@ -25,9 +27,120 @@ use gpui_kit::*;
 /// 图片卡片边长（正方形，Cover 裁切）；列数按可用宽度自动排。
 pub(crate) const QUIET_CARD_W: f32 = 168.0;
 const QUIET_CARD_GAP: f32 = 12.0;
-/// 组头行与卡片行的行高（虚拟列表用固定行高）。
-const QUIET_GROUP_H: f32 = 58.0;
+/// 平铺网格的行高（虚拟列表用固定行高）。
 const QUIET_ROW_H: f32 = QUIET_CARD_W + 14.0;
+/// 按文档分组暂不启用（组头行高），保留以备后续。
+const QUIET_GROUP_H: f32 = 58.0;
+
+/// 已导入侧栏的 Quiet 仓库（只读图库来源）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuietRepo {
+    /// 稳定 id：库根路径的规范化写法（Windows 小写、`/` 分隔）。
+    pub id: String,
+    /// 显示名（quiet 库名；同名视为同一仓库）。
+    pub name: String,
+    /// 库根路径（原样保留，供展示与启动校验）。
+    pub path: String,
+    /// 目录当前是否存在（启动 / 导入 / 扫描后校验；失效行可右键移除）。
+    pub available: bool,
+}
+
+/// 仓库 id：路径规范化（能 canonicalize 就取真实路径；剥掉 Windows verbatim 前缀；
+/// Windows 统一小写），保证同一库无论从设置还是 quiet CLI 进来都得到同一个 id。
+pub(crate) fn quiet_repo_id(path: &str) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let mut text = canonical.to_string_lossy().replace('\\', "/");
+    // `canonicalize` 在 Windows 上返回 `//?/C:/…`（UNC 为 `//?/UNC/server/share`）。
+    if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        text = format!("//{rest}");
+    } else if let Some(rest) = text.strip_prefix("//?/") {
+        text = rest.to_string();
+    }
+    if cfg!(windows) {
+        text = text.to_ascii_lowercase();
+    }
+    text
+}
+
+/// 库根目录是否可用（一次 `is_dir`，不做递归探测）。
+pub(crate) fn quiet_repo_available(path: &str) -> bool {
+    Path::new(path.trim()).is_dir()
+}
+
+/// 追加仓库：路径相同或同名视为已存在，返回（下标, 是否新增）。
+pub(crate) fn push_quiet_repo(
+    repos: &mut Vec<QuietRepo>,
+    name: &str,
+    path: &str,
+) -> (usize, bool) {
+    let path = path.trim().to_string();
+    let mut name = name.trim().to_string();
+    if name.is_empty() {
+        name = Path::new(&path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Quiet".to_string());
+    }
+    let id = quiet_repo_id(&path);
+    if let Some(ix) = repos.iter().position(|r| r.id == id || r.name == name) {
+        return (ix, false);
+    }
+    repos.push(QuietRepo {
+        available: quiet_repo_available(&path),
+        id,
+        name,
+        path,
+    });
+    (repos.len() - 1, true)
+}
+
+/// 每个仓库独立的增量索引缓存文件名（可随时删除重建）。
+pub(crate) fn quiet_repo_cache_name(repo_id: &str) -> String {
+    let digest = fullfold_core::quiet_gallery::thumbnail_key(Path::new(repo_id));
+    format!("quiet-gallery-{}.json", &digest[..16])
+}
+
+/// 平铺网格行：`start` 为该行第一张图片在 `quiet_flat` 里的下标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QuietFlatRow {
+    pub start: usize,
+}
+
+/// 按列数把全部图片切成等长卡片行（剩余不足一行的照常占一行）。
+pub(crate) fn build_flat_rows(total: usize, cols: usize) -> Vec<QuietFlatRow> {
+    let cols = cols.max(1);
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while start < total {
+        rows.push(QuietFlatRow { start });
+        start += cols;
+    }
+    rows
+}
+
+/// 全部图片铺平：跨分组去重（同一图片被多篇文档引用只出现一次），
+/// 按（文件名，相对路径）稳定排序，保证同一库每次扫描顺序一致。
+pub(crate) fn flatten_quiet_images(gallery: &QuietGallery) -> Vec<QuietImage> {
+    let mut by_rel: BTreeMap<&str, &QuietImage> = BTreeMap::new();
+    for image in gallery
+        .groups
+        .iter()
+        .flat_map(|group| group.images.iter())
+        .chain(gallery.uncategorized.iter())
+    {
+        by_rel.entry(image.rel.as_str()).or_insert(image);
+    }
+    let mut images: Vec<QuietImage> = by_rel.into_values().cloned().collect();
+    images.sort_by(|a, b| {
+        (
+            a.name.to_lowercase(),
+            a.rel.to_lowercase(),
+            a.rel.as_str(),
+        )
+            .cmp(&(b.name.to_lowercase(), b.rel.to_lowercase(), b.rel.as_str()))
+    });
+    images
+}
 
 /// Quiet 图库入口的加载阶段；`Hidden` 表示入口整个不出现。
 #[derive(Clone, Default)]
@@ -40,10 +153,6 @@ pub(crate) enum QuietGalleryPhase {
 }
 
 impl QuietGalleryPhase {
-    pub(crate) fn visible(&self) -> bool {
-        !matches!(self, QuietGalleryPhase::Hidden)
-    }
-
     pub(crate) fn total(&self) -> Option<usize> {
         match self {
             QuietGalleryPhase::Ready(g) => Some(g.total_images),
@@ -128,18 +237,20 @@ impl QuietThumbCache {
     }
 }
 
-/// 虚拟列表行：组头 或 一行卡片（组内起始下标）。
+/// 按文档分组暂不启用，保留以备后续（当前视图使用 [`QuietFlatRow`] 平铺）。
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QuietRow {
     GroupHeader { group: usize },
     Cards { group: usize, start: usize },
 }
 
-/// 按列数把分组展开成虚拟列表行：每组先一行组头，再按列切卡片行；未归类排在最后。
+/// 按文档分组暂不启用，保留以备后续：按列数把分组展开成虚拟列表行。
+#[allow(dead_code)]
 pub(crate) fn build_quiet_rows(gallery: &QuietGallery, cols: usize) -> Vec<QuietRow> {
     let cols = cols.max(1);
     let mut rows = Vec::new();
-    let mut push_group = |group: usize, count: usize, rows: &mut Vec<QuietRow>| {
+    let push_group = |group: usize, count: usize, rows: &mut Vec<QuietRow>| {
         if count == 0 {
             return;
         }
@@ -159,62 +270,83 @@ pub(crate) fn build_quiet_rows(gallery: &QuietGallery, cols: usize) -> Vec<Quiet
 
 impl AppView {
     pub(crate) fn quiet_gallery_active(&self) -> bool {
-        self.space == AppSpace::Gallery && self.nav == NavSel::QuietGallery
+        self.space == AppSpace::Gallery && matches!(self.nav, NavSel::QuietRepo(_))
     }
 
-    /// 启动 / 换库 / 手动刷新 / 设置变更后统一走这里：定位 Quiet 库并后台扫描。
-    pub(crate) fn request_quiet_gallery(&mut self) {
+    /// 当前导航指向的仓库（不在 Quiet 仓库视图或仓库已被移除时为 None）。
+    pub(crate) fn active_quiet_repo(&self) -> Option<&QuietRepo> {
+        let NavSel::QuietRepo(id) = &self.nav else {
+            return None;
+        };
+        self.quiet_repos.iter().find(|repo| &repo.id == id)
+    }
+
+    /// 进入某个仓库 / 手动刷新后走这里：后台增量扫描该仓库（只读，缓存可随时重建）。
+    ///
+    /// 结果只落到发起请求的仓库：用户切走后返回的旧结果由调用方丢弃。
+    pub(crate) fn request_quiet_repo_scan(&mut self, repo_id: &str) {
+        let Some(repo) = self
+            .quiet_repos
+            .iter()
+            .find(|repo| repo.id == repo_id)
+            .cloned()
+        else {
+            self.quiet_gallery = QuietGalleryPhase::Hidden;
+            self.quiet_gallery_root = None;
+            self.quiet_gallery_pending = false;
+            self.quiet_loaded_repo = None;
+            self.quiet_flat = Rc::new(Vec::new());
+            return;
+        };
         if self.lib.is_none() || self.is_fake {
             self.quiet_gallery = QuietGalleryPhase::Hidden;
             self.quiet_gallery_root = None;
             self.quiet_gallery_pending = false;
             return;
         }
-        let saved = self
-            .settings
-            .quiet_gallery_path
-            .clone()
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty());
-        // 每次请求都重新探一次 CLI 路径（纯文件探测，调用频次极低）：
-        // 应用运行中安装/卸载 Quiet 后，手动刷新能立即生效。
-        let bin = crate::quiet_cli::find_quiet_bin();
-        self.quiet_bin_cache = Some(bin.clone());
-        let has_cli = bin.is_some();
-        if saved.is_none() && !has_cli {
-            self.quiet_gallery = QuietGalleryPhase::Hidden;
-            self.quiet_gallery_root = None;
-            self.quiet_gallery_pending = false;
-            return;
-        }
-        if !matches!(self.quiet_gallery, QuietGalleryPhase::Ready(_)) {
+        // 同一仓库已有结果时保留画面（刷新不闪空态）；切换仓库先回到加载态。
+        if self.quiet_loaded_repo.as_deref() != Some(repo_id)
+            || !matches!(self.quiet_gallery, QuietGalleryPhase::Ready(_))
+        {
             self.quiet_gallery = QuietGalleryPhase::Loading;
         }
         self.quiet_gallery_pending = true;
+        self.quiet_loaded_repo = Some(repo_id.to_string());
         let Some(lib) = &self.lib else {
             return;
         };
         let cache = fullfold_core::meta_dir(&lib.root)
             .join("cache")
-            .join("quiet-gallery.json");
+            .join(quiet_repo_cache_name(repo_id));
         self.bg.send(Job::QuietGalleryScan {
-            saved_path: saved.map(PathBuf::from),
-            library_name: self.settings.quiet_library.clone(),
+            repo_id: repo_id.to_string(),
+            root: PathBuf::from(&repo.path),
             cache,
         });
     }
 
-    /// 扫描结果落地：重建行模型、复位滚动，入口计数随之更新。
+    /// 扫描结果落地：重建平铺模型、复位滚动，侧栏计数与失联态随之更新。
     pub(crate) fn apply_quiet_gallery_scan(
         &mut self,
-        result: std::result::Result<Option<crate::bg::QuietGalleryOutcome>, String>,
-        window: &mut Window,
+        repo_id: String,
+        result: std::result::Result<crate::bg::QuietGalleryOutcome, String>,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 用户已切到别的仓库：旧结果直接丢弃，避免串库。
+        if self.quiet_loaded_repo.as_deref() != Some(repo_id.as_str()) {
+            return;
+        }
         self.quiet_gallery_pending = false;
         match result {
-            Ok(Some(outcome)) => {
+            Ok(outcome) => {
+                if let Some(repo) = self.quiet_repos.iter_mut().find(|r| r.id == repo_id) {
+                    repo.available = true;
+                }
+                self.quiet_repo_counts
+                    .insert(repo_id.clone(), outcome.gallery.total_images);
                 self.quiet_gallery_root = Some(outcome.root);
+                self.quiet_flat = Rc::new(flatten_quiet_images(&outcome.gallery));
                 self.quiet_gallery = QuietGalleryPhase::Ready(outcome.gallery);
                 self.quiet_scan_ms = outcome.scan_ms;
                 self.quiet_cache_used = outcome.cache_used;
@@ -223,18 +355,15 @@ impl AppView {
                 self.quiet_thumbs.clear();
                 self.quiet_epoch += 1;
                 self.quiet_layout_key = (0, self.quiet_epoch);
-                self.quiet_scroll
-                    .set_offset(point(px(0.), px(0.)));
-            }
-            Ok(None) => {
-                self.quiet_gallery = QuietGalleryPhase::Hidden;
-                self.quiet_gallery_root = None;
-                if self.quiet_gallery_active() {
-                    self.set_nav(NavSel::All, window, cx);
-                }
+                self.quiet_scroll.set_offset(point(px(0.), px(0.)));
             }
             Err(message) => {
+                // 目录被移动/删除：侧栏行转为失联态，可右键移除引用。
+                if let Some(repo) = self.quiet_repos.iter_mut().find(|r| r.id == repo_id) {
+                    repo.available = quiet_repo_available(&repo.path);
+                }
                 self.quiet_gallery_root = None;
+                self.quiet_flat = Rc::new(Vec::new());
                 self.quiet_gallery = QuietGalleryPhase::Error(message);
                 self.quiet_epoch += 1;
                 self.quiet_layout_key = (0, self.quiet_epoch);
@@ -276,6 +405,8 @@ impl AppView {
         cx.notify();
     }
 
+    /// 按文档分组暂不启用，保留以备后续。
+    #[allow(dead_code)]
     fn quiet_group_len(&self, group: usize) -> usize {
         let QuietGalleryPhase::Ready(g) = &self.quiet_gallery else {
             return 0;
@@ -287,6 +418,8 @@ impl AppView {
         }
     }
 
+    /// 按文档分组暂不启用，保留以备后续。
+    #[allow(dead_code)]
     fn quiet_rows_for(&self, cols: usize) -> Vec<QuietRow> {
         let QuietGalleryPhase::Ready(gallery) = &self.quiet_gallery else {
             return Vec::new();
@@ -304,13 +437,10 @@ impl AppView {
             return;
         }
         self.quiet_layout_key = key;
-        let rows = self.quiet_rows_for(cols);
+        let rows = build_flat_rows(self.quiet_flat.len(), cols);
         let sizes: Vec<Size<Pixels>> = rows
             .iter()
-            .map(|row| match row {
-                QuietRow::GroupHeader { .. } => size(px(self.content_w), px(QUIET_GROUP_H)),
-                QuietRow::Cards { .. } => size(px(self.content_w), px(QUIET_ROW_H)),
-            })
+            .map(|_| size(px(self.content_w), px(QUIET_ROW_H)))
             .collect();
         self.quiet_rows = Rc::new(rows);
         self.quiet_sizes = Rc::new(sizes);
@@ -345,15 +475,15 @@ impl AppView {
             QuietGalleryPhase::Hidden => {
                 body = body.child(quiet_center_state(
                     IconName::FolderSearch,
-                    "没有可用的 Quiet 库",
-                    "安装 Quiet 或在 设置 → 连接 → Quiet 图库 里指定库路径后刷新。",
+                    "没有可用的 Quiet 仓库",
+                    "点侧栏「文件夹」右侧的 +，选择「导入 Quiet 仓库…」。",
                     &p,
                 ));
             }
             QuietGalleryPhase::Loading => {
                 body = body.child(quiet_center_state(
                     IconName::Loader,
-                    "正在扫描 Quiet 库…",
+                    "正在扫描 Quiet 仓库…",
                     "只读取库内文档与 .assets 图片，不会写入 Quiet 库。",
                     &p,
                 ));
@@ -361,7 +491,7 @@ impl AppView {
             QuietGalleryPhase::Error(message) => {
                 body = body.child(quiet_center_state(
                     IconName::TriangleAlert,
-                    "Quiet 图库暂时不可用",
+                    "这个 Quiet 仓库暂时不可用",
                     message.as_str(),
                     &p,
                 ));
@@ -370,7 +500,7 @@ impl AppView {
                 if self.quiet_rows.is_empty() {
                     body = body.child(quiet_center_state(
                         IconName::Images,
-                        "这个 Quiet 库里还没有图片",
+                        "这个 Quiet 仓库里还没有图片",
                         "在 Quiet 文档里插入图片后，点右上角刷新。",
                         &p,
                     ));
@@ -418,7 +548,7 @@ impl AppView {
         area
     }
 
-    /// 页头一行：「Quiet 图库 · N 张」+ 库路径 + 刷新。
+    /// 页头一行：「仓库名 · N 张」+ 库路径 + 刷新。
     fn render_quiet_header(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let total = self.quiet_gallery.total();
@@ -430,10 +560,15 @@ impl AppView {
             QuietGalleryPhase::Ready(g) => g.images_found,
             _ => 0,
         };
+        let repo_name = self
+            .active_quiet_repo()
+            .map(|repo| repo.name.clone())
+            .unwrap_or_else(|| "Quiet 图库".into());
         let root_text = self
             .quiet_gallery_root
             .as_ref()
             .map(|r| r.display().to_string())
+            .or_else(|| self.active_quiet_repo().map(|repo| repo.path.clone()))
             .unwrap_or_default();
         let pending = self.quiet_gallery_pending;
         let refresh_hover = self.hover_value("qg:refresh");
@@ -451,7 +586,7 @@ impl AppView {
                     .text_size(px(metrics::TEXT_TITLE_M))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text)
-                    .child("Quiet 图库"),
+                    .child(repo_name),
             )
             .when_some(total, |d, total| {
                 d.child(
@@ -515,8 +650,10 @@ impl AppView {
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         if !this.quiet_gallery_pending {
-                            this.request_quiet_gallery();
-                            this.show_notice("正在刷新 Quiet 图库…".into());
+                            if let NavSel::QuietRepo(id) = this.nav.clone() {
+                                this.request_quiet_repo_scan(&id);
+                                this.show_notice("正在刷新 Quiet 仓库…".into());
+                            }
                         }
                         cx.notify();
                     })),
@@ -532,25 +669,29 @@ impl AppView {
         let _ = window;
         let cols = self.quiet_layout_key.0.max(1);
         let rows = self.quiet_rows.clone();
+        let flat = self.quiet_flat.clone();
         let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
         for row_ix in range {
             let Some(row) = rows.get(row_ix) else {
                 out.push(div().into_any_element());
                 continue;
             };
-            match row {
-                QuietRow::GroupHeader { group } => {
-                    out.push(self.render_quiet_group_header(*group).into_any_element());
-                }
-                QuietRow::Cards { group, start } => {
-                    let images = self.quiet_images_slice(*group, *start, cols);
-                    out.push(self.render_quiet_cards_row(*group, *start, images, cx).into_any_element());
-                }
-            }
+            let start = row.start;
+            let end = (start + cols).min(flat.len());
+            let images: Vec<QuietImage> = flat
+                .get(start..end)
+                .map(|slice| slice.to_vec())
+                .unwrap_or_default();
+            out.push(
+                self.render_quiet_cards_row(start, images, cx)
+                    .into_any_element(),
+            );
         }
         out
     }
 
+    /// 按文档分组暂不启用，保留以备后续。
+    #[allow(dead_code)]
     fn quiet_images_slice(&self, group: usize, start: usize, cols: usize) -> Vec<QuietImage> {
         let QuietGalleryPhase::Ready(gallery) = &self.quiet_gallery else {
             return Vec::new();
@@ -566,7 +707,8 @@ impl AppView {
         }
     }
 
-    /// 组头：文档标题 + 所在 Quiet 文件夹；「未归类」单独一桶。
+    /// 按文档分组暂不启用，保留以备后续：组头（文档标题 + 所在 Quiet 文件夹）。
+    #[allow(dead_code)]
     fn render_quiet_group_header(&mut self, group: usize) -> Div {
         let p = self.palette;
         let (title, subtitle, count) = {
@@ -635,6 +777,8 @@ impl AppView {
             )
     }
 
+    /// 按文档分组暂不启用，保留以备后续。
+    #[allow(dead_code)]
     fn quiet_is_uncategorized_group(&self, group: usize) -> bool {
         match &self.quiet_gallery {
             QuietGalleryPhase::Ready(gallery) => group >= gallery.groups.len(),
@@ -644,14 +788,13 @@ impl AppView {
 
     fn render_quiet_cards_row(
         &mut self,
-        group: usize,
         start: usize,
         images: Vec<QuietImage>,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut row = h_flex().gap(px(QUIET_CARD_GAP)).items_start();
         for (i, image) in images.iter().enumerate() {
-            let first = group == 0 && start == 0 && i == 0;
+            let first = start == 0 && i == 0;
             row = row.child(self.quiet_card(image, first, cx));
         }
         row
@@ -938,5 +1081,120 @@ mod tests {
         let bg = crate::bg::Bg::start();
         let thumb = cache.card_thumb(&svg, std::path::Path::new("C:/quiet"), &bg);
         assert_eq!(thumb, Some(PathBuf::from("C:/quiet/.assets/logo.svg")));
+    }
+
+    #[::core::prelude::v1::test]
+    fn flatten_dedupes_and_sorts_by_name_then_path() {
+        // a.png 同时被两篇文档引用：平铺后只能出现一次；顺序按文件名（忽略大小写）。
+        let gallery = QuietGallery {
+            groups: vec![
+                doc("a", 2),
+                QuietDocGroup {
+                    doc_rel: "b.xml".into(),
+                    title: "b".into(),
+                    folder: String::new(),
+                    images: vec![image(".assets/a-1.png"), image(".assets/Zeta.png")],
+                },
+            ],
+            uncategorized: vec![
+                image(".assets/a-0.png"),
+                image(".assets/alpha.png"),
+                image(".assets/Beta.PNG"),
+            ],
+            total_images: 5,
+            truncated: false,
+            images_found: 5,
+            docs_total: 2,
+        };
+        let flat = flatten_quiet_images(&gallery);
+        let rels: Vec<&str> = flat.iter().map(|i| i.rel.as_str()).collect();
+        assert_eq!(
+            rels,
+            vec![
+                ".assets/a-0.png",
+                ".assets/a-1.png",
+                ".assets/alpha.png",
+                ".assets/Beta.PNG",
+                ".assets/Zeta.png",
+            ],
+            "应跨分组去重并按文件名稳定排序"
+        );
+        // 同一输入重复调用顺序一致（稳定）。
+        assert_eq!(flatten_quiet_images(&gallery), flat);
+        assert!(flatten_quiet_images(&QuietGallery::default()).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn flat_rows_chunk_all_images_by_columns() {
+        assert!(build_flat_rows(0, 4).is_empty());
+        assert_eq!(
+            build_flat_rows(5, 3),
+            vec![QuietFlatRow { start: 0 }, QuietFlatRow { start: 3 }]
+        );
+        assert_eq!(build_flat_rows(3, 3).len(), 1);
+        // 零列按 1 列兜底：每张图各占一行。
+        assert_eq!(build_flat_rows(3, 0).len(), 3);
+    }
+
+    #[::core::prelude::v1::test]
+    fn repo_id_strips_windows_verbatim_prefix() {
+        // `canonicalize` 在 Windows 上给出 `//?/C:/...`；id 必须剥掉前缀再小写。
+        let id = quiet_repo_id(r"\\?\C:\tmp\NotExistingDir\Lib");
+        assert!(!id.starts_with("//?/"), "不应保留 verbatim 前缀：{id}");
+        if cfg!(windows) {
+            assert_eq!(id, "c:/tmp/notexistingdir/lib");
+        } else {
+            assert_eq!(id, "//?/C:/tmp/NotExistingDir/Lib");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn push_quiet_repo_dedupes_by_name_or_path() {
+        let base = std::env::temp_dir().join(format!(
+            "fullfold_qg_repos_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let lib_a = base.join("doc");
+        let lib_b = base.join("工作 库");
+        std::fs::create_dir_all(&lib_a).unwrap();
+        std::fs::create_dir_all(&lib_b).unwrap();
+
+        let mut repos: Vec<QuietRepo> = Vec::new();
+        let (ix, added) = push_quiet_repo(&mut repos, "doc", &lib_a.display().to_string());
+        assert!(added);
+        assert_eq!(ix, 0);
+        assert!(repos[0].available, "已存在的目录应可用");
+
+        // 同一路径再导入：命中已有条目，不重复。
+        let (ix2, added2) = push_quiet_repo(&mut repos, "别名", &lib_a.display().to_string());
+        assert!(!added2);
+        assert_eq!(ix2, 0);
+        // 同名不同路径：按「同名去重」也命中已有条目。
+        let (ix3, added3) = push_quiet_repo(&mut repos, "doc", &lib_b.display().to_string());
+        assert!(!added3);
+        assert_eq!(ix3, 0);
+
+        let (_, added4) = push_quiet_repo(&mut repos, "工作", &lib_b.display().to_string());
+        assert!(added4);
+        assert_eq!(repos.len(), 2);
+        assert_ne!(repos[0].id, repos[1].id, "不同仓库 id 必须不同");
+
+        // 不存在的目录：条目仍可创建，但标记为失联。
+        let missing = base.join("missing");
+        let mut repos2 = Vec::new();
+        push_quiet_repo(&mut repos2, "lost", &missing.display().to_string());
+        assert!(!repos2[0].available);
+        assert!(!quiet_repo_available(&missing.display().to_string()));
+        assert!(quiet_repo_available(&lib_a.display().to_string()));
+
+        // 每个仓库的缓存文件名不同且可安全落盘。
+        let cache_a = quiet_repo_cache_name(&repos[0].id);
+        let cache_b = quiet_repo_cache_name(&repos[1].id);
+        assert_ne!(cache_a, cache_b);
+        assert!(cache_a.starts_with("quiet-gallery-") && cache_a.ends_with(".json"));
+        assert!(!cache_a.contains(['/', '\\', ' ', ':']), "{cache_a}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

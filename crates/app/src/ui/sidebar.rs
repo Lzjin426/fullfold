@@ -412,62 +412,118 @@ impl AppView {
             scroll = scroll.child(row);
         }
 
-        // 1.5 Quiet 图库：图像空间置顶的特殊条目（只读浏览 Quiet 库图片，不占普通文件夹列表）。
-        // Quiet 未安装且没有手动指定库路径时整条隐藏，不打扰图库用户。
-        if self.space == AppSpace::Gallery && self.quiet_gallery.visible() {
-            let key = "nav:quiet-gallery";
-            let selected = nav == NavSel::QuietGallery;
-            let hover = self.hover_value(key);
-            let fg = if selected { p.text } else { row_text_default };
-            let icon_fg = if selected {
-                p.text
-            } else {
-                p.text_secondary
-            };
-            let count = self.quiet_gallery.total();
-            let browsing = self.quiet_gallery_pending
-                || matches!(
-                    self.quiet_gallery,
-                    crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
-                );
-            let mut row = self
-                .row_shell(key, 0., selected, hover, fullscreen)
-                .mt(px(6.))
-                .child(quiet_icon_el(metrics::ICON_TOOLBAR, icon_fg))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_size(px(13.))
-                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                        .text_color(fg)
-                        .text_ellipsis()
-                        .child("Quiet 图库"),
-                )
-                .when_some(count, |d, c| {
-                    d.child(
+        // 1.5 Quiet 仓库（仅图像空间）：通过「文件夹 + → 导入 Quiet 仓库…」加入的只读图库来源。
+        // 支持多个仓库并存；目录失效时显示「失联」，右键只移除引用、绝不删 Quiet 文件。
+        if self.space == AppSpace::Gallery && !self.quiet_repos.is_empty() {
+            scroll = scroll.child(
+                h_flex()
+                    .id("nav:quiet-repos-header")
+                    .mt(px(16.))
+                    .mb(px(4.))
+                    .pl(px(10.))
+                    .pr(px(4.))
+                    .h(px(24.))
+                    .items_center()
+                    .justify_between()
+                    .child(sidebar_section_label("Quiet 仓库", &p)),
+            );
+            let repos = self.quiet_repos.clone();
+            for (repo_ix, repo) in repos.iter().enumerate() {
+                let key = format!("nav:quiet-repo:{}", repo.id);
+                let selected = matches!(&nav, NavSel::QuietRepo(id) if id == &repo.id);
+                let hover = self.hover_value(&key);
+                let fg = if selected { p.text } else { row_text_default };
+                let icon_fg = if selected {
+                    p.text
+                } else {
+                    p.text_secondary
+                };
+                let count = self.quiet_repo_counts.get(&repo.id).copied();
+                let browsing = selected
+                    && (self.quiet_gallery_pending
+                        || matches!(
+                            self.quiet_gallery,
+                            crate::ui::quiet_gallery_view::QuietGalleryPhase::Loading
+                        ));
+                let id_for_nav = repo.id.clone();
+                let id_for_rclick = repo.id.clone();
+                let name_for_rclick = repo.name.clone();
+                let path_for_rclick = repo.path.clone();
+                let mut row = self
+                    .row_shell(&key, 0., selected, hover, fullscreen)
+                    .child(quiet_icon_el(metrics::ICON_TOOLBAR, icon_fg))
+                    .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(crate::palette::sidebar_section_text(&p))
-                            .child(fmt_num(c)),
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(13.))
+                            .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                            .text_color(if repo.available { fg } else { p.text_tertiary })
+                            .text_ellipsis()
+                            .child(repo.name.clone()),
                     )
-                })
-                .when(count.is_none() && browsing, |d| {
-                    d.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(crate::palette::sidebar_section_text(&p))
-                            .child("…"),
-                    )
-                })
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("nav:quiet-gallery", if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.set_nav(NavSel::QuietGallery, window, cx);
-                }));
-            scroll = scroll.child(row);
+                    .when(!repo.available, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(p.danger)
+                                .child("失联"),
+                        )
+                    })
+                    .when(repo.available && count.is_some(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(crate::palette::sidebar_section_text(&p))
+                                .child(fmt_num(count.unwrap_or_default())),
+                        )
+                    })
+                    .when(repo.available && count.is_none() && browsing, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(crate::palette::sidebar_section_text(&p))
+                                .child("…"),
+                        )
+                    })
+                    .on_hover(cx.listener({
+                        let key = key.clone();
+                        move |this, h: &bool, _, cx| {
+                            this.set_hover_target(&key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_nav(NavSel::QuietRepo(id_for_nav.clone()), window, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = Some(ContextMenu {
+                                kind: ContextMenuKind::QuietRepo {
+                                    id: id_for_rclick.clone(),
+                                    name: name_for_rclick.clone(),
+                                    path: path_for_rclick.clone(),
+                                },
+                                pos: ev.position,
+                            });
+                            #[cfg(feature = "devtools")]
+                            {
+                                this.dev_dirty = true;
+                            }
+                            cx.notify();
+                        }),
+                    );
+                #[cfg(feature = "devtools")]
+                if repo_ix == 0 {
+                    row = row.child(crate::devtools::rect_probe(
+                        self.devtools_hub.rects.sidebar_quiet_repo_first.clone(),
+                    ));
+                }
+                scroll = scroll.child(row);
+            }
         }
 
         // 2. 文件夹分组（拖文件夹到此标题可提回根目录；右侧 + 新建根文件夹）
@@ -499,8 +555,9 @@ impl AppView {
                         cx.notify();
                     }))
                     .child(sidebar_section_label("文件夹", &p))
-                    .child(
-                        div()
+                    .child({
+                        #[allow(unused_mut)]
+                        let mut add_btn = div()
                             .id(add_key)
                             .w(px(22.))
                             .h(px(22.))
@@ -519,10 +576,30 @@ impl AppView {
                                 this.set_hover_target("nav:new-folder", if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.open_new_folder_dialog(None, None, window, cx);
-                            })),
-                    ),
+                            // 「+」不再直接新建：弹出菜单（新建文件夹 / 导入 Quiet 仓库…），
+                            // 菜单在点击位置打开，与右键菜单同一套定位与关闭机制。
+                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                this.quiet_bin_cache =
+                                    Some(crate::quiet_cli::find_quiet_bin());
+                                this.context_menu = Some(ContextMenu {
+                                    kind: ContextMenuKind::FolderAdd,
+                                    pos: ev.position(),
+                                });
+                                #[cfg(feature = "devtools")]
+                                {
+                                    this.dev_dirty = true;
+                                }
+                                cx.notify();
+                            }));
+                        #[cfg(feature = "devtools")]
+                        {
+                            add_btn = add_btn.child(crate::devtools::rect_probe(
+                                self.devtools_hub.rects.sidebar_folder_add.clone(),
+                            ));
+                        }
+                        add_btn
+                    }),
             );
         }
 

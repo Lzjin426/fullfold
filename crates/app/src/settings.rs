@@ -12,6 +12,13 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// 已导入的 Quiet 仓库（只读图库来源）：quiet 库名 + 库根路径，顺序即侧栏顺序。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuietRepoSettings {
+    pub name: String,
+    pub path: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub recent: Vec<String>,
@@ -33,8 +40,8 @@ pub struct Settings {
     pub quiet_library: Option<String>,
     pub quiet_folder: Option<String>,
     pub quiet_include_highlights: bool,
-    /// Quiet 图库：手动指定的 Quiet 库根路径；为空时跟随 `quiet folders --json` 的默认库。
-    pub quiet_gallery_path: Option<String>,
+    /// Quiet 图库：用户通过「+ → 导入 Quiet 仓库…」挑选的库列表（只读浏览来源）。
+    pub quiet_repos: Vec<QuietRepoSettings>,
     /// 「透明玻璃效果」开关：默认开启；关闭后在 macOS 也退回纯净不透明底色。
     pub translucent_glass: bool,
     /// 命令行总开关，与 `fullfold-cli` 共用该字段（缺省 false）。
@@ -81,7 +88,7 @@ impl Default for Settings {
             quiet_library: None,
             quiet_folder: None,
             quiet_include_highlights: true,
-            quiet_gallery_path: None,
+            quiet_repos: Vec::new(),
             translucent_glass: true,
             cli_enabled: false,
             auto_check_updates: true,
@@ -286,6 +293,36 @@ fn extract_bool_field(text: &str, key: &str) -> Option<bool> {
     }
 }
 
+/// 解析 `quiet_repos` 数组：跳过缺名/缺路径的坏条目，保持写入顺序。
+fn extract_quiet_repos(text: &str) -> Vec<QuietRepoSettings> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(items) = value.get("quiet_repos").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let path = item
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if name.is_empty() || path.is_empty() {
+            continue;
+        }
+        out.push(QuietRepoSettings { name, path });
+    }
+    out
+}
+
 fn parse_settings_json(text: &str) -> Settings {
     let mut s = Settings::default();
     if let Some(start) = text.find('[') {
@@ -339,8 +376,21 @@ fn parse_settings_json(text: &str) -> Settings {
     }
     s.quiet_library = extract_string_field(text, "quiet_library").filter(|v| !v.trim().is_empty());
     s.quiet_folder = extract_string_field(text, "quiet_folder").filter(|v| !v.trim().is_empty());
-    s.quiet_gallery_path =
-        extract_string_field(text, "quiet_gallery_path").filter(|v| !v.trim().is_empty());
+    s.quiet_repos = extract_quiet_repos(text);
+    if s.quiet_repos.is_empty() {
+        // 旧版设置里的单条手动扫描路径：一次性迁移为仓库条目，此后只写 quiet_repos。
+        if let Some(path) = extract_string_field(text, "quiet_gallery_path")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            let name = Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "Quiet".to_string());
+            s.quiet_repos.push(QuietRepoSettings { name, path });
+        }
+    }
     if let Some(inc) = extract_bool_field(text, "quiet_include_highlights") {
         s.quiet_include_highlights = inc;
     }
@@ -405,9 +455,20 @@ fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     let last = opt_json(&settings.last);
     let qlib = opt_json(&settings.quiet_library);
     let qfld = opt_json(&settings.quiet_folder);
-    let qgal = opt_json(&settings.quiet_gallery_path);
+    let qrepos = settings
+        .quiet_repos
+        .iter()
+        .map(|r| {
+            format!(
+                "{{\"name\":\"{}\",\"path\":\"{}\"}}",
+                esc(&r.name),
+                esc(&r.path)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let body = format!(
-        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"reader_font\":\"{}\",\"reader_indent\":{},\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_gallery_path\":{qgal},\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"clips_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{},\"last_seen_version\":{},\"extension_prompted\":{}}}",
+        "{{\"recent\":[{recent}],\"last\":{last},\"theme\":\"{}\",\"space\":\"{}\",\"view_mode\":\"{}\",\"tile_scale\":{},\"reader_font_size\":{},\"reader_line_height\":{},\"reader_width\":\"{}\",\"reader_font\":\"{}\",\"reader_indent\":{},\"sidebar_width\":{},\"clip_feed_width\":{},\"quiet_library\":{qlib},\"quiet_folder\":{qfld},\"quiet_repos\":[{qrepos}],\"quiet_include_highlights\":{},\"translucent_glass\":{},\"cli_enabled\":{},\"auto_check_updates\":{},\"gallery_inspector_open\":{},\"clips_inspector_open\":{},\"sort\":\"{}\",\"sidebar_collapsed\":{},\"window_x\":{},\"window_y\":{},\"window_w\":{},\"window_h\":{},\"update_checked_at\":{},\"last_seen_version\":{},\"extension_prompted\":{}}}",
         esc(&settings.theme),
         esc(&settings.space),
         esc(&settings.view_mode),
@@ -552,16 +613,50 @@ mod tests {
         s.sidebar_width = 250;
         s.clip_feed_width = 380;
         s.quiet_include_highlights = false;
-        s.quiet_gallery_path = Some("/Users/alice/Documents/Quiet.md".into());
+        s.quiet_repos = vec![
+            QuietRepoSettings {
+                name: "doc".into(),
+                path: "/Users/alice/Documents/Quiet.md".into(),
+            },
+            QuietRepoSettings {
+                name: "work".into(),
+                path: "/Users/alice/Documents/工作 库".into(),
+            },
+        ];
         save_to(&file, &s).expect("写入 settings.json 失败");
 
         let loaded = load_from(&file);
         assert_eq!(loaded, s);
-        assert_eq!(
-            loaded.quiet_gallery_path.as_deref(),
-            Some("/Users/alice/Documents/Quiet.md")
+        assert_eq!(loaded.quiet_repos.len(), 2);
+        assert_eq!(loaded.quiet_repos[1].name, "work");
+        let raw = fs::read_to_string(&file).expect("读取 settings.json 失败");
+        assert!(raw.contains("\"quiet_repos\":["));
+        assert!(
+            !raw.contains("quiet_gallery_path"),
+            "旧扫描路径字段不应再写入：{raw}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_quiet_gallery_path_migrates_to_one_repo() {
+        let text = r#"{"recent":[],"last":"/tmp/lib","theme":"light","space":"gallery","view_mode":"waterfall","tile_scale":215,"reader_font_size":15,"reader_line_height":175,"reader_width":"medium","sidebar_width":224,"clip_feed_width":336,"quiet_library":null,"quiet_folder":null,"quiet_gallery_path":"/Users/alice/Documents/Quiet.md","quiet_include_highlights":true}"#;
+        let s = parse_settings_json(text);
+        assert_eq!(s.quiet_repos.len(), 1, "旧手动路径应迁移为一条仓库");
+        assert_eq!(s.quiet_repos[0].name, "Quiet.md");
+        assert_eq!(s.quiet_repos[0].path, "/Users/alice/Documents/Quiet.md");
+
+        // 已有 quiet_repos 时旧字段被忽略（不重复迁移）。
+        let both = r#"{"quiet_repos":[{"name":"doc","path":"/tmp/doc"}],"quiet_gallery_path":"/tmp/old"}"#;
+        let s = parse_settings_json(both);
+        assert_eq!(s.quiet_repos.len(), 1);
+        assert_eq!(s.quiet_repos[0].name, "doc");
+
+        // 坏条目（缺路径）被丢弃，不产生空仓库行。
+        let broken = r#"{"quiet_repos":[{"name":"x"},{"name":"ok","path":"/tmp/ok"}]}"#;
+        let s = parse_settings_json(broken);
+        assert_eq!(s.quiet_repos.len(), 1);
+        assert_eq!(s.quiet_repos[0].name, "ok");
     }
 
     #[test]

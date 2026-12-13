@@ -174,8 +174,8 @@ impl AppView {
         }
 
         // 视图标题（剪藏三栏靠左对齐；图库宽画廊居中对齐；点击平滑滚回顶部）
-        // Quiet 图库的页头自带宽标题与计数，这里不再叠第二个标题。
-        if self.nav != NavSel::QuietGallery {
+        // Quiet 仓库的页头自带宽标题与计数，这里不再叠第二个标题。
+        if !matches!(self.nav, NavSel::QuietRepo(_)) {
             let key = "tb:viewpill";
             let hover = self.hover_value(key);
             let total = fmt_num(self.roll_total.value());
@@ -197,7 +197,7 @@ impl AppView {
                 NavSel::Tag(_) => (IconName::Hash, p.accent),
                 NavSel::Folder(id) => (IconName::Folder, crate::folder_tint_for(&self.folders, id)),
                 NavSel::Trash => (IconName::Trash, p.text_secondary),
-                NavSel::QuietGallery => (IconName::Moon, p.text_secondary),
+                NavSel::QuietRepo(_) => (IconName::Moon, p.text_secondary),
             };
             let total_label = if matches!(self.nav, NavSel::Inbox | NavSel::Archived) {
                 format!("· {total}")

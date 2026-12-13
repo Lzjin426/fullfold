@@ -198,8 +198,8 @@ pub(crate) enum NavSel {
     Tag(String),
     Folder(String),
     Trash,
-    /// 图像空间置顶的特殊条目：只读浏览 Quiet 库图片（不属于图库条目）。
-    QuietGallery,
+    /// 图像空间里的某个已导入 Quiet 仓库（只读浏览，不属于图库条目）。
+    QuietRepo(String),
 }
 
 impl NavSel {
@@ -722,6 +722,10 @@ pub(crate) enum ContextMenuKind {
     Folder { id: FolderId, name: String },
     Tag(String),
     TrashNav,
+    /// 侧栏「文件夹 +」菜单：新建文件夹 / 导入 Quiet 仓库…。
+    FolderAdd,
+    /// Quiet 仓库条目右键：只提供「移除此仓库」（仅移除引用，不删 Quiet 文件）。
+    QuietRepo { id: String, name: String, path: String },
     /// Quiet 图库图片：菜单只提供「导入到图库」的目标文件夹选择。
     QuietImage { abs: PathBuf, name: String },
 }
@@ -1219,16 +1223,26 @@ pub(crate) struct AppView {
     pub overlay: Option<PreviewState>,
     /// 快照正文图片灯箱（与 QuickLook 同款缩放交互，单图，不联动图库列表）。
     pub image_preview: Option<ImagePreview>,
-    /// Quiet 图库：入口阶段（Hidden 时侧栏不出现）、扫描根、行模型与缩略图缓存。
+    /// Quiet 图库：已导入仓库列表（侧栏条目来源）、当前所处仓库、行模型与缩略图缓存。
     pub quiet_gallery: ui::quiet_gallery_view::QuietGalleryPhase,
     pub quiet_gallery_root: Option<PathBuf>,
     pub quiet_gallery_pending: bool,
+    /// 已导入侧栏的 Quiet 仓库（与 settings.quiet_repos 同步持久化）。
+    pub quiet_repos: Vec<ui::quiet_gallery_view::QuietRepo>,
+    /// 已扫描过仓库的图片计数（侧栏行用；切走不丢，换库时重建）。
+    pub quiet_repo_counts: HashMap<String, usize>,
+    /// 当前扫描结果对应的仓库 id；切仓库后旧结果据此丢弃。
+    pub quiet_loaded_repo: Option<String>,
+    /// 平铺视图的图片序列（跨文档去重后按文件名/路径稳定排序）。
+    quiet_flat: Rc<Vec<fullfold_core::quiet_gallery::QuietImage>>,
+    /// 仓库选择器弹窗（+ 菜单 → 导入 Quiet 仓库…）。
+    pub quiet_repo_picker: Option<ui::quiet_repo_picker::QuietRepoPicker>,
     /// 最近一次扫描耗时与缓存命中（性能取证用）。
     pub quiet_scan_ms: u64,
     pub quiet_cache_used: bool,
     quiet_epoch: u64,
     quiet_layout_key: (usize, u64),
-    quiet_rows: Rc<Vec<ui::quiet_gallery_view::QuietRow>>,
+    quiet_rows: Rc<Vec<ui::quiet_gallery_view::QuietFlatRow>>,
     quiet_sizes: Rc<Vec<Size<Pixels>>>,
     quiet_scroll: VirtualListScrollHandle,
     quiet_thumbs: ui::quiet_gallery_view::QuietThumbCache,
@@ -1589,6 +1603,26 @@ impl AppView {
             quiet_gallery: ui::quiet_gallery_view::QuietGalleryPhase::Hidden,
             quiet_gallery_root: None,
             quiet_gallery_pending: false,
+            quiet_repos: {
+                let mut repos = Vec::with_capacity(settings.quiet_repos.len());
+                for repo in &settings.quiet_repos {
+                    let id = ui::quiet_gallery_view::quiet_repo_id(&repo.path);
+                    if repos.iter().any(|r: &ui::quiet_gallery_view::QuietRepo| r.id == id) {
+                        continue;
+                    }
+                    repos.push(ui::quiet_gallery_view::QuietRepo {
+                        available: ui::quiet_gallery_view::quiet_repo_available(&repo.path),
+                        id,
+                        name: repo.name.clone(),
+                        path: repo.path.clone(),
+                    });
+                }
+                repos
+            },
+            quiet_repo_counts: HashMap::new(),
+            quiet_loaded_repo: None,
+            quiet_flat: Rc::new(Vec::new()),
+            quiet_repo_picker: None,
             quiet_scan_ms: 0,
             quiet_cache_used: false,
             quiet_epoch: 0,
@@ -1986,7 +2020,7 @@ impl AppView {
                 | NavSel::Highlighted
                 | NavSel::Folder(_)
                 | NavSel::Tag(_)
-                | NavSel::QuietGallery
+                | NavSel::QuietRepo(_)
         ) {
             self.nav = NavSel::All;
         }
@@ -2298,13 +2332,19 @@ impl AppView {
         if !self.fake_backend {
             self.bg.send(Job::QuietSyncScan);
         }
-        // Quiet 图库：换库后重置并后台扫描一次（只读，缓存可随时重建）。
+        // Quiet 图库：换库后重置扫描结果；仓库引用来自设置，无需重扫（进入仓库时才扫）。
         self.quiet_thumbs.clear();
         self.quiet_epoch += 1;
         self.quiet_layout_key = (0, self.quiet_epoch);
         self.quiet_gallery = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
         self.quiet_gallery_root = None;
-        self.request_quiet_gallery();
+        self.quiet_gallery_pending = false;
+        self.quiet_loaded_repo = None;
+        self.quiet_flat = Rc::new(Vec::new());
+        self.quiet_repo_counts.clear();
+        for repo in &mut self.quiet_repos {
+            repo.available = ui::quiet_gallery_view::quiet_repo_available(&repo.path);
+        }
         self.start_bridge(&info.root, &info.id);
         if let Some(w) = &mut self.welcome {
             w.closing = true;
@@ -2882,9 +2922,17 @@ impl AppView {
                     None,
                 ),
             },
-            Msg::QuietLibraries(res) => self.handle_quiet_libraries(res),
-            Msg::QuietGalleryScanned { result } => {
-                self.apply_quiet_gallery_scan(result, window, cx);
+            Msg::QuietLibraries(res) => {
+                // 仓库选择器与导出弹窗共用同一个列库任务：按当前打开的弹窗路由。
+                if self.quiet_dialog.is_some() {
+                    self.handle_quiet_libraries(res);
+                } else {
+                    self.handle_quiet_repo_picker_libraries(res);
+                    cx.notify();
+                }
+            }
+            Msg::QuietGalleryScanned { repo_id, result } => {
+                self.apply_quiet_gallery_scan(repo_id, result, window, cx);
             }
             Msg::QuietThumb { source, px, path } => {
                 self.apply_quiet_thumb(source, px, path, cx);
@@ -3845,26 +3893,17 @@ impl AppView {
         .detach();
     }
 
-    /// 设置 → 连接 → Quiet 图库：手动指定 Quiet 库根路径并立即重新扫描。
-    pub fn pick_quiet_gallery_folder(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let Some(handle) = rfd::AsyncFileDialog::new()
-                .set_title("选择 Quiet 库文件夹")
-                .pick_folder()
-                .await
-            else {
-                return;
-            };
-            let path = handle.path().to_path_buf();
-            let _ = this.update(cx, |this, cx| {
-                this.settings.quiet_gallery_path = Some(path.display().to_string());
-                this.save_preferences();
-                this.request_quiet_gallery();
-                this.show_notice("已更新 Quiet 图库路径，正在重新扫描…".into());
-                cx.notify();
-            });
-        })
-        .detach();
+    /// Quiet 仓库列表 → 设置持久化（名称 + 路径；只存引用，不存扫描结果）。
+    pub(crate) fn persist_quiet_repos(&mut self) {
+        self.settings.quiet_repos = self
+            .quiet_repos
+            .iter()
+            .map(|repo| settings::QuietRepoSettings {
+                name: repo.name.clone(),
+                path: repo.path.clone(),
+            })
+            .collect();
+        self.save_preferences();
     }
 
     pub fn adjust_tile_scale(&mut self, delta: f32) {
@@ -3942,8 +3981,8 @@ impl AppView {
                 }
             }
             NavSel::Trash => filter.trashed = true,
-            // Quiet 图库是独立只读视图（不来自图库条目），查询按「全部」兜底。
-            NavSel::QuietGallery => {}
+            // Quiet 仓库是独立只读视图（不来自图库条目），查询按「全部」兜底。
+            NavSel::QuietRepo(_) => {}
         }
         filter
     }
@@ -4439,7 +4478,7 @@ impl AppView {
 
     /// Quiet 图库图片灯箱：只读浏览，不联动图库列表；动图走 1024 静态首帧。
     pub fn open_quiet_image_preview(&mut self, image: &fullfold_core::quiet_gallery::QuietImage) {
-        if self.space != AppSpace::Gallery || self.nav != NavSel::QuietGallery {
+        if self.space != AppSpace::Gallery || !matches!(self.nav, NavSel::QuietRepo(_)) {
             return;
         }
         let original = image.abs_path(self.quiet_gallery_root.as_deref().unwrap_or_else(|| {
@@ -5356,7 +5395,12 @@ impl AppView {
                 .map(|f| f.name.clone())
                 .unwrap_or_else(|| "文件夹".into()),
             NavSel::Trash => "回收站".into(),
-            NavSel::QuietGallery => "Quiet 图库".into(),
+            NavSel::QuietRepo(id) => self
+                .quiet_repos
+                .iter()
+                .find(|repo| &repo.id == id)
+                .map(|repo| repo.name.clone())
+                .unwrap_or_else(|| "Quiet 仓库".into()),
         }
     }
 
@@ -5426,11 +5470,20 @@ impl AppView {
             self.conds.toggle_folder(id);
             nav = NavSel::All;
         }
-        // Quiet 图库里的选中语义属于图库条目，进入特殊视图时收起选区。
-        if nav == NavSel::QuietGallery {
+        // Quiet 仓库里的选中语义属于图库条目，进入特殊视图时收起选区并确保扫描该仓库。
+        if let NavSel::QuietRepo(id) = &nav {
             self.selection.clear();
             self.sel_item = None;
             self.sel_items.clear();
+            let same_loaded = self.quiet_loaded_repo.as_deref() == Some(id.as_str());
+            let ready = matches!(
+                self.quiet_gallery,
+                ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
+            );
+            // 首次进入 / 失联后重试才扫描；已就绪或正在扫的仓库不重复发任务。
+            if !same_loaded || (!self.quiet_gallery_pending && !ready) {
+                self.request_quiet_repo_scan(&id.clone());
+            }
         }
         self.nav = nav;
         self.reset_scroll_pending = true;
@@ -6558,7 +6611,7 @@ impl AppView {
                             .unwrap_or(false)
                 }
                 ImagePreviewAnchor::QuietGallery => {
-                    self.space == AppSpace::Gallery && self.nav == NavSel::QuietGallery
+                    self.space == AppSpace::Gallery && matches!(self.nav, NavSel::QuietRepo(_))
                 }
             };
             if !still_valid {
@@ -6758,6 +6811,14 @@ impl AppView {
         // 0.1 Quiet 导出弹窗：必须先于全局 ⌘, —— 否则导出途中按 ⌘, 会误开设置页
         if self.quiet_dialog.is_some() {
             self.handle_quiet_dialog_key(key, cmd, window, cx);
+            return;
+        }
+        // 0.11 Quiet 仓库选择器：Esc 关闭，其余按键吞掉，不落到主界面快捷键。
+        if self.quiet_repo_picker.is_some() {
+            if key == "escape" {
+                self.close_quiet_repo_picker();
+                cx.notify();
+            }
             return;
         }
         // 0.12 Quiet 版本历史弹窗：Esc 先退出只读查看，再关弹窗。
@@ -7111,7 +7172,7 @@ impl AppView {
         // 空格属于预览交互，无论最终是否打开快看（无目标、长按连发等）都由应用消费：
         // GPUI 未消费的可打印键会落到 macOS 输入上下文，触发系统提示音。
         if self.space == AppSpace::Gallery
-            && self.nav != NavSel::QuietGallery
+            && !matches!(self.nav, NavSel::QuietRepo(_))
             && key == "space"
             && self.overlay.is_none()
             && !cmd
@@ -7489,6 +7550,7 @@ impl Render for AppView {
         let shortcuts = self.render_shortcuts_overlay(cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
+        let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
         let dialog = self.render_dialog(window, cx);
         let search_panel = self.render_search_panel(window, cx);
         let welcome = self.render_welcome(window, cx);
@@ -7690,6 +7752,7 @@ impl Render for AppView {
                 .children(shortcuts)
                 .children(quiet_dlg)
                 .children(quiet_versions_dlg)
+                .children(quiet_repo_picker)
                 .children(welcome)
                 .children(notice_layers)
                 .children(window_controls);
@@ -7712,6 +7775,7 @@ impl Render for AppView {
             .children(shortcuts)
             .children(quiet_dlg)
             .children(quiet_versions_dlg)
+            .children(quiet_repo_picker)
             .children(welcome)
             .children(notice_layers)
             .children(window_controls)
