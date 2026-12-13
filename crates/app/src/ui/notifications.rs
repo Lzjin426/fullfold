@@ -327,6 +327,15 @@ impl NoticeCenter {
 
 // ---------- 渲染层 ----------
 
+/// 哪张通知卡承载矩形探针：最上面（最新）的一张，与 key 无关。
+///
+/// 旧实现只给 `extension-update` 卡挂探针，快捷键冲突 / 桥失败等其他通知在
+/// 真实点击 E2E 里取不到关闭按钮矩形（读状态得到 null）。现在统一由最新卡
+/// 承载，返回 `(卡片 id, 该卡是否带动作按钮)`；没有卡片时探针必须为空。
+pub(crate) fn notice_probe_owner(cards: &[NoticeCard]) -> Option<(u64, bool)> {
+    cards.first().map(|card| (card.id, card.action.is_some()))
+}
+
 impl AppView {
     /// 窗口根层的两层提示：顶部居中 Toast + 右上角持久通知卡。
     pub fn render_notice_layers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -334,6 +343,16 @@ impl AppView {
         let now = Instant::now();
         let mut out: Vec<AnyElement> = Vec::new();
         let vw = self.viewport_w;
+
+        // 探针槽逐帧先清空、再由本帧 prepaint 回填：卡片全部关闭后重新读状态
+        // 必须得到 null，不能把上一帧的旧矩形一直留在槽里。
+        #[cfg(feature = "devtools")]
+        {
+            self.devtools_hub.rects.notice_close.set(None);
+            self.devtools_hub.rects.notice_action.set(None);
+        }
+        #[cfg(feature = "devtools")]
+        let probe_owner = notice_probe_owner(&self.notices.cards);
 
         if let Some(toast) = self.notices.toast.clone() {
             let alpha = toast.alpha(now);
@@ -475,10 +494,16 @@ impl AppView {
                     .child(icon_el(IconName::X, 12., p.text_tertiary))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.notices.remove_card_id(card_id);
+                        // 关闭也是一次界面状态变化：让 devtools 状态文件立刻反映
+                        // 「卡片已消失、矩形探针为空」，E2E 才能拿到关闭后状态。
+                        #[cfg(feature = "devtools")]
+                        {
+                            this.dev_dirty = true;
+                        }
                         cx.notify();
                     }));
                 #[cfg(feature = "devtools")]
-                if card.key == "extension-update" {
+                if probe_owner.is_some_and(|(id, _)| id == card_id) {
                     close_button = close_button.child(crate::devtools::rect_probe(
                         self.devtools_hub.rects.notice_close.clone(),
                     ));
@@ -549,6 +574,10 @@ impl AppView {
                             }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.notices.remove_card_id(card_id);
+                                #[cfg(feature = "devtools")]
+                                {
+                                    this.dev_dirty = true;
+                                }
                                 match action {
                                     Some(NoticeAction::RetryRescan) => {
                                         this.bg.send(Job::Rescan);
@@ -565,7 +594,7 @@ impl AppView {
                                 cx.notify();
                             }));
                     #[cfg(feature = "devtools")]
-                    if card.key == "extension-update" {
+                    if probe_owner.is_some_and(|(id, has_action)| id == card_id && has_action) {
                         action_button = action_button.child(crate::devtools::rect_probe(
                             self.devtools_hub.rects.notice_action.clone(),
                         ));
@@ -748,5 +777,45 @@ mod tests {
         assert_eq!(nc.cards[0].body, "已完成 9 / 20");
         nc.remove_card("import");
         assert!(nc.cards.is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn notice_probe_follows_newest_card_of_any_key() {
+        let t0 = Instant::now();
+
+        // 没有卡片：探针必须为空（关闭后回读 null 的数据依据）。
+        let empty = NoticeCenter::new();
+        assert_eq!(notice_probe_owner(&empty.cards), None);
+
+        // 回归：旧实现只认 extension-update；快捷键冲突等任意 key 也必须可被探针取到。
+        let mut nc = NoticeCenter::new();
+        let hotkey = nc.push_card("hotkey", "快捷键冲突", "body", Tone::Danger, None, t0);
+        assert_eq!(
+            notice_probe_owner(&nc.cards),
+            Some((hotkey, false)),
+            "非 extension-update 卡同样要承载关闭探针"
+        );
+
+        // 带动作按钮的卡要同时报告 has_action（动作探针的挂载依据）。
+        let mut action = NoticeCenter::new();
+        let id = action.push_card(
+            "extension-update",
+            "插件更新",
+            "body",
+            Tone::Neutral,
+            Some(NoticeAction::OpenExtension),
+            t0,
+        );
+        assert_eq!(notice_probe_owner(&action.cards), Some((id, true)));
+
+        // 多张卡：探针跟随最新一张；关闭后改挂下一张，全部关闭后回到空。
+        let mut stack = NoticeCenter::new();
+        let older = stack.push_card("a", "A", "one", Tone::Neutral, None, t0);
+        let newer = stack.push_card("b", "B", "two", Tone::Neutral, None, at(t0, 1));
+        assert_eq!(notice_probe_owner(&stack.cards), Some((newer, false)));
+        stack.remove_card_id(newer);
+        assert_eq!(notice_probe_owner(&stack.cards), Some((older, false)));
+        stack.remove_card_id(older);
+        assert_eq!(notice_probe_owner(&stack.cards), None, "关闭后探针必须为空");
     }
 }

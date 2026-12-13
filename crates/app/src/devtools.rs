@@ -116,7 +116,8 @@ pub(crate) struct RectSlots {
     pub quiet_xml: RectSlot,
     pub quiet_close: RectSlot,
 
-    /// 旧插件启动提示的「插件设置」动作与关闭按钮（真实点击 E2E）。
+    /// 通知卡的「动作」与关闭按钮（真实点击 E2E）。探针跟随当前最上面一张
+    /// 卡片、与 key 无关；卡片全部关闭后槽位清空，状态文件读回 `null`。
     pub notice_action: RectSlot,
     pub notice_close: RectSlot,
 }

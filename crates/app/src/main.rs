@@ -3427,6 +3427,12 @@ impl AppView {
             },
             Instant::now(),
         );
+        // 新卡片出现也是一次可观测状态：devtools 状态文件要立刻带上它，
+        // 真实点击 E2E 才能在卡片出现后马上拿到关闭/动作探针。
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
     }
 
     /// 普通错误（操作未完成、导入失败等）：持久通知 + 可选重试。
