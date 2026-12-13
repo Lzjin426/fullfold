@@ -5,6 +5,8 @@ use crate::*;
 pub(crate) struct WindowControlsState {
     /// 统一「设置」弹窗当前页签；`None` 表示关闭。
     pub(crate) settings_tab: Option<ui::settings_modal::SettingsTab>,
+    /// 「扩展与高级」里「开发者与 AI 工具接入」折叠区是否展开（默认折叠）。
+    pub(crate) settings_dev_tools_open: bool,
     /// 「?」键盘快捷键速查浮层是否打开。
     pub(crate) shortcuts_open: bool,
     /// 速查浮层的搜索词（实时过滤）。

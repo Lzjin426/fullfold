@@ -117,6 +117,7 @@ impl AppView {
         let fg = if active { p.accent } else { p.text_secondary };
         div()
             .id(key.to_string())
+            .relative()
             .w(px(26.))
             .h(px(24.))
             .rounded(px(crate::palette::RADIUS_PILL))
@@ -180,6 +181,7 @@ impl AppView {
                     self.devtools_hub.rects.sidebar_add_btn.clone(),
                 ));
             }
+            let import_hover = self.hover_value("side:import");
             let import_btn = import_btn
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("side:import", if *h { 1. } else { 0. });
@@ -192,7 +194,10 @@ impl AppView {
                         this.open_popup(PopupKind::ImportMenu, true);
                     }
                     cx.notify();
-                }));
+                }))
+                .when(import_hover > 0.001, |d| {
+                    d.child(icon_hover_tip(&p, "导入素材", None))
+                });
 
             let header_pill = h_flex()
                 .h(px(28.))
@@ -207,6 +212,23 @@ impl AppView {
                 .shadow(pill_shadow(p.is_dark))
                 .child(import_btn)
                 .child(
+                    self.capsule_icon_btn("side:search-panel", IconName::Search, false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("side:search-panel", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_search_panel(window, cx);
+                        }))
+                        .when(self.hover_value("side:search-panel") > 0.001, |d| {
+                            d.child(icon_hover_tip(
+                                &p,
+                                "全局搜索",
+                                Some(&crate::ui::shortcuts::current_combo_label("K")),
+                            ))
+                        }),
+                )
+                .child(
                     self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("side:collapse", if *h { 1. } else { 0. });
@@ -215,7 +237,14 @@ impl AppView {
                         .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                             this.set_sidebar_collapsed(true);
                             cx.notify();
-                        })),
+                        }))
+                        .when(self.hover_value("side:collapse") > 0.001, |d| {
+                            d.child(icon_hover_tip(
+                                &p,
+                                "收起侧栏",
+                                Some(&crate::ui::shortcuts::current_combo_label("\\")),
+                            ))
+                        }),
                 );
 
             let mut header = h_flex()
@@ -391,7 +420,7 @@ impl AppView {
                 )
                 .drag_over::<DragItems>(move |s, _, _, _| s.bg(danger_soft).border_color(danger))
                 .on_drop(cx.listener(|this, drag: &DragItems, _, cx| {
-                    this.trash_items(drag.ids.clone(), cx);
+                    this.request_trash(drag.ids.clone(), cx);
                 }))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("nav:回收站", if *h { 1. } else { 0. });
@@ -442,7 +471,7 @@ impl AppView {
                 .lib
                 .as_ref()
                 .map(|l| l.name.clone())
-                .unwrap_or_else(|| "打开图库".to_string());
+                .unwrap_or_else(|| "打开储存库".to_string());
             let theme_key = "nav:theme";
             let theme_hover = self.hover_value(theme_key);
             let theme_icon = if p.is_dark {
@@ -464,6 +493,7 @@ impl AppView {
                     .child(
                         div()
                             .id(key)
+                            .relative()
                             .h(px(30.))
                             .px(px(8.))
                             .rounded(px(8.))
@@ -494,7 +524,10 @@ impl AppView {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.open_welcome(true);
                                 cx.notify();
-                            })),
+                            }))
+                            .when(hover > 0.001, |d| {
+                                d.child(icon_hover_tip(&p, "切换或新建储存库", None))
+                            }),
                     )
                     .child(
                         h_flex()
@@ -503,6 +536,7 @@ impl AppView {
                             .child(
                                 div()
                                     .id(theme_key)
+                                    .relative()
                                     .w(px(28.))
                                     .h(px(28.))
                                     .rounded(px(8.))
@@ -528,11 +562,15 @@ impl AppView {
                                         cx.listener(|this, _: &MouseDownEvent, _, cx| {
                                             this.cycle_theme(cx);
                                         }),
-                                    ),
+                                    )
+                                    .when(theme_hover > 0.001, |d| {
+                                        d.child(icon_hover_tip(&p, "切换主题", None))
+                                    }),
                             )
                             .child(
                                 div()
                                     .id(settings_key)
+                                    .relative()
                                     .w(px(28.))
                                     .h(px(28.))
                                     .rounded(px(8.))
@@ -555,10 +593,17 @@ impl AppView {
                                     }))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.open_settings(
-                                            crate::ui::settings_modal::SettingsTab::Extension,
+                                            crate::ui::settings_modal::SettingsTab::General,
                                             cx,
                                         );
-                                    })),
+                                    }))
+                                    .when(settings_hover > 0.001, |d| {
+                                        d.child(icon_hover_tip(
+                                            &p,
+                                            "设置",
+                                            Some(&crate::ui::shortcuts::current_combo_label(",")),
+                                        ))
+                                    }),
                             ),
                     ),
             );

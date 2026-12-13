@@ -44,8 +44,18 @@ pub(crate) enum DialogKind {
         id: FolderId,
         name: String,
     },
-    ConfirmEmptyTrash,
-    ConfirmPurge(Vec<ItemId>),
+    /// 批量删除前确认（≥5 项或含带批注的高亮）：确认后进回收站，仍可撤销。
+    ConfirmTrash {
+        ids: Vec<ItemId>,
+        noted_highlights: bool,
+    },
+    ConfirmEmptyTrash {
+        summary: PurgeSummary,
+    },
+    ConfirmPurge {
+        ids: Vec<ItemId>,
+        summary: PurgeSummary,
+    },
 }
 
 pub(crate) struct DialogState {
@@ -72,6 +82,75 @@ pub(crate) struct UndoStatus {
     pub entries: Vec<(ItemId, ItemStatus)>,
 }
 
+/// 多步撤销条目（Cmd/Ctrl+Z 后进先出）：删除进回收站或批量状态变更。
+#[derive(Clone)]
+pub(crate) enum UndoAction {
+    Trash { ids: Vec<ItemId> },
+    Status { entries: Vec<(ItemId, ItemStatus)> },
+}
+
+/// 撤销栈上限：保留最近 20 步，足够覆盖日常整理节奏。
+pub(crate) const UNDO_STACK_MAX: usize = 20;
+
+/// 批量删除确认阈值：一次删 ≥5 项或含带文字批注的高亮时先确认。
+pub(crate) const BATCH_DELETE_CONFIRM_MIN: usize = 5;
+
+/// 删除是否需要轻量确认（纯函数，便于单测）。
+pub(crate) fn delete_needs_confirm(count: usize, has_noted_highlights: bool) -> bool {
+    count >= BATCH_DELETE_CONFIRM_MIN || has_noted_highlights
+}
+
+/// 销毁类操作涉及的条目类型汇总（用于「文章 / 视频 / 图片的本地文件将永久删除」）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PurgeSummary {
+    pub articles: usize,
+    pub videos: usize,
+    pub images: usize,
+}
+
+impl PurgeSummary {
+    pub(crate) fn total(&self) -> usize {
+        self.articles + self.videos + self.images
+    }
+
+    /// 按真实条目类型拼一句话；一个都不知道时给通用句（绝不再一律写「原图文件」）。
+    pub(crate) fn permanent_delete_copy(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.articles > 0 {
+            parts.push(format!("文章 {} 篇", self.articles));
+        }
+        if self.videos > 0 {
+            parts.push(format!("视频 {} 个", self.videos));
+        }
+        if self.images > 0 {
+            parts.push(format!("图片 {} 张", self.images));
+        }
+        match parts.len() {
+            0 => "回收站里的文章、视频与图片的本地文件将被永久删除，无法恢复。".to_string(),
+            1 => format!("所选{}的本地文件将被永久删除，无法恢复。", parts[0]),
+            _ => format!(
+                "所选{}的本地文件将被永久删除，无法恢复。",
+                parts.join("、")
+            ),
+        }
+    }
+}
+
+/// 按条目类型累计销毁汇总（未知条目不计入，避免虚报）。
+pub(crate) fn purge_summary_of<'a>(
+    items: impl IntoIterator<Item = &'a ItemSummary>,
+) -> PurgeSummary {
+    let mut out = PurgeSummary::default();
+    for item in items {
+        match item.kind {
+            ItemKind::Article => out.articles += 1,
+            ItemKind::Video => out.videos += 1,
+            _ => out.images += 1,
+        }
+    }
+    out
+}
+
 // ---------- 子状态 ----------
 
 pub(crate) enum EditInput {
@@ -82,7 +161,139 @@ pub(crate) enum EditInput {
 pub(crate) struct Editing {
     pub field: EditField,
     pub input: EditInput,
+    /// 开始编辑时绑定的条目：切卡片 / 切空间 / 换库后提交仍然写回这里，绝不丢字。
+    pub target_item_id: ItemId,
+    /// 开始编辑时的选中集合（标签编辑按它批量写回）。
+    pub target_ids: Vec<ItemId>,
     pub _sub: Subscription,
+}
+
+/// 编辑提交计划：把输入值落到「开始编辑时绑定的目标」，与当前界面选中无关。
+pub(crate) enum EditCommit {
+    Patch { id: ItemId, patch: Patch },
+    PatchMany { ids: Vec<ItemId>, patch: Patch },
+    Skip,
+}
+
+/// 纯函数提交计划（便于单测锁定「切卡片不丢字」的写回目标）。
+pub(crate) fn edit_commit_plan(
+    field: EditField,
+    value: &str,
+    target_item_id: &ItemId,
+    target_ids: &[ItemId],
+) -> EditCommit {
+    match field {
+        EditField::Tag => {
+            let tag = value.trim();
+            if tag.is_empty() {
+                return EditCommit::Skip;
+            }
+            let patch = Patch {
+                add_tags: vec![tag.to_string()],
+                ..Default::default()
+            };
+            if target_ids.len() > 1 {
+                EditCommit::PatchMany {
+                    ids: target_ids.to_vec(),
+                    patch,
+                }
+            } else {
+                EditCommit::Patch {
+                    id: target_ids
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| target_item_id.clone()),
+                    patch,
+                }
+            }
+        }
+        EditField::Title | EditField::Note | EditField::SourceUrl => {
+            let patch = match field {
+                EditField::Title => Patch {
+                    title: Some(value.to_string()),
+                    ..Default::default()
+                },
+                EditField::Note => Patch {
+                    note: Some(value.to_string()),
+                    ..Default::default()
+                },
+                EditField::SourceUrl => Patch {
+                    source_url: Some(value.to_string()),
+                    ..Default::default()
+                },
+                EditField::Tag => unreachable!(),
+            };
+            EditCommit::Patch {
+                id: target_item_id.clone(),
+                patch,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod editing_tests {
+    use super::{delete_needs_confirm, edit_commit_plan, EditCommit, EditField};
+
+    #[test]
+    fn delete_confirmation_gate() {
+        // 少量普通删除直接进回收站；≥5 项或带文字批注的高亮先确认。
+        assert!(!delete_needs_confirm(0, false));
+        assert!(!delete_needs_confirm(1, false));
+        assert!(!delete_needs_confirm(4, false));
+        assert!(delete_needs_confirm(5, false));
+        assert!(delete_needs_confirm(12, false));
+        assert!(delete_needs_confirm(1, true));
+    }
+
+    #[test]
+    fn note_commit_targets_bound_item_not_current_card() {
+        // 用户开始编辑 A 的备注后切到 B：提交仍必须写回 A。
+        let bound = "item-a".to_string();
+        match edit_commit_plan(EditField::Note, "一条重要备注", &bound, &[bound.clone()]) {
+            EditCommit::Patch { id, patch } => {
+                assert_eq!(id, "item-a");
+                assert_eq!(patch.note.as_deref(), Some("一条重要备注"));
+                assert!(patch.title.is_none());
+            }
+            _ => panic!("备注编辑应产生单条 Patch"),
+        }
+    }
+
+    #[test]
+    fn title_and_source_url_use_bound_item() {
+        let bound = "item-a".to_string();
+        match edit_commit_plan(EditField::Title, "新标题", &bound, &[]) {
+            EditCommit::Patch { id, patch } => {
+                assert_eq!(id, "item-a");
+                assert_eq!(patch.title.as_deref(), Some("新标题"));
+            }
+            _ => panic!("标题编辑应产生单条 Patch"),
+        }
+        match edit_commit_plan(EditField::SourceUrl, "https://example.com", &bound, &[]) {
+            EditCommit::Patch { id, patch } => {
+                assert_eq!(id, "item-a");
+                assert_eq!(patch.source_url.as_deref(), Some("https://example.com"));
+            }
+            _ => panic!("链接编辑应产生单条 Patch"),
+        }
+    }
+
+    #[test]
+    fn tag_commit_uses_browse_time_selection() {
+        let ids = vec!["a".to_string(), "b".to_string()];
+        match edit_commit_plan(EditField::Tag, " 灵感 ", &"a".to_string(), &ids) {
+            EditCommit::PatchMany { ids, patch } => {
+                assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
+                assert_eq!(patch.add_tags, vec!["灵感".to_string()]);
+            }
+            _ => panic!("多选加标签应走 PatchMany"),
+        }
+        assert!(matches!(
+            edit_commit_plan(EditField::Tag, "   ", &"a".to_string(), &ids),
+            EditCommit::Skip
+        ));
+    }
 }
 
 /// 预览层级：空格快看 / 内嵌详情。
@@ -303,6 +514,36 @@ pub(crate) struct ArticleMeta {
 pub(crate) struct ImportAnim {
     pub progress: f32,
     pub target: f32,
+    /// 与后台导入共享的取消旗标（每张图之间检查）。
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub started_at: Instant,
+    pub done: usize,
+    pub total: usize,
+    /// 用户已点取消，等待后台确认。
+    pub cancelling: bool,
+}
+
+/// 批量导入进度浮卡出现时机（纯函数）：文件数 ≥3 或已耗时 >600ms 才打扰。
+pub(crate) fn import_card_due(total: usize, started: Instant, now: Instant) -> bool {
+    total >= 3 || now.saturating_duration_since(started) > std::time::Duration::from_millis(600)
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::import_card_due;
+    use std::time::Duration;
+
+    #[test]
+    fn import_card_waits_for_three_files_or_600ms() {
+        let now = web_time::Instant::now();
+        assert!(!import_card_due(0, now, now));
+        assert!(!import_card_due(2, now, now));
+        assert!(import_card_due(3, now, now));
+        let later = now + Duration::from_millis(601);
+        assert!(import_card_due(1, now, later));
+        let before = now + Duration::from_millis(599);
+        assert!(!import_card_due(2, now, before));
+    }
 }
 
 pub(crate) struct Welcome {

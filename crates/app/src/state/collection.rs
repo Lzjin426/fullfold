@@ -33,6 +33,11 @@ pub(crate) struct CollectionState {
     pub(crate) avail_w: f32,
     pub(crate) content_w: f32,
     pub(crate) reset_scroll_pending: bool,
+    /// 按 `(空间, 导航)` 缓存的列表滚动偏移（逻辑像素，正数 = 向下滚过的高度）。
+    /// 切空间 / 前进后退时恢复上次位置，不再强行弹回顶部。
+    pub(crate) scroll_memory: HashMap<(AppSpace, String), f32>,
+    /// 下一次列表换血后要恢复的滚动偏移；`None` = 按旧语义回到顶部。
+    pub(crate) pending_scroll_restore: Option<f32>,
 }
 
 impl CollectionState {
@@ -44,5 +49,7 @@ impl CollectionState {
         self.anchor_ix = None;
         self.sel_item = None;
         self.sel_items.clear();
+        self.scroll_memory.clear();
+        self.pending_scroll_restore = None;
     }
 }

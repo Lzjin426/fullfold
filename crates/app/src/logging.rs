@@ -79,6 +79,11 @@ pub(crate) fn resolve_dir(explicit: Option<OsString>) -> PathBuf {
     )
 }
 
+/// 当前生效的日志目录（供界面「打开日志文件夹」使用）。
+pub(crate) fn log_dir() -> PathBuf {
+    resolve_dir(std::env::var_os("FULLFOLD_LOG_DIR"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Windows,

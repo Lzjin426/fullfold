@@ -58,7 +58,7 @@ impl AppView {
         }
     }
 
-    /// 灯箱当前展示的图片资源路径；动图永远走静态缩略图。
+    /// 灯箱当前展示的图片资源路径；真动图永远走静态缩略图。
     pub(crate) fn preview_image_path(&mut self, idx: usize) -> Option<PathBuf> {
         if self
             .modal
@@ -73,17 +73,30 @@ impl AppView {
             let item = self.collection.items.get(idx)?;
             (item.id.clone(), item.ext.clone())
         };
-        if is_animated_ext(&ext) {
+        if let Some(path) = self.library.orig_cache.get(&id).cloned() {
+            if !crate::media_sniff::is_animated_image_file(&path, &ext) {
+                return Some(path);
+            }
             return self.library.thumbs.get(&id, 1024);
         }
-        self.library.orig_cache
-            .get(&id)
-            .cloned()
-            .or_else(|| self.library.thumbs.get(&id, 512))
+        if crate::media_sniff::ext_is_always_animated(&ext) {
+            return self.library.thumbs.get(&id, 1024);
+        }
+        if crate::media_sniff::ext_needs_sniff(&ext) {
+            // 原图未到：WebP/AVIF 先展示缩略图，原图到达后再按文件头定夺。
+            return self
+                .library
+                .thumbs
+                .get(&id, 1024)
+                .or_else(|| self.library.thumbs.get(&id, 512));
+        }
+        self.library.orig_cache.get(&id).cloned().or_else(|| {
+            self.library.thumbs.get(&id, 512)
+        })
     }
 
-    /// QuickLook/Detail 共用的原图加载入口：动图走 1024 静态首帧，静态图优先原图。
-    /// 失败会落到 `Missing`，示范库直接 `Placeholder`，不会每帧重发后台任务。
+    /// 静态图走原图；真动图走 1024 静态首帧。WebP/AVIF 在原图到达前先按静态
+    /// 处理并触发原图请求，取到文件后按实际帧数再决定，避免一刀切打不开灯箱。
     pub(crate) fn preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
         if self
             .modal
@@ -98,25 +111,19 @@ impl AppView {
         else {
             return PreviewAssetState::Placeholder;
         };
-        if is_animated_ext(&ext) {
-            if self.fake_backend {
-                return PreviewAssetState::Placeholder;
-            }
-            if let Some(path) = self.thumb_for(&id, 1024) {
-                return PreviewAssetState::Ready {
-                    path,
-                    underlay: None,
-                };
-            }
-            if self.library.thumbs.failed(&id, 1024) {
-                return PreviewAssetState::Missing("动图首帧缩略图生成失败".into());
-            }
-            return PreviewAssetState::Loading;
+        if crate::media_sniff::ext_is_always_animated(&ext) {
+            return self.animated_preview_state(&id, ext.as_str());
         }
-        if let Some(reason) = self.library.orig_failed.get(&id) {
-            return PreviewAssetState::Missing(reason.clone());
+        if let Some(err) = self.library.orig_failed.get(&id) {
+            // 静态图缺原图时给「原图丢失」兜底卡；WebP/AVIF 还能退回静态缩略图。
+            if !crate::media_sniff::ext_needs_sniff(&ext) {
+                return PreviewAssetState::Missing(err.clone());
+            }
         }
         if let Some(path) = self.library.orig_cache.get(&id).cloned() {
+            if crate::media_sniff::is_animated_image_file(&path, &ext) {
+                return self.animated_preview_state(&id, &ext);
+            }
             // 原图可能还在后台解码出第一帧：先放大垫上图库网格已解码的 512 缩略图，
             // 解码完成后原图盖住它，点开即有画面（不额外触发 1024 缩略图的全图解码）。
             let underlay = preview_underlay(&path, self.thumb_for(&id, 512));
@@ -137,6 +144,24 @@ impl AppView {
             },
             None => PreviewAssetState::Loading,
         }
+    }
+
+    /// 真动图（含按扩展名恒动图与嗅探确认的动图）：只展示 1024 静态首帧。
+    fn animated_preview_state(&mut self, id: &str, ext: &str) -> PreviewAssetState {
+        let _ = ext;
+        if self.fake_backend {
+            return PreviewAssetState::Placeholder;
+        }
+        if let Some(path) = self.thumb_for(id, 1024) {
+            return PreviewAssetState::Ready {
+                path,
+                underlay: None,
+            };
+        }
+        if self.library.thumbs.failed(id, 1024) {
+            return PreviewAssetState::Missing("动图首帧缩略图生成失败".into());
+        }
+        PreviewAssetState::Loading
     }
 
     pub(crate) fn release_preview_image(&mut self, idx: usize) {
@@ -464,7 +489,8 @@ impl AppView {
                 ov.zoom = 1.0;
                 ov.pan = point(px(0.), px(0.));
             }
-            if !is_animated_ext(&it.ext) {
+            // 真动图（按扩展名恒动图）不取原图；WebP/AVIF 取原图后按文件头定夺。
+            if !crate::media_sniff::ext_is_always_animated(&it.ext) {
                 let _ = self.original_for_preview(&id);
             }
         }
@@ -521,7 +547,7 @@ impl AppView {
             }
             None => self.close_preview(),
         }
-        self.trash_items(vec![id], cx);
+        self.request_trash(vec![id], cx);
     }
 
     pub fn close_preview(&mut self) {

@@ -315,6 +315,7 @@ impl AppView {
             for hex in &self.navigation.conds.colors {
                 let h = hex.clone();
                 let sw = hex_to_hsla(&h);
+                let label = super::color_filter_label(&h);
                 bar = bar.child(
                     condition_chip(&p, format!("chip:color:{h}"))
                         .px(px(8.))
@@ -327,7 +328,7 @@ impl AppView {
                                 .border_1()
                                 .border_color(p.card_border),
                         )
-                        .child(div().text_size(px(11.)).child(h.clone()))
+                        .child(div().text_size(px(11.)).child(label))
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.navigation.conds.toggle_color(&h);

@@ -35,7 +35,7 @@ pub(crate) struct MarqueeDrag;
 // ---------- 基础枚举 ----------
 
 /// 顶层工作空间：彻底分离「网页剪藏（三栏阅读）」与「图库（瀑布流素材库）」。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AppSpace {
     Clips,
     Gallery,
@@ -149,6 +149,44 @@ impl NavSel {
             }
             other => (other, false, false),
         }
+    }
+}
+
+/// 滚动位置记忆的稳定导航键（与 `(空间, 导航)` 组合成唯一缓存键）。
+pub(crate) fn nav_scroll_key(nav: &NavSel) -> String {
+    match nav {
+        NavSel::All => "all".into(),
+        NavSel::Unread => "unread".into(),
+        NavSel::Inbox => "inbox".into(),
+        NavSel::Archived => "archived".into(),
+        NavSel::Highlighted => "highlighted".into(),
+        NavSel::Uncategorized => "uncategorized".into(),
+        NavSel::Untagged => "untagged".into(),
+        NavSel::Tag(tag) => format!("tag:{tag}"),
+        NavSel::Folder(id) => format!("folder:{id}"),
+        NavSel::Trash => "trash".into(),
+        NavSel::QuietRepo(id) => format!("quiet:{id}"),
+    }
+}
+
+#[cfg(test)]
+mod scroll_key_tests {
+    use super::{nav_scroll_key, NavSel};
+
+    #[test]
+    fn nav_scroll_keys_are_distinct_per_view() {
+        let keys = [
+            nav_scroll_key(&NavSel::All),
+            nav_scroll_key(&NavSel::Inbox),
+            nav_scroll_key(&NavSel::Tag("灵感".into())),
+            nav_scroll_key(&NavSel::Folder("f1".into())),
+            nav_scroll_key(&NavSel::Trash),
+            nav_scroll_key(&NavSel::QuietRepo("q1".into())),
+        ];
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len(), "不同导航必须得到不同滚动键");
+        assert_eq!(nav_scroll_key(&NavSel::Tag("a".into())), "tag:a");
+        assert_eq!(nav_scroll_key(&NavSel::Folder("b".into())), "folder:b");
     }
 }
 
@@ -307,10 +345,9 @@ impl ThemePref {
 pub(crate) enum PopupKind {
     Filter,
     ImportMenu,
-    /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML。信息面板开关只在阅读顶栏。
+    /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML、Quiet 导出。
+    /// 信息面板开关只在阅读顶栏。
     ReaderMore,
-    /// 阅读区通用「分享 / 导出」多目标菜单。
-    ReaderShare,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

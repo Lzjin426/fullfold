@@ -114,6 +114,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd("panel.sidebar", ShortcutGroupId::View, "收起 / 展开侧栏", &[Key::Mod, k("\\")], &[]),
     cmd("panel.inspector", ShortcutGroupId::View, "开关右侧检查器", &[Key::Mod, k("I")], &[]),
     cmd("search.focus", ShortcutGroupId::View, "聚焦顶部搜索", &[Key::Mod, k("F")], &[]),
+    cmd("search.panel", ShortcutGroupId::View, "全局搜索（标题与正文）", &[Key::Mod, k("K")], &[]),
     cmd("settings.open", ShortcutGroupId::View, "打开设置", &[Key::Mod, k(",")], &[]),
     cmd("shortcuts.open", ShortcutGroupId::View, "打开本快捷键速查", &[k("?")], &[]),
     // 剪藏阅读区
@@ -163,6 +164,15 @@ pub(crate) fn combo_label(key: &str, mac: bool) -> String {
 /// 当前平台的组合键提示文案。
 pub(crate) fn current_combo_label(key: &str) -> String {
     combo_label_for_caps(key, caps())
+}
+
+/// Alt/Option + Shift + 字母的组合提示：macOS「⌥⇧S」/ 其他「Alt+Shift+S」。
+pub(crate) fn alt_shift_label(key: &str) -> String {
+    if caps().is_macos {
+        format!("⌥⇧{key}")
+    } else {
+        format!("Alt+Shift+{key}")
+    }
 }
 
 /// 删除键提示文案：macOS「⌫」/ 其他「Del」。
@@ -405,7 +415,7 @@ impl AppView {
         let close_hover = self.hover_value("sc:close");
         let space_hint = match self.space {
             AppSpace::Clips => "当前在「剪藏」空间",
-            AppSpace::Gallery => "当前在「图库」空间",
+            AppSpace::Gallery => "当前在「图像」空间",
         };
         let search_box = h_flex()
             .w(px(196.))

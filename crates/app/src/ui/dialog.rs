@@ -153,10 +153,10 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             has_input: false,
             placeholder: "",
         },
-        DialogKind::ConfirmEmptyTrash => DialogMeta {
+        DialogKind::ConfirmEmptyTrash { summary } => DialogMeta {
             title: "确认清空回收站？".to_string(),
             subtitle: "此操作不可撤销".to_string(),
-            body: Some("回收站内的所有素材原图将被永久删除，无法恢复。".to_string()),
+            body: Some(summary.permanent_delete_copy()),
             confirm_label: "永久清空",
             danger: true,
             icon: IconName::Trash,
@@ -164,10 +164,29 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             has_input: false,
             placeholder: "",
         },
-        DialogKind::ConfirmPurge(ids) => DialogMeta {
-            title: format!("永久删除选中的 {} 项素材？", ids.len()),
+        DialogKind::ConfirmTrash {
+            ids,
+            noted_highlights,
+        } => DialogMeta {
+            title: format!("把选中的 {} 项移入回收站？", ids.len()),
+            subtitle: "之后随时可以从回收站恢复".to_string(),
+            body: Some(if *noted_highlights {
+                "其中有带文字批注的高亮，会连同文章一起进回收站；需要的话删完还能撤销。"
+                    .to_string()
+            } else {
+                "内容会先放进回收站，不会立即从磁盘删除。".to_string()
+            }),
+            confirm_label: "移入回收站",
+            danger: true,
+            icon: IconName::Trash,
+            input_icon: None,
+            has_input: false,
+            placeholder: "",
+        },
+        DialogKind::ConfirmPurge { ids, summary } => DialogMeta {
+            title: format!("永久删除选中的 {} 项？", ids.len()),
             subtitle: "此操作不可撤销".to_string(),
-            body: Some("所选原图文件将从磁盘彻底移除，无法恢复。".to_string()),
+            body: Some(summary.permanent_delete_copy()),
             confirm_label: "永久删除",
             danger: true,
             icon: IconName::Trash,

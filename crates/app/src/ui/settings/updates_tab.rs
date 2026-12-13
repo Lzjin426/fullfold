@@ -60,16 +60,22 @@ impl AppView {
                 )
             }
             UpdateState::Verifying { offer } => (
-                format!("正在校验 v{} 的 SHA-256…", offer.version),
+                format!("正在核对 v{} 的更新包完整性…", offer.version),
                 p.text_secondary,
             ),
             UpdateState::Installing { version, .. } => (
-                format!("正在安装 v{version}（静默安装，无需操作）…"),
+                format!("正在安装 v{version}（无需操作）…"),
                 p.text_secondary,
             ),
             UpdateState::Restarting { version } => {
                 (format!("v{version} 安装完成，正在重启…"), green)
             }
+            UpdateState::Staged { version, .. } => (
+                format!(
+                    "v{version} 已就绪 · 重启即可更新（你的本地储存库数据完全不受影响）"
+                ),
+                green,
+            ),
             UpdateState::InstallFailed {
                 version, message, ..
             } => (
@@ -77,7 +83,7 @@ impl AppView {
                 red,
             ),
             UpdateState::Ready { version, .. } => (
-                format!("v{version} 已下载并通过 SHA-256 校验 · 请打开安装包完成安装"),
+                format!("v{version} 已下载并通过校验 · 请打开安装包完成安装"),
                 green,
             ),
             UpdateState::Failed(err) => (err.clone(), red),
@@ -89,6 +95,8 @@ impl AppView {
             _ => None,
         };
         let available = matches!(state, UpdateState::Available(_));
+        let staged = matches!(state, UpdateState::Staged { .. });
+        let downloading = matches!(state, UpdateState::Downloading { .. });
         // Ready = 当前运行方式不支持自动安装；InstallFailed = 自动安装失败。
         // 两者都保留「打开安装包位置」兜底，其余状态不把文件夹当默认路径。
         let revealable = matches!(
@@ -96,7 +104,7 @@ impl AppView {
             UpdateState::Ready { .. } | UpdateState::InstallFailed { .. }
         );
 
-        let small_button = |id: &'static str, label: &str, hover: f32, primary: bool, enabled: bool| {
+        let small_button = |id: &str, label: &str, hover: f32, primary: bool, enabled: bool| {
             let kind = if primary {
                 TextButtonKind::Primary
             } else {
@@ -245,7 +253,7 @@ impl AppView {
                                         )
                                     } else {
                                         format!(
-                                            "当前版本 v{version} · 更新源 GitHub Releases · 校验 SHA-256 后自动静默安装"
+                                            "当前版本 v{version} · 更新源 GitHub Releases · 新版本就绪后由你决定何时重启，绝不打断手头的事"
                                         )
                                     }),
                             ),
@@ -383,6 +391,67 @@ impl AppView {
                                     }))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.download_update(cx);
+                                    })),
+                                )
+                            })
+                            .when(downloading, |d| {
+                                d.child(
+                                    small_button(
+                                        "set:upd:cancel",
+                                        "取消下载",
+                                        dl_hover,
+                                        false,
+                                        true,
+                                    )
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "set:upd:cancel",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.cancel_update_download(cx);
+                                    })),
+                                )
+                            })
+                            .when(staged, |d| {
+                                d.child(
+                                    small_button(
+                                        "set:upd:defer",
+                                        "下次退出时更新",
+                                        retry_hover,
+                                        false,
+                                        true,
+                                    )
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "set:upd:defer",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.defer_update_to_quit(cx);
+                                    })),
+                                )
+                                .child(
+                                    small_button(
+                                        "set:upd:restart",
+                                        "立即重启更新",
+                                        retry_hover,
+                                        true,
+                                        true,
+                                    )
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "set:upd:restart",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.restart_update_now(cx);
                                     })),
                                 )
                             })

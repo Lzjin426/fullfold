@@ -11,7 +11,7 @@
 //! - `inspector=open|closed|toggle`：检查器显隐；
 //! - `overlay=quicklook|detail`：图库空格快看 / 内嵌详情；
 //! - `menu=item|folder|tag`：右键菜单；
-//! - `popup=more|share|filter|import`：小弹窗（`popup_anchor=left` 可改锚点）；
+//! - `popup=more|filter|import`：小弹窗（`popup_anchor=left` 可改锚点）；
 //! - `state=<路径>` / `FULLFOLD_DEVTOOLS_STATE`：状态文件；
 //! - `state_delay_ms=<毫秒>`：settled 状态延迟，默认 1500。
 //!
@@ -309,8 +309,9 @@ fn preview_target(app: &AppView) -> Option<usize> {
 
 fn popup_kind(name: &str) -> Option<PopupKind> {
     match name.to_ascii_lowercase().as_str() {
-        "more" | "reader_more" => Some(PopupKind::ReaderMore),
-        "share" | "export" | "reader_share" => Some(PopupKind::ReaderShare),
+        "share" | "export" | "reader_share" | "more" | "reader_more" => {
+            Some(PopupKind::ReaderMore)
+        }
         "filter" | "filters" => Some(PopupKind::Filter),
         "import" | "import_menu" => Some(PopupKind::ImportMenu),
         _ => None,
@@ -322,7 +323,6 @@ fn popup_name(kind: PopupKind) -> &'static str {
         PopupKind::Filter => "filter",
         PopupKind::ImportMenu => "import",
         PopupKind::ReaderMore => "more",
-        PopupKind::ReaderShare => "share",
     }
 }
 
@@ -333,7 +333,8 @@ fn settings_tab(name: &str) -> Option<crate::ui::settings_modal::SettingsTab> {
         "extension" | "ext" | "browser" | "browsers" => Some(SettingsTab::Extension),
         "general" | "appearance" => Some(SettingsTab::General),
         "reader" | "reading" => Some(SettingsTab::Reader),
-        "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
+        "connections" | "conn" | "quiet" | "advanced" | "adv" => Some(SettingsTab::Advanced),
+        "storage" | "data" => Some(SettingsTab::Storage),
         _ => None,
     }
 }
@@ -344,7 +345,8 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Extension => "extension",
         SettingsTab::General => "general",
         SettingsTab::Reader => "reader",
-        SettingsTab::Connections => "connections",
+        SettingsTab::Storage => "storage",
+        SettingsTab::Advanced => "advanced",
     }
 }
 
@@ -756,7 +758,6 @@ mod tests {
     #[::core::prelude::v1::test]
     fn maps_popup_and_truthy_names() {
         assert_eq!(super::popup_name(crate::PopupKind::ReaderMore), "more");
-        assert_eq!(super::popup_name(crate::PopupKind::ReaderShare), "share");
         assert!(super::truthy("1"));
         assert!(super::truthy("TRUE"));
         assert!(!super::truthy("0"));

@@ -63,8 +63,23 @@ impl AppView {
         }
     }
 
-    pub(crate) fn sync_layout(&mut self) {
-        let is_clips = self.space == AppSpace::Clips;
+    /// 记下当前 (空间, 导航) 的列表滚动位置：切空间 / 切导航 / 前进后退前调用。
+    pub(crate) fn remember_current_scroll(&mut self) {
+        let key = (self.space, nav_scroll_key(&self.navigation.nav));
+        let y = -self.collection.list_handle.offset().y.as_f32();
+        if y.is_finite() && y >= 0.0 {
+            self.collection.scroll_memory.insert(key, y);
+        }
+    }
+
+    /// 为新 (空间, 导航) 准备滚动恢复点：新列表落地后由 `sync_layout` 消费。
+    pub(crate) fn prepare_scroll_restore(&mut self) {
+        let key = (self.space, nav_scroll_key(&self.navigation.nav));
+        self.collection.pending_scroll_restore =
+            Some(self.collection.scroll_memory.get(&key).copied().unwrap_or(0.0));
+    }
+
+    pub(crate) fn sync_layout(&mut self) {        let is_clips = self.space == AppSpace::Clips;
         let window_width = self.viewport_w;
         let sb = self.chrome.sidebar_spring.value.max(0.0);
         // 剪藏的信息栏与图库一样是并排分栏：展开时挤压阅读区，而不是悬浮遮挡。
@@ -118,7 +133,17 @@ impl AppView {
             self.collection.tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
             self.rebuild_rows();
             if self.collection.reset_scroll_pending {
-                self.collection.list_handle.scroll_to_item(0, ScrollStrategy::Top);
+                match self.collection.pending_scroll_restore.take() {
+                    Some(offset) if offset > 1.0 => {
+                        self.collection
+                            .list_handle
+                            .set_offset(point(px(0.), px(-offset)));
+                    }
+                    _ => self
+                        .collection
+                        .list_handle
+                        .scroll_to_item(0, ScrollStrategy::Top),
+                }
                 self.collection.reset_scroll_pending = false;
             }
         }
@@ -271,6 +296,9 @@ impl AppView {
                 })
                 .unwrap_or(false),
             image_preview: self.modal.image_preview.is_some(),
+            search_panel: self.navigation.search_panel.is_some(),
+            archive_confirm: clip.map(|c| c.archive_confirm_open).unwrap_or(false),
+            quiet_versions: self.quiet_integration.quiet_versions.is_some(),
         };
         crate::snapshot_webview::should_show_webview(&input)
     }
@@ -336,6 +364,13 @@ impl AppView {
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },
         };
+        // 加载期底色跟随应用画布：暗色主题下原生 WebView 空文档不闪白。
+        let canvas = self.palette.canvas.to_rgb();
+        self.snapshot_webview.set_backdrop_color((
+            (canvas.r * 255.0).round() as u8,
+            (canvas.g * 255.0).round() as u8,
+            (canvas.b * 255.0).round() as u8,
+        ));
         let actions = self.snapshot_webview.sync(&frame);
         if let Some(job) = actions.create {
             let generation = job.generation;

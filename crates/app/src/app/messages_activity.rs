@@ -482,29 +482,51 @@ impl AppView {
                 }
             },
             Msg::ImportProgress(p) => {
+                let now = Instant::now();
+                let mut show_card = false;
                 if let Some(im) = &mut self.interaction.import {
+                    im.done = p.done;
+                    im.total = p.total;
                     if p.total > 0 {
                         im.target = (p.done as f32 / p.total as f32).clamp(0.0, 1.0);
                     } else {
                         im.target = (im.target + 0.07).min(0.9);
                     }
+                    show_card = import_card_due(p.total, im.started_at, now);
                 }
-                // 大批量后台导入：右上角持久进度卡，完成前一直可见。
-                if p.total >= 10 {
+                // 文件数 ≥3 或耗时超 600ms：弹出可取消的进度卡（「已完成 X/Y · 取消」）。
+                if show_card && !self.interaction.import.as_ref().is_some_and(|im| im.cancelling) {
                     let detail = if p.total > 0 {
-                        let pct = (p.done * 100 / p.total).min(100);
-                        format!("已完成 {pct}%（{} / {}）", p.done, p.total)
+                        format!("已完成 {} / {}（重复 {}，失败 {}）", p.done, p.total, p.duplicates, p.failed)
                     } else {
                         format!("已处理 {} 项", p.done)
                     };
-                    self.notices
-                        .update_card("import-progress", detail, Instant::now());
+                    self.notices.push_card(
+                        "import-progress",
+                        "正在导入素材",
+                        detail,
+                        ui::notifications::Tone::Neutral,
+                        Some(ui::notifications::NoticeAction::CancelImport),
+                        now,
+                    );
                 }
             }
             Msg::ImportDone(result) => {
+                let cancelled = self
+                    .interaction
+                    .import
+                    .as_ref()
+                    .map(|im| im.cancelling)
+                    .unwrap_or(false);
                 self.interaction.import = None;
                 self.notices.remove_card("import-progress");
                 match result {
+                    Ok(report) if cancelled => {
+                        self.show_notice(format!(
+                            "已取消导入，保存了已完成的 {} 项",
+                            report.imported
+                        ));
+                    }
                     Ok(report) => {
                         for (name, reason) in &report.failed {
                             eprintln!("IMPORT failed {name}: {reason}");
@@ -568,6 +590,29 @@ impl AppView {
                     }
                 }
             }
+            Msg::CacheUsage(result) => {
+                self.cache_pending = false;
+                if let Ok(usage) = result {
+                    self.cache_usage = Some(usage);
+                }
+                cx.notify();
+            }
+            Msg::CacheCleared(result) => {
+                self.cache_pending = false;
+                match result {
+                    Ok(freed) => {
+                        self.show_notice(format!(
+                            "已清理缩略图缓存，释放 {}",
+                            video_intake::bytes_label(freed)
+                        ));
+                        self.request_cache_usage(cx);
+                        // 列表缩略图会按需重建：请求一次刷新让当前视图自然回填。
+                        self.request_query(false);
+                    }
+                    Err(e) => self.notify_failure("清理缓存失败", e),
+                }
+                cx.notify();
+            }
             Msg::Thumb { id, px, path } => {
                 match path {
                     Ok(p) => self.library.thumbs.insert(id, px, p),
@@ -622,8 +667,8 @@ impl AppView {
             Msg::Notice(msg) => self.show_notice(msg),
             Msg::Rescanned(result) => {
                 match result {
-                    Ok(()) => self.show_notice("图库扫描完成".into()),
-                    Err(e) => self.notify_failure("扫描图库失败", e),
+                    Ok(()) => self.show_notice("储存库扫描完成".into()),
+                    Err(e) => self.notify_failure("扫描储存库失败", e),
                 }
                 self.request_query(false);
                 self.refresh_stats();

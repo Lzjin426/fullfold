@@ -269,6 +269,10 @@ impl AppView {
     }
 
     pub fn set_nav(&mut self, nav: NavSel, window: &mut Window, cx: &mut Context<Self>) {
+        // 切导航前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
+        self.flush_editing(cx);
+        // 记下旧视图的滚动位置，新视图落地后自动恢复上次位置。
+        self.remember_current_scroll();
         self.dismiss_preview_immediately();
         self.collection.hovered_gallery_item = None;
         self.navigation.context_menu = None;
@@ -308,6 +312,7 @@ impl AppView {
             self.cancel_quiet_scan();
         }
         self.collection.reset_scroll_pending = true;
+        self.prepare_scroll_restore();
         self.request_query(true);
         self.hist_push();
         self.restart_view_fade();
@@ -353,6 +358,7 @@ impl AppView {
         let Some(snap) = self.navigation.hist.get(ix).cloned() else {
             return;
         };
+        self.remember_current_scroll();
         self.break_view_motion();
         // 历史快照也可能来自升级前：旧导航同样安全回退到「全部」，标签/文件夹折成芯片。
         let (mut nav, legacy_uncategorized, legacy_untagged) = snap.nav.normalize_legacy();
@@ -381,6 +387,7 @@ impl AppView {
             .update(cx, |state, cx| state.set_value(text, window, cx));
         self.navigation.hist_ix = ix + 1;
         self.collection.reset_scroll_pending = true;
+        self.prepare_scroll_restore();
         self.request_query(true);
         self.restart_view_fade();
         cx.notify();
@@ -550,7 +557,7 @@ impl AppView {
         self.show_notice(if on {
             "命令行工具已开启，fullfold-cli 现在可用".into()
         } else {
-            "命令行工具已关闭，fullfold-cli 将返回退出码 5".into()
+            "命令行工具已关闭".into()
         });
         cx.notify();
     }

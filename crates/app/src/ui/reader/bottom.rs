@@ -32,8 +32,18 @@ impl AppView {
                 .join("、")
         };
 
+        let tags_expanded = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.bottom_tags_expanded)
+            .unwrap_or(false);
         let mut tags_row = h_flex().flex_1().min_w(px(0.)).gap(px(5.)).items_center();
-        for tag in item.tags.iter().take(6) {
+        let visible_tags: Vec<String> = if tags_expanded {
+            item.tags.clone()
+        } else {
+            item.tags.iter().take(6).cloned().collect()
+        };
+        for tag in visible_tags {
             let t = tag.clone();
             let id_rm = id.clone();
             tags_row = tags_row.child(
@@ -64,6 +74,36 @@ impl AppView {
                                 cx.notify();
                             })),
                     ),
+            );
+        }
+        // 超过 6 个标签：收拢成 +N 胶囊，点开显示全部（再点收起）。
+        if item.tags.len() > 6 {
+            let hidden = item.tags.len() - 6;
+            tags_row = tags_row.child(
+                div()
+                    .id("rp:btag-more")
+                    .h(px(22.))
+                    .px(px(7.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .bg(p.subtle)
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_secondary)
+                    .child(if tags_expanded {
+                        "收起".to_string()
+                    } else {
+                        format!("+{hidden}")
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(c) = &mut this.clip_reader {
+                            c.bottom_tags_expanded = !c.bottom_tags_expanded;
+                        }
+                        cx.notify();
+                    })),
             );
         }
 
