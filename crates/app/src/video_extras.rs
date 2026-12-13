@@ -10,22 +10,9 @@ use fullfold_core::video::{
     ensure_engine, is_installed, EngineInstallEvent, EngineInstallOptions, EngineTool, VideoToolset,
 };
 
-/// 引擎安装根目录。
+/// 引擎安装根目录（委托 `fullfold_core::config::paths::engines_dir_for`）。
 pub fn engines_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("FULLFOLD_ENGINES_DIR") {
-        return PathBuf::from(dir);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(local)
-                .join(crate::edition::current().app_dir())
-                .join("engines");
-        }
-    }
-    crate::settings::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("engines")
+    fullfold_core::config::paths::engines_dir_for(crate::edition::current())
 }
 
 /// 已安装的引擎路径（不触发下载）；缺任一引擎时返回缺失的展示名。

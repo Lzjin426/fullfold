@@ -1,12 +1,7 @@
 //! 读取 Fullfold 设置文件：命令行总开关 `cli_enabled` 与当前图库路径。
 //!
-//! 设置文件位置与桌面程序一致：
-//! - macOS:   `~/Library/Application Support/fullfold/settings.json`（旧版 `tuxia`）
-//! - Windows: `%APPDATA%\fullfold\settings.json`（旧版 `tuxia`）
-//! - Linux:   `$XDG_CONFIG_HOME/fullfold/settings.json`（回退 `~/.config/...`）
-//!
-//! `FULLFOLD_CONFIG` 可指向任意设置文件，便于测试隔离；`FULLFOLD_LIBRARY`
-//! 可覆盖图库路径。开关默认关闭：字段缺失、文件缺失或无法解析都按 false 处理。
+//! 路径解析与 JSON 兼容规则全部委托 `fullfold_core::config` 唯一真相源；
+//! `FULLFOLD_CONFIG` 可指向任意设置文件，`FULLFOLD_LIBRARY` 可覆盖图库路径。
 
 use std::path::{Path, PathBuf};
 
@@ -54,75 +49,18 @@ fn resolve_path(override_path: Option<&Path>) -> Option<PathBuf> {
 }
 
 fn parse(text: &str) -> (bool, Option<PathBuf>) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return (false, None);
-    };
-    let enabled = value
-        .get("cli_enabled")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let library = value
-        .get("last")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    (enabled, library)
+    let parsed = fullfold_core::config::settings::parse_settings_json(text);
+    (parsed.cli_enabled, parsed.last.map(PathBuf::from))
 }
 
 /// 平台默认设置文件；优先新目录 `fullfold`，回退旧目录 `tuxia`。
 fn default_path() -> Option<PathBuf> {
-    let candidates = candidate_paths();
+    let candidates = fullfold_core::config::paths::cli_candidate_settings_paths();
     candidates
         .iter()
         .find(|path| path.is_file())
         .or_else(|| candidates.first())
         .cloned()
-}
-
-#[cfg(target_os = "windows")]
-fn candidate_paths() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        if !appdata.is_empty() {
-            let appdata = PathBuf::from(appdata);
-            out.push(appdata.join("fullfold").join("settings.json"));
-            out.push(appdata.join("tuxia").join("settings.json"));
-        }
-    }
-    out
-}
-
-#[cfg(target_os = "macos")]
-fn candidate_paths() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        let base = PathBuf::from(home)
-            .join("Library")
-            .join("Application Support");
-        out.push(base.join("fullfold").join("settings.json"));
-        out.push(base.join("tuxia").join("settings.json"));
-    }
-    out
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn candidate_paths() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            let base = PathBuf::from(xdg);
-            out.push(base.join("fullfold").join("settings.json"));
-            out.push(base.join("tuxia").join("settings.json"));
-            return out;
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        let base = PathBuf::from(home).join(".config");
-        out.push(base.join("fullfold").join("settings.json"));
-        out.push(base.join("tuxia").join("settings.json"));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -141,10 +79,7 @@ mod tests {
         let (enabled, library) =
             parse(r#"{"cli_enabled":true,"last":"C:\\Fullfold\\图库"}"#);
         assert!(enabled);
-        assert_eq!(
-            library,
-            Some(PathBuf::from(r"C:\Fullfold\图库"))
-        );
+        assert_eq!(library, Some(PathBuf::from(r"C:\Fullfold\图库")));
     }
 
     #[test]

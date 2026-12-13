@@ -78,11 +78,11 @@ pub(crate) fn settings_seg_phases(
         ThemePref::System => 1.0,
     };
     let space = if space == AppSpace::Clips { 0.0 } else { 1.0 };
-    let lh_val = line_height.clamp(145, 215) as i32;
-    let lh_ix = [155i32, 175, 195]
+    let lh_val = fullfold_core::config::typography::clamp_reader_line_height(line_height) as i32;
+    let lh_ix = fullfold_core::config::typography::SETTINGS_LINE_HEIGHT_PRESETS
         .iter()
         .enumerate()
-        .min_by_key(|(_, v)| (lh_val - **v).abs())
+        .min_by_key(|(_, v)| (lh_val - **v as i32).abs())
         .map(|(i, _)| i)
         .unwrap_or(0);
     let rw_ix = match reader_width {
@@ -1803,8 +1803,8 @@ impl AppView {
 
     fn render_settings_reader(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let fs = self.settings.reader_font_size.clamp(13, 22);
-        let lh = self.settings.reader_line_height.clamp(145, 215);
+        let fs = fullfold_core::config::typography::clamp_reader_font_size(self.settings.reader_font_size);
+        let lh = fullfold_core::config::typography::clamp_reader_line_height(self.settings.reader_line_height);
         let rw = self.settings.reader_width.clone();
 
         let controls = v_flex()
@@ -1858,7 +1858,7 @@ impl AppView {
                                     .child("−")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.settings.reader_font_size =
-                                            this.settings.reader_font_size.saturating_sub(1).max(13);
+                                            this.settings.reader_font_size.saturating_sub(1).max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
                                         this.save_preferences();
                                         cx.notify();
                                     })),
@@ -1891,7 +1891,7 @@ impl AppView {
                                     .child("+")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.settings.reader_font_size =
-                                            (this.settings.reader_font_size + 1).min(22);
+                                            (this.settings.reader_font_size + 1).min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
                                         this.save_preferences();
                                         cx.notify();
                                     })),

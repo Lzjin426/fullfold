@@ -28,23 +28,7 @@ pub fn parse_engines_dir(mut rest: Rest) -> Result<(PathBuf, Rest)> {
 }
 
 fn default_engines_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(local).join("fullfold").join("engines");
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("fullfold")
-                .join("engines");
-        }
-    }
-    PathBuf::from("engines")
+    fullfold_core::config::paths::cli_default_engines_dir(false)
 }
 
 pub fn video_error(error: VideoError) -> CliError {

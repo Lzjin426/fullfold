@@ -3399,8 +3399,8 @@ impl AppView {
         let p = self.palette;
         // 目录刻度条贴阅读区左缘；目录卡展开时绝对定位悬浮，正文始终左右对称居中。
         let (pane_w, max_w, side_pad, compact, pane_x0) = self.reader_pane_geometry();
-        let font_size = self.settings.reader_font_size.clamp(13, 22) as f32;
-        let line_height = (self.settings.reader_line_height.clamp(145, 215) as f32) / 100.0;
+        let font_size = fullfold_core::config::typography::clamp_reader_font_size(self.settings.reader_font_size) as f32;
+        let line_height = (fullfold_core::config::typography::clamp_reader_line_height(self.settings.reader_line_height) as f32) / 100.0;
 
         // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
         // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
@@ -5347,7 +5347,7 @@ impl AppView {
                                     .child("A-")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.settings.reader_font_size =
-                                            this.settings.reader_font_size.saturating_sub(1).max(13);
+                                            this.settings.reader_font_size.saturating_sub(1).max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
                                         this.save_preferences();
                                         cx.notify();
                                     })),
@@ -5366,7 +5366,7 @@ impl AppView {
                                     .child("A+")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.settings.reader_font_size =
-                                            (this.settings.reader_font_size + 1).min(22);
+                                            (this.settings.reader_font_size + 1).min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
                                         this.save_preferences();
                                         cx.notify();
                                     })),
@@ -5385,7 +5385,7 @@ impl AppView {
                     )
                     .child(
                         h_flex().gap(px(4.)).children(
-                            [(155u32, "紧凑"), (175, "舒适"), (200, "宽松")].into_iter().map(
+                            fullfold_core::config::typography::READER_LINE_HEIGHT_PRESETS.into_iter().map(
                                 |(v, lbl)| {
                                     let active = lh == v;
                                     div()

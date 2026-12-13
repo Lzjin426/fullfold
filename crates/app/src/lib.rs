@@ -85,13 +85,13 @@ use palette::alpha_mul;
 use ui::widgets::icon_el;
 use settings::Settings;
 
-pub(crate) const SIDEBAR_W: f32 = 224.0;
-pub(crate) const SIDEBAR_MIN_W: f32 = 180.0;
-pub(crate) const SIDEBAR_MAX_W: f32 = 360.0;
+pub(crate) const SIDEBAR_W: f32 = fullfold_core::config::typography::SIDEBAR_WIDTH_DEFAULT as f32;
+pub(crate) const SIDEBAR_MIN_W: f32 = fullfold_core::config::typography::SIDEBAR_WIDTH_MIN as f32;
+pub(crate) const SIDEBAR_MAX_W: f32 = fullfold_core::config::typography::SIDEBAR_WIDTH_MAX as f32;
 /// 剪藏三栏模式中栏默认宽度与可拖动范围
-pub(crate) const CLIP_FEED_W: f32 = 336.0;
-pub(crate) const CLIP_FEED_MIN_W: f32 = 240.0;
-pub(crate) const CLIP_FEED_MAX_W: f32 = 520.0;
+pub(crate) const CLIP_FEED_W: f32 = fullfold_core::config::typography::CLIP_FEED_WIDTH_DEFAULT as f32;
+pub(crate) const CLIP_FEED_MIN_W: f32 = fullfold_core::config::typography::CLIP_FEED_WIDTH_MIN as f32;
+pub(crate) const CLIP_FEED_MAX_W: f32 = fullfold_core::config::typography::CLIP_FEED_WIDTH_MAX as f32;
 pub(crate) const CLIP_PAD_X: f32 = 8.0;
 pub(crate) const CLIP_CARD_GAP: f32 = 10.0;
 /// 剪藏卡片右侧留 1px 抗锯齿余量，选中态 1px 描边不被滚动容器裁掉。
@@ -2035,7 +2035,7 @@ impl AppView {
             return;
         }
         self.bounds_saved = Some(bounds);
-        self.settings.set_window_bounds(bounds);
+        settings::set_window_bounds(&mut self.settings, bounds);
         settings::save(&self.settings);
     }
 
@@ -8945,7 +8945,7 @@ pub fn run_desktop() {
         let saved = if showcase {
             None
         } else {
-            boot_settings.window_bounds().filter(|b| b.is_valid())
+            settings::window_bounds(&boot_settings).filter(|b| b.is_valid())
         };
         let (restored, screen_ix) = match saved {
             Some(saved) => window_state::clamp_bounds_on_screen(saved, &rects, MIN_WIN_W, MIN_WIN_H),
