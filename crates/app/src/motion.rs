@@ -7,7 +7,8 @@
 //! - 浮层 220ms 进 / 160ms 出（下移 4px、0.98→1）：`OVERLAY_IN_MS` / `OVERLAY_OUT_MS`
 //! - 数字滚动：`Spring` 驱动 `RollingNumber`
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 pub const HOVER_MS: f32 = 150.0;
 pub const PANEL_MS: f32 = 400.0;

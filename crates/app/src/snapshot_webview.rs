@@ -20,7 +20,8 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// 自定义协议名。
 pub(crate) const CUSTOM_PROTOCOL: &str = "fullfold";
@@ -367,8 +368,8 @@ pub(crate) fn trace(message: impl AsRef<str>) {
         return;
     }
     use std::io::Write;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let stamp = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_millis() % 100_000)
         .unwrap_or(0);
     let message = format!("[{stamp:05}] {}", message.as_ref());

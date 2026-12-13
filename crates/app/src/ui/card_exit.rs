@@ -12,7 +12,7 @@
 //! [`CardExitTracker::retain_present`] 释放已移除条目，硬超时 900ms 兜底。
 
 use std::collections::HashSet;
-use std::time::Instant;
+use web_time::Instant;
 
 /// 缩隐段时长。
 pub const EXIT_SHRINK_MS: f32 = 220.0;
@@ -201,7 +201,8 @@ mod tests {
         spring_settle, CardExitTracker, ExitMode, ExitVisual, EXIT_HARD_TIMEOUT_MS, EXIT_MAX_CONCURRENT,
         EXIT_SHRINK_MS,
     };
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+use web_time::Instant;
 
     fn at(base: Instant, ms: u64) -> Instant {
         base + Duration::from_millis(ms)

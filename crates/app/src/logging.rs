@@ -16,7 +16,7 @@ use std::io::Write;
 use std::panic::{self, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 struct Logger {
     file: File,
@@ -214,7 +214,7 @@ mod tests {
     use std::ffi::OsString;
     use std::fs::{self, File, OpenOptions};
     use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use web_time::{SystemTime, UNIX_EPOCH};
 
     fn unique_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()

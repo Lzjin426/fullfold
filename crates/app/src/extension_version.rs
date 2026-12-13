@@ -6,7 +6,7 @@
 //! 掩盖另一个。
 
 use std::sync::OnceLock;
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 use fullfold_bridge::ExtensionBrowserReport;
 

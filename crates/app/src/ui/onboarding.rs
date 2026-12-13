@@ -56,14 +56,9 @@ fn hero_image(dark: bool) -> Arc<Image> {
 impl AppView {
     fn onboarding_open_picker(&mut self, title: &'static str, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let Some(handle) = rfd::AsyncFileDialog::new()
-                .set_title(title)
-                .pick_folder()
-                .await
-            else {
+            let Some(path) = crate::pick::folder(title).await else {
                 return;
             };
-            let path = handle.path().to_path_buf();
             let _ = this.update(cx, |this, cx| {
                 if let Some(w) = &mut this.welcome {
                     w.busy = true;

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -751,7 +751,10 @@ impl AppView {
             clip.image_overrides.clone(),
         );
         (
-            base.plugin(crate::reader_images::SizedImagePlugin::new(sizes, resolver)),
+            base.plugin(crate::reader_images::SizedImagePlugin::new(sizes, resolver))
+                // 版位随内容列宽变化：TextView 只有在 parser_revision 变化时
+                // 才会对同名插件重新解析（否则沿用旧图片版位）。
+                .parser_revision(content_w.to_bits() as u64),
             Some(content_w),
         )
     }
@@ -3184,7 +3187,7 @@ impl AppView {
                 }
             }))
             .children(orig.map(|path| {
-                img(path)
+                crate::ui::widgets::asset_img(path)
                     .max_w_full()
                     .max_h(px(540.))
                     .rounded(px(12.))
@@ -4078,8 +4081,8 @@ mod tests {
         std::env::temp_dir().join(format!(
             "fullfold-reader-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ))

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="description" content="Fullfold 在线演示：本地优先的网页剪藏与素材图库。演示数据仅存在于内存，刷新即重置。" />
+  <title>Fullfold 在线演示</title>
+  <style>
+    :root { color-scheme: light; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #eee9e2;
+      font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    body { position: relative; }
+    body > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #fullfold-loader {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background:
+        radial-gradient(1200px 700px at 30% 20%, rgba(255, 255, 255, 0.85), rgba(0, 0, 0, 0) 60%),
+        linear-gradient(160deg, #f4efe7 0%, #e7e0d6 55%, #ddd5c8 100%);
+      color: #4a443c;
+      transition: opacity 0.45s ease;
+      z-index: 10;
+    }
+    #fullfold-loader.hidden { opacity: 0; pointer-events: none; }
+    #fullfold-loader .mark {
+      width: 46px;
+      height: 46px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #c96f4a, #8f3d2e);
+      box-shadow: 0 12px 30px rgba(143, 61, 46, 0.28);
+      animation: breathe 1.6s ease-in-out infinite;
+    }
+    #fullfold-loader .title { font-size: 17px; font-weight: 600; letter-spacing: 0.02em; }
+    #fullfold-loader .hint { font-size: 12.5px; color: #8a8074; }
+    #fullfold-loader .error {
+      max-width: 520px;
+      padding: 14px 18px;
+      border-radius: 12px;
+      background: #fff4f0;
+      color: #8f2f22;
+      font-size: 13px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      display: none;
+    }
+    @keyframes breathe {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(0.92); }
+    }
+    #fullfold-badge {
+      position: absolute;
+      right: 14px;
+      bottom: 12px;
+      z-index: 5;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(30, 27, 23, 0.55);
+      color: rgba(255, 255, 255, 0.86);
+      font-size: 11px;
+      letter-spacing: 0.03em;
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+    }
+  </style>
+</head>
+<body>
+  <div id="fullfold-loader">
+    <div class="mark"></div>
+    <div class="title">Fullfold 在线演示</div>
+    <div class="hint">正在装载演示资料库…</div>
+    <div class="error" id="fullfold-error"></div>
+  </div>
+  <div id="fullfold-badge">在线演示 · 数据仅存于内存，刷新即重置</div>
+  <script type="module">
+    const loader = document.getElementById('fullfold-loader');
+    const errorBox = document.getElementById('fullfold-error');
+
+    function showError(message) {
+      errorBox.style.display = 'block';
+      errorBox.textContent = '演示加载失败：\n' + message +
+        '\n\n请确认通过 HTTP 服务访问本页面（直接打开 index.html 无法加载 WebAssembly）。';
+    }
+
+    try {
+      const { default: init } = await import('./pkg/fullfold_web.js');
+      await init({ module_or_path: './pkg/fullfold_web_bg.wasm' });
+      // 等第一帧画布内容出现后再淡出占位层。
+      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
+        loader.classList.add('hidden');
+      }, 350)));
+    } catch (error) {
+      console.error(error);
+      showError(String(error && error.message ? error.message : error));
+    }
+
+    window.addEventListener('error', (event) => {
+      if (event && event.message) console.error('[fullfold]', event.message);
+    });
+  </script>
+</body>
+</html>

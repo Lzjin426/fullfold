@@ -12,7 +12,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::ops::Range;
-use std::time::Instant;
+use web_time::Instant;
 
 /// 胶片条左右各保留的缩略图数量（当前项 + 前后各 24 = 最多 49 个）。
 pub(crate) const FILMSTRIP_RADIUS: usize = 24;
@@ -126,7 +126,7 @@ impl AppView {
                 // 原图就绪后盖住它，点开大图立即有画面，随后变清晰。
                 if let Some(underlay) = underlay {
                     card = card.child(
-                        img(underlay)
+                        crate::ui::widgets::asset_img(underlay)
                             .absolute()
                             .inset_0()
                             .size_full()
@@ -136,7 +136,7 @@ impl AppView {
                     );
                 }
                 card.child(
-                    img(path)
+                    crate::ui::widgets::asset_img(path)
                         .absolute()
                         .inset_0()
                         .size_full()
@@ -663,7 +663,7 @@ impl AppView {
                 .when(selected, |d| d.shadow(popup_shadow(p.is_dark)));
             if let Some(path) = thumb {
                 cell = cell.child(
-                    img(path.as_path())
+                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded(px(inner_border_radius(7.0, 2.0)))
                         .object_fit(ObjectFit::Cover)
@@ -780,7 +780,8 @@ mod tests {
         zoom_label, SpacePress, SpaceRelease,
     };
     use crate::PreviewMode;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+use web_time::Instant;
 
     #[test]
     fn space_press_prioritizes_selection_then_hover() {

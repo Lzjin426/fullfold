@@ -2129,6 +2129,7 @@ dependencies = [
  "fullfold-core",
  "gpui-kit",
  "image",
+ "js-sys",
  "katex-rs",
  "markdown",
  "objc",
@@ -2145,6 +2146,10 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "windows 0.62.2",
  "wry",
 ]
@@ -2159,6 +2164,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -2192,6 +2198,14 @@ dependencies = [
  "ureq",
  "url",
  "walkdir",
+]
+
+[[package]]
+name = "fullfold-web"
+version = "0.0.5"
+dependencies = [
+ "fullfold-app",
+ "wasm-bindgen",
 ]
 
 [[package]]

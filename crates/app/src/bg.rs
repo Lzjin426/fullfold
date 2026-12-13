@@ -1,19 +1,26 @@
 //! 后台线程：所有 backend 调用（含库打开、原图导出、Finder 定位、系统打开）都走这里，UI 只收发消息。
 
 use std::path::PathBuf;
+#[cfg(not(target_family = "wasm"))]
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(not(target_family = "wasm"))]
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_family = "wasm"))]
 use std::thread;
 
 use crate::api::*;
+#[cfg(not(target_family = "wasm"))]
 use crate::fake::FakeBackend;
-use crate::quiet_cli::{self, QuietFolder, QuietLibrary};
+#[cfg(not(target_family = "wasm"))]
+use crate::quiet_cli;
+use crate::quiet_cli::{QuietFolder, QuietLibrary};
 
 pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
 /// 每次资产落盘都取一个全局序号，同一纳秒内重复导出也不会互相覆盖。
+#[cfg(not(target_family = "wasm"))]
 static ASSET_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 pub enum Job {
@@ -214,6 +221,7 @@ pub enum Msg {
 }
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
+#[cfg(not(target_family = "wasm"))]
 fn cover_band(width: u32, height: u32, aspect: f32) -> Option<(u32, u32)> {
     let band = ((width as f32 / aspect).round() as u32).clamp(1, height);
     (height > band + 1).then_some(((height - band) / 2, band))
@@ -223,6 +231,7 @@ fn err(e: CoreError) -> String {
     e.to_string()
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn unique_dest(dir: &std::path::Path, filename: &str) -> PathBuf {
     let base = std::path::Path::new(filename);
     let stem = base
@@ -259,10 +268,19 @@ struct MsgSink {
 }
 
 impl MsgSink {
+    #[cfg(not(target_family = "wasm"))]
     fn send(&self, msg: Msg) -> std::result::Result<(), async_channel::SendError<Msg>> {
         let out = self.msgs.send_blocking(msg);
         let _ = self.wake.try_send(());
         out
+    }
+
+    /// 浏览器是单线程：没有 blocking 唤醒原语，无界通道用 try_send 等价。
+    #[cfg(target_family = "wasm")]
+    fn send(&self, msg: Msg) -> std::result::Result<(), async_channel::SendError<Msg>> {
+        let _ = self.msgs.try_send(msg);
+        let _ = self.wake.try_send(());
+        Ok(())
     }
 }
 
@@ -281,7 +299,12 @@ impl Worker {
     }
 
     fn run(&mut self, job: Job) {
+        #[cfg(target_family = "wasm")]
+        if self.run_web(&job) {
+            return;
+        }
         match job {
+            #[cfg(not(target_family = "wasm"))]
             Job::Open { path } => match Fullfold::open(&path) {
                 Ok(core) => {
                     let shared: SharedBackend = Arc::new(core);
@@ -293,7 +316,10 @@ impl Worker {
                 }
             },
             Job::SetFake => {
+                #[cfg(not(target_family = "wasm"))]
                 let fake: SharedBackend = Arc::new(FakeBackend::new_seeded(10_000));
+                #[cfg(target_family = "wasm")]
+                let fake: SharedBackend = Arc::new(crate::web_demo::DemoBackend::new());
                 self.set_backend(fake.clone());
                 let _ = self.tx.send(Msg::Opened(Ok(fake.info())));
             }
@@ -522,10 +548,12 @@ impl Worker {
             },
             Job::Thumb { id, px } => {
                 let result = match &self.backend {
-                    Some(b) => b
-                        .thumbnail(&id, px)
-                        .map(|path| article_card_cover(b, &id, px, &path))
-                        .map_err(err),
+                    Some(b) => {
+                        let thumb = b.thumbnail(&id, px).map_err(err);
+                        #[cfg(not(target_family = "wasm"))]
+                        let thumb = thumb.map(|path| article_card_cover(b, &id, px, &path));
+                        thumb
+                    }
                     None => Err("尚未打开图库".into()),
                 };
                 let _ = self.tx.send(Msg::Thumb {
@@ -557,6 +585,43 @@ impl Worker {
                             error: Some("找不到可复制的原图文件".into()),
                         });
                     } else {
+                        #[cfg(target_family = "wasm")]
+                        {
+                            // 网页演示：把演示素材 URL 抓成字节，复制真位图而不是伪路径文本。
+                            if paths.len() == 1 {
+                                if let Some(url) = crate::web_demo::asset_url(&paths[0]) {
+                                    let ext = paths[0]
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .unwrap_or("png")
+                                        .to_lowercase();
+                                    let tx = self.tx.clone();
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let msg = match crate::web_demo::fetch_bytes(&url).await {
+                                            Ok(bytes) => Msg::CopyReady {
+                                                paths: Vec::new(),
+                                                image_bytes: Some((bytes, ext)),
+                                                error: None,
+                                            },
+                                            Err(e) => Msg::CopyReady {
+                                                paths: Vec::new(),
+                                                image_bytes: None,
+                                                error: Some(format!("复制图片失败：{e}")),
+                                            },
+                                        };
+                                        let _ = tx.send(msg);
+                                    });
+                                    return;
+                                }
+                            }
+                            let _ = self.tx.send(Msg::Notice(
+                                "网页演示版只支持单张图片复制".into(),
+                            ));
+                            return;
+                        }
+                        #[cfg(target_family = "wasm")]
+                        let image_bytes: Option<(Vec<u8>, String)> = None;
+                        #[cfg(not(target_family = "wasm"))]
                         let image_bytes = if paths.len() == 1 {
                             let is_img = b
                                 .item(&ids[0])
@@ -575,10 +640,7 @@ impl Worker {
                                     "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif"
                                         | "tiff" | "ico"
                                 );
-                                clipboard_image
-                                    .then(|| std::fs::read(p).ok())
-                                    .flatten()
-                                    .map(|bytes| (bytes, ext))
+                                clipboard_image.then(|| std::fs::read(p).ok()).flatten().map(|bytes| (bytes, ext))
                             } else {
                                 None
                             }
@@ -600,6 +662,7 @@ impl Worker {
                     });
                 }
             },
+            #[cfg(not(target_family = "wasm"))]
             Job::RevealInFinder(id) => match &self.backend {
                 Some(b) => match b.original_path(&id) {
                     Ok(path) => {
@@ -623,6 +686,7 @@ impl Worker {
                 },
                 None => {}
             },
+            #[cfg(not(target_family = "wasm"))]
             Job::OpenExternal(id) => match &self.backend {
                 Some(b) => match b.original_path(&id) {
                     Ok(path) => {
@@ -645,6 +709,7 @@ impl Worker {
                 },
                 None => {}
             },
+            #[cfg(not(target_family = "wasm"))]
             Job::Export { ids, dest_dir } => match &self.backend {
                 Some(b) => {
                     let mut ok = 0usize;
@@ -685,6 +750,7 @@ impl Worker {
                     Some(b) => match b.item(&id) {
                         Ok(item) => {
                             // original_path 对文章返回封面或正文，向上找 item.json 得条目目录。
+                            #[cfg(not(target_family = "wasm"))]
                             let dir = b.original_path(&id).ok().and_then(|p| {
                                 let mut cur = p.parent();
                                 while let Some(d) = cur {
@@ -695,6 +761,9 @@ impl Worker {
                                 }
                                 None
                             });
+                            // 网页演示库没有磁盘目录：正文直接随 ArticleDoc.text 送达。
+                            #[cfg(target_family = "wasm")]
+                            let dir: Option<PathBuf> = None;
                             Ok((item, dir))
                         }
                         Err(e) => Err(err(e)),
@@ -706,9 +775,13 @@ impl Worker {
             Job::ArticleDoc(id) => {
                 let markdown = match &self.backend {
                     Some(b) => match b.article(&id) {
+                        #[cfg(not(target_family = "wasm"))]
                         Ok(doc) => std::fs::read_to_string(&doc.markdown_path).map_err(|e| {
                             format!("读取正文失败：{e}")
                         }),
+                        // 网页演示库把 Markdown 正文放在 ArticleDoc.text 里（无磁盘）。
+                        #[cfg(target_family = "wasm")]
+                        Ok(doc) => Ok(doc.text),
                         Err(e) => Err(err(e)),
                     },
                     None => Err("尚未打开图库".into()),
@@ -719,6 +792,7 @@ impl Worker {
                 match &self.backend {
                     Some(b) => match b.item(&id) {
                         Ok(item) => {
+                            #[cfg(not(target_family = "wasm"))]
                             let dir = b.original_path(&id).ok().and_then(|p| {
                                 let mut cur = p.parent();
                                 while let Some(d) = cur {
@@ -729,14 +803,19 @@ impl Worker {
                                 }
                                 None
                             });
+                            #[cfg(target_family = "wasm")]
+                            let dir: Option<PathBuf> = None;
                             let (markdown, snapshot) = if item.kind == ItemKind::Article {
                                 match b.article(&id) {
+                                    #[cfg(not(target_family = "wasm"))]
                                     Ok(doc) => {
                                         let md = std::fs::read_to_string(&doc.markdown_path)
                                             .map_err(|e| format!("读取正文失败：{e}"));
                                         let snap = doc.html_path.filter(|path| path.is_file());
                                         (Some(md), snap)
                                     }
+                                    #[cfg(target_family = "wasm")]
+                                    Ok(doc) => (Some(Ok(doc.text)), None),
                                     Err(e) => (Some(Err(err(e))), None),
                                 }
                             } else {
@@ -772,15 +851,24 @@ impl Worker {
                 }
             }
             Job::OpenUrl(url) => {
+                #[cfg(not(target_family = "wasm"))]
                 if let Err(e) = open_url_external(&url) {
                     let _ = self.tx.send(Msg::Notice(format!("无法打开链接：{e}")));
                 }
+                #[cfg(target_family = "wasm")]
+                {
+                    if !crate::web_demo::open_url(&url) {
+                        let _ = self.tx.send(Msg::Notice("浏览器拦截了新窗口".into()));
+                    }
+                }
             }
+            #[cfg(not(target_family = "wasm"))]
             Job::OpenPath(path) => {
                 if let Err(e) = open_path_external(&path) {
                     let _ = self.tx.send(Msg::Notice(format!("无法打开文件：{e}")));
                 }
             }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietLoadLibraries => {
                 let result = match quiet_cli::find_quiet_bin() {
                     Some(bin) => quiet_cli::list_libraries(&bin).map(|libs| (bin, libs)),
@@ -788,10 +876,12 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::QuietLibraries(result));
             }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietLoadFolders { bin, library } => {
                 let result = quiet_cli::list_folders(&bin, &library);
                 let _ = self.tx.send(Msg::QuietFolders { library, result });
             }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietCreateFolder {
                 bin,
                 library,
@@ -801,6 +891,7 @@ impl Worker {
                 let result = quiet_cli::create_folder(&bin, &parent_in, &name);
                 let _ = self.tx.send(Msg::QuietFolderCreated { library, result });
             }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietCliImport {
                 bin,
                 ids,
@@ -838,6 +929,7 @@ impl Worker {
                     }
                 }
             }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietExport { id, dest } => {
                 let result = match &self.backend {
                     Some(b) => match b.export_quiet(&id) {
@@ -879,6 +971,7 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::QuietDone(result));
             }
+            #[cfg(not(target_family = "wasm"))]
             Job::SaveCapture { payload, reply } => {
                 // 在独立线程执行捕获（避免偶发外链下载阻塞主后台查询队列）
                 match &self.backend {
@@ -914,12 +1007,19 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::Rescanned(result));
             }
+            #[cfg(target_family = "wasm")]
+            _ => {
+                let _ = self
+                    .tx
+                    .send(Msg::Notice("该操作在网页演示版不可用".into()));
+            }
         }
     }
 }
 
 /// 批量导出到 Quiet：文章走 DocxXML（原位 4 色高亮 + 原生批注），图片仍走 Markdown。
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(target_family = "wasm"))]
 fn quiet_import(
     backend: &SharedBackend,
     bin: &std::path::Path,
@@ -1060,6 +1160,7 @@ fn quiet_import(
 }
 
 /// 把 `<title>` 换成用户在导出弹窗里确认的标题。
+#[cfg(not(target_family = "wasm"))]
 fn replace_xml_title(xml: &str, title: &str) -> String {
     if let (Some(start), Some(end)) = (xml.find("<title>"), xml.find("</title>")) {
         if start < end {
@@ -1075,6 +1176,7 @@ fn replace_xml_title(xml: &str, title: &str) -> String {
     xml.to_string()
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn xml_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -1092,6 +1194,7 @@ fn xml_escape(value: &str) -> String {
 
 /// 把本地图片复制进 Quiet 库的 `.assets/`，并把 XML 里的 `.assets/<name>` 换成唯一名。
 /// 返回实际写入的路径，调用方在导入失败时据此回滚。
+#[cfg(not(target_family = "wasm"))]
 fn stage_xml_assets(
     xml: &str,
     assets: &[std::path::PathBuf],
@@ -1120,8 +1223,8 @@ fn stage_xml_assets(
     let assets_dir = root.join(".assets");
     std::fs::create_dir_all(&assets_dir)
         .map_err(|e| format!("创建 Quiet 资产目录失败：{e}"))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let stamp = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let short_id: String = id
@@ -1171,6 +1274,7 @@ fn stage_xml_assets(
     Ok((out, created))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn temp_xml_path(id: &str) -> std::path::PathBuf {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(id, &mut hasher);
@@ -1182,15 +1286,18 @@ fn temp_xml_path(id: &str) -> std::path::PathBuf {
 }
 
 /// 把带文字的批注挂到 Quiet 原生评论；返回挂不上的 highlights 下标。
+#[cfg(not(target_family = "wasm"))]
 struct CommentOutcome {
     failed: Vec<usize>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn normalized_block_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 /// 找到元信息块（作者/日期/标签/原文）的 ref，兜底汇总插在它后面。
+#[cfg(not(target_family = "wasm"))]
 fn summary_anchor(blocks: &[quiet_cli::QuietBlock], title: &str) -> Option<String> {
     let meta_root = blocks
         .iter()
@@ -1225,6 +1332,7 @@ fn summary_anchor(blocks: &[quiet_cli::QuietBlock], title: &str) -> Option<Strin
         .map(|block| block.reference.clone())
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn block_occurrence(block: &QuietXmlBlock, hl: &crate::api::Highlight, quote: &str) -> usize {
     let total = block.text.matches(quote).count();
     if total <= 1 {
@@ -1247,6 +1355,7 @@ fn block_occurrence(block: &QuietXmlBlock, hl: &crate::api::Highlight, quote: &s
     ((ratio * total as f64).floor() as usize + 1).min(total)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn attach_quiet_comments(
     bin: &std::path::Path,
     library: Option<&std::path::Path>,
@@ -1401,6 +1510,7 @@ fn attach_quiet_comments(
 }
 
 /// 兜底汇总（仅未原位落上/挂上的条目）：没有标题，插在元信息后，不抢大纲层级。
+#[cfg(not(target_family = "wasm"))]
 fn annotation_summary(highlights: &[crate::api::Highlight], failed: &[usize]) -> String {
     let mut body = String::new();
     let mut indexes = failed.to_vec();
@@ -1431,6 +1541,7 @@ fn annotation_summary(highlights: &[crate::api::Highlight], failed: &[usize]) ->
 }
 
 /// 批量导出结果：部分失败绝不静默当成功，必须给出成功数与首条失败明细。
+#[cfg(not(target_family = "wasm"))]
 fn summarize_quiet_import(
     ok: usize,
     failed: &[(String, String)],
@@ -1464,6 +1575,7 @@ fn summarize_quiet_import(
 /// 这里给文章卡 512 缩略图预裁一条居中横幅，原图与其它尺寸保持不动
 /// （信息面板预览用 1024 原比例缩略图，完整等比显示，不再裁横带）。
 const CARD_ASPECT: f32 = 2.5;
+#[cfg(not(target_family = "wasm"))]
 fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &PathBuf) -> PathBuf {
     if px != 512 {
         return path.clone();
@@ -1501,6 +1613,8 @@ fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &Path
     }
 }
 
+/// 后台执行器：桌面端是常驻后台线程，网页端是主线程内的同步执行器。
+#[cfg(not(target_family = "wasm"))]
 pub struct Bg {
     tx: Sender<Job>,
     pub rx: async_channel::Receiver<Msg>,
@@ -1511,6 +1625,7 @@ pub struct Bg {
     pub root: Option<PathBuf>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Bg {
     pub fn start() -> Self {
         let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
@@ -1569,6 +1684,122 @@ impl Bg {
     }
 }
 
+/// 网页演示：所有 Job 在主线程内同步执行（内存演示库没有 IO 等待），
+/// 消息仍走同一条通道 + 唤醒信号，UI 的收发代码与桌面端完全一致。
+#[cfg(target_family = "wasm")]
+pub struct Bg {
+    worker: std::rc::Rc<std::cell::RefCell<Worker>>,
+    pub rx: async_channel::Receiver<Msg>,
+    pub wake_rx: async_channel::Receiver<()>,
+    pub pending: Arc<AtomicUsize>,
+    pub shared_backend: Arc<Mutex<Option<SharedBackend>>>,
+    pub root: Option<PathBuf>,
+}
+
+#[cfg(target_family = "wasm")]
+impl Bg {
+    pub fn start() -> Self {
+        let (msg_tx, msg_rx) = async_channel::unbounded::<Msg>();
+        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
+        let tx = MsgSink {
+            msgs: msg_tx,
+            wake: wake_tx,
+        };
+        let shared_backend: Arc<Mutex<Option<SharedBackend>>> = Arc::new(Mutex::new(None));
+        let worker = std::rc::Rc::new(std::cell::RefCell::new(Worker {
+            backend: None,
+            shared: shared_backend.clone(),
+            tx,
+        }));
+        Self {
+            worker,
+            rx: msg_rx,
+            wake_rx,
+            pending: Arc::new(AtomicUsize::new(0)),
+            shared_backend,
+            root: None,
+        }
+    }
+
+    pub fn send(&self, job: Job) {
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        self.worker.borrow_mut().run(job);
+        self.pending.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.load(Ordering::Relaxed) > 0
+    }
+
+    pub fn has_pending_msgs(&self) -> bool {
+        !self.rx.is_empty()
+    }
+}
+
+/// 网页演示的 Worker：把需要桌面能力的 Job 统一答复为友好提示。
+#[cfg(target_family = "wasm")]
+impl Worker {
+    fn run_web(&mut self, job: &Job) -> bool {
+        const WEB_QUIET: &str = "网页演示版不支持导出到 Quiet（演示专注图库与阅读体验）";
+        match job {
+            Job::Open { .. } => {
+                let _ = self
+                    .tx
+                    .send(Msg::Opened(Err("网页演示版只有内置演示图库".into())));
+            }
+            Job::RevealInFinder(_) => {
+                let _ = self
+                    .tx
+                    .send(Msg::Notice("网页演示版不支持在文件管理器中定位".into()));
+            }
+            Job::OpenExternal(_) => {
+                let _ = self
+                    .tx
+                    .send(Msg::Notice("网页演示版不支持用系统应用打开原图".into()));
+            }
+            Job::Export { .. } => {
+                let _ = self
+                    .tx
+                    .send(Msg::Notice("网页演示版不支持导出原图".into()));
+            }
+            Job::OpenPath(_) => {
+                let _ = self
+                    .tx
+                    .send(Msg::Notice("网页演示版不支持打开本地文件".into()));
+            }
+            Job::QuietLoadLibraries => {
+                let _ = self
+                    .tx
+                    .send(Msg::QuietLibraries(Err(WEB_QUIET.into())));
+            }
+            Job::QuietLoadFolders { library, .. } => {
+                let _ = self.tx.send(Msg::QuietFolders {
+                    library: library.clone(),
+                    result: Err(WEB_QUIET.into()),
+                });
+            }
+            Job::QuietCreateFolder { library, .. } => {
+                let _ = self.tx.send(Msg::QuietFolderCreated {
+                    library: library.clone(),
+                    result: Err(WEB_QUIET.into()),
+                });
+            }
+            Job::QuietCliImport { .. } => {
+                let _ = self.tx.send(Msg::QuietCliDone(Err(WEB_QUIET.into())));
+            }
+            Job::QuietExport { .. } => {
+                let _ = self.tx.send(Msg::QuietDone(Err(WEB_QUIET.into())));
+            }
+            Job::SaveCapture { reply, .. } => {
+                let _ = reply.send(Err("网页演示版不支持浏览器扩展捕获".into()));
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn open_url_external(url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -1587,6 +1818,7 @@ fn open_url_external(url: &str) -> std::io::Result<()> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn open_path_external(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -1662,13 +1894,13 @@ mod tests {
         let bg = Bg::start();
         // 未打开库时查询会立刻回一条错误消息，不需要任何磁盘图库。
         bg.send(Job::Counts(None));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             if bg.has_pending_msgs() {
                 break;
             }
             assert!(
-                std::time::Instant::now() < deadline,
+                web_time::Instant::now() < deadline,
                 "两秒内应收到后台消息"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));

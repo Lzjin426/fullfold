@@ -5,7 +5,7 @@
 //! - 连接：Quiet.md CLI 状态与默认导出偏好 + 当前 Fullfold 库目录
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -481,7 +481,7 @@ impl AppView {
         let outdated_summary = crate::extension_version::outdated_summary(&outdated_browsers);
 
         // 按浏览器分组的版本列表：浏览器名 + 插件版本 + 最近连接时间，旧的标出来。
-        let now = std::time::SystemTime::now();
+        let now = web_time::SystemTime::now();
         let browser_list = if reports.is_empty() {
             None
         } else {

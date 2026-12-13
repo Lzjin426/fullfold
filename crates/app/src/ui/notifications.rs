@@ -20,7 +20,8 @@ use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// 状态型 Toast 停留时长。
 pub const TOAST_STATUS_TTL: Duration = Duration::from_secs(3);

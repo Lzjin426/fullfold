@@ -124,19 +124,28 @@ fn path_for(app_dir: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn path() -> Option<PathBuf> {
     // 目录名由身份决定：正式版 `fullfold`，开发版 `fullfold-dev`。
     path_for(crate::edition::current().app_dir())
 }
 
 /// 配置目录（`settings.json` 所在目录）：更新待办 / 安装结果等旁路文件也放这里。
+#[cfg(not(target_family = "wasm"))]
 pub fn config_dir() -> Option<PathBuf> {
     path().and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+/// 网页演示没有本地配置目录（偏好只在本次页面会话内生效）。
+#[cfg(target_family = "wasm")]
+pub fn config_dir() -> Option<PathBuf> {
+    None
 }
 
 /// 旧 `tuxia` 设置只在正式版做一次性迁移。
 ///
 /// 开发版绝不能借迁移之名读到正式版的 `last`/`recent`，否则又会自动打开真实图库。
+#[cfg(not(target_family = "wasm"))]
 fn legacy_path(edition: crate::edition::Edition) -> Option<PathBuf> {
     if edition == crate::edition::Edition::Release {
         path_for("tuxia")
@@ -145,6 +154,17 @@ fn legacy_path(edition: crate::edition::Edition) -> Option<PathBuf> {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub fn load() -> Settings {
+    // 网页演示：固定落在图库空间、关闭桌面玻璃效果；偏好不落盘。
+    Settings {
+        space: "gallery".to_string(),
+        translucent_glass: false,
+        ..Settings::default()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn load() -> Settings {
     let edition = crate::edition::current();
     if let Some(p) = path_for(edition.app_dir()) {
@@ -161,6 +181,7 @@ pub fn load() -> Settings {
     Settings::default()
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn load_from(p: &Path) -> Settings {
     let Ok(text) = fs::read_to_string(p) else {
         return Settings::default();
@@ -362,11 +383,16 @@ fn parse_settings_json(text: &str) -> Settings {
     s
 }
 
+#[cfg(target_family = "wasm")]
+pub fn save(_settings: &Settings) {}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn save(settings: &Settings) {
     let Some(p) = path() else { return };
     let _ = save_to(&p, settings);
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn save_to(p: &Path, settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir)?;

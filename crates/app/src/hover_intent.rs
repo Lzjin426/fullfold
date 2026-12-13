@@ -10,7 +10,8 @@
 //!    触发器仍 0ms 立即弹出，超时恢复 500ms 等待。
 //! 4. 按下触发器时立刻隐藏提示，且指针移出该触发器前不再重弹。
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// 首次悬停的等待时长。
 pub const DWELL: Duration = Duration::from_millis(500);

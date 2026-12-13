@@ -450,24 +450,7 @@ fn primary_button(
             } else if import {
                 let target = this.current_folder_id();
                 cx.spawn(async move |this, cx| {
-                    let picked: Vec<std::path::PathBuf> = rfd::AsyncFileDialog::new()
-                        .set_title("选择要导入的图片")
-                        .add_filter(
-                            "图片",
-                            &[
-                                "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "ico",
-                                "svg",
-                            ],
-                        )
-                        .pick_files()
-                        .await
-                        .map(|handles| {
-                            handles
-                                .into_iter()
-                                .map(|h| h.path().to_path_buf())
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let picked: Vec<std::path::PathBuf> = crate::pick::images().await;
                     if !picked.is_empty() {
                         let _ = this.update(cx, |this, cx| {
                             this.start_import_into(

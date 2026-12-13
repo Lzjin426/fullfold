@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 /// 暂存目录序号：同一时钟刻度内多次导出也不会撞目录。
 static STAGE_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -30,6 +31,7 @@ pub struct QuietFolder {
 }
 
 /// 探测本机 `quiet` CLI 路径。
+#[cfg(not(target_family = "wasm"))]
 pub fn find_quiet_bin() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(path_var) = std::env::var("PATH") {
@@ -79,12 +81,20 @@ pub fn find_quiet_bin() -> Option<PathBuf> {
 }
 
 /// 列出 Quiet 当前打开的全部顶层库。
+/// 网页演示没有本机 Quiet CLI。
+#[cfg(target_family = "wasm")]
+pub fn find_quiet_bin() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn list_libraries(bin: &Path) -> Result<Vec<QuietLibrary>, String> {
     let out = run_quiet(bin, &["folders", "--json"], None)?;
     parse_libraries_json(&out)
 }
 
 /// 列出指定库下的全部多级文件夹（不含库根本身；调用方会把库根作为第一项展示）。
+#[cfg(not(target_family = "wasm"))]
 pub fn list_folders(bin: &Path, library_name: &str) -> Result<Vec<QuietFolder>, String> {
     let out = run_quiet(
         bin,
@@ -95,6 +105,7 @@ pub fn list_folders(bin: &Path, library_name: &str) -> Result<Vec<QuietFolder>, 
 }
 
 /// 在指定库/父目录下新建子文件夹，返回新建后的 Quiet 路径。
+#[cfg(not(target_family = "wasm"))]
 pub fn create_folder(bin: &Path, parent_in: &str, name: &str) -> Result<String, String> {
     let clean = name.trim();
     if clean.is_empty() {
@@ -111,6 +122,7 @@ pub fn create_folder(bin: &Path, parent_in: &str, name: &str) -> Result<String, 
 
 /// 通过 `quiet new <title> --kind doc --in <target_in> --md - [--open] --json`
 /// 直接把 Markdown（含本地绝对路径图片）导入为 Quiet 富文本文档（`.xml`）。
+#[cfg(not(target_family = "wasm"))]
 pub fn export_rich_doc(
     bin: &Path,
     title: &str,
@@ -121,6 +133,7 @@ pub fn export_rich_doc(
     export_rich_doc_impl(bin, None, title, markdown, target_in, open_after)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn export_rich_doc_impl(
     bin: &Path,
     library_override: Option<&Path>,
@@ -159,6 +172,7 @@ fn export_rich_doc_impl(
 }
 
 /// 打开指定文档（`quiet open DOC`）：批量导出时最后一篇失败，用它回退打开上一篇成功的。
+#[cfg(not(target_family = "wasm"))]
 pub fn open_doc(bin: &Path, path: &str, library: Option<&Path>) -> Result<(), String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(lib) = library {
@@ -172,6 +186,7 @@ pub fn open_doc(bin: &Path, path: &str, library: Option<&Path>) -> Result<(), St
 }
 
 /// 解析 Quiet 的 JSON 输出：兼容多行、前后夹日志/空行的情况。
+#[cfg(not(target_family = "wasm"))]
 fn parse_quiet_json(out: &str) -> Option<serde_json::Value> {
     let trimmed = out.trim();
     if trimmed.is_empty() {
@@ -190,6 +205,7 @@ fn parse_quiet_json(out: &str) -> Option<serde_json::Value> {
 }
 
 /// 导入 DocxXML 文档（`quiet import FILE.xml --in FOLDER`），返回 Quiet 路径。
+#[cfg(not(target_family = "wasm"))]
 pub fn import_docxml(
     bin: &Path,
     library: Option<&Path>,
@@ -244,6 +260,7 @@ pub struct QuietBlock {
     pub is_quote_root: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<QuietBlock>, String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(lib) = library {
@@ -310,6 +327,7 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
 
 /// 在原位词句上挂一条 Quiet 原生批注。
 #[allow(clippy::too_many_arguments)]
+#[cfg(not(target_family = "wasm"))]
 pub fn add_comment(
     bin: &Path,
     library: Option<&Path>,
@@ -343,6 +361,7 @@ pub fn add_comment(
 /// 在引用块根节点上挂整块批注（不带 `--quote` / `--occurrence`）。
 ///
 /// Quiet 0.2.5 起，引用块根只能整块批注；带 `--quote` 会返回 `bad_args`。
+#[cfg(not(target_family = "wasm"))]
 pub fn add_block_comment(
     bin: &Path,
     library: Option<&Path>,
@@ -368,6 +387,7 @@ pub fn add_block_comment(
 }
 
 /// 把兜底汇总插到元信息之后（`--before`）；没有锚点时放在文末，绝不抢正文标题。
+#[cfg(not(target_family = "wasm"))]
 pub fn insert_summary(
     bin: &Path,
     library: Option<&Path>,
@@ -409,8 +429,10 @@ pub fn quote_block_rejects_inline_quote(error: &str) -> bool {
         && (lower.contains("takes comments as a whole") || lower.contains("leave out --quote"))
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct StagedImageDir(PathBuf);
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for StagedImageDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -420,6 +442,7 @@ impl Drop for StagedImageDir {
 /// Quiet CLI 解析 `![alt](path)` 时遇到空格、括号等字符会截断路径导致图片无法复制到 `.assets/`。
 /// 此处在调用 `quiet` 前把含高风险字符的本地图片临时硬链接（失败时复制）到干净的无空格目录，
 /// 待 `quiet new` 同步复制完成后随 guard 自动清理。
+#[cfg(not(target_family = "wasm"))]
 fn stage_images_for_quiet(markdown: &str) -> (String, Option<StagedImageDir>) {
     let mut out_lines: Vec<String> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
@@ -506,6 +529,7 @@ fn stage_images_for_quiet(markdown: &str) -> (String, Option<StagedImageDir>) {
     (rewritten, stage_dir)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn parse_standalone_image_line(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim();
     let rest = trimmed.strip_prefix("![")?;
@@ -546,6 +570,7 @@ fn parse_standalone_image_line(line: &str) -> Option<(&str, &str)> {
 }
 
 /// `%28` / `%29` / `%20` 还原成字符（只处理这三类，路径里其它 `%` 原样保留）。
+#[cfg(not(target_family = "wasm"))]
 fn percent_decode_path(dest: &str) -> String {
     if !dest.contains('%') {
         return dest.to_string();
@@ -577,11 +602,13 @@ fn percent_decode_path(dest: &str) -> String {
     out
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn is_remote_dest(dest: &str) -> bool {
     let lower = dest.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("data:")
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn needs_quiet_staging(dest: &str) -> bool {
     if is_remote_dest(dest) {
         return false;
@@ -592,6 +619,7 @@ fn needs_quiet_staging(dest: &str) -> bool {
 /// Quiet 只复制这些扩展名（`crates/cli/src/library.rs` 的 `picture_copy`）。
 const QUIET_IMAGE_EXTS: &[&str] = &["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn needs_png_conversion(path: &Path) -> bool {
     let ext = path
         .extension()
@@ -626,6 +654,7 @@ pub(crate) fn transcode_to_png(src: &Path, stage: &Path, seq: usize) -> Option<P
 }
 
 /// 把 Quiet 不认的图片格式转成指定路径的 PNG（导出资产用，失败返回 false）。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn transcode_to_png_named(src: &Path, dest: &Path) -> bool {
     let Ok(decoded) = image::open(src) else {
         return false;
@@ -634,12 +663,14 @@ pub(crate) fn transcode_to_png_named(src: &Path, dest: &Path) -> bool {
 }
 
 
+#[cfg(not(target_family = "wasm"))]
 fn is_quiet_unsafe_path_char(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>' | '"' | '\'' | '#' | '?')
 }
 
 /// Quiet 解析图片路径时遇到空格会截断，暂存目录必须整条路径无空格：
 /// `%TEMP%` 是 `C:\\Users\\Alice Smith\\…` 时要回退到无空格目录。
+#[cfg(not(target_family = "wasm"))]
 fn create_clean_stage_dir() -> Option<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -654,6 +685,7 @@ fn create_clean_stage_dir() -> Option<PathBuf> {
 /// 最后退回各平台通用的无空格系统目录（Windows 用 ProgramData / SystemRoot\Temp /
 /// LOCALAPPDATA，Unix 用 /tmp 与 `$HOME/.cache`）。候选是否真的可用由
 /// `create_stage_dir_in` 逐个过滤（不可写或含空格就跳过）。
+#[cfg(not(target_family = "wasm"))]
 fn stage_dir_bases() -> Vec<PathBuf> {
     let mut bases: Vec<PathBuf> = Vec::new();
     if let Some(custom) = std::env::var_os("FULLFOLD_STAGE_DIR") {
@@ -685,6 +717,7 @@ fn stage_dir_bases() -> Vec<PathBuf> {
     bases
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn create_stage_dir_in(bases: Vec<PathBuf>, nanos: u128) -> Option<PathBuf> {
     // 同一时钟刻度内多次调用也要拿到不同目录。
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -708,10 +741,12 @@ fn create_stage_dir_in(bases: Vec<PathBuf>, nanos: u128) -> Option<PathBuf> {
     None
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn has_unsafe_chars(path: &Path) -> bool {
     path.to_string_lossy().chars().any(is_quiet_unsafe_path_char)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn clean_staged_filename(seq: usize, path: &Path) -> String {
     let stem = path
         .file_stem()
@@ -744,6 +779,7 @@ fn clean_staged_filename(seq: usize, path: &Path) -> String {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn opening_fence(line: &str) -> Option<(char, usize)> {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -765,6 +801,7 @@ fn opening_fence(line: &str) -> Option<(char, usize)> {
     Some((ch, count))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -829,6 +866,7 @@ fn is_regional_indicator(ch: char) -> bool {
     matches!(ch as u32, 0x1f1e6..=0x1f1ff)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn run_quiet(bin: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Result<String, String> {
     let mut cmd = Command::new(bin);
     cmd.args(args)
@@ -874,6 +912,7 @@ fn run_quiet(bin: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Result<Str
 }
 
 /// 从 Quiet 的 JSON 输出里取错误信息；`error` 既可能是对象也可能是字符串。
+#[cfg(not(target_family = "wasm"))]
 fn quiet_error_message(text: &str) -> Option<String> {
     if text.trim().is_empty() {
         return None;
@@ -899,6 +938,7 @@ fn quiet_error_message(text: &str) -> Option<String> {
 
 /// `quiet new --json --open` 会输出多行 JSON；重名时新文档真实路径在
 /// `changes[*].path`，`path` 仍是旧名。逐行解析，优先取 created 的 path。
+#[cfg(not(target_family = "wasm"))]
 fn extract_created_path(stdout: &str) -> Option<String> {
     // `--json --open` 是 NDJSON，个别命令是美化过的多行 JSON：用流式解析统一处理。
     let mut values: Vec<serde_json::Value> = Vec::new();
@@ -942,6 +982,7 @@ fn extract_created_path(stdout: &str) -> Option<String> {
     fallback
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn parse_libraries_json(text: &str) -> Result<Vec<QuietLibrary>, String> {
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("解析 quiet folders JSON 失败：{e}"))?;
@@ -980,6 +1021,7 @@ fn parse_libraries_json(text: &str) -> Result<Vec<QuietLibrary>, String> {
     Ok(out)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn parse_folders_json(text: &str, library_name: &str) -> Result<Vec<QuietFolder>, String> {
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("解析 quiet ls JSON 失败：{e}"))?;
