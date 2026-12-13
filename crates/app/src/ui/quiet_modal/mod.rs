@@ -1,0 +1,520 @@
+//! 「导出到 Quiet」弹窗：
+//! 自动调用本机 `quiet` CLI 列举 Quiet 库与多级文件夹树，支持搜索文件夹、新建子文件夹、
+//! 选择是否附带划词高亮与批注、导入后在 Quiet 中打开；若本机未装 CLI 则给出按平台的引导，
+//! 单篇文章仍保留手动导出 `.xml` 的兜底入口。
+//!
+//! 视觉与 `settings_modal.rs` 同源：同一套 `RADIUS_*` / `Palette` token、同心圆角、
+//! 设置风格卡片与 iOS 开关，不另造第二套风格。
+
+use std::path::PathBuf;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{h_flex, v_flex, Sizable};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::api::{ItemId, ItemKind};
+use crate::bg::Job;
+use crate::palette::{
+    alpha_mul, Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG,
+};
+use crate::quiet_cli::{QuietFolder, QuietLibrary};
+use crate::ui::widgets::*;
+use crate::AppView;
+
+const DIALOG_W: f32 = 620.0;
+/// 固定顶栏 + 滚动正文 + 固定底栏：小窗口下底栏也绝不裁切。
+const DIALOG_H: f32 = 720.0;
+const DIALOG_MIN_H: f32 = 360.0;
+const FOLDER_LIST_H: f32 = 280.0;
+const FOLDER_ROW_H: f32 = 30.0;
+/// 库下拉菜单相对「目标位置」分区的顶部偏移（11px 标签 + 8px 间距 + 32px 选择行 + 4px）。
+const LIB_MENU_TOP: f32 = 59.0;
+
+const CLI_MISSING_HELP: &str = crate::platform::caps().quiet_cli_missing_help;
+
+pub(crate) struct QuietExportDialog {
+    pub ids: Vec<ItemId>,
+    pub title_input: Entity<InputState>,
+    pub search_input: Entity<InputState>,
+    pub search_text: String,
+    /// 标题框 / 搜索框是否持有焦点：裸 Enter 不误触导出的判定依据。
+    pub title_focused: bool,
+    pub search_focused: bool,
+    pub _subs: Vec<Subscription>,
+    pub cli_bin: Option<PathBuf>,
+    pub loading_libs: bool,
+    pub loading_folders: bool,
+    pub exporting: bool,
+    /// 内联新建子文件夹进行中（防连按 Enter 重复 mkdir）。
+    pub creating_folder: bool,
+    pub error: Option<String>,
+    pub libraries: Vec<QuietLibrary>,
+    pub selected_lib: String,
+    pub folders: Vec<QuietFolder>,
+    pub selected_folder: String,
+    pub include_highlights: bool,
+    pub open_after: bool,
+    /// 库下拉菜单展开：Esc 先收菜单，再关内联新建，最后才关弹窗。
+    pub lib_menu_open: bool,
+    pub new_folder_input: Option<(Entity<InputState>, Subscription)>,
+    /// 单篇文章已关联 Quiet：弹窗变为状态卡（打开 / 解除关联），不再新建文档。
+    pub linked: Option<crate::api::QuietDoc>,
+    /// 关联的文档已失联（被删除或改名）：主操作换成「重新关联」。
+    pub lost: bool,
+    /// 由「重新关联」进入：导入时允许覆盖旧的关联指针（新建文档后重绑）。
+    pub relink: bool,
+}
+
+// ---------- 纯状态机（可单测，不依赖 GPUI 上下文） ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EscAction {
+    /// 只收起内联新建子文件夹输入框。
+    CancelNewFolder,
+    /// 只收起库下拉菜单。
+    CloseLibMenu,
+    /// 导出中：忽略 Esc，绝不关闭弹窗。
+    Ignore,
+    Close,
+}
+
+/// 分层 Esc：先关内联输入 / 库菜单，再关弹窗；导出中一律忽略。
+pub(crate) fn esc_action(
+    exporting: bool,
+    new_folder_open: bool,
+    lib_menu_open: bool,
+) -> EscAction {
+    if exporting {
+        EscAction::Ignore
+    } else if new_folder_open {
+        EscAction::CancelNewFolder
+    } else if lib_menu_open {
+        EscAction::CloseLibMenu
+    } else {
+        EscAction::Close
+    }
+}
+
+/// 导出流程进行中禁止关闭弹窗（X / 遮罩 / Esc 同一判定）。
+pub(crate) fn can_close(exporting: bool) -> bool {
+    !exporting
+}
+
+/// Enter 是否应当提交导出：
+/// - 导出中 / 内联新建目录未收口 → 一律不提交；
+/// - `Cmd/Ctrl+Enter` 总是提交；
+/// - 裸 Enter 只在没有输入框持有焦点时提交，避免搜索框/输入法选词被误触发。
+pub(crate) fn enter_submits(
+    cmd: bool,
+    input_focused: bool,
+    exporting: bool,
+    new_folder_open: bool,
+) -> bool {
+    if exporting || new_folder_open {
+        return false;
+    }
+    cmd || !input_focused
+}
+
+pub(crate) fn normalize_query(q: &str) -> String {
+    q.trim().to_lowercase()
+}
+
+/// 只保留可用的库；不可用库仍渲染成禁用态，但不参与默认选择。
+pub(crate) fn pick_default_library(
+    libs: &[QuietLibrary],
+    preferred: Option<&str>,
+) -> Option<String> {
+    if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+        if libs.iter().any(|l| l.name == pref && l.available) {
+            return Some(pref.to_string());
+        }
+    }
+    libs.iter()
+        .find(|l| l.available)
+        .map(|l| l.name.clone())
+}
+
+/// 切换库：同步 `selected_lib`，清空陈旧报错与旧目录树，把选中目标落到新库根。
+///
+/// `selected_lib` 必须一起切换，否则 `handle_quiet_folders` 会认为回包属于旧库而丢弃，
+/// 目录列表将永远停在加载态。
+pub(crate) fn begin_library_switch(
+    error: &mut Option<String>,
+    folders: &mut Vec<QuietFolder>,
+    loading_folders: &mut bool,
+    selected_lib: &mut String,
+    selected_folder: &mut String,
+    library: &str,
+) {
+    *error = None;
+    folders.clear();
+    *loading_folders = true;
+    *selected_lib = library.to_string();
+    *selected_folder = library.to_string();
+}
+
+/// 纯图条目：隐藏不适用的高亮开关与 `.xml` 兜底，避免必报错的入口。
+pub(crate) fn selection_all_images(kinds: &[ItemKind]) -> bool {
+    !kinds.is_empty() && kinds.iter().all(|k| *k == ItemKind::Image)
+}
+
+pub(crate) fn show_highlight_option(kinds: &[ItemKind]) -> bool {
+    !selection_all_images(kinds)
+}
+
+/// 旧版 `.xml` 兜底只对「单篇文章」保留。
+pub(crate) fn show_xml_fallback(ids_len: usize, kinds: &[ItemKind]) -> bool {
+    ids_len == 1 && !selection_all_images(kinds)
+}
+
+pub(crate) fn count_kinds(kinds: &[ItemKind]) -> (usize, usize) {
+    let articles = kinds.iter().filter(|k| **k == ItemKind::Article).count();
+    (articles, kinds.len() - articles)
+}
+
+/// 批量导出的条目统计徽章文案。
+pub(crate) fn batch_summary(kinds: &[ItemKind]) -> String {
+    let (articles, images) = count_kinds(kinds);
+    let mut parts: Vec<String> = Vec::new();
+    if articles > 0 {
+        parts.push(format!("{articles} 篇剪藏"));
+    }
+    if images > 0 {
+        parts.push(format!("{images} 张图片"));
+    }
+    if parts.is_empty() {
+        return "已选 0 项".to_string();
+    }
+    format!("已选 {}", parts.join(" · "))
+}
+
+pub(crate) fn relative_folder<'a>(lib: &str, path: &'a str) -> &'a str {
+    path.strip_prefix(&format!("{lib}/")).unwrap_or(path)
+}
+
+/// 库根目录行是否命中搜索词。
+pub(crate) fn root_matches(lib: &str, query: &str) -> bool {
+    let q = normalize_query(query);
+    q.is_empty() || lib.to_lowercase().contains(&q)
+}
+
+/// 保持原顺序返回命中的文件夹下标（搜索为空时全量）。
+pub(crate) fn filtered_folder_indices(
+    folders: &[QuietFolder],
+    lib: &str,
+    query: &str,
+) -> Vec<usize> {
+    let q = normalize_query(query);
+    let prefix = format!("{lib}/");
+    folders
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            if q.is_empty() {
+                return true;
+            }
+            let rel = f.path.strip_prefix(&prefix).unwrap_or(&f.path);
+            f.path.to_lowercase().contains(&q)
+                || f.title.to_lowercase().contains(&q)
+                || rel.to_lowercase().contains(&q)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+// ---------- 同源小部件 ----------
+
+fn quiet_button(
+    p: &Palette,
+    key: &str,
+    label: &str,
+    primary: bool,
+    hover: f32,
+) -> Stateful<Div> {
+    text_button(
+        p,
+        key,
+        if primary {
+            TextButtonKind::Primary
+        } else {
+            TextButtonKind::Secondary
+        },
+        hover,
+    )
+    .cursor_pointer()
+    .child(label.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn folder_row(
+    p: &Palette,
+    key: &str,
+    label: &str,
+    indent: f32,
+    active: bool,
+    hover: f32,
+    root: bool,
+    locked: bool,
+) -> Stateful<Div> {
+    h_flex()
+        .id(key.to_string())
+        .h(px(FOLDER_ROW_H))
+        .flex_shrink_0()
+        .pl(px(indent))
+        .pr(px(8.))
+        .gap(px(6.))
+        .rounded(px(crate::palette::concentric_radius(RADIUS_CARD, 4.)))
+        .bg(if active {
+            p.accent_soft
+        } else {
+            alpha_mul(p.hover, hover)
+        })
+        .items_center()
+        .when(!locked, |d| d.cursor_pointer())
+        .child(icon_el(
+            if root { IconName::Folders } else { IconName::Folder },
+            13.,
+            if active { p.accent } else { p.text_secondary },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                // 设计稿：选中行只让淡蓝底表达状态，文字保持主色。
+                .text_color(p.text)
+                .child(label.to_string()),
+        )
+        .when(active, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
+}
+
+/// 导出内容行右侧的弱化信息：来源域名 · 类型 · 预计阅读时间（均为真实字段）。
+fn source_label(url: Option<&str>, kind: ItemKind, reading_min: u32) -> String {
+    let host = url.and_then(source_host);
+    let kind_label = if kind == ItemKind::Article {
+        "文章"
+    } else {
+        "图片"
+    };
+    let minutes = reading_min > 0 && kind == ItemKind::Article;
+    match (host, minutes) {
+        (Some(host), true) => format!("{host} · {kind_label} · 约 {reading_min} 分钟"),
+        (Some(host), false) => format!("{host} · {kind_label}"),
+        (None, true) => format!("{kind_label} · 约 {reading_min} 分钟"),
+        (None, false) => kind_label.to_string(),
+    }
+}
+
+fn source_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split('/').next()?.trim();
+    let host = authority.rsplit('@').next()?;
+    let host = host.split(':').next()?.trim();
+    (!host.is_empty() && host.contains('.')).then(|| host.to_string())
+}
+
+mod controller;
+mod targets;
+mod options;
+mod dialog;
+
+
+#[cfg(test)]
+mod tests {
+    // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
+    use super::{
+        batch_summary, begin_library_switch, can_close, count_kinds, enter_submits, esc_action,
+        filtered_folder_indices, pick_default_library, relative_folder, root_matches,
+        selection_all_images, show_highlight_option, show_xml_fallback, source_label, EscAction,
+        QuietFolder, QuietLibrary,
+    };
+    use crate::api::ItemKind;
+
+    fn lib(name: &str, available: bool) -> QuietLibrary {
+        QuietLibrary {
+            name: name.to_string(),
+            path: format!("/tmp/{name}"),
+            is_default: name == "main",
+            available,
+        }
+    }
+
+    #[test]
+    fn default_library_skips_unavailable_and_falls_back_to_first_available() {
+        let libs = vec![lib("gone", false), lib("main", false), lib("work", true)];
+        // 上次记住的库已不可用：不能盲选它。
+        assert_eq!(
+            pick_default_library(&libs, Some("gone")).as_deref(),
+            Some("work")
+        );
+        // 没有记住时取首个可用库。
+        assert_eq!(pick_default_library(&libs, None).as_deref(), Some("work"));
+        // 记住的库可用则优先。
+        assert_eq!(
+            pick_default_library(&libs, Some("work")).as_deref(),
+            Some("work")
+        );
+        // 全部不可用：不返回任何目标，交给引导报错。
+        let dead = vec![lib("gone", false), lib("main", false)];
+        assert_eq!(pick_default_library(&dead, Some("main")), None);
+        assert_eq!(pick_default_library(&[], Some("main")), None);
+    }
+
+    #[test]
+    fn batch_summary_reports_articles_and_images() {
+        assert_eq!(
+            batch_summary(&[ItemKind::Article, ItemKind::Article, ItemKind::Image]),
+            "已选 2 篇剪藏 · 1 张图片"
+        );
+        assert_eq!(batch_summary(&[ItemKind::Image]), "已选 1 张图片");
+        assert_eq!(batch_summary(&[ItemKind::Article]), "已选 1 篇剪藏");
+        assert_eq!(count_kinds(&[ItemKind::Article]), (1, 0));
+        assert_eq!(count_kinds(&[ItemKind::Image, ItemKind::Image]), (0, 2));
+    }
+
+    #[test]
+    fn image_only_selection_hides_highlights_and_xml_fallback() {
+        let images = [ItemKind::Image, ItemKind::Image];
+        let articles = [ItemKind::Article];
+        let mixed = [ItemKind::Article, ItemKind::Image];
+
+        assert!(selection_all_images(&images));
+        assert!(!show_highlight_option(&images));
+        assert!(!show_xml_fallback(1, &images));
+
+        assert!(!selection_all_images(&articles));
+        assert!(show_highlight_option(&articles));
+        assert!(show_xml_fallback(1, &articles));
+        assert!(!show_xml_fallback(3, &articles));
+
+        assert!(!selection_all_images(&mixed));
+        assert!(!show_xml_fallback(2, &mixed));
+        // 空选区不算「纯图」，避免把入口全部藏掉。
+        assert!(!selection_all_images(&[]));
+    }
+
+    #[test]
+    fn exporting_blocks_all_close_paths() {
+        assert!(!can_close(true));
+        assert!(can_close(false));
+        // X / 遮罩 / Esc 共用一个判定。
+        assert_eq!(esc_action(true, false, false), EscAction::Ignore);
+        assert_eq!(esc_action(true, true, true), EscAction::Ignore);
+    }
+
+    #[test]
+    fn escape_closes_library_menu_before_dialog() {
+        assert_eq!(esc_action(false, true, true), EscAction::CancelNewFolder);
+        assert_eq!(esc_action(false, false, true), EscAction::CloseLibMenu);
+        assert_eq!(esc_action(false, false, false), EscAction::Close);
+    }
+
+    #[test]
+    fn source_label_stays_short_and_uses_real_fields() {
+        assert_eq!(
+            source_label(
+                Some("https://example.com/a/b?q=1"),
+                ItemKind::Article,
+                6
+            ),
+            "example.com · 文章 · 约 6 分钟"
+        );
+        // 带用户信息与端口的来源只保留域名。
+        assert_eq!(
+            source_label(Some("https://alice@example.com:8443/x"), ItemKind::Article, 0),
+            "example.com · 文章"
+        );
+        // 本地相对路径不是域名：只显示类型。
+        assert_eq!(
+            source_label(Some("files/local/cover.jpg"), ItemKind::Image, 0),
+            "图片"
+        );
+        // 图片没有阅读时长。
+        assert_eq!(
+            source_label(Some("https://cdn.example.org/pic"), ItemKind::Image, 5),
+            "cdn.example.org · 图片"
+        );
+        assert_eq!(source_label(None, ItemKind::Image, 0), "图片");
+    }
+
+    #[test]
+    fn library_switch_clears_stale_error_and_folder_tree() {
+        let mut error = Some("旧的导出失败".to_string());
+        let mut folders = vec![QuietFolder {
+            path: "lib/work".into(),
+            title: "work".into(),
+            depth: 0,
+        }];
+        let mut loading = false;
+        let mut selected_lib = "旧库".to_string();
+        let mut selected = "旧库/other".to_string();
+        begin_library_switch(
+            &mut error,
+            &mut folders,
+            &mut loading,
+            &mut selected_lib,
+            &mut selected,
+            "lib",
+        );
+        assert_eq!(error, None);
+        assert!(folders.is_empty());
+        assert!(loading);
+        // selected_lib 必须同步，否则 handle_quiet_folders 会丢弃新库回包、列表永远转圈。
+        assert_eq!(selected_lib, "lib");
+        assert_eq!(selected, "lib");
+    }
+
+    #[test]
+    fn enter_submits_only_with_cmd_when_an_input_is_focused() {
+        // 搜索框/标题框聚焦：裸 Enter 交给输入框（输入法选词、换行），Cmd/Ctrl+Enter 才提交。
+        assert!(!enter_submits(false, true, false, false));
+        assert!(enter_submits(true, true, false, false));
+        // 无输入框聚焦：裸 Enter 直接导出。
+        assert!(enter_submits(false, false, false, false));
+        assert!(enter_submits(true, false, false, false));
+        // 导出中 / 内联新建目录未收口：任何组合都不提交。
+        assert!(!enter_submits(true, false, true, false));
+        assert!(!enter_submits(true, false, false, true));
+    }
+
+    #[test]
+    fn folder_filter_detects_empty_state() {
+        let folders = vec![
+            QuietFolder {
+                path: "lib/work/reading".into(),
+                title: "reading".into(),
+                depth: 1,
+            },
+            QuietFolder {
+                path: "lib/work/Archive".into(),
+                title: "Archive".into(),
+                depth: 1,
+            },
+        ];
+        // 空搜索：全量，且库根可见。
+        assert_eq!(filtered_folder_indices(&folders, "lib", "  ").len(), 2);
+        assert!(root_matches("lib", ""));
+        // 大小写不敏感、命中相对路径。
+        assert_eq!(
+            filtered_folder_indices(&folders, "lib", " READ ").len(),
+            1
+        );
+        // 无匹配：不返回行 → 渲染空态 + 一键清空筛选。
+        let none = filtered_folder_indices(&folders, "lib", "zzz");
+        assert!(none.is_empty());
+        assert!(!root_matches("lib", "zzz"));
+        assert_eq!(relative_folder("lib", "lib/work/reading"), "work/reading");
+    }
+}

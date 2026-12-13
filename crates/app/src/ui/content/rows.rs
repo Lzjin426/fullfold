@@ -1,0 +1,478 @@
+//! Content rows.
+
+use super::*;
+
+impl AppView {
+    pub fn render_row_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mode = self.navigation.view_mode;
+        let cols = self.collection.cols.max(1);
+        let gap = GRID_GAP;
+        let avail = self.collection.avail_w;
+        let total_rows = self.collection.rows.len();
+        let row_tile_h = (self.navigation.tile_scale * 0.84).clamp(130.0, 260.0).round();
+        let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
+
+        if self.space == AppSpace::Clips {
+            for row_ix in range {
+                if row_ix == 0 || row_ix + 1 >= total_rows {
+                    out.push(div().size_full().into_any_element());
+                    continue;
+                }
+                let ix = row_ix - 1;
+                let Some(item) = self.collection.items.get(ix).cloned() else {
+                    out.push(div().into_any_element());
+                    continue;
+                };
+                out.push(self.clip_feed_card(ix, item, window, cx).into_any_element());
+            }
+            return out;
+        }
+
+        for row_ix in range {
+            match mode {
+                ViewMode::List => {
+                    if row_ix == 0 || row_ix + 1 >= total_rows {
+                        out.push(div().size_full().into_any_element());
+                        continue;
+                    }
+                    let ix = row_ix - 1;
+                    let Some(item) = self.collection.items.get(ix).cloned() else {
+                        out.push(div().into_any_element());
+                        continue;
+                    };
+                    out.push(self.list_row(ix, item, window, cx).into_any_element());
+                }
+                ViewMode::Rows => {
+                    if row_ix == 0 || row_ix + 1 >= total_rows {
+                        out.push(div().size_full().into_any_element());
+                        continue;
+                    }
+                    let data_row = row_ix - 1;
+                    let start = data_row * cols;
+                    if start >= self.collection.items.len() {
+                        out.push(div().into_any_element());
+                        continue;
+                    }
+                    let end = (start + cols).min(self.collection.items.len());
+                    let mut row = h_flex()
+                        .w(px(avail))
+                        .gap(px(gap))
+                        .items_start()
+                        .h(px(row_tile_h + gap));
+                    for ix in start..end {
+                        let item = self.collection.items[ix].clone();
+                        // 固定外槽位：离场缩放只在槽内收，不会挤压/重叠右侧卡片。
+                        row = row.child(
+                            div()
+                                .w(px(self.collection.tile_w))
+                                .h(px(row_tile_h))
+                                .flex_shrink_0()
+                                .child(self.tile(ix, &item, row_tile_h, window, cx)),
+                        );
+                    }
+                    out.push(row.into_any_element());
+                }
+                ViewMode::Waterfall => {
+                    let band_y = row_ix as f32 * MASONRY_BAND;
+                    let band_h = self
+                        .collection.rows
+                        .get(row_ix)
+                        .map(|s| s.height.as_f32())
+                        .unwrap_or(MASONRY_BAND);
+                    let mut band = div().relative().w(px(avail)).h(px(band_h));
+                    let bucket = self.collection.mason_bands.get(row_ix).cloned().unwrap_or_default();
+                    for c in bucket {
+                        let Some(item) = self.collection.items.get(c.ix).cloned() else {
+                            continue;
+                        };
+                        band = band.child(
+                            div()
+                                .absolute()
+                                .left(px(c.x))
+                                .top(px(c.y - band_y))
+                                .child(self.tile(c.ix, &item, c.h, window, cx)),
+                        );
+                    }
+                    out.push(band.into_any_element());
+                }
+            }
+        }
+        out
+    }
+
+    /// 网页剪藏中栏：Cubox 风格紧凑大封面卡片（全出血大图 + 标题 + 来源时间，严格贴合槽位无多余留白）。
+    pub(super) fn clip_feed_card(
+        &mut self,
+        ix: usize,
+        item: ItemSummary,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let id = item.id.clone();
+        let key = format!("clipcard:{id}");
+        let selected = self.collection.selection.iter().any(|s| s == &id)
+            || self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.id == id)
+                .unwrap_or(false);
+        let hover = self.hover_value(&key);
+        let show_thumb = item.has_cover;
+        let cover_h = Self::clip_cover_h(self.collection.avail_w);
+        let card_h = Self::clip_card_height(&item, self.collection.avail_w);
+        let thumb = if show_thumb {
+            self.thumb_for(&id, 512)
+        } else {
+            None
+        };
+        let site = site_name(item.source_url.as_deref()).unwrap_or_else(|| "文章".into());
+        let date_short = fmt_relative_date(item.added_at);
+        let meta_line = format!("{site} · {date_short}");
+        let drag_payload = self.make_drag_payload(&id);
+        // 视频卡片四态所需快照：下载中 / 失败 / 已下载，均来自后台消息维护的界面态。
+        let is_video = item.kind == ItemKind::Video;
+        let video_ready = item.video_ready;
+        let video_dl = self
+            .video.downloads
+            .get(&id)
+            .map(|dl| (dl.percent(), dl.phase, dl.cancelling));
+        let video_fail = self.video.failures.contains_key(&id);
+        let cover_bg = item
+            .palette
+            .first()
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(p.subtle);
+        let exit = self
+            .presentation.card_exit
+            .visual(&id, Instant::now())
+            .unwrap_or(ExitVisual::NONE);
+        let card_w = (self.collection.avail_w * exit.scale).max(1.0);
+        let exit_dx = (self.collection.avail_w - card_w) * 0.5;
+
+        // 剪藏卡片幽灵＝0.9× 小卡片（封面 + 两行标题 + 来源·时间），
+        // 锚点与图库图片本体幽灵共用 drag_ghost_geometry。
+        let drag_thumb = thumb.clone();
+        let ghost_cache = self.library.image_cache.clone();
+        let ghost_body_bg = p.raised;
+        let ghost_border = p.card_border;
+        let ghost_text = p.text;
+        let ghost_muted = p.text_tertiary;
+        let ghost_badge = p.badge;
+        let ghost_shadow = hsla(0., 0., 0., if p.is_dark { 0.34 } else { 0.14 });
+        let ghost_src_w = self.collection.avail_w;
+        let ghost_src_h = card_h;
+        let ghost_cover_h = cover_h;
+        let ghost_title = item.title.clone();
+        let ghost_meta = meta_line.clone();
+
+        let card_bg = if selected {
+            alpha_mul(p.accent, if p.is_dark { 0.16 } else { 0.09 })
+        } else if hover > 0.001 {
+            mix(p.raised, p.hover, hover * 0.45)
+        } else {
+            p.raised
+        };
+        let card_border = if selected {
+            p.accent
+        } else {
+            p.card_border
+        };
+
+        let mut card = v_flex()
+            .id(key.clone())
+            .w(px(card_w))
+            .h(px((card_h * exit.scale).max(1.0)))
+            .relative()
+            .left(px(exit_dx))
+            .top(px(exit.shift_y))
+            .opacity(exit.opacity)
+            .rounded(px(10.))
+            .bg(card_bg)
+            .border_1()
+            .border_color(card_border)
+            .when(!selected, |d| d.shadow(card_shadow(p.is_dark)))
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_mouse_down(ix, ev, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_right_click(ix, ev.position, window, cx);
+                }),
+            )
+            .on_drag(drag_payload, move |drag, _offset, _, cx| {
+                let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(ghost_src_w, ghost_src_h);
+                let cover_frac = crate::card_ghost_cover_frac(
+                    show_thumb,
+                    drag_thumb.is_some(),
+                    ghost_cover_h,
+                    ghost_src_h,
+                );
+                let ghost = crate::DragCardGhost {
+                    w,
+                    h,
+                    pad_x,
+                    pad_y,
+                    radius: crate::DRAG_GHOST_RADIUS,
+                    cover_frac,
+                    thumb: drag_thumb.clone(),
+                    body_bg: ghost_body_bg,
+                    border: ghost_border,
+                    text: ghost_text,
+                    muted: ghost_muted,
+                    badge: ghost_badge,
+                    shadow: ghost_shadow,
+                    title: ghost_title.clone(),
+                    meta: ghost_meta.clone(),
+                    count: drag.ids.len(),
+                    image_cache: ghost_cache.clone(),
+                };
+                cx.new(move |_| ghost)
+            });
+
+        if show_thumb || is_video {
+            let has_thumb = thumb.is_some();
+            let mut cover = div()
+                .w_full()
+                .h(px(cover_h))
+                .flex_shrink_0()
+                .relative()
+                // 仅占位色块需要底；缩略图就绪时去掉实底，避免圆角抗锯齿处渗出色边。
+                .when(!has_thumb, |d| d.bg(cover_bg))
+                .rounded_t(px(inner_border_radius(10.0, 1.0)))
+                .overflow_hidden();
+            if let Some(path) = thumb.clone() {
+                cover = cover.child(
+                    crate::ui::widgets::asset_img(path.as_path())
+                        .size_full()
+                        .rounded_t(px(inner_border_radius(10.0, 1.0)))
+                        .object_fit(ObjectFit::Cover),
+                );
+            } else if is_video {
+                cover = cover.child(
+                    v_flex()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_el(IconName::Video, 22., hsla(0., 0., 1., 0.55))),
+                );
+            }
+
+            if is_video {
+                // 下载进度线：紧贴封面底边，不挤压布局。
+                if let Some((Some(percent), _, _)) = video_dl {
+                    cover = cover.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .bottom_0()
+                            .h(px(2.))
+                            .w(relative(percent as f32 / 100.0))
+                            .bg(p.accent),
+                    );
+                }
+
+                let badge_base = || {
+                    div()
+                        .absolute()
+                        .right(px(8.))
+                        .bottom(px(8.))
+                        .h(px(22.))
+                        .min_w(px(22.))
+                        .px(px(4.))
+                        .rounded(px(6.))
+                        .bg(hsla(0., 0., 0., 0.58))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(3.))
+                };
+                let stop_down = cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                });
+                let badge = if let Some((percent, phase, cancelling)) = video_dl {
+                    // 下载中：百分比胶囊，点击取消（不打开卡片）。
+                    let label = if cancelling {
+                        "取消中".to_string()
+                    } else if phase == "remux" {
+                        "转码".to_string()
+                    } else {
+                        match percent {
+                            Some(value) => format!("{value}%"),
+                            None => "下载中".to_string(),
+                        }
+                    };
+                    let cancel_id = id.clone();
+                    badge_base()
+                        .id("clipvid:cancel")
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, stop_down)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.cancel_video_download(&cancel_id, cx);
+                        }))
+                        .text_size(px(10.))
+                        .text_color(hsla(0., 0., 1., 0.94))
+                        .child(label)
+                } else if video_fail {
+                    // 失败：重试入口直接在卡片上。
+                    let retry_id = id.clone();
+                    badge_base()
+                        .id("clipvid:retry")
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, stop_down)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.start_video_download(retry_id.clone(), cx);
+                        }))
+                        .child(icon_el(IconName::RefreshCw, 12., hsla(0., 0., 1., 0.94)))
+                } else if video_ready {
+                    // 已下载：播放标识；点卡片本身即进入阅读区播放。
+                    badge_base()
+                        .id("clipvid:ready")
+                        .child(icon_el(IconName::Play, 11., hsla(0., 0., 1., 0.94)))
+                } else {
+                    // 未下载：手动下载入口。
+                    let dl_id = id.clone();
+                    badge_base()
+                        .id("clipvid:download")
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, stop_down)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.start_video_download(dl_id.clone(), cx);
+                        }))
+                        .child(icon_el(IconName::Download, 12., hsla(0., 0., 1., 0.94)))
+                };
+                cover = cover.child(badge);
+            }
+
+            card = card.child(cover);
+        }
+
+        let mut body = v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .px(px(10.))
+            .py(px(7.))
+            .justify_between()
+            .gap(px(3.));
+
+        let mut top_text = v_flex().gap(px(2.));
+
+        // 标题行
+        top_text = top_text.child(
+            div()
+                .w_full()
+                .text_size(px(12.5))
+                .line_height(relative(1.34))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text)
+                .line_clamp(2)
+                .child(item.title.clone()),
+        );
+
+        // 无封面文章展示 2 行紧凑摘要
+        if !show_thumb {
+            if let Some(ex) = item.excerpt.as_deref().filter(|s| !s.trim().is_empty()) {
+                top_text = top_text.child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(relative(1.38))
+                        .text_color(p.text_secondary)
+                        .line_clamp(2)
+                        .child(ex.to_string()),
+                );
+            }
+        }
+
+        body = body.child(top_text);
+
+        // 底行：站点图标 · 站点 · 相对时间 + 高亮数徽标（保持干净，无星标杂项）
+        let site_row = site_row_icon(item.site_icon.as_deref());
+        body = body.child(
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .items_center()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .child(site_row_icon_el(site_row, &p))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(p.text_tertiary)
+                                .text_ellipsis()
+                                .child(meta_line),
+                        ),
+                )
+                .when(item.highlight_count > 0, |d| {
+                    d.child(
+                        h_flex()
+                            .px(px(5.))
+                            .h(px(16.))
+                            .gap(px(2.))
+                            .rounded(px(4.))
+                            .bg(alpha_mul(rgb(0xFACC15).into(), 0.22))
+                            .items_center()
+                            .flex_shrink_0()
+                            .child(icon_el(IconName::Highlighter, 9.5, rgb(0xB45309).into()))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(0xB45309))
+                                    .child(item.highlight_count.to_string()),
+                            ),
+                    )
+                }),
+        );
+
+        card = card.child(body);
+        #[cfg(feature = "devtools")]
+        if ix == 0 {
+            card = card.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.clip_card_first.clone(),
+            ));
+        }
+        div().w_full().pb(px(CLIP_CARD_GAP)).child(card)
+    }
+
+    pub(super) fn card_fade(&mut self, id: &str) -> f32 {
+        if self.presentation.thumb_faded.contains(id) {
+            1.0
+        } else {
+            *self.presentation.thumb_fade.entry(id.to_string()).or_insert(0.0)
+        }
+    }
+
+    pub(super) fn make_drag_payload(&self, id: &str) -> DragItems {
+        if self.collection.selection.len() > 1 && self.collection.selection.iter().any(|s| s == id) {
+            DragItems {
+                ids: self.collection.selection.clone(),
+            }
+        } else {
+            DragItems {
+                ids: vec![id.to_string()],
+            }
+        }
+    }
+}

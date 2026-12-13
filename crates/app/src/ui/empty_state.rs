@@ -497,7 +497,7 @@ fn secondary_button(
                 this.clear_all_filters(window, cx);
             }
             EmptyScene::LoadError => {
-                this.load_error = None;
+                this.presentation.load_error = None;
                 this.refresh_stats();
                 this.request_query(true);
                 cx.notify();

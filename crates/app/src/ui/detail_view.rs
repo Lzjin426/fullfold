@@ -17,97 +17,8 @@ use web_time::Instant;
 /// 胶片条左右各保留的缩略图数量（当前项 + 前后各 24 = 最多 49 个）。
 pub(crate) const FILMSTRIP_RADIUS: usize = 24;
 
-/// 详情顶栏左右安全区：macOS 红绿灯随侧栏收起侵入左侧；Windows 收起检查器后
-/// 右上角窗口控制区会盖住详情按钮。返回 `(left_pad, right_pad)`。
-pub(crate) fn detail_toolbar_pads(is_mac: bool, sidebar_w: f32, inspector_open: bool) -> (f32, f32) {
-    let left = if is_mac {
-        (crate::MAC_TRAFFIC_LIGHT_SAFE_W - sidebar_w.max(0.0)).max(14.0)
-    } else {
-        14.0
-    };
-    let right = if !is_mac && !inspector_open {
-        crate::WINDOW_CONTROLS_W
-    } else {
-        14.0
-    };
-    (left, right)
-}
-
-/// 空格按下时的目标动作。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SpacePress {
-    Ignore,
-    CloseQuickLook,
-    Open(usize),
-}
-
-/// 空格松开后的动作：短按保留快看，长按回图库。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SpaceRelease {
-    Ignore,
-    Keep,
-    Close,
-}
-
-/// 空格按下状态机：长按连发/按住期间一律吞掉；快看图片再按关闭、详情图片不响应；
-/// 无浮层时优先已选，其次悬停。
-pub(crate) fn space_press_action(
-    mode: Option<PreviewMode>,
-    selected: Option<usize>,
-    hovered: Option<usize>,
-    len: usize,
-    is_held: bool,
-    hold_pending: bool,
-) -> SpacePress {
-    if is_held || hold_pending {
-        return SpacePress::Ignore;
-    }
-    match mode {
-        Some(PreviewMode::QuickLook) => SpacePress::CloseQuickLook,
-        Some(PreviewMode::Detail) => SpacePress::Ignore,
-        None => selected
-            .filter(|ix| *ix < len)
-            .or_else(|| hovered.filter(|ix| *ix < len))
-            .map(SpacePress::Open)
-            .unwrap_or(SpacePress::Ignore),
-    }
-}
-
-/// 空格松开状态机：本次按下打开快看且持续 >=300ms 才关闭。
-pub(crate) fn space_release_action(opened_at: Option<Instant>, now: Instant) -> SpaceRelease {
-    let Some(started) = opened_at else {
-        return SpaceRelease::Ignore;
-    };
-    if now.saturating_duration_since(started) >= std::time::Duration::from_millis(300) {
-        SpaceRelease::Close
-    } else {
-        SpaceRelease::Keep
-    }
-}
-
-/// 胶片条窗口：当前项前后各 `radius` 张，当前项始终在窗口内。
-pub(crate) fn filmstrip_window(len: usize, current: usize, radius: usize) -> Range<usize> {
-    if len == 0 || current >= len {
-        return 0..0;
-    }
-    // 固定窗口张数：靠近首尾时向另一侧补满，切换时胶片条宽度不跳。
-    let count = (radius.saturating_mul(2).saturating_add(1)).min(len);
-    let start = current.saturating_sub(radius).min(len - count);
-    start..start + count
-}
-
-/// 缩放药丸文案：适应模式不再把「相对适配比例的倍率」冒充像素百分比——
-/// 基准倍率显示「适应」，手动缩放后显示相对原图的真实像素比；
-/// 只有 1:1 模式才显示真实倍率（zoom = 1.0 → 100%）。
-pub(crate) fn zoom_label(actual: bool, zoom: f32, fit: f32) -> String {
-    if actual {
-        format!("{}%", (zoom * 100.0).round().max(1.0) as u32)
-    } else if (zoom - 1.0).abs() <= 0.005 {
-        "适应".to_string()
-    } else {
-        format!("{}%", (fit * zoom * 100.0).round().max(1.0) as u32)
-    }
-}
+mod logic;
+pub(crate) use logic::*;
 
 impl AppView {
     /// QuickLook/Detail 共用的原图内容：就绪图、加载提示、真实丢失兜底、示范色卡。
@@ -132,7 +43,7 @@ impl AppView {
                             .size_full()
                             .rounded(px(radius))
                             .object_fit(ObjectFit::Contain)
-                            .image_cache(&self.image_cache),
+                            .image_cache(&self.library.image_cache),
                     );
                 }
                 card.child(
@@ -142,7 +53,7 @@ impl AppView {
                         .size_full()
                         .rounded(px(radius))
                         .object_fit(ObjectFit::Contain)
-                        .image_cache(&self.image_cache),
+                        .image_cache(&self.library.image_cache),
                 )
             }
             PreviewAssetState::Loading => v_flex()
@@ -245,18 +156,18 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let Some((index, zoom, pan, actual)) = self
-            .overlay
+            .modal.overlay
             .as_ref()
             .filter(|ov| ov.mode == PreviewMode::Detail)
             .map(|ov| (ov.index, ov.zoom, ov.pan, ov.actual))
         else {
             return div();
         };
-        let Some(item) = self.items.get(index).cloned() else {
-            self.overlay = None;
+        let Some(item) = self.collection.items.get(index).cloned() else {
+            self.modal.overlay = None;
             return div();
         };
-        let total = self.items.len();
+        let total = self.collection.items.len();
         let title = item.title.clone();
         let counter = format!("{} / {}", index + 1, total);
         let id_copy = item.id.clone();
@@ -297,7 +208,7 @@ impl AppView {
         let fit_btn = self
             .detail_text_button("detail:fit", "适应", !actual, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(ov) = &mut this.overlay {
+                if let Some(ov) = &mut this.modal.overlay {
                     ov.actual = false;
                     ov.zoom = 1.0;
                     ov.pan = point(px(0.), px(0.));
@@ -308,7 +219,7 @@ impl AppView {
             .detail_text_button("detail:actual", "1:1", actual, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 // 1:1 是幂等动作，重复点击不会切回「适应」。
-                if let Some(ov) = &mut this.overlay {
+                if let Some(ov) = &mut this.modal.overlay {
                     ov.actual = true;
                     ov.zoom = 1.0;
                     ov.pan = point(px(0.), px(0.));
@@ -335,7 +246,7 @@ impl AppView {
 
         let detail_h = self.viewport_h.max(300.0);
         let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
-        let canvas_w = (self.content_w - 1.0).max(240.0);
+        let canvas_w = (self.collection.content_w - 1.0).max(240.0);
         let img_w = item.width.max(1) as f32;
         let img_h = item.height.max(1) as f32;
         let max_w = (canvas_w - 112.0).max(120.0);
@@ -345,7 +256,7 @@ impl AppView {
         let zoom_out = self
             .detail_icon_button("detail:zoom-out", IconName::ZoomOut, false, false, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(ov) = &mut this.overlay {
+                if let Some(ov) = &mut this.modal.overlay {
                     // 保持当前适应/1:1 模式，只改倍率，避免从 1:1 跳回适应。
                     ov.zoom = (ov.zoom * 0.9).clamp(0.25, 4.0);
                 }
@@ -363,7 +274,7 @@ impl AppView {
             .text_color(p.text_secondary)
             .child(zoom_text)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(ov) = &mut this.overlay {
+                if let Some(ov) = &mut this.modal.overlay {
                     ov.actual = false;
                     ov.zoom = 1.0;
                     ov.pan = point(px(0.), px(0.));
@@ -373,13 +284,13 @@ impl AppView {
         let zoom_in = self
             .detail_icon_button("detail:zoom-in", IconName::ZoomIn, false, false, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if let Some(ov) = &mut this.overlay {
+                if let Some(ov) = &mut this.modal.overlay {
                     ov.zoom = (ov.zoom * 1.1).clamp(0.25, 4.0);
                 }
                 cx.notify();
             }));
 
-        let inspector_open = !self.inspector_state.collapsed();
+        let inspector_open = !self.chrome.inspector_state.collapsed();
         let inspector_btn = self
             .detail_icon_button(
                 "detail:inspector",
@@ -411,7 +322,7 @@ impl AppView {
 
         let (left_pad, right_pad) = detail_toolbar_pads(
             crate::platform::caps().is_macos,
-            self.sidebar_spring.value.max(0.0),
+            self.chrome.sidebar_spring.value.max(0.0),
             inspector_open,
         );
         let toolbar = h_flex()
@@ -465,7 +376,7 @@ impl AppView {
             .overflow_hidden()
             .bg(stage_bg)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                if let Some(ov) = &mut this.overlay {
+                if let Some(ov) = &mut this.modal.overlay {
                     let dy = match ev.delta {
                         ScrollDelta::Lines(d) => d.y,
                         ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
@@ -480,7 +391,7 @@ impl AppView {
                     if !can_pan {
                         return;
                     }
-                    if let Some(ov) = &mut this.overlay {
+                    if let Some(ov) = &mut this.modal.overlay {
                         ov.drag = Some(ev.position);
                         ov.dragged = false;
                     }
@@ -491,7 +402,7 @@ impl AppView {
                 if !can_pan {
                     return;
                 }
-                if let Some(ov) = &mut this.overlay {
+                if let Some(ov) = &mut this.modal.overlay {
                     if let Some(last) = ov.drag {
                         let dx = ev.position.x - last.x;
                         let dy = ev.position.y - last.y;
@@ -507,7 +418,7 @@ impl AppView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(ov) = &mut this.overlay {
+                    if let Some(ov) = &mut this.modal.overlay {
                         ov.drag = None;
                     }
                     cx.notify();
@@ -550,7 +461,7 @@ impl AppView {
             .overflow_hidden()
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                 if ev.click_count() >= 2 {
-                    if let Some(ov) = &mut this.overlay {
+                    if let Some(ov) = &mut this.modal.overlay {
                         // 双击在 1x 与 2x 之间切换，不改变「适应/实际大小」。
                         ov.zoom = if (ov.zoom - 1.0).abs() < 0.15 {
                             2.0
@@ -609,12 +520,12 @@ impl AppView {
             );
 
         // 只渲染当前窗口，数量按可用宽度计算；当前位置始终在窗口中央。
-        let visible = ((self.content_w / 64.0).floor() as usize).max(1);
+        let visible = ((self.collection.content_w / 64.0).floor() as usize).max(1);
         let radius = ((visible.saturating_sub(1) / 2).max(2)).min(FILMSTRIP_RADIUS);
         let range = filmstrip_window(total, index, radius);
         let strip_items: Vec<(usize, ItemSummary)> = range
             .clone()
-            .filter_map(|ix| self.items.get(ix).cloned().map(|item| (ix, item)))
+            .filter_map(|ix| self.collection.items.get(ix).cloned().map(|item| (ix, item)))
             .collect();
         let mut strip = h_flex()
             .flex_shrink_0()
@@ -667,7 +578,7 @@ impl AppView {
                         .size_full()
                         .rounded(px(inner_border_radius(7.0, 2.0)))
                         .object_fit(ObjectFit::Cover)
-                        .image_cache(&self.image_cache),
+                        .image_cache(&self.library.image_cache),
                 );
             }
             strip = strip.child(cell.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -682,7 +593,7 @@ impl AppView {
             .h(px(detail_h))
             .bg(p.canvas)
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                if let Some(ov) = &mut this.overlay {
+                if let Some(ov) = &mut this.modal.overlay {
                     ov.drag = None;
                 }
                 cx.notify();

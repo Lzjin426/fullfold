@@ -38,9 +38,9 @@ pub(crate) struct QuietRepoPicker {
 
 impl AppView {
     pub fn open_quiet_repo_picker(&mut self, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        self.popup = None;
-        self.quiet_repo_picker = Some(QuietRepoPicker {
+        self.navigation.context_menu = None;
+        self.navigation.popup = None;
+        self.quiet.repo_picker = Some(QuietRepoPicker {
             loading: true,
             bin: None,
             libraries: Vec::new(),
@@ -55,7 +55,7 @@ impl AppView {
     }
 
     pub fn close_quiet_repo_picker(&mut self) {
-        if self.quiet_repo_picker.take().is_some() {
+        if self.quiet.repo_picker.take().is_some() {
             #[cfg(feature = "devtools")]
             {
                 self.dev_dirty = true;
@@ -68,7 +68,7 @@ impl AppView {
         &mut self,
         result: std::result::Result<(PathBuf, Vec<QuietLibrary>), String>,
     ) {
-        let Some(picker) = &mut self.quiet_repo_picker else {
+        let Some(picker) = &mut self.quiet.repo_picker else {
             return;
         };
         picker.loading = false;
@@ -87,7 +87,7 @@ impl AppView {
     }
 
     pub fn retry_quiet_repo_picker(&mut self, cx: &mut Context<Self>) {
-        let Some(picker) = &mut self.quiet_repo_picker else {
+        let Some(picker) = &mut self.quiet.repo_picker else {
             return;
         };
         picker.loading = true;
@@ -105,11 +105,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let (ix, added) =
-            crate::ui::quiet_gallery_view::push_quiet_repo(&mut self.quiet_repos, &name, &path);
+            crate::ui::quiet_gallery_view::push_quiet_repo(&mut self.quiet.repos, &name, &path);
         self.persist_quiet_repos();
-        let id = self.quiet_repos[ix].id.clone();
-        let label = self.quiet_repos[ix].name.clone();
-        self.quiet_repo_picker = None;
+        let id = self.quiet.repos[ix].id.clone();
+        let label = self.quiet.repos[ix].name.clone();
+        self.quiet.repo_picker = None;
         if added {
             // 首次导入：新仓库行做一次性的淡入 + 轻位移入场（减少动态效果时静置）。
             self.start_quiet_row_entrance(&id, cx);
@@ -137,23 +137,23 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ix) = self.quiet_repos.iter().position(|repo| repo.id == id) else {
+        let Some(ix) = self.quiet.repos.iter().position(|repo| repo.id == id) else {
             return;
         };
-        let repo = self.quiet_repos.remove(ix);
+        let repo = self.quiet.repos.remove(ix);
         self.persist_quiet_repos();
-        self.quiet_repo_counts.remove(id);
-        if self.quiet_loaded_repo.as_deref() == Some(id) {
-            self.quiet_loaded_repo = None;
-            self.quiet_gallery_pending = false;
-            self.quiet_gallery = QuietGalleryPhase::Hidden;
-            self.quiet_gallery_root = None;
-            self.quiet_flat = Rc::new(Vec::new());
-            self.quiet_thumbs.clear();
-            self.quiet_epoch += 1;
-            self.quiet_layout_key = (0, 0, self.quiet_epoch, 0);
+        self.quiet.repo_counts.remove(id);
+        if self.quiet.loaded_repo.as_deref() == Some(id) {
+            self.quiet.loaded_repo = None;
+            self.quiet.pending = false;
+            self.quiet.phase = QuietGalleryPhase::Hidden;
+            self.quiet.root = None;
+            self.quiet.flat = Rc::new(Vec::new());
+            self.quiet.thumbs.clear();
+            self.quiet.epoch += 1;
+            self.quiet.layout_key = (0, 0, self.quiet.epoch, 0);
         }
-        if matches!(&self.nav, NavSel::QuietRepo(nav_id) if nav_id == id) {
+        if matches!(&self.navigation.nav, NavSel::QuietRepo(nav_id) if nav_id == id) {
             self.set_nav(NavSel::All, window, cx);
         } else {
             cx.notify();
@@ -171,7 +171,7 @@ impl AppView {
     /// 某个库是否已加入侧栏（按 id 或同名判定，与去重规则一致）。
     fn quiet_repo_imported(&self, lib: &QuietLibrary) -> bool {
         let id = quiet_repo_id(&lib.path);
-        self.quiet_repos
+        self.quiet.repos
             .iter()
             .any(|repo| repo.id == id || repo.name == lib.name)
     }
@@ -181,7 +181,7 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let picker = self.quiet_repo_picker.as_ref()?;
+        let picker = self.quiet.repo_picker.as_ref()?;
         let p = self.palette;
         let loading = picker.loading;
         let has_cli = picker.bin.is_some();
@@ -500,10 +500,7 @@ impl AppView {
         shell = shell.child(header).child(body).child(footer);
 
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
+            crate::ui::shared::modal_shell::frame()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
@@ -516,11 +513,7 @@ impl AppView {
                 )
                 .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
                 .child(
-                    v_flex()
-                        .relative()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
+                    crate::ui::shared::modal_shell::centered()
                         .child(shell),
                 ),
         )

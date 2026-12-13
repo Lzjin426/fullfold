@@ -1,0 +1,849 @@
+use super::*;
+
+#[::core::prelude::v1::test]
+fn note_draft_commits_on_enter_and_blur_only() {
+    assert!(note_commits_on(&InputEvent::Blur));
+    assert!(note_commits_on(&InputEvent::PressEnter { secondary: false, shift: false }));
+    assert!(!note_commits_on(&InputEvent::Change));
+    assert!(!note_commits_on(&InputEvent::Focus));
+}
+
+#[::core::prelude::v1::test]
+fn highlight_resync_waits_until_parsed_source_matches_markdown() {
+    let md = "第一段\n\n第二段";
+    // 挂载时解析尚未提交：渲染源为空，不能拿空源做区间映射。
+    assert!(!highlight_resync_ready(true, "", md));
+    // 解析提交后渲染源与正文一致：需要补同步一次。
+    assert!(highlight_resync_ready(true, md, md));
+    assert!(!highlight_resync_ready(false, md, md), "已同步过不重复触发");
+    assert!(!highlight_resync_ready(true, "别的正文", md));
+    assert!(!highlight_resync_ready(true, "", ""));
+}
+
+#[::core::prelude::v1::test]
+fn reader_seg_uses_space_switch_tokens() {
+    let light = crate::palette::Palette::light();
+    let dark = crate::palette::Palette::dark();
+    // 滑块与槽底和侧栏空间切换共用 seg_thumb / seg_trough token（瓷片 + 细描边 +
+    // 凹槽），旧实现是 p.raised 实底 + pill_shadow，两者必须可区分。
+    assert!((crate::palette::seg_thumb(&light).a - 0.92).abs() < 0.01, "浅色滑块应为 92% 瓷白");
+    assert!((crate::palette::seg_thumb(&dark).a - 0.22).abs() < 0.01, "深色滑块为 22% 白");
+    assert!((crate::palette::seg_thumb_border(&light).a - 0.08).abs() < 0.01);
+    assert!((crate::palette::seg_thumb_border(&dark).a - 0.18).abs() < 0.01);
+    assert_ne!(crate::palette::seg_thumb(&light), light.raised);
+    assert_ne!(crate::palette::seg_thumb(&dark), dark.raised);
+    // 槽底必须用凹槽 token，不能退回 subtle 平底。
+    assert_ne!(crate::palette::seg_trough(&light), light.subtle);
+    assert_ne!(crate::palette::seg_trough(&dark), dark.subtle);
+    // 滑块圆角与槽底同心：外 10 − 内边距 2。
+    assert_eq!(crate::palette::concentric_radius(10.0, 2.0), 8.0);
+}
+
+fn bare_item(id: &str) -> Item {
+    Item {
+        id: id.to_string(),
+        title: "测试条目".into(),
+        note: String::new(),
+        tags: Vec::new(),
+        folders: Vec::new(),
+        favorite: false,
+        kind: ItemKind::Article,
+        status: ItemStatus::Filed,
+        added_at: 0,
+        original_filename: "article.md".into(),
+        ext: "md".into(),
+        bytes: 0,
+        width: 0,
+        height: 0,
+        sha256: String::new(),
+        palette: Vec::new(),
+        source_path: None,
+        source_url: None,
+        author: None,
+        published_at: None,
+        excerpt: None,
+        reading_min: 0,
+        duration_ms: 0,
+        expected_bytes: None,
+        cover: None,
+        inline_images: Vec::new(),
+        site_icon: None,
+        render: None,
+        read: false,
+        read_progress: 0.0,
+        highlights: Vec::new(),
+        failed_images: Vec::new(),
+        failed_images_dismissed: false,
+        deleted_at: None,
+        quiet_doc: None,
+    }
+}
+
+#[::core::prelude::v1::test]
+fn patch_target_is_the_rendered_item_during_transition() {
+    // 切条目过渡期：clip.id 已排队指向新条目 B，屏幕上仍是旧条目 A。
+    // 高亮/批注/标签等基于 item 数据的写回必须落在 A 上，不能拿 clip.id 错写 B。
+    let mut clip = ClipReaderState::loading("cap_new".into());
+    assert_eq!(clip.displayed_item_id(), None, "尚无展示内容时没有写回目标");
+    clip.item = Some(bare_item("cap_old"));
+    assert_ne!(clip.id, clip.item.as_ref().unwrap().id);
+    assert_eq!(
+        clip.displayed_item_id().map(String::as_str),
+        Some("cap_old"),
+        "过渡期写回目标必须取正在展示的 item.id"
+    );
+    // 新条目数据就绪、展示切换完成后两者自然一致。
+    clip.id = "cap_old".into();
+    assert_eq!(clip.displayed_item_id(), Some(&clip.id));
+}
+
+#[::core::prelude::v1::test]
+fn reader_wait_frames_skips_plain_articles_and_waits_for_oversized_static_images() {
+    let base = test_temp_dir("wait-frames");
+    let dir = base.join("files");
+    let cache = base.join("cache");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    write_test_jpeg(&dir.join("inline.jpg"), 1200, 800);
+    write_test_jpeg(&dir.join("cover.jpg"), 2400, 1200);
+
+    // 普通图文（无动图、无超大图）：直接首帧渲染，不进入等待门。
+    let plain = "![a](inline.jpg)\n\n正文";
+    let plan = crate::reader_frames::plan(plain, &dir, &cache);
+    assert!(!reader_wait_frames(&plan));
+
+    // 正文含 >2048px 的本地静态大图：必须先等后台缩放。
+    let huge = "![cover](cover.jpg)";
+    let plan = crate::reader_frames::plan(huge, &dir, &cache);
+    assert!(reader_wait_frames(&plan));
+
+    // 缓存就绪后不再等待，避免每次打开都闪一次载入白屏。
+    let _ = crate::reader_frames::hydrate(huge, &dir, &cache);
+    let plan = crate::reader_frames::plan(huge, &dir, &cache);
+    assert!(!reader_wait_frames(&plan));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[::core::prelude::v1::test]
+fn remote_images_are_recorded_as_failed_and_never_silently_dropped() {
+    let mut failed = vec!["https://images.example.com/seen.jpg".to_string()];
+    let markdown = concat!(
+        "![a](https://images.example.com/a.jpg)\n",
+        "![b](https://images.example.com/seen.jpg)\n",
+        "![c](https://images.example.com/a.jpg)\n",
+        "![local](files/inline/a.jpg)\n",
+    );
+    // 只补记新的远程地址；已由后台报告过的地址不重复计数。
+    assert_eq!(record_remote_images(&mut failed, markdown), 1);
+    assert_eq!(failed.len(), 2);
+    assert!(failed.iter().any(|u| u == "https://images.example.com/a.jpg"));
+    // 重复扫描（补丁回包后重算）保持稳定。
+    assert_eq!(record_remote_images(&mut failed, markdown), 0);
+    assert_eq!(failed.len(), 2);
+
+    // 远程图片同时要有可见占位图，不能静默交给 GPUI 变空白。
+    let base = test_temp_dir("remote-placeholder");
+    let dir = base.join("files");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let map = crate::reader_frames::hydrate(markdown, &dir, &base.join("cache"));
+    let placeholder = map
+        .get("https://images.example.com/a.jpg")
+        .expect("remote image must map to a placeholder");
+    assert!(placeholder.is_file());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+fn test_temp_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "fullfold-reader-{name}-{}-{}",
+        std::process::id(),
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ))
+}
+
+fn write_test_jpeg(path: &std::path::Path, width: u32, height: u32) {
+    let image = image::RgbImage::from_pixel(width, height, image::Rgb([120, 140, 160]));
+    image.save(path).expect("write jpeg");
+}
+
+#[::core::prelude::v1::test]
+fn x_sites_show_a_single_letter_source_label() {
+    assert_eq!(clip_source_site(Some("https://x.com/alice/status/1")).as_deref(), Some("X"));
+    assert_eq!(
+        clip_source_site(Some("https://mobile.twitter.com/alice/status/1")).as_deref(),
+        Some("X")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://example.com/post")).as_deref(),
+        Some("example.com")
+    );
+    assert_eq!(clip_source_site(Some("https://pro.x.com/alice/status/1")).as_deref(), Some("X"));
+    // 普通文章页不能被误判成 X
+    assert_eq!(
+        clip_source_site(Some("https://developer.x.com/docs/1")).as_deref(),
+        Some("developer.x.com")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://WWW.X.COM/alice/status/1")).as_deref(),
+        Some("X")
+    );
+    assert_eq!(clip_source_site(None), None);
+}
+
+#[::core::prelude::v1::test]
+fn branded_sites_use_one_shared_source_label() {
+    assert_eq!(
+        clip_source_site(Some("https://unsplash.com/photos/a")).as_deref(),
+        Some("Unsplash")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://images.unsplash.com/photo-1")).as_deref(),
+        Some("Unsplash")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://www.xiaohongshu.com/explore/abc")).as_deref(),
+        Some("小红书")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://xhslink.com/a1b2")).as_deref(),
+        Some("小红书")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://www.bilibili.com/video/BV1xx")).as_deref(),
+        Some("哔哩哔哩")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://b23.tv/abc")).as_deref(),
+        Some("哔哩哔哩")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://m.bilibili.com/video/BV1xx")).as_deref(),
+        Some("哔哩哔哩")
+    );
+    // 直播子域不在归档白名单内，保持原主机名
+    assert_eq!(
+        clip_source_site(Some("https://live.bilibili.com/1")).as_deref(),
+        Some("live.bilibili.com")
+    );
+    // 微信公众号：只认内容域，后台/开放平台不套品牌名
+    assert_eq!(
+        clip_source_site(Some("https://mp.weixin.qq.com/s/AbCdEf123")).as_deref(),
+        Some("微信公众号")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://mp.weixin.qq.com/s?__biz=MzA1&mid=1&idx=1&sn=x"))
+            .as_deref(),
+        Some("微信公众号")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://open.weixin.qq.com/connect/oauth2/authorize")).as_deref(),
+        Some("open.weixin.qq.com")
+    );
+    assert_eq!(
+        clip_source_site(Some("https://developers.weixin.qq.com/doc/")).as_deref(),
+        Some("developers.weixin.qq.com")
+    );
+    // 仿冒子域不能命中
+    assert_eq!(
+        clip_source_site(Some("https://evil-mp.weixin.qq.com/s/abc")).as_deref(),
+        Some("evil-mp.weixin.qq.com")
+    );
+}
+
+#[::core::prelude::v1::test]
+fn iso_timestamps_render_as_a_plain_date() {
+    assert_eq!(
+        clip_source_date(Some("2026-12-06T09:12:33.000Z")).as_deref(),
+        Some("2026-12-06")
+    );
+    assert_eq!(clip_source_date(Some("2026-12-06 09:12")).as_deref(), Some("2026-12-06"));
+    assert_eq!(clip_source_date(Some("2026-12-06")).as_deref(), Some("2026-12-06"));
+    assert_eq!(clip_source_date(Some("12月6日")).as_deref(), Some("12月6日"));
+    assert_eq!(clip_source_date(Some("   ")), None);
+}
+
+#[::core::prelude::v1::test]
+fn resolves_relative_and_absolute_links() {
+    assert_eq!(
+        resolve_link_url("https://example.com/a", None).as_deref(),
+        Some("https://example.com/a")
+    );
+    assert_eq!(
+        resolve_link_url("/docs/1", Some("https://x.com/user/status/123")).as_deref(),
+        Some("https://x.com/docs/1")
+    );
+    assert_eq!(
+        resolve_link_url("sub.html", Some("https://example.com/blog/post")).as_deref(),
+        Some("https://example.com/blog/sub.html")
+    );
+    assert_eq!(resolve_link_url("#section", Some("https://example.com")), None);
+}
+
+#[::core::prelude::v1::test]
+fn recovers_highlight_range_even_when_offsets_drift() {
+    let md = "第一段文字。\n\n鼠标斜着移向子菜单时可以多等一下。\n";
+    let exact_start = md.find("鼠标斜着").unwrap();
+    let quote = "鼠标斜着移向子菜单时可以多等一下".to_string();
+    let exact = Highlight {
+        id: "h1".into(),
+        start: exact_start,
+        end: exact_start + quote.len(),
+        quote: quote.clone(),
+        color: "yellow".into(),
+        note: String::new(),
+        created_at: 0,
+    };
+    assert_eq!(
+        resolve_highlight_source_range(md, &exact),
+        Some(exact_start..exact_start + quote.len())
+    );
+    let drifted = Highlight {
+        start: 0,
+        end: 3,
+        ..exact
+    };
+    assert_eq!(
+        resolve_highlight_source_range(md, &drifted),
+        Some(exact_start..exact_start + quote.len())
+    );
+}
+
+fn hl(id: &str) -> Highlight {
+    Highlight {
+        id: id.into(),
+        start: 0,
+        end: 1,
+        quote: "测".into(),
+        color: "yellow".into(),
+        note: String::new(),
+        created_at: 0,
+    }
+}
+
+#[::core::prelude::v1::test]
+fn reader_tool_slots_skip_absent_typography_buttons() {
+    assert_eq!(
+        visible_reader_tools(false, false),
+        vec!["rp:share", "rp:archive", "rp:more", "rp:inspector"]
+    );
+    assert_eq!(
+        visible_reader_tools(true, false),
+        vec!["rp:origin", "rp:share", "rp:archive", "rp:more", "rp:inspector"]
+    );
+    let full = visible_reader_tools(true, true);
+    assert_eq!(full.len(), 7);
+    assert_eq!(full[4], "rp:archive");
+    assert_eq!(full[5], "rp:more");
+    assert_eq!(full[6], "rp:inspector");
+}
+
+#[::core::prelude::v1::test]
+fn animated_reader_image_never_uses_original() {
+    let original = Some(std::path::PathBuf::from("loop.gif"));
+    let thumb = Some(std::path::PathBuf::from("loop-thumb.jpg"));
+    assert_eq!(
+        preferred_reader_image("gif", original.clone(), thumb.clone(), None),
+        thumb
+    );
+    assert_eq!(
+        preferred_reader_image("webp", original.clone(), None, None),
+        None
+    );
+    assert_eq!(
+        preferred_reader_image("jpg", original.clone(), thumb.clone(), None),
+        original
+    );
+    assert_eq!(
+        preferred_reader_image("jpg", None, thumb.clone(), None),
+        thumb
+    );
+}
+
+#[::core::prelude::v1::test]
+fn highlight_history_undoes_and_redoes_add_note_delete() {
+    let mut history = HighlightHistory::default();
+    let empty: Vec<Highlight> = Vec::new();
+
+    // 添加
+    history.record(&empty);
+    let mut one = vec![hl("a")];
+    assert_eq!(history.undo(&one), Some(empty.clone()));
+    one = history.redo(&empty).expect("redo add");
+    assert_eq!(one.len(), 1);
+
+    // 修改批注
+    history.record(&one);
+    let mut noted = one.clone();
+    noted[0].note = "批注".into();
+    assert_eq!(history.undo(&noted), Some(one.clone()));
+    let restored = history.redo(&one).expect("redo note");
+    assert_eq!(restored[0].note, "批注");
+
+    // 删除
+    history.record(&noted);
+    let deleted: Vec<Highlight> = Vec::new();
+    assert_eq!(history.undo(&deleted), Some(noted.clone()));
+    assert_eq!(history.redo(&noted), Some(deleted));
+}
+
+#[::core::prelude::v1::test]
+fn highlight_history_new_edit_clears_redo_and_caps_depth() {
+    let mut history = HighlightHistory::default();
+    let empty: Vec<Highlight> = Vec::new();
+    history.record(&empty);
+    let _ = history.undo(&vec![hl("a")]);
+    assert!(history.can_redo());
+    history.record(&empty);
+    assert!(!history.can_redo());
+
+    for i in 0..(HL_HISTORY_CAP + 10) {
+        history.record(&vec![hl(&format!("h{i}"))]);
+    }
+    assert!(history.undo.len() <= HL_HISTORY_CAP);
+}
+
+#[::core::prelude::v1::test]
+fn highlight_alpha_is_visible_in_light_and_dark() {
+    let light = highlight_hsla("yellow", false);
+    let dark = highlight_hsla("blue", true);
+    assert!(light.a >= 0.40);
+    assert!(dark.a >= 0.35);
+}
+
+#[::core::prelude::v1::test]
+fn toc_extracts_h1_h2_h3_with_block_indices_and_plain_titles() {
+    let md = "# 第一章\n\n正文。\n\n## 1.1 小节\n\n更多正文。\n\n### 1.1.1 三级小节\n\n```\n# 代码里的井号\n```\n\n## 第二章 `代码` 与 [链接](https://example.com)\n";
+    let toc = extract_toc(md);
+    assert_eq!(toc.len(), 4, "一至三级标题全部收录");
+    assert_eq!(toc[0].level, 1);
+    assert_eq!(toc[0].title, "第一章");
+    assert_eq!(toc[0].block_ix, 0);
+    assert_eq!(toc[1].level, 2);
+    assert_eq!(toc[1].title, "1.1 小节");
+    // 块下标 = 顶层节点序号：标题、段落、标题、段落、标题(三级)、代码块、标题(二级)
+    assert_eq!(toc[1].block_ix, 2);
+    assert_eq!(toc[2].level, 3);
+    assert_eq!(toc[2].title, "1.1.1 三级小节");
+    assert_eq!(toc[2].block_ix, 4);
+    assert_eq!(toc[3].title, "第二章 代码 与 链接");
+    assert_eq!(toc[3].block_ix, 6);
+    assert_eq!(toc[3].level, 2);
+}
+
+#[::core::prelude::v1::test]
+fn toc_tick_layout_never_exceeds_the_rail_budget() {
+    // 少量标题：按 10px 上限排布。
+    let (slot, rail) = toc_tick_layout(10, 460.0);
+    assert_eq!(slot, 10.0);
+    assert!((rail - 100.0).abs() < 0.01);
+    // 中等数量：压缩到刚好铺满预算。
+    let (slot, rail) = toc_tick_layout(100, 460.0);
+    assert!((slot - 4.6).abs() < 0.01, "{slot}");
+    assert!((rail - 460.0).abs() < 0.01, "{rail}");
+    // 超多标题：间距继续收缩，绝不再因 4px 下限溢出阅读区。
+    for count in [1, 50, 115, 116, 200, 500, 2000] {
+        let (_, rail) = toc_tick_layout(count, 460.0);
+        assert!(rail <= 460.0 + 0.01, "count={count} rail={rail}");
+    }
+    // 空目录按 1 条计算，不除零（实际渲染在空目录时直接不展示刻度条）。
+    let (slot, rail) = toc_tick_layout(0, 300.0);
+    assert_eq!(slot, 10.0);
+    assert!((rail - 10.0).abs() < 0.01);
+}
+
+#[::core::prelude::v1::test]
+fn reader_column_pads_keep_text_centered_and_symmetric() {
+    // 标题区与正文共用这对内边距（同一 reader_column_pads 调用）；
+    // 两侧必须等宽，换行宽度仍等于原先居中 max_w 列减两侧侧距。
+    for (pane, max_w, side_pad) in [
+        (1400.0, 740.0, 28.0),
+        (900.0, 620.0, 28.0),
+        (1200.0, 880.0, 28.0),
+        (781.0, 740.0, 28.0),
+        // 窄窗（compact）只留刻度条所需的对称侧距，不再为目录预留 220px 左槽。
+        (760.0, 740.0, 32.0),
+        (600.0, 740.0, 32.0),
+    ] {
+        let (l, r) = reader_column_pads(pane, max_w, side_pad);
+        assert!(
+            (l - r).abs() < 0.01,
+            "pane={pane} max_w={max_w} side_pad={side_pad} l={l} r={r}"
+        );
+        let gutter = ((pane - max_w) * 0.5).max(0.0);
+        assert!((l - (gutter + side_pad)).abs() < 0.01);
+        assert!((r - (gutter + side_pad)).abs() < 0.01);
+        let text_w = pane - l - r;
+        assert!(
+            (text_w - ((max_w.min(pane)) - side_pad * 2.0)).abs() < 0.01,
+            "pane={pane} max_w={max_w} side_pad={side_pad} text_w={text_w}"
+        );
+    }
+    // 窄窗正文列居中：左右内边距完全相等，正文不再整体右移。
+    let (l, r) = reader_column_pads(600.0, 740.0, 32.0);
+    assert_eq!((l, r), (32.0, 32.0));
+    // 面板恰好等于正文列宽：不产生负槽位。
+    let (l, r) = reader_column_pads(740.0, 740.0, 28.0);
+    assert_eq!((l, r), (28.0, 28.0));
+}
+
+#[::core::prelude::v1::test]
+fn reader_side_pad_is_compact_32_and_regular_28_symmetric() {
+    // 窄窗只留刻度条所需的对称侧距 32；常规档 28。
+    assert_eq!(reader_side_pad(700.0), COMPACT_SIDE_PAD);
+    assert_eq!(reader_side_pad(779.0), COMPACT_SIDE_PAD);
+    assert_eq!(reader_side_pad(780.0), REGULAR_SIDE_PAD);
+    assert_eq!(reader_side_pad(900.0), REGULAR_SIDE_PAD);
+    // 两侧内边距完全相等，正文始终对称居中（窄窗不再整体右移）。
+    for pane in [500.0, 600.0, 760.0, 900.0, 1400.0] {
+        let (l, r) = reader_column_pads(pane, 740.0, reader_side_pad(pane));
+        assert_eq!(l, r, "pane={pane}");
+    }
+    let (l, r) = reader_column_pads(500.0, 740.0, reader_side_pad(500.0));
+    assert_eq!((l, r), (32.0, 32.0));
+}
+
+#[::core::prelude::v1::test]
+fn anno_drawer_side_by_side_keeps_readable_column() {
+    // 并排成立的门槛：收窄后的正文（对称 32 侧距）恰为下限 370。
+    assert!((anno_text_width(710.0, 740.0) - MIN_READING_COL_W).abs() < 0.01);
+    for pane in [710.0, 800.0, 950.0, 1100.0, 1400.0, 1800.0] {
+        let mode = anno_drawer_mode(pane, 740.0, None);
+        assert_eq!(mode, AnnoDrawerMode::SideBySide, "pane={pane}");
+        assert!(
+            anno_text_width(pane, 740.0) + 0.01 >= MIN_READING_COL_W,
+            "pane={pane} text={}",
+            anno_text_width(pane, 740.0)
+        );
+    }
+}
+
+#[::core::prelude::v1::test]
+fn anno_drawer_overlays_when_column_would_break_floor() {
+    for pane in [360.0, 400.0, 480.0, 600.0, 700.0, 709.0] {
+        assert_eq!(
+            anno_drawer_mode(pane, 740.0, None),
+            AnnoDrawerMode::Overlay,
+            "pane={pane}"
+        );
+    }
+    // 版宽设置不影响门槛：下限取常规档的一半，收窄后低于下限即转浮层。
+    assert_eq!(
+        anno_drawer_mode(709.0, 620.0, None),
+        AnnoDrawerMode::Overlay
+    );
+    assert_eq!(
+        anno_drawer_mode(710.0, 880.0, None),
+        AnnoDrawerMode::SideBySide
+    );
+}
+
+#[::core::prelude::v1::test]
+fn anno_drawer_mode_hysteresis_band() {
+    use AnnoDrawerMode::{Overlay, SideBySide};
+    // 已并排：正文跌到下限以下才转浮层。
+    assert_eq!(anno_drawer_mode(710.0, 740.0, Some(SideBySide)), SideBySide);
+    assert_eq!(anno_drawer_mode(709.0, 740.0, Some(SideBySide)), Overlay);
+    // 已浮层：正文宽过「下限 + 滞回带」（402）才回并排。
+    assert_eq!(anno_drawer_mode(740.0, 740.0, Some(Overlay)), Overlay);
+    assert_eq!(anno_drawer_mode(741.0, 740.0, Some(Overlay)), Overlay);
+    assert_eq!(anno_drawer_mode(742.0, 740.0, Some(Overlay)), SideBySide);
+}
+
+#[::core::prelude::v1::test]
+fn anno_drawer_never_compresses_column_below_floor() {
+    // 全宽度扫描：并排必保正文 ≥ 下限；浮层时正文几何与抽屉关闭完全一致。
+    let mut pane = 360.0;
+    while pane <= 1600.0 {
+        let mode = anno_drawer_mode(pane, 740.0, None);
+        let (l, r) = reader_column_pads(pane, 740.0, reader_side_pad(pane));
+        let closed_text = (pane - l - r).max(0.0);
+        if mode == AnnoDrawerMode::SideBySide {
+            assert!(
+                anno_text_width(pane, 740.0) + 0.01 >= MIN_READING_COL_W,
+                "pane={pane} 并排跌破下限"
+            );
+        } else if pane >= 434.0 {
+            // 浮层时正文保持关闭抽屉的满宽；434（对称 32 侧距下的下限宽度）
+            // 以下是窗口物理下限，无法再保。
+            assert!(
+                closed_text + 0.01 >= MIN_READING_COL_W,
+                "pane={pane} 浮层正文 {closed_text} 跌破下限"
+            );
+        }
+        pane += 2.0;
+    }
+}
+
+#[::core::prelude::v1::test]
+fn toc_entries_match_all_body_headings_in_document_order() {
+    let md = "# 一\n\n正文\n\n## 二\n\n正文\n\n### 三\n\n正文\n\n#### 四级不收录\n\n正文\n\n## 四\n";
+    let toc = extract_toc(md);
+    let heading_lines: Vec<&str> = md
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            let hashes = line.chars().take_while(|c| *c == '#').count();
+            (1..=3).contains(&hashes) && line[hashes..].starts_with(' ')
+        })
+        .collect();
+    assert_eq!(
+        toc.len(),
+        heading_lines.len(),
+        "目录条目数必须等于正文一至三级标题数"
+    );
+    let toc_titles: Vec<&str> = toc.iter().map(|e| e.title.as_str()).collect();
+    let body_titles: Vec<&str> = heading_lines
+        .iter()
+        .map(|line| line.trim_start_matches('#').trim())
+        .collect();
+    assert_eq!(toc_titles, body_titles, "标题文字必须逐字取自正文");
+    assert_eq!(
+        toc.iter().map(|e| e.level).collect::<Vec<_>>(),
+        vec![1, 2, 3, 2]
+    );
+}
+
+#[::core::prelude::v1::test]
+fn toc_empty_or_headingless_markdown_yields_nothing() {
+    assert!(extract_toc("").is_empty());
+    assert!(extract_toc("只有正文，没有标题。\n\n#### 四级不收录\n").is_empty());
+    assert_eq!(extract_toc("### 三级标题会被收录\n").len(), 1);
+    // 代码块里的 # 不会被当成标题。
+    assert!(extract_toc("```\n# not a heading\n```\n").is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn toc_scroll_boundary_picks_last_heading_at_or_before_top() {
+    let toc = extract_toc("# A\n\n正文\n\n## B\n\n正文\n\n## C\n\n正文\n");
+    assert_eq!(toc.len(), 3);
+    // 与滚动回调相同的规则：块下标 <= 视口首块的最后一个标题。
+    let current = |first_block: usize| {
+        toc.iter()
+            .rposition(|entry| entry.block_ix <= first_block)
+    };
+    assert_eq!(current(0), Some(0));
+    assert_eq!(current(toc[1].block_ix), Some(1));
+    assert_eq!(current(toc[2].block_ix + 1), Some(2));
+}
+
+// ---------- 阅读批：字体预设 / 首行缩进 / 图片居中 / 归档确认 ----------
+
+#[::core::prelude::v1::test]
+fn font_preset_resolves_installed_family_and_falls_back_silently() {
+    let available: Vec<String> = ["Segoe UI", "SimSun", "KaiTi", "YouYuan"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    // 平台候选按优先级命中已安装字族；大小写不同也算命中，返回真实族名。
+    assert_eq!(
+        resolve_reader_font("serif", &available).as_deref(),
+        Some("SimSun")
+    );
+    assert_eq!(
+        resolve_reader_font("kai", &available).as_deref(),
+        Some("KaiTi")
+    );
+    assert_eq!(
+        resolve_reader_font("round", &available).as_deref(),
+        Some("YouYuan")
+    );
+    // 系统黑体走应用默认字体，不强行指定字族。
+    assert_eq!(resolve_reader_font("system", &available), None);
+    // 当前平台没有任何候选字族时静默回退默认（None），选中态由设置保留。
+    let none: Vec<String> = Vec::new();
+    assert_eq!(resolve_reader_font("serif", &none), None);
+    assert_eq!(resolve_reader_font("kai", &none), None);
+    // Windows 中文系统 DirectWrite 返回本地化族名：宋体/楷体/幼圆也要命中。
+    let localized: Vec<String> = ["Microsoft YaHei UI", "宋体", "楷体", "幼圆"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        resolve_reader_font("serif", &localized).as_deref(),
+        Some("宋体")
+    );
+    assert_eq!(
+        resolve_reader_font("kai", &localized).as_deref(),
+        Some("楷体")
+    );
+    assert_eq!(
+        resolve_reader_font("round", &localized).as_deref(),
+        Some("幼圆")
+    );
+}
+
+#[::core::prelude::v1::test]
+fn indent_prefixes_body_paragraphs_only() {
+    let md = "# 标题\n\n第一段\n\n- 列表项\n\n![图](files/a.jpg)\n\n第二段\n";
+    let (display, map) = IndentMap::build_display(md, true);
+    assert!(!map.is_empty());
+    assert!(display.starts_with("# 标题"), "标题不能插缩进：{display}");
+    assert!(
+        display.contains("\n\n　　第一段\n"),
+        "正文段落段首要缩进两字：{display}"
+    );
+    assert!(
+        display.contains("\n\n- 列表项"),
+        "列表项不能插缩进：{display}"
+    );
+    assert!(
+        display.contains("![图](files/a.jpg)"),
+        "纯图片段落由居中块接管，不能插缩进：{display}"
+    );
+    assert!(
+        display.contains("\n\n　　第二段"),
+        "图片之后的正文段落照常缩进：{display}"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn indent_map_round_trips_offsets_and_clamps_prefix_selection() {
+    let md = "第一段\n\n第二段\n";
+    let (display, map) = IndentMap::build_display(md, true);
+    assert!(display.starts_with("　　第一段"));
+    let src = md.find("第二段").unwrap();
+    let disp = display.find("第二段").unwrap();
+    // 正文偏移 ↔ 展示偏移来回映射不漂移。
+    assert_eq!(
+        map.to_display(src..src + "第二段".len()),
+        disp..disp + "第二段".len()
+    );
+    assert_eq!(
+        map.to_source(disp..disp + "第二段".len()),
+        src..src + "第二段".len()
+    );
+    // 拖选起点落在缩进空格内部时夹回段首，不把空白写进区间。
+    assert_eq!(map.to_source(2..disp + "第二段".len()).start, 0);
+    // 关闭缩进：原样返回，映射表为空（旧行为）。
+    let (plain, identity) = IndentMap::build_display(md, false);
+    assert_eq!(plain, md);
+    assert!(identity.is_empty());
+    assert_eq!(identity.to_source(3..7), 3..7);
+    assert_eq!(identity.to_display(3..7), 3..7);
+}
+
+#[::core::prelude::v1::test]
+fn image_only_paragraphs_are_claimed_for_centering() {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let doc = markdown::to_mdast(
+        "![a](files/a.jpg \"图注\")\n\n段落文字 ![b](files/b.jpg)\n\n[![c](files/c.png)](https://example.com/c)",
+        &options,
+    )
+    .expect("parse markdown");
+    let Node::Root(root) = &doc else {
+        panic!("expected root");
+    };
+    let sizes: HashMap<String, (f32, f32)> =
+        HashMap::from([("files/a.jpg".to_string(), (700.0, 350.0))]);
+    // 纯图片段落（带 markdown 标题=图注）被接管，版位来自尺寸记录。
+    let first = centered_image_data(&sizes, &root.children[0]).expect("纯图片段落应居中");
+    assert_eq!(first.dest, "files/a.jpg");
+    assert_eq!((first.width, first.height), (Some(700.0), Some(350.0)));
+    assert_eq!(first.title.as_deref(), Some("图注"));
+    // 图文混排段落保持 TextView 原生内联排版，不被接管。
+    assert!(centered_image_data(&sizes, &root.children[1]).is_none());
+    // 链接包裹的纯图片段落也居中，链接保留用于点击。
+    let linked = centered_image_data(&sizes, &root.children[2]).expect("链接图片段落应居中");
+    assert_eq!(linked.dest, "files/c.png");
+    assert_eq!(linked.link.as_deref(), Some("https://example.com/c"));
+}
+
+#[::core::prelude::v1::test]
+fn image_caption_falls_back_to_alt_and_carriers_stay_inline() {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let doc = markdown::to_mdast(
+        "![截图说明](files/alt.jpg)\n\n![x](files/t.jpg \"真图注\")",
+        &options,
+    )
+    .expect("parse markdown");
+    let Node::Root(root) = &doc else {
+        panic!("expected root");
+    };
+    let sizes = HashMap::new();
+    // title 缺失时图注回退 alt；title 存在时 title 优先。
+    let alt_only = centered_image_data(&sizes, &root.children[0]).expect("纯图片段落应接管");
+    assert_eq!(alt_only.title.as_deref(), Some("截图说明"));
+    let titled = centered_image_data(&sizes, &root.children[1]).expect("纯图片段落应接管");
+    assert_eq!(titled.title.as_deref(), Some("真图注"));
+    // sup/sub/kbd/small 的载体图片不是正文图片，居中块必须让给行内插件。
+    let carrier_md = format!("![{}sup:32](#)", '\u{E000}');
+    let carrier_doc = markdown::to_mdast(&carrier_md, &options).expect("parse");
+    let Node::Root(carrier_root) = &carrier_doc else {
+        panic!("expected root");
+    };
+    assert!(
+        centered_image_data(&sizes, &carrier_root.children[0]).is_none(),
+        "载体图片不能被居中块接管"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn inline_tag_rewrites_compose_with_indent_offsets() {
+    let md = "第一段 m<sup>2</sup> 结束\n\n第二段\n";
+    let (display, map) = IndentMap::build_display(md, true);
+    assert!(display.contains("](#)"), "标签应改写为载体：{display}");
+    assert!(!display.contains("<sup>"), "{display}");
+    assert!(display.starts_with("　　第一段 m"), "{display}");
+    // 改写 + 缩进之后，正文偏移 ↔ 展示偏移仍然对得上。
+    let src = md.find("第二段").unwrap();
+    let disp = display.find("第二段").unwrap();
+    assert_eq!(map.to_display(src..src + 9), disp..disp + 9);
+    assert_eq!(map.to_source(disp..disp + 9), src..src + 9);
+    // 覆盖 <sup>…</sup> 的高亮整段映射到载体图片。
+    let sup_start = md.find("<sup>").unwrap();
+    let sup_end = md.find("</sup>").unwrap() + "</sup>".len();
+    let mapped = map.to_display(sup_start..sup_end);
+    let carrier_start = display.find("![").unwrap();
+    let carrier_end = carrier_start + display[carrier_start..].find("](#)").unwrap() + 4;
+    assert_eq!(mapped, carrier_start..carrier_end);
+    assert_eq!(map.to_source(mapped), sup_start..sup_end);
+}
+
+#[::core::prelude::v1::test]
+fn copy_strips_rendered_indent_but_keeps_user_spaces() {
+    // 复制时行首成对全角空格被还原；段落中间与单个全角空格原样保留。
+    assert_eq!(
+        strip_render_indent("　　第一段\n\n　　第二段中间　空格"),
+        "第一段\n\n第二段中间　空格"
+    );
+    assert_eq!(strip_render_indent("没有缩进的段落"), "没有缩进的段落");
+    // 单个行首全角空格不属于缩进前缀，不动它。
+    assert_eq!(strip_render_indent("　单空格"), "　单空格");
+}
+
+#[::core::prelude::v1::test]
+fn reader_state_defaults_keep_indent_off_and_archive_unconfirmed() {
+    let state = ClipReaderState::loading("cap_defaults".to_string());
+    assert!(!state.archive_confirm_open, "归档确认气泡默认关闭");
+    assert!(state.indent_map.is_empty(), "首行缩进默认关闭（空映射表）");
+    assert_eq!(state.display_markdown, None);
+    assert_eq!(state.pending_find, None);
+}
+
+#[::core::prelude::v1::test]
+fn find_text_range_prefers_whole_query_then_tokens() {
+    // 整串出现时用整串。
+    assert_eq!(
+        find_text_range("前文 设计系统 后文", "设计系统"),
+        Some("前文 ".len().."前文 ".len() + "设计系统".len())
+    );
+    // 整串不在时退回逐词；ASCII 大小写不敏感。
+    let hay = "Sunset over the sea";
+    let range = find_text_range(hay, "missing sunset").unwrap();
+    assert_eq!(&hay[range], "Sunset");
+    // 中文多词、跨空格输入。
+    let hay = "海边 日落 与潮汐";
+    let range = find_text_range(hay, "不存在 潮汐").unwrap();
+    assert_eq!(&hay[range], "潮汐");
+    // 找不到或空查询。
+    assert_eq!(find_text_range("正文", "ไม่มี"), None);
+    assert_eq!(find_text_range("正文", "   "), None);
+}

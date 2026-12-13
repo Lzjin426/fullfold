@@ -1,0 +1,698 @@
+//! Reader pane pane.
+
+use super::*;
+
+impl AppView {
+    pub fn render_reader_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        // 信息栏展开时阅读区被并排挤窄：下限同步放宽，保证最小窗口也不把面板顶出屏幕。
+        let inspector_open = self.chrome.inspector_spring.value > 0.5;
+        let mut outer = v_flex()
+            .relative()
+            .flex_1()
+            .min_w(px(if inspector_open { 300. } else { 360. }))
+            .h_full()
+            .bg(p.canvas)
+            .overflow_hidden()
+            // 阅读区所有图片（含 TextView 正文内联图）统一走有界图片缓存；
+            // 切文章 / 关闭阅读时由 tick_animations 释放旧纹理。
+            .image_cache(self.library.image_cache.clone());
+
+        let Some(_clip_id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
+            return outer
+                .items_center()
+                .justify_center()
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(icon_el(IconName::BookOpen, 34., p.text_tertiary))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_secondary)
+                                .child("选择一篇剪藏开始阅读"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_tertiary)
+                                .child("点击中间列表即点即读 · 浏览器按 Alt+Shift+S 一键剪藏"),
+                        ),
+                );
+        };
+
+        let item_opt = self.clip_reader.as_ref().and_then(|c| c.item.clone());
+        let is_article = item_opt
+            .as_ref()
+            .map(|i| i.kind == ItemKind::Article)
+            .unwrap_or(true);
+        let hl_count = item_opt.as_ref().map(|i| i.highlights.len()).unwrap_or(0);
+        let is_archived = item_opt
+            .as_ref()
+            .map(|i| i.status == ItemStatus::Archived)
+            .unwrap_or(false);
+        let source_url = item_opt.as_ref().and_then(|i| i.source_url.clone());
+        let focus_mode = self.clip_focus_mode;
+        let typo_open = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.typography_open)
+            .unwrap_or(false);
+        let archive_confirm_open = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.archive_confirm_open)
+            .unwrap_or(false);
+        let anno_open = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.annotations_open)
+            .unwrap_or(false);
+        let has_snapshot = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.snapshot.is_some())
+            .unwrap_or(false);
+        let more_open = self.navigation.popup == Some(crate::PopupKind::ReaderMore);
+        let share_open = self.navigation.popup == Some(crate::PopupKind::ReaderShare);
+        let platform = crate::platform::caps();
+        let mac = platform.is_macos;
+        let k = platform.mod_key_prefix;
+        let focus_tip = format!("专注阅读（{k}⇧F）");
+        let origin_tip = format!("打开原文（{k}O）");
+        let typo_tip = format!("排版与字号（{k}= / {k}-）");
+        let anno_tip = format!("批注与高亮（{k}⇧H）");
+        let share_tip = "分享 / 导出（⇧E）".to_string();
+        // `E` 是全软件统一的归档 / 取消归档；`⌘⇧A` 保留为兼容快捷键。
+        let archive_tip = if is_archived {
+            "取消归档（E）".to_string()
+        } else {
+            "归档（E）".to_string()
+        };
+        let inspector_tip = format!("信息面板（{k}I）");
+        let more_tip = "更多操作".to_string();
+        // 窗口控制区连续避让：信息栏并排展开后阅读栏不再贴窗右缘，
+        // 右簇按钮随之收回，与图库顶栏 window_controls_avoid 同一规则。
+        let controls_avoid = if mac {
+            0.0
+        } else {
+            (crate::WINDOW_CONTROLS_W - self.chrome.inspector_spring.value.max(0.0)).max(0.0)
+        };
+
+        // ---------- 顶部 52px 工具栏：统一纯图标，低频操作收进「··· 更多」 ----------
+        let mut header = h_flex()
+            .relative()
+            .h(px(52.))
+            .pl(px(10.))
+            .gap(px(4.))
+            .flex_shrink_0()
+            .items_center()
+            .border_b_1()
+            .border_color(p.divider)
+            .bg(p.canvas);
+        header = header.pr(px(14.0 + controls_avoid));
+        if focus_mode && mac {
+            header = header.pl(px(crate::MAC_TRAFFIC_LIGHT_SAFE_W));
+        }
+
+        // 左：全屏专注阅读（最高频的沉浸开关，保留独立位置）
+        header = header.child(
+            self.reader_tool_btn(
+                "rp:focus",
+                if focus_mode {
+                    IconName::Minimize2
+                } else {
+                    IconName::Maximize2
+                },
+                &focus_tip,
+                focus_mode,
+                None,
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:focus", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:focus");
+                } else {
+                    this.tip_leave("reader-top", "rp:focus");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "rp:focus");
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_clip_focus(cx);
+            })),
+        );
+
+        // 左二：纯净阅读 | 网页快照（仅文章且存在离线快照时出现）。
+        if is_article && has_snapshot {
+            header = header.child(self.reader_view_mode_toggle(cx));
+        }
+
+        // 中间空白区可拖窗
+        header = header.child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        );
+
+        // 右：高频 5 项 —— 原文 / 排版 / 批注 / 分享导出 / 归档，其余进「更多」。
+        if let Some(url) = source_url.clone() {
+            header = header.child(
+                self.reader_tool_btn(
+                    "rp:origin",
+                    IconName::ExternalLink,
+                    &origin_tip,
+                    false,
+                    None,
+                    None,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:origin", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:origin");
+                    } else {
+                        this.tip_leave("reader-top", "rp:origin");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:origin");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.bg.send(Job::OpenUrl(url.clone()));
+                    cx.notify();
+                })),
+            );
+        }
+
+        if is_article {
+            header = header.child(
+                self.reader_tool_btn(
+                    "rp:typo",
+                    IconName::Type,
+                    &typo_tip,
+                    typo_open,
+                    None,
+                    None,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:typo", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:typo");
+                    } else {
+                        this.tip_leave("reader-top", "rp:typo");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:typo");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(c) = &mut this.clip_reader {
+                        c.typography_open = !c.typography_open;
+                    }
+                    this.close_popup();
+                    cx.notify();
+                })),
+            );
+        }
+
+        if is_article {
+            let badge = (hl_count > 0).then(|| hl_count.to_string());
+            header = header.child(
+                self.reader_tool_btn(
+                    "rp:anno",
+                    IconName::Highlighter,
+                    &anno_tip,
+                    anno_open,
+                    None,
+                    badge,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:anno", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:anno");
+                    } else {
+                        this.tip_leave("reader-top", "rp:anno");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:anno");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(c) = &mut this.clip_reader {
+                        c.annotations_open = !c.annotations_open;
+                    }
+                    this.close_popup();
+                    cx.notify();
+                })),
+            );
+        }
+
+        header = header.child(
+            self.reader_tool_btn(
+                "rp:share",
+                IconName::Download,
+                &share_tip,
+                share_open,
+                None,
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:share", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:share");
+                } else {
+                    this.tip_leave("reader-top", "rp:share");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "rp:share");
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.navigation.popup == Some(crate::PopupKind::ReaderShare) {
+                    this.close_popup();
+                } else {
+                    this.open_popup(crate::PopupKind::ReaderShare, false);
+                }
+                cx.notify();
+            })),
+        );
+
+        header = header.child(
+            self.reader_tool_btn(
+                "rp:archive",
+                if is_archived {
+                    IconName::ArchiveRestore
+                } else {
+                    IconName::Archive
+                },
+                &archive_tip,
+                false,
+                None,
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:archive", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:archive");
+                } else {
+                    this.tip_leave("reader-top", "rp:archive");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "rp:archive");
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // 归档不可一眼撤销：先弹锚定按钮的轻量确认；取消归档保持一步直达。
+                // 重复点击不在这里收气泡（mouse_down_out 已先收起再被点开属预期），
+                // 关闭走 Esc / 取消 / 点其他位置。
+                if is_archived {
+                    this.toggle_clip_archive(cx);
+                } else if let Some(clip) = &mut this.clip_reader {
+                    clip.archive_confirm_open = true;
+                    this.close_popup();
+                    cx.notify();
+                }
+            })),
+        );
+
+        header = header.child(
+            self.reader_dots_btn("rp:more", more_open)
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:more", if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("reader-top", "rp:more");
+                    } else {
+                        this.tip_leave("reader-top", "rp:more");
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("reader-top", "rp:more");
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.navigation.popup == Some(crate::PopupKind::ReaderMore) {
+                        this.close_popup();
+                    } else {
+                        this.open_popup(crate::PopupKind::ReaderMore, false);
+                    }
+                    cx.notify();
+                })),
+        );
+
+        // 信息面板开关：顶栏最右按钮，位于「更多」右侧；窗口控制区避让由顶栏
+        // 统一的右侧留白（WINDOW_CONTROLS_W）保证。再次点击本按钮收起面板。
+        let inspector_open = !self.chrome.inspector_state.collapsed();
+        let mut inspector_btn = self
+            .reader_tool_btn(
+                "rp:inspector",
+                IconName::PanelRight,
+                &inspector_tip,
+                inspector_open,
+                None,
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rp:inspector", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "rp:inspector");
+                } else {
+                    this.tip_leave("reader-top", "rp:inspector");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "rp:inspector");
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_inspector();
+                cx.notify();
+            }));
+        #[cfg(feature = "devtools")]
+        {
+            inspector_btn = inspector_btn.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.inspector_toggle.clone(),
+            ));
+        }
+        header = header.child(inspector_btn);
+
+        #[cfg(feature = "devtools")]
+        {
+            header = header.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_header.clone(),
+            ));
+        }
+        outer = outer.child(header);
+
+        let snapshot_mode = is_article
+            && has_snapshot
+            && self
+                .clip_reader
+                .as_ref()
+                .map(|c| c.view_mode == ReaderViewMode::Snapshot)
+                .unwrap_or(false);
+        // 视频播放模式下原生播放器盖住正文区：顶栏气泡同样必须抑制。
+        let video_mode = item_opt
+            .as_ref()
+            .map(|item| {
+                item.kind == ItemKind::Video
+                    && self
+                        .clip_reader
+                        .as_ref()
+                        .and_then(|c| c.video.as_ref())
+                        .is_some_and(|video| video.ready)
+            })
+            .unwrap_or(false);
+
+        // 抽屉布局模式先于正文几何定稿：并排仅在正文不破可读下限时成立（带滞回）。
+        self.resolve_anno_drawer_mode(is_article && anno_open, snapshot_mode);
+
+        // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
+        // 网页快照 / 视频播放模式下抑制向下伸入内容区的气泡，避免鼠标移过顶栏按钮触发闪烁。
+        let tip_base = 14.0 + controls_avoid;
+        let mut hover_tip: Option<(String, f32, bool)> = None;
+        if crate::snapshot_webview::should_render_reader_hover_tip(
+            snapshot_mode || video_mode,
+            typo_open,
+            self.navigation.popup.is_some(),
+        ) {
+            // 025：由 HoverIntent 决定何时显示。首次 500ms，相邻 0ms，离开 400ms 宽限。
+            if let Some(open_key) = self.hover_intent.open_key().map(str::to_string) {
+                if open_key == "rp:focus" {
+                    hover_tip = Some((focus_tip.clone(), 10.0, true));
+                } else {
+                    // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
+                    let tools: Vec<(&str, &String)> = visible_reader_tools(
+                        source_url.is_some(),
+                        is_article,
+                    )
+                    .into_iter()
+                    .map(|key| match key {
+                        "rp:origin" => (key, &origin_tip),
+                        "rp:typo" => (key, &typo_tip),
+                        "rp:anno" => (key, &anno_tip),
+                        "rp:share" => (key, &share_tip),
+                        "rp:archive" => (key, &archive_tip),
+                        "rp:inspector" => (key, &inspector_tip),
+                        _ => (key, &more_tip),
+                    })
+                    .collect();
+                    let last = tools.len().saturating_sub(1);
+                    if let Some((idx, (_, text))) =
+                        tools.iter().enumerate().find(|(_, (key, _))| *key == open_key)
+                    {
+                        let slot = last.saturating_sub(idx);
+                        hover_tip = Some(((*text).clone(), tip_base + slot as f32 * 34.0, false));
+                    }
+                }
+            }
+        }
+
+        // ---------- 中间正文区（主阅读 + 可选右侧标注抽屉） ----------
+        let mut main_row = h_flex()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .overflow_hidden();
+
+        // 切换条目时优先保留上一篇已加载的展示；只有「首屏还没有任何内容」才显示载入态，
+        // 避免每次切文章都闪一次「正在载入内容…」并把底部归类栏挤掉。
+        let loading = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.loading)
+            .unwrap_or(false);
+        let main_body: AnyElement = if loading && item_opt.is_none() {
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .text_color(p.text_tertiary)
+                .child("正在载入内容…")
+                .into_any_element()
+        } else if let Some(err) = self.clip_reader.as_ref().and_then(|c| c.error.clone()) {
+            div()
+                .flex_1()
+                .h_full()
+                .p(px(32.))
+                .text_size(px(13.))
+                .text_color(p.danger)
+                .child(format!("加载失败：{err}"))
+                .into_any_element()
+        } else if let Some(item) = item_opt.clone() {
+            if item.kind == ItemKind::Article {
+                if snapshot_mode {
+                    self.render_snapshot_body(&item, window, cx).into_any_element()
+                } else {
+                    self.render_article_body(&item, window, cx).into_any_element()
+                }
+            } else if item.kind == ItemKind::Video {
+                self.render_video_body(&item, window, cx).into_any_element()
+            } else {
+                self.render_clipped_image_body(&item, cx)
+            }
+        } else {
+            div().flex_1().h_full().into_any_element()
+        };
+
+        main_row = main_row.child(main_body);
+
+        if is_article && anno_open {
+            if let Some(item) = item_opt.clone() {
+                let overlay = self
+                    .clip_reader
+                    .as_ref()
+                    .map(|c| c.anno_mode == Some(AnnoDrawerMode::Overlay))
+                    .unwrap_or(false);
+                main_row =
+                    main_row.child(self.render_annotations_sidebar(&item, overlay, window, cx));
+            }
+        }
+        #[cfg(feature = "devtools")]
+        if !(is_article && anno_open) {
+            // 抽屉卸载后清空矩形探针，避免下一次读取到上一帧残留的抽屉位置。
+            self.devtools_hub.rects.reader_anno_drawer.set(None);
+        }
+
+        outer = outer.child(main_row);
+
+        // 切条目但仍在预处理图片时，保留上一篇正文并压一条 2px 进度线，
+        // 让用户知道点击已生效；绝对定位不占布局高度，不会引发二次跳动。
+        if loading && item_opt.is_some() {
+            outer = outer.child(
+                div()
+                    .absolute()
+                    .top(px(52.))
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .bg(p.accent),
+            );
+        }
+
+        // ---------- 底部常驻快捷归类栏（标签 + 文件夹） ----------
+        if let Some(item) = item_opt {
+            outer = outer.child(self.render_reader_bottom_bar(&item, window, cx));
+        }
+
+        if let Some((text, offset, left_side)) = hover_tip {
+            let mut bubble = div()
+                .absolute()
+                .top(px(54.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .shadow(pill_shadow(p.is_dark))
+                .text_size(px(11.5))
+                .line_height(relative(1.25))
+                .text_color(p.text)
+                .child(text);
+            bubble = if left_side {
+                bubble.left(px(offset))
+            } else {
+                bubble.right(px(offset))
+            };
+            outer = outer.child(bubble);
+        }
+
+        // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------
+        if archive_confirm_open && !is_archived {
+            let tools = visible_reader_tools(source_url.is_some(), is_article);
+            let slot = tools.len().saturating_sub(1)
+                - tools
+                    .iter()
+                    .position(|key| *key == "rp:archive")
+                    .unwrap_or(0);
+            let pane_w = crate::overlay_pos::pane_width(
+                self.viewport_w,
+                if self.clip_focus_mode {
+                    0.0
+                } else {
+                    self.chrome.sidebar_spring.value.max(0.0)
+                },
+                if self.clip_focus_mode {
+                    0.0
+                } else {
+                    self.collection.content_w
+                },
+                if self.chrome.inspector_state.collapsed() {
+                    0.0
+                } else {
+                    self.chrome.inspector_spring.value.max(0.0)
+                },
+            );
+            let right = (tip_base + slot as f32 * 34.0)
+                .min(pane_w - 216.0 - 8.0)
+                .max(8.0);
+            let cancel_hover = self.hover_value("rp:archive-cancel");
+            let ok_hover = self.hover_value("rp:archive-ok");
+            let bubble = v_flex()
+                .id("rp:archive-confirm")
+                .absolute()
+                .top(px(56.))
+                .right(px(right))
+                .w(px(216.))
+                .p(px(12.))
+                .gap(px(10.))
+                .rounded(px(crate::palette::RADIUS_CARD))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .shadow(popup_shadow(p.is_dark))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                // 点外即取消：气泡开着时绝不以任何隐式路径归档。
+                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    if let Some(clip) = &mut this.clip_reader {
+                        clip.archive_confirm_open = false;
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(p.text)
+                        .child("归档这篇？"),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(
+                            text_button(&p, "rp:archive-cancel", TextButtonKind::Secondary, cancel_hover)
+                                .h(px(26.))
+                                .px(px(10.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("rp:archive-cancel", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(clip) = &mut this.clip_reader {
+                                        clip.archive_confirm_open = false;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("取消"),
+                        )
+                        .child(
+                            text_button(&p, "rp:archive-ok", TextButtonKind::Primary, ok_hover)
+                                .h(px(26.))
+                                .px(px(10.))
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("rp:archive-ok", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.toggle_clip_archive(cx);
+                                }))
+                                .child("归档"),
+                        ),
+                );
+            outer = outer.child(bubble);
+        }
+
+        // ---------- 排版设置弹层 ----------
+        if is_article && typo_open {
+            outer = outer.child(self.render_typography_popover(cx));
+        }
+
+        #[cfg(feature = "devtools")]
+        {
+            outer = outer.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_pane.clone(),
+            ));
+        }
+
+        outer
+    }
+}

@@ -230,14 +230,14 @@ pub(crate) fn is_current_space(tag: SpaceTag, space: AppSpace) -> bool {
 
 impl AppView {
     pub(crate) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shortcuts_open = true;
-        self.shortcut_query.clear();
+        self.window_controls.shortcuts_open = true;
+        self.window_controls.shortcut_query.clear();
         // 速查卡是模态：打开时先收起同一层的菜单/选择器，避免叠层。
-        self.popup = None;
-        self.context_menu = None;
-        self.tag_picker_open = false;
-        self.folder_picker_open = false;
-        self.shortcut_search
+        self.navigation.popup = None;
+        self.navigation.context_menu = None;
+        self.interaction.tag_picker_open = false;
+        self.interaction.folder_picker_open = false;
+        self.window_controls.shortcut_search
             .update(cx, |state, cx| state.set_value("", window, cx));
         // 从设置页入口打开时焦点可能悬空：先把焦点交给列表，
         // 保证 Esc 立刻可用（搜索框仍可点击聚焦）。
@@ -246,11 +246,11 @@ impl AppView {
     }
 
     pub(crate) fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.shortcuts_open {
+        if !self.window_controls.shortcuts_open {
             return;
         }
-        self.shortcuts_open = false;
-        self.shortcut_query.clear();
+        self.window_controls.shortcuts_open = false;
+        self.window_controls.shortcut_query.clear();
         // 浮层关闭后把焦点交还列表，单键快捷键立刻恢复可用。
         self.grid_focus.focus(window, cx);
         cx.notify();
@@ -416,7 +416,7 @@ impl AppView {
             .border_1()
             .border_color(p.border)
             .items_center()
-            .child(Input::new(&self.shortcut_search).appearance(false));
+            .child(Input::new(&self.window_controls.shortcut_search).appearance(false));
         let close_btn = div()
             .id("sc:close")
             .w(px(28.))
@@ -484,11 +484,11 @@ impl AppView {
     }
 
     pub(crate) fn render_shortcuts_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.shortcuts_open {
+        if !self.window_controls.shortcuts_open {
             return None;
         }
         let p = self.palette;
-        let groups = filtered_groups(&self.shortcut_query);
+        let groups = filtered_groups(&self.window_controls.shortcut_query);
         let header = self.sc_header(cx);
         let body = self.sc_body(groups);
         let footer = self.sc_footer();
@@ -509,10 +509,7 @@ impl AppView {
             .child(body)
             .child(footer);
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
+            crate::ui::shared::modal_shell::frame()
                 // 搜索框拿到焦点后，按键沿焦点链上浮到这一层：
                 // Esc 先清空搜索词，再按一次关闭浮层（与列表态同一套规则）。
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -523,12 +520,12 @@ impl AppView {
                     // 根 handler 看到空词会立刻把浮层关掉（一次 Esc 直接关窗）。
                     cx.stop_propagation();
                     // 以输入框实际文本为准，别被尚未同步的镜像字段骗到。
-                    let typed = this.shortcut_search.read(cx).value().to_string();
+                    let typed = this.window_controls.shortcut_search.read(cx).value().to_string();
                     if typed.trim().is_empty() {
                         this.close_shortcuts(window, cx);
                     } else {
-                        this.shortcut_query.clear();
-                        this.shortcut_search
+                        this.window_controls.shortcut_query.clear();
+                        this.window_controls.shortcut_search
                             .update(cx, |state, cx| state.set_value("", window, cx));
                         cx.notify();
                     }
@@ -544,11 +541,7 @@ impl AppView {
                 )
                 .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
                 .child(
-                    v_flex()
-                        .relative()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
+                    crate::ui::shared::modal_shell::centered()
                         .child(card),
                 ),
         )

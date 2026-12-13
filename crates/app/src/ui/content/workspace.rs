@@ -1,0 +1,483 @@
+//! Content workspace.
+
+use super::*;
+
+impl AppView {
+    /// 底部浮岛：视图模式（瀑布流/行/列表）+ 密度缩放。图库与 Quiet 仓库视图共用。
+    pub(crate) fn render_view_dock(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        // 底部浮岛：图库与 Quiet 仓库视图共用（剪藏模式不展示）。
+        {
+            const DOCK_W: f32 = 166.0;
+            let dock_left = ((self.collection.content_w - DOCK_W) * 0.5).max(16.0);
+            let mut vp = h_flex()
+                .absolute()
+                .bottom(px(16.))
+                .left(px(dock_left))
+                .w(px(DOCK_W))
+                .h(px(34.))
+                .px(px(4.))
+                .gap(px(2.))
+                .rounded(px(crate::palette::RADIUS_PILL))
+                // 浮岛悬在内容之上：整块拦截鼠标，避免点击穿透到下方卡片。
+                .occlude()
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .items_center()
+                .justify_center()
+                .shadow(pill_shadow(p.is_dark));
+
+            for (mode, icon, key) in [
+                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall"),
+                (ViewMode::Rows, IconName::Rows3, "fg:view:rows"),
+                (ViewMode::List, IconName::List, "fg:view:list"),
+            ] {
+                #[cfg(feature = "devtools")]
+                let probe = match key {
+                    "fg:view:waterfall" => Some(self.devtools_hub.rects.dock_view_waterfall.clone()),
+                    "fg:view:rows" => Some(self.devtools_hub.rects.dock_view_rows.clone()),
+                    _ => Some(self.devtools_hub.rects.dock_view_list.clone()),
+                };
+                let active = self.navigation.view_mode == mode;
+                let hover = self.hover_value(key);
+                let bg = if active {
+                    p.active
+                } else if hover > 0.001 {
+                    alpha_mul(p.hover, hover)
+                } else {
+                    transparent()
+                };
+                let fg = if active { p.text } else { p.text_secondary };
+                vp = vp.child(
+                    div()
+                        .id(key)
+                        .w(px(28.))
+                        .h(px(26.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target(key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .when(cfg!(feature = "devtools"), |d| {
+                            #[cfg(feature = "devtools")]
+                            {
+                                if let Some(slot) = probe.clone() {
+                                    return d.child(crate::devtools::rect_probe(slot));
+                                }
+                            }
+                            d
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if this.navigation.view_mode != mode {
+                                this.navigation.view_mode = mode;
+                                this.restart_view_fade();
+                                this.collection.reset_scroll_pending = true;
+                                this.collection.layout_sig = (255, 0, 0, 0, false);
+                                this.save_preferences();
+                                if this.quiet_gallery_active() {
+                                    this.quiet.epoch += 1;
+                                    this.quiet.scroll.set_offset(point(px(0.), px(0.)));
+                                }
+                                #[cfg(feature = "devtools")]
+                                {
+                                    this.dev_dirty = true;
+                                }
+                                this.grid_focus.focus(window, cx);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+
+            // 细竖分隔线 + 缩略图密度缩放（- / +）
+            let zoom_out_h = self.hover_value("fg:zoom:out");
+            let zoom_in_h = self.hover_value("fg:zoom:in");
+            let can_zoom_out = self.navigation.tile_scale > 145.0 && self.navigation.view_mode != ViewMode::List;
+            let can_zoom_in = self.navigation.tile_scale < 355.0 && self.navigation.view_mode != ViewMode::List;
+            vp = vp
+                .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(p.divider))
+                .child(
+                    div()
+                        .id("fg:zoom:out")
+                        .when(cfg!(feature = "devtools"), |d| {
+                            #[cfg(feature = "devtools")]
+                            {
+                                return d.child(crate::devtools::rect_probe(
+                                    self.devtools_hub.rects.dock_zoom_out.clone(),
+                                ));
+                            }
+                            #[allow(unreachable_code)]
+                            d
+                        })
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
+                        .bg(if can_zoom_out {
+                            alpha_mul(p.hover, zoom_out_h)
+                        } else {
+                            transparent()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(can_zoom_out, |d| d.cursor_pointer())
+                        .text_size(px(metrics::ICON_TOOLBAR))
+                        .text_color(if can_zoom_out {
+                            p.text_secondary
+                        } else {
+                            alpha_mul(p.text_tertiary, 0.4)
+                        })
+                        .child("−")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("fg:zoom:out", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if can_zoom_out {
+                                this.adjust_tile_scale(-28.0);
+                                if this.quiet_gallery_active() {
+                                    this.quiet.epoch += 1;
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("fg:zoom:in")
+                        .when(cfg!(feature = "devtools"), |d| {
+                            #[cfg(feature = "devtools")]
+                            {
+                                return d.child(crate::devtools::rect_probe(
+                                    self.devtools_hub.rects.dock_zoom_in.clone(),
+                                ));
+                            }
+                            #[allow(unreachable_code)]
+                            d
+                        })
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
+                        .bg(if can_zoom_in {
+                            alpha_mul(p.hover, zoom_in_h)
+                        } else {
+                            transparent()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(can_zoom_in, |d| d.cursor_pointer())
+                        .text_size(px(metrics::ICON_TOOLBAR))
+                        .text_color(if can_zoom_in {
+                            p.text_secondary
+                        } else {
+                            alpha_mul(p.text_tertiary, 0.4)
+                        })
+                        .child("+")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("fg:zoom:in", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if can_zoom_in {
+                                this.adjust_tile_scale(28.0);
+                                if this.quiet_gallery_active() {
+                                    this.quiet.epoch += 1;
+                                }
+                                cx.notify();
+                            }
+                        })),
+                );
+
+            vp
+        }
+    }
+
+    pub fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        // Quiet 图库是图像空间里的只读特殊视图，不来自图库条目列表。
+        if self.quiet_gallery_active() {
+            return self.render_quiet_gallery(window, cx);
+        }
+        // 图库详情只替换中间工作区；左侧栏/右侧检查器由根层保持原样。
+        if self.space == AppSpace::Gallery
+            && self
+                .modal.overlay
+                .as_ref()
+                .map(|ov| ov.mode == crate::PreviewMode::Detail)
+                .unwrap_or(false)
+        {
+            return self.render_detail_view(window, cx);
+        }
+        let toolbar = self.render_toolbar(window, cx);
+
+        let this = cx.entity();
+        let rows = self.collection.rows.clone();
+        let is_clips = self.space == AppSpace::Clips;
+        let mode_tag = if is_clips {
+            "clips"
+        } else {
+            match self.navigation.view_mode {
+                ViewMode::Waterfall => "w",
+                ViewMode::Rows => "r",
+                ViewMode::List => "l",
+            }
+        };
+        let grid_id = format!("grid-{mode_tag}-{}", self.collection.cols);
+        let list_handle = self.collection.list_handle.clone();
+        let grid = v_virtual_list(this, grid_id, rows, move |app, range, window, cx| {
+            app.render_row_range(range, window, cx)
+        })
+        .track_scroll(&list_handle)
+        .size_full();
+
+        let fade = self.presentation.view_fade.value(Instant::now()).clamp(0.0, 1.0);
+        let empty = self.collection.items.is_empty();
+
+        let mut area = if is_clips {
+            let w = if self.clip_focus_mode {
+                0.0
+            } else {
+                self.collection.content_w
+            };
+            v_flex()
+                .relative()
+                .w(px(w))
+                .flex_shrink_0()
+                .min_h(px(0.))
+                .h_full()
+                .bg(p.sidebar)
+                .when(w > 1.0, |d| d.border_r_1().border_color(p.divider))
+                .overflow_hidden()
+        } else {
+            v_flex()
+                .relative()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .h_full()
+                .bg(p.canvas)
+                .overflow_hidden()
+        };
+        if is_clips && self.clip_focus_mode {
+            return area;
+        }
+
+        // 统一在容器层承接空白区按下：框选锚点 + 取消选中 + 失焦搜索条（保留结果）+ 关闭右键菜单。
+        // 拖拽超过阈值后由 `on_grid_drag_move` 接管，实时框选经过的卡片。
+        let grid_area = div()
+            .id("gallery-grid-area")
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.navigation.context_menu = None;
+                    if this.navigation.search_open {
+                        this.dismiss_search_bar(window, cx);
+                    }
+                    this.grid_focus.focus(window, cx);
+                    // 框选只用于图库网格；剪藏流保持原有的「点空白清选区」。
+                    let additive =
+                        ev.modifiers.control || ev.modifiers.platform || ev.modifiers.shift;
+                    this.collection.marquee = None;
+                    this.collection.marquee_anchor = (this.space == AppSpace::Gallery)
+                        .then(|| (ev.position, if additive { this.collection.selection.clone() } else { Vec::new() }));
+                    if !additive && !this.collection.selection.is_empty() {
+                        this.collection.selection.clear();
+                        this.load_selection();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drag(MarqueeDrag, |_, _, _, cx| cx.new(|_| EmptyDragGhost))
+            .on_drag_move::<MarqueeDrag>(cx.listener(
+                |this, ev: &DragMoveEvent<MarqueeDrag>, _, cx| {
+                    this.on_grid_drag_move(ev, cx);
+                },
+            ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_marquee(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_marquee(cx)),
+            )
+            .on_mouse_move(
+                cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    // 在窗口外松开等收不到 mouse_up 的情况下，靠下一次悬停移动收尾。
+                    if this.collection.marquee_anchor.is_some()
+                        && ev.pressed_button != Some(MouseButton::Left)
+                    {
+                        this.finish_marquee(cx);
+                    }
+                }),
+            )
+            .child(grid)
+            .child(Scrollbar::vertical(&self.collection.list_handle).viewport_from_layout());
+        let grid_area = {
+            let mut area = grid_area;
+            if let Some(m) = self.collection.marquee.as_ref().filter(|m| m.active) {
+                let x0 = m.start.x.min(m.current.x) - m.bounds.origin.x;
+                let y0 = m.start.y.min(m.current.y) - m.bounds.origin.y;
+                let w = (m.start.x.max(m.current.x) - m.start.x.min(m.current.x)).max(px(1.));
+                let h = (m.start.y.max(m.current.y) - m.start.y.min(m.current.y)).max(px(1.));
+                area = area.child(
+                    div()
+                        .absolute()
+                        .left(x0)
+                        .top(y0)
+                        .w(w)
+                        .h(h)
+                        .rounded(px(4.))
+                        .bg(alpha_mul(p.accent, 0.10))
+                        .border_1()
+                        .border_color(alpha_mul(p.accent, 0.85)),
+                );
+            }
+            area
+        };
+
+        let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
+        let mut body = v_flex()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .px(px(pad_x))
+            .opacity(fade)
+            .child(grid_area);
+
+        let now = Instant::now();
+        let show_skeleton =
+            empty && self.presentation.loading.is_visible(now) && self.presentation.load_error.is_none() && self.lib.is_some();
+        let awaiting = empty && self.presentation.loading.is_pending() && self.presentation.load_error.is_none();
+        if show_skeleton {
+            body = body.child(self.render_skeleton(now));
+        } else if empty && !awaiting {
+            body = body.child(self.render_empty_state(cx));
+        }
+
+        area = area.child(body).child(toolbar);
+
+        // 顶部上下文横幅（回收站常驻操作栏 或 已选筛选条件条）
+        if let Some(banner) = self.render_top_banner(cx) {
+            area = area.child(banner);
+        }
+
+        // 顶部导入进度细线
+        if let Some(im) = &self.interaction.import {
+            let frac = im.progress.clamp(0.0, 1.0);
+            let width = (self.collection.content_w.max(60.0)) * frac;
+            area = area.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.5))
+                    .bg(p.subtle)
+                    .child(div().h_full().bg(p.accent).w(px(width))),
+            );
+        }
+
+        if !is_clips {
+            area = area.child(self.render_view_dock(cx));
+        }
+
+        // 搜索输入栏：
+        // - 剪藏窄栏模式：整齐停靠在顶栏下方，单层无套娃，绝不挡顶栏按钮；
+        // - 图库宽画廊模式：顶部居中悬浮轻胶囊，边看结果边直接点图。
+        if self.navigation.search_open {
+            let close_hover = self.hover_value("search:close");
+            let has_text = !self.navigation.search_text.trim().is_empty();
+            let search_inner = h_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .items_center()
+                .child(Input::new(&self.navigation.search).appearance(false));
+            let close_btn = div()
+                .id("search:close")
+                .w(px(22.))
+                .h(px(22.))
+                .rounded(px(11.))
+                .bg(alpha_mul(p.hover, close_hover))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .cursor_pointer()
+                .child(icon_el(IconName::X, 13., p.text_secondary))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("search:close", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if has_text {
+                        this.clear_search(window, cx);
+                    } else {
+                        this.dismiss_search_bar(window, cx);
+                    }
+                }));
+
+            if is_clips {
+                area = area.child(
+                    h_flex()
+                        .absolute()
+                        .top(px(52.))
+                        .left(px(CLIP_PAD_X))
+                        .right(px(CLIP_PAD_X))
+                        .h(px(34.))
+                        .px(px(10.))
+                        .gap(px(6.))
+                        .rounded(px(9.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.accent)
+                        .items_center()
+                        .shadow(pill_shadow(p.is_dark))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(icon_el(IconName::Search, 14., p.accent))
+                        .child(search_inner)
+                        .child(close_btn),
+                );
+            } else {
+                let search_w = 420.0f32.min((self.collection.content_w - 32.0).max(240.0));
+                let search_left = ((self.collection.content_w - search_w) * 0.5).max(16.0);
+                area = area.child(
+                    h_flex()
+                        .absolute()
+                        .top(px(10.))
+                        .left(px(search_left))
+                        .w(px(search_w))
+                        .h(px(36.))
+                        .px(px(12.))
+                        .gap(px(8.))
+                        .rounded(px(18.))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.accent)
+                        .items_center()
+                        .shadow(popup_shadow(p.is_dark))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(icon_el(IconName::Search, 15., p.accent))
+                        .child(search_inner)
+                        .child(close_btn),
+                );
+            }
+        }
+
+        area.image_cache(self.library.image_cache.clone())
+    }
+}

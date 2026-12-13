@@ -1,0 +1,559 @@
+//! Inspector sections.
+
+use super::*;
+
+impl AppView {
+    pub(super) fn detail_row(&self, label: &str, value: String) -> Div {
+        let p = self.palette;
+        h_flex()
+            .gap(px(8.))
+            .items_start()
+            .child(
+                div()
+                    .w(px(56.))
+                    .flex_shrink_0()
+                    .text_size(px(metrics::TEXT_CAPTION))
+                    .text_color(p.text_tertiary)
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(metrics::TEXT_BODY))
+                    .text_color(p.text_secondary)
+                    .text_ellipsis()
+                    .child(value),
+            )
+    }
+
+    pub(super) fn render_multi_header(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let preview_items: Vec<(String, Hsla)> = self
+            .collection.sel_items
+            .iter()
+            .take(4)
+            .map(|item| {
+                let color = item
+                    .palette
+                    .first()
+                    .map(|c| hex_to_hsla(c))
+                    .unwrap_or(p.subtle);
+                (item.id.clone(), color)
+            })
+            .collect();
+        let total_bytes: u64 = self.collection.sel_items.iter().map(|i| i.bytes).sum();
+
+        let mut thumbs = div().relative().h(px(68.)).w_full();
+        for (i, (id, color)) in preview_items.into_iter().enumerate() {
+            let thumb = self.thumb_for(&id, 512);
+            let has_thumb = thumb.is_some();
+            thumbs = thumbs.child(
+                div()
+                    .absolute()
+                    .left(px(i as f32 * 22.))
+                    .top(px(i as f32 * 2.))
+                    .w(px(56.))
+                    .h(px(56.))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                    // 有图时不再垫占位底色，避免圆角边缘透出一圈颜色。
+                    .when(!has_thumb, |d| d.bg(color))
+                    .border_2()
+                    .border_color(p.canvas)
+                    .shadow(pill_shadow(p.is_dark))
+                    .overflow_hidden()
+                    .children(thumb.map(|path| {
+                        crate::ui::widgets::asset_img(path.as_path())
+                            .size_full()
+                            // 外框 8 + border 2：内图 6 才能完全落在边框以内。
+                            .rounded(px(crate::palette::inner_border_radius(
+                                crate::palette::RADIUS_CONTROL,
+                                2.0,
+                            )))
+                            .object_fit(ObjectFit::Cover)
+                            .image_cache(&self.library.image_cache)
+                    })),
+            );
+        }
+
+        v_flex()
+            .gap(px(metrics::SPACE_8))
+            .child(thumbs)
+            .child(
+                div()
+                    .text_size(px(metrics::TEXT_CAPTION))
+                    .text_color(p.text_tertiary)
+                    .child(format!(
+                        "共 {} 项 · 总大小 {}",
+                        self.collection.selection.len(),
+                        fmt_size(total_bytes)
+                    )),
+            )
+    }
+
+    pub(super) fn render_tags_section(
+        &mut self,
+        batch: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let mut sec =
+            v_flex().gap(px(metrics::SPACE_8)).child(section_label("标签", &p));
+
+        let mut current: Vec<String> = Vec::new();
+        if batch {
+            if let Some(first) = self.collection.sel_items.first() {
+                for t in &first.tags {
+                    if self.collection.sel_items.iter().all(|i| i.tags.contains(t)) {
+                        current.push(t.clone());
+                    }
+                }
+            }
+        } else if let Some((_, item, _)) = &self.collection.sel_item {
+            current = item.tags.clone();
+        }
+
+        let mut row = h_flex().gap(px(6.)).flex_wrap().items_center();
+        if current.is_empty() {
+            row = row.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child("无标签"),
+            );
+        }
+        for tag in &current {
+            let tag_jump = tag.clone();
+            let tag_rm = tag.clone();
+            let key = format!("pill:tag:{tag}");
+            let rm_key = format!("pill:tag:rm:{tag}");
+            let hover = self.hover_value(&key);
+            let rm_hover = self.hover_value(&rm_key);
+            row = row.child(
+                h_flex()
+                    .id(key.clone())
+                    .h(px(26.))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .gap(px(6.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .bg(mix(p.subtle, p.hover, hover * 0.5))
+                    .border_1()
+                    .border_color(alpha_mul(p.border, hover))
+                    .items_center()
+                    .child(
+                        div()
+                            .id(format!("pill:tag:go:{tag}"))
+                            .text_size(px(metrics::TEXT_BODY))
+                            .text_color(p.text_secondary)
+                            .cursor_pointer()
+                            .child(format!("#{tag}"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.set_nav(NavSel::Tag(tag_jump.clone()), window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(rm_key.clone())
+                            .w(px(18.))
+                            .h(px(18.))
+                            .rounded(px(crate::palette::RADIUS_PILL))
+                            .bg(alpha_mul(p.hover, rm_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon_el(IconName::X, metrics::ICON_INLINE, p.text_tertiary))
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&rm_key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if batch {
+                                    this.batch_toggle_tag(&tag_rm, cx);
+                                } else {
+                                    this.toggle_tag(&tag_rm, cx);
+                                }
+                            })),
+                    )
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    })),
+            );
+        }
+
+        {
+            let key = "pill:tag:add";
+            let hover = self.hover_value(key);
+            row = row.child(
+                div()
+                    .id(key)
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .bg(if self.interaction.tag_picker_open {
+                        p.accent_soft
+                    } else {
+                        mix(p.subtle, p.hover, hover)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(
+                        IconName::Plus,
+                        metrics::ICON_ROW,
+                        if self.interaction.tag_picker_open {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                    ))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("pill:tag:add", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.interaction.tag_picker_open = !this.interaction.tag_picker_open;
+                        this.interaction.folder_picker_open = false;
+                        cx.notify();
+                    })),
+            );
+        }
+        sec = sec.child(row);
+
+        if self.interaction.tag_picker_open {
+            let mut picker = v_flex()
+                .p(px(6.))
+                .gap(px(2.))
+                .rounded(px(crate::palette::RADIUS_CARD))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border);
+
+            let tag_editing =
+                matches!(self.interaction.editing.as_ref().map(|e| e.field), Some(EditField::Tag));
+            if tag_editing {
+                if let Some(ed) = &self.interaction.editing {
+                    if let EditInput::Single(st) = &ed.input {
+                        picker = picker.child(Input::new(st));
+                    }
+                }
+            } else {
+                picker = picker.child(
+                    div()
+                        .id("pick:tag:new")
+                        .h(px(28.))
+                        .px(px(6.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
+                        .flex()
+                        .items_center()
+                        .cursor_text()
+                        .text_size(px(metrics::TEXT_BODY))
+                        .text_color(p.accent)
+                        .child("＋ 新建标签…")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_edit(EditField::Tag, window, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+
+            let tags = self.collection.tags.clone();
+            let mut list = v_flex().id("pick-scroll").gap(px(1.));
+            for tc in &tags {
+                let key = format!("pick:tag:{}", tc.name);
+                let hover = self.hover_value(&key);
+                let checked = current.iter().any(|t| t == &tc.name);
+                let name = tc.name.clone();
+                let p2 = self.palette;
+                list = list.child(
+                    h_flex()
+                        .id(key.clone())
+                        .h(px(28.))
+                        .px(px(6.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
+                        .gap(px(6.))
+                        .items_center()
+                        .bg(if hover > 0.001 {
+                            alpha_mul(p2.hover, hover)
+                        } else {
+                            transparent()
+                        })
+                        .cursor_pointer()
+                        .text_size(px(metrics::TEXT_BODY))
+                        .text_color(if checked { p2.text } else { p2.text_secondary })
+                        .child(format!("#{}", tc.name))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(p2.text_tertiary)
+                                .child(fmt_num(tc.count)),
+                        )
+                        .when(checked, |d| {
+                            d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
+                        })
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target(&key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if batch {
+                                this.batch_toggle_tag(&name, cx);
+                            } else {
+                                this.toggle_tag(&name, cx);
+                            }
+                        })),
+                );
+            }
+            // 短列表不挂滚动：Scrollable 的外壳会把列表撑到 max_h 留白。
+            let natural = list_natural_height(tags.len(), 28.0, 1.0);
+            picker = picker.child(if natural > 192.0 {
+                list.max_h(px(192.)).overflow_y_scrollbar().into_any_element()
+            } else {
+                list.into_any_element()
+            });
+            sec = sec.child(picker);
+        }
+        // 标签组是「归属」块的起点：比组内间距多 4px，形成组间呼吸。
+        sec.mt(px(metrics::SPACE_4))
+    }
+
+    pub(super) fn render_folders_section(
+        &mut self,
+        batch: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let mut sec =
+            v_flex().gap(px(metrics::SPACE_8)).child(section_label("文件夹", &p));
+
+        let mut current: Vec<String> = Vec::new();
+        if batch {
+            if let Some(first) = self.collection.sel_items.first() {
+                for f in &first.folders {
+                    if self.collection.sel_items.iter().all(|i| i.folders.contains(f)) {
+                        current.push(f.clone());
+                    }
+                }
+            }
+        } else if let Some((_, item, _)) = &self.collection.sel_item {
+            current = item.folders.clone();
+        }
+
+        let mut row = h_flex().gap(px(6.)).flex_wrap().items_center();
+        if current.is_empty() {
+            row = row.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child("未分类"),
+            );
+        }
+        for fid in &current {
+            let name = self
+                .collection.folders
+                .iter()
+                .find(|f| &f.id == fid)
+                .map(|f| f.name.clone())
+                .unwrap_or_else(|| fid.clone());
+            let fid_jump = fid.clone();
+            let fid_rm = fid.clone();
+            let key = format!("pill:folder:{fid}");
+            let rm_key = format!("pill:folder:rm:{fid}");
+            let hover = self.hover_value(&key);
+            let rm_hover = self.hover_value(&rm_key);
+            let tint = crate::folder_tint_for(&self.collection.folders, fid);
+            row = row.child(
+                h_flex()
+                    .id(key.clone())
+                    .h(px(26.))
+                    .pl(px(9.))
+                    .pr(px(6.))
+                    .gap(px(6.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .bg(mix(p.subtle, p.hover, hover * 0.5))
+                    .border_1()
+                    .border_color(alpha_mul(p.border, hover))
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .id(format!("pill:folder:go:{fid}"))
+                            .gap(px(6.))
+                            .items_center()
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Folder, metrics::ICON_ROW, tint))
+                            .child(
+                                div()
+                                    .text_size(px(metrics::TEXT_BODY))
+                                    .text_color(p.text_secondary)
+                                    .child(name),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.set_nav(NavSel::Folder(fid_jump.clone()), window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(rm_key.clone())
+                            .w(px(18.))
+                            .h(px(18.))
+                            .rounded(px(crate::palette::RADIUS_PILL))
+                            .bg(alpha_mul(p.hover, rm_hover))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon_el(IconName::X, metrics::ICON_INLINE, p.text_tertiary))
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&rm_key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if batch {
+                                    this.batch_toggle_folder(&fid_rm, cx);
+                                } else {
+                                    this.toggle_folder(&fid_rm, cx);
+                                }
+                            })),
+                    )
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    })),
+            );
+        }
+
+        {
+            let key = "pill:folder:add";
+            let hover = self.hover_value(key);
+            row = row.child(
+                div()
+                    .id(key)
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .bg(if self.interaction.folder_picker_open {
+                        p.accent_soft
+                    } else {
+                        mix(p.subtle, p.hover, hover)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(
+                        IconName::Plus,
+                        metrics::ICON_ROW,
+                        if self.interaction.folder_picker_open {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        },
+                    ))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("pill:folder:add", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.interaction.folder_picker_open = !this.interaction.folder_picker_open;
+                        this.interaction.tag_picker_open = false;
+                        cx.notify();
+                    })),
+            );
+        }
+        sec = sec.child(row);
+
+        if self.interaction.folder_picker_open {
+            // 保留树形层级缩进展示文件夹列表
+            let folders = self.collection.folders.clone();
+            let mut tree: Vec<(String, String, usize, usize)> = Vec::new();
+            fn walk(
+                folders: &[Folder],
+                parent: Option<&str>,
+                depth: usize,
+                out: &mut Vec<(String, String, usize, usize)>,
+            ) {
+                for f in folders.iter().filter(|f| f.parent.as_deref() == parent) {
+                    out.push((f.id.clone(), f.name.clone(), depth, f.item_count));
+                    walk(folders, Some(f.id.as_str()), depth + 1, out);
+                }
+            }
+            walk(&folders, None, 0, &mut tree);
+
+            // 短列表不挂滚动：列表内边距 6 上下共 12px，超过 180 才限高。
+            let folder_rows = tree.len();
+            let mut list = v_flex()
+                .id("pick-folder-scroll")
+                .p(px(6.))
+                .gap(px(1.))
+                .rounded(px(crate::palette::RADIUS_CARD))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border);
+            for (fid, name, depth, count) in tree {
+                let key = format!("pick:folder:{fid}");
+                let hover = self.hover_value(&key);
+                let checked = current.contains(&fid);
+                let tint = crate::folder_tint_for(&folders, &fid);
+                let p2 = self.palette;
+                let pad_left = 6.0 + depth as f32 * 14.0;
+                list = list.child(
+                    h_flex()
+                        .id(key.clone())
+                        .h(px(28.))
+                        .pl(px(pad_left))
+                        .pr(px(6.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
+                        .gap(px(6.))
+                        .items_center()
+                        .bg(if hover > 0.001 {
+                            alpha_mul(p2.hover, hover)
+                        } else {
+                            transparent()
+                        })
+                        .cursor_pointer()
+                        .text_size(px(metrics::TEXT_BODY))
+                        .text_color(if checked { p2.text } else { p2.text_secondary })
+                        .child(icon_el(IconName::Folder, metrics::ICON_ROW, tint))
+                        .child(div().flex_1().min_w(px(0.)).text_ellipsis().child(name))
+                        .when(count > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(metrics::TEXT_CAPTION))
+                                    .text_color(p2.text_tertiary)
+                                    .child(fmt_num(count)),
+                            )
+                        })
+                        .when(checked, |d| {
+                            d.child(icon_el(IconName::Check, metrics::ICON_ROW, p2.accent))
+                        })
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target(&key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if batch {
+                                this.batch_toggle_folder(&fid, cx);
+                            } else {
+                                this.toggle_folder(&fid, cx);
+                            }
+                        })),
+                );
+            }
+            let natural = 12.0 + list_natural_height(folder_rows, 28.0, 1.0);
+            sec = sec.child(if natural > 192.0 {
+                list.max_h(px(192.)).overflow_y_scrollbar().into_any_element()
+            } else {
+                list.into_any_element()
+            });
+        }
+        sec
+    }
+
+    // ---------- 行为 ----------
+}

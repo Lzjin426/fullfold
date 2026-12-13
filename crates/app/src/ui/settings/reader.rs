@@ -1,0 +1,336 @@
+//! Settings reader.
+
+use super::*;
+
+impl AppView {
+    pub(super) fn render_settings_reader(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let fs = fullfold_core::config::typography::clamp_reader_font_size(self.settings.reader_font_size);
+        let lh = fullfold_core::config::typography::clamp_reader_line_height(self.settings.reader_line_height);
+        let rw = self.settings.reader_width.clone();
+
+        let controls = v_flex()
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .p(px(14.))
+            .gap(px(12.))
+            // 1. 字号
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("正文字号"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child("调整剪藏阅读区的正文基础字号（13–22 px）"),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("set:rd:fs-dec")
+                                    .w(px(28.))
+                                    .h(px(26.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                                    .bg(p.raised)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_size(px(14.))
+                                    .text_color(p.text)
+                                    .child("−")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.settings.reader_font_size =
+                                            this.settings.reader_font_size.saturating_sub(1).max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
+                                        this.save_preferences();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .w(px(46.))
+                                    .flex()
+                                    .justify_center()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child(format!("{fs} px")),
+                            )
+                            .child(
+                                div()
+                                    .id("set:rd:fs-inc")
+                                    .w(px(28.))
+                                    .h(px(26.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                                    .bg(p.raised)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_size(px(14.))
+                                    .text_color(p.text)
+                                    .child("+")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.settings.reader_font_size =
+                                            (this.settings.reader_font_size + 1).min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
+                                        this.save_preferences();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(sep(&p))
+            // 2. 行距
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("行距"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child("影响长文段落的纵向呼吸感"),
+                            ),
+                    )
+                    .child({
+                        // 共享滑块（accent 实底，等宽三段）。
+                        let lh_slide = self.presentation.settings_lh_slide.value(Instant::now());
+                        let mut seg = h_flex()
+                            .relative()
+                            .p(px(2.))
+                            .rounded(px(10.))
+                            .bg(p.raised)
+                            .border_1()
+                            .border_color(p.divider)
+                            .gap(px(3.));
+                        #[cfg(feature = "devtools")]
+                        {
+                            seg = seg.child(crate::devtools::rect_probe(
+                                self.devtools_hub.rects.settings_lh_seg.clone(),
+                            ));
+                        }
+                        for (ix, (label, val, id)) in [
+                            ("紧凑", 155u32, "set:rd:lh-155"),
+                            ("舒适", 175u32, "set:rd:lh-175"),
+                            ("宽松", 195u32, "set:rd:lh-195"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let active = (lh as i32 - val as i32).abs() <= 10;
+                            let mut tab = div()
+                                .id(id)
+                                .relative()
+                                .w(px(48.))
+                                .h(px(26.))
+                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(seg_label_tint(
+                                    hsla(0., 0., 1., 1.),
+                                    p.text_secondary,
+                                    ix,
+                                    lh_slide,
+                                    3,
+                                ));
+                            if ix == 0 {
+                                tab = tab.child(seg_slide_thumb_styled(
+                                    &p,
+                                    SegThumbStyle::Accent,
+                                    lh_slide,
+                                    3,
+                                    3.0,
+                                    10.0,
+                                ));
+                            }
+                            tab = tab.child(label).on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.settings.reader_line_height = val;
+                                    this.presentation.settings_lh_slide.set(
+                                        ix as f32 / 2.0,
+                                        cx.reduce_motion(),
+                                        Instant::now(),
+                                    );
+                                    this.save_preferences();
+                                    #[cfg(feature = "devtools")]
+                                    {
+                                        this.dev_dirty = true;
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                            seg = seg.child(tab);
+                        }
+                        seg
+                    }),
+            )
+            .child(sep(&p))
+            // 3. 版心宽度
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("版心宽度"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child("窄 620px · 适中 720px · 宽 880px"),
+                            ),
+                    )
+                    .child({
+                        // 共享滑块（accent 实底，等宽三段）。
+                        let rw_slide = self.presentation.settings_rw_slide.value(Instant::now());
+                        let mut seg = h_flex()
+                            .relative()
+                            .p(px(2.))
+                            .rounded(px(10.))
+                            .bg(p.raised)
+                            .border_1()
+                            .border_color(p.divider)
+                            .gap(px(3.));
+                        #[cfg(feature = "devtools")]
+                        {
+                            seg = seg.child(crate::devtools::rect_probe(
+                                self.devtools_hub.rects.settings_rw_seg.clone(),
+                            ));
+                        }
+                        for (ix, (label, val, id)) in [
+                            ("窄", "narrow", "set:rd:w-narrow"),
+                            ("适中", "medium", "set:rd:w-medium"),
+                            ("宽", "wide", "set:rd:w-wide"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let active = rw == val;
+                            let mut tab = div()
+                                .id(id)
+                                .relative()
+                                .w(px(48.))
+                                .h(px(26.))
+                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(seg_label_tint(
+                                    hsla(0., 0., 1., 1.),
+                                    p.text_secondary,
+                                    ix,
+                                    rw_slide,
+                                    3,
+                                ));
+                            if ix == 0 {
+                                tab = tab.child(seg_slide_thumb_styled(
+                                    &p,
+                                    SegThumbStyle::Accent,
+                                    rw_slide,
+                                    3,
+                                    3.0,
+                                    10.0,
+                                ));
+                            }
+                            tab = tab.child(label).on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.settings.reader_width = val.to_string();
+                                    this.presentation.settings_rw_slide.set(
+                                        ix as f32 / 2.0,
+                                        cx.reduce_motion(),
+                                        Instant::now(),
+                                    );
+                                    this.save_preferences();
+                                    #[cfg(feature = "devtools")]
+                                    {
+                                        this.dev_dirty = true;
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                            seg = seg.child(tab);
+                        }
+                        seg
+                    }),
+            );
+
+        let preview_card = v_flex()
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .p(px(14.))
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_tertiary)
+                    .child("排版预览"),
+            )
+            .child(
+                div()
+                    .text_size(px(fs as f32))
+                    .line_height(relative((lh as f32) / 100.0))
+                    .text_color(p.text)
+                    .child("本地优先的知识剪藏，把散落的网页文章、划词批注与视觉灵感沉淀到可控的本地文件夹中，随时检索并一键导入 Quiet.md。"),
+            );
+
+        v_flex().gap(px(12.)).child(controls).child(preview_card)
+    }
+
+    // ---------- Tab 4: 连接（通用「导出与连接目标」中心） ----------
+}
