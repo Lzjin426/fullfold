@@ -136,6 +136,10 @@ impl Render for AppView {
             self.focused_once = true;
         }
         self.tick_animations(window, cx);
+        if let Some((started, bytes)) = boot_perf::article_open_take_ready() {
+            // 正文已提交：等含长文的第一帧真正渲染完成（含文本布局）后再落点。
+            window.on_next_frame(move |_, _| boot_perf::article_open_emit(started, bytes));
+        }
         self.sync_layout();
 
         let is_clips = self.space == AppSpace::Clips;

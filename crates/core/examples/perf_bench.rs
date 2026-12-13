@@ -4,11 +4,12 @@
 //!   cargo run --release -p fullfold-core --example perf_bench -- gen <dir> --items 10000
 //!   cargo run --release -p fullfold-core --example perf_bench -- core <dir> --json <out.json> --reps 20
 //!   cargo run --release -p fullfold-core --example perf_bench -- warm-thumbs <dir> --json <out.json>
+//!   cargo run --release -p fullfold-core --example perf_bench -- storage <dir> --json <out.json>
 //!
 //! 合成库结构与真实库一致：`YYYY/YYYY-MM/cap_*/item.json` + `files/`，图片为真实 JPEG，
 //! 文章为真实 Markdown + 封面 + 标签/文件夹/划词高亮。生成器结束时删除索引，保证首次打开是冷启动。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
@@ -1012,6 +1013,482 @@ fn cmd_body_backfill(args: &[String]) {
     }
 }
 
+// ---------- 存储与回收站基准 ----------
+
+/// 单个条目目录：目录名即条目 ID，字节数含 `files/` 与 `item.json`。
+struct ItemDir {
+    path: PathBuf,
+    id: String,
+    bytes: u64,
+}
+
+fn file_bytes(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn dir_bytes(path: &Path) -> (u64, usize) {
+    let mut bytes = 0u64;
+    let mut files = 0usize;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(path);
+            } else {
+                bytes += meta.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
+/// 扫描库内条目目录（含 `item.json` 的目录；`skip_meta` 时跳过 `.fullfold`）。
+fn scan_item_dirs(root: &Path, skip_meta: bool) -> Vec<ItemDir> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let mut has_item = false;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                if skip_meta && path.file_name().is_some_and(|n| n == ".fullfold") {
+                    continue;
+                }
+                stack.push(path);
+            } else if path.file_name().is_some_and(|n| n == "item.json") {
+                has_item = true;
+            }
+        }
+        if has_item {
+            let (bytes, _) = dir_bytes(&dir);
+            out.push(ItemDir {
+                id: dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: dir,
+                bytes,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// 合成 Quiet 外部仓库：`.assets/` 下 1,000 张非正方形图片（8 张基础图硬链接复用），
+/// 文档按 25 张/篇引用全部图片。返回（图片数，文档数）。
+fn make_quiet_repo(dir: &Path, images: usize) -> (usize, usize) {
+    if dir.exists() {
+        fs::remove_dir_all(dir).expect("清理旧 Quiet 仓库失败");
+    }
+    let assets = dir.join(".assets");
+    fs::create_dir_all(&assets).expect("创建 Quiet 资产目录失败");
+    let bases_dir = dir.join(".bases");
+    fs::create_dir_all(&bases_dir).expect("创建 Quiet 基础素材目录失败");
+    let mut bases = Vec::new();
+    for i in 0..8usize {
+        let (w, h) = if i % 2 == 0 { (640u32, 400u32) } else { (400u32, 640u32) };
+        let img = make_gradient(w, h, 0x0b1e_0000 + i as u64);
+        let bytes = encode_jpeg(&img);
+        let path = bases_dir.join(format!("base_{i}.jpg"));
+        fs::write(&path, &bytes).expect("写入 Quiet 基础素材失败");
+        bases.push(path);
+    }
+    for i in 0..images {
+        link_or_copy(&bases[i % bases.len()], &assets.join(format!("img_{i:04}.jpg")));
+    }
+    let per = 25usize;
+    let docs = images.div_ceil(per);
+    for d in 0..docs {
+        let mut body = format!("# Quiet 基准文档 {d:03}\n\n");
+        for k in 0..per {
+            let ix = d * per + k;
+            if ix >= images {
+                break;
+            }
+            body.push_str(&format!("![样图 {ix}](.assets/img_{ix:04}.jpg)\n\n"));
+        }
+        fs::write(dir.join(format!("doc_{d:03}.md")), body).expect("写入 Quiet 文档失败");
+    }
+    (images, docs)
+}
+
+fn quiet_bench(dir: &Path, images: usize) -> serde_json::Value {
+    let (images, docs) = make_quiet_repo(dir, images);
+    let cache = dir.with_file_name("quiet-scan-cache.json");
+    fs::remove_file(&cache).ok();
+
+    let started = Instant::now();
+    let cold = fullfold_core::quiet_gallery::scan(dir, Some(&cache)).expect("Quiet 冷扫描失败");
+    let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(cold.gallery.total_images, images, "Quiet 扫描应收齐全部图片");
+    assert!(!cold.stats.cache_loaded, "首扫不应命中缓存");
+    assert_eq!(cold.stats.docs_parsed, docs, "首扫应解析全部文档");
+
+    let started = Instant::now();
+    let warm = fullfold_core::quiet_gallery::scan(dir, Some(&cache)).expect("Quiet 增量扫描失败");
+    let warm_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert!(warm.stats.cache_loaded, "第二次扫描应命中增量缓存");
+    assert_eq!(warm.stats.docs_parsed, 0, "增量扫描不应重新解析未变文档");
+    assert_eq!(warm.gallery.total_images, images);
+
+    // 宽高解析吞吐：与阅读器/信息栏取尺寸同一 API（只读文件头）。
+    let started = Instant::now();
+    let mut dim_ok = 0usize;
+    for i in 0..images {
+        let path = dir.join(".assets").join(format!("img_{i:04}.jpg"));
+        if image::image_dimensions(&path).is_ok() {
+            dim_ok += 1;
+        }
+    }
+    let dim_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(dim_ok, images, "所有 Quiet 资产都应解析出宽高");
+
+    println!(
+        "QUIET images={images} docs={docs} cold={cold_ms:.1}ms warm={warm_ms:.1}ms dim_total={dim_ms:.1}ms dim_per={:.1}us",
+        dim_ms * 1000.0 / images.max(1) as f64
+    );
+    serde_json::json!({
+        "repo": dir.display().to_string(),
+        "images": images,
+        "docs": docs,
+        "total_images": warm.gallery.total_images,
+        "uncategorized": warm.gallery.uncategorized.len(),
+        "cold_ms": cold_ms,
+        "warm_ms": warm_ms,
+        "cold_docs_parsed": cold.stats.docs_parsed,
+        "warm_docs_parsed": warm.stats.docs_parsed,
+        "dim_images": dim_ok,
+        "dim_total_ms": dim_ms,
+        "dim_per_image_us": dim_ms * 1000.0 / images.max(1) as f64,
+        "dim_images_per_s": images as f64 / (dim_ms / 1000.0).max(1e-9),
+    })
+}
+
+/// 隔离库里的回收站闭环：移入不释放磁盘 → 清空真释放 → 无孤儿文件 → 缩略图缓存可清空重建。
+fn trash_bench(dir: &Path, images: usize, articles: usize) -> serde_json::Value {
+    if dir.exists() {
+        fs::remove_dir_all(dir).expect("清理旧回收站基准库失败");
+    }
+    fs::create_dir_all(dir).expect("创建回收站基准库失败");
+    let backend = Fullfold::open(dir).expect("打开回收站基准库失败");
+
+    // 文章：走与本地桥一致的 save_capture 管线。
+    let mut rng = Rng(0x7a5e_0000);
+    let mut created: Vec<String> = Vec::new();
+    for i in 0..articles {
+        let (markdown, _, excerpt) = build_article(&mut rng, 40 * 1024, 700_000 + i);
+        let payload = CapturePayload {
+            kind: CaptureKind::Article,
+            source: CaptureSource {
+                url: format!("https://bench.example.com/clip/trash-{i}"),
+                title: format!("回收站基准文章 {i}"),
+                site: "bench.example.com".into(),
+                author: Some("基准作者".into()),
+                published_at: None,
+                excerpt: Some(excerpt),
+            },
+            images: Vec::new(),
+            article: Some(CaptureArticle {
+                markdown,
+                html: String::new(),
+                text: String::new(),
+                reading_min: 0,
+            }),
+            tags: Vec::new(),
+            folders: Vec::new(),
+            note: String::new(),
+            site_icon: None,
+        };
+        let report = backend.save_capture(&payload, &mut |_| {}).expect("回收站文章入库失败");
+        created.extend(report.items);
+    }
+
+    // 图片：真实 JPEG，走 import 管线。
+    let mut sources = Vec::with_capacity(images);
+    for i in 0..images {
+        let img = make_gradient(1200, 800, 0x7b1c_0000 + i as u64);
+        sources.push(ImportSource::Bytes {
+            bytes: encode_jpeg(&img),
+            filename: format!("trash_{i:02}.jpg"),
+        });
+    }
+    let import = backend.import(sources, &mut |_| {}).expect("回收站图片入库失败");
+    created.extend(import.imported_ids.iter().cloned());
+    for id in &import.imported_ids {
+        black_box(backend.thumbnail(id, 512).expect("回收站缩略图失败"));
+    }
+    assert_eq!(created.len(), articles + images, "回收站基准条目数不符");
+
+    let before: HashMap<String, u64> = scan_item_dirs(dir, true)
+        .into_iter()
+        .map(|d| (d.id, d.bytes))
+        .collect();
+    let before_total: u64 = before.values().sum();
+    let (thumbs_bytes_before, thumbs_files) =
+        dir_bytes(&dir.join(".fullfold").join("cache").join("thumbs"));
+    let index_before = file_bytes(&dir.join(".fullfold").join("index.db"));
+
+    // 删除一半：前半批文章 + 前半批图片（文章有 cover/正文/快照多文件，图片是单文件）。
+    let mut deleted: Vec<String> = created.iter().take(articles / 2).cloned().collect();
+    deleted.extend(created.iter().skip(articles).take(images / 2).cloned());
+    let kept: Vec<String> = created
+        .iter()
+        .filter(|id| !deleted.contains(id))
+        .cloned()
+        .collect();
+    let deleted_bytes: u64 = deleted.iter().map(|id| before[id]).sum();
+
+    backend.trash(&deleted).expect("移入回收站失败");
+    let kept_after_trash: u64 = scan_item_dirs(dir, true)
+        .into_iter()
+        .filter(|d| kept.contains(&d.id))
+        .map(|d| d.bytes)
+        .sum();
+    let kept_before_trash: u64 = kept.iter().map(|id| before[id]).sum();
+    let (trash_bytes, trash_files) = dir_bytes(&dir.join(".fullfold").join("trash"));
+
+    let purged = backend.empty_trash().expect("清空回收站失败");
+    assert_eq!(purged, deleted.len(), "清空回收站条数不符");
+    drop(backend);
+
+    let backend = Fullfold::open(dir).expect("重新打开回收站基准库失败");
+    let counts_after = backend.counts().expect("读取回收站基准库计数失败").all;
+    let lookup_err = deleted.iter().all(|id| backend.item(id).is_err());
+
+    let remaining = scan_item_dirs(dir, true);
+    let remaining_total: u64 = remaining.iter().map(|d| d.bytes).sum();
+    let deleted_set: HashSet<&str> = deleted.iter().map(String::as_str).collect();
+    let mut orphan_files = 0usize;
+    let mut deleted_dirs_present = 0usize;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(walk) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&walk) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                if path.file_name().is_some_and(|n| deleted_set.contains(n.to_string_lossy().as_ref())) {
+                    deleted_dirs_present += 1;
+                }
+                stack.push(path);
+            } else {
+                let hit = path
+                    .components()
+                    .any(|c| deleted_set.contains(c.as_os_str().to_string_lossy().as_ref()));
+                if hit {
+                    orphan_files += 1;
+                }
+            }
+        }
+    }
+    let (_, trash_after_files) = dir_bytes(&dir.join(".fullfold").join("trash"));
+    assert_eq!(orphan_files, 0, "回收站清空后仍有孤儿文件：{orphan_files}");
+    assert_eq!(deleted_dirs_present, 0, "删除条目的目录仍然存在：{deleted_dirs_present}");
+    assert_eq!(trash_after_files, 0, "回收站目录未清空：{trash_after_files} 个文件");
+    assert!(counts_after == kept.len(), "清空后条目数 {} != 保留 {}", counts_after, kept.len());
+    assert!(lookup_err, "已删除条目仍能在索引中查到");
+    let reclaimed_bytes = before_total.saturating_sub(remaining_total);
+    let reclaim_ratio = reclaimed_bytes as f64 / deleted_bytes.max(1) as f64;
+
+    // 缩略图缓存清理：整目录可删重建（红线只要求可删重建，不要求按条目回收）。
+    let thumbs_dir = dir.join(".fullfold").join("cache").join("thumbs");
+    let (thumb_cleanup_freed, _) = dir_bytes(&thumbs_dir);
+    fs::remove_dir_all(&thumbs_dir).ok();
+    let thumb_rebuild_ok = remaining
+        .iter()
+        .find(|d| import.imported_ids.iter().any(|i| i == &d.id))
+        .map(|d| {
+            backend
+                .thumbnail(&d.id, 512)
+                .map(|p| p.is_file())
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    drop(backend);
+
+    println!(
+        "TRASH created={} deleted={} kept={} deleted_bytes={} reclaimed={} ratio={:.3} trash_left={} orphan_files={} thumb_freed={} rebuild_ok={}",
+        created.len(),
+        deleted.len(),
+        kept.len(),
+        deleted_bytes,
+        reclaimed_bytes,
+        reclaim_ratio,
+        trash_after_files,
+        orphan_files,
+        thumb_cleanup_freed,
+        thumb_rebuild_ok
+    );
+    serde_json::json!({
+        "library": dir.display().to_string(),
+        "items_created": created.len(),
+        "items_deleted": deleted.len(),
+        "items_remaining": remaining.len(),
+        "bytes_before": before_total,
+        "deleted_item_bytes": deleted_bytes,
+        "trash_bytes": trash_bytes,
+        "trash_files": trash_files,
+        "reclaimed_bytes": reclaimed_bytes,
+        "reclaim_ratio": reclaim_ratio,
+        "trash_move_only": kept_after_trash == kept_before_trash,
+        "orphan_files": orphan_files,
+        "deleted_dirs_present": deleted_dirs_present,
+        "trash_left_files": trash_after_files,
+        "counts_after": counts_after,
+        "deleted_lookup_err": lookup_err,
+        "index_bytes_before": index_before,
+        "thumbs_files": thumbs_files,
+        "thumbs_bytes": thumbs_bytes_before,
+        "thumb_cleanup_freed_bytes": thumb_cleanup_freed,
+        "thumb_cleanup_ratio": thumb_cleanup_freed as f64 / thumbs_bytes_before.max(1) as f64,
+        "thumb_rebuild_ok": thumb_rebuild_ok,
+    })
+}
+
+fn search_group_probes(backend: &Fullfold, reps: usize) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for (name, text) in [("中文 1 字", "景"), ("中文 2 字", "风景")] {
+        for _ in 0..2 {
+            black_box(backend.search_groups(text, None, 24).expect("短词分组查询预热失败"));
+        }
+        let mut samples = Vec::with_capacity(reps);
+        let mut title_total = 0usize;
+        let mut body_total = 0usize;
+        for _ in 0..reps {
+            let started = Instant::now();
+            let groups = backend.search_groups(text, None, 24).expect("短词分组查询失败");
+            samples.push(started.elapsed().as_secs_f64() * 1000.0);
+            title_total = groups.title_total;
+            body_total = groups.body_total;
+            black_box(&groups);
+        }
+        let (p50, p95, max, avg) = stats(&mut samples);
+        println!(
+            "SEARCH_GROUPS {name} text={text} p50={p50:.2}ms p95={p95:.2}ms max={max:.2}ms title_total={title_total} body_total={body_total}"
+        );
+        out.push(serde_json::json!({
+            "name": name,
+            "text": text,
+            "p50_ms": p50,
+            "p95_ms": p95,
+            "max_ms": max,
+            "avg_ms": avg,
+            "runs": reps,
+            "title_total": title_total,
+            "body_total": body_total,
+        }));
+    }
+    out
+}
+
+fn cmd_storage(args: &[String]) {
+    let root = PathBuf::from(args.get(1).expect("缺少库目录"));
+    let reps = arg_usize(args, "--reps", 20);
+    let quiet_images = arg_usize(args, "--quiet-images", 1000);
+    let quiet_dir = arg_value(args, "--quiet-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("fullfold-perf-quiet-{}", std::process::id()))
+        });
+    let trash_dir = arg_value(args, "--trash-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("fullfold-perf-trash-{}", std::process::id()))
+        });
+    let json_path = arg_value(args, "--json").map(PathBuf::from);
+
+    // 1) 打开主库（热启动）：确认/预热 512px 缩略图，再跑 1–2 字中文分组查询。
+    let backend = Fullfold::open(&root).expect("打开库失败");
+    let warm_started = Instant::now();
+    let gallery = backend
+        .query(
+            &Filter { scope: Some(ScopeFilter::Gallery), ..Filter::default() },
+            Sort::AddedDesc,
+            0,
+            20_000,
+        )
+        .expect("查询图片失败");
+    let mut warmed = 0usize;
+    for item in &gallery.items {
+        if item.kind == ItemKind::Image && backend.thumbnail(&item.id, 512).is_ok() {
+            warmed += 1;
+        }
+    }
+    let warm_ms = warm_started.elapsed().as_secs_f64() * 1000.0;
+    let search_groups = search_group_probes(&backend, reps);
+    let counts = backend.counts().expect("读取计数失败");
+    drop(backend);
+
+    // 2) 磁盘占用：关库后量（WAL 已随关闭 checkpoint）。
+    let dirs = scan_item_dirs(&root, true);
+    let mut files_bytes = 0u64;
+    let mut item_json_bytes = 0u64;
+    for dir in &dirs {
+        let json = file_bytes(&dir.path.join("item.json"));
+        item_json_bytes += json;
+        files_bytes += dir.bytes.saturating_sub(json);
+    }
+    let raw_bytes = files_bytes + item_json_bytes;
+    let meta = root.join(".fullfold");
+    let index_main = file_bytes(&meta.join("index.db"));
+    let index_wal = file_bytes(&meta.join("index.db-wal"));
+    let index_bytes = index_main + index_wal;
+    let index_ratio = index_bytes as f64 / raw_bytes.max(1) as f64;
+    let (thumbs_bytes, thumbs_files) = dir_bytes(&meta.join("cache").join("thumbs"));
+    let thumb_avg_kb = thumbs_bytes as f64 / 1024.0 / thumbs_files.max(1) as f64;
+    println!(
+        "STORAGE items={} files_bytes={} item_json_bytes={} raw_bytes={} index_bytes={} (main={index_main} wal={index_wal}) ratio={index_ratio:.3} thumbs_files={thumbs_files} thumbs_bytes={thumbs_bytes} thumb_avg_kb={thumb_avg_kb:.1} warm_ms={warm_ms:.1}",
+        counts.all,
+        files_bytes,
+        item_json_bytes,
+        raw_bytes,
+        index_bytes,
+    );
+
+    // 3) Quiet 外部图库轻量扫描 + 宽高解析吞吐。
+    let quiet = quiet_bench(&quiet_dir, quiet_images);
+
+    // 4) 回收站闭环（隔离库，绝不碰主库）。
+    let trash = trash_bench(&trash_dir, 12, 6);
+
+    let out = serde_json::json!({
+        "library": root.display().to_string(),
+        "items": counts.all,
+        "raw": {
+            "total_bytes": raw_bytes,
+            "files_bytes": files_bytes,
+            "item_json_bytes": item_json_bytes,
+            "items": dirs.len(),
+        },
+        "index": {
+            "bytes": index_bytes,
+            "main_bytes": index_main,
+            "wal_bytes": index_wal,
+            "ratio": index_ratio,
+        },
+        "thumbs": {
+            "count": thumbs_files,
+            "bytes": thumbs_bytes,
+            "avg_kb": thumb_avg_kb,
+            "warm_ms": warm_ms,
+            "warmed": warmed,
+        },
+        "search_groups": search_groups,
+        "quiet": quiet,
+        "trash": trash,
+    });
+    if let Some(path) = json_path {
+        fs::write(path, serde_json::to_string_pretty(&out).unwrap()).expect("写 JSON 失败");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -1019,9 +1496,10 @@ fn main() {
         Some("core") => cmd_core(&args),
         Some("warm-thumbs") => cmd_warm_thumbs(&args),
         Some("body-backfill") => cmd_body_backfill(&args),
+        Some("storage") => cmd_storage(&args),
         _ => {
             eprintln!(
-                "用法：perf_bench <gen|core|warm-thumbs|body-backfill> <库目录> [--items N] [--reps N] [--ingest-images N] [--reset] [--json out.json]"
+                "用法：perf_bench <gen|core|warm-thumbs|body-backfill|storage> <库目录> [--items N] [--reps N] [--ingest-images N] [--quiet-dir DIR] [--quiet-images N] [--trash-dir DIR] [--reset] [--json out.json]"
             );
             std::process::exit(2);
         }

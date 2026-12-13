@@ -51,6 +51,7 @@ impl AppView {
                 return;
             }
         }
+        crate::boot_perf::article_open_begin();
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
         self.hover_intent.reset();
         // 关键：切换期间不丢弃上一篇已加载的内容。旧 item / 正文 / 顶栏 / 底部归类栏
@@ -126,6 +127,12 @@ impl AppView {
         clip.view_mode = ReaderViewMode::Clean;
         // 文章复位不带动画：滑块直接回到「纯净阅读」，不从上一次的旧相位滑过来。
         self.presentation.reader_seg_slide.jump(0.0);
+        let body_bytes = if clip.item.as_ref().is_some_and(|i| i.kind == ItemKind::Article) {
+            clip.markdown.as_ref().map(|m| m.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        crate::boot_perf::article_open_content_ready(body_bytes);
         true
     }
 

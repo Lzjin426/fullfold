@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "_说明": [
+    "退化红线（perf-suite v2）：--check-thresholds 按当前 --mode 档位逐项体检；max = 不得超过，min = 不得低于。",
+    "required=true 的指标缺失即判失败（核心/存储指标在 --skip-scroll 下也必须跑出）；其余缺测只标「跳过」。",
+    "--compare 的警戒线由 regression_pct 给出：越小越好的指标上涨超过该比例判回归；只有 min（越大越好）的指标下跌超过该比例判回归。",
+    "数值按「机器量级 + 2~3 倍余量」设定，仅拦截断崖式退化；跨机器/换盘后先跑一次 smoke，按实测中位数收紧，不要照抄他人数值。",
+    "GUI 指标（idle_cpu_pct / memory_reclaim_ratio / article_first_open_ms）只在未加 --skip-scroll 时存在，缺测按「跳过」处理。"
+  ],
+  "regression_pct": 20,
+  "modes": {
+    "smoke": {
+      "open.warm_ms": {"max": 100, "required": true},
+      "open.first_ms": {"max": 120000, "required": true},
+      "query.中文两字 风景.p95_ms": {"max": 600, "required": true},
+      "query.中文四字 海边日落.p95_ms": {"max": 300, "required": true},
+      "ingest.article_1mb_ms": {"max": 300, "required": true},
+      "storage.index_ratio": {"max": 1.0, "required": true},
+      "storage.thumb_avg_kb": {"max": 100},
+      "storage.trash_reclaim_ratio": {"min": 0.95, "required": true},
+      "storage.trash_orphan_files": {"max": 0, "required": true},
+      "storage.thumb_cleanup_ratio": {"min": 0.95},
+      "storage.quiet_scan_cold_ms": {"max": 15000},
+      "storage.quiet_dim_per_image_us": {"max": 500},
+      "storage.search_1cn_p95_ms": {"max": 800},
+      "storage.search_2cn_p95_ms": {"max": 800},
+      "scene.warm-idle.idle_cpu_pct": {"max": 8},
+      "scene.gallery-scroll.memory_reclaim_ratio": {"min": 0.01},
+      "scene.reader-scroll.article_first_open_ms": {"max": 30000}
+    },
+    "full": {
+      "open.warm_ms": {"max": 50, "required": true},
+      "open.first_ms": {"max": 180000, "required": true},
+      "query.中文两字 风景.p95_ms": {"max": 300, "required": true},
+      "query.中文四字 海边日落.p95_ms": {"max": 150, "required": true},
+      "ingest.article_1mb_ms": {"max": 300, "required": true},
+      "storage.index_ratio": {"max": 0.9, "required": true},
+      "storage.thumb_avg_kb": {"max": 80},
+      "storage.trash_reclaim_ratio": {"min": 0.95, "required": true},
+      "storage.trash_orphan_files": {"max": 0, "required": true},
+      "storage.thumb_cleanup_ratio": {"min": 0.95},
+      "storage.quiet_scan_cold_ms": {"max": 8000},
+      "storage.quiet_dim_per_image_us": {"max": 400},
+      "storage.search_1cn_p95_ms": {"max": 500},
+      "storage.search_2cn_p95_ms": {"max": 500},
+      "scene.warm-idle.idle_cpu_pct": {"max": 5},
+      "scene.gallery-scroll.memory_reclaim_ratio": {"min": 0.01},
+      "scene.reader-scroll.article_first_open_ms": {"max": 15000}
+    }
+  }
+}
