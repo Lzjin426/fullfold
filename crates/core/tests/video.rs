@@ -86,6 +86,7 @@ fn video_clipping_saves_poster_and_metadata_without_download() {
     let item = backend.item(&outcome.id).unwrap();
     assert_eq!(item.kind, ItemKind::Video);
     assert_eq!(item.duration_ms, 12_500);
+    assert_eq!(item.expected_bytes, Some(1_000_000));
     assert_eq!(item.cover.as_deref(), Some("files/poster.png"));
     assert_eq!(item.bytes, 0);
     assert_eq!(item.sha256, "");
@@ -117,9 +118,21 @@ fn video_clipping_saves_poster_and_metadata_without_download() {
     let summary = &page.items[0];
     assert_eq!(summary.kind, ItemKind::Video);
     assert_eq!(summary.duration_ms, 12_500);
+    assert_eq!(
+        summary.expected_bytes,
+        Some(1_000_000),
+        "摘要行映射必须带出 expected_bytes"
+    );
     assert_eq!(summary.platform.as_deref(), Some("x"));
     assert!(summary.has_cover);
     assert!(!summary.video_ready);
+
+    // 搜索面板与分页共用 SUMMARY_COLUMNS，标题组命中同样带出 expected_bytes。
+    let groups = backend
+        .search_groups("测试视频", Some(ScopeFilter::Clips), 10)
+        .unwrap();
+    assert_eq!(groups.title_hits.len(), 1);
+    assert_eq!(groups.title_hits[0].expected_bytes, Some(1_000_000));
 
     let gallery_filter = Filter {
         scope: Some(ScopeFilter::Gallery),
@@ -150,6 +163,29 @@ fn video_clipping_saves_poster_and_metadata_without_download() {
     assert_eq!(page.total, 1);
     assert_eq!(page.items[0].kind, ItemKind::Video);
     assert!(!page.items[0].video_ready);
+    assert_eq!(
+        page.items[0].expected_bytes,
+        Some(1_000_000),
+        "重开库读取索引仍带出 expected_bytes"
+    );
+
+    // 删索引后从 item.json 全量重建，视频元数据回填不丢。
+    drop(backend);
+    let index = library.join(".fullfold/index.db");
+    let _ = fs::remove_file(&index);
+    let _ = fs::remove_file(index.with_extension("db-wal"));
+    let _ = fs::remove_file(index.with_extension("db-shm"));
+    let backend = Fullfold::open(&library).unwrap();
+    let page = backend
+        .query(&clips_filter, Sort::AddedDesc, 0, 10)
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].duration_ms, 12_500);
+    assert_eq!(
+        page.items[0].expected_bytes,
+        Some(1_000_000),
+        "索引重建必须从 item.json 回填 expected_bytes"
+    );
 }
 
 fn fake_tools() -> &'static VideoToolset {
