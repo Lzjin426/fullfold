@@ -29,11 +29,13 @@ pub const QUIET_ENTER_MS: f32 = 220.0;
 pub const QUIET_ENTER_SHIFT_PX: f32 = 2.0;
 
 /// Quiet 图标静态姿态：24 网格坐标。
-/// 静置=普通关闭文件夹 + 河马脸（无袋口线）；悬停=袋口线淡入下沉、整脸连同纸角冒出。
-pub const QUIET_FACE_REST_DY: f32 = 0.0;
+/// 静置=文件夹 + 河马脸 + 袋口线（口微开的 b 姿态）；悬停=袋口线随进度下沉、整脸连同纸角冒出。
+pub const QUIET_FACE_REST_DY: f32 = 2.6;
 pub const QUIET_FACE_END_DY: f32 = -6.0;
-pub const QUIET_SEAM_REST: f32 = 17.8;
+pub const QUIET_SEAM_REST: f32 = 14.9;
 pub const QUIET_SEAM_END: f32 = 19.2;
+/// 面部层裁剪线在袋口线以上的余量（袋口线本身不被裁剪）。
+pub const QUIET_SEAM_CLIP_GAP: f32 = 0.55;
 
 /// 仅 devtools：把 Quiet 仓库行的微动效冻结在指定进度，便于逐帧截图取证。
 /// 正常运行时各字段为空，渲染与交互完全走真实补间。
@@ -45,23 +47,23 @@ pub struct QuietMotionHold {
     pub enter: Option<(String, f32)>,
 }
 
-/// Quiet 图标逐帧姿态：进度 → 脸部位移 / 袋口线高度与透明度（24 网格）。
+/// Quiet 图标逐帧姿态：进度 → 脸部位移 / 袋口线位置 / 面部裁剪高度（24 网格）。
 ///
-/// 只影响图标的层内偏移与叠层透明度，不参与行布局：
+/// 只影响图标的层内偏移与裁剪高度，不参与行布局：
 /// 行高、图标占位与滚动位置在任意进度下恒定。
 pub struct QuietFaceFrame {
     pub face_dy: f32,
     pub seam_y: f32,
-    pub seam_alpha: f32,
+    pub clip_y: f32,
 }
 
 pub fn quiet_face_frame(progress: f32) -> QuietFaceFrame {
     let p = progress.clamp(0., 1.);
+    let seam_y = QUIET_SEAM_REST + (QUIET_SEAM_END - QUIET_SEAM_REST) * p;
     QuietFaceFrame {
         face_dy: QUIET_FACE_REST_DY + (QUIET_FACE_END_DY - QUIET_FACE_REST_DY) * p,
-        seam_y: QUIET_SEAM_REST + (QUIET_SEAM_END - QUIET_SEAM_REST) * p,
-        // 静置不画袋口线（普通文件夹外观）；打开过程才淡入。
-        seam_alpha: p,
+        seam_y,
+        clip_y: seam_y - QUIET_SEAM_CLIP_GAP,
     }
 }
 
@@ -388,15 +390,20 @@ mod tests {
         let rest = quiet_face_frame(0.0);
         assert!((rest.face_dy - QUIET_FACE_REST_DY).abs() < 1e-4);
         assert!((rest.seam_y - QUIET_SEAM_REST).abs() < 1e-4);
-        // 静置=普通文件夹外观：袋口线完全不可见。
-        assert_eq!(rest.seam_alpha, 0.0);
+        // 静置=口微开的 b 姿态：袋口线在图标中上部，面部从缝上露出且被缝线裁剪。
+        assert!(rest.seam_y < 16.0, "静置袋口线应在中上部可见，seam_y={}", rest.seam_y);
+        assert!((rest.clip_y - (rest.seam_y - QUIET_SEAM_CLIP_GAP)).abs() < 1e-4);
+        assert!(rest.clip_y < rest.seam_y);
+        assert!(rest.face_dy > 0.0, "静置脸在袋口下方起点之上（口微开）");
         let end = quiet_face_frame(1.0);
         assert!((end.face_dy - QUIET_FACE_END_DY).abs() < 1e-4);
         assert!((end.seam_y - QUIET_SEAM_END).abs() < 1e-4);
-        assert_eq!(end.seam_alpha, 1.0);
-        // 静置→悬停总位移 6 网格（≈25% 图标高，24px 下 ≈6px）。
+        assert!((end.clip_y - (end.seam_y - QUIET_SEAM_CLIP_GAP)).abs() < 1e-4);
+        // 袋口线在悬停中下沉，与脸升起方向相反。
+        assert!(end.seam_y > rest.seam_y);
+        // 静置→悬停总位移 8.6 网格（≈30% 图标高，24px 下 ≈8.6px）。
         let travel = QUIET_FACE_REST_DY - QUIET_FACE_END_DY;
-        assert!((travel - 6.0).abs() < 1e-4, "travel={travel}");
+        assert!((travel - 8.6).abs() < 1e-4, "travel={travel}");
         // 悬停终态：整张脸（颏约 17）明显高出袋口线。
         assert!(17.0 + QUIET_FACE_END_DY < QUIET_SEAM_END - 2.0);
         // 越界进度必须夹紧。

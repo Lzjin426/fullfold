@@ -25,10 +25,10 @@ pub(crate) const QUIET_FACE_SVG: &[u8] =
 pub(crate) const QUIET_SEAM_SVG: &[u8] =
     include_bytes!("../../../../assets/icons/quiet-seam.svg");
 
-/// Quiet 图标叠层：文件夹（底）+ 河马脸（随进度抬起）+ 袋口线与纸角（顶，随进度淡入下沉）。
+/// Quiet 图标叠层：文件夹（底）+ 面部（袋口以上裁剪）+ 袋口线与纸角（顶）。
 ///
-/// `progress` 为 0..=1 的悬停进度：只改层内偏移与叠层透明度，不改图标占位与行布局；
-/// 进度为 0 时就是一只普通文件夹 + 画在上面的河马脸（无袋口线）。
+/// `progress` 为 0..=1 的悬停进度：只改层内偏移与裁剪高度，不改图标占位与行布局；
+/// 进度为 0 时是变体 b 的静置姿态（袋口线可见、耳尖+眼在缝上）。
 pub(crate) fn quiet_icon_stack(size: f32, color: Hsla, progress: f32) -> impl IntoElement {
     let frame = crate::motion::quiet_face_frame(progress);
     let scale = size / 24.0;
@@ -56,14 +56,22 @@ pub(crate) fn quiet_icon_stack(size: f32, color: Hsla, progress: f32) -> impl In
             div()
                 .absolute()
                 .left_0()
-                .top(px(frame.face_dy * scale))
+                .top_0()
                 .w(px(size))
-                .h(px(size))
+                .h(px(frame.clip_y * scale))
+                .overflow_hidden()
                 .child(
-                    gpui_kit::component::Icon::default()
-                        .data(QUIET_FACE_SVG)
-                        .text_color(color)
-                        .size(px(size)),
+                    div()
+                        .relative()
+                        .top(px(frame.face_dy * scale))
+                        .w(px(size))
+                        .h(px(size))
+                        .child(
+                            gpui_kit::component::Icon::default()
+                                .data(QUIET_FACE_SVG)
+                                .text_color(color)
+                                .size(px(size)),
+                        ),
                 ),
         )
         .child(
@@ -73,7 +81,6 @@ pub(crate) fn quiet_icon_stack(size: f32, color: Hsla, progress: f32) -> impl In
                 .top(px(seam_offset))
                 .w(px(size))
                 .h(px(size))
-                .opacity(frame.seam_alpha)
                 .child(
                     gpui_kit::component::Icon::default()
                         .data(QUIET_SEAM_SVG)
