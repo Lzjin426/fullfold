@@ -31,10 +31,23 @@ pub(crate) struct QuietState {
     pub(crate) epoch: u64,
     /// Quiet 布局键：(视图模式, 列数, 世代, tile 宽度×2)。
     pub(crate) layout_key: (u8, usize, u64, u32),
+    /// 瀑布流卡片矩形（与主图库同一套 masonry）。
+    pub(crate) masonry: Rc<Vec<ui::quiet_gallery_view::QuietCardPos>>,
+    /// 瀑布流物理分带（虚拟列表的行）。
+    pub(crate) bands: Rc<Vec<Vec<ui::quiet_gallery_view::QuietCardPos>>>,
     pub(crate) rows: Rc<Vec<ui::quiet_gallery_view::QuietFlatRow>>,
     pub(crate) sizes: Rc<Vec<Size<Pixels>>>,
     pub(crate) scroll: VirtualListScrollHandle,
     pub(crate) thumbs: ui::quiet_gallery_view::QuietThumbCache,
+    /// 选中图片（rel，越界或扫描刷新后自动收敛）。
+    pub(crate) selection: Vec<String>,
+    /// Shift 连选锚点（rel）。
+    pub(crate) anchor_rel: Option<String>,
+    /// 当前悬停的平铺下标（空格快看的第二优先目标）。
+    pub(crate) hovered: Option<usize>,
+    /// 框选状态（与主图库同一套坐标语义）。
+    pub(crate) marquee: Option<MarqueeState>,
+    pub(crate) marquee_anchor: Option<(Point<Pixels>, Vec<String>)>,
 }
 
 impl QuietState {
@@ -51,5 +64,33 @@ impl QuietState {
         self.owners.clear();
         self.repo_counts.clear();
         self.cancel_auto = false;
+        self.selection.clear();
+        self.anchor_rel = None;
+        self.hovered = None;
+        self.marquee = None;
+        self.marquee_anchor = None;
+    }
+
+    /// 选中集合里第一张的平铺下标（用于空格 / 回车目标）。
+    pub(crate) fn selected_flat_index(&self) -> Option<usize> {
+        let rel = self.selection.first()?;
+        self.flat.iter().position(|image| &image.rel == rel)
+    }
+
+    /// 扫描刷新后收敛选区：不存在的 rel 直接移除，避免信息栏停在旧图上。
+    pub(crate) fn clamp_selection(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let alive: std::collections::HashSet<&str> =
+            self.flat.iter().map(|image| image.rel.as_str()).collect();
+        self.selection.retain(|rel| alive.contains(rel.as_str()));
+        if self
+            .anchor_rel
+            .as_deref()
+            .is_some_and(|rel| !alive.contains(rel))
+        {
+            self.anchor_rel = None;
+        }
     }
 }

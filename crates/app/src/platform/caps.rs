@@ -54,18 +54,18 @@ impl PlatformCaps {
                 "在资源管理器中显示"
             },
             quiet_cli_missing_help: if is_windows {
-                "未检测到 quiet 命令。请确认已安装 Quiet 桌面版，且命令行已加入系统 PATH，然后重新检测。"
+                "未找到 Quiet 连接组件。请先安装 Quiet 桌面版；装好后点「重新检测」，也可以直接手动选择 quiet 程序。"
             } else if is_macos {
-                "未检测到 quiet 命令。请在 Quiet「设置 → Agent」中安装命令行工具，然后重新检测。"
+                "未找到 Quiet 连接组件。请在 Quiet 的「设置 → Agent」里安装连接组件，然后点「重新检测」。"
             } else {
-                "未检测到 quiet 命令。请安装 Quiet CLI 并确保它在 PATH 中，然后重新检测。"
+                "未找到 Quiet 连接组件。请先安装 Quiet，然后在弹窗里手动选择 quiet 程序。"
             },
             quiet_cli_missing_hint: if is_windows {
-                "未检测到 quiet 命令。请确认已安装 Quiet 桌面版，并在 Quiet 设置里安装命令行工具后点「重新检测」。"
+                "未找到 Quiet 连接组件。请先安装 Quiet 桌面版；也可以在弹窗里手动选择 quiet 程序。"
             } else if is_macos {
-                "未检测到 quiet 命令。请在 Quiet「设置 → Agent」中安装命令行工具后点「重新检测」。"
+                "未找到 Quiet 连接组件。请在 Quiet 的「设置 → Agent」里安装后点「重新检测」。"
             } else {
-                "未检测到 quiet 命令。请安装 Quiet CLI 并确保它在 PATH 中，然后点「重新检测」。"
+                "未找到 Quiet 连接组件。请先安装 Quiet，也可以在弹窗里手动选择 quiet 程序。"
             },
         }
     }

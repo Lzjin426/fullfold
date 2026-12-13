@@ -180,13 +180,13 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                 app.import_quiet_image(image.abs_path(&root), folder, cx);
                 acted = true;
             }
-            // Quiet 图库：打开第一张图片的灯箱。
+            // Quiet 图库：打开第一张图片的正式详情页（与双击同一条路径）。
             "quiet_open" => {
-                if let Some(image) = first_quiet_image(app) {
-                    app.open_quiet_image_preview(&image);
-                    acted = true;
-                } else {
+                if app.quiet.flat.is_empty() {
                     app.devtools_hub.action_error = Some("no-quiet-images".to_string());
+                } else {
+                    app.open_quiet_detail(0, cx);
+                    acted = true;
                 }
             }
             // Quiet 图库：重新扫描（与页头刷新按钮同一路径）。
@@ -197,33 +197,8 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                 acted = true;
             }
             "quiet_close_preview" => {
-                if app.modal.image_preview.is_some() {
-                    app.close_image_preview();
-                    // 真实键盘/点击会持续出帧，tick 能收尾；后台命令没有帧源，
-                    // 淡出时长后异步强制收尾，保证 E2E 状态可观测。
-                    let task = cx.spawn(async move |this, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(
-                                crate::OVERLAY_OUT_MS as u64 + 120,
-                            ))
-                            .await;
-                        let _ = this.update(cx, |app, cx| {
-                            let closing = app
-                                .modal.image_preview
-                                .as_ref()
-                                .map(|preview| preview.closing)
-                                .unwrap_or(false);
-                            if closing {
-                                app.modal.image_preview = None;
-                                #[cfg(feature = "devtools")]
-                                {
-                                    app.dev_dirty = true;
-                                }
-                                cx.notify();
-                            }
-                        });
-                    });
-                    task.detach();
+                if app.modal.overlay.is_some() {
+                    app.close_preview();
                     acted = true;
                 }
             }

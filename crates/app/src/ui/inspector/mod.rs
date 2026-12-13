@@ -114,6 +114,7 @@ fn open_url_in_browser(url: &str) {
 
 mod widgets;
 mod panel;
+mod quiet;
 mod sections;
 mod actions;
 

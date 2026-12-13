@@ -22,6 +22,8 @@ pub mod dev_samples;
 #[cfg(not(target_family = "wasm"))]
 pub mod quiet_gallery;
 #[cfg(not(target_family = "wasm"))]
+pub mod quiet_image_size;
+#[cfg(not(target_family = "wasm"))]
 pub mod version;
 #[cfg(not(target_family = "wasm"))]
 pub mod video;

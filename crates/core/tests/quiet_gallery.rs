@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use fullfold_core::quiet_gallery::scan;
+use fullfold_core::quiet_image_size::image_size;
 
 fn temp_base(tag: &str) -> PathBuf {
     let base = std::env::temp_dir().join(format!(
@@ -165,5 +166,138 @@ fn scale_probe_5000_assets() {
     );
     assert_eq!(first.gallery.total_images, 5000);
     assert_eq!(second.stats.docs_parsed, 0, "热扫描应全部命中增量缓存");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn image_size_reads_common_headers_without_full_decode() {
+    let base = temp_base("sizes");
+    let file = |name: &str| base.join(name);
+
+    // PNG / JPEG / GIF / BMP：由 image 写出真实文件，再只读头部解析。
+    let png = file("a.png");
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        40,
+        30,
+        image::Rgba([1, 2, 3, 255]),
+    ))
+    .save_with_format(&png, image::ImageFormat::Png)
+    .unwrap();
+    assert_eq!(image_size(&png), Some((40, 30)));
+
+    let jpg = file("b.jpg");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(64, 48, image::Rgb([9, 9, 9])))
+        .save_with_format(&jpg, image::ImageFormat::Jpeg)
+        .unwrap();
+    assert_eq!(image_size(&jpg), Some((64, 48)));
+
+    let gif = file("c.gif");
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        20,
+        10,
+        image::Rgba([5, 6, 7, 255]),
+    ))
+    .save_with_format(&gif, image::ImageFormat::Gif)
+    .unwrap();
+    assert_eq!(image_size(&gif), Some((20, 10)));
+
+    let bmp = file("d.bmp");
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(30, 20, image::Rgb([3, 4, 5])))
+        .save_with_format(&bmp, image::ImageFormat::Bmp)
+        .unwrap();
+    assert_eq!(image_size(&bmp), Some((30, 20)));
+
+    // SVG：width/height 优先，只有 viewBox 时按 viewBox 兜底。
+    let svg = file("e.svg");
+    std::fs::write(
+        &svg,
+        br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect/></svg>"#,
+    )
+    .unwrap();
+    assert_eq!(image_size(&svg), Some((320, 180)));
+    let view_svg = file("f.svg");
+    std::fs::write(
+        &view_svg,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 32"></svg>"#,
+    )
+    .unwrap();
+    assert_eq!(image_size(&view_svg), Some((64, 32)));
+
+    // WebP：手写 VP8X 头（flags + 24 位宽-1 + 24 位高-1）。
+    let webp = file("g.webp");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(22u32).to_le_bytes());
+    bytes.extend_from_slice(b"WEBPVP8X");
+    bytes.extend_from_slice(&10u32.to_le_bytes());
+    bytes.extend_from_slice(&[0, 0, 0, 0]);
+    bytes.extend_from_slice(&(255u32.to_le_bytes()[..3])); // 宽 256
+    bytes.extend_from_slice(&(127u32.to_le_bytes()[..3])); // 高 128
+    std::fs::write(&webp, bytes).unwrap();
+    assert_eq!(image_size(&webp), Some((256, 128)));
+
+    // 坏文件 / 非图片：绝不 panic，返回 None。
+    let junk = file("h.png");
+    std::fs::write(&junk, b"not an image at all").unwrap();
+    assert_eq!(image_size(&junk), None);
+    assert_eq!(image_size(&base.join("missing.png")), None);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn windows_verbatim_prefix_is_stripped_for_paths_and_text() {
+    assert_eq!(
+        fullfold_core::quiet_gallery::strip_verbatim_text(r"\\?\C:\notes\Quiet\doc"),
+        r"C:\notes\Quiet\doc"
+    );
+    assert_eq!(
+        fullfold_core::quiet_gallery::strip_verbatim_text(r"\\?\UNC\server\share\lib"),
+        r"\\server\share\lib"
+    );
+    let plain = std::path::Path::new("/tmp/quiet");
+    assert_eq!(
+        fullfold_core::quiet_gallery::strip_verbatim_path(plain),
+        plain.to_path_buf()
+    );
+    // abs_path 用清理后的根拼路径：资源管理器定位与绝对路径引用都不再带 `\\?\`。
+    let image = fullfold_core::quiet_gallery::QuietImage {
+        rel: ".assets/a.png".into(),
+        name: "a.png".into(),
+        mtime: 0,
+        size: 1,
+        width: 1,
+        height: 1,
+    };
+    let abs = image.abs_path(std::path::Path::new(r"\\?\C:\notes\Quiet"));
+    assert!(!abs.to_string_lossy().contains(r"\\?\"), "{abs:?}");
+}
+
+#[test]
+fn scan_carries_real_pixel_sizes_for_layout() {
+    let base = temp_base("dims");
+    let root = base.join("quiet-lib");
+    let png = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        120,
+        80,
+        image::Rgba([2, 2, 2, 255]),
+    ));
+    std::fs::create_dir_all(root.join(".assets")).unwrap();
+    png.save_with_format(root.join(".assets/wide.png"), image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(root.join(".assets/broken.png"), b"broken").unwrap();
+    std::fs::write(
+        root.join("doc.xml"),
+        br#"<doc><img src=".assets/wide.png"/><img src=".assets/broken.png"/></doc>"#,
+    )
+    .unwrap();
+    let result = scan(&root, None).unwrap();
+    let images = &result.gallery.groups[0].images;
+    let wide = images.iter().find(|i| i.name == "wide.png").unwrap();
+    assert_eq!((wide.width, wide.height), (120, 80));
+    assert!((wide.aspect() - 1.5).abs() < 1e-4);
+    let broken = images.iter().find(|i| i.name == "broken.png").unwrap();
+    assert_eq!((broken.width, broken.height), (0, 0));
+    assert_eq!(broken.aspect(), 1.0, "读不到尺寸按正方形兜底");
     let _ = std::fs::remove_dir_all(&base);
 }

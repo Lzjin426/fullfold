@@ -204,6 +204,17 @@ impl AppView {
         let p = self.palette;
         // Quiet 图库是图像空间里的只读特殊视图，不来自图库条目列表。
         if self.quiet_gallery_active() {
+            // Quiet 图片双击进入的详情与主图库共用同一个内嵌详情工作区。
+            if self.preview_source() == PreviewSource::Quiet
+                && self
+                    .modal
+                    .overlay
+                    .as_ref()
+                    .map(|ov| ov.mode == crate::PreviewMode::Detail)
+                    .unwrap_or(false)
+            {
+                return self.render_detail_view(window, cx);
+            }
             return self.render_quiet_gallery(window, cx);
         }
         // 图库详情只替换中间工作区；左侧栏/右侧检查器由根层保持原样。

@@ -11,7 +11,6 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::FolderAdd => "folder-add",
         ContextMenuKind::QuietRepo { .. } => "quiet-repo",
         ContextMenuKind::QuietImage { .. } => "quiet-image",
-        ContextMenuKind::QuietPreview { .. } => "quiet-preview",
     }
 }
 
@@ -90,17 +89,22 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
         );
         obj.insert(
             "preview".into(),
-            match &app.modal.image_preview {
-                Some(st) if matches!(st.anchor, crate::ImagePreviewAnchor::QuietGallery) => {
-                    serde_json::json!({
-                        "open": true,
-                        "index": st.quiet_index,
-                        "total": app.quiet.flat.len(),
-                        "info_open": st.info_open,
-                        "path": st.path.display().to_string(),
-                    })
-                }
-                _ => serde_json::json!({"open": false}),
+            match app
+                .modal
+                .overlay
+                .as_ref()
+                .filter(|ov| ov.source == crate::PreviewSource::Quiet)
+            {
+                Some(ov) => serde_json::json!({
+                    "open": true,
+                    "index": ov.index,
+                    "total": app.quiet.flat.len(),
+                    "mode": match ov.mode {
+                        crate::PreviewMode::Detail => "detail",
+                        crate::PreviewMode::QuickLook => "quicklook",
+                    },
+                }),
+                None => serde_json::json!({"open": false}),
             },
         );
     }
@@ -235,7 +239,6 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "path": p.path.display().to_string(),
             "anchor": match &p.anchor {
                 crate::ImagePreviewAnchor::Reader { .. } => "reader",
-                crate::ImagePreviewAnchor::QuietGallery => "quiet-gallery",
             },
         })),
         "quiet_gallery": quiet_gallery_json(app),

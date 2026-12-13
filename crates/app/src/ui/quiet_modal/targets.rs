@@ -164,7 +164,7 @@ impl AppView {
                                             .text_size(px(12.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(p.text)
-                                            .child("未检测到 Quiet 命令行"),
+                                            .child("未找到 Quiet 连接组件"),
                                     )
                                     .child(
                                         div()
@@ -179,6 +179,35 @@ impl AppView {
                         h_flex()
                             .justify_end()
                             .gap(px(8.))
+                            .child({
+                                let pick_h = self.hover_value("qd:pick-bin");
+                                quiet_button(&p, "qd:pick-bin", "手动选择 quiet 程序", false, pick_h)
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("qd:pick-bin", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|_this, _: &ClickEvent, _, cx| {
+                                        cx.spawn(async move |this, cx| {
+                                            let Some(path) = crate::pick::quiet_bin().await else {
+                                                return;
+                                            };
+                                            let _ = crate::quiet_cli::save_quiet_bin(&path);
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.quiet_bin_cache = Some(Some(path.clone()));
+                                                if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                                    q.cli_bin = Some(path);
+                                                    q.loading_libs = true;
+                                                    q.error = None;
+                                                    q.libraries.clear();
+                                                    q.folders.clear();
+                                                }
+                                                this.bg.send(Job::QuietLoadLibraries);
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    }))
+                            })
                             .child(
                                 quiet_button(&p, "qd:retry", "重新检测", false, retry_h)
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -233,7 +262,7 @@ impl AppView {
         let selected_available = selected_meta.map(|l| l.available).unwrap_or(true);
         let lib_hover = self.hover_value("qd:lib-select");
         let lib_label = if loading_libs {
-            "正在连接 Quiet 命令行…".to_string()
+            "正在连接 Quiet…".to_string()
         } else if selected_lib.is_empty() {
             "选择 Quiet 库".to_string()
         } else {
@@ -332,7 +361,7 @@ impl AppView {
                         div()
                             .text_size(px(12.))
                             .text_color(p.text_tertiary)
-                            .child("正在连接 Quiet 命令行…"),
+                            .child("正在连接 Quiet…"),
                     ),
             );
             return Some(section);

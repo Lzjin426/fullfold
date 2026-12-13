@@ -168,12 +168,10 @@ impl AppView {
         }
     }
 
-    /// 某个库是否已加入侧栏（按 id 或同名判定，与去重规则一致）。
+    /// 某个库是否已加入侧栏（只按路径 id 判定：同名不同路径允许同时挂载）。
     fn quiet_repo_imported(&self, lib: &QuietLibrary) -> bool {
         let id = quiet_repo_id(&lib.path);
-        self.quiet.repos
-            .iter()
-            .any(|repo| repo.id == id || repo.name == lib.name)
+        self.quiet.repos.iter().any(|repo| repo.id == id)
     }
 
     pub fn render_quiet_repo_picker(
@@ -397,7 +395,7 @@ impl AppView {
                     .min_w(px(0.))
                     .text_size(px(11.))
                     .text_color(p.text_tertiary)
-                    .child("只读访问：不写入 Quiet 库，图片取自 .assets 原图。"),
+                    .child("只读访问：不写入 Quiet 库，图片取自文档引用的原图。"),
             )
             .child(
                 div()

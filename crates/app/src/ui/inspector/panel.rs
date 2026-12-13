@@ -7,6 +7,11 @@ impl AppView {
         let p = self.palette;
         let width = self.chrome.inspector_spring.value.max(0.0);
 
+        // Quiet 只读仓库：信息栏走专用的图片元信息面板（导入 / 定位到文件管理器）。
+        if self.quiet_gallery_active() {
+            return self.render_quiet_inspector(window, cx);
+        }
+
         let _ = window;
         // 图库与剪藏统一：右侧正常分栏（弹性宽度动画），不是悬浮遮挡层。
         let mut outer = v_flex()

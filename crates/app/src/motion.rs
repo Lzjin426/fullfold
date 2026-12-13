@@ -29,14 +29,10 @@ pub const QUIET_ENTER_MS: f32 = 220.0;
 /// 仓库行首次导入入场的位移量（px）。
 pub const QUIET_ENTER_SHIFT_PX: f32 = 2.0;
 
-/// Quiet 图标静态姿态：24 网格坐标。
-/// 静置=文件夹 + 河马脸 + 袋口线（口微开的 b 姿态）；悬停=袋口线随进度下沉、整脸连同纸角冒出。
-pub const QUIET_FACE_REST_DY: f32 = 2.6;
-pub const QUIET_FACE_END_DY: f32 = -6.0;
-pub const QUIET_SEAM_REST: f32 = 14.9;
-pub const QUIET_SEAM_END: f32 = 19.2;
-/// 面部层裁剪线在袋口线以上的余量（袋口线本身不被裁剪）。
-pub const QUIET_SEAM_CLIP_GAP: f32 = 0.55;
+/// Quiet 图标静置姿态：轻轻歪头 -11°（24 网格坐标）。
+/// 静置/悬停/选中只改这一枚角度，不参与行布局。
+pub const QUIET_HIPPO_REST_DEG: f32 = -11.0;
+pub const QUIET_HIPPO_UPRIGHT_DEG: f32 = 0.0;
 
 /// 仅 devtools：把 Quiet 仓库行的微动效冻结在指定进度，便于逐帧截图取证。
 /// 正常运行时各字段为空，渲染与交互完全走真实补间。
@@ -48,24 +44,22 @@ pub struct QuietMotionHold {
     pub enter: Option<(String, f32)>,
 }
 
-/// Quiet 图标逐帧姿态：进度 → 脸部位移 / 袋口线位置 / 面部裁剪高度（24 网格）。
+/// Quiet 河马图标的转正角度（弧度）：进度 0 = 歪头静置，1 = 正面朝屏。
 ///
-/// 只影响图标的层内偏移与裁剪高度，不参与行布局：
-/// 行高、图标占位与滚动位置在任意进度下恒定。
-pub struct QuietFaceFrame {
-    pub face_dy: f32,
-    pub seam_y: f32,
-    pub clip_y: f32,
+/// 用轻微回弹的缓动（约 4% 过冲）让转正有灵气，又不会来回摆动。
+pub fn quiet_hippo_angle(progress: f32) -> f32 {
+    let p = progress.clamp(0.0, 1.0);
+    let eased = ease_out_back(p);
+    let deg = QUIET_HIPPO_REST_DEG + (QUIET_HIPPO_UPRIGHT_DEG - QUIET_HIPPO_REST_DEG) * eased;
+    deg.to_radians()
 }
 
-pub fn quiet_face_frame(progress: f32) -> QuietFaceFrame {
-    let p = progress.clamp(0., 1.);
-    let seam_y = QUIET_SEAM_REST + (QUIET_SEAM_END - QUIET_SEAM_REST) * p;
-    QuietFaceFrame {
-        face_dy: QUIET_FACE_REST_DY + (QUIET_FACE_END_DY - QUIET_FACE_REST_DY) * p,
-        seam_y,
-        clip_y: seam_y - QUIET_SEAM_CLIP_GAP,
-    }
+/// 轻微回弹的 ease-out；t=1 精确落位，过冲约 4%。
+fn ease_out_back(t: f32) -> f32 {
+    const C1: f32 = 1.2;
+    let c3 = C1 + 1.0;
+    let u = t - 1.0;
+    1.0 + c3 * u * u * u + C1 * u * u
 }
 
 /// 首次导入入场的帧映射：进度 → (行下移 px, 整行透明度)。
@@ -384,34 +378,24 @@ mod tests {
     }
 
     #[test]
-    fn quiet_motion_duration_and_frames_stay_in_spec() {
-        // 契约：悬停微动效 160–220ms ease-out；冒头幅度约图标高的 25–30%。
+    fn quiet_motion_duration_and_hippo_angle_stay_in_spec() {
+        // 契约：悬停微动效 160–220ms ease-out；静置歪头 -10°~-12°，悬停/选中转正到 0°。
         assert!((160.0..=220.0).contains(&QUIET_HOVER_MS));
         assert!((200.0..=260.0).contains(&QUIET_ENTER_MS));
-        let rest = quiet_face_frame(0.0);
-        assert!((rest.face_dy - QUIET_FACE_REST_DY).abs() < 1e-4);
-        assert!((rest.seam_y - QUIET_SEAM_REST).abs() < 1e-4);
-        // 静置=口微开的 b 姿态：袋口线在图标中上部，面部从缝上露出且被缝线裁剪。
-        assert!(rest.seam_y < 16.0, "静置袋口线应在中上部可见，seam_y={}", rest.seam_y);
-        assert!((rest.clip_y - (rest.seam_y - QUIET_SEAM_CLIP_GAP)).abs() < 1e-4);
-        assert!(rest.clip_y < rest.seam_y);
-        assert!(rest.face_dy > 0.0, "静置脸在袋口下方起点之上（口微开）");
-        let end = quiet_face_frame(1.0);
-        assert!((end.face_dy - QUIET_FACE_END_DY).abs() < 1e-4);
-        assert!((end.seam_y - QUIET_SEAM_END).abs() < 1e-4);
-        assert!((end.clip_y - (end.seam_y - QUIET_SEAM_CLIP_GAP)).abs() < 1e-4);
-        // 袋口线在悬停中下沉，与脸升起方向相反。
-        assert!(end.seam_y > rest.seam_y);
-        // 静置→悬停总位移 8.6 网格（≈30% 图标高，24px 下 ≈8.6px）。
-        let travel = QUIET_FACE_REST_DY - QUIET_FACE_END_DY;
-        assert!((travel - 8.6).abs() < 1e-4, "travel={travel}");
-        // 悬停终态：整张脸（颏约 17）明显高出袋口线。
-        assert!(17.0 + QUIET_FACE_END_DY < QUIET_SEAM_END - 2.0);
+        assert!((-12.0..=-10.0).contains(&QUIET_HIPPO_REST_DEG));
+        let rest = quiet_hippo_angle(0.0).to_degrees();
+        let upright = quiet_hippo_angle(1.0).to_degrees();
+        assert!((rest - QUIET_HIPPO_REST_DEG).abs() < 1e-3, "rest={rest}");
+        assert!(upright.abs() < 1e-3, "upright={upright}");
+        // 中途必须朝正面走，而不是反向或跳变；最终精确落位。
+        let mid = quiet_hippo_angle(0.5).to_degrees();
+        assert!(mid > rest && mid < 1.0, "mid={mid}");
+        assert!(quiet_hippo_angle(0.9).abs() < 1.5, "接近落位");
         // 越界进度必须夹紧。
-        let clamp_hi = quiet_face_frame(2.0);
-        assert!((clamp_hi.face_dy - QUIET_FACE_END_DY).abs() < 1e-4);
-        let clamp_lo = quiet_face_frame(-1.0);
-        assert!((clamp_lo.face_dy - QUIET_FACE_REST_DY).abs() < 1e-4);
+        assert!((quiet_hippo_angle(2.0).to_degrees()).abs() < 1e-3);
+        assert!(
+            (quiet_hippo_angle(-1.0).to_degrees() - QUIET_HIPPO_REST_DEG).abs() < 1e-3
+        );
         let (dy0, op0) = quiet_enter_frame(0.0);
         assert_eq!((dy0, op0), (QUIET_ENTER_SHIFT_PX, 0.0));
         let (dy1, op1) = quiet_enter_frame(1.0);

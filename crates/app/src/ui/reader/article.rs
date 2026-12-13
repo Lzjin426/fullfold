@@ -271,44 +271,89 @@ impl AppView {
                             })),
                         ),
                 );
-            } else if pending > 0 {
-                let retry_id = item.id.clone();
-                let retry_h = self.hover_value("rp:quiet-retry");
+            } else {
+                // 正常关联：常驻一条轻量同步状态条，随时可「立即同步」，
+                // 不再让用户等下一次启动（也去掉「下次启动会自动存档」的无奈文案）。
+                let sync_id = item.id.clone();
+                let versions_id = item.id.clone();
+                let sync_h = self.hover_value("rp:quiet-sync");
+                let versions_h = self.hover_value("rp:quiet-versions");
+                let since = if doc.last_synced_at > 0 {
+                    format!(
+                        "上次同步 {}",
+                        crate::ui::quiet_versions_modal::fmt_stamp(doc.last_synced_at)
+                    )
+                } else {
+                    "尚未存档版本".to_string()
+                };
+                let label = if pending > 0 {
+                    format!("{pending} 条批注待同步 · {since}")
+                } else {
+                    format!("Quiet 已关联 · {since}")
+                };
+                let color = if pending > 0 { amber } else { p.text_tertiary };
                 head_box = head_box.child(
                     h_flex()
                         .mt(px(4.))
                         .px(px(10.))
                         .py(px(4.))
                         .rounded(px(8.))
-                        .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
-                        .gap(px(4.))
+                        .bg(if pending > 0 {
+                            alpha_mul(rgb(0xF59E0B).into(), 0.12)
+                        } else {
+                            p.subtle
+                        })
+                        .gap(px(6.))
                         .items_center()
                         .child(
                             div()
                                 .text_size(px(11.5))
-                                .text_color(amber)
-                                .child(format!("{pending} 条批注待推送到 Quiet")),
+                                .text_color(color)
+                                .child(label),
                         )
                         .child(
-                            text_button(&p, "rp:quiet-retry", TextButtonKind::Secondary, retry_h)
+                            text_button(&p, "rp:quiet-sync", TextButtonKind::Secondary, sync_h)
                                 .h(px(22.))
                                 .px(px(8.))
                                 .cursor_pointer()
-                                .child("立即重试")
+                                .child("立即同步")
                                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                     this.set_hover_target(
-                                        "rp:quiet-retry",
+                                        "rp:quiet-sync",
                                         if *h { 1. } else { 0. },
                                     );
                                     cx.notify();
                                 }))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.bg.send(Job::QuietPushNotes {
-                                        id: retry_id.clone(),
-                                        enqueue: Vec::new(),
+                                    this.bg.send(Job::QuietSyncDoc {
+                                        id: sync_id.clone(),
                                     });
+                                    this.show_notice("正在与 Quiet 同步…".into());
                                     cx.notify();
                                 })),
+                        )
+                        .child(
+                            text_button(
+                                &p,
+                                "rp:quiet-versions",
+                                TextButtonKind::Secondary,
+                                versions_h,
+                            )
+                            .h(px(22.))
+                            .px(px(8.))
+                            .cursor_pointer()
+                            .child("版本历史")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "rp:quiet-versions",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_quiet_versions(versions_id.clone(), cx);
+                                cx.notify();
+                            })),
                         ),
                 );
             }

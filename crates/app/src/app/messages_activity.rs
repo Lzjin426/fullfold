@@ -106,7 +106,7 @@ impl AppView {
             }
             Msg::QuietScanDone { error } => {
                 self.quiet_integration.quiet_cli_missing =
-                    error.as_deref().is_some_and(|e| e.contains("未检测到 quiet"));
+                    error.as_deref().is_some_and(|e| e.contains("未找到 Quiet 连接组件"));
                 if self.quiet_integration.quiet_scan_versions > 0 {
                     self.show_notice(format!(
                         "已从 Quiet 同步 {} 个新版本",
@@ -118,14 +118,36 @@ impl AppView {
             Msg::QuietNotesPushed {
                 id,
                 pushed,
+                pending,
+                error,
                 item,
-                ..
             } => {
                 if let Some(item) = item {
                     self.apply_quiet_doc(&id, item.quiet_doc.clone());
                 }
-                if pushed > 0 {
-                    self.show_notice(format!("已推送 {pushed} 条批注到 Quiet"));
+                match error {
+                    Some(err) => {
+                        // 批注没推上不能静默：明确告诉用户原因，并保留待推队列。
+                        let detail = if pending > 0 {
+                            format!("{err}（{pending} 条批注已保存，下次可重试）")
+                        } else {
+                            err
+                        };
+                        self.notify_important(
+                            "quiet-push-notes",
+                            "批注推送失败",
+                            detail,
+                            true,
+                            Some(crate::ui::notifications::NoticeAction::OpenConnections),
+                        );
+                    }
+                    None if pushed > 0 => {
+                        self.show_notice(format!("已同步 {pushed} 条批注到 Quiet"));
+                    }
+                    None if pending > 0 => {
+                        self.show_notice(format!("还有 {pending} 条批注待同步"));
+                    }
+                    None => {}
                 }
             }
             Msg::QuietUnlinked { id, result } => match result {
@@ -139,6 +161,51 @@ impl AppView {
             Msg::QuietVersions { id, result } => self.handle_quiet_versions(id, result),
             Msg::QuietVersionContent { id, file, result } => {
                 self.handle_quiet_version_content(id, file, result);
+            }
+            Msg::QuietVersionRestored { id, result } => match result {
+                Ok(_) => {
+                    self.show_notice("已用该版本恢复 Quiet 正文".to_string());
+                    if self
+                        .quiet_integration
+                        .quiet_versions
+                        .as_ref()
+                        .is_some_and(|dlg| dlg.id == id)
+                    {
+                        self.bg.send(Job::QuietVersions(id));
+                    }
+                }
+                Err(e) => {
+                    if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
+                        dlg.restoring = false;
+                    }
+                    self.notify_important(
+                        "quiet-version-restore",
+                        "恢复正文失败",
+                        e,
+                        true,
+                        Some(crate::ui::notifications::NoticeAction::OpenConnections),
+                    );
+                }
+            },
+            Msg::QuietDocsFound { result } => {
+                self.handle_quiet_docs_found(result);
+                cx.notify();
+            }
+            Msg::QuietDocLinked { id, result } => {
+                self.handle_quiet_doc_linked(id, result);
+                cx.notify();
+            }
+            Msg::QuietImportProgress {
+                done,
+                total,
+                title,
+            } => {
+                if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+                    q.export_done = done;
+                    q.export_total = total;
+                    q.export_current = title;
+                }
+                cx.notify();
             }
             Msg::CaptureSaved {
                 accepted,

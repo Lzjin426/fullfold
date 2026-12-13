@@ -38,13 +38,15 @@ pub fn quiet_import(
     library_root: Option<&std::path::Path>,
     cli_library: Option<&std::path::Path>,
     relink: bool,
+    progress: &mut dyn FnMut(usize, usize, &str),
 ) -> std::result::Result<String, String> {
     let multi = ids.len() > 1;
+    let total = ids.len();
     let mut failed: Vec<(String, String)> = Vec::new();
     let mut ok = 0usize;
     let mut skipped_linked = 0usize;
     let mut last_ok: Option<String> = None;
-    for id in ids {
+    for (ix, id) in ids.iter().enumerate() {
         let item = match backend.item(id) {
             Ok(item) => item,
             Err(e) => {
@@ -52,6 +54,7 @@ pub fn quiet_import(
                 continue;
             }
         };
+        progress(ix + 1, total, &item.title);
         // 已关联 Quiet 的文章不重复建文档：打开/解除关联走详情入口。
         // 失联后的「重新关联」是例外：按用户意图新建文档并覆盖旧指针。
         if item.kind == ItemKind::Article && item.quiet_doc.is_some() && !relink {
@@ -158,7 +161,7 @@ pub fn quiet_import(
                     .map(|root| root.to_string_lossy().to_string())
                     .unwrap_or_default(),
                 path: doc.clone(),
-                last_rev: rev,
+                last_rev: rev.clone(),
                 last_synced_at: now_unix_ms(),
                 synced_note_ids,
                 pending: Vec::new(),
@@ -214,6 +217,13 @@ pub fn quiet_import(
                         ok = ok.saturating_sub(1);
                         continue;
                     }
+                }
+            }
+            // P0：批注落进 Quiet 会推进文档 rev。导出时先写的 last_rev 已经是旧值，
+            // 不重新读取就会让下次启动扫描 100% 误判「Quiet 被改过」并生成假快照。
+            if let Ok(info) = quiet_cli::info(bin, cli_library, &doc) {
+                if info.rev != rev {
+                    let _ = backend.quiet_note_result(id, &[], Vec::new(), Some(info.rev));
                 }
             }
         }
@@ -664,5 +674,5 @@ fn now_unix_ms() -> i64 {
 
 mod notes;
 pub(crate) use notes::quiet_doc_cli_args;
-pub(super) use notes::{quiet_push_notes, quiet_sync_scan};
+pub(super) use notes::{quiet_push_notes, quiet_restore_version, quiet_sync_doc, quiet_sync_scan};
 pub use notes::{quiet_push_notes_with_bin, quiet_sync_scan_collect_for_test};

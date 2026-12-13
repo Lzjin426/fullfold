@@ -1,5 +1,6 @@
 //! Main-window preview coordination.
 
+use crate::palette::hex_to_hsla;
 use crate::*;
 
 impl AppView {
@@ -59,6 +60,15 @@ impl AppView {
 
     /// 灯箱当前展示的图片资源路径；动图永远走静态缩略图。
     pub(crate) fn preview_image_path(&mut self, idx: usize) -> Option<PathBuf> {
+        if self
+            .modal
+            .overlay
+            .as_ref()
+            .map(|ov| ov.source == PreviewSource::Quiet)
+            .unwrap_or(false)
+        {
+            return None;
+        }
         let (id, ext) = {
             let item = self.collection.items.get(idx)?;
             (item.id.clone(), item.ext.clone())
@@ -75,6 +85,15 @@ impl AppView {
     /// QuickLook/Detail 共用的原图加载入口：动图走 1024 静态首帧，静态图优先原图。
     /// 失败会落到 `Missing`，示范库直接 `Placeholder`，不会每帧重发后台任务。
     pub(crate) fn preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
+        if self
+            .modal
+            .overlay
+            .as_ref()
+            .map(|ov| ov.source == PreviewSource::Quiet)
+            .unwrap_or(false)
+        {
+            return self.quiet_preview_asset_state(idx);
+        }
         let Some((id, ext)) = self.collection.items.get(idx).map(|item| (item.id.clone(), item.ext.clone()))
         else {
             return PreviewAssetState::Placeholder;
@@ -158,9 +177,252 @@ impl AppView {
         }
     }
 
+    /// Quiet 图片预览资源：静态格式直接用原图，动图与 GPUI 不一定能解码的格式用静态缩略图。
+    pub(crate) fn quiet_preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
+        let Some(image) = self.quiet.flat.get(idx).cloned() else {
+            return PreviewAssetState::Placeholder;
+        };
+        let Some(root) = self.quiet.root.clone() else {
+            return PreviewAssetState::Missing("Quiet 仓库目录当前不可用".into());
+        };
+        let abs = image.abs_path(&root);
+        if !abs.is_file() {
+            return PreviewAssetState::Missing(format!(
+                "图片文件不存在：{}",
+                abs.display()
+            ));
+        }
+        if !quiet_needs_static_thumb(&image.ext()) {
+            let underlay = self.quiet.thumbs.get(&(abs.clone(), 512));
+            return PreviewAssetState::Ready { path: abs, underlay };
+        }
+        let key1024 = (abs.clone(), 1024);
+        if let Some(big) = self.quiet.thumbs.get(&key1024) {
+            return PreviewAssetState::Ready {
+                path: big,
+                underlay: None,
+            };
+        }
+        if let Some(small) = self.quiet.thumbs.get(&(abs.clone(), 512)) {
+            // 1024 还在后台生成：先把 512 顶上来，随之请求高清图。
+            self.quiet.thumbs.request_pinned(&key1024, &self.bg);
+            return PreviewAssetState::Ready {
+                path: small,
+                underlay: None,
+            };
+        }
+        if self.quiet.thumbs.failed(&(abs.clone(), 512))
+            && self.quiet.thumbs.failed(&key1024)
+        {
+            return PreviewAssetState::Missing("这张 Quiet 图片暂时无法解码".into());
+        }
+        self.quiet.thumbs.request_pinned(&key1024, &self.bg);
+        PreviewAssetState::Loading
+    }
+
+    /// 当前预览的来源（主图库 / Quiet 只读仓库）。
+    pub(crate) fn preview_source(&self) -> PreviewSource {
+        self.modal
+            .overlay
+            .as_ref()
+            .map(|ov| ov.source)
+            .unwrap_or_default()
+    }
+
+    /// 当前预览序列长度。
+    pub(crate) fn preview_len(&self) -> usize {
+        match self.preview_source() {
+            PreviewSource::Gallery => self.collection.items.len(),
+            PreviewSource::Quiet => self.quiet.flat.len(),
+        }
+    }
+
+    /// 当前预览标题：主图库用条目标题，Quiet 用文件名。
+    pub(crate) fn preview_title(&self, ix: usize) -> String {
+        match self.preview_source() {
+            PreviewSource::Gallery => self
+                .collection
+                .items
+                .get(ix)
+                .map(|item| item.title.clone())
+                .unwrap_or_default(),
+            PreviewSource::Quiet => self
+                .quiet
+                .flat
+                .get(ix)
+                .map(|image| image.name.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// 预览画布使用的像素宽高（Quiet 读不到尺寸时按 1:1 兜底）。
+    pub(crate) fn preview_dims(&self, ix: usize) -> (f32, f32) {
+        match self.preview_source() {
+            PreviewSource::Gallery => self
+                .collection
+                .items
+                .get(ix)
+                .map(|item| (item.width.max(1) as f32, item.height.max(1) as f32))
+                .unwrap_or((1.0, 1.0)),
+            PreviewSource::Quiet => self
+                .quiet
+                .flat
+                .get(ix)
+                .map(crate::quiet_preview_dims)
+                .unwrap_or((1.0, 1.0)),
+        }
+    }
+
+    /// 预览占位底色（Quiet 没有主色板，用淡底色）。
+    pub(crate) fn preview_placeholder_colors(&self, ix: usize) -> (Hsla, Hsla) {
+        let p = self.palette;
+        match self.preview_source() {
+            PreviewSource::Gallery => {
+                let c0 = self
+                    .collection
+                    .items
+                    .get(ix)
+                    .and_then(|item| item.palette.first())
+                    .map(|c| hex_to_hsla(c))
+                    .unwrap_or(p.subtle);
+                let c1 = self
+                    .collection
+                    .items
+                    .get(ix)
+                    .and_then(|item| item.palette.get(2))
+                    .map(|c| hex_to_hsla(c))
+                    .unwrap_or(c0);
+                (c0, c1)
+            }
+            PreviewSource::Quiet => (p.subtle, p.subtle),
+        }
+    }
+
+    /// 「定位文件」目标：主图库走条目 ID，Quiet 走绝对路径（只读，不写库）。
+    pub(crate) fn preview_reveal_target(&self, ix: usize) -> Option<PreviewReveal> {
+        match self.preview_source() {
+            PreviewSource::Gallery => self
+                .collection
+                .items
+                .get(ix)
+                .map(|item| PreviewReveal::Item(item.id.clone())),
+            PreviewSource::Quiet => {
+                let root = self.quiet.root.as_ref()?;
+                self.quiet
+                    .flat
+                    .get(ix)
+                    .map(|image| PreviewReveal::Path(image.abs_path(root)))
+            }
+        }
+    }
+
+    /// 在文件管理器中定位预览目标。
+    pub(crate) fn reveal_preview_target(&mut self, target: PreviewReveal) {
+        match target {
+            PreviewReveal::Item(id) => {
+                self.bg.send(crate::bg::Job::RevealInFinder(id));
+            }
+            PreviewReveal::Path(path) => {
+                self.bg.send(crate::bg::Job::RevealPath { path });
+            }
+        }
+    }
+
+    /// Quiet 图片单击选中：同步右侧信息栏；缩略图只读信息由 quiet 选中态提供。
+    pub(crate) fn select_quiet_index(&mut self, ix: usize) {
+        let Some(image) = self.quiet.flat.get(ix) else {
+            return;
+        };
+        self.quiet.selection = vec![image.rel.clone()];
+        self.quiet.anchor_rel = Some(image.rel.clone());
+    }
+
+    /// Quiet 图库双击：进入与主图库同源的正式详情工作区。
+    pub(crate) fn open_quiet_detail(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if !self.quiet_gallery_active() {
+            return;
+        }
+        let Some(image) = self.quiet.flat.get(ix).cloned() else {
+            return;
+        };
+        self.open_quiet_preview_state(ix, PreviewMode::Detail, &image);
+        self.select_quiet_index(ix);
+        cx.notify();
+    }
+
+    /// Quiet 图库空格快看：抓当前软件画面作毛玻璃背景，再打开透明浮层。
+    pub(crate) fn open_quiet_quicklook(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.quiet_gallery_active() {
+            return;
+        }
+        let Some(image) = self.quiet.flat.get(ix).cloned() else {
+            return;
+        };
+        let backdrop = quicklook_blur::capture(window);
+        self.open_quiet_preview_state(ix, PreviewMode::QuickLook, &image);
+        self.replace_quicklook_backdrop(backdrop);
+        self.select_quiet_index(ix);
+        self.collection.space_hold_opened_at = Some(Instant::now());
+        cx.notify();
+    }
+
+    fn open_quiet_preview_state(
+        &mut self,
+        ix: usize,
+        mode: PreviewMode,
+        image: &fullfold_core::quiet_gallery::QuietImage,
+    ) {
+        self.clear_quicklook_backdrop();
+        let (w, h) = crate::quiet_preview_dims(image);
+        let mut st = PreviewState {
+            mode,
+            source: PreviewSource::Quiet,
+            index: ix,
+            item_id: None,
+            zoom: 1.0,
+            pan: point(px(0.), px(0.)),
+            drag: None,
+            dragged: false,
+            actual: false,
+            anim: Tween::new(0.0),
+            closing: false,
+        };
+        st.anim
+            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
+        self.modal.overlay = Some(st);
+        let _ = (w, h);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+    }
+
     pub fn preview_step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = self.collection.items.len();
+        let n = self.preview_len();
         if n == 0 {
+            return;
+        }
+        if self.preview_source() == PreviewSource::Quiet {
+            let step = if delta >= 0 { 1isize } else { -1isize };
+            let next = if let Some(ov) = &mut self.modal.overlay {
+                ov.index = ((ov.index as isize + step).rem_euclid(n as isize)) as usize;
+                ov.zoom = 1.0;
+                ov.actual = false;
+                ov.pan = point(px(0.), px(0.));
+                ov.index
+            } else {
+                return;
+            };
+            if let Some(image) = self.quiet.flat.get(next).cloned() {
+                self.quiet.selection = vec![image.rel.clone()];
+                self.quiet.anchor_rel = Some(image.rel);
+            }
+            cx.notify();
             return;
         }
         let step = if delta >= 0 { 1isize } else { -1isize };

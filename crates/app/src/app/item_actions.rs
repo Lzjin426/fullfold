@@ -259,6 +259,10 @@ impl AppView {
         if (next - self.navigation.tile_scale).abs() > 0.5 {
             self.navigation.tile_scale = next;
             self.collection.layout_sig = (255, 0, 0, 0, false);
+            if self.quiet_gallery_active() {
+                // Quiet 的瀑布流行高按密度即时重排，必须推进世代才会重算排版。
+                self.quiet.epoch += 1;
+            }
             self.save_preferences();
         }
     }

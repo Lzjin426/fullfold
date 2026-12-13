@@ -5,6 +5,8 @@ use crate::*;
 impl AppView {
     pub(crate) fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pump_bg(window, cx);
+        // 从后台切回：轻量核对当前关联文章是否有新版本（不做全库扫描）。
+        self.check_quiet_on_focus(window, cx);
 
         let now = Instant::now();
         // 弹簧动画用夹紧后的 dt，避免后台恢复时一次跳太远；性能打点记录未夹紧的真实帧间隔。
@@ -200,9 +202,6 @@ impl AppView {
                             })
                             .unwrap_or(false)
                 }
-                ImagePreviewAnchor::QuietGallery => {
-                    self.space == AppSpace::Gallery && matches!(self.navigation.nav, NavSel::QuietRepo(_))
-                }
             };
             if !still_valid {
                 self.modal.image_preview = None;
@@ -335,5 +334,37 @@ impl AppView {
         }
     }
 
+
+    /// 窗口从后台回到前台：只核对当前阅读器里的关联文章，不做全库扫描。
+    pub(crate) fn check_quiet_on_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let active = window.is_window_active();
+        let was_active = self.quiet_integration.focus_was_active;
+        self.quiet_integration.focus_was_active = active;
+        if !active || was_active || self.quiet_integration.quiet_cli_missing {
+            return;
+        }
+        let Some(id) = self
+            .clip_reader
+            .as_ref()
+            .filter(|clip| {
+                clip.item
+                    .as_ref()
+                    .map(|item| item.quiet_doc.is_some())
+                    .unwrap_or(false)
+            })
+            .map(|clip| clip.id.clone())
+        else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(last) = self.quiet_integration.last_focus_check {
+            if now.saturating_duration_since(last) < std::time::Duration::from_secs(5) {
+                return;
+            }
+        }
+        self.quiet_integration.last_focus_check = Some(now);
+        self.bg.send(crate::bg::Job::QuietSyncDoc { id });
+        cx.notify();
+    }
 
 }

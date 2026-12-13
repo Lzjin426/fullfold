@@ -6,14 +6,8 @@ impl AppView {
     /// 快照正文图片灯箱：与图库快看同款的遮罩 + 卡片 + 缩放/拖动/双击交互（单图、无切图）。
     pub(crate) fn render_image_preview(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let now = Instant::now();
-        let (path, zoom, pan, actual, prog, img_size, quiet_meta, info_open) = {
+        let (path, zoom, pan, actual, prog, img_size) = {
             let st = self.modal.image_preview.as_ref()?;
-            let quiet_meta = match st.anchor {
-                ImagePreviewAnchor::QuietGallery => {
-                    st.quiet_index.map(|ix| (ix, self.quiet.flat.get(ix).cloned()))
-                }
-                _ => None,
-            };
             (
                 st.path.clone(),
                 st.zoom,
@@ -21,8 +15,6 @@ impl AppView {
                 st.actual,
                 st.anim.value(now).clamp(0.0, 1.0),
                 st.img_size,
-                quiet_meta,
-                st.info_open,
             )
         };
         let p = self.palette;
@@ -52,16 +44,10 @@ impl AppView {
             if actual_mode { "适应窗口" } else { "实际大小" },
             crate::ui::shortcuts::combo_label("0", cfg!(target_os = "macos"))
         );
-        let title = quiet_meta
-            .as_ref()
-            .and_then(|(_, image)| image.as_ref().map(|i| i.name.clone()))
-            .unwrap_or_else(|| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "图片预览".to_string())
-            });
-        // Quiet 灯箱：上一张/下一张（与正常库 QuickLook 相同的 ←/→ 语义）+ 「i / n」计数。
-        let quiet_nav = quiet_meta.as_ref().map(|(ix, _)| (*ix, self.quiet.flat.len()));
+        let title = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "图片预览".to_string());
 
         let header = h_flex()
             .flex_shrink_0()
@@ -88,47 +74,6 @@ impl AppView {
                             .child(title),
                     ),
             );
-        let mut header = header;
-        if let Some((ix, total)) = quiet_nav {
-            header = header
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(6.))
-                        .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
-                        .child(format!("{} / {}", ix + 1, total)),
-                )
-                .child(
-                    self.snapshot_preview_icon_button("sp:prev", IconName::ChevronLeft, cx)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.quiet_preview_step(-1, cx);
-                        })),
-                )
-                .child(
-                    self.snapshot_preview_icon_button("sp:next", IconName::ChevronRight, cx)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.quiet_preview_step(1, cx);
-                        })),
-                )
-                .child(
-                    self.snapshot_preview_icon_button(
-                        "sp:info",
-                        if info_open {
-                            IconName::PanelRightClose
-                        } else {
-                            IconName::PanelRightOpen
-                        },
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(st) = &mut this.modal.image_preview {
-                            st.info_open = !st.info_open;
-                        }
-                        cx.notify();
-                    })),
-                );
-        }
         let header = header.child(
                 h_flex()
                     .flex_shrink_0()
@@ -208,19 +153,6 @@ impl AppView {
         } else {
             p.canvas
         };
-        let quiet_menu = quiet_meta.as_ref().and_then(|(_, image)| {
-            image.as_ref().map(|img| {
-                (
-                    img.abs_path(
-                        self.quiet.root
-                            .as_deref()
-                            .unwrap_or_else(|| std::path::Path::new(".")),
-                    ),
-                    img.name.clone(),
-                    img.rel.clone(),
-                )
-            })
-        });
         let image_box = div()
             .id("sp:img")
             .relative()
@@ -231,24 +163,6 @@ impl AppView {
             .rounded(px(8.))
             .overflow_hidden()
             .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
-            .when(quiet_menu.is_some(), |d| {
-                let (abs, name, rel) = quiet_menu.clone().expect("checked");
-                d.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.navigation.context_menu = Some(crate::ContextMenu {
-                            kind: ContextMenuKind::QuietPreview {
-                                abs: abs.clone(),
-                                name: name.clone(),
-                                rel: rel.clone(),
-                            },
-                            pos: ev.position,
-                        });
-                        cx.notify();
-                    }),
-                )
-            })
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if ev.click_count() >= 2 {
@@ -338,12 +252,6 @@ impl AppView {
                 .justify_center()
                 .child(image_box),
         );
-        // Quiet 只读信息栏：路径 / 尺寸 / 大小 / 所属文档（可定位到文件管理器）。
-        if let Some((ix, image)) = quiet_meta.as_ref() {
-            if info_open {
-                body = body.child(self.render_quiet_preview_info(*ix, image.as_ref(), cx));
-            }
-        }
 
         let card = v_flex()
             .id("sp:card")

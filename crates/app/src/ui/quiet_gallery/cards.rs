@@ -1,12 +1,12 @@
 //! Quiet gallery cards.
 
 use super::*;
+use crate::{ContextMenu, ContextMenuKind};
 
 impl AppView {
     pub(super) fn quiet_card(
         &mut self,
         image: &QuietImage,
-        first: bool,
         flat_ix: usize,
         card_w: f32,
         card_h: f32,
@@ -15,44 +15,48 @@ impl AppView {
         let p = self.palette;
         let key = format!("qg:{}", image.rel);
         let hover = self.hover_value(&key);
+        let selected = self.quiet.selection.iter().any(|rel| rel == &image.rel);
         let root = self
-            .quiet.root
+            .quiet
+            .root
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
         let thumb = self
-            .quiet.thumbs
+            .quiet
+            .thumbs
             .thumb(image, flat_ix, &root, &self.bg, 512);
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(abs.clone(), 512));
         let name = image.name.clone();
         let abs_for_menu = abs.clone();
         let name_for_menu = name.clone();
-        let image_for_preview = image.clone();
+        let flat_ix_copy = flat_ix;
+        let rel = image.rel.clone();
+        let radius = crate::palette::RADIUS_CARD;
+        let media_radius = if selected {
+            8.0
+        } else {
+            inner_border_radius(radius, 1.0)
+        };
 
-        let mut card = div()
-            .id(key.clone())
+        let inner = div()
             .relative()
-            .w(px(card_w))
-            .h(px(card_h))
-            .flex_shrink_0()
-            .rounded(px(crate::palette::RADIUS_CARD))
-            .border_1()
-            .border_color(p.card_border)
-            .overflow_hidden()
-            .cursor_pointer()
-            // 缩略图未就绪：与图库一致的静态骨架底色占位，就绪后原位淡入替换。
+            .size_full()
+            .rounded(px(if selected { 8.0 } else { radius }))
             .when(!has_thumb, |d| d.bg(skeleton::skeleton_base(&p)))
+            .when(!selected, |d| d.border_1().border_color(p.card_border))
+            .overflow_hidden()
             .children(thumb.map(|path| {
                 img(path.as_path())
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .rounded(px(inner_border_radius(crate::palette::RADIUS_CARD, 1.0)))
+                    .rounded(px(media_radius))
                     .object_fit(ObjectFit::Cover)
                     .image_cache(&self.library.image_cache)
                     .with_animation(
-                        ElementId::Name(format!("qg-fade:{}", image.rel).into()),
+                        ElementId::Name(format!("qg-fade:{}", rel).into()),
                         Animation::new(std::time::Duration::from_millis(160))
                             .with_easing(ease_out_quint()),
                         |el, delta| el.opacity(delta),
@@ -69,7 +73,23 @@ impl AppView {
                         .child(icon_el(IconName::ImageOff, 18., p.text_tertiary)),
                 )
             })
-            .when(hover > 0.02, |d| {
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(8.))
+                        .left(px(8.))
+                        .w(px(20.))
+                        .h(px(20.))
+                        .rounded(px(10.))
+                        .bg(p.accent)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_el(IconName::Check, metrics::ICON_INLINE, white())),
+                )
+            })
+            .when(hover > 0.02 && !selected, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -82,10 +102,7 @@ impl AppView {
                         .items_center()
                         .gap(px(6.))
                         .bg(hsla(0., 0., 0., 0.62 * hover.min(1.0)))
-                        .rounded_b(px(inner_border_radius(
-                            crate::palette::RADIUS_CARD,
-                            1.0,
-                        )))
+                        .rounded_b(px(media_radius))
                         .child(
                             div()
                                 .flex_1()
@@ -99,7 +116,7 @@ impl AppView {
                         )
                         .child(
                             div()
-                                .id(format!("qg:import:{0}", image.rel))
+                                .id(format!("qg:import:{rel}"))
                                 .flex_shrink_0()
                                 .h(px(22.))
                                 .px(px(7.))
@@ -135,10 +152,31 @@ impl AppView {
                                 ),
                         ),
                 )
+            });
+
+        let mut card = div()
+            .id(key.clone())
+            .relative()
+            .w(px(card_w))
+            .h(px(card_h))
+            .flex_shrink_0()
+            .rounded(px(radius))
+            .cursor_pointer()
+            .when(selected, |d| {
+                d.bg(p.canvas)
+                    .p(px(2.5))
+                    .border_2()
+                    .border_color(p.accent)
             })
+            .child(inner)
             .on_hover(cx.listener({
                 let key = key.clone();
                 move |this, h: &bool, _, cx| {
+                    if *h {
+                        this.quiet.hovered = Some(flat_ix_copy);
+                    } else if this.quiet.hovered == Some(flat_ix_copy) {
+                        this.quiet.hovered = None;
+                    }
                     this.set_hover_target(&key, if *h { 1. } else { 0. });
                     cx.notify();
                 }
@@ -146,17 +184,23 @@ impl AppView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if ev.click_count >= 2 {
-                        return;
-                    }
-                    this.open_quiet_image_preview(&image_for_preview);
-                    cx.notify();
+                    cx.stop_propagation();
+                    this.on_quiet_card_click(flat_ix_copy, ev, cx);
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    if !this
+                        .quiet
+                        .selection
+                        .iter()
+                        .any(|selected| selected == &rel)
+                    {
+                        this.quiet.selection = vec![rel.clone()];
+                        this.quiet.anchor_rel = Some(rel.clone());
+                    }
                     this.open_quiet_import_menu(
                         abs_for_menu.clone(),
                         name_for_menu.clone(),
@@ -166,12 +210,10 @@ impl AppView {
                 }),
             );
         #[cfg(feature = "devtools")]
-        {
-            if first {
-                card = card.child(crate::devtools::rect_probe(
-                    self.devtools_hub.rects.quiet_card_first.clone(),
-                ));
-            }
+        if flat_ix == 0 {
+            card = card.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.quiet_card_first.clone(),
+            ));
         }
         card
     }
@@ -179,7 +221,6 @@ impl AppView {
     /// 列表模式单行：48px 高，缩略图 + 名称 + 相对路径 + 文件大小（与图库列表同高）。
     pub(super) fn render_quiet_list_row(
         &mut self,
-        first: bool,
         flat_ix: usize,
         image: QuietImage,
         cx: &mut Context<Self>,
@@ -187,31 +228,46 @@ impl AppView {
         let p = self.palette;
         let key = format!("qg:{}", image.rel);
         let hover = self.hover_value(&key);
+        let selected = self.quiet.selection.iter().any(|rel| rel == &image.rel);
         let root = self
-            .quiet.root
+            .quiet
+            .root
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
         let thumb = self
-            .quiet.thumbs
+            .quiet
+            .thumbs
             .thumb(&image, flat_ix, &root, &self.bg, 256);
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(abs.clone(), 256));
         let name = image.name.clone();
         let rel = image.rel.clone();
+        let dims = if image.width > 0 && image.height > 0 {
+            format!("{} × {}", image.width, image.height)
+        } else {
+            "尺寸未知".to_string()
+        };
         let size_text = crate::fake::fmt_size(image.size);
         let abs_for_menu = abs.clone();
         let name_for_menu = name.clone();
-        let image_for_preview = image.clone();
+        let bg = if selected {
+            p.accent_soft
+        } else if hover > 0.001 {
+            crate::palette::alpha_mul(p.hover, hover)
+        } else {
+            crate::palette::transparent()
+        };
         let mut row = h_flex()
             .id(key.clone())
+            .relative()
             .h(px(QUIET_LIST_ROW_H))
             .px(px(10.))
             .gap(px(10.))
             .items_center()
             .rounded(px(crate::palette::RADIUS_CONTROL))
             .cursor_pointer()
-            .bg(alpha_mul(p.hover, hover))
+            .bg(bg)
             .child(
                 div()
                     .relative()
@@ -230,7 +286,7 @@ impl AppView {
                             .object_fit(ObjectFit::Cover)
                             .image_cache(&self.library.image_cache)
                             .with_animation(
-                                ElementId::Name(format!("qg-fade:{}", image.rel).into()),
+                                ElementId::Name(format!("qg-fade:{}", rel).into()),
                                 Animation::new(std::time::Duration::from_millis(160))
                                     .with_easing(ease_out_quint()),
                                 |el, delta| el.opacity(delta),
@@ -256,30 +312,44 @@ impl AppView {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(metrics::TEXT_BODY))
+                    .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                     .text_color(p.text)
                     .child(name),
             )
             .child(
                 div()
-                    .max_w(px(320.))
+                    .w(px(104.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(dims),
+            )
+            .child(
+                div()
+                    .max_w(px(260.))
                     .min_w(px(0.))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(px(metrics::TEXT_CAPTION))
                     .text_color(p.text_tertiary)
-                    .child(rel),
+                    .child(rel.clone()),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(metrics::TEXT_CAPTION))
+                    .w(px(76.))
+                    .text_size(px(12.))
                     .text_color(p.text_tertiary)
                     .child(size_text),
             )
             .on_hover(cx.listener({
                 let key = key.clone();
                 move |this, h: &bool, _, cx| {
+                    if *h {
+                        this.quiet.hovered = Some(flat_ix);
+                    } else if this.quiet.hovered == Some(flat_ix) {
+                        this.quiet.hovered = None;
+                    }
                     this.set_hover_target(&key, if *h { 1. } else { 0. });
                     cx.notify();
                 }
@@ -287,17 +357,23 @@ impl AppView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if ev.click_count >= 2 {
-                        return;
-                    }
-                    this.open_quiet_image_preview(&image_for_preview);
-                    cx.notify();
+                    cx.stop_propagation();
+                    this.on_quiet_card_click(flat_ix, ev, cx);
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    if !this
+                        .quiet
+                        .selection
+                        .iter()
+                        .any(|selected| selected == &rel)
+                    {
+                        this.quiet.selection = vec![rel.clone()];
+                        this.quiet.anchor_rel = Some(rel.clone());
+                    }
                     this.open_quiet_import_menu(
                         abs_for_menu.clone(),
                         name_for_menu.clone(),
@@ -307,18 +383,16 @@ impl AppView {
                 }),
             );
         #[cfg(feature = "devtools")]
-        {
-            if first {
-                row = row.child(crate::devtools::rect_probe(
-                    self.devtools_hub.rects.quiet_card_first.clone(),
-                ));
-            }
+        if flat_ix == 0 {
+            row = row.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.quiet_card_first.clone(),
+            ));
         }
         row
     }
 
     /// 右键 / 悬停「导入」共用：弹出目标文件夹菜单（默认收件箱）。
-    pub(super) fn open_quiet_import_menu(
+    pub(crate) fn open_quiet_import_menu(
         &mut self,
         abs: PathBuf,
         name: String,
@@ -333,6 +407,19 @@ impl AppView {
         {
             self.dev_dirty = true;
         }
+        cx.notify();
+    }
+
+    /// 批量的「导入所选 N 张」：同一套文件夹菜单，落选时走一次批量导入任务。
+    pub(crate) fn open_quiet_batch_menu(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let rels = self.quiet.selection.clone();
+        if rels.is_empty() {
+            return;
+        }
+        self.navigation.context_menu = Some(ContextMenu {
+            kind: ContextMenuKind::QuietBatch { rels },
+            pos,
+        });
         cx.notify();
     }
 }

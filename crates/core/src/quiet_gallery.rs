@@ -33,10 +33,16 @@ pub struct QuietImage {
     pub mtime: i64,
     /// 文件字节大小。
     pub size: u64,
+    /// 真实像素宽（头部解析；读不到为 0，排版按 1:1 兜底）。
+    #[serde(default)]
+    pub width: u32,
+    /// 真实像素高（头部解析；读不到为 0，排版按 1:1 兜底）。
+    #[serde(default)]
+    pub height: u32,
 }
 
 impl QuietImage {
-    /// 图片的绝对磁盘路径（由库根拼出）。
+    /// 图片的绝对磁盘路径（由库根拼出，Windows 上已剥离 `\\?\` 扩展前缀）。
     pub fn abs_path(&self, root: &Path) -> PathBuf {
         rel_to_path(root, &self.rel)
     }
@@ -48,6 +54,15 @@ impl QuietImage {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase()
+    }
+
+    /// 宽高比（宽/高）；尺寸未知时按 1.0（正方形）兜底。
+    pub fn aspect(&self) -> f32 {
+        if self.width > 0 && self.height > 0 {
+            (self.width as f32 / self.height as f32).clamp(0.05, 20.0)
+        } else {
+            1.0
+        }
     }
 }
 
@@ -128,7 +143,9 @@ pub fn is_image_ext(ext: &str) -> bool {
 /// Quiet 图片缩略图的缓存键：规范化路径的 sha256（与图片内容无关，mtime 另行参与键）。
 pub fn thumbnail_key(path: &Path) -> String {
     use sha2::{Digest, Sha256};
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = strip_verbatim_path(
+        &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+    );
     let mut text = canonical.to_string_lossy().replace('\\', "/");
     if cfg!(windows) {
         text = text.to_ascii_lowercase();
@@ -156,8 +173,10 @@ pub fn scan_with_progress(
     cache_path: Option<&Path>,
     mut report: impl FnMut(&ScanProgress) -> bool,
 ) -> Result<QuietScan> {
-    let root = std::fs::canonicalize(root)
-        .map_err(|e| CoreError::NotFound(format!("Quiet 库目录不可用（{}）：{e}", root.display())))?;
+    let root = strip_verbatim_path(
+        &std::fs::canonicalize(root)
+            .map_err(|e| CoreError::NotFound(format!("Quiet 库目录不可用（{}）：{e}", root.display())))?,
+    );
     if !root.is_dir() {
         return Err(CoreError::NotFound(format!(
             "Quiet 库目录不存在：{}",
@@ -204,6 +223,8 @@ pub fn scan_with_progress(
         if in_assets {
             if is_image_ext(&ext) {
                 if let Some(meta) = entry.metadata().ok() {
+                    let (width, height) =
+                        crate::quiet_image_size::image_size(path).unwrap_or((0, 0));
                     assets.insert(
                         rel.clone(),
                         QuietImage {
@@ -214,6 +235,8 @@ pub fn scan_with_progress(
                             rel,
                             mtime: mtime_ms(&meta),
                             size: meta.len(),
+                            width,
+                            height,
                         },
                     );
                 }
@@ -485,7 +508,7 @@ fn resolve_to_asset(
             probes.push(root.join(candidate_path));
         }
         for probe in probes {
-            let normalized = normalize_lexically(&probe);
+            let normalized = normalize_lexically(&strip_verbatim_path(&probe));
             let Some(rel) = rel_from_abs(root, &normalized) else {
                 continue;
             };
@@ -581,8 +604,8 @@ fn asset_key(rel: &str) -> String {
 
 /// 绝对探针路径 → 库内相对路径（`/` 分隔）；在库外或前缀匹配不上返回 `None`。
 fn rel_from_abs(root: &Path, path: &Path) -> Option<String> {
-    let root_s = root.to_string_lossy().replace('\\', "/");
-    let path_s = path.to_string_lossy().replace('\\', "/");
+    let root_s = strip_verbatim_text(&root.to_string_lossy()).replace('\\', "/");
+    let path_s = strip_verbatim_text(&path.to_string_lossy()).replace('\\', "/");
     let (root_c, path_c) = if cfg!(windows) {
         (root_s.to_ascii_lowercase(), path_s.to_ascii_lowercase())
     } else {
@@ -596,8 +619,36 @@ fn rel_from_abs(root: &Path, path: &Path) -> Option<String> {
     path_c.strip_prefix(&prefix).map(str::to_string)
 }
 
+/// 剥离 Windows `canonicalize` 返回的扩展前缀：`\\?\C:\x` → `C:\x`，
+/// `\\?\UNC\server\share` → `\\server\share`；其它平台原样返回。
+///
+/// 不剥前缀会让资源管理器定位失败，也会让文档里的绝对路径引用对不上库根，
+/// 图片因此掉进「未归类」。
+pub fn strip_verbatim_text(text: &str) -> String {
+    let mut normalized = text.replace('\\', "/");
+    if let Some(rest) = normalized.strip_prefix("//?/UNC/") {
+        normalized = format!("//{rest}");
+    } else if let Some(rest) = normalized.strip_prefix("//?/") {
+        normalized = rest.to_string();
+    }
+    if text.contains('\\') {
+        normalized.replace('/', "\\")
+    } else {
+        normalized
+    }
+}
+
+/// 路径版本的前缀剥离（见 [`strip_verbatim_text`]）。
+pub fn strip_verbatim_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if !text.starts_with(r"\\?\") && !text.starts_with("//?/") {
+        return path.to_path_buf();
+    }
+    PathBuf::from(strip_verbatim_text(&text))
+}
+
 fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
-    let mut path = root.to_path_buf();
+    let mut path = strip_verbatim_path(root);
     for part in rel.split('/') {
         if part.is_empty() || part == "." {
             continue;

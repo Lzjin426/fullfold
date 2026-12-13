@@ -99,10 +99,10 @@ impl AppView {
                                     .text_color(p.text_tertiary)
                                     .child(match &quiet_bin {
                                         Some(bin) => format!(
-                                            "Quiet CLI 已就绪 · {}",
+                                            "Quiet 连接组件已就绪 · {}",
                                             bin.display()
                                         ),
-                                        None => "未检测到 quiet CLI（可在 Quiet 设置 → 连接 Agent 中安装）"
+                                        None => "未找到 Quiet 连接组件（可在 Quiet 的「设置 → Agent」里安装）"
                                             .to_string(),
                                     }),
                             ),
@@ -443,7 +443,7 @@ impl AppView {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.quiet_bin_cache = None;
                                 this.cli_bin_cache = None;
-                                this.show_notice("已重新检测本地 CLI".into());
+                                this.show_notice("已重新检测 Quiet 连接组件".to_string());
                                 cx.notify();
                             })),
                     ),

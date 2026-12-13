@@ -267,7 +267,7 @@ pub(in crate::bg) fn quiet_push_notes(
     let Some(bin) = quiet_cli::find_quiet_bin() else {
         // CLI 不在：新批注也必须先落盘进待推队列，绝不因启动环境而丢。
         let pending = persist_enqueue(backend, id, &enqueue).unwrap_or(enqueue.len());
-        return (None, 0, pending, Some("未检测到 quiet 命令行".into()));
+        return (None, 0, pending, Some("未找到 Quiet 连接组件".into()));
     };
     quiet_push_notes_with_bin(backend, &bin, id, enqueue)
 }
@@ -322,7 +322,7 @@ pub fn quiet_push_notes_with_bin(
 pub(in crate::bg) fn quiet_sync_scan(backend: &SharedBackend, tx: &MsgSink) {
     let Some(bin) = quiet_cli::find_quiet_bin() else {
         let _ = tx.send(Msg::QuietScanDone {
-            error: Some("未检测到 quiet 命令行".into()),
+            error: Some("未找到 Quiet 连接组件".into()),
         });
         return;
     };
@@ -340,63 +340,147 @@ fn quiet_sync_scan_with_bin(backend: &SharedBackend, tx: &MsgSink, bin: &std::pa
         }
     };
     for entry in linked {
-        let (library, path) = quiet_doc_cli_args(&entry.doc);
-        let library = library.as_deref();
-        let mut lost = false;
-        let mut version = None;
-        let mut changed = false;
-        match quiet_cli::info(bin, library, &path) {
-            Ok(info) => {
-                if info.rev != entry.doc.last_rev {
-                    if let Ok(markdown) = quiet_cli::read_markdown(bin, library, &path) {
-                        let comments =
-                            quiet_cli::list_comments(bin, library, &path).unwrap_or_default();
-                        let content = compose_quiet_snapshot(&markdown, &comments);
-                        if let Ok(saved) = backend.quiet_save_version(
-                            &entry.id,
-                            &info.rev,
-                            &entry.doc.path,
-                            now_unix_ms(),
-                            &content,
-                        ) {
-                            version = Some(saved);
-                            changed = true;
-                        }
+        sync_linked_entry(backend, tx, bin, &entry);
+    }
+    let _ = tx.send(Msg::QuietScanDone { error: None });
+}
+
+/// 单篇轻量检查：窗口重新获得焦点时只核对当前关联文章，不做全库扫描。
+pub(in crate::bg) fn quiet_sync_doc(backend: &SharedBackend, tx: &MsgSink, id: &ItemId) {
+    let Some(bin) = quiet_cli::find_quiet_bin() else {
+        let _ = tx.send(Msg::QuietScanDone {
+            error: Some("未找到 Quiet 连接组件".into()),
+        });
+        return;
+    };
+    let entry = match backend.item(id) {
+        Ok(item) => match item.quiet_doc {
+            Some(doc) => crate::api::QuietLinkedItem {
+                id: item.id.clone(),
+                title: item.title.clone(),
+                doc,
+            },
+            None => {
+                let _ = tx.send(Msg::QuietScanDone { error: None });
+                return;
+            }
+        },
+        Err(e) => {
+            let _ = tx.send(Msg::QuietScanDone {
+                error: Some(err(e)),
+            });
+            return;
+        }
+    };
+    sync_linked_entry(backend, tx, &bin, &entry);
+    let _ = tx.send(Msg::QuietScanDone { error: None });
+}
+
+/// 去掉快照头与文末批注清单，只留 Quiet 正文。
+fn version_body(content: &str) -> String {
+    let mut body = content.trim_start_matches('\u{feff}');
+    if let Some(rest) = body.strip_prefix("<!-- fullfold-quiet-version") {
+        if let Some(end) = rest.find("-->") {
+            body = rest[end + 3..].trim_start_matches('\n');
+        }
+    }
+    if let Some(end) = body.find("\n---\n\n## Quiet 批注（") {
+        body = &body[..end];
+    }
+    let mut out = body.trim_end().to_string();
+    out.push('\n');
+    out
+}
+
+/// 用本地版本快照恢复 Quiet 正文：整篇替换为一个事务，失败不留半套内容。
+pub(in crate::bg) fn quiet_restore_version(
+    backend: &SharedBackend,
+    id: &ItemId,
+    file: &str,
+) -> std::result::Result<String, String> {
+    let content = backend
+        .quiet_version_read(id, file)
+        .map_err(|e| e.to_string())?;
+    let body = version_body(&content);
+    let item = backend.item(id).map_err(|e| e.to_string())?;
+    let doc = item
+        .quiet_doc
+        .ok_or_else(|| "条目未关联 Quiet 文档".to_string())?;
+    let bin = quiet_cli::find_quiet_bin().ok_or_else(|| "未找到 Quiet 连接组件".to_string())?;
+    let (library, path) = quiet_doc_cli_args(&doc);
+    let rev = quiet_cli::restore_markdown(&bin, library.as_deref(), &path, &body)?;
+    backend
+        .quiet_note_result(id, &[], Vec::new(), Some(rev.clone()))
+        .map_err(|e| e.to_string())?;
+    Ok(rev)
+}
+
+/// 核对一篇已关联文档：rev 变化存版本，顺带重试待推批注。
+fn sync_linked_entry(
+    backend: &SharedBackend,
+    tx: &MsgSink,
+    bin: &std::path::Path,
+    entry: &crate::api::QuietLinkedItem,
+) {
+    let (library, path) = quiet_doc_cli_args(&entry.doc);
+    let library = library.as_deref();
+    let mut lost = false;
+    let mut version = None;
+    let mut changed = false;
+    match quiet_cli::info(bin, library, &path) {
+        Ok(info) => {
+            if info.rev != entry.doc.last_rev {
+                if let Ok(markdown) = quiet_cli::read_markdown(bin, library, &path) {
+                    let comments =
+                        quiet_cli::list_comments(bin, library, &path).unwrap_or_default();
+                    let content = compose_quiet_snapshot(&markdown, &comments);
+                    if let Ok(saved) = backend.quiet_save_version(
+                        &entry.id,
+                        &info.rev,
+                        &entry.doc.path,
+                        now_unix_ms(),
+                        &content,
+                    ) {
+                        version = Some(saved);
+                        changed = true;
                     }
                 }
             }
-            Err(e) => {
-                if quiet_cli::classify_error(&e) == quiet_cli::QuietErrorKind::DocMissing {
-                    lost = true;
-                }
+        }
+        Err(e) => {
+            if quiet_cli::classify_error(&e) == quiet_cli::QuietErrorKind::DocMissing {
+                lost = true;
             }
         }
-        let mut pushed = 0usize;
-        let mut pending = entry.doc.pending.len();
-        if !lost {
-            // 推送前重读最新条目：快照落盘可能已改写指针，且要以最新队列为准。
-            let fresh = backend.item(&entry.id).ok().and_then(|item| item.quiet_doc);
-            if let Some(doc) = fresh.filter(|doc| !doc.pending.is_empty()) {
-                let outcome = push_pending_quiet_comments(backend, bin, &entry.id, &doc, Vec::new());
-                pushed = outcome.pushed;
-                pending = outcome.remaining;
-                changed |= outcome.wrote;
-            }
-        }
-        let item = if changed { backend.item(&entry.id).ok() } else { None };
-        if let Some(doc) = item.as_ref().and_then(|item| item.quiet_doc.as_ref()) {
-            pending = doc.pending.len();
-        }
-        let _ = tx.send(Msg::QuietSyncItem {
-            id: entry.id.clone(),
-            lost,
-            version,
-            pushed,
-            pending,
-            item,
-        });
     }
-    let _ = tx.send(Msg::QuietScanDone { error: None });
+    let mut pushed = 0usize;
+    let mut pending = entry.doc.pending.len();
+    if !lost {
+        // 推送前重读最新条目：快照落盘可能已改写指针，且要以最新队列为准。
+        let fresh = backend.item(&entry.id).ok().and_then(|item| item.quiet_doc);
+        if let Some(doc) = fresh.filter(|doc| !doc.pending.is_empty()) {
+            let outcome = push_pending_quiet_comments(backend, bin, &entry.id, &doc, Vec::new());
+            pushed = outcome.pushed;
+            pending = outcome.remaining;
+            changed |= outcome.wrote;
+        }
+    }
+    let item = if changed {
+        backend.item(&entry.id).ok()
+    } else {
+        None
+    };
+    if let Some(doc) = item.as_ref().and_then(|item| item.quiet_doc.as_ref()) {
+        pending = doc.pending.len();
+    }
+    let _ = tx.send(Msg::QuietSyncItem {
+        id: entry.id.clone(),
+        lost,
+        version,
+        pushed,
+        pending,
+        item,
+    });
 }
 
 /// 集成测试辅助：用指定 quiet 可执行文件跑一轮扫描并收集发出的全部 `Msg`。

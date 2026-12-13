@@ -295,13 +295,9 @@ impl AppView {
             self.collection.selection.clear();
             self.collection.sel_item = None;
             self.collection.sel_items.clear();
-            let same_loaded = self.quiet.loaded_repo.as_deref() == Some(id.as_str());
-            let ready = matches!(
-                self.quiet.phase,
-                ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
-            );
-            // 首次进入 / 失联后重试才扫描；已就绪或正在扫的仓库不重复发任务。
-            if !same_loaded || (!self.quiet.pending && !ready) {
+            // 每次进入都走一次增量扫描：库可能在别处被改过，缓存命中时几乎无感，
+            // 避免后退回 Quiet 仓库时继续显示离开前的旧图（串库旧图 Bug）。
+            if !self.quiet.pending {
                 self.request_quiet_repo_scan(&id.clone());
             }
         }

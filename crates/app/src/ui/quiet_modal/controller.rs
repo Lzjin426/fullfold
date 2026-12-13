@@ -92,6 +92,15 @@ impl AppView {
             linked: None,
             lost: false,
             relink: false,
+            link_existing: false,
+            link_input: None,
+            link_query: String::new(),
+            link_loading: false,
+            link_results: Vec::new(),
+            link_error: None,
+            export_done: 0,
+            export_total: 0,
+            export_current: String::new(),
         });
         // 单篇「已关联」文章：直接进状态卡，不需要库列表；失联状态显示「重新关联」。
         if ids.len() == 1 {
@@ -143,6 +152,170 @@ impl AppView {
             self.bg.send(Job::QuietLoadLibraries);
         }
         cx.notify();
+    }
+
+    /// 失联后「重新指定已有文档」：展开搜索框，按标题/正文找回原文档。
+    pub fn begin_quiet_link_existing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        q.link_existing = true;
+        q.link_error = None;
+        q.relink = true;
+        if q.link_input.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder("搜索 Quiet 里的文档标题或正文…")
+            });
+            let sub = cx.subscribe_in(
+                &input,
+                window,
+                |this, ent, ev: &InputEvent, window, cx| {
+                    match ev {
+                        InputEvent::Change => {
+                            if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                q.link_query = ent.read(cx).value().to_string();
+                            }
+                        }
+                        InputEvent::PressEnter { .. } => {
+                            this.search_quiet_docs(cx);
+                        }
+                        _ => return,
+                    }
+                    let _ = window;
+                    cx.notify();
+                },
+            );
+            if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+                q.link_input = Some((input, sub));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 搜索 Quiet 已有文档（失联重连第一步）。
+    pub fn search_quiet_docs(&mut self, cx: &mut Context<Self>) {
+        let job = self.quiet_integration.quiet_dialog.as_mut().and_then(|q| {
+            let query = q.link_query.trim().to_string();
+            if query.is_empty() || q.link_loading {
+                return None;
+            }
+            let bin = q.cli_bin.clone()?;
+            let library = q
+                .linked
+                .as_ref()
+                .map(|d| PathBuf::from(&d.library_path))
+                .filter(|p| !p.as_os_str().is_empty())
+                .or_else(|| {
+                    q.libraries
+                        .iter()
+                        .find(|l| l.name == q.selected_lib)
+                        .map(|l| PathBuf::from(&l.path))
+                });
+            q.link_loading = true;
+            q.link_error = None;
+            Some(Job::QuietSearchDocs {
+                bin,
+                library,
+                query,
+            })
+        });
+        if let Some(job) = job {
+            self.bg.send(job);
+            cx.notify();
+        }
+    }
+
+    pub fn handle_quiet_docs_found(
+        &mut self,
+        result: std::result::Result<Vec<crate::quiet_cli::QuietDocHit>, String>,
+    ) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        q.link_loading = false;
+        match result {
+            Ok(hits) => {
+                q.link_error = None;
+                q.link_results = hits;
+            }
+            Err(e) => {
+                q.link_error = Some(e);
+                q.link_results.clear();
+            }
+        }
+    }
+
+    /// 选中一篇已有文档：直接重绑关联，不动文档内容。
+    pub fn link_quiet_doc_hit(
+        &mut self,
+        hit: crate::quiet_cli::QuietDocHit,
+        cx: &mut Context<Self>,
+    ) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let job = self.quiet_integration.quiet_dialog.as_mut().and_then(|q| {
+            let id = q.ids.first().cloned()?;
+            let library = hit.path.split('/').next().unwrap_or_default().to_string();
+            let library_path = q
+                .linked
+                .as_ref()
+                .map(|d| d.library_path.clone())
+                .or_else(|| {
+                    q.libraries
+                        .iter()
+                        .find(|l| l.name == q.selected_lib)
+                        .map(|l| l.path.clone())
+                })
+                .unwrap_or_default();
+            q.link_loading = true;
+            q.link_error = None;
+            Some(Job::QuietLinkDoc {
+                id,
+                doc: crate::api::QuietDoc {
+                    library,
+                    library_path,
+                    path: hit.path,
+                    last_rev: hit.rev,
+                    last_synced_at: now,
+                    synced_note_ids: Vec::new(),
+                    pending: Vec::new(),
+                },
+            })
+        });
+        if let Some(job) = job {
+            self.bg.send(job);
+            cx.notify();
+        }
+    }
+
+    pub fn handle_quiet_doc_linked(
+        &mut self,
+        id: ItemId,
+        result: std::result::Result<crate::api::Item, String>,
+    ) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        q.link_loading = false;
+        match result {
+            Ok(item) => {
+                q.lost = false;
+                q.link_existing = false;
+                q.link_results.clear();
+                q.link_error = None;
+                q.linked = item.quiet_doc.clone();
+                self.quiet_integration.quiet_lost.remove(&id);
+                self.apply_quiet_doc(&id, item.quiet_doc.clone());
+                self.show_notice("已重新关联到 Quiet 文档".to_string());
+            }
+            Err(e) => q.link_error = Some(e),
+        }
     }
 
     /// 在 Quiet 中打开已关联文档。
@@ -254,6 +427,22 @@ impl AppView {
             }
             _ => false,
         }
+    }
+
+    /// 所选条目里已关联 Quiet 的篇数（批量导出会自动跳过）。
+    pub(crate) fn quiet_selection_linked_count(&self) -> usize {
+        let Some(q) = &self.quiet_integration.quiet_dialog else {
+            return 0;
+        };
+        q.ids
+            .iter()
+            .filter(|id| {
+                self.collection
+                    .sel_items
+                    .iter()
+                    .any(|item| &item.id == *id && item.quiet_doc.is_some())
+            })
+            .count()
     }
 
     pub(crate) fn quiet_selection_kinds(&self) -> Vec<ItemKind> {
@@ -391,6 +580,11 @@ impl AppView {
     }
 
     pub fn handle_quiet_cli_done(&mut self, result: std::result::Result<String, String>) {
+        if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+            q.export_done = 0;
+            q.export_total = 0;
+            q.export_current.clear();
+        }
         match result {
             Ok(msg) => {
                 if let Some(q) = &self.quiet_integration.quiet_dialog {

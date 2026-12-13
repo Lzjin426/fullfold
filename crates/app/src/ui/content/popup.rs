@@ -456,7 +456,7 @@ impl AppView {
                     let (title, subtitle) = match &linked {
                         Some(_) => ("已在 Quiet 中", "打开 Quiet 文档 · 解除关联"),
                         None if self.quiet_integration.quiet_cli_missing => {
-                            ("导出到 Quiet", "未检测到 Quiet 命令行 · 点击查看指引")
+                            ("导出到 Quiet", "未找到 Quiet 连接组件 · 点击查看指引")
                         }
                         None => ("导出到 Quiet", "富文本文档 · 本地知识库"),
                     };

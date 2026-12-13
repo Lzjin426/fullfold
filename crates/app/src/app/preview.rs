@@ -61,6 +61,7 @@ impl AppView {
         let idx = ix.min(self.collection.items.len() - 1);
         let mut st = PreviewState {
             mode: PreviewMode::QuickLook,
+            source: PreviewSource::Gallery,
             index: idx,
             item_id: None,
             zoom: 1.0,
@@ -129,8 +130,6 @@ impl AppView {
             actual: false,
             anim: Tween::new(0.0),
             closing: false,
-            quiet_index: None,
-            info_open: false,
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
@@ -174,8 +173,6 @@ impl AppView {
             actual: false,
             anim: Tween::new(0.0),
             closing: false,
-            quiet_index: None,
-            info_open: false,
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
@@ -201,108 +198,6 @@ impl AppView {
         }
     }
 
-    /// Quiet 图库图片灯箱：只读浏览，支持上一张/下一张与只读信息栏；动图走静态首帧。
-    pub fn open_quiet_image_preview(&mut self, image: &fullfold_core::quiet_gallery::QuietImage) {
-        if self.space != AppSpace::Gallery || !matches!(self.navigation.nav, NavSel::QuietRepo(_)) {
-            return;
-        }
-        let index = self.quiet.flat.iter().position(|i| i.rel == image.rel);
-        let Some((path, img_size)) = self.quiet_preview_media(image) else {
-            return;
-        };
-        let mut st = ImagePreview {
-            anchor: ImagePreviewAnchor::QuietGallery,
-            img_size,
-            path,
-            zoom: 1.0,
-            pan: point(px(0.), px(0.)),
-            drag: None,
-            dragged: false,
-            actual: false,
-            anim: Tween::new(0.0),
-            closing: false,
-            quiet_index: index,
-            info_open: true,
-        };
-        st.anim
-            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
-        self.modal.image_preview = Some(st);
-        self.snapshot_preview_focus_pending = true;
-        #[cfg(feature = "devtools")]
-        {
-            self.dev_dirty = true;
-        }
-    }
-
-    /// Quiet 图片的灯箱媒体路径与像素尺寸。
-    ///
-    /// 动图与 GPUI 不一定能解码的格式（tiff/ico/avif…）都走静态首帧缩略图；
-    /// svg 由 GPUI 直接栅格化，png/jpg/bmp 直接用原图。缩略图就绪前返回 None 并排队。
-    pub(crate) fn quiet_preview_media(
-        &mut self,
-        image: &fullfold_core::quiet_gallery::QuietImage,
-    ) -> Option<(PathBuf, Option<(f32, f32)>)> {
-        let original = image.abs_path(self.quiet.root.as_deref().unwrap_or_else(|| {
-            std::path::Path::new(".")
-        }));
-        let ext = image.ext();
-        let needs_thumb =
-            is_animated_ext(&ext) || !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "svg" | "bmp");
-        if needs_thumb {
-            if let Some(big) = self.quiet.thumbs.get(&(original.clone(), 1024u32)) {
-                let size = preview_pixel_size(&big);
-                Some((big, size))
-            } else if let Some(small) = self.quiet.thumbs.get(&(original.clone(), 512u32)) {
-                let size = preview_pixel_size(&small);
-                Some((small, size))
-            } else {
-                self.quiet.thumbs
-                    .request_pinned(&(original.clone(), 512u32), &self.bg);
-                self.show_notice("正在准备图片预览…".into());
-                None
-            }
-        } else {
-            let size = preview_pixel_size(&original);
-            Some((original, size))
-        }
-    }
-
-    /// Quiet 灯箱上一张/下一张：在平铺序列内循环，只换图片内容，保留灯箱与缩放归位。
-    pub fn quiet_preview_step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(st) = &self.modal.image_preview else {
-            return;
-        };
-        if !matches!(st.anchor, ImagePreviewAnchor::QuietGallery) {
-            return;
-        }
-        let Some(ix) = st.quiet_index else {
-            return;
-        };
-        let n = self.quiet.flat.len();
-        if n == 0 {
-            return;
-        }
-        let step = if delta >= 0 { 1isize } else { -1isize };
-        let next = ((ix as isize + step).rem_euclid(n as isize)) as usize;
-        let image = self.quiet.flat[next].clone();
-        let Some((path, img_size)) = self.quiet_preview_media(&image) else {
-            return;
-        };
-        if let Some(st) = &mut self.modal.image_preview {
-            st.quiet_index = Some(next);
-            st.path = path;
-            st.img_size = img_size;
-            st.zoom = 1.0;
-            st.actual = false;
-            st.pan = point(px(0.), px(0.));
-        }
-        #[cfg(feature = "devtools")]
-        {
-            self.dev_dirty = true;
-        }
-        cx.notify();
-    }
-
     /// 快照灯箱的小图标按钮：与快看顶栏同款 28px 悬停底。
     pub(crate) fn snapshot_preview_icon_button(
         &self,
@@ -311,7 +206,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        let mut btn = div()
+        div()
             .id(key)
             .w(px(28.))
             .h(px(28.))
@@ -322,146 +217,11 @@ impl AppView {
             .justify_center()
             .cursor_pointer()
             .bg(alpha_mul(p.hover, self.hover_value(key)))
-            .child(icon_el(icon, 14., p.text_secondary));
-        #[cfg(feature = "devtools")]
-        {
-            let probe = match key {
-                "sp:prev" => Some(self.devtools_hub.rects.quiet_prev.clone()),
-                "sp:next" => Some(self.devtools_hub.rects.quiet_next.clone()),
-                "sp:info" => Some(self.devtools_hub.rects.quiet_info.clone()),
-                _ => None,
-            };
-            if let Some(slot) = probe {
-                btn = btn.child(crate::devtools::rect_probe(slot));
-            }
-        }
-        btn = btn.on_hover(cx.listener(move |this, h: &bool, _, cx| {
-            this.set_hover_target(key, if *h { 1. } else { 0. });
-            cx.notify();
-        }));
-        btn
-    }
-
-    /// Quiet 灯箱只读信息栏：名称 / 路径 / 尺寸 / 大小 / 所属文档（点击定位到文件管理器）。
-    pub(crate) fn render_quiet_preview_info(
-        &self,
-        ix: usize,
-        image: Option<&fullfold_core::quiet_gallery::QuietImage>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette;
-        let _ = ix;
-        let (rel, bytes, name) = image
-            .map(|i| (i.rel.clone(), i.size, i.name.clone()))
-            .unwrap_or_default();
-        let abs = self
-            .quiet.root
-            .as_ref()
-            .map(|root| {
-                let mut path = root.clone();
-                for part in rel.split('/') {
-                    if !part.is_empty() {
-                        path.push(part);
-                    }
-                }
-                path
-            })
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        let dims = self
-            .modal.image_preview
-            .as_ref()
-            .and_then(|st| st.img_size)
-            .map(|(w, h)| format!("{w:.0} × {h:.0} px"))
-            .unwrap_or_else(|| "—".to_string());
-        let owner = self.quiet.owners.get(&rel).cloned();
-        let owner_title = owner.as_ref().map(|doc| {
-            std::path::Path::new(doc)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| doc.clone())
-        });
-        let owner_hover = self.hover_value("sp:owner");
-        let row = |label: &str, value: AnyElement| {
-            v_flex()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(crate::ui::metrics::TEXT_BADGE))
-                        .text_color(p.text_tertiary)
-                        .child(label.to_string()),
-                )
-                .child(value)
-        };
-        let value_style = |text: String| {
-            div()
-                .min_w(px(0.))
-                .text_size(px(crate::ui::metrics::TEXT_CAPTION))
-                .line_height(relative(crate::ui::metrics::LH_BODY))
-                .text_color(p.text_secondary)
-                .child(text)
-        };
-        let mut panel = v_flex()
-            .absolute()
-            .top_0()
-            .right_0()
-            .bottom_0()
-            .w(px(232.))
-            .flex_shrink_0()
-            .px(px(14.))
-            .py(px(12.))
-            .gap(px(12.))
-            .bg(p.raised)
-            .border_l_1()
-            .border_color(p.divider)
-            .occlude()
-            .child(
-                div()
-                    .text_size(px(crate::ui::metrics::TEXT_CAPTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child("图片信息"),
-            )
-            .child(row("名称", value_style(name).into_any_element()))
-            .child(row("路径", value_style(abs).into_any_element()))
-            .child(row("尺寸", value_style(dims).into_any_element()))
-            .child(row("大小", value_style(crate::fake::fmt_size(bytes)).into_any_element()));
-        let owner_value = match (&owner_title, &owner) {
-            (Some(title), Some(doc)) => {
-                let doc = doc.clone();
-                let jump = div()
-                    .id("sp:owner")
-                    .min_w(px(0.))
-                    .rounded(px(5.))
-                    .px(px(4.))
-                    .mx(px(-4.))
-                    .cursor_pointer()
-                    .bg(crate::palette::alpha_mul(p.hover, owner_hover))
-                    .text_size(px(crate::ui::metrics::TEXT_CAPTION))
-                    .text_color(p.accent)
-                    .child(title.clone())
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("sp:owner", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(root) = this.quiet.root.clone() {
-                            let mut path = root;
-                            for part in doc.split('/') {
-                                if !part.is_empty() {
-                                    path.push(part);
-                                }
-                            }
-                            this.bg.send(crate::bg::Job::RevealPath { path });
-                        }
-                    }));
-                jump.into_any_element()
-            }
-            _ => value_style("未归类（没有文档引用）".to_string()).into_any_element(),
-        };
-        panel = panel.child(row("所属文档", owner_value));
-        panel
+            .child(icon_el(icon, 14., p.text_secondary))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                this.set_hover_target(key, if *h { 1. } else { 0. });
+                cx.notify();
+            }))
     }
 
 }

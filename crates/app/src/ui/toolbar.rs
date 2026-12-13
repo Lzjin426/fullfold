@@ -175,11 +175,25 @@ impl AppView {
         }
 
         // 视图标题（剪藏三栏靠左对齐；图库宽画廊居中对齐；点击平滑滚回顶部）
-        // Quiet 仓库的页头自带宽标题与计数，这里不再叠第二个标题。
-        if !matches!(self.navigation.nav, NavSel::QuietRepo(_)) {
+        // Quiet 仓库同样用这一枚标题胶囊：河马图标 + 仓库名 + 张数。
+        {
             let key = "tb:viewpill";
             let hover = self.hover_value(key);
-            let total = fmt_num(self.presentation.roll_total.value());
+            let is_quiet = matches!(self.navigation.nav, NavSel::QuietRepo(_));
+            let total = if is_quiet {
+                self.quiet
+                    .phase
+                    .total()
+                    .map(fmt_num)
+                    .or_else(|| {
+                        self.active_quiet_repo()
+                            .and_then(|repo| self.quiet.repo_counts.get(&repo.id).copied())
+                            .map(fmt_num)
+                    })
+                    .unwrap_or_else(|| "—".to_string())
+            } else {
+                fmt_num(self.presentation.roll_total.value())
+            };
             let (title_icon, title_icon_color) = match &self.navigation.nav {
                 NavSel::Unread => (IconName::CircleDot, p.accent),
                 NavSel::Inbox => (IconName::Inbox, p.text_secondary),
@@ -200,7 +214,15 @@ impl AppView {
                 NavSel::Trash => (IconName::Trash, p.text_secondary),
                 NavSel::QuietRepo(_) => (IconName::Moon, p.text_secondary),
             };
-            let total_label = if matches!(self.navigation.nav, NavSel::Inbox | NavSel::Archived) {
+            let icon_el: AnyElement = if is_quiet {
+                quiet_icon_el(metrics::ICON_TOOLBAR, title_icon_color).into_any_element()
+            } else {
+                crate::ui::widgets::icon_el(title_icon, metrics::ICON_TOOLBAR, title_icon_color)
+                    .into_any_element()
+            };
+            let total_label = if is_quiet {
+                format!("· {total}")
+            } else if matches!(self.navigation.nav, NavSel::Inbox | NavSel::Archived) {
                 format!("· {total}")
             } else {
                 total
@@ -220,11 +242,7 @@ impl AppView {
                     .items_center()
                     .gap(px(6.))
                     .cursor_pointer()
-                    .child(div().flex_shrink_0().child(icon_el(
-                        title_icon,
-                        metrics::ICON_TOOLBAR,
-                        title_icon_color,
-                    )))
+                    .child(div().flex_shrink_0().child(icon_el))
                     .child(
                         div()
                             .min_w(px(0.))
@@ -247,7 +265,13 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.collection.list_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        if this.quiet_gallery_active() {
+                            this.quiet.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        } else {
+                            this.collection
+                                .list_handle
+                                .scroll_to_item(0, ScrollStrategy::Top);
+                        }
                         cx.notify();
                     }))
                     // 同排胶囊一并挡住下层：点标题只滚回顶部，不清选中。
@@ -331,34 +355,44 @@ impl AppView {
                     this.toggle_inspector();
                     cx.notify();
                 }));
-            let group1 = pill_group(&p).flex_shrink_0().child(filter_btn).child(search_btn);
-            let group2 = pill_group(&p)
-                .flex_shrink_0()
-                .child(
-                    self.pill_inner_btn(
-                        "tb:import",
-                        IconName::Plus,
-                        self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
-                        self.lib.is_some() && self.interaction.import.is_none(),
-                        false,
-                    )
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("tb:import", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if this.lib.is_some() && this.interaction.import.is_none() {
-                            if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
-                                this.close_popup();
-                            } else {
-                                this.open_popup(PopupKind::ImportMenu, false);
+            if self.quiet_gallery_active() {
+                // Quiet 是只读源：只保留真正有效的刷新 + 信息栏开关；
+                // 筛选/搜索/导入都会抢焦点或改主图库，这里一律不出现。
+                let group = pill_group(&p)
+                    .flex_shrink_0()
+                    .child(crate::ui::quiet_gallery_view::quiet_refresh_button(self, cx))
+                    .child(inspector_btn);
+                bar = bar.child(group);
+            } else {
+                let group1 = pill_group(&p).flex_shrink_0().child(filter_btn).child(search_btn);
+                let group2 = pill_group(&p)
+                    .flex_shrink_0()
+                    .child(
+                        self.pill_inner_btn(
+                            "tb:import",
+                            IconName::Plus,
+                            self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
+                            self.lib.is_some() && self.interaction.import.is_none(),
+                            false,
+                        )
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("tb:import", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if this.lib.is_some() && this.interaction.import.is_none() {
+                                if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
+                                    this.close_popup();
+                                } else {
+                                    this.open_popup(PopupKind::ImportMenu, false);
+                                }
                             }
-                        }
-                        cx.notify();
-                    })),
-                )
-                .child(inspector_btn);
-            bar = bar.child(group1).child(group2);
+                            cx.notify();
+                        })),
+                    )
+                    .child(inspector_btn);
+                bar = bar.child(group1).child(group2);
+            }
         } else {
             let merged = pill_group(&p)
                 .flex_shrink_0()

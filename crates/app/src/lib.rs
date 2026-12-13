@@ -325,6 +325,10 @@ impl AppView {
                 Msg::QuietUnlinked { .. } |
                 Msg::QuietVersions { .. } |
                 Msg::QuietVersionContent { .. } |
+                Msg::QuietVersionRestored { .. } |
+                Msg::QuietDocsFound { .. } |
+                Msg::QuietDocLinked { .. } |
+                Msg::QuietImportProgress { .. } |
                 Msg::CaptureSaved { .. } |
                 Msg::VideoIntakeDone { .. } |
                 Msg::VideoDownloadProgress { .. } |

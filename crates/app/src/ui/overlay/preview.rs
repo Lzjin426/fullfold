@@ -23,16 +23,16 @@ impl AppView {
             )
         };
         let p = self.palette;
-        let item = self.collection.items.get(index)?.clone();
-        let total = self.collection.items.len();
-        let title = item.title.clone();
+        let total = self.preview_len();
+        if total == 0 {
+            return None;
+        }
+        let index = index.min(total - 1);
+        let title = self.preview_title(index);
         let counter = format!("{} / {}", index + 1, total);
-        let c0 = item
-            .palette
-            .first()
-            .map(|c| hex_to_hsla(c))
-            .unwrap_or(p.subtle);
-        let c1 = item.palette.get(2).map(|c| hex_to_hsla(c)).unwrap_or(c0);
+        let (c0, c1) = self.preview_placeholder_colors(index);
+        let (img_w, img_h) = self.preview_dims(index);
+        let reveal = self.preview_reveal_target(index);
 
         let (_, _, card_w, card_h) = quicklook_card_rect(self.viewport_w, self.viewport_h);
         let header_h = 44.0;
@@ -48,8 +48,6 @@ impl AppView {
         // 药丸在适应态显示「适应」（或真实像素比），1:1 才显示 100%。
         let max_w = (card_w - 24.0).max(120.0);
         let max_h = (body_h - 24.0).max(100.0);
-        let img_w = item.width.max(1) as f32;
-        let img_h = item.height.max(1) as f32;
         let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
         let zoom_text = zoom_label(actual, zoom, fit);
         let close_key = "ql:close";
@@ -158,9 +156,13 @@ impl AppView {
                     .items_center()
                     .child(
                         self.quicklook_icon_button(expand_key, IconName::Expand, expand_hover, cx)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 if let Some(ix) = this.modal.overlay.as_ref().map(|ov| ov.index) {
-                                    this.open_detail(ix, cx);
+                                    if this.preview_source() == PreviewSource::Quiet {
+                                        this.open_quiet_detail(ix, cx);
+                                    } else {
+                                        this.open_detail(ix, cx);
+                                    }
                                 }
                             })),
                     )
@@ -276,7 +278,7 @@ impl AppView {
                     cx.notify();
                 }
             }));
-        image_box = image_box.child(self.preview_asset_card(&item, asset, 8.0, cx));
+        image_box = image_box.child(self.preview_asset_card(asset, 8.0, reveal.clone(), cx));
         body = body.child(
             div()
                 .absolute()

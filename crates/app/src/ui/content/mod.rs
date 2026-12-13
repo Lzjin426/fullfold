@@ -18,8 +18,8 @@ use crate::ui::skeleton;
 use crate::ui::widgets::*;
 use crate::{
     AppSpace, AppView, DragItems, DragThumbGhost, MarqueeDrag, MarqueeState, NavSel, PopupKind,
-    Sort, ViewMode, CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X, MASONRY_BAND,
-    TOP_SAFE_H,
+    PreviewSource, Sort, ViewMode, CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X,
+    MASONRY_BAND, TOP_SAFE_H,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;

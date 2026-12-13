@@ -35,87 +35,35 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
         .child(name)
 }
 
-/// Quiet 仓库图标（b 变体）：Lucide 文件夹外框 + 河马线稿；悬停时整张脸从袋口冒出。
-/// 三个层各自是独立 SVG（`assets/icons/quiet*.svg`），由 [`quiet_icon_stack`] 按进度叠合。
-pub(crate) const QUIET_FOLDER_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet.svg");
-pub(crate) const QUIET_FACE_SVG: &[u8] =
-    include_bytes!("../../../../assets/icons/quiet-face.svg");
-pub(crate) const QUIET_SEAM_SVG: &[u8] =
-    include_bytes!("../../../../assets/icons/quiet-seam.svg");
-
-/// Quiet 图标叠层：文件夹（底）+ 面部（袋口以上裁剪）+ 袋口线与纸角（顶）。
+/// Quiet 仓库图标：极简河马线稿（与侧栏其他 Lucide 图标同笔触）。
 ///
-/// `progress` 为 0..=1 的悬停进度：只改层内偏移与裁剪高度，不改图标占位与行布局；
-/// 进度为 0 时是变体 b 的静置姿态（袋口线可见、耳尖+眼在缝上）。
-pub(crate) fn quiet_icon_stack(size: f32, color: Hsla, progress: f32) -> impl IntoElement {
-    let frame = crate::motion::quiet_face_frame(progress);
-    let scale = size / 24.0;
-    let seam_offset = (frame.seam_y - crate::motion::QUIET_SEAM_REST) * scale;
+/// 静置微微歪头（约 -11°），鼠标悬停或仓库处于选中态时平滑转正到 0°；
+/// `upright` 为 0..=1 的转正进度（0 = 歪头，1 = 正面）。
+pub(crate) const QUIET_HIPPO_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet-hippo.svg");
+
+pub(crate) fn quiet_hippo_icon(size: f32, color: Hsla, upright: f32) -> impl IntoElement {
+    let angle = crate::motion::quiet_hippo_angle(upright);
     div()
-        .relative()
         .flex_shrink_0()
         .w(px(size))
         .h(px(size))
         .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(px(size))
-                .h(px(size))
-                .child(
-                    gpui_kit::component::Icon::default()
-                        .data(QUIET_FOLDER_SVG)
-                        .text_color(color)
-                        .size(px(size)),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(px(size))
-                .h(px(frame.clip_y * scale))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .relative()
-                        .top(px(frame.face_dy * scale))
-                        .w(px(size))
-                        .h(px(size))
-                        .child(
-                            gpui_kit::component::Icon::default()
-                                .data(QUIET_FACE_SVG)
-                                .text_color(color)
-                                .size(px(size)),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px(seam_offset))
-                .w(px(size))
-                .h(px(size))
-                .child(
-                    gpui_kit::component::Icon::default()
-                        .data(QUIET_SEAM_SVG)
-                        .text_color(color)
-                        .size(px(size)),
-                ),
+            gpui_kit::component::Icon::default()
+                .data(QUIET_HIPPO_SVG)
+                .text_color(color)
+                .size(px(size))
+                .rotate(Radians(angle)),
         )
 }
 
-/// 静态场景（菜单/选择器/图库头部）的 Quiet 图标：b 变体静置姿态。
+/// 静态场景（菜单/选择器/工具栏）的 Quiet 图标：静置歪头姿态。
 pub(crate) fn quiet_icon_el(size: f32, color: Hsla) -> impl IntoElement {
-    quiet_icon_stack(size, color, 0.0)
+    quiet_hippo_icon(size, color, 0.0)
 }
 
-/// Quiet 仓库行图标：随悬停进度冒头（逐行补间由调用方传入）。
+/// Quiet 仓库行图标：随悬停/选中进度平滑转正。
 pub(crate) fn quiet_row_icon_el(size: f32, color: Hsla, progress: f32) -> impl IntoElement {
-    quiet_icon_stack(size, color, progress)
+    quiet_hippo_icon(size, color, progress)
 }
 
 /// 页面/弹窗标题：17 / 600 / 1.3。调用点只补 `.text_color()` 与内容。

@@ -173,6 +173,8 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietSyncScan => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
+            job @ Job::QuietSyncDoc { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietPushNotes { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietOpenDoc { .. } => self.run_desktop_ops(job),
@@ -182,6 +184,9 @@ impl Worker {
             job @ Job::QuietVersions(..) => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietVersionRead { .. } => self.run_desktop_ops(job),
+            job @ Job::QuietVersionRestore { .. } => self.run_desktop_ops(job),
+            job @ Job::QuietSearchDocs { .. } => self.run_desktop_ops(job),
+            job @ Job::QuietLinkDoc { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietExport { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]

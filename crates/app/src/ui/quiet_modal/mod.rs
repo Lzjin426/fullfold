@@ -66,6 +66,17 @@ pub(crate) struct QuietExportDialog {
     pub lost: bool,
     /// 由「重新关联」进入：导入时允许覆盖旧的关联指针（新建文档后重绑）。
     pub relink: bool,
+    /// 失联后选择「重新指定已有文档」：展开搜索框与结果列表。
+    pub link_existing: bool,
+    pub link_input: Option<(Entity<InputState>, Subscription)>,
+    pub link_query: String,
+    pub link_loading: bool,
+    pub link_results: Vec<crate::quiet_cli::QuietDocHit>,
+    pub link_error: Option<String>,
+    /// 批量导出进度：已处理 / 总数 / 当前标题。
+    pub export_done: usize,
+    pub export_total: usize,
+    pub export_current: String,
 }
 
 // ---------- 纯状态机（可单测，不依赖 GPUI 上下文） ----------

@@ -16,12 +16,8 @@ pub(crate) enum ContextMenuKind {
     QuietRepo { id: String, name: String, path: String },
     /// Quiet 图库图片：菜单只提供「导入到图库」的目标文件夹选择。
     QuietImage { abs: PathBuf, name: String },
-    /// Quiet 灯箱只读菜单：在文件夹中显示 / 复制图片 / 复制路径 / 打开所属文档位置。
-    QuietPreview {
-        abs: PathBuf,
-        name: String,
-        rel: String,
-    },
+    /// Quiet 图库多选：批量导入所选图片到目标文件夹。
+    QuietBatch { rels: Vec<String> },
 }
 
 #[derive(Clone)]
@@ -96,6 +92,23 @@ pub(crate) enum PreviewMode {
     Detail,
 }
 
+/// 预览内容来源：主图库条目，或 Quiet 只读仓库的平铺图片序列。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PreviewSource {
+    #[default]
+    Gallery,
+    Quiet,
+}
+
+/// 预览里的图片尺寸来源：主图库有原始像素宽高；Quiet 图片头部解析不到时按 1:1 兜底。
+pub(crate) fn quiet_preview_dims(image: &fullfold_core::quiet_gallery::QuietImage) -> (f32, f32) {
+    if image.width > 0 && image.height > 0 {
+        (image.width as f32, image.height as f32)
+    } else {
+        (1000.0, 1000.0)
+    }
+}
+
 /// 预览原图的加载态：真实文件缺失时给兜底卡，示范库直接给色卡，绝不无限等待。
 #[derive(Clone, Debug)]
 pub(crate) enum PreviewAssetState {
@@ -114,6 +127,13 @@ pub(crate) enum PreviewAssetState {
 /// 首帧垫底的缩略图：与主图路径不同才需要垫底（主图本身就是缩略图时跳过）。
 pub(crate) fn preview_underlay(path: &std::path::Path, thumb: Option<PathBuf>) -> Option<PathBuf> {
     thumb.filter(|thumb| thumb != path)
+}
+
+/// 预览缺图时的「定位文件」目标：图库条目或 Quiet 绝对路径。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewReveal {
+    Item(ItemId),
+    Path(PathBuf),
 }
 
 /// 检查器数据是否可以跳过重载：仅当单选同一项且 `sel_item` 已是该项时。
@@ -151,6 +171,8 @@ pub(crate) fn selection_keeps_stale_content(overlay_mode: Option<PreviewMode>) -
 
 pub(crate) struct PreviewState {
     pub mode: PreviewMode,
+    /// 内容来源：主图库条目或 Quiet 只读仓库图片。
+    pub source: PreviewSource,
     pub index: usize,
     /// 当前预览条目的稳定 ID；列表刷新后按 ID 找回新下标。
     pub item_id: Option<ItemId>,
@@ -164,16 +186,14 @@ pub(crate) struct PreviewState {
     pub closing: bool,
 }
 
-/// 单图灯箱的宿主：阅读器正文图片挂在文章条目与呈现方式上，Quiet 图库图片挂在只读视图上。
+/// 单图灯箱的宿主：阅读器正文图片挂在文章条目与呈现方式上，切文章或切换呈现后立即作废。
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ImagePreviewAnchor {
-    /// 阅读器正文图片（纯净 / 快照共用）：切文章或切换呈现后灯箱立即作废。
+    /// 阅读器正文图片（纯净 / 快照共用）。
     Reader {
         item_id: ItemId,
         mode: ui::reader_pane::ReaderViewMode,
     },
-    /// Quiet 图库图片：离开 Quiet 图库视图后灯箱立即作废。
-    QuietGallery,
 }
 
 /// 单图灯箱状态（点图打开；缩放/拖动/Esc 关闭；不做上一张/下一张）。
@@ -192,10 +212,6 @@ pub(crate) struct ImagePreview {
     pub actual: bool,
     pub anim: Tween,
     pub closing: bool,
-    /// Quiet 图库图片：在 `quiet_flat` 中的下标（支持上一张/下一张与信息栏归属）。
-    pub quiet_index: Option<usize>,
-    /// Quiet 灯箱只读信息栏是否展开。
-    pub info_open: bool,
 }
 
 /// 灯箱图片的原始像素尺寸；SVG / 解码失败返回 None（由渲染层按适配框兜底）。
@@ -314,6 +330,12 @@ pub(crate) fn is_animated_ext(ext: &str) -> bool {
         ext.to_ascii_lowercase().as_str(),
         "gif" | "webp" | "apng" | "avif"
     )
+}
+
+/// Quiet 静态预览是否需要后台转成静态 JPEG：动图与 GPUI 不一定能直接解码的格式都走缩略图。
+pub(crate) fn quiet_needs_static_thumb(ext: &str) -> bool {
+    let ext = ext.to_ascii_lowercase();
+    is_animated_ext(&ext) || !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "svg" | "bmp")
 }
 
 impl ThumbCache {
