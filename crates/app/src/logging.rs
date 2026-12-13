@@ -49,7 +49,7 @@ pub(crate) fn install() {
         "INFO",
         &format!(
             "fullfold {} 启动（{}）pid={} log={}",
-            env!("CARGO_PKG_VERSION"),
+            crate::version::display(),
             crate::edition::current().tag(),
             std::process::id(),
             path.display()

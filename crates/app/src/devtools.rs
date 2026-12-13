@@ -1112,7 +1112,7 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
     let body = serde_json::json!({
         "phase": phase,
         "pid": std::process::id(),
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::version::display(),
         "space": app.space.as_str(),
         "theme": app.theme_pref.as_str(),
         "settings_tab": app.settings_tab.map(settings_tab_name),

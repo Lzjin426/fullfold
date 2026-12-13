@@ -1337,7 +1337,9 @@ impl AppView {
 
     fn render_update_card(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let version = env!("CARGO_PKG_VERSION");
+        // 展示串：开发版带 `-dev+g<短 sha>[.dirty]`；与内置亮点匹配仍用包版本。
+        let version = crate::version::display();
+        let pkg_version = env!("CARGO_PKG_VERSION");
         let auto = self.settings.auto_check_updates;
         // 开发版不参与应用内更新：正式版安装包会覆盖本机开发版。
         let dev = crate::edition::current().is_dev();
@@ -1446,7 +1448,7 @@ impl AppView {
         let mut version_cards = v_flex().gap(px(6.));
         for release in crate::whats_new::RELEASES {
             let expanded = self.version_history_open == Some(release.version);
-            let is_current = release.version == version;
+            let is_current = release.version == pkg_version;
             version_cards = version_cards.child(
                 v_flex()
                     .id(format!("set:ver:{}", release.version))
@@ -1552,8 +1554,11 @@ impl AppView {
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
@@ -1579,6 +1584,7 @@ impl AppView {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px(px(8.))
                             .py(px(2.))
                             .rounded(px(crate::palette::RADIUS_PILL))
@@ -1588,6 +1594,7 @@ impl AppView {
                             .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_secondary)
+                            .whitespace_nowrap()
                             .child(format!("v{version}")),
                     ),
             )

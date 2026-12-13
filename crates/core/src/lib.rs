@@ -19,6 +19,7 @@ mod render;
 mod snapshot;
 mod thumb;
 mod util;
+pub mod version;
 pub mod video;
 
 pub use api::*;

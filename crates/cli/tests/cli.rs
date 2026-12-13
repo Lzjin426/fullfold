@@ -137,7 +137,18 @@ fn version_and_guide_work_while_cli_is_disabled() {
 
     let version = fixture.run(&["--version"]);
     assert!(version.status.success());
-    assert!(stdout(&version).contains("fullfold-cli"));
+    // 开发版构建追加 `-dev+g<短 sha>[.dirty]`（与设置页同一派生），正式版为纯包版本。
+    let dev = matches!(option_env!("FULLFOLD_DEV_EDITION"), Some("1"));
+    let expected = fullfold_core::version::display_version(env!("CARGO_PKG_VERSION"), dev);
+    assert_eq!(stdout(&version).trim(), format!("fullfold-cli {expected}"));
+    if dev {
+        assert!(
+            expected.starts_with(concat!(env!("CARGO_PKG_VERSION"), "-dev")),
+            "开发版 CLI 应带 -dev 后缀：{expected}"
+        );
+    } else {
+        assert_eq!(expected, env!("CARGO_PKG_VERSION"));
+    }
 
     let guide = fixture.run(&["guide"]);
     assert!(guide.status.success());

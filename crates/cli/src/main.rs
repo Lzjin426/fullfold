@@ -29,7 +29,12 @@ fn run(argv: Vec<String>) -> Result<()> {
     let (globals, rest) = parse_globals(argv)?;
 
     if globals.version {
-        println!("fullfold-cli {}", env!("CARGO_PKG_VERSION"));
+        // 开发版构建追加 `-dev+g<短 sha>[.dirty]`，与设置页保持一致；正式版原样。
+        let dev = matches!(option_env!("FULLFOLD_DEV_EDITION"), Some("1"));
+        println!(
+            "fullfold-cli {}",
+            fullfold_core::version::display_version(env!("CARGO_PKG_VERSION"), dev)
+        );
         return Ok(());
     }
     if globals.help {

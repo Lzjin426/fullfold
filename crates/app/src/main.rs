@@ -38,6 +38,7 @@ mod snapshot_webview;
 mod update;
 mod update_install;
 mod ui;
+mod version;
 mod video_extras;
 mod video_intake;
 mod whats_new;
