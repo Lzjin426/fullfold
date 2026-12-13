@@ -344,10 +344,10 @@ impl AppView {
         let mut out: Vec<AnyElement> = Vec::new();
         let vw = self.viewport_w;
 
-        // 探针槽逐帧先清空、再由本帧 prepaint 回填：卡片全部关闭后重新读状态
-        // 必须得到 null，不能把上一帧的旧矩形一直留在槽里。
+        // 没有通知卡时清空探针槽：卡片关闭后重新读状态必须得到 null。
+        // 有卡片时不预清（矩形由本帧 prepaint 回填），避免渲染与落盘之间出现瞬时 null。
         #[cfg(feature = "devtools")]
-        {
+        if self.notices.cards.is_empty() {
             self.devtools_hub.rects.notice_close.set(None);
             self.devtools_hub.rects.notice_action.set(None);
         }
