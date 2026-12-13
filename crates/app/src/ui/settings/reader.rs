@@ -74,7 +74,7 @@ impl AppView {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
-                                    .child(format!("{fs} px")),
+                                    .child(fs.to_string()),
                             )
                             .child(
                                 div()

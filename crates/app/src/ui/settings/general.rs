@@ -7,8 +7,6 @@ impl AppView {
         let p = self.palette;
         let current_theme = self.theme_pref;
         let current_space = self.space;
-        let sb_w = self.chrome.sidebar_w.round() as i32;
-        let feed_w = self.chrome.clip_feed_w.round() as i32;
 
         // 1. 主题模式（共享滑块，accent 实底，等宽三段）
         let theme_slide = self.presentation.settings_theme_slide.value(Instant::now());
@@ -256,7 +254,13 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
-                            .child(format!("当前：侧栏 {sb_w}px · 剪藏列表 {feed_w}px")),
+                            .child(if (self.chrome.sidebar_w - crate::SIDEBAR_W).abs() > 0.5
+                                || (self.chrome.clip_feed_w - crate::CLIP_FEED_W).abs() > 0.5
+                            {
+                                "已自定义宽度"
+                            } else {
+                                "默认宽度"
+                            }),
                     ),
             )
             .child(

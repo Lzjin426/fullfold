@@ -434,7 +434,7 @@ impl AppView {
                 .pt(px(2.))
                 .text_size(px(11.5))
                 .text_color(p.text_tertiary)
-                .child("随时可在主界面左下角切换或新建多个储存库 · 零私有云锁定"),
+                .child("随时可在主界面左下角切换或新建多个储存库 · 随时可导出或整体带走"),
         );
 
         let mut header = v_flex().w_full().items_start().gap(px(10.)).child(

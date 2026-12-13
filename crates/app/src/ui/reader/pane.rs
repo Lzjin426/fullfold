@@ -449,6 +449,12 @@ impl AppView {
             .as_ref()
             .map(|c| c.loading)
             .unwrap_or(false);
+        // 整页加载失败时从列表摘要里取原文地址，给恢复按钮用（失败态 item 已清空）。
+        let error_source_url = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| self.collection.items.iter().find(|i| i.id == c.id))
+            .and_then(|i| i.source_url.clone());
         let main_body: AnyElement = if loading && item_opt.is_none() {
             div()
                 .flex_1()
@@ -461,13 +467,56 @@ impl AppView {
                 .child("正在载入内容…")
                 .into_any_element()
         } else if let Some(err) = self.clip_reader.as_ref().and_then(|c| c.error.clone()) {
-            div()
+            let retry_hover = self.hover_value("rp:error-retry");
+            let origin_hover = self.hover_value("rp:error-origin");
+            let mut actions = h_flex().gap(px(8.)).child(
+                text_button(&p, "rp:error-retry", TextButtonKind::Secondary, retry_hover)
+                    .h(px(28.))
+                    .px(px(12.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .child("重试")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("rp:error-retry", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.retry_clip_reader(cx);
+                    })),
+            );
+            if let Some(url) = error_source_url.clone() {
+                actions = actions.child(
+                    text_button(&p, "rp:error-origin", TextButtonKind::Secondary, origin_hover)
+                        .h(px(28.))
+                        .px(px(12.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .child("在浏览器中打开原网页")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("rp:error-origin", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::OpenUrl(url.clone()));
+                            cx.notify();
+                        })),
+                );
+            }
+            v_flex()
                 .flex_1()
                 .h_full()
-                .p(px(32.))
-                .text_size(px(13.))
-                .text_color(p.danger)
-                .child(format!("加载失败：{err}"))
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .max_w(px(460.))
+                        .text_size(px(13.))
+                        .line_height(relative(1.5))
+                        .text_color(p.danger)
+                        .child(format!("加载失败：{err}")),
+                )
+                .child(actions)
                 .into_any_element()
         } else if let Some(item) = item_opt.clone() {
             if item.kind == ItemKind::Article {

@@ -561,7 +561,7 @@ impl AppView {
         self.show_notice(if on {
             "命令行工具已开启，fullfold-cli 现在可用".into()
         } else {
-            "命令行工具已关闭，fullfold-cli 将返回退出码 5".into()
+            "命令行工具已关闭".into()
         });
         cx.notify();
     }

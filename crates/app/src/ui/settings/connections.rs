@@ -305,7 +305,7 @@ impl AppView {
                                             .child(if cli_on {
                                                 "当前状态：已开启，fullfold-cli 可用"
                                             } else {
-                                                "当前状态：已关闭，fullfold-cli 返回退出码 5"
+                                                "当前状态：未开启"
                                             }),
                                     ),
                             )

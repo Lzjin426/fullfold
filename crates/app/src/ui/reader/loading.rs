@@ -12,6 +12,20 @@ impl AppView {
         }
     }
 
+    /// 整页加载失败后的重试：同一 id 重新拉取文章与图片，期间显示载入态。
+    pub fn retry_clip_reader(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
+            return;
+        };
+        if let Some(clip) = &mut self.clip_reader {
+            clip.error = None;
+            clip.loading = true;
+        }
+        self.bg.send(Job::ArticleFull(id.clone()));
+        let _ = self.original_for_preview(&id);
+        cx.notify();
+    }
+
     /// 打开剪藏要定位的词：面板正文命中优先，其次当前就地搜索词。
     pub(super) fn take_clip_find(&mut self) -> Option<String> {
         self.navigation.pending_panel_find.take().or_else(|| {
