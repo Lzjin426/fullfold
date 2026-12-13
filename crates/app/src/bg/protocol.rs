@@ -73,7 +73,13 @@ pub enum Job {
     ImportInto {
         sources: Vec<ImportSource>,
         folder: Option<FolderId>,
+        /// 批量导入取消旗标：每个文件之间检查，取消后已导入的保留。
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
+    /// 统计可删重建缓存占用（设置 → 存储与数据）。
+    CacheUsage,
+    /// 一键清理缩略图缓存。
+    ClearCache,
     Thumb {
         id: ItemId,
         px: u32,
@@ -270,6 +276,8 @@ pub enum Msg {
     },
     ImportProgress(ImportProgress),
     ImportDone(std::result::Result<ImportReport, String>),
+    CacheUsage(std::result::Result<CacheUsage, String>),
+    CacheCleared(std::result::Result<u64, String>),
     Thumb {
         id: ItemId,
         px: u32,

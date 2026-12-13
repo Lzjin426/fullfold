@@ -16,13 +16,62 @@ impl AppView {
             .cloned()
             .collect();
         self.presentation.card_exit.begin(exiting, Instant::now());
-        self.undo_trash = Some(UndoTrash { ids: ids.clone() });
-        self.undo_status = None;
+        self.push_undo_action(UndoAction::Trash { ids: ids.clone() });
         self.collection.selection.retain(|s| !ids.contains(s));
         self.load_selection();
         self.bg.send(Job::Trash(ids));
         self.show_undo_notice(format!("已将 {count} 项移入回收站"));
         cx.notify();
+    }
+
+    /// 删除入口的统一闸门：批量 ≥5 项或含带文字批注的高亮时先确认，其余直接进回收站。
+    pub fn request_trash(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        if ids.len() >= BATCH_DELETE_CONFIRM_MIN || self.selection_has_noted_highlights(&ids) {
+            self.open_confirm_trash_dialog(ids, cx);
+            return;
+        }
+        self.trash_items(ids, cx);
+    }
+
+    /// 选中集合里是否有「带文字批注的高亮」（删前值得确认一笔）。
+    pub(crate) fn selection_has_noted_highlights(&self, ids: &[ItemId]) -> bool {
+        let mut check = |item: &Item| {
+            ids.contains(&item.id)
+                && item
+                    .highlights
+                    .iter()
+                    .any(|hl| !hl.note.trim().is_empty())
+        };
+        if let Some((_, item, _)) = &self.collection.sel_item {
+            if check(item) {
+                return true;
+            }
+        }
+        if self.collection.sel_items.iter().any(check) {
+            return true;
+        }
+        if let Some(item) = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.item.as_ref())
+        {
+            if check(item) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 压入多步撤销栈（超过上限丢最旧的）。
+    pub(crate) fn push_undo_action(&mut self, action: UndoAction) {
+        self.undo_stack.push(action);
+        if self.undo_stack.len() > UNDO_STACK_MAX {
+            let overflow = self.undo_stack.len() - UNDO_STACK_MAX;
+            self.undo_stack.drain(0..overflow);
+        }
     }
 
     #[allow(dead_code)]
@@ -102,12 +151,10 @@ impl AppView {
         self.defer_query_after_exit();
         match prev {
             Some(entries) if entries.iter().any(|(_, s)| *s != status) => {
-                self.undo_trash = None;
-                self.undo_status = Some(UndoStatus { entries });
+                self.push_undo_action(UndoAction::Status { entries });
                 self.show_undo_notice(toast);
             }
             _ => {
-                self.undo_status = None;
                 self.show_notice(toast);
             }
         }
@@ -401,6 +448,8 @@ impl AppView {
         if self.collection.items.is_empty() {
             return;
         }
+        // 切卡片前先把未提交的标题 / 备注写回它开始编辑时的条目，绝不丢字。
+        self.flush_editing(cx);
         let ix = ix.min(self.collection.items.len() - 1);
         if extend {
             let anchor = self.collection.anchor_ix.unwrap_or(ix);

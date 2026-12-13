@@ -16,7 +16,10 @@ use crate::palette::{alpha_mul, hex_to_hsla, mix, transparent};
 use crate::ui::menu::list_natural_height;
 use crate::ui::metrics;
 use crate::ui::widgets::*;
-use crate::{AppView, DialogKind, DialogState, EditField, EditInput, Editing, NavSel};
+use crate::{
+    edit_commit_plan, purge_summary_of, AppView, DialogKind, DialogState, EditCommit, EditField,
+    EditInput, Editing, ItemId, ItemKind, NavSel, PurgeSummary,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;

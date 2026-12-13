@@ -1,5 +1,6 @@
 //! Main-window coordination.
 
+use crate::clipboard_text::{classify_clipboard_text, image_filename_from_url, ClipboardText};
 use crate::*;
 
 impl AppView {
@@ -51,6 +52,14 @@ impl AppView {
         );
     }
 
+    /// 打开日志文件夹：凡提及「日志」的提示都直接附上这个动作。
+    pub fn open_log_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = crate::logging::log_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::platform::shell::open_path(&dir);
+        cx.notify();
+    }
+
     pub fn notify_important(
         &mut self,
         key: impl Into<String>,
@@ -84,59 +93,85 @@ impl AppView {
     /// 普通错误（操作未完成、导入失败等）：持久通知 + 可选重试。
     pub fn notify_failure(&mut self, title: impl Into<String>, body: impl Into<String>) {
         let title = title.into();
+        let body = crate::error_copy::humanize(&body.into());
+        // 凡提及「日志」的失败提示，动作换成可直接定位问题的日志文件夹。
+        let action = if body.contains("日志") || title.contains("日志") {
+            ui::notifications::NoticeAction::OpenLogFolder
+        } else {
+            ui::notifications::NoticeAction::RetryRescan
+        };
         self.notify_important(
             format!("failure:{title}"),
             title,
             body,
             true,
-            Some(ui::notifications::NoticeAction::RetryRescan),
+            Some(action),
         );
     }
 
-    /// Toast 上的「撤销」：优先回滚回收站，其次回滚状态变更。
+    /// Toast 上的「撤销」：回滚最近一步删除或状态变更。
     pub fn undo_from_toast(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        if let Some(u) = self.undo_trash.take() {
-            self.presentation.card_exit.cancel(&u.ids);
-            self.presentation.deferred_query = None;
-            self.bg.send(Job::Restore(u.ids));
-            self.undo_status = None;
-            self.notices.resolve_undo("已恢复", now);
-            self.request_query(true);
-            self.refresh_stats();
-            cx.notify();
-            return;
-        }
-        let Some(u) = self.undo_status.take() else {
+        let Some(action) = self.undo_stack.pop() else {
             return;
         };
-        let restored_ids: Vec<ItemId> = u.entries.iter().map(|(id, _)| id.clone()).collect();
-        self.presentation.card_exit.cancel(&restored_ids);
-        self.presentation.deferred_query = None;
-        let mut groups: Vec<(ItemStatus, Vec<ItemId>)> = Vec::new();
-        for (id, status) in u.entries {
-            if let Some((_, ids)) = groups.iter_mut().find(|(s, _)| *s == status) {
-                ids.push(id);
-            } else {
-                groups.push((status, vec![id]));
-            }
-        }
-        for (status, mut ids) in groups {
-            let patch = Patch {
-                status: Some(status),
-                ..Default::default()
-            };
-            if ids.len() == 1 {
-                // 单条撤销走 Patch：后台回包会同步 clip_reader.item，顶栏归档图标立即复原。
-                self.bg.send(Job::Patch {
-                    id: ids.remove(0),
-                    patch,
-                });
-            } else {
-                self.bg.send(Job::PatchMany { ids, patch });
-            }
-        }
+        self.apply_undo_action(action, cx);
         self.notices.resolve_undo("已恢复", now);
+        cx.notify();
+    }
+
+    /// Cmd/Ctrl+Z：多步撤销（删除 / 归档均可撤回）。返回是否消费了这次按键。
+    pub fn undo_last_action(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(action) = self.undo_stack.pop() else {
+            return false;
+        };
+        let count = match &action {
+            UndoAction::Trash { ids } => ids.len(),
+            UndoAction::Status { entries } => entries.len(),
+        };
+        self.apply_undo_action(action, cx);
+        self.show_notice(format!("已恢复 {count} 项"));
+        cx.notify();
+        true
+    }
+
+    fn apply_undo_action(&mut self, action: UndoAction, cx: &mut Context<Self>) {
+        match action {
+            UndoAction::Trash { ids } => {
+                self.presentation.card_exit.cancel(&ids);
+                self.presentation.deferred_query = None;
+                self.bg.send(Job::Restore(ids));
+            }
+            UndoAction::Status { entries } => {
+                let restored_ids: Vec<ItemId> =
+                    entries.iter().map(|(id, _)| id.clone()).collect();
+                self.presentation.card_exit.cancel(&restored_ids);
+                self.presentation.deferred_query = None;
+                let mut groups: Vec<(ItemStatus, Vec<ItemId>)> = Vec::new();
+                for (id, status) in entries {
+                    if let Some((_, ids)) = groups.iter_mut().find(|(s, _)| *s == status) {
+                        ids.push(id);
+                    } else {
+                        groups.push((status, vec![id]));
+                    }
+                }
+                for (status, mut ids) in groups {
+                    let patch = Patch {
+                        status: Some(status),
+                        ..Default::default()
+                    };
+                    if ids.len() == 1 {
+                        // 单条撤销走 Patch：后台回包会同步 clip_reader.item，顶栏归档图标立即复原。
+                        self.bg.send(Job::Patch {
+                            id: ids.remove(0),
+                            patch,
+                        });
+                    } else {
+                        self.bg.send(Job::PatchMany { ids, patch });
+                    }
+                }
+            }
+        }
         self.request_query(true);
         self.refresh_stats();
         cx.notify();
@@ -182,21 +217,50 @@ impl AppView {
     }
 
     pub fn start_import_into(&mut self, sources: Vec<ImportSource>, folder: Option<FolderId>) {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.interaction.import = Some(ImportAnim {
             progress: 0.0,
             target: 0.02,
+            cancel: cancel.clone(),
+            started_at: Instant::now(),
+            done: 0,
+            total: 0,
+            cancelling: false,
         });
         self.interaction.import_hint = None;
-        self.bg.send(Job::ImportInto { sources, folder });
+        self.bg.send(Job::ImportInto {
+            sources,
+            folder,
+            cancel,
+        });
+    }
+
+    /// 取消正在进行的批量导入：已导入的条目保留，剩余文件不再处理。
+    pub fn cancel_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(im) = &mut self.interaction.import {
+            im.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            im.cancelling = true;
+        }
+        self.notices.push_card(
+            "import-progress",
+            "正在导入素材",
+            "正在取消导入，已导入的素材会保留…",
+            ui::notifications::Tone::Neutral,
+            Some(ui::notifications::NoticeAction::CancelImport),
+            Instant::now(),
+        );
+        cx.notify();
     }
 
     pub fn import_from_clipboard(&mut self, folder: Option<FolderId>, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
-            self.show_notice("剪贴板里没有图片或文件".into());
+            self.show_notice("剪贴板是空的：复制一张图片或图片链接后再试".into());
             return;
         };
         let stamp = Local::now().format("%Y%m%d-%H%M%S");
         let mut sources: Vec<ImportSource> = Vec::new();
+        let mut text = String::new();
         for (idx, entry) in item.entries().iter().enumerate() {
             match entry {
                 ClipboardEntry::Image(img) => {
@@ -218,13 +282,71 @@ impl AppView {
                 ClipboardEntry::ExternalPaths(paths) => {
                     sources.push(ImportSource::Paths(paths.paths().to_vec()));
                 }
+                ClipboardEntry::String(value) => {
+                    text.push_str(value.text());
+                    text.push('\n');
+                }
                 _ => {}
             }
         }
-        if sources.is_empty() {
-            self.show_notice("剪贴板里没有可导入的图片".into());
-        } else {
+        if !sources.is_empty() {
             self.start_import_into(sources, folder);
+            return;
+        }
+        // 纯文本剪贴板：先当图片直链下载；普通网页链接给出清晰指引，不再误报没图。
+        match classify_clipboard_text(&text) {
+            ClipboardText::ImageUrl(url) => self.download_pasted_image(url, folder, cx),
+            ClipboardText::WebUrl(_) => {
+                self.show_notice("暂不支持直接粘贴文章链接，请用浏览器插件剪藏".into());
+            }
+            ClipboardText::Other => {
+                self.show_notice("剪贴板里没有可导入的图片或文件".into());
+            }
+        }
+    }
+
+    /// 粘贴图片直链：后台下载后按内存字节导入当前储存库（不落临时文件）。
+    pub fn download_pasted_image(
+        &mut self,
+        url: String,
+        folder: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (url, folder, cx);
+            self.show_notice("网页演示版不支持下载图片链接".into());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let filename = image_filename_from_url(&url);
+            self.show_notice("已识别图片链接，正在下载…".into());
+            cx.notify();
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(fullfold_core::fetch_remote_image(&url));
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(result) = rx.recv().await else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| match result {
+                    Ok((bytes, _ext)) => {
+                        this.start_import_into(
+                            vec![ImportSource::Bytes { bytes, filename }],
+                            folder,
+                        );
+                    }
+                    Err(_) => this.notify_important(
+                        "paste-image-failed",
+                        "没能下载这张图片",
+                        "链接可能需要登录或已经失效。可以打开网页后右键另存图片，再拖进 Fullfold。",
+                        true,
+                        None,
+                    ),
+                });
+            })
+            .detach();
         }
     }
 
@@ -274,7 +396,7 @@ impl AppView {
         }
         if crate::video_extras::installed_toolset().is_err() {
             self.show_notice("视频下载引擎未安装：先在设置 → 连接 页安装 yt-dlp 与 ffmpeg".into());
-            self.open_settings(ui::settings_modal::SettingsTab::Connections, cx);
+            self.open_settings(ui::settings_modal::SettingsTab::Advanced, cx);
             self.request_video_engines_status();
             cx.notify();
             return;

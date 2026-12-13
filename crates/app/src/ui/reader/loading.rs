@@ -53,6 +53,7 @@ impl AppView {
                 clip.editing_hl = None;
                 clip.hl_history = HighlightHistory::default();
                 clip.bottom_folder_open = false;
+                clip.bottom_tags_expanded = false;
                 clip.pending_sel = None;
                 clip.sel_popover_pos = None;
                 clip.active_hl_color = "yellow".to_string();
@@ -133,7 +134,7 @@ impl AppView {
         clip.ext_width = None;
         clip.tv_state = None;
         clip._tv_sub = None;
-        clip.error = Some(message);
+        clip.error = Some(crate::error_copy::humanize(&message));
         clip.loading = false;
         clip.view_mode = ReaderViewMode::Clean;
         self.presentation.reader_seg_slide.jump(0.0);

@@ -75,6 +75,92 @@ impl AppView {
             })
     }
 
+    /// 纯图标按钮 + 悬停提示（标签 + 平台化快捷键）。
+    fn pill_inner_btn_tipped(
+        &self,
+        key: &str,
+        icon: IconName,
+        active: bool,
+        enabled: bool,
+        dot: bool,
+        label: &str,
+        shortcut: Option<&str>,
+    ) -> Stateful<Div> {
+        let hover = if enabled { self.hover_value(key) } else { 0.0 };
+        with_icon_tip(
+            self.pill_inner_btn(key, icon, active, enabled, dot),
+            &self.palette,
+            hover,
+            label,
+            shortcut,
+        )
+    }
+
+    /// 顶栏全局搜索入口（⌘K / Ctrl+K）：图标 + 搜索 + 键帽，一眼能看见。
+    fn global_search_btn(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let key = "tb:global-search";
+        let hover = self.hover_value(key);
+        let combo = crate::ui::shortcuts::current_combo_label("K");
+        let active = self.navigation.search_panel.is_some();
+        let bg = if active {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let fg = if active { p.accent } else { p.text_secondary };
+        let mut btn = h_flex()
+            .id(key)
+            .relative()
+            .h(px(28.))
+            .px(px(8.))
+            .gap(px(5.))
+            .rounded(px(crate::palette::RADIUS_PILL))
+            .bg(bg)
+            .items_center()
+            .cursor_pointer()
+            .child(icon_el(IconName::Search, metrics::ICON_TOOLBAR, fg));
+        if !compact {
+            btn = btn.child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child("搜索"),
+            );
+        }
+        btn = btn.child(
+            div()
+                .h(px(16.))
+                .px(px(4.))
+                .rounded(px(4.))
+                .bg(alpha_mul(p.raised, 0.9))
+                .border_1()
+                .border_color(p.divider)
+                .flex()
+                .items_center()
+                .text_size(px(9.5))
+                .text_color(p.text_tertiary)
+                .child(combo.clone()),
+        );
+        btn.on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target("tb:global-search", if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.open_search_panel(window, cx);
+        }))
+        .when(hover > 0.001, |d| {
+            d.child(icon_hover_tip(
+                &p,
+                "全局搜索（标题与正文）",
+                Some(&combo),
+            ))
+        })
+    }
+
     pub fn render_toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let top_bg_solid = alpha_mul(p.canvas, 0.94);
@@ -141,7 +227,7 @@ impl AppView {
             let fwd_on = self.can_go_forward();
             let hist_pill = pill_group(&p)
                 .child(
-                    self.pill_inner_btn("tb:back", IconName::ChevronLeft, false, back_on, false)
+                    self.pill_inner_btn_tipped("tb:back", IconName::ChevronLeft, false, back_on, false, "后退", Some(&crate::ui::shortcuts::current_combo_label("[")))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("tb:back", if *h { 1. } else { 0. });
                             cx.notify();
@@ -151,7 +237,7 @@ impl AppView {
                         })),
                 )
                 .child(
-                    self.pill_inner_btn("tb:forward", IconName::ChevronRight, false, fwd_on, false)
+                    self.pill_inner_btn_tipped("tb:forward", IconName::ChevronRight, false, fwd_on, false, "前进", Some(&crate::ui::shortcuts::current_combo_label("]")))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("tb:forward", if *h { 1. } else { 0. });
                             cx.notify();
@@ -270,12 +356,14 @@ impl AppView {
         let filter_active = self.navigation.popup == Some(PopupKind::Filter);
         let has_filters = !self.navigation.conds.is_empty();
         let filter_btn = self
-            .pill_inner_btn(
+            .pill_inner_btn_tipped(
                 "tb:filter",
                 IconName::ListFilter,
                 filter_active,
                 true,
                 has_filters,
+                "筛选与排序",
+                None,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("tb:filter", if *h { 1. } else { 0. });
@@ -290,12 +378,14 @@ impl AppView {
                 cx.notify();
             }));
         let search_btn = self
-            .pill_inner_btn(
+            .pill_inner_btn_tipped(
                 "tb:search",
                 IconName::Search,
                 self.navigation.search_open,
                 true,
                 !self.navigation.search_text.trim().is_empty(),
+                "在当前视图里搜索",
+                Some(&crate::ui::shortcuts::current_combo_label("F")),
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("tb:search", if *h { 1. } else { 0. });
@@ -316,12 +406,14 @@ impl AppView {
             // 图标用 PanelRight，与左侧侧栏 PanelLeft 左右对称。
             // 剪藏空间不再放这里：开关位于阅读栏顶栏右侧（方案 A）。
             let inspector_btn = self
-                .pill_inner_btn(
+                .pill_inner_btn_tipped(
                     "tb:inspector",
                     IconName::PanelRight,
                     !self.chrome.inspector_state.collapsed(),
                     true,
                     false,
+                    "信息栏",
+                    Some(&crate::ui::shortcuts::current_combo_label("I")),
                 )
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("tb:inspector", if *h { 1. } else { 0. });
@@ -331,16 +423,22 @@ impl AppView {
                     this.toggle_inspector();
                     cx.notify();
                 }));
-            let group1 = pill_group(&p).flex_shrink_0().child(filter_btn).child(search_btn);
+            let group1 = pill_group(&p)
+                .flex_shrink_0()
+                .child(self.global_search_btn(false, cx))
+                .child(filter_btn)
+                .child(search_btn);
             let group2 = pill_group(&p)
                 .flex_shrink_0()
                 .child(
-                    self.pill_inner_btn(
+                    self.pill_inner_btn_tipped(
                         "tb:import",
                         IconName::Plus,
                         self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
                         self.lib.is_some() && self.interaction.import.is_none(),
                         false,
+                        "导入图片或文件夹",
+                        Some(&crate::ui::shortcuts::current_combo_label("V")),
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("tb:import", if *h { 1. } else { 0. });
@@ -362,6 +460,7 @@ impl AppView {
         } else {
             let merged = pill_group(&p)
                 .flex_shrink_0()
+                .child(self.global_search_btn(true, cx))
                 .child(filter_btn)
                 .child(search_btn);
             bar = bar.child(merged);

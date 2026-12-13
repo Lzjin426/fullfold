@@ -75,6 +75,12 @@ impl AppView {
                             } else {
                                 fallback.trim().to_string()
                             };
+                            // 展示层缩进不进入高亮 quote（导出与复制保持干净原文）。
+                            let quote = if clip.indent_map.has_indent() {
+                                strip_render_indent(&quote)
+                            } else {
+                                quote
+                            };
                             if !quote.is_empty() && source_range.start < source_range.end {
                                 clip.pending_sel = Some(PendingSelection {
                                     start: source_range.start,
@@ -127,7 +133,7 @@ impl AppView {
                 .text_size(px(12.5))
                 .text_color(p.text_tertiary)
                 .child(source_line);
-            if let Some(u) = source_url_for_click {
+            if let Some(u) = source_url_for_click.clone() {
                 src_el = src_el
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.accent))
@@ -156,9 +162,27 @@ impl AppView {
                             .text_size(px(11.5))
                             .text_color(rgb(0xB45309))
                             .child(format!(
-                                "提示：有 {failed_count} 张外链图片未能本地化（正文以占位图显示）"
+                                "提示：有 {failed_count} 张外链图片没能保存到本地（正文以占位图显示）"
                             )),
                     )
+                    .child({
+                        let mut link = div()
+                            .id("rp:failed-open-source")
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0x92400E))
+                            .hover(|s| s.underline());
+                        if let Some(u) = source_url_for_click.clone() {
+                            link = link.child("打开原文").on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.bg.send(Job::OpenUrl(u.clone()));
+                                    cx.notify();
+                                },
+                            ));
+                        }
+                        link
+                    })
                     .child(
                         div()
                             .id("rp:failed-images-dismiss")

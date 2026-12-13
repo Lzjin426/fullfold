@@ -20,6 +20,8 @@ pub(crate) struct PresentationState {
     pub(crate) quiet_motion_hold: crate::motion::QuietMotionHold,
     /// 阅读器「纯净阅读 | 网页快照」分段共享滑块相位：0 = 纯净，1 = 快照。
     pub(crate) reader_seg_slide: SegSlide,
+    /// 快照页最近报告的滚动百分比（0..1），切回纯净阅读时按它接力位置。
+    pub(crate) snapshot_scroll_frac: f32,
     /// 设置弹窗四处分段共享滑块相位（段单位：idx/(N-1)）：
     /// 主题外观（3 段）、默认打开空间（2 段）、行距（3 段）、版心宽度（3 段）。
     pub(crate) settings_theme_slide: SegSlide,

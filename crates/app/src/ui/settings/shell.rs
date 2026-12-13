@@ -37,10 +37,10 @@ impl AppView {
             }
             let entering_ext =
                 tab == SettingsTab::Extension && self.window_controls.settings_tab != Some(SettingsTab::Extension);
-            if tab == SettingsTab::Connections
-                && self.window_controls.settings_tab != Some(SettingsTab::Connections)
+            if tab == SettingsTab::Advanced
+                && self.window_controls.settings_tab != Some(SettingsTab::Advanced)
             {
-                // 每次切入连接页只探测一次 CLI，不在渲染循环里扫 PATH。
+                // 每次切入高级页只探测一次 CLI，不在渲染循环里扫 PATH。
                 self.quiet_bin_cache = None;
                 self.cli_bin_cache = None;
                 // 视频引擎同样只检测一次（本地文件检查，不联网）。
@@ -51,6 +51,12 @@ impl AppView {
                     handle.refresh_pair_code();
                 }
                 self.pair_conn_at = None;
+            }
+            if tab == SettingsTab::Storage
+                && self.window_controls.settings_tab != Some(SettingsTab::Storage)
+            {
+                // 进入存储页刷新一次缓存占用（本地目录统计，不联网）。
+                self.request_cache_usage(cx);
             }
             self.window_controls.settings_tab = Some(tab);
             cx.notify();
@@ -126,7 +132,8 @@ impl AppView {
                 SettingsTab::Extension => "set:tab:ext",
                 SettingsTab::General => "set:tab:gen",
                 SettingsTab::Reader => "set:tab:reader",
-                SettingsTab::Connections => "set:tab:conn",
+                SettingsTab::Storage => "set:tab:storage",
+                SettingsTab::Advanced => "set:tab:adv",
             };
             let hover = self.hover_value(key);
             let bg = if is_active {
@@ -191,7 +198,8 @@ impl AppView {
             SettingsTab::Extension => self.render_settings_extension(cx),
             SettingsTab::General => self.render_settings_general(window, cx),
             SettingsTab::Reader => self.render_settings_reader(cx),
-            SettingsTab::Connections => self.render_settings_connections(cx),
+            SettingsTab::Storage => self.render_settings_storage(cx),
+            SettingsTab::Advanced => self.render_settings_advanced(cx),
         };
 
         let close_hover = self.hover_value("set:close");

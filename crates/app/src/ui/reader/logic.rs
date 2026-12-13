@@ -19,7 +19,6 @@ pub(super) fn visible_reader_tools(has_origin: bool, is_article: bool) -> Vec<&'
         tools.push("rp:typo");
         tools.push("rp:anno");
     }
-    tools.push("rp:share");
     tools.push("rp:archive");
     tools.push("rp:more");
     tools.push("rp:inspector");

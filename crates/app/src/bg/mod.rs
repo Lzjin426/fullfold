@@ -139,6 +139,8 @@ impl Worker {
             job @ Job::DeleteFolder(..) => self.run_library_ops(job),
             job @ Job::MoveFolder { .. } => self.run_library_ops(job),
             job @ Job::ImportInto { .. } => self.run_library_ops(job),
+            job @ Job::CacheUsage => self.run_library_ops(job),
+            job @ Job::ClearCache => self.run_library_ops(job),
             job @ Job::Thumb { .. } => self.run_library_ops(job),
             job @ Job::OriginalForPreview(..) => self.run_library_ops(job),
             job @ Job::CopyItems(..) => self.run_desktop_ops(job),

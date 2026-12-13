@@ -22,7 +22,7 @@ impl Worker {
                     Some(backend) => backend
                         .dev_samples_seed(ffmpeg.as_deref())
                         .map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::DevSamples(result));
             }
@@ -41,28 +41,28 @@ impl Worker {
             } => {
                 let page = match &self.backend {
                     Some(b) => b.query(&filter, sort, 0, 50_000).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::Query { generation, page });
             }
             Job::Counts(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.counts_for(scope).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::Counts(r));
             }
             Job::Tags(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.tags_for(scope).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::Tags(r));
             }
             Job::Folders(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.folders_for(scope).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::Folders(r));
             }
@@ -79,7 +79,7 @@ impl Worker {
                 None => {
                     let _ = self.tx.send(Msg::Item {
                         id,
-                        item: Err("尚未打开图库".into()),
+                        item: Err("尚未打开储存库".into()),
                         exif: None,
                     });
                 }
@@ -98,14 +98,14 @@ impl Worker {
             Job::Patch { id, patch } => {
                 let result = match &self.backend {
                     Some(b) => b.patch(&id, &patch).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::Patched { id, result });
             }
             Job::PatchMany { ids, patch } => {
                 let result = match &self.backend {
                     Some(b) => b.patch_many(&ids, &patch).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "patch_many",
@@ -115,7 +115,7 @@ impl Worker {
             Job::Trash(ids) => {
                 let result = match &self.backend {
                     Some(b) => b.trash(&ids).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "trash",
@@ -125,7 +125,7 @@ impl Worker {
             Job::Restore(ids) => {
                 let result = match &self.backend {
                     Some(b) => b.restore(&ids).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "restore",
@@ -135,7 +135,7 @@ impl Worker {
             Job::Purge(ids) => {
                 let result = match &self.backend {
                     Some(b) => b.purge(&ids).map(|_| ()).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "purge",
@@ -145,7 +145,7 @@ impl Worker {
             Job::EmptyTrash => {
                 let result = match &self.backend {
                     Some(b) => b.empty_trash().map(|_| ()).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "empty_trash",
@@ -192,7 +192,7 @@ impl Worker {
             Job::RenameFolder { id, name } => {
                 let result = match &self.backend {
                     Some(b) => b.rename_folder(&id, &name).map(|_| ()).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "rename_folder",
@@ -205,7 +205,7 @@ impl Worker {
                         .set_folder_color(&id, color.as_deref())
                         .map(|_| ())
                         .map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "set_folder_color",
@@ -215,7 +215,7 @@ impl Worker {
             Job::DeleteFolder(id) => {
                 let result = match &self.backend {
                     Some(b) => b.delete_folder(&id).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "delete_folder",
@@ -228,20 +228,26 @@ impl Worker {
                         .move_folder(&id, new_parent.as_ref())
                         .map(|_| ())
                         .map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OpDone {
                     what: "move_folder",
                     result,
                 });
             }
-            Job::ImportInto { sources, folder } => match &self.backend {
+            Job::ImportInto {
+                sources,
+                folder,
+                cancel,
+            } => match &self.backend {
                 Some(b) => {
                     let tx = self.tx.clone();
                     let mut progress = |p: ImportProgress| {
                         let _ = tx.send(Msg::ImportProgress(p));
                     };
-                    let result = b.import(sources, &mut progress).map_err(err);
+                    let result = b
+                        .import_cancelable(sources, &cancel, &mut progress)
+                        .map_err(err);
                     if let (Ok(report), Some(fid)) = (&result, folder) {
                         if !report.imported_ids.is_empty() {
                             let patch = Patch {
@@ -254,9 +260,23 @@ impl Worker {
                     let _ = self.tx.send(Msg::ImportDone(result));
                 }
                 None => {
-                    let _ = self.tx.send(Msg::ImportDone(Err("尚未打开图库".into())));
+                    let _ = self.tx.send(Msg::ImportDone(Err("尚未打开储存库".into())));
                 }
             },
+            Job::CacheUsage => {
+                let result = match &self.backend {
+                    Some(b) => b.cache_usage().map_err(err),
+                    None => Err("尚未打开储存库".to_string()),
+                };
+                let _ = self.tx.send(Msg::CacheUsage(result));
+            }
+            Job::ClearCache => {
+                let result = match &self.backend {
+                    Some(b) => b.clear_cache().map_err(err),
+                    None => Err("尚未打开储存库".to_string()),
+                };
+                let _ = self.tx.send(Msg::CacheCleared(result));
+            }
             Job::Thumb { id, px } => {
                 let result = match &self.backend {
                     Some(b) => {
@@ -265,7 +285,7 @@ impl Worker {
                         let thumb = thumb.map(|path| article_card_cover(b, &id, px, &path));
                         thumb
                     }
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::Thumb {
                     id,
@@ -277,7 +297,7 @@ impl Worker {
                 let result = match &self.backend {
                     // 灯箱展示派生 PNG（SVG/TIFF/BMP/ICO）；复制/导出仍走 original_path。
                     Some(b) => b.preview_path(&id).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                    None => Err("尚未打开储存库".into()),
                 };
                 let _ = self.tx.send(Msg::OriginalPath { id, path: result });
             }

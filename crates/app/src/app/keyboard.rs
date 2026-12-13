@@ -89,7 +89,7 @@ impl AppView {
         }
 
         if key == "," && cmd {
-            self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+            self.open_settings(ui::settings_modal::SettingsTab::General, cx);
             return;
         }
 
@@ -361,13 +361,13 @@ impl AppView {
             }
         }
 
-        // 5.4 剪藏阅读区：Shift+E 打开分享 / 导出菜单（E 已统一给「归档 / 取消归档」）。
+        // 5.4 剪藏阅读区：Shift+E 打开「更多」（含分享 / 导出；E 已统一给「归档 / 取消归档」）。
         if mods.shift && !cmd && !mods.alt && key == "e" && self.space == AppSpace::Clips {
             if self.clip_reader.is_some() {
-                if self.navigation.popup == Some(PopupKind::ReaderShare) {
+                if self.navigation.popup == Some(PopupKind::ReaderMore) {
                     self.close_popup();
                 } else {
-                    self.open_popup(PopupKind::ReaderShare, false);
+                    self.open_popup(PopupKind::ReaderMore, false);
                 }
                 cx.notify();
                 return;
@@ -385,7 +385,8 @@ impl AppView {
             if key == "z" {
                 if mods.shift {
                     self.redo_highlight_change(cx);
-                } else {
+                } else if !self.undo_last_action(cx) {
+                    // 没有可撤销的删除/归档时才回落划词标注撤销，不再误撤高亮。
                     self.undo_highlight_change(cx);
                 }
                 cx.notify();
@@ -411,10 +412,10 @@ impl AppView {
                         return;
                     }
                     "e" => {
-                        if self.navigation.popup == Some(PopupKind::ReaderShare) {
+                        if self.navigation.popup == Some(PopupKind::ReaderMore) {
                             self.close_popup();
                         } else {
-                            self.open_popup(PopupKind::ReaderShare, false);
+                            self.open_popup(PopupKind::ReaderMore, false);
                         }
                         cx.notify();
                         return;
@@ -465,7 +466,25 @@ impl AppView {
         // 6. 画廊主视图快捷键
         match key {
             "escape" => {
-                if self
+                let reader_typography = self
+                    .clip_reader
+                    .as_ref()
+                    .is_some_and(|c| c.typography_open);
+                let reader_bottom_folder = self
+                    .clip_reader
+                    .as_ref()
+                    .is_some_and(|c| c.bottom_folder_open);
+                if reader_typography {
+                    // Esc 链条：先收起阅读器排版弹层。
+                    if let Some(c) = &mut self.clip_reader {
+                        c.typography_open = false;
+                    }
+                } else if reader_bottom_folder {
+                    // 再收起底栏文件夹弹层。
+                    if let Some(c) = &mut self.clip_reader {
+                        c.bottom_folder_open = false;
+                    }
+                } else if self
                     .clip_reader
                     .as_ref()
                     .and_then(|c| c.pending_sel.as_ref())
@@ -494,6 +513,9 @@ impl AppView {
                     self.load_selection();
                 } else if !self.navigation.search_text.trim().is_empty() {
                     self.clear_search(window, cx);
+                } else if self.clip_focus_mode {
+                    // 链条末尾：退出专注阅读，回到常规三栏。
+                    self.toggle_clip_focus(cx);
                 }
             }
             "space" if self.space == AppSpace::Clips => {
@@ -624,13 +646,19 @@ impl AppView {
             "=" | "+" if cmd => self.adjust_tile_scale(28.0),
             "-" if cmd => self.adjust_tile_scale(-28.0),
             "0" if cmd => self.adjust_tile_scale(0.0),
+            "z" if cmd && !mods.shift => {
+                // 图库 / 剪藏列表里的删除与归档都支持 Cmd/Ctrl+Z 多步撤回。
+                if self.undo_last_action(cx) {
+                    cx.stop_propagation();
+                }
+            }
             "delete" | "backspace" => {
                 if !self.quiet_gallery_active() && !self.collection.selection.is_empty() {
                     let ids = self.collection.selection.clone();
                     if self.navigation.nav == NavSel::Trash {
                         self.open_confirm_purge_dialog(ids, cx);
                     } else {
-                        self.trash_items(ids, cx);
+                        self.request_trash(ids, cx);
                     }
                 }
             }

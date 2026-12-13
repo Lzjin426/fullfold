@@ -409,6 +409,54 @@ pub(crate) fn pill_group(p: &Palette) -> Div {
         .occlude()
 }
 
+/// 纯图标按钮的向下悬停提示气泡（图标按钮自身必须 `relative`）。
+/// 只做「是什么 + 快捷键」，不承载动作；`shortcut` 为平台化组合键文案。
+pub(crate) fn icon_hover_tip(p: &Palette, label: &str, shortcut: Option<&str>) -> Div {
+    let mut tip = div()
+        .absolute()
+        .top(px(32.))
+        .left(px(-4.))
+        .occlude()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .bg(p.raised)
+        .border_1()
+        .border_color(p.border)
+        .shadow(popup_shadow(p.is_dark))
+        .whitespace_nowrap()
+        .text_size(px(11.))
+        .text_color(p.text_secondary)
+        .child(label.to_string());
+    if let Some(shortcut) = shortcut.filter(|s| !s.is_empty()) {
+        tip = tip.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(p.text_tertiary)
+                .child(shortcut.to_string()),
+        );
+    }
+    tip
+}
+
+/// 悬停中的图标按钮补一个提示气泡；未悬停原样返回。
+pub(crate) fn with_icon_tip(
+    btn: Stateful<Div>,
+    p: &Palette,
+    hover: f32,
+    label: &str,
+    shortcut: Option<&str>,
+) -> Stateful<Div> {
+    if hover <= 0.001 {
+        btn
+    } else {
+        btn.child(icon_hover_tip(p, label, shortcut))
+    }
+}
+
 /// 文字按钮的语义变体；主/次/危险与主界面对话框一致，全库不再出现第二种「主要动作」颜色。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextButtonKind {

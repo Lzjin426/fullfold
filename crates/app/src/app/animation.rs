@@ -41,12 +41,6 @@ impl AppView {
         if self.notices.tick(now) {
             active = true;
         }
-        // 撤销数据严格绑定当前 Undo Toast：悬停暂停多久都有效，Toast 被覆盖/
-        // 过期/撤销后立即清理，不再使用独立墙钟清空。
-        if !self.notices.undo_active() {
-            self.undo_trash = None;
-            self.undo_status = None;
-        }
 
         // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
         if let Some(at) = self.navigation.search_debounce_at {

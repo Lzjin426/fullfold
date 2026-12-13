@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// 底部浮岛按钮的向上悬停说明（浮岛自身 `occlude`，气泡锚在按钮上方）。
+fn dock_hover_tip(p: &crate::palette::Palette, label: &str) -> Div {
+    div()
+        .absolute()
+        .bottom(px(32.))
+        .left(px(-6.))
+        .occlude()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .bg(p.raised)
+        .border_1()
+        .border_color(p.border)
+        .shadow(pill_shadow(p.is_dark))
+        .whitespace_nowrap()
+        .text_size(px(11.))
+        .text_color(p.text_secondary)
+        .child(label.to_string())
+}
+
 impl AppView {
     /// 底部浮岛：视图模式（瀑布流/行/列表）+ 密度缩放。图库与 Quiet 仓库视图共用。
     pub(crate) fn render_view_dock(&mut self, cx: &mut Context<Self>) -> Div {
@@ -28,10 +48,10 @@ impl AppView {
                 .justify_center()
                 .shadow(pill_shadow(p.is_dark));
 
-            for (mode, icon, key) in [
-                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall"),
-                (ViewMode::Rows, IconName::Rows3, "fg:view:rows"),
-                (ViewMode::List, IconName::List, "fg:view:list"),
+            for (mode, icon, key, label) in [
+                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall", "瀑布流"),
+                (ViewMode::Rows, IconName::Rows3, "fg:view:rows", "行视图"),
+                (ViewMode::List, IconName::List, "fg:view:list", "列表视图"),
             ] {
                 #[cfg(feature = "devtools")]
                 let probe = match key {
@@ -49,51 +69,54 @@ impl AppView {
                     transparent()
                 };
                 let fg = if active { p.text } else { p.text_secondary };
-                vp = vp.child(
-                    div()
-                        .id(key)
-                        .w(px(28.))
-                        .h(px(26.))
-                        .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target(key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .when(cfg!(feature = "devtools"), |d| {
+                let mut btn = div()
+                    .relative()
+                    .id(key)
+                    .w(px(28.))
+                    .h(px(26.))
+                    .rounded(px(crate::palette::RADIUS_PILL))
+                    .bg(bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .when(cfg!(feature = "devtools"), |d| {
+                        #[cfg(feature = "devtools")]
+                        {
+                            if let Some(slot) = probe.clone() {
+                                return d.child(crate::devtools::rect_probe(slot));
+                            }
+                        }
+                        d
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if this.navigation.view_mode != mode {
+                            this.navigation.view_mode = mode;
+                            this.restart_view_fade();
+                            this.collection.reset_scroll_pending = true;
+                            this.collection.layout_sig = (255, 0, 0, 0, false);
+                            this.save_preferences();
+                            if this.quiet_gallery_active() {
+                                this.quiet.epoch += 1;
+                                this.quiet.scroll.set_offset(point(px(0.), px(0.)));
+                            }
                             #[cfg(feature = "devtools")]
                             {
-                                if let Some(slot) = probe.clone() {
-                                    return d.child(crate::devtools::rect_probe(slot));
-                                }
+                                this.dev_dirty = true;
                             }
-                            d
-                        })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            if this.navigation.view_mode != mode {
-                                this.navigation.view_mode = mode;
-                                this.restart_view_fade();
-                                this.collection.reset_scroll_pending = true;
-                                this.collection.layout_sig = (255, 0, 0, 0, false);
-                                this.save_preferences();
-                                if this.quiet_gallery_active() {
-                                    this.quiet.epoch += 1;
-                                    this.quiet.scroll.set_offset(point(px(0.), px(0.)));
-                                }
-                                #[cfg(feature = "devtools")]
-                                {
-                                    this.dev_dirty = true;
-                                }
-                                this.grid_focus.focus(window, cx);
-                            }
-                            cx.notify();
-                        })),
-                );
+                            this.grid_focus.focus(window, cx);
+                        }
+                        cx.notify();
+                    }));
+                if hover > 0.01 {
+                    btn = btn.child(dock_hover_tip(&p, label));
+                }
+                vp = vp.child(btn);
             }
 
             // 细竖分隔线 + 缩略图密度缩放（- / +）
@@ -105,6 +128,7 @@ impl AppView {
                 .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(p.divider))
                 .child(
                     div()
+                        .relative()
                         .id("fg:zoom:out")
                         .when(cfg!(feature = "devtools"), |d| {
                             #[cfg(feature = "devtools")]
@@ -147,10 +171,14 @@ impl AppView {
                                 }
                                 cx.notify();
                             }
-                        })),
+                        }))
+                        .when(zoom_out_h > 0.01, |d| {
+                            d.child(dock_hover_tip(&p, "缩小缩略图"))
+                        }),
                 )
                 .child(
                     div()
+                        .relative()
                         .id("fg:zoom:in")
                         .when(cfg!(feature = "devtools"), |d| {
                             #[cfg(feature = "devtools")]
@@ -193,7 +221,10 @@ impl AppView {
                                 }
                                 cx.notify();
                             }
-                        })),
+                        }))
+                        .when(zoom_in_h > 0.01, |d| {
+                            d.child(dock_hover_tip(&p, "放大缩略图"))
+                        }),
                 );
 
             vp

@@ -279,8 +279,74 @@ impl AppView {
             .gap(px(10.))
             .child(theme_card)
             .child(layout_card)
+            .child(self.render_hotkey_card(cx))
             .child(self.render_update_card(cx))
             .child(self.render_shortcuts_entry_card(cx))
+    }
+
+    /// 全局快捷粘贴热键：开关与占用提示（不再藏在浏览器插件页）。
+    pub(super) fn render_hotkey_card(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let on = self.settings.global_capture_hotkey;
+        let ok = self.interaction.capture_hotkey_ok;
+        let windows = crate::platform::caps().is_windows;
+        let desc = if !windows {
+            "当前系统暂不支持全局捕获热键；可以先复制图片，再在 Fullfold 里按 ⌘V 导入"
+        } else if !ok {
+            "Ctrl+Alt+V 已被其他应用占用，暂时不可用；关闭占用它的应用并重启 Fullfold 即可恢复"
+        } else if on {
+            "在任何应用里按 Ctrl+Alt+V，把剪贴板里的图片直接收进储存库收件箱（下次启动生效）"
+        } else {
+            "已关闭；仍可在 Fullfold 里直接 ⌘V / Ctrl+V 粘贴导入"
+        };
+        v_flex()
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .p(px(14.))
+            .gap(px(2.))
+            .child(
+                h_flex()
+                    .id("set:general:hotkey")
+                    .items_center()
+                    .justify_between()
+                    .when(windows, |d| d.cursor_pointer())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("全局快捷粘贴"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .line_height(relative(1.5))
+                                    .text_color(if wins_hotkey_warning(windows, ok, on) {
+                                        hsla(38. / 360., 0.85, 0.42, 1.)
+                                    } else {
+                                        p.text_tertiary
+                                    })
+                                    .child(desc),
+                            ),
+                    )
+                    .child(toggle_switch(&p, on && windows))
+                    .when(windows, |d| {
+                        d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.settings.global_capture_hotkey =
+                                !this.settings.global_capture_hotkey;
+                            this.save_preferences();
+                            this.show_notice("全局快捷粘贴设置已保存，下次启动生效".into());
+                            cx.notify();
+                        }))
+                    }),
+            )
     }
 
     /// 「外观与通用」底部：一个克制的「查看键盘快捷键」入口。
@@ -331,4 +397,22 @@ impl AppView {
     }
 
     // ---------- 软件更新卡片（版本号 + 自动检查 + 下载校验） ----------
+}
+
+/// 全局热键提示是否需要警示色：Windows 且已开启但注册失败（被占用）。
+fn wins_hotkey_warning(windows: bool, registered_ok: bool, enabled: bool) -> bool {
+    windows && enabled && !registered_ok
+}
+
+#[cfg(test)]
+mod hotkey_hint_tests {
+    use super::wins_hotkey_warning;
+
+    #[test]
+    fn conflict_warning_only_when_enabled_and_failed_on_windows() {
+        assert!(wins_hotkey_warning(true, false, true));
+        assert!(!wins_hotkey_warning(true, true, true));
+        assert!(!wins_hotkey_warning(true, false, false));
+        assert!(!wins_hotkey_warning(false, false, true));
+    }
 }

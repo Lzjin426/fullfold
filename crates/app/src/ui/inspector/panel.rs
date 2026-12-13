@@ -210,7 +210,7 @@ impl AppView {
                             cx.notify();
                         }))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.trash_items(ids_del.clone(), cx);
+                            this.request_trash(ids_del.clone(), cx);
                         })),
                 );
                 for row in wrapped_action_rows(actions) {
@@ -648,7 +648,7 @@ impl AppView {
                 .child(self.detail_row("添加于", fmt_datetime_cn(item.added_at)));
             if !item.failed_images.is_empty() {
                 info_card = info_card.child(self.detail_row(
-                    "未本地化图",
+                    "未保存的图片",
                     format!("{} 张", item.failed_images.len()),
                 ));
             }
