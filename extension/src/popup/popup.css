@@ -999,3 +999,34 @@ body.unsupported-page .ext-body {
   opacity: 0.5;
   cursor: default;
 }
+
+/* 视频页：只登记条目与封面，信息简单直接 */
+.video-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.video-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  word-break: break-word;
+}
+
+.video-desc {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.video-hint {
+  margin: 10px 0 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-2);
+  background: var(--trough);
+}

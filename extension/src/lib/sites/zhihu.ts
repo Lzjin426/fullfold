@@ -148,7 +148,14 @@ export function upgradeZhihuImageUrl(raw: string): string {
 
 function isZhihuAvatarUrl(url: string): boolean {
   // 头像尺寸后缀（_s / _xs / _xl / _is）只出现在个人头像路径上；正文图是 _r / 数字w。
-  return /(?:^|\/)v2-[0-9a-f]+_(?:s|xs|xl|is)\.[a-z]+$/i.test(url) || /\/(?:avatar|icon)\//i.test(url);
+  // 只看 pathname：头像地址常带 `?x-oss-process=` / `#…` 之类尾巴，按整串锚点会漏判。
+  let path = url;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    path = url.split(/[?#]/, 1)[0] ?? url;
+  }
+  return /(?:^|\/)v2-[0-9a-f]+_(?:s|xs|xl|is)\.[a-z]+$/i.test(path) || /\/(?:avatar|icon)\//i.test(path);
 }
 
 /** 头像 / 操作区 / 图标类小图：不是正文配图（公式提前放行）。 */
@@ -259,7 +266,7 @@ function isStandaloneFormulaParent(parent: Element | null, formula: Element): bo
       const el = child as Element;
       if (el.tagName.toLowerCase() === 'br') continue;
       // MathJax 的空壳预览节点放行，其余任何有内容/媒体的兄弟节点都算混排。
-      if (!(el.textContent ?? '').trim() && !el.querySelector('img, svg, .ztext-math')) continue;
+      if (!(el.textContent ?? '').trim() && !el.querySelector('img, svg, .ztext-math, mjx-container')) continue;
     }
     return false;
   }
@@ -331,8 +338,13 @@ export function applyZhihuFormulaTokens(
 /** 快照前是否需要扫页：知乎公式由 MathJax 在进入视口后逐步渲染成内联 SVG。 */
 export function hasPendingZhihuMath(doc: Document): boolean {
   return Array.from(doc.querySelectorAll('span.ztext-math')).some(
-    (node) => !node.querySelector('.MathJax_SVG'),
+    (node) => !isZhihuFormulaRendered(node),
   );
+}
+
+/** 公式是否已渲染：MathJax v2 用 `.MathJax_SVG`，v3 用 `<mjx-container>`；两种都算完成。 */
+export function isZhihuFormulaRendered(span: Element): boolean {
+  return span.querySelector('.MathJax_SVG, mjx-container') !== null;
 }
 
 /**
@@ -343,7 +355,7 @@ export function hasPendingZhihuMath(doc: Document): boolean {
 export function renderPendingZhihuFormulasAsImages(root: Element): number {
   let converted = 0;
   for (const span of Array.from(root.querySelectorAll('span.ztext-math'))) {
-    if (span.querySelector('.MathJax_SVG')) continue;
+    if (isZhihuFormulaRendered(span)) continue;
     const latex = zhihuFormulaLatex(span);
     if (!latex) continue;
     const doc = span.ownerDocument ?? document;

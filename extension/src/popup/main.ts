@@ -1,30 +1,25 @@
 import './popup.css';
 
-import { checkUrl, fetchStatus, manifestVersion, pairBridge, probeBridge, sendCapture } from '../lib/bridge';
+import { checkUrl, fetchStatus, manifestVersion, pairBridge, probeBridge } from '../lib/bridge';
 import { isOlder } from '../lib/version';
-import type { BridgeFolder, CapturePayload, CaptureReport } from '../lib/types';
-import {
-  articleImageOverflowNotice,
-  articleImageQueuedNotice,
-  articleImageStats,
-  buildExtractedArticlePayload,
-  buildImagesPayload,
-  checkPayloadLimits,
-  MAX_PAGE_IMAGES,
-  sourceFromPage,
-} from '../lib/payload';
+import type { BridgeFolder } from '../lib/types';
+import { MAX_PAGE_IMAGES } from '../lib/payload';
 import type { CaptureOptions } from '../lib/payload';
 import type { CollectedPageImage } from '../lib/collect';
+import { collectImagesFromTab, isCapturablePage, probeSiteInTab } from '../lib/tabExtract';
+import { fetchPreviewThumbnails, upgradeImageUrl } from '../lib/imageFetch';
 import {
-  collectImagesFromTab,
-  extractArticleFromTab,
-  isCapturablePage,
-  probeSiteInTab,
-} from '../lib/tabExtract';
-import type { ExtractedArticle } from '../lib/article';
-import { enrichPayloadWithImageBytes, fetchPreviewThumbnails, upgradeImageUrl } from '../lib/imageFetch';
-import { captureBestSiteIcon, defaultSiteIconUrl } from '../lib/siteIcon';
-import { clearToken, enqueueOffline, loadOfflineQueue, loadToken, saveToken } from '../lib/session';
+  clearToken,
+  loadOfflineFailures,
+  loadOfflineQueue,
+  loadToken,
+  saveToken,
+} from '../lib/session';
+import { collectPageVideo, platformFromUrl } from '../lib/video';
+import type { PageVideoInfo } from '../lib/video';
+import { VIDEO_SESSION_PLATFORMS } from '../lib/types';
+import type { VideoPlatform } from '../lib/types';
+import type { SaveFinish, SaveProgress, SaveTask } from '../lib/saveTasks';
 import { describeFailure } from '../lib/errors';
 import {
   badCodeMessage,
@@ -35,12 +30,11 @@ import {
 } from '../lib/edition';
 import type { BridgeEdition } from '../lib/edition';
 import { shouldShowSitePanel, shouldShowSiteToggle } from '../lib/selection';
-import { captureReportCounts } from '../lib/report';
 import type { SiteProbeResult } from '../lib/sites/types';
-import { X_THREAD_PREF_KEY, type XPageKind, type XProgress } from '../lib/x';
+import { X_THREAD_PREF_KEY, type XPageKind } from '../lib/x';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
-type TabView = 'article' | 'images';
+type TabView = 'article' | 'images' | 'video';
 type CardKind = 'ok' | 'warn' | 'err' | 'info';
 
 type OpState =
@@ -89,8 +83,20 @@ interface State {
   xKind: XPageKind | null;
   /** 「自动展开长帖并补全长串」开关，默认开启。 */
   xExpand: boolean;
-  /** X 提取过程状态，用于面板进度条。 */
-  xProgress: XProgress | null;
+  /** 视频页探测结果；null 表示还没探测或无法读取。 */
+  videoInfo: PageVideoInfo | null;
+  /** 视频平台（按页面域名判定）。 */
+  videoPlatform: VideoPlatform | null;
+  /** 是否由用户手动切过页签（手动后不再自动切到存视频）。 */
+  tabPicked: boolean;
+  /** 后台正在跑的任务 ID；用于取消与结果过滤。 */
+  runningTaskId: string | null;
+  /** 最近一次任务（重试 / 重复文章更新与强制刷新用）。 */
+  lastTask: SaveTask | null;
+  /** 结果卡的附加动作（打开条目 / 更新标签 / 强制刷新）。 */
+  opActions: CardAction[] | null;
+  /** 离线失败列表的条数（可见提示用）。 */
+  offlineFailures: number;
 }
 
 const state: State = {
@@ -125,7 +131,13 @@ const state: State = {
   sitePrefs: {},
   xKind: null,
   xExpand: true,
-  xProgress: null,
+  videoInfo: null,
+  videoPlatform: null,
+  tabPicked: false,
+  runningTaskId: null,
+  lastTask: null,
+  opActions: null,
+  offlineFailures: 0,
 };
 
 const MAX_SHOWN = 80;
@@ -148,8 +160,19 @@ const els = {
   tabArticle: el<HTMLButtonElement>('tab-article'),
   tabImages: el<HTMLButtonElement>('tab-images'),
   tabImagesLabel: el<HTMLSpanElement>('tab-images-label'),
+  tabVideo: el<HTMLButtonElement>('tab-video'),
+  tabVideoLabel: el<HTMLSpanElement>('tab-video-label'),
   articlePane: el<HTMLElement>('article-pane'),
   imagesPane: el<HTMLElement>('images-pane'),
+  videoPane: el<HTMLElement>('video-pane'),
+  videoTitle: el<HTMLDivElement>('video-title'),
+  videoDesc: el<HTMLDivElement>('video-desc'),
+  videoFolderSelect: el<HTMLSelectElement>('video-folder-select'),
+  videoTagsInput: el<HTMLInputElement>('video-tags-input'),
+  videoTagChips: el<HTMLDivElement>('video-tag-chips'),
+  videoCookieHint: el<HTMLDivElement>('video-cookie-hint'),
+  saveVideoBtn: el<HTMLButtonElement>('save-video-btn'),
+  saveVideoLabel: el<HTMLSpanElement>('save-video-label'),
   pageThumb: el<HTMLDivElement>('page-thumb'),
   pageInitial: el<HTMLSpanElement>('page-initial'),
   pageTitle: el<HTMLDivElement>('page-title'),
@@ -212,6 +235,7 @@ function clearOpTimer(): void {
 function setOp(op: OpState | null, autoHideMs = 0): void {
   clearOpTimer();
   state.op = op;
+  state.opActions = null;
   renderBanners();
   if (op && autoHideMs > 0) {
     opTimer = setTimeout(() => {
@@ -299,6 +323,7 @@ function connectionCard(): HTMLElement | null {
       const desc =
         '你仍可以直接保存，内容会先暂存在离线队列' +
         (state.offlineCount > 0 ? `（已有 ${state.offlineCount} 条待同步）` : '') +
+        (state.offlineFailures > 0 ? `；另有 ${state.offlineFailures} 条需要重新保存，详见上次提示。` : '') +
         '，打开软件后会自动入库。';
       const actions: CardAction[] = [{ label: '重新检测', onClick: () => void recheck() }];
       if (state.offlineCount > 0) {
@@ -337,7 +362,19 @@ function connectionCard(): HTMLElement | null {
 
 function opCard(op: OpState): HTMLElement {
   if (op.type === 'saving') {
-    return alertCard('info', op.title, op.detail, [], false, op.progress === null ? 0.12 : op.progress);
+    const actions: CardAction[] = [];
+    if (state.runningTaskId) {
+      actions.push({
+        label: '取消保存',
+        onClick: () => {
+          const taskId = state.runningTaskId;
+          if (!taskId) return;
+          void chrome.runtime.sendMessage({ type: 'cancel-save-task', taskId }).catch(() => undefined);
+          setOp({ type: 'info', title: '正在取消…', detail: '已经停下这次保存，不会写入内容。' }, 4000);
+        },
+      });
+    }
+    return alertCard('info', op.title, op.detail, actions, false, op.progress === null ? 0.12 : op.progress);
   }
   if (op.type === 'failed') {
     const actions: CardAction[] = [];
@@ -363,7 +400,7 @@ function opCard(op: OpState): HTMLElement {
     return alertCard('err', op.title, op.detail, actions, true);
   }
   if (op.type === 'info') {
-    return alertCard('info', op.title, op.detail, [], true);
+    return alertCard('info', op.title, op.detail, state.opActions ?? [], true);
   }
   if (op.type === 'warn') {
     const actions: CardAction[] = [];
@@ -382,7 +419,7 @@ function opCard(op: OpState): HTMLElement {
     }
     return alertCard('warn', op.title, op.detail, actions);
   }
-  return alertCard('ok', op.title, op.detail, [], true);
+  return alertCard('ok', op.title, op.detail, state.opActions ?? [], true);
 }
 
 function renderBanners(): void {
@@ -489,25 +526,6 @@ function renderPageCard(): void {
   els.savedBadge.classList.toggle('hidden', !state.saved);
 }
 
-function xStageText(progress: XProgress | null, kind: XPageKind | null): string | null {
-  if (!progress) return null;
-  if (progress.stage === 'expand') return '正在展开折叠的长帖…';
-  if (progress.stage === 'collect') return `正在补齐同作者长串…已收 ${progress.count} 条`;
-  if (progress.stage === 'save') return '正在保存原图与正文…';
-  if (kind === 'article') return '已保存 X 长文章';
-  return progress.truncated
-    ? `已收齐前 ${progress.count} 条（达到 30 条上限）`
-    : `已收齐 ${progress.count} 条推文`;
-}
-
-function xProgressWidth(progress: XProgress | null): number {
-  if (!progress) return 0;
-  if (progress.stage === 'expand') return 18;
-  if (progress.stage === 'collect') return Math.min(75, 25 + progress.count * 2);
-  if (progress.stage === 'save') return 88;
-  return 100;
-}
-
 function renderSitePanel(): void {
   const show = shouldShowSitePanel({
     hasSite: Boolean(state.site),
@@ -532,15 +550,10 @@ function renderSitePanel(): void {
   if (!show || !state.site) return;
 
   els.siteBadge.textContent = state.site.badgeText;
-  const isX = state.site.siteId === 'x' && state.xKind;
-  const stage = isX ? xStageText(state.xProgress, state.xKind) : null;
-  els.siteDesc.textContent = stage ?? state.site.description;
-  const count = state.xProgress?.count ?? state.site.imageCountHint ?? 0;
-  const showCount = count > 0 && !(isX && state.xKind === 'article');
-  els.siteCount.textContent = showCount ? `${count} ${state.site.siteId === 'x' ? '条' : '图'}` : '';
-  const hasProgress = Boolean(isX && state.xProgress);
-  els.siteProgress.classList.toggle('hidden', !hasProgress);
-  els.siteProgressFill.style.width = `${hasProgress ? xProgressWidth(state.xProgress) : 0}%`;
+  const count = state.site.imageCountHint ?? 0;
+  els.siteCount.textContent = count > 0 ? `${count} ${state.site.siteId === 'x' ? '条' : '图'}` : '';
+  els.siteDesc.textContent = state.site.description;
+  els.siteProgress.classList.add('hidden');
 }
 
 async function loadSitePreference(key: string, fallback: boolean): Promise<boolean> {
@@ -577,13 +590,49 @@ function renderTabs(): void {
   const showTabs = state.conn !== 'unpaired' && state.conn !== 'unsupported';
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   els.mainContent.classList.toggle('hidden', !showTabs);
-  const isArticle = state.tabView === 'article';
-  els.tabArticle.classList.toggle('active', isArticle);
-  els.tabArticle.setAttribute('aria-selected', String(isArticle));
-  els.tabImages.classList.toggle('active', !isArticle);
-  els.tabImages.setAttribute('aria-selected', String(!isArticle));
-  els.articlePane.classList.toggle('hidden', !isArticle);
-  els.imagesPane.classList.toggle('hidden', isArticle);
+  const tabs: Array<[HTMLButtonElement, HTMLElement, TabView]> = [
+    [els.tabArticle, els.articlePane, 'article'],
+    [els.tabImages, els.imagesPane, 'images'],
+    [els.tabVideo, els.videoPane, 'video'],
+  ];
+  for (const [button, pane, view] of tabs) {
+    const active = state.tabView === view;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+    pane.classList.toggle('hidden', !active);
+  }
+}
+
+function videoPlatformLabel(platform: VideoPlatform | null): string {
+  switch (platform) {
+    case 'x':
+      return 'X';
+    case 'weibo':
+      return '微博';
+    case 'xiaohongshu':
+      return '小红书';
+    case 'bilibili':
+      return '哔哩哔哩';
+    default:
+      return '这个网站';
+  }
+}
+
+/** 视频页：展示识别结果与温和的登录状态说明；保存动作交给后台任务。 */
+function renderVideoPane(): void {
+  const platform = state.videoPlatform ?? (state.pageUrl ? platformFromUrl(state.pageUrl) : null);
+  state.videoPlatform = platform;
+  const hasVideo = Boolean(state.videoInfo?.mediaUrl || state.videoInfo?.poster);
+  const title = state.pageTitle || (state.pageUrl ? pageHost(state.pageUrl) : '当前页面');
+  els.videoTitle.textContent = hasVideo
+    ? `${videoPlatformLabel(platform)}视频：${title}`
+    : `${title}`;
+  els.videoDesc.textContent = hasVideo
+    ? '只保存视频条目与封面，视频文件由桌面端按需下载；之后可用系统播放器打开。'
+    : '当前页面没有发现可直接识别的视频。也可以先存成条目，让桌面端在下载时再识别。';
+  const needsSession = platform ? VIDEO_SESSION_PLATFORMS.includes(platform) : false;
+  els.videoCookieHint.classList.toggle('hidden', !needsSession);
+  els.saveVideoLabel.textContent = hasVideo ? '存视频' : '保存视频条目';
 }
 
 function renderImageSummary(): void {
@@ -637,6 +686,7 @@ function updateControls(): void {
   els.toggleAllBtn.disabled = blocked || state.images.length === 0;
   els.saveArticleBtn.disabled = blocked;
   els.saveImagesBtn.disabled = blocked || state.selected.size === 0;
+  els.saveVideoBtn.disabled = blocked;
 
   const selectedCount = state.selected.size;
   const photoOnly = state.site?.siteId === 'unsplash' && state.site.pageKind === 'photo';
@@ -652,6 +702,7 @@ function updateControls(): void {
   els.toggleAllBtn.textContent = hasAny && allImagesSelected ? '全不选' : '全选';
 
   renderImageSummary();
+  renderVideoPane();
 }
 
 function renderAll(): void {
@@ -688,9 +739,9 @@ function setBusy(busy: boolean): void {
 /* 文件夹 / 标签                                                        */
 /* ------------------------------------------------------------------ */
 
-function currentCaptureOptions(): CaptureOptions {
-  const folderId = els.folderSelect.value.trim();
-  const rawTags = els.tagsInput.value
+function captureOptionsFrom(folderSelect: HTMLSelectElement, tagsInput: HTMLInputElement): CaptureOptions {
+  const folderId = folderSelect.value.trim();
+  const rawTags = tagsInput.value
     .split(/[\s,，;；]+/)
     .map((t) => t.trim())
     .filter((t) => t.length > 0);
@@ -700,20 +751,20 @@ function currentCaptureOptions(): CaptureOptions {
   return options;
 }
 
-function parseTags(): string[] {
-  return els.tagsInput.value
+function parseTagsFrom(input: HTMLInputElement): string[] {
+  return input.value
     .split(/[\s,，;；]+/)
     .map((t) => t.trim())
     .filter(Boolean);
 }
 
-function renderFoldersAndTags(): void {
-  const prev = els.folderSelect.value;
-  els.folderSelect.replaceChildren();
+function fillFolderSelect(select: HTMLSelectElement): void {
+  const prev = select.value;
+  select.replaceChildren();
   const defOpt = document.createElement('option');
   defOpt.value = '';
   defOpt.textContent = '默认（未分类）';
-  els.folderSelect.append(defOpt);
+  select.append(defOpt);
 
   const byId = new Map(state.folders.map((f) => [f.id, f]));
   const depthOf = (id: string): number => {
@@ -729,33 +780,42 @@ function renderFoldersAndTags(): void {
     const opt = document.createElement('option');
     opt.value = folder.id;
     opt.textContent = `${'　'.repeat(depthOf(folder.id))}${folder.name}`;
-    els.folderSelect.append(opt);
+    select.append(opt);
   }
-  if (prev && byId.has(prev)) els.folderSelect.value = prev;
+  if (prev && byId.has(prev)) select.value = prev;
+}
 
-  els.tagChips.replaceChildren();
+function renderTagChips(container: HTMLDivElement, input: HTMLInputElement): void {
+  container.replaceChildren();
   const topTags = state.tags.slice(0, 12);
   if (topTags.length === 0) {
-    els.tagChips.classList.add('hidden');
+    container.classList.add('hidden');
     return;
   }
-  els.tagChips.classList.remove('hidden');
-  const active = new Set(parseTags());
+  container.classList.remove('hidden');
+  const active = new Set(parseTagsFrom(input));
   for (const tag of topTags) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = `chip${active.has(tag) ? ' active' : ''}`;
     chip.textContent = `#${tag}`;
     chip.addEventListener('click', () => {
-      const tags = parseTags();
+      const tags = parseTagsFrom(input);
       const at = tags.indexOf(tag);
       if (at >= 0) tags.splice(at, 1);
       else tags.push(tag);
-      els.tagsInput.value = tags.join(' ');
+      input.value = tags.join(' ');
       chip.classList.toggle('active', at < 0);
     });
-    els.tagChips.append(chip);
+    container.append(chip);
   }
+}
+
+function renderFoldersAndTags(): void {
+  fillFolderSelect(els.folderSelect);
+  fillFolderSelect(els.videoFolderSelect);
+  renderTagChips(els.tagChips, els.tagsInput);
+  renderTagChips(els.videoTagChips, els.videoTagsInput);
 }
 
 /* ------------------------------------------------------------------ */
@@ -882,7 +942,7 @@ function renderGrid(): void {
       state.scanError
         ? '没能读取这个页面的图片，点提示里的「立即重试」再试一次。'
         : state.scanned
-          ? '没有发现可保存的图片（data:/blob: 媒体与跟踪像素已忽略）。'
+          ? '没有发现可保存的图片（页面临时媒体与跟踪像素已忽略）。'
           : '切换到「页面图片」时才会扫描，不会自动滚动网页。',
     );
     updateControls();
@@ -911,6 +971,7 @@ function renderGrid(): void {
 async function refreshOfflineCount(): Promise<void> {
   const queue = await loadOfflineQueue();
   state.offlineCount = queue.length;
+  state.offlineFailures = (await loadOfflineFailures()).length;
 }
 
 /** 从 health 读取桌面端内置插件版本；字段缺失或为空时返回 null（老桌面端）。 */
@@ -1028,9 +1089,19 @@ async function refreshBridgeState(): Promise<void> {
 async function recheck(): Promise<void> {
   if (state.busy || state.checking) return;
   if (!capturable()) {
-    state.conn = 'unsupported';
-    state.connNote = '';
+    // 不可剪藏的页面也要让用户看到配对入口：先探测，配对完成后再提示页面受限。
+    state.checking = true;
+    state.conn = 'checking';
     renderAll();
+    try {
+      await refreshBridgeState();
+      const conn = state.conn as ConnState;
+      if (conn === 'ready' || conn === 'no_library') state.conn = 'unsupported';
+    } finally {
+      state.checking = false;
+      renderAll();
+      updateControls();
+    }
     return;
   }
   state.checking = true;
@@ -1201,90 +1272,114 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
   }
 }
 
-function failWith(raw: unknown, title = '保存失败'): void {
-  const copy = describeFailure(raw);
-  setOp({ type: 'failed', title, detail: copy.message, suggestImages: copy.suggestImages });
+
+function newTaskId(): string {
+  return `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-type CaptureOutcome = 'saved' | 'queued' | 'failed';
-
-async function doCapture(
-  payload: CapturePayload,
-  label: string,
-  options: { deferSuccess?: boolean } = {},
-): Promise<{ outcome: CaptureOutcome; report?: CaptureReport }> {
-  const token = state.token ?? (await loadToken());
-  if (!token) {
-    state.token = null;
-    state.conn = 'unpaired';
-    state.connNote = '还没有完成配对，输入桌面端设置里的 6 位配对码即可保存。';
-    state.op = null;
-    renderAll();
-    return { outcome: 'failed' };
-  }
-
-  const limitIssue = checkPayloadLimits(payload);
-  if (limitIssue) {
-    failWith(limitIssue);
-    return { outcome: 'failed' };
-  }
-
-  setOp({ type: 'saving', title: '正在发送到 Fullfold…', detail: '内容正在写入本地图库。', progress: 0.9 });
-  const probe = await probeBridge();
-  if (!probe.ok) {
-    const count = await enqueueOffline(payload, label);
-    state.offlineCount = count;
-    state.conn = 'not_running';
+/** 把保存任务交给后台 Service Worker；弹窗之后关掉也会继续跑完。 */
+async function dispatchSaveTask(task: SaveTask): Promise<void> {
+  state.runningTaskId = task.taskId;
+  state.lastTask = task;
+  setOp({
+    type: 'saving',
+    title: task.kind === 'video' ? '正在保存视频…' : '正在保存到 Fullfold…',
+    detail: '可以关闭弹窗，保存会在后台继续。',
+    progress: null,
+  });
+  updateControls();
+  try {
+    const res = (await chrome.runtime.sendMessage({ type: 'save-task', task })) as
+      | { ok?: boolean }
+      | undefined;
+    if (res && res.ok === false) throw new Error('后台没有接收这次任务');
+  } catch {
+    if (state.runningTaskId !== task.taskId) return;
+    state.runningTaskId = null;
     setOp({
-      type: 'warn',
-      title: '已先暂存到离线队列',
-      detail: `Fullfold 桌面端没有响应（共 ${count} 条待同步），打开软件后会自动入库。`,
+      type: 'failed',
+      title: '没能开始保存',
+      detail: '后台暂时不可用，请再点一次保存。',
+      suggestImages: false,
     });
-    renderAll();
-    return { outcome: 'queued' };
+    updateControls();
   }
-  state.port = probe.port;
-  state.edition = editionOf(probe.health);
-  state.bundledExtension = bundledExtensionOf(probe.health);
+}
 
-  const result = await sendCapture(probe.port, token, payload);
-  if (!result.ok) {
-    if (result.code === 'network_error' || result.code === 'not_running') {
-      const count = await enqueueOffline(payload, label);
-      state.offlineCount = count;
-      state.conn = 'not_running';
-      setOp({
-        type: 'warn',
-        title: '连接中断，已先暂存到离线队列',
-        detail: `共 ${count} 条待同步，桌面端恢复后会自动补存。`,
-      });
-      renderAll();
-      return { outcome: 'queued' };
-    }
-    if (result.code === 'unauthorized') {
-      await clearToken();
-      state.token = null;
-      state.conn = 'unpaired';
-      state.connNote = `配对已失效，请重新输入 ${editionLabel(state.edition)} 设置里的 6 位配对码。`;
-      setOp(null);
-      renderAll();
-      return { outcome: 'failed' };
-    }
-    failWith(result.message);
-    return { outcome: 'failed' };
-  }
+function retryLastTask(): (() => Promise<void>) | null {
+  const task = state.lastTask;
+  if (!task) return null;
+  return () => dispatchSaveTask({ ...task, taskId: newTaskId() });
+}
 
-  const report = result.report;
-  if (options.deferSuccess) {
-    // 文章视频还在提交时不要留着「正在发送」卡，让顶部任务卡接管进度
-    if (state.op?.type === 'saving') setOp(null);
-  } else {
-    setOp({ type: 'success', title: label, detail: `${captureReportCounts(report, ' · ')}，已写入 Fullfold。` }, 6500);
+/** 后台进度：仅更新仍属于当前任务的进度卡。 */
+function handleSaveProgress(msg: SaveProgress): void {
+  if (msg.taskId !== state.runningTaskId) return;
+  setOp({ type: 'saving', title: msg.title, detail: msg.detail ?? '', progress: msg.progress });
+}
+
+/** 后台结束：恢复结果卡；重复文章给出「更新标签」与「强制重新抓取」。 */
+function handleSaveFinish(msg: SaveFinish): void {
+  if (msg.taskId !== state.runningTaskId) return;
+  state.runningTaskId = null;
+  const task = state.lastTask;
+  if (msg.outcome === 'cancelled') {
+    setOp({ type: 'info', title: '已取消保存', detail: '这次没有写入任何内容。' }, 5000);
+    updateControls();
+    return;
   }
+  if (msg.outcome === 'failed') {
+    state.retry = retryLastTask();
+    setOp({
+      type: 'failed',
+      title: msg.title,
+      detail: msg.detail,
+      suggestImages: Boolean(msg.suggestImages),
+    });
+    updateControls();
+    return;
+  }
+  if (msg.outcome === 'queued') {
+    state.retry = null;
+    setOp({ type: 'warn', title: msg.title, detail: msg.detail });
+    void refreshOfflineCount().then(() => {
+      renderBanners();
+      updateControls();
+    });
+    return;
+  }
+  state.retry = null;
   state.saved = true;
   els.savedBadge.classList.remove('hidden');
-  await refreshBridgeState();
-  return { outcome: 'saved', report };
+  const actions: CardAction[] = [];
+  const savedId = msg.savedIds?.[0];
+  if (savedId) {
+    actions.push({
+      label: '在 Fullfold 中打开',
+      onClick: () => {
+        void chrome.runtime.sendMessage({ type: 'open-item', id: savedId }).catch(() => undefined);
+      },
+    });
+  }
+  if (msg.duplicate && task) {
+    actions.push({
+      label: '更新标签/文件夹',
+      onClick: () => {
+        void dispatchSaveTask({ ...task, taskId: newTaskId() });
+      },
+    });
+    actions.push({
+      label: '强制重新抓取',
+      onClick: () => {
+        void dispatchSaveTask({ ...task, taskId: newTaskId(), refresh: true });
+      },
+    });
+  }
+  setOp({ type: msg.duplicate ? 'info' : 'success', title: msg.title, detail: msg.detail }, msg.duplicate ? 0 : 6500);
+  state.opActions = actions.length > 0 ? actions : null;
+  renderBanners();
+  updateControls();
+  void refreshBridgeState();
 }
 
 async function handleSaveImages(): Promise<void> {
@@ -1294,104 +1389,27 @@ async function handleSaveImages(): Promise<void> {
     setOp({ type: 'warn', title: '还没有选中素材', detail: '点一下卡片右上角的圆形勾选，再保存。' });
     return;
   }
+  const tab = state.tab;
+  if (!tab?.id) return;
 
-  state.retry = handleSaveImages;
-
-  let list = selected.map((img) => ({ ...img, url: upgradeImageUrl(img.url) }));
-  let truncated = false;
-  if (list.length > MAX_PAGE_IMAGES) {
-    list = list.slice(0, MAX_PAGE_IMAGES);
-    truncated = true;
+  let images = selected.map((img) => ({ ...img, url: upgradeImageUrl(img.url) }));
+  let truncationNote: string | undefined;
+  if (images.length > MAX_PAGE_IMAGES) {
+    images = images.slice(0, MAX_PAGE_IMAGES);
+    truncationNote = `单次最多 ${MAX_PAGE_IMAGES} 张，超出的图片未发送。`;
   }
-
-  const pageUrl = state.pageUrl || state.tab?.url || '';
-  const source = sourceFromPage(pageUrl, state.tab?.title ?? '');
-  const rawPayload = buildImagesPayload(source, list, 'cover', currentCaptureOptions());
-
-  setBusy(true);
-  try {
-    setOp({
-      type: 'saving',
-      title: `正在本地化图片 0 / ${list.length}…`,
-      detail: '会在浏览器内携带登录态抓取原图，以绕过防盗链。',
-      progress: 0,
-    });
-    const { payload } = await enrichPayloadWithImageBytes(rawPayload, pageUrl, (done, total) => {
-      setOp({
-        type: 'saving',
-        title: `正在本地化图片 ${done} / ${total}…`,
-        detail: '会在浏览器内携带登录态抓取原图，以绕过防盗链。',
-        progress: total > 0 ? done / total : null,
-      });
-    });
-    const { outcome } = await doCapture(payload, `已保存 ${list.length} 张图片`);
-    const limitNote = truncated ? `单次最多 ${MAX_PAGE_IMAGES} 张，超出的图片未发送。` : '';
-    if (truncated) {
-      if (outcome === 'saved') {
-        setOp({ type: 'success', title: `已保存 ${list.length} 张图片`, detail: limitNote }, 6500);
-      } else if (outcome === 'queued' && state.op?.type === 'warn') {
-        setOp({ ...state.op, detail: `${state.op.detail} ${limitNote}` });
-      }
-    }
-  } catch (error) {
-    failWith(error);
-  } finally {
-    setBusy(false);
-  }
-}
-
-/**
- * 把提取好的整页文章构建为载荷、本地化配图并发送。
- */
-async function sendExtractedArticle(
-  article: ExtractedArticle,
-  page: { url: string; title: string; iconCandidates?: string[] },
-  tab: chrome.tabs.Tab,
-  label: string,
-  options: { deferSuccess?: boolean } = {},
-): Promise<{ report: CaptureReport; imagesSent: number; overflow: string } | null> {
-  // 站点图标：页面声明的 icon → 浏览器 favIconUrl → 站点根兜底；失败不影响保存。
-  const siteUrl = page.url || tab.url || '';
-  const siteIcon = await captureBestSiteIcon(
-    [...(page.iconCandidates ?? []), tab.favIconUrl, defaultSiteIconUrl(siteUrl)],
-    {},
-    siteUrl,
-  );
-  const rawPayload = buildExtractedArticlePayload(article, page, tab, {
-    ...currentCaptureOptions(),
-    siteIcon,
+  const pageUrl = state.pageUrl || tab.url || '';
+  await dispatchSaveTask({
+    taskId: newTaskId(),
+    kind: 'images',
+    tabId: tab.id,
+    pageUrl,
+    pageTitle: state.pageTitle || tab.title || '',
+    label: `已保存 ${images.length} 张图片`,
+    options: captureOptionsFrom(els.folderSelect, els.tagsInput),
+    images,
+    truncationNote,
   });
-  const stats = articleImageStats(article);
-  const overflow = articleImageOverflowNotice(stats.total, rawPayload.images.length);
-
-  let finalPayload = rawPayload;
-  if (rawPayload.images.length > 0) {
-    const detail = '配图会和文章一起存进本地图库。';
-    setOp({
-      type: 'saving',
-      title: `正在本地化配图 0 / ${rawPayload.images.length}…`,
-      detail,
-      progress: 0,
-    });
-    const enriched = await enrichPayloadWithImageBytes(rawPayload, rawPayload.source.url, (done, total) => {
-      setOp({
-        type: 'saving',
-        title: `正在本地化配图 ${done} / ${total}…`,
-        detail,
-        progress: total > 0 ? done / total : null,
-      });
-    });
-    finalPayload = enriched.payload;
-  }
-  const sent = await doCapture(finalPayload, label, options);
-  // 离线队列路径同样要提示超限：载荷已被截断，只暂存前 N 张。
-  const queuedNote = articleImageQueuedNotice(stats.total, finalPayload.images.length);
-  if (queuedNote && sent.outcome === 'queued' && state.op?.type === 'warn') {
-    setOp({ ...state.op, detail: `${state.op.detail} ${queuedNote}` });
-  }
-  return sent.report
-    ? { report: sent.report, imagesSent: finalPayload.images.length, overflow }
-    : null;
 }
 
 function siteSavedLabel(): string {
@@ -1415,45 +1433,6 @@ function warnUnsupportedPage(): void {
   setOp({ type: 'warn', title: '当前页面不支持剪藏', detail: '请切换到普通网页（http/https）再试。' });
 }
 
-/** 提取页面的结果形状。 */
-type ExtractedPage = {
-  url: string;
-  title: string;
-  iconCandidates: string[];
-  extraction: { ok: true; article: ExtractedArticle } | { ok: false; error: string };
-};
-
-type SaveOutcome =
-  | { kind: 'extract_failed'; error: string }
-  | { kind: 'not_saved' }
-  | { kind: 'saved'; duplicate: boolean; detail: string };
-
-/** 整页文章：提取 → 本地化配图 → 发送，并把结果整理成可展示的数量文案。 */
-async function saveArticleFlow(
-  tab: chrome.tabs.Tab,
-  label: string,
-  extract: () => Promise<ExtractedPage>,
-): Promise<SaveOutcome> {
-  const page = await extract();
-  if (!page.extraction.ok) {
-    return { kind: 'extract_failed', error: page.extraction.error };
-  }
-  const sent = await sendExtractedArticle(page.extraction.article, page, tab, label);
-  if (!sent) return { kind: 'not_saved' };
-
-  const duplicate = sent.report.accepted === 0 && sent.report.duplicates > 0;
-  if (duplicate) return { kind: 'saved', duplicate: true, detail: '文章已存在' };
-  const imagesFailed = sent.report.failed.length;
-  const imagesSaved = Math.max(0, sent.imagesSent - imagesFailed);
-  const parts = [`新增 ${sent.report.accepted}`];
-  if (sent.report.duplicates > 0) parts.push(`重复 ${sent.report.duplicates}`);
-  if (imagesSaved > 0) parts.push(`图片 ${imagesSaved}`);
-  if (imagesFailed > 0) parts.push(`图片失败 ${imagesFailed}`);
-  // 图片总数超上限与下载失败是两种原因：这里单独给出可解释的超限文案。
-  if (sent.overflow) parts.push(sent.overflow);
-  return { kind: 'saved', duplicate: false, detail: parts.join('，') };
-}
-
 async function handleSaveArticle(): Promise<void> {
   if (state.busy) return;
   const tab = state.tab;
@@ -1461,88 +1440,62 @@ async function handleSaveArticle(): Promise<void> {
     warnUnsupportedPage();
     return;
   }
+  await dispatchSaveTask({
+    taskId: newTaskId(),
+    kind: 'article',
+    tabId: tab.id,
+    pageUrl: state.pageUrl || tab.url || '',
+    pageTitle: state.pageTitle || tab.title || '',
+    label: siteSavedLabel(),
+    options: captureOptionsFrom(els.folderSelect, els.tagsInput),
+    expandThread: state.xExpand,
+    prefs: { ...state.sitePrefs },
+  });
+}
 
-  state.retry = handleSaveArticle;
-  state.xProgress = null;
-  renderSitePanel();
-  setBusy(true);
+async function handleSaveVideo(): Promise<void> {
+  if (state.busy) return;
+  const tab = state.tab;
+  if (!tab?.id || !isCapturablePage(tab.url)) {
+    warnUnsupportedPage();
+    return;
+  }
+  const platform = state.videoPlatform ?? platformFromUrl(state.pageUrl || tab.url || '');
+  await dispatchSaveTask({
+    taskId: newTaskId(),
+    kind: 'video',
+    tabId: tab.id,
+    pageUrl: state.pageUrl || tab.url || '',
+    pageTitle: state.pageTitle || tab.title || '',
+    label: '已存视频',
+    options: captureOptionsFrom(els.videoFolderSelect, els.videoTagsInput),
+    platform,
+    mediaUrl: state.videoInfo?.mediaUrl ?? null,
+  });
+}
+
+async function detectPageVideo(): Promise<void> {
+  state.videoInfo = null;
+  state.videoPlatform = state.pageUrl ? platformFromUrl(state.pageUrl) : null;
+  if (!capturable() || !state.tab?.id) {
+    renderVideoPane();
+    return;
+  }
   try {
-    setOp({
-      type: 'saving',
-      title: '正在提取正文与高保真快照…',
-      detail: '整页内容会先在本机解析，不会上传到任何服务器。',
-      progress: null,
+    const [injection] = await chrome.scripting.executeScript({
+      target: { tabId: state.tab.id },
+      func: collectPageVideo,
     });
-    const result = await saveArticleFlow(
-      tab,
-      siteSavedLabel(),
-      async () => {
-        const page = await extractArticleFromTab(
-          tab.id as number,
-          {
-            expandThread: state.xExpand,
-            pageUrl: tab.url,
-            prefs: { ...state.sitePrefs },
-          },
-          (progress) => {
-            state.xProgress = progress;
-            renderSitePanel();
-            if (progress.stage === 'expand' || progress.stage === 'collect') {
-              setOp({
-                type: 'saving',
-                title:
-                  progress.stage === 'expand'
-                    ? '正在展开折叠的长帖…'
-                    : `正在补齐同作者长串…已收 ${progress.count} 条`,
-                detail: '只在本机解析页面，滚完会自动回到你原来的阅读位置。',
-                progress: null,
-              });
-            }
-          },
-        );
-        if (page.extraction.ok && page.extraction.article.xMeta) {
-          state.xKind = page.extraction.article.xMeta.kind;
-          state.xProgress = {
-            stage: 'save',
-            count: page.extraction.article.xMeta.count,
-            truncated: page.extraction.article.xMeta.truncated,
-          };
-          renderSitePanel();
-        }
-        return page;
-      },
-    );
-    if (result.kind === 'extract_failed') {
-      state.xProgress = null;
-      renderSitePanel();
-      failWith(result.error, '没能提取这篇文章');
-      return;
-    }
-    if (result.kind === 'not_saved') {
-      state.xProgress = null;
-      renderSitePanel();
-      return;
-    }
-    if (result.duplicate) {
-      setOp({ type: 'info', title: siteSavedLabel(), detail: '文章已存在，未重复写入。' });
-    } else {
-      setOp({ type: 'success', title: siteSavedLabel(), detail: `${result.detail}，已写入 Fullfold。` }, 6500);
-    }
-    if (state.xKind) {
-      const previous = state.xProgress as XProgress | null;
-      state.xProgress = {
-        stage: 'done',
-        count: previous?.count ?? 1,
-        truncated: previous?.truncated ?? false,
-      };
-      renderSitePanel();
-    }
-  } catch (error) {
-    state.xProgress = null;
-    renderSitePanel();
-    failWith(error);
-  } finally {
-    setBusy(false);
+    state.videoInfo = (injection?.result as PageVideoInfo | null) ?? null;
+  } catch {
+    state.videoInfo = null;
+  }
+  renderVideoPane();
+  const platform = state.videoPlatform;
+  const known = platform ? VIDEO_SESSION_PLATFORMS.includes(platform) : false;
+  const hasVideo = Boolean(state.videoInfo?.mediaUrl || state.videoInfo?.poster);
+  if (!state.tabPicked && known && hasVideo) {
+    await switchTab('video');
   }
 }
 
@@ -1565,12 +1518,23 @@ function bindEvents(): void {
   });
   els.unpairBtn.addEventListener('click', () => void handleUnpair());
   els.recheckBtn.addEventListener('click', () => void recheck());
-  els.tabArticle.addEventListener('click', () => void switchTab('article'));
-  els.tabImages.addEventListener('click', () => void switchTab('images'));
+  els.tabArticle.addEventListener('click', () => {
+    state.tabPicked = true;
+    void switchTab('article');
+  });
+  els.tabImages.addEventListener('click', () => {
+    state.tabPicked = true;
+    void switchTab('images');
+  });
+  els.tabVideo.addEventListener('click', () => {
+    state.tabPicked = true;
+    void switchTab('video');
+  });
   els.scanMoreBtn.addEventListener('click', () => void scanImages({ scroll: true }));
   els.toggleAllBtn.addEventListener('click', handleToggleAll);
   els.saveImagesBtn.addEventListener('click', () => void handleSaveImages());
   els.saveArticleBtn.addEventListener('click', () => void handleSaveArticle());
+  els.saveVideoBtn.addEventListener('click', () => void handleSaveVideo());
   els.siteToggle.addEventListener('click', () => {
     const toggle = state.site?.toggle;
     if (!toggle) return;
@@ -1584,6 +1548,13 @@ function bindEvents(): void {
 
 async function init(): Promise<void> {
   bindEvents();
+  chrome.runtime.onMessage.addListener((msg: unknown) => {
+    if (typeof msg !== 'object' || msg === null) return false;
+    const type = (msg as { type?: string }).type;
+    if (type === 'save-progress') handleSaveProgress(msg as SaveProgress);
+    else if (type === 'save-finish') handleSaveFinish(msg as SaveFinish);
+    return false;
+  });
   state.tab = await getActiveTab();
   state.pageUrl = state.tab?.url ?? '';
   state.pageTitle = state.tab?.title ?? '';
@@ -1593,17 +1564,22 @@ async function init(): Promise<void> {
   state.tabView = 'article';
   renderPageCard();
   renderTabs();
+  renderAll();
 
+  // 配对入口优先：即使当前是浏览器内置页，也先探测桌面端并把配对框露出来。
+  await Promise.all([detectSitePage(), detectPageVideo(), refreshBridgeState()]);
   if (!capturable()) {
-    state.conn = 'unsupported';
+    if (state.conn === 'unpaired') {
+      state.connNote = '当前页面不能剪藏，但可以先完成配对；配好后去普通网页使用。';
+    } else if (state.conn !== 'not_running' && state.conn !== 'no_library' && state.conn !== 'error') {
+      state.conn = 'unsupported';
+    }
     renderAll();
     return;
   }
 
-  renderAll();
-  await Promise.all([detectSitePage(), refreshBridgeState()]);
-  // Unsplash 照片/图集：自动切到「页面图片」，由 switchTab 触发一次不滚动扫描。
-  if (state.site?.preferredTab === 'images') {
+  // Unsplash 照片/图集：用户没手动切页签时自动切到「页面图片」，触发一次不滚动扫描。
+  if (state.site?.preferredTab === 'images' && !state.tabPicked) {
     await switchTab('images');
   }
 }

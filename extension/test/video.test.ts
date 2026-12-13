@@ -34,7 +34,9 @@ describe('平台判别', () => {
     expect(platformFromUrl('https://mobile.twitter.com/alice')).toBe('x');
     expect(platformFromUrl('https://m.weibo.com/1/abc')).toBe('weibo');
     expect(platformFromUrl('https://www.xiaohongshu.com/explore/abc')).toBe('xiaohongshu');
-    expect(platformFromUrl('https://xhslink.cn/a/xyz')).toBe('xiaohongshu');
+    expect(platformFromUrl('https://xhslink.com/a/xyz')).toBe('xiaohongshu');
+    expect(platformFromUrl('https://b23.tv/abc123')).toBe('bilibili');
+    expect(platformFromUrl('https://www.bilibili.com/video/BV1xx411c7mD')).toBe('bilibili');
     expect(platformFromUrl('https://example.com/video')).toBe('generic');
     // 相似域名不能被误判成平台（后缀必须是完整域名段）。
     expect(platformFromUrl('https://notx.com/a')).toBe('generic');

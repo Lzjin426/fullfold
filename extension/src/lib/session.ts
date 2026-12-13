@@ -3,8 +3,14 @@ import type { CapturePayload, VideoCapturePayload } from './types';
 const TOKEN_KEY = 'Fullfold.bridgeToken';
 const LAST_RESULT_KEY = 'Fullfold.lastResult';
 const OFFLINE_QUEUE_KEY = 'Fullfold.offlineQueue';
+const OFFLINE_FAILURES_KEY = 'Fullfold.offlineFailures';
 const VIDEO_CONSENT_KEY = 'Fullfold.videoCookieConsent';
-const MAX_OFFLINE_ITEMS = 20;
+/** 离线队列最多保留 20 条；超出时最旧的条目移入失败列表，绝不静默丢弃。 */
+export const MAX_OFFLINE_ITEMS = 20;
+/** 失败列表只存可读摘要（不含正文/图片字节），同样限 20 条。 */
+export const MAX_OFFLINE_FAILURES = 20;
+/** 队列逼近上限时开始提醒（还剩 2 条余量）。 */
+export const OFFLINE_QUEUE_PRESSURE = MAX_OFFLINE_ITEMS - 2;
 
 export type LastResultKind = 'ok' | 'warn' | 'err' | 'info';
 
@@ -77,6 +83,51 @@ export async function saveOfflineQueue(items: OfflineQueueItem[]): Promise<void>
   await chrome.storage.local.set({ [OFFLINE_QUEUE_KEY]: items.slice(-MAX_OFFLINE_ITEMS) });
 }
 
+/** 一条无法自动同步的离线记录（只留摘要，供用户回看/手动重存）。 */
+export interface OfflineFailure {
+  at: number;
+  label: string;
+  reason: string;
+}
+
+export async function loadOfflineFailures(): Promise<OfflineFailure[]> {
+  const data = await chrome.storage.local.get(OFFLINE_FAILURES_KEY).catch(() => ({}));
+  const raw = (data as Record<string, unknown>)[OFFLINE_FAILURES_KEY];
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is OfflineFailure =>
+      typeof item === 'object' &&
+      item !== null &&
+      typeof (item as OfflineFailure).at === 'number' &&
+      typeof (item as OfflineFailure).label === 'string' &&
+      typeof (item as OfflineFailure).reason === 'string',
+  );
+}
+
+/** 把无法恢复的条目记入可见失败列表；返回列表总数。 */
+export async function recordOfflineFailures(
+  entries: Array<{ label: string; reason: string }>,
+): Promise<number> {
+  if (entries.length === 0) return (await loadOfflineFailures()).length;
+  const existing = await loadOfflineFailures();
+  const merged = [
+    ...existing,
+    ...entries.map((entry) => ({ at: Date.now(), label: entry.label, reason: entry.reason })),
+  ].slice(-MAX_OFFLINE_FAILURES);
+  await chrome.storage.local.set({ [OFFLINE_FAILURES_KEY]: merged }).catch(() => undefined);
+  return merged.length;
+}
+
+export async function clearOfflineFailures(): Promise<void> {
+  await chrome.storage.local.remove(OFFLINE_FAILURES_KEY).catch(() => undefined);
+}
+
+/** 队列压力提示：接近上限时返回一句提醒，未接近时为 null。 */
+export function offlineQueuePressure(count: number): string | null {
+  if (count < OFFLINE_QUEUE_PRESSURE) return null;
+  return `离线队列已有 ${count}/${MAX_OFFLINE_ITEMS} 条，快满了；请尽快打开桌面端同步，满后最旧的记录会移到失败列表。`;
+}
+
 /**
  * 桌面端未运行时暂存到本地离线队列。
  * 为避免超出 chrome.storage.local 配额，超大单条会自动剥离过大的 base64 仅保留 URL 兜底。
@@ -96,6 +147,16 @@ export async function enqueueOffline(
     payload: compact,
     ...(route === 'video' ? { route } : {}),
   });
+  const overflow = queue.slice(0, Math.max(0, queue.length - MAX_OFFLINE_ITEMS));
+  if (overflow.length > 0) {
+    // 队列满：最旧的条目移入失败列表并保留标签，用户仍能在失败列表里看到并手动重存。
+    await recordOfflineFailures(
+      overflow.map((item) => ({
+        label: item.label,
+        reason: '离线队列已满（最多 20 条），这条没有自动同步；请打开桌面端后重新保存。',
+      })),
+    );
+  }
   const trimmed = queue.slice(-MAX_OFFLINE_ITEMS);
   await saveOfflineQueue(trimmed);
   return trimmed.length;

@@ -42,10 +42,12 @@ export function savingNotice(sub = '正在提取正文并本地化配图，请�
 
 /** 桌面端未打开 / 连接中断 → 暂存离线队列。必须是警告态，绝不能伪装成成功。 */
 export function offlineQueuedNotice(count: number): Notice {
+  const pressure =
+    count >= 18 ? ' 队列快满了，请尽快打开软件同步；满后最旧的记录会移到失败列表。' : '';
   return {
     kind: 'warn',
     title: 'Fullfold 桌面端未打开',
-    sub: `已先暂存到离线队列（共 ${count} 条），打开桌面软件后会自动同步入库。`,
+    sub: `已先暂存到离线队列（共 ${count} 条，队列上限 20 条），打开桌面软件后会自动同步入库。${pressure}`,
   };
 }
 

@@ -69,12 +69,11 @@ export interface BridgeFailure {
 export type BridgeResult<T> = ({ ok: true } & T) | BridgeFailure;
 
 const MESSAGES: Record<BridgeErrorCode, string> = {
-  not_running:
-    '未检测到 Fullfold 桌面端（已探测端口 47800–47809 与开发版 47810–47819），请先启动 Fullfold。',
+  not_running: '未检测到 Fullfold 桌面端，请先启动软件。',
   network_error: '与 Fullfold 的连接中断，请确认桌面端仍在运行。',
   bad_code: '配对码错误或已过期，请在 Fullfold 设置里重新生成。',
   unauthorized: '扩展尚未配对或令牌已失效，请重新输入配对码。',
-  no_library: 'Fullfold 还没有打开图库，请先在桌面端打开一个图库。',
+  no_library: '桌面端尚未打开储存库，请先在 Fullfold 窗口里新建或打开一个库。',
   payload_too_large: '内容超过大小限制，请减少图片数量或换更短的页面。',
   unsupported: 'Fullfold 不支持这种捕获类型。',
   bad_request: '请求格式有误。',
@@ -190,22 +189,6 @@ async function confirmPort(port: number): Promise<PortProbeOutcome> {
   return outcome;
 }
 
-function describePortState(state: BridgePortState, status?: number): string {
-  switch (state) {
-    case 'healthy':
-      return '正常';
-    case 'timeout':
-      return '超时';
-    case 'unreachable':
-      return '无响应';
-    case 'bad_payload':
-      return '非 Fullfold 服务';
-    case 'http_error':
-      return `HTTP ${status ?? '错误'}`;
-    case 'unstable':
-      return '确认失败';
-  }
-}
 
 /**
  * 多端口探测：先并行探活全部候选，再按固定优先级（入参顺序：正式版段在前、
@@ -231,15 +214,11 @@ export async function probeBridge(ports: readonly number[] = BRIDGE_PORTS): Prom
     delete candidate.health;
   }
 
-  const detail = outcomes
-    .map((outcome) => `${outcome.port} ${describePortState(outcome.state, outcome.status)}`)
-    .join('，');
+  // 端口明细只留在 `ports` 里供诊断用，不进用户可见文案。
   return {
     ok: false,
     code: 'not_running',
-    message: detail
-      ? `${MESSAGES.not_running}（端口探测：${detail}）`
-      : MESSAGES.not_running,
+    message: MESSAGES.not_running,
     ports: outcomes.map(({ port, state, status }) =>
       status === undefined ? { port, state } : { port, state, status },
     ),
@@ -440,6 +419,36 @@ export async function sendVideoSession(
           ...extensionHeaders(),
         },
         body: JSON.stringify(payload),
+      },
+      REQUEST_TIMEOUT_MS,
+    );
+    if (!res.ok) return mapHttpError(res.status, 'capture');
+    return { ok: true, accepted: true };
+  } catch {
+    return bridgeFailure('network_error');
+  }
+}
+
+/**
+ * 「在 Fullfold 中打开」：让桌面端定位到刚保存 / 已存在的条目。
+ * 只发条目 ID（≤1KB）；桌面端未打开库时返回 `no_library`，旧版返回 `unavailable`。
+ */
+export async function openItem(
+  port: number,
+  token: string,
+  id: string,
+): Promise<BridgeResult<{ accepted: true }>> {
+  try {
+    const res = await fetchWithTimeout(
+      urlFor(port, '/open-item'),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...extensionHeaders(),
+        },
+        body: JSON.stringify({ id }),
       },
       REQUEST_TIMEOUT_MS,
     );

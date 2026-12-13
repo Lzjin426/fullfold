@@ -4,6 +4,9 @@ import { findAdapter } from '../src/lib/sites/registry';
 import {
   applyZhihuFormulaTokens,
   hasPendingZhihuMath,
+  isZhihuFormulaRendered,
+  isZhihuJunkImage,
+  hydrateZhihuImages,
   isZhihuDisplayFormula,
   isZhihuFormulaImage,
   parseZhihuContent,
@@ -312,6 +315,37 @@ describe('知乎公式定界（现网 span.ztext-math）', () => {
     expect(back).toContain(`甲$${INLINE_TEX}$乙`);
     expect(back).toContain(`$$${RENDERED_DISPLAY_TEX.trim()}$$`);
     expect(back).not.toContain('FFMATH');
+  });
+
+  it('MathJax v3 的 <mjx-container> 视为已渲染，不再被改成 equation 渲染图', () => {
+    const holder = document.createElement('div');
+    holder.innerHTML =
+      '<span class="ztext-math" data-tex="a+b"><mjx-container class="MathJax"><svg><g></g></svg></mjx-container></span>' +
+      '<span class="ztext-math" data-tex="c+d"></span>';
+    const [rendered, pending] = Array.from(holder.querySelectorAll('span.ztext-math'));
+    expect(isZhihuFormulaRendered(rendered!)).toBe(true);
+    expect(isZhihuFormulaRendered(pending!)).toBe(false);
+    document.body.innerHTML = '<span class="ztext-math"><mjx-container><svg></svg></mjx-container></span>';
+    expect(hasPendingZhihuMath(document)).toBe(false);
+    const converted = renderPendingZhihuFormulasAsImages(holder);
+    expect(converted).toBe(1);
+    expect(rendered!.querySelector('mjx-container')).not.toBeNull();
+    expect(rendered!.querySelector('img')).toBeNull();
+  });
+
+  it('头像地址带查询参数时仍按头像丢弃，不泄漏进正文与下载清单', () => {
+    const holder = document.createElement('div');
+    holder.innerHTML =
+      '<p>' +
+      '<img src="https://pic1.zhimg.com/v2-8a1b2c3d4e5f60718293a4b5c6d7e8f9_xl.jpg?x-oss-process=image%2Fresize%2Cw_200">' +
+      '<img src="https://pic1.zhimg.com/v2-contentabc123_720w.jpg?source=172ae18b" data-original="https://pic1.zhimg.com/v2-contentabc123_720w.jpg?source=172ae18b">' +
+      '</p>';
+    const [avatar, bodyImg] = Array.from(holder.querySelectorAll('img'));
+    expect(isZhihuJunkImage(avatar!)).toBe(true);
+    expect(isZhihuJunkImage(bodyImg!)).toBe(false);
+    const urls = hydrateZhihuImages(holder, 'https://zhuanlan.zhihu.com/p/1');
+    expect(urls).toEqual(['https://pic1.zhimg.com/v2-contentabc123_r.jpg?source=172ae18b']);
+    expect(holder.querySelectorAll('img')).toHaveLength(1);
   });
 
   it('hasPendingZhihuMath：未渲染公式才触发保存前扫页', () => {

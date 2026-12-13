@@ -20,8 +20,9 @@ export const VIDEO_COOKIE_CONSENT_KEY = 'Fullfold.videoCookieConsent';
 
 const PLATFORM_DOMAINS: ReadonlyArray<readonly [VideoPlatform, readonly string[]]> = [
   ['x', ['x.com', 'twitter.com']],
-  ['weibo', ['weibo.com']],
-  ['xiaohongshu', ['xiaohongshu.com', 'xhslink.cn']],
+  ['weibo', ['weibo.com', 'weibo.cn']],
+  ['xiaohongshu', ['xiaohongshu.com', 'xhslink.com']],
+  ['bilibili', ['bilibili.com', 'b23.tv']],
 ];
 
 /** 按页面 hostname 判别平台；未列出的域名归 `generic`。 */
@@ -40,7 +41,7 @@ export function platformFromUrl(rawUrl: string): VideoPlatform {
   return 'generic';
 }
 
-/** 只认 http/https；blob:/data:/相对地址一律不算视频直链。 */
+/** 只认 http/https；页面临时地址与相对地址一律不算视频直链。 */
 export function isHttpUrl(value: unknown): value is string {
   return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
 }
@@ -52,6 +53,8 @@ export interface VideoInput {
   title?: string | null;
   platform: VideoPlatform;
   capturedAt?: Date;
+  folders?: string[];
+  tags?: string[];
 }
 
 /** 组装视频元数据载荷：非 http(s) 直链与封面被丢弃，标题为空时退回站点名。 */
@@ -74,6 +77,8 @@ export function buildVideoPayload(input: VideoInput): VideoCapturePayload {
     captured_at: (input.capturedAt ?? new Date()).toISOString(),
     ...(media ? { media_url: media } : {}),
     ...(poster ? { poster } : {}),
+    ...(input.folders && input.folders.length > 0 ? { folders: input.folders } : {}),
+    ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
   };
 }
 
@@ -185,10 +190,10 @@ export function showVideoCookieConsent(): Promise<boolean> {
       '.ff-agree{background:#2F7CF6;color:#FFFFFF;font-weight:600}' +
       '</style>' +
       '<div class="ff-card" role="dialog" aria-modal="true" aria-label="Fullfold 视频登录态说明">' +
-      '<p class="ff-title">把小红书登录状态交给 Fullfold？</p>' +
-      '<p class="ff-body">下载小红书视频需要你的登录状态。点「同意并继续」后，扩展只读取<b>当前站点</b>的 Cookie，' +
+      '<p class="ff-title">把当前网站的登录状态借给 Fullfold？</p>' +
+      '<p class="ff-body">部分网站的视频只有趁登录状态才能下载。点「同意并继续」后，扩展只读取<b>当前网站</b>的登录标记，' +
       '一次性交给桌面端并在内存中使用：不写入磁盘、不上传网络、不记录日志。' +
-      '你可以随时取消；桌面端仍会保存封面，但下载可能失败。</p>' +
+      '你可以随时取消；桌面端仍会保存视频条目，但下载可能失败。</p>' +
       '<div class="ff-actions">' +
       '<button type="button" class="ff-btn ff-cancel" data-action="cancel">取消</button>' +
       '<button type="button" class="ff-btn ff-agree" data-action="agree">同意并继续</button>' +

@@ -55,6 +55,10 @@ interface Control {
   xTweetBodies?: Record<string, unknown>;
   /** 覆盖文章提取结果里的 inlineImages（用于验证超限提示）。 */
   articleInlineImages?: string[];
+  /** collectPageVideo 的返回（视频页自动切换用）。 */
+  videoInfo?: Record<string, unknown> | null;
+  /** 最近一次 /v1/capture* 请求体（断言标签/文件夹/平台）。 */
+  captureBodies?: Array<Record<string, unknown>>;
 }
 
 const articleOutput = {
@@ -88,6 +92,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 function installChrome(control: Control): void {
+  const messageListeners: Array<(msg: unknown) => void> = [];
   const store: Record<string, unknown> =
     control.hasToken === false ? {} : { 'Fullfold.bridgeToken': 'token-1' };
   const profile = {
@@ -114,7 +119,29 @@ function installChrome(control: Control): void {
     },
     runtime: {
       getURL: (path: string) => path,
-      sendMessage: async () => ({ synced: 0, remaining: 0 }),
+      onMessage: {
+        addListener: (fn: (msg: unknown) => void) => {
+          messageListeners.push(fn);
+        },
+      },
+      sendMessage: async (msg: { type?: string; task?: unknown }) => {
+        // 模拟后台：save-task 真正跑 runner，进度/结果通过 onMessage 回传弹窗。
+        if (msg.type === 'save-task' && msg.task) {
+          const { runSaveTask } = await import('../src/lib/saveTasks');
+          void runSaveTask(msg.task as never, {
+            send: (message) => {
+              for (const listener of messageListeners) listener(message);
+            },
+            announce: async () => undefined,
+            afterQueue: async () => undefined,
+            isCancelled: () => false,
+          });
+          return { ok: true };
+        }
+        if (msg.type === 'flush-offline') return { synced: 0, remaining: 0, failed: 0 };
+        if (msg.type === 'open-item') return { ok: true };
+        return { synced: 0, remaining: 0 };
+      },
       getManifest: () => ({ version: control.manifestVersion ?? '0.2.1' }),
     },
     scripting: {
@@ -144,6 +171,9 @@ function installChrome(control: Control): void {
             },
           ];
         }
+        if (source.includes('collectPageVideo')) {
+          return [{ result: control.videoInfo ?? null }];
+        }
         if (source.includes('readMainWorldState')) return [{ result: null }];
         if (source.includes('extractCurrentPage')) {
           if (!control.articleInlineImages) return [{ result: articleOutput }];
@@ -169,7 +199,7 @@ function installChrome(control: Control): void {
   };
   vi.stubGlobal('chrome', profile);
 
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/v1/health')) {
       control.healthCalls += 1;
@@ -207,8 +237,16 @@ function installChrome(control: Control): void {
       if (body) return json(body);
     }
     if (url.includes('/v1/check')) return json({ saved: false, id: null });
+    if (url.includes('/v1/capture/video')) {
+      control.captureCalls += 1;
+      const body = JSON.parse(String((init as RequestInit | undefined)?.body ?? '{}'));
+      control.captureBodies?.push(body as Record<string, unknown>);
+      return json({ job_id: 'vjob-1', need_session: null });
+    }
     if (url.includes('/v1/capture')) {
       control.captureCalls += 1;
+      const body = JSON.parse(String((init as RequestInit | undefined)?.body ?? '{}'));
+      control.captureBodies?.push(body as Record<string, unknown>);
       if (control.captureStatus === 413) return json({ error: 'payload too large' }, 413);
       return json({ accepted: 1, duplicates: 0, failed: [], items: [] });
     }
@@ -651,6 +689,88 @@ describe('弹窗：轻量文章站', () => {
       expect(document.getElementById('save-article-label')?.textContent).toBe(item.label);
       expect(document.getElementById('site-panel')?.classList.contains('hidden')).toBe(false);
     }
+  });
+});
+
+describe('弹窗：配对入口优先级', () => {
+  it('浏览器内置页未配对时仍优先显示配对输入框，而不是只说页面不支持', async () => {
+    const control = newControl({ pageUrl: 'chrome://extensions', hasToken: false });
+    await loadPopup(control, '未配对');
+    expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('main-content')?.classList.contains('hidden')).toBe(true);
+    const banner = document.querySelector('.alert-card.info')?.textContent ?? '';
+    expect(banner).toContain('配对');
+  });
+});
+
+describe('弹窗：存视频页签', () => {
+  it('视频帖默认切到「存视频」，手动可切回；保存任务带平台与文件夹标签', async () => {
+    const control = newControl({
+      pageUrl: 'https://x.com/alice/status/12',
+      videoInfo: {
+        mediaUrl: 'https://video.twimg.com/amplify_video/1.mp4',
+        poster: 'https://pbs.twimg.com/poster.jpg',
+        pageUrl: 'https://x.com/alice/status/12',
+        pageTitle: 'X 视频',
+      },
+      captureBodies: [],
+      siteProbe: {
+        siteId: 'x',
+        badgeText: '已识别：X 推文',
+        description: '保存时会补齐同作者长串。',
+        pageKind: 'post',
+        imageCountHint: 1,
+        toggle: { prefKey: 'xAutoExpandThread', defaultValue: true, label: '自动展开长帖', hint: '剪藏时轻滚到底' },
+      },
+    });
+    await loadPopup(control);
+
+    // 自动切到存视频（用户没手动选过页签）
+    expect(document.getElementById('tab-video')?.classList.contains('active')).toBe(true);
+    expect(document.getElementById('video-pane')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('video-cookie-hint')?.classList.contains('hidden')).toBe(false);
+
+    // 手动切回文章后不再被自动抢回
+    click('tab-article');
+    expect(document.getElementById('article-pane')?.classList.contains('hidden')).toBe(false);
+
+    click('tab-video');
+    document.getElementById('video-folder-select')!.setAttribute('data-test', 'x');
+    (document.getElementById('video-folder-select') as HTMLSelectElement).value = 'inbox';
+    (document.getElementById('video-tags-input') as HTMLInputElement).value = '视频 收藏';
+    click('save-video-btn');
+
+    await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
+    const body = control.captureBodies?.[0] ?? {};
+    expect(body.platform).toBe('x');
+    expect(body.folders).toEqual(['inbox']);
+    expect(body.tags).toEqual(['视频', '收藏']);
+
+    await vi.waitFor(
+      () => expect(document.querySelector('.alert-card.ok')?.textContent).toContain('已存视频'),
+      { timeout: 5000 },
+    );
+  });
+
+  it('弹窗关闭后后台任务仍会完成投递', async () => {
+    const control = newControl({
+      pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
+      videoInfo: {
+        mediaUrl: 'https://upos.example.com/video.mp4',
+        poster: 'https://i0.hdslb.com/cover.jpg',
+        pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
+        pageTitle: 'B 站视频',
+      },
+      captureBodies: [],
+    });
+    await loadPopup(control);
+    click('tab-video');
+    click('save-video-btn');
+    // 模拟用户立刻关掉弹窗：DOM 清空，后台任务应继续完成。
+    document.body.innerHTML = '';
+    await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
+    const body = control.captureBodies?.[0] ?? {};
+    expect(body.platform).toBe('bilibili');
   });
 });
 

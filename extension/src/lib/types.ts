@@ -58,6 +58,8 @@ export interface ImagesCapturePayload {
   tags?: string[];
   folders?: string[];
   note?: string;
+  /** 强制覆盖已存在的同来源内容（桌面端就地重抓，不产生重复条目）。 */
+  refresh?: boolean;
 }
 
 export interface ArticlePayloadImage {
@@ -76,6 +78,8 @@ export interface ArticleCapturePayload {
   note?: string;
   /** 站点图标（64×64 PNG data URL）；采集失败时缺省。 */
   site_icon?: string;
+  /** 强制覆盖已存在的同来源内容（桌面端就地重抓，不产生重复条目）。 */
+  refresh?: boolean;
 }
 
 export type CapturePayload = ImagesCapturePayload | ArticleCapturePayload;
@@ -106,8 +110,11 @@ export interface BridgeCapabilities {
   video_capture?: boolean;
 }
 
-/** 视频来源平台。 */
-export type VideoPlatform = 'x' | 'weibo' | 'xiaohongshu' | 'generic';
+/** 视频来源平台；与桌面端 `video_session_for` 支持列表保持一致。 */
+export type VideoPlatform = 'x' | 'weibo' | 'xiaohongshu' | 'bilibili' | 'generic';
+
+/** 下载前可能需要一次性登录态的平台；与桌面端桥的 `VideoPlatform::needs_session` 对齐。 */
+export const VIDEO_SESSION_PLATFORMS: readonly VideoPlatform[] = ['x', 'weibo', 'xiaohongshu', 'bilibili'];
 
 /**
  * 视频捕获载荷：只有元数据，绝不包含视频字节。
@@ -115,13 +122,17 @@ export type VideoPlatform = 'x' | 'weibo' | 'xiaohongshu' | 'generic';
  */
 export interface VideoCapturePayload {
   page_url: string;
-  /** 页面里读到的 http(s) 视频直链；blob:/data: 一律丢弃后缺省。 */
+  /** 页面里读到的 http(s) 视频直链；页面临时地址（blob: 等）一律丢弃后缺省。 */
   media_url?: string;
   title: string;
   /** 封面地址（http/https）。 */
   poster?: string;
   platform: VideoPlatform;
   captured_at: string;
+  /** 入库时的文件夹 id（可选，随桥 4 协议透传）。 */
+  folders?: string[];
+  /** 入库时的标签（可选，随桥 4 协议透传）。 */
+  tags?: string[];
 }
 
 /** `202` 受理结果；`need_session` 表示桌面端下载前需要一次性登录态。 */
@@ -132,7 +143,7 @@ export interface VideoSubmitResult {
 
 /** 一次性登录态转交载荷（`POST /v1/video/session-cookies`）。 */
 export interface VideoSessionPayload {
-  platform: 'xiaohongshu';
+  platform: VideoPlatform;
   cookie_header: string;
   expires_at: string;
 }

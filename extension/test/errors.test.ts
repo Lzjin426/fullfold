@@ -9,9 +9,10 @@ describe('describeFailure：给用户看的大白话失败原因', () => {
     expect(copy.suggestImages).toBe(true);
   });
 
-  it('防盗链 / 403 给出可操作建议', () => {
+  it('403 拒绝给出可操作建议，且不出现技术黑话', () => {
     const copy = describeFailure('API error: 403 Forbidden');
-    expect(copy.message).toContain('防盗链');
+    expect(copy.message).toContain('拒绝');
+    expect(copy.message).not.toContain('防盗链');
     expect(copy.suggestImages).toBe(true);
   });
 

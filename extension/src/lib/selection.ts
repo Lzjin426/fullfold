@@ -11,7 +11,7 @@ export function shouldShowSitePanel(state: { hasSite: boolean }): boolean {
 /** 图片页签不需要「展开长串」这类文章专用开关，避免误导。 */
 export function shouldShowSiteToggle(state: {
   hasToggle: boolean;
-  tabView: 'article' | 'images';
+  tabView: 'article' | 'images' | 'video';
 }): boolean {
   return state.hasToggle && state.tabView === 'article';
 }

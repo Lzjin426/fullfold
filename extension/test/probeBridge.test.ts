@@ -122,9 +122,8 @@ describe('probeBridge 失败明细', () => {
       { port: 49102, state: 'http_error', status: 503 },
       { port: 49103, state: 'timeout' },
     ]);
-    for (const port of [49100, 49101, 49102, 49103]) {
-      expect(result.message).toContain(String(port));
-    }
+    // 用户可见文案不再暴露端口明细；逐端口状态只在 ports 里供诊断。
+    expect(result.message).not.toMatch(/4910\d/);
   });
 
   it('健康载荷必须标识 Fullfold 协议', async () => {

@@ -46,7 +46,7 @@ export function describeFailure(raw: unknown): FailureCopy {
 
   if (/403|401|forbidden|unauthorized|denied|防盗链|referer/.test(lower)) {
     return {
-      message: '原网页拒绝了这次图片访问（常见于防盗链），可以稍后重试或只保存其中几张。',
+      message: '原网页拒绝了这次图片访问（可能需要登录或稍后再试），可以稍后重试或只保存其中几张。',
       suggestImages: true,
     };
   }
