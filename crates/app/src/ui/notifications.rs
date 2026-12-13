@@ -345,14 +345,19 @@ impl AppView {
         let vw = self.viewport_w;
 
         // 没有通知卡时清空探针槽：卡片关闭后重新读状态必须得到 null。
-        // 有卡片时不预清（矩形由本帧 prepaint 回填），避免渲染与落盘之间出现瞬时 null。
-        #[cfg(feature = "devtools")]
-        if self.notices.cards.is_empty() {
-            self.devtools_hub.rects.notice_close.set(None);
-            self.devtools_hub.rects.notice_action.set(None);
-        }
+        // 有卡片时不预清（矩形由本帧 prepaint 回填），避免渲染与落盘之间出现瞬时 null；
+        // 例外是最新卡没有动作按钮——动作探针本帧不会挂载，留存旧矩形会给出过期状态。
         #[cfg(feature = "devtools")]
         let probe_owner = notice_probe_owner(&self.notices.cards);
+        #[cfg(feature = "devtools")]
+        match probe_owner {
+            None => {
+                self.devtools_hub.rects.notice_close.set(None);
+                self.devtools_hub.rects.notice_action.set(None);
+            }
+            Some((_, false)) => self.devtools_hub.rects.notice_action.set(None),
+            Some((_, true)) => {}
+        }
 
         if let Some(toast) = self.notices.toast.clone() {
             let alpha = toast.alpha(now);
