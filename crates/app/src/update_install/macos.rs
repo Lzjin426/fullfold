@@ -130,8 +130,8 @@ pub fn start_mac_install(version: &str, installer: &Path) -> Result<MacInstallPl
         .parent()
         .ok_or_else(|| "无法定位应用安装目录".to_string())?;
     let probe = parent.join(format!(".fullfold-update-probe-{}", std::process::id()));
-    fs::write(&probe, b"probe").map_err(|e| {
-        format!("当前安装位置不可写（{e}），已保留安装包；请打开安装包位置手动完成安装")
+    fs::write(&probe, b"probe").map_err(|_| {
+        "当前安装位置不可写，已保留安装包；请打开安装包位置手动完成更新".to_string()
     })?;
     let _ = fs::remove_file(&probe);
     let _ = fs::create_dir_all(&plan.mount_point);
@@ -150,39 +150,29 @@ pub fn run_mac_install(plan: &MacInstallPlan) -> Result<(), String> {
     let attach = process::new_command("hdiutil")
         .args(mac_attach_args(plan))
         .output()
-        .map_err(|e| format!("无法执行 hdiutil：{e}"))?;
+        .map_err(|_| "无法打开更新包，请打开安装包位置手动完成更新".to_string())?;
     if !attach.status.success() {
-        return Err(format!(
-            "挂载安装包失败：{}",
-            String::from_utf8_lossy(&attach.stderr).trim()
-        ));
+        return Err("无法打开更新包（可能已损坏），请打开安装包位置手动完成更新".to_string());
     }
     let install = (|| -> Result<(), String> {
         if !plan.staged_app.is_dir() {
-            return Err(format!(
-                "安装包内没有 {}，已取消安装",
-                plan.staged_app.display()
-            ));
+            return Err("更新包里没有找到 Fullfold 应用，已取消安装；请打开安装包位置手动完成更新"
+                .to_string());
         }
         let ditto = process::new_command("ditto")
             .args(mac_ditto_args(plan))
             .output()
-            .map_err(|e| format!("无法执行 ditto：{e}"))?;
+            .map_err(|_| "复制新版本失败，请打开安装包位置手动完成更新".to_string())?;
         if !ditto.status.success() {
-            return Err(format!(
-                "复制新版本失败（{}），请打开安装包位置手动完成安装",
-                String::from_utf8_lossy(&ditto.stderr).trim()
-            ));
+            return Err("复制新版本失败，请打开安装包位置手动完成更新".to_string());
         }
         fs::rename(&plan.app_bundle, &plan.old_app)
-            .map_err(|e| format!("替换应用失败（{e}），请打开安装包位置手动完成安装"))?;
-        if let Err(error) = fs::rename(&plan.new_app, &plan.app_bundle) {
+            .map_err(|_| "替换应用失败，请打开安装包位置手动完成更新".to_string())?;
+        if let Err(_) = fs::rename(&plan.new_app, &plan.app_bundle) {
             // 新包没换成，先把旧包放回原位，保证应用仍可启动。
             let _ = fs::rename(&plan.old_app, &plan.app_bundle);
             let _ = fs::remove_dir_all(&plan.new_app);
-            return Err(format!(
-                "替换应用失败（{error}），已保留旧版本；请打开安装包位置手动完成安装"
-            ));
+            return Err("替换应用失败，已保留旧版本；请打开安装包位置手动完成更新".to_string());
         }
         Ok(())
     })();

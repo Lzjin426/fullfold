@@ -50,6 +50,10 @@ impl NativeWebView for Live {
         self.webview.load_url(url).map_err(|e| e.to_string())
     }
 
+    fn eval(&self, js: &str) -> Result<(), String> {
+        self.webview.evaluate_script(js).map_err(|e| e.to_string())
+    }
+
     fn capture_snapshot(
         &self,
     ) -> Option<(
@@ -144,6 +148,7 @@ pub(super) fn create(
     size: (f64, f64),
     scale: f32,
     visible: bool,
+    bg: (u8, u8, u8),
     links: async_channel::Sender<String>,
     ipc: async_channel::Sender<String>,
 ) -> Result<Live, String> {
@@ -161,6 +166,7 @@ pub(super) fn create(
         url,
         wry_rect(origin, size, scale),
         visible,
+        bg,
         links,
         ipc,
     )?;

@@ -47,6 +47,12 @@ pub struct OcclusionInput {
     pub selection_popover: bool,
     /// 快照正文图片灯箱（点图打开的 GPUI 浮层）。
     pub image_preview: bool,
+    /// Ctrl+K 全局搜索面板：原生 WebView 必须隐藏，否则会盖住搜索结果。
+    pub search_panel: bool,
+    /// 阅读器「归档」二次确认气泡。
+    pub archive_confirm: bool,
+    /// Quiet 版本历史弹窗。
+    pub quiet_versions: bool,
 }
 
 /// 纯函数版本的「是否显示内嵌快照」：任一遮挡成立立即 false。
@@ -78,17 +84,21 @@ pub fn should_show_webview(input: &OcclusionInput) -> bool {
         || input.notices
         || input.hover_tip
         || input.selection_popover
-        || input.image_preview)
+        || input.image_preview
+        || input.search_panel
+        || input.archive_confirm
+        || input.quiet_versions)
 }
 
-/// 顶栏纯图标按钮的向下悬停气泡是否应当渲染（单一真相源，同时供 `reader_pane` 与遮挡判定复用）。
+/// 顶栏纯图标按钮的悬停气泡是否应当渲染（单一真相源，同时供 `reader_pane` 与遮挡判定复用）。
+/// 气泡收在 52px 顶栏带内，网页快照 / 视频播放模式同样可以显示。
 #[doc(hidden)]
 pub fn should_render_reader_hover_tip(
-    mode_snapshot: bool,
+    _mode_snapshot: bool,
     typography_open: bool,
     popup_open: bool,
 ) -> bool {
-    !mode_snapshot && !typography_open && !popup_open
+    !typography_open && !popup_open
 }
 
 /// 空闲回收：隐藏满 `IDLE_REAP_AFTER` 就释放。

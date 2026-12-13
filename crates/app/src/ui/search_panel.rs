@@ -24,7 +24,7 @@ use crate::motion::{overlay_frame, Spring};
 use crate::palette::{alpha_mul, RADIUS_DIALOG};
 use crate::ui::metrics;
 use crate::ui::widgets::*;
-use crate::{AppSpace, AppView};
+use crate::{AppSpace, AppView, NavSel};
 
 /// 面板输入去抖；芯片点击等显式动作不等去抖。
 pub const PANEL_DEBOUNCE_MS: u64 = 140;
@@ -304,7 +304,7 @@ impl AppView {
             Some(b) => b
                 .search_groups(&text, scope.scope_filter(), PANEL_LIMIT.min(PANEL_GROUP_CAP * 4))
                 .map_err(|e| e.to_string()),
-            None => Err("尚未打开图库".to_string()),
+            None => Err("尚未打开储存库".to_string()),
         };
         let Some(panel) = &mut self.navigation.search_panel else {
             return;
@@ -442,7 +442,9 @@ impl AppView {
                         cx.notify();
                         return;
                     }
-                    // 当前就地筛选里没有它：用面板词就地过滤一次，落地后按 id 打开。
+                    // 当前就地筛选里没有它：先清空可能把它排除的条件芯片/限定导航，
+                    // 再落面板词过滤一次，落地后按 id 打开。
+                    self.clear_filters_for_hit_jump();
                     if !text.is_empty() {
                         self.apply_inplace_search_text(&text, window, cx);
                     }
@@ -454,6 +456,7 @@ impl AppView {
                 if !text.is_empty() {
                     self.apply_inplace_search_text(&text, window, cx);
                 }
+                self.clear_filters_for_hit_jump();
                 self.navigation.pending_panel_open = Some(item.id);
                 self.set_space(target, window, cx);
                 cx.notify();
@@ -476,6 +479,7 @@ impl AppView {
                 if !text.is_empty() {
                     self.apply_inplace_search_text(&text, window, cx);
                 }
+                self.clear_filters_for_hit_jump();
                 self.navigation.pending_panel_open = Some(body.id);
                 if self.space != AppSpace::Clips {
                     self.set_space(AppSpace::Clips, window, cx);
@@ -484,6 +488,25 @@ impl AppView {
                 cx.notify();
             }
         }
+    }
+
+    /// 命中不在当前列表时，清空可能把它排除的就地筛选：条件芯片与
+    /// 标签/文件夹等限定导航（含收件箱、未读、已归档），保证跳转后可见。
+    fn clear_filters_for_hit_jump(&mut self) {
+        if matches!(
+            self.navigation.nav,
+            NavSel::Unread
+                | NavSel::Inbox
+                | NavSel::Archived
+                | NavSel::Highlighted
+                | NavSel::Uncategorized
+                | NavSel::Untagged
+                | NavSel::Tag(_)
+                | NavSel::Folder(_)
+        ) {
+            self.navigation.nav = NavSel::All;
+        }
+        self.navigation.conds.clear();
     }
 
     /// 「查看全部」：把面板词落到就地过滤。

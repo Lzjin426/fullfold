@@ -63,7 +63,7 @@ impl AppView {
                 }
                 if let Some(w) = &mut self.welcome {
                     w.busy = false;
-                    w.error = Some(e);
+                    w.error = Some(crate::error_copy::humanize(&e));
                 }
             }
             Msg::Query { generation, page } => {
@@ -222,8 +222,11 @@ impl AppView {
                                             Some("reader") => {
                                                 ui::settings_modal::SettingsTab::Reader
                                             }
-                                            Some("connections") => {
-                                                ui::settings_modal::SettingsTab::Connections
+                                            Some("advanced") | Some("connections") => {
+                                                ui::settings_modal::SettingsTab::Advanced
+                                            }
+                                            Some("storage") => {
+                                                ui::settings_modal::SettingsTab::Storage
                                             }
                                             _ => ui::settings_modal::SettingsTab::Extension,
                                         };
@@ -359,7 +362,7 @@ impl AppView {
                             }
                             Err(e) => {
                                 rd.markdown = None;
-                                rd.error = Some(e);
+                                rd.error = Some(crate::error_copy::humanize(&e));
                             }
                         }
                     }

@@ -21,6 +21,8 @@ use std::path::Path;
 pub(crate) const WELCOME_CARD_W: f32 = 440.0;
 /// 卡片圆角（冻结值）：沿用浮层体系的大圆角。
 pub(crate) const WELCOME_CARD_RADIUS: f32 = 18.0;
+/// 默认（及安全兜底）的储存库文件夹名：文稿/Fullfold、桌面/Fullfold…
+pub(crate) const DEFAULT_LIBRARY_FOLDER: &str = "Fullfold";
 
 /// 切换模式（应用内主动换库）才允许 Esc / 点蒙层关闭；首次建库必须留在引导层。
 pub(crate) fn onboarding_can_dismiss(can_cancel: bool) -> bool {
@@ -32,8 +34,22 @@ pub(crate) fn onboarding_heading(can_cancel: bool) -> (&'static str, &'static st
     if can_cancel {
         ("切换或新建储存库", "切换储存库")
     } else {
-        ("首次使用 · 选择储存位置", "选一个文件夹，\n建立你的灵感储存库")
+        (
+            "首次使用 · 选择储存位置",
+            "一键开始，或自选位置\n建立你的储存库（内含剪藏与图库）",
+        )
     }
+}
+
+/// 「新建储存库」选中的文件夹 → 真正写入的落点：
+/// 桌面 / 下载 / 文稿 / 主目录或任意非空文件夹自动下钻 `Fullfold` 子文件夹，
+/// 绝不原地往这些目录写 `.fullfold/` 并全盘扫描。
+pub(crate) fn resolve_new_library_target(selected: &Path, dir_non_empty: bool) -> std::path::PathBuf {
+    crate::platform::caps::safe_new_library_target(
+        selected,
+        &crate::platform::caps::special_user_dirs(),
+        dir_non_empty,
+    )
 }
 
 /// 最近打开列表里哪一项就是当前库（按路径原样比对）。
@@ -51,12 +67,24 @@ pub(crate) fn welcome_card_rect(viewport_w: f32, viewport_h: f32) -> (f32, f32, 
 }
 
 impl AppView {
-    fn onboarding_open_picker(&mut self, title: &'static str, cx: &mut Context<Self>) {
+    /// 打开文件夹选择器。`new_library` 为 true 时走防毁盘的安全落点逻辑。
+    fn onboarding_open_picker(
+        &mut self,
+        title: &'static str,
+        new_library: bool,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let Some(path) = crate::pick::folder(title).await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                let path = if new_library {
+                    let non_empty = crate::platform::caps::dir_has_entries(&path);
+                    resolve_new_library_target(&path, non_empty)
+                } else {
+                    path
+                };
                 if let Some(w) = &mut this.welcome {
                     w.busy = true;
                     w.error = None;
@@ -66,6 +94,28 @@ impl AppView {
             });
         })
         .detach();
+    }
+
+    /// 一键默认位置：文稿/Fullfold。无需选目录即可开始，随时可以换地方。
+    fn onboarding_default_location(&mut self, cx: &mut Context<Self>) {
+        if self.welcome.as_ref().is_some_and(|w| w.busy) {
+            return;
+        }
+        let Some(root) = crate::platform::caps::default_library_root() else {
+            if let Some(w) = &mut self.welcome {
+                w.error = Some(
+                    "没能定位到「文稿」文件夹，请点「自定义位置」手动选择一个文件夹".into(),
+                );
+            }
+            cx.notify();
+            return;
+        };
+        if let Some(w) = &mut self.welcome {
+            w.busy = true;
+            w.error = None;
+        }
+        self.bg.send(Job::Open { path: root });
+        cx.notify();
     }
 
     fn onboarding_open_path(&mut self, path: String, cx: &mut Context<Self>) {
@@ -196,48 +246,81 @@ impl AppView {
                     .text_size(px(13.))
                     .text_color(p.text_secondary)
                     .child(icon_el(IconName::LoaderCircle, 15., p.text_secondary))
-                    .child("正在打开图库…（大库首次建索引需要几秒）"),
+                    .child("正在打开储存库…（大库首次建索引需要几秒）"),
             );
         } else {
+            let default_path = crate::platform::caps::default_library_root()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| format!("文稿/{DEFAULT_LIBRARY_FOLDER}"));
             let mut buttons = v_flex()
                 .w_full()
                 .items_center()
                 .gap(px(10.))
                 .child(
-                    self.onboarding_action_button(
-                        "onb:new",
-                        "新建储存库",
-                        IconName::FolderPlus,
-                        true,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.onboarding_open_picker("选择新图库文件夹", cx);
-                    })),
+                    v_flex()
+                        .w_full()
+                        .gap(px(5.))
+                        .child(
+                            self.onboarding_action_button(
+                                "onb:default",
+                                "一键使用默认位置开始",
+                                IconName::FolderPlus,
+                                true,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.onboarding_default_location(cx);
+                            })),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(10.5))
+                                .text_color(p.text_tertiary)
+                                .text_center()
+                                .child(format!("将建在：{default_path}")),
+                        ),
                 )
                 .child(
-                    self.onboarding_action_button(
-                        "onb:open",
-                        "打开其他库…",
-                        IconName::FolderOpen,
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.onboarding_open_picker("选择已有图库文件夹", cx);
-                    })),
+                    v_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .child(
+                            self.onboarding_action_button(
+                                "onb:new-custom",
+                                "自定义位置…",
+                                IconName::FolderOpen,
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.onboarding_open_picker("选择新储存库文件夹", true, cx);
+                            })),
+                        )
+                        .child(
+                            self.onboarding_action_button(
+                                "onb:open",
+                                "打开已有储存库…",
+                                IconName::FolderOpen,
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.onboarding_open_picker("选择已有储存库文件夹", false, cx);
+                            })),
+                        ),
                 );
             if can_cancel {
                 buttons = buttons.child(
                     self.onboarding_text_button(
                         "onb:rescan",
-                        "重新扫描当前库",
+                        "重新扫描当前储存库",
                         IconName::RotateCcw,
                         cx,
                     )
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.close_welcome();
-                        this.show_notice("正在重新扫描图库…".into());
+                        this.show_notice("正在重新扫描储存库…".into());
                         this.bg.send(Job::Rescan);
                         cx.notify();
                     })),
@@ -351,7 +434,7 @@ impl AppView {
                 .pt(px(2.))
                 .text_size(px(11.5))
                 .text_color(p.text_tertiary)
-                .child("随时可在主界面左下角切换或新建多个储存库 · 零私有云锁定"),
+                .child("随时可在主界面左下角切换或新建多个储存库 · 随时可导出或整体带走"),
         );
 
         let mut header = v_flex().w_full().items_start().gap(px(10.)).child(
@@ -411,9 +494,9 @@ impl AppView {
                     .line_height(relative(1.6))
                     .text_color(p.text_secondary)
                     .child(if can_cancel {
-                        "选择另一个文件夹作为储存库，或新建一个；当前库会原样保留在你的磁盘上。"
+                        "选择另一个文件夹作为储存库，或新建一个；当前储存库会原样保留在你的磁盘上。"
                     } else {
-                        "每一篇剪藏、离线网页快照、划词批注和图片素材，都会以清晰可读的普通文件留在你自己的硬盘里。"
+                        "所有图片和文章都以普通文件保存在本地电脑，随时可复制、备份或带走，不绑定云账号。"
                     }),
             );
 
@@ -514,8 +597,8 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_current_library, onboarding_can_dismiss, onboarding_heading, welcome_card_rect,
-        WELCOME_CARD_RADIUS, WELCOME_CARD_W,
+        is_current_library, onboarding_can_dismiss, onboarding_heading, resolve_new_library_target,
+        welcome_card_rect, DEFAULT_LIBRARY_FOLDER, WELCOME_CARD_RADIUS, WELCOME_CARD_W,
     };
     use std::path::Path;
 
@@ -525,7 +608,8 @@ mod tests {
         assert!(!onboarding_can_dismiss(false));
         let (tag, title) = onboarding_heading(false);
         assert_eq!(tag, "首次使用 · 选择储存位置");
-        assert_eq!(title, "选一个文件夹，\n建立你的灵感储存库");
+        assert!(title.contains("一键开始"), "{title}");
+        assert!(title.contains("储存库（内含剪藏与图库）"), "{title}");
     }
 
     #[test]
@@ -535,6 +619,33 @@ mod tests {
         let (tag, title) = onboarding_heading(true);
         assert_eq!(tag, "切换或新建储存库");
         assert_eq!(title, "切换储存库");
+    }
+
+    #[test]
+    fn risky_folders_get_fullfold_subfolder() {
+        // 桌面/下载/文稿/主目录（按真实平台能力判定）与非空文件夹都下钻 Fullfold。
+        let home = crate::platform::caps::home_dir().expect("测试机应能解析主目录");
+        for dir in [
+            home.clone(),
+            home.join("Desktop"),
+            home.join("Downloads"),
+            home.join("Documents"),
+        ] {
+            let target = resolve_new_library_target(&dir, false);
+            assert_eq!(
+                target,
+                dir.join(DEFAULT_LIBRARY_FOLDER),
+                "特殊目录不允许原地建库：{}",
+                dir.display()
+            );
+        }
+        let ordinary = std::env::temp_dir().join("fullfold-onboarding-empty-check");
+        assert_eq!(resolve_new_library_target(&ordinary, false), ordinary);
+        assert_eq!(
+            resolve_new_library_target(&ordinary, true),
+            ordinary.join(DEFAULT_LIBRARY_FOLDER),
+            "非空目录必须下钻安全子文件夹"
+        );
     }
 
     #[test]

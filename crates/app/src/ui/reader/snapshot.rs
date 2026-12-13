@@ -168,7 +168,7 @@ impl AppView {
                         div()
                             .text_size(px(11.5))
                             .text_color(p.text_tertiary)
-                            .child("首次加载需要启动系统 WebView 组件"),
+                            .child("首次打开需要几秒钟准备时间"),
                     ),
             ),
             crate::snapshot_webview::SnapshotState::Failed(message) => {
@@ -257,6 +257,20 @@ impl AppView {
         mode: ReaderViewMode,
         cx: &mut Context<Self>,
     ) {
+        let from_clean = self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|c| c.view_mode == ReaderViewMode::Clean);
+        // 纯净阅读 → 网页快照：按滚动百分比接力；快照 → 纯净阅读用最近一次
+        // 快照页回报的百分比恢复（首次进入快照仍从顶部开始）。
+        if from_clean && mode == ReaderViewMode::Snapshot {
+            if let Some(frac) = self.clean_scroll_fraction(cx) {
+                self.presentation.snapshot_scroll_frac = frac;
+                self.snapshot_webview.scroll_to_fraction(frac);
+            }
+        }
+        let restore_clean_frac = (!from_clean && mode == ReaderViewMode::Clean)
+            .then_some(self.presentation.snapshot_scroll_frac);
         let Some(clip) = &mut self.clip_reader else {
             return;
         };
@@ -283,10 +297,39 @@ impl AppView {
         };
         self.presentation.reader_seg_slide
             .set(slide_target, cx.reduce_motion(), Instant::now());
+        if let Some(frac) = restore_clean_frac {
+            self.apply_clean_scroll_fraction(frac, cx);
+        }
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
         }
         cx.notify();
+    }
+
+    /// 纯净阅读当前滚动百分比（按滚动条像素偏移计算）。
+    fn clean_scroll_fraction(&self, cx: &Context<Self>) -> Option<f32> {
+        let tv = self.clip_reader.as_ref()?.tv_state.clone()?;
+        let state = tv.read(cx);
+        let list = state.list_state();
+        let max = list.max_offset_for_scrollbar().y;
+        if max <= px(0.) {
+            return Some(0.0);
+        }
+        let cur = list.scroll_px_offset_for_scrollbar().y;
+        Some((cur / max).clamp(0.0, 1.0))
+    }
+
+    /// 按百分比恢复纯净阅读滚动位置；虚拟列表尚未测量时静默跳过。
+    fn apply_clean_scroll_fraction(&self, fraction: f32, cx: &Context<Self>) {
+        let Some(tv) = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone()) else {
+            return;
+        };
+        let state = tv.read(cx);
+        let list = state.list_state();
+        let max = list.max_offset_for_scrollbar().y;
+        if max > px(0.) {
+            list.set_offset_from_scrollbar(point(px(0.), max * fraction.clamp(0.0, 1.0)));
+        }
     }
 }

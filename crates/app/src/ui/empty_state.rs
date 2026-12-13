@@ -171,7 +171,11 @@ impl EmptyStateSpec {
             EmptyScene::InboxClear => (
                 EmptyGlyph::Check,
                 "收件箱已全部清空".to_string(),
-                "新截图和拖进来的内容会先落在这里，处理完就回到干净状态。".to_string(),
+                if ctx.space == AppSpace::Clips {
+                    "新剪藏的文章会先落在这里，处理完就回到干净状态。".to_string()
+                } else {
+                    "新导入的图片会先落在这里，处理完就回到干净状态。".to_string()
+                },
                 None,
                 None,
                 false,
@@ -240,7 +244,7 @@ impl EmptyStateSpec {
             EmptyScene::LoadError => (
                 EmptyGlyph::Warning,
                 "没能加载这个视图".to_string(),
-                "你的文件没有丢失。确认图库位置可访问后，重新加载即可。".to_string(),
+                "你的文件没有丢失。确认储存库位置可访问后，重新加载即可。".to_string(),
                 None,
                 Some("重新加载"),
                 false,
@@ -638,6 +642,26 @@ mod tests {
     fn inbox_clear_only_when_library_has_content() {
         let c = ctx(&NavSel::Inbox, 9, "", 0, None);
         assert_eq!(classify_empty_state(&c), EmptyScene::InboxClear);
+    }
+
+    #[test]
+    fn inbox_clear_copy_matches_space() {
+        // 剪藏页不再写「新截图和拖进来的内容」；剪藏与图像各说各的收件内容。
+        let clips = EmptyContext {
+            space: AppSpace::Clips,
+            nav: &NavSel::Inbox,
+            total_in_space: 9,
+            search_text: "",
+            filter_count: 0,
+            load_error: None,
+        };
+        let spec = EmptyStateSpec::page(classify_empty_state(&clips), &clips);
+        assert!(spec.description.contains("剪藏的文章"), "{}", spec.description);
+        assert!(!spec.description.contains("截图"), "{}", spec.description);
+        let gallery = ctx(&NavSel::Inbox, 9, "", 0, None);
+        let spec = EmptyStateSpec::page(classify_empty_state(&gallery), &gallery);
+        assert!(spec.description.contains("导入的图片"), "{}", spec.description);
+        assert!(!spec.description.contains("截图"), "{}", spec.description);
     }
 
     #[test]

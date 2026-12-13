@@ -23,10 +23,6 @@ impl AppView {
         let body_len = panel.body_shown();
         let title_total = panel.title_total;
         let body_total = panel.body_total;
-        // 全部词都短于 3 字时正文索引帮不上忙（trigram 下限），空态给出可读的原因。
-        let only_short_tokens = query_text
-            .split_whitespace()
-            .all(|token| token.chars().count() < 3);
         let error = panel.error.clone();
         let recents = self.navigation.panel_recents.clone();
         let input = panel.input.clone();
@@ -127,11 +123,7 @@ impl AppView {
                         .pb(px(14.))
                         .text_size(px(11.5))
                         .text_color(p.text_tertiary)
-                        .child(if only_short_tokens {
-                            "正文搜索需要 3 个字以上；标题、标签与备注仍可搜。"
-                        } else {
-                            "换个关键词；已有条件条上的筛选也会影响就地结果。"
-                        }),
+                        .child("换个关键词，或试试更长、更具体的词；已有条件条上的筛选也会影响就地结果。"),
                 );
         } else if let Some(err) = &error {
             body = body.child(
@@ -147,13 +139,15 @@ impl AppView {
             if title_len > 0 {
                 body = body.child(group_header("标题命中", Some(title_total), &p));
                 for (ix, item) in panel.title_hits.iter().take(title_len).enumerate() {
+                    let row_key = format!("sp:hit:{ix}");
                     let row = panel_row(
                         &p,
                         &base_style,
-                        &format!("sp:hit:{ix}"),
+                        &row_key,
                         item,
                         &query_text,
                         selected == flat,
+                        self.hover_value(&row_key),
                         accent,
                         text_color,
                     );
@@ -176,12 +170,14 @@ impl AppView {
                 body = body.child(group_header("正文命中", Some(body_total), &p));
                 for (ix, hit) in panel.body_hits.iter().take(body_len).enumerate() {
                     let flat_hit = flat;
+                    let body_key = format!("sp:body:{ix}");
                     let row = panel_body_row(
                         &p,
                         &base_style,
-                        &format!("sp:body:{ix}"),
+                        &body_key,
                         hit,
                         selected == flat_hit,
+                        self.hover_value(&body_key),
                         accent,
                         text_color,
                     );
@@ -205,9 +201,9 @@ impl AppView {
                 let hover = self.hover_value(&key);
                 let is_sel = selected == title_len + body_len;
                 let dest = match scope {
-                    PanelScope::All => "在当前位置筛选",
-                    PanelScope::Images => "切到图像就地筛选",
-                    PanelScope::Clips => "切到剪藏就地筛选",
+                    PanelScope::All => "在当前列表继续筛选",
+                    PanelScope::Images => "在图像中继续筛选",
+                    PanelScope::Clips => "在剪藏中继续筛选",
                 };
                 body = body.child(div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(p.divider));
                 body = body.child(
@@ -406,6 +402,7 @@ fn panel_row(
     item: &ItemSummary,
     query: &str,
     selected: bool,
+    hover: f32,
     accent: Hsla,
     text_color: Hsla,
 ) -> Stateful<Div> {
@@ -442,6 +439,8 @@ fn panel_row(
         .rounded(px(8.))
         .bg(if selected {
             alpha_mul(p.hover, 1.0)
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover * 0.75)
         } else {
             crate::palette::transparent()
         })
@@ -496,6 +495,7 @@ fn panel_body_row(
     id: &str,
     hit: &BodyHit,
     selected: bool,
+    hover: f32,
     accent: Hsla,
     text_color: Hsla,
 ) -> Stateful<Div> {
@@ -531,6 +531,8 @@ fn panel_body_row(
         .rounded(px(8.))
         .bg(if selected {
             alpha_mul(p.hover, 1.0)
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover * 0.75)
         } else {
             crate::palette::transparent()
         })

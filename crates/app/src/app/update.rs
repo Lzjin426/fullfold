@@ -59,11 +59,12 @@ impl AppView {
             }
             return;
         };
-        // 捕获「上次失败 / 待手动安装」的版本与状态：自动检查遇到同一版本时不再下载，
-        // 手动检查 / 重试不受限制。内存状态被临时覆盖时以落盘记录兜底。
+        // 捕获「上次失败 / 待手动安装 / 已就绪待重启」的版本与状态：自动检查遇到同一
+        // 版本时不再下载，手动检查 / 重试不受限制。内存状态被临时覆盖时以落盘记录兜底。
         let blocked = match &self.updates.status {
             state @ (update::State::InstallFailed { version, .. }
-            | update::State::Ready { version, .. }) => {
+            | update::State::Ready { version, .. }
+            | update::State::Staged { version, .. }) => {
                 Some((version.clone(), state.clone()))
             }
             _ => {
@@ -77,13 +78,27 @@ impl AppView {
                     Some((failed.version, state))
                 } else {
                     persisted.ready.map(|ready| {
-                        (
-                            ready.version.clone(),
+                        let version = ready.version.clone();
+                        let path = ready.installer.clone();
+                        // 能自动安装的落盘记录恢复为「已就绪待重启」；便携/非安装版
+                        // 仍是「打开安装包手动安装」。
+                        let can_auto = std::env::current_exe()
+                            .map(|exe| {
+                                !matches!(
+                                    update_install::plan_auto_install(&ready.installer, &exe),
+                                    update_install::AutoInstallPlan::Unsupported(_)
+                                )
+                            })
+                            .unwrap_or(false);
+                        let state = if can_auto {
+                            update::State::Staged { version, path }
+                        } else {
                             update::State::Ready {
-                                version: ready.version,
+                                version,
                                 path: ready.installer,
-                            },
-                        )
+                            }
+                        };
+                        (ready.version, state)
                     })
                 }
             }
@@ -191,13 +206,17 @@ impl AppView {
     #[cfg(target_family = "wasm")]
     pub fn download_update(&mut self, _cx: &mut Context<Self>) {}
 
-    /// 后台下载安装包并按 `SHA256SUMS.txt` 校验；进度事件实时回传侧栏胶囊。
+    /// 后台下载安装包并核对完整性；进度事件实时回传侧栏胶囊。
+    /// 下载中可随时取消（保留断点），校验通过后只进入「已就绪」，绝不自动重启。
     #[cfg(not(target_family = "wasm"))]
     pub fn download_update(&mut self, cx: &mut Context<Self>) {
         let update::State::Available(offer) = self.updates.status.clone() else {
             return;
         };
         let cancel = update::CancelFlag::new();
+        self.updates.cancel = Some(cancel.clone());
+        self.updates.download_gen = self.updates.download_gen.wrapping_add(1);
+        let download_gen = self.updates.download_gen;
         self.updates.status = update::State::Downloading {
             offer: offer.clone(),
             received: 0,
@@ -217,10 +236,17 @@ impl AppView {
             while let Ok(msg) = rx.recv().await {
                 let mut finished = false;
                 let _ = this.update(cx, |this, cx| match msg {
-                    UpdateDownloadMsg::Event(event) => this.apply_download_event(event, cx),
+                    UpdateDownloadMsg::Event(event) => {
+                        if this.updates.download_gen == download_gen {
+                            this.apply_download_event(event, cx);
+                        }
+                    }
                     UpdateDownloadMsg::Done(result) => {
                         finished = true;
-                        this.finish_download(offer.clone(), result, cx);
+                        // 用户取消后可能立刻重新开始下载：旧线程的迟到结果直接丢弃。
+                        if this.updates.download_gen == download_gen {
+                            this.finish_download(offer.clone(), result, cx);
+                        }
                     }
                 });
                 if finished {
@@ -229,6 +255,22 @@ impl AppView {
             }
         })
         .detach();
+    }
+
+    /// 取消下载：置旗标，后台线程在下一个分片边界停止，`.part` 保留供续传。
+    pub fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = &self.updates.cancel {
+            cancel.cancel();
+        }
+        // 推进代际：本次下载线程的迟到事件与结果不再回写界面。
+        self.updates.download_gen = self.updates.download_gen.wrapping_add(1);
+        if let update::State::Downloading { offer, .. } = &self.updates.status {
+            let offer = offer.clone();
+            self.updates.status = update::State::Available(offer);
+        }
+        self.updates.cancel = None;
+        self.show_notice("已暂停下载，下次点「更新」会从断点继续".into());
+        cx.notify();
     }
 
     /// 把下载线程的进度事件映射进界面状态（下载中 / 校验中）。
@@ -255,19 +297,121 @@ impl AppView {
         }
     }
 
-    /// 下载结束：失败让侧栏胶囊可查看详情；成功直接进入静默安装。
+    /// 下载结束：失败给「重试 / 打开手动下载」的人话卡片；成功进入「已就绪」，
+    /// 只温柔提醒「重启即可更新」，绝不自动强退。
     pub(crate) fn finish_download(
         &mut self,
         offer: update::Offer,
-        result: std::result::Result<PathBuf, String>,
+        result: std::result::Result<PathBuf, update::DownloadFailure>,
         cx: &mut Context<Self>,
     ) {
+        self.updates.cancel = None;
         match result {
-            Ok(path) => self.begin_auto_install(offer.version, path, cx),
-            Err(error) => {
-                self.updates.status = update::State::Failed(error);
+            Ok(path) => self.mark_update_ready(offer.version, path, cx),
+            Err(failure) => {
+                if failure.message.contains(update::CANCELLED) {
+                    // 用户动作本身已完成（状态已回到「可更新」），不弹失败。
+                    cx.notify();
+                    return;
+                }
+                self.updates.status = update::State::Failed(failure.message);
                 cx.notify();
             }
+        }
+    }
+
+    /// 校验通过：能自动安装的进入「已就绪待重启」，便携/非安装版退回手动打开安装包。
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn mark_update_ready(&mut self, version: String, path: PathBuf, cx: &mut Context<Self>) {
+        let current_exe = std::env::current_exe().ok();
+        let plan = current_exe
+            .map(|exe| update_install::plan_auto_install(&path, &exe))
+            .unwrap_or_else(|| {
+                update_install::AutoInstallPlan::Unsupported(
+                    "无法定位当前可执行文件，请打开安装包位置手动完成安装".to_string(),
+                )
+            });
+        match plan {
+            update_install::AutoInstallPlan::Unsupported(reason) => {
+                update_install::record_ready_install(&version, &path);
+                self.show_notice(reason);
+                self.updates.status = update::State::Ready { version, path };
+            }
+            _ => {
+                // 落盘「已就绪」：即使这次没重启，下次启动仍能看到提醒，不必重新下载。
+                update_install::record_ready_install(&version, &path);
+                self.notify_important(
+                    "update-ready",
+                    "新版本已就绪",
+                    format!(
+                        "v{version} 已下载并通过校验。重启即可更新，你的本地储存库数据完全不受影响；也可以继续手头的事，想更新时再说。"
+                    ),
+                    false,
+                    Some(ui::notifications::NoticeAction::OpenUpdates),
+                );
+                self.updates.status = update::State::Staged { version, path };
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn mark_update_ready(&mut self, version: String, path: PathBuf, cx: &mut Context<Self>) {
+        let _ = (version, path, cx);
+    }
+
+    /// 用户点「立即重启更新」：确认后安装并重启（这是唯一会退出应用的更新路径）。
+    pub fn restart_update_now(&mut self, cx: &mut Context<Self>) {
+        let Some((version, path)) = (match &self.updates.status {
+            update::State::Staged { version, path } => Some((version.clone(), path.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.notices.remove_card("update-ready");
+        self.begin_auto_install(version, path, cx);
+    }
+
+    /// 用户点「下次退出时更新」：记住这次选择，退出时（Windows）自动完成安装，
+    /// 下次启动也会保留「已就绪」提醒；绝不打断当前使用。
+    pub fn defer_update_to_quit(&mut self, cx: &mut Context<Self>) {
+        let Some((version, path)) = (match &self.updates.status {
+            update::State::Staged { version, path } => Some((version.clone(), path.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        update_install::record_ready_install(&version, &path);
+        self.updates.install_on_quit = Some((version.clone(), path));
+        self.notices.remove_card("update-ready");
+        self.show_notice(format!(
+            "好的，v{version} 会尽量在你下次退出 Fullfold 时完成更新"
+        ));
+        cx.notify();
+    }
+
+    /// 退出应用时的更新兜底：只有用户明确选过「下次退出时更新」才执行。
+    /// Windows 由独立的更新助手进程接管（旧进程退出后才替换文件）；
+    /// macOS 不在这里换包（进程退出会中断替换），保留提醒到下次启动。
+    pub fn run_deferred_update_on_quit(&mut self) {
+        let Some((version, path)) = self.updates.install_on_quit.take() else {
+            return;
+        };
+        #[cfg(target_os = "windows")]
+        {
+            if matches!(
+                update_install::plan_auto_install(
+                    &path,
+                    &std::env::current_exe().unwrap_or_default()
+                ),
+                update_install::AutoInstallPlan::WindowsInstaller
+            ) {
+                let _ = update_install::start_windows_install(&version, &path);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (version, path);
         }
     }
 

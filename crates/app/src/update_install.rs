@@ -297,13 +297,13 @@ pub fn classify_pending(pending: PendingUpdate, result: Option<&str>) -> Pending
 /// 把结果文件里的失败信息翻译成用户能理解的原因。
 pub fn failure_message(result: Option<&str>) -> String {
     let Some(raw) = result.map(str::trim) else {
-        return "安装没有完成（可能被系统拦截、文件被占用或安装包已失效）".to_string();
+        return "安装没有完成（可能被系统拦截、文件被占用或安装包已失效），可打开安装包位置手动完成更新".to_string();
     };
     // 助手启动安装器失败时携带的原始系统错误必须透出，否则用户只能看到泛化文案。
     if let Some(detail) = raw.strip_prefix("failed spawn:") {
         let detail = detail.trim();
         if detail.is_empty() {
-            return "无法启动安装程序（可能被系统拦截）".to_string();
+            return "无法启动安装程序（可能被系统拦截），可打开安装包位置手动完成更新".to_string();
         }
         return format!("无法启动安装程序：{detail}");
     }
@@ -311,8 +311,10 @@ pub fn failure_message(result: Option<&str>) -> String {
         .strip_prefix("failed exit=")
         .and_then(|raw| raw.parse::<i32>().ok());
     match code {
-        Some(code) => format!("安装程序返回错误（代码 {code}），可能被系统拦截或文件被占用"),
-        None => "安装没有完成（可能被系统拦截、文件被占用或安装包已失效）".to_string(),
+        Some(_) => "安装没有完成（可能被系统拦截或文件被占用），可打开安装包位置手动完成更新"
+            .to_string(),
+        None => "安装没有完成（可能被系统拦截、文件被占用或安装包已失效），可打开安装包位置手动完成更新"
+            .to_string(),
     }
 }
 

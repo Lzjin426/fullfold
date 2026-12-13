@@ -86,7 +86,13 @@ fn eight_scenarios_have_exact_metadata() {
             true,
         ),
         (
-            DialogKind::ConfirmEmptyTrash,
+            DialogKind::ConfirmEmptyTrash {
+                summary: crate::PurgeSummary {
+                    articles: 2,
+                    videos: 1,
+                    images: 3,
+                },
+            },
             AppSpace::Gallery,
             "确认清空回收站？",
             "此操作不可撤销",
@@ -94,11 +100,29 @@ fn eight_scenarios_have_exact_metadata() {
             true,
         ),
         (
-            DialogKind::ConfirmPurge(vec!["a".into(), "b".into(), "c".into()]),
+            DialogKind::ConfirmPurge {
+                ids: vec!["a".into(), "b".into(), "c".into()],
+                summary: crate::PurgeSummary {
+                    articles: 0,
+                    videos: 0,
+                    images: 3,
+                },
+            },
             AppSpace::Gallery,
-            "永久删除选中的 3 项素材？",
+            "永久删除选中的 3 项？",
             "此操作不可撤销",
             "永久删除",
+            true,
+        ),
+        (
+            DialogKind::ConfirmTrash {
+                ids: vec!["a".into(), "b".into(), "c".into(), "d".into(), "e".into()],
+                noted_highlights: true,
+            },
+            AppSpace::Clips,
+            "把选中的 5 项移入回收站？",
+            "之后随时可以从回收站恢复",
+            "移入回收站",
             true,
         ),
     ];
@@ -128,6 +152,32 @@ fn eight_scenarios_have_exact_metadata() {
         AppSpace::Gallery,
     );
     assert_eq!(blank_parent.subtitle, "位于「当前文件夹」下");
+}
+
+#[::core::prelude::v1::test]
+fn purge_copy_names_actual_item_types() {
+    // 销毁类弹窗按真实条目类型说明，不再一律写「原图文件」。
+    let mixed = crate::PurgeSummary {
+        articles: 2,
+        videos: 1,
+        images: 3,
+    };
+    let copy = mixed.permanent_delete_copy();
+    assert!(copy.contains("文章 2 篇"), "{copy}");
+    assert!(copy.contains("视频 1 个"), "{copy}");
+    assert!(copy.contains("图片 3 张"), "{copy}");
+    assert!(copy.contains("永久删除"), "{copy}");
+    assert!(!copy.contains("原图"), "{copy}");
+    let only_video = crate::PurgeSummary {
+        videos: 2,
+        ..Default::default()
+    };
+    assert!(only_video.permanent_delete_copy().contains("视频 2 个"));
+    let unknown = crate::PurgeSummary::default();
+    assert!(unknown
+        .permanent_delete_copy()
+        .contains("文章、视频与图片"));
+    assert_eq!(mixed.total(), 6);
 }
 
 #[::core::prelude::v1::test]

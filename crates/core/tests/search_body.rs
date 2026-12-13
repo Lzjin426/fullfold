@@ -201,16 +201,56 @@ fn short_tokens_keep_p1_semantics_without_body_group() {
     let ids = query_ids(&backend, "海风", Some(ScopeFilter::Clips));
     assert_eq!(ids, vec![id.clone()], "2 字正文命中保持 P1 行为");
 
-    // 面板分组：正文组需要摘要，2 字词不进正文组；标题组也不应误收。
+    // 面板分组：1–2 字中文短词同样进入正文组，摘要围绕命中词并带标记。
     let groups = backend.search_groups("海风", None, 10).unwrap();
     assert_eq!(groups.title_total, 0);
-    assert_eq!(groups.body_total, 0);
+    assert_eq!(groups.body_total, 1, "2 字短词必须命中正文组");
+    assert_eq!(groups.body_hits[0].id, id);
+    let snippet = &groups.body_hits[0].snippet;
+    assert!(
+        snippet.contains('\u{1}') && snippet.contains('\u{2}'),
+        "短词摘要必须带命中标记：{snippet}"
+    );
+    assert!(snippet.contains("海风"), "摘要应围绕命中词：{snippet}");
 
-    // 3 字以上进入正文组。
+    // 3 字以上同样进入正文组。
     let groups = backend.search_groups("海风很稳", None, 10).unwrap();
     assert_eq!(groups.body_total, 1);
     assert_eq!(groups.body_hits[0].id, id);
 }
+
+#[test]
+fn single_char_and_multi_short_tokens_hit_body_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let both = capture_article(
+        &backend,
+        "甲篇",
+        "https://example.com/one",
+        "# 甲篇\n\n潮汐起落，灯塔守望。",
+    );
+    let only_tide = capture_article(
+        &backend,
+        "乙篇",
+        "https://example.com/two",
+        "# 乙篇\n\n这里只写潮汐，没有别的。",
+    );
+
+    // 单字：两篇都命中正文组。
+    let groups = backend.search_groups("潮", None, 10).unwrap();
+    assert_eq!(groups.body_total, 2, "单字中文应命中正文组");
+    // 多短词组合：两个词都必须出现在正文里，只剩一篇。
+    let groups = backend.search_groups("潮 灯塔", None, 10).unwrap();
+    assert_eq!(groups.body_total, 1, "多短词组合按 AND 语义");
+    assert_eq!(groups.body_hits[0].id, both);
+    // 短词 + 长词混合：短词限定正文，长词走 FTS，同样只命中一篇。
+    let groups = backend.search_groups("潮汐 灯塔守望", None, 10).unwrap();
+    assert_eq!(groups.body_total, 1);
+    assert_eq!(groups.body_hits[0].id, both);
+    assert_ne!(groups.body_hits[0].id, only_tide);
+}
+
 
 #[test]
 fn trash_restore_and_purge_keep_body_index_consistent() {

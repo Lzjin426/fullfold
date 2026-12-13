@@ -659,7 +659,7 @@ impl AppView {
                             .line_height(relative(1.5))
                             .text_color(p.text_secondary)
                             .child(if has_session {
-                                "已收到浏览器登录态，下载时将一次性使用（不落盘）。"
+                                "已收到浏览器登录信息，只用于本次下载，不会保存到磁盘。"
                             } else {
                                 "小红书视频需要登录态：在浏览器登录小红书后，用扩展重新「存视频」并同意转交登录态，再回来下载。"
                             }),

@@ -266,10 +266,11 @@ fn injected_script_gates_url_ownership_before_swallowing_clicks() {
         .find("ev.preventDefault();")
         .expect("JS 仍须拦截本地图点击");
     assert!(gate < prevent, "归属判定必须位于 preventDefault 之前");
-    // 既有规则不回归：动图放行仍在拦截之前。
+    // 既有规则不回归：扩展名必为动图的格式（gif/apng）放行仍在拦截之前；
+    // webp/avif 可能是静态图，交由宿主按文件头判定，脚本不再一刀切。
     let animated = js
-        .find("(gif|webp|apng|avif)")
-        .expect("动图放行规则必须保留");
+        .find("(gif|apng)")
+        .expect("gif/apng 放行规则必须保留");
     assert!(animated < prevent, "动图放行必须位于 preventDefault 之前");
 }
 
@@ -284,7 +285,7 @@ fn occlusion_matrix_hides_on_any_overlay() {
     };
     assert!(should_show_webview(&base));
     // 每个遮挡开关单独打开都必须隐藏
-    let toggles: [(&str, fn(&mut OcclusionInput)); 16] = [
+    let toggles: [(&str, fn(&mut OcclusionInput)); 19] = [
         ("welcome", |i| i.welcome = true),
         ("settings", |i| i.settings = true),
         ("shortcuts", |i| i.shortcuts = true),
@@ -301,6 +302,9 @@ fn occlusion_matrix_hides_on_any_overlay() {
         ("hover_tip", |i| i.hover_tip = true),
         ("selection_popover", |i| i.selection_popover = true),
         ("image_preview", |i| i.image_preview = true),
+        ("search_panel", |i| i.search_panel = true),
+        ("archive_confirm", |i| i.archive_confirm = true),
+        ("quiet_versions", |i| i.quiet_versions = true),
     ];
     for (label, set) in toggles {
         let mut input = base.clone();
@@ -590,7 +594,8 @@ fn dummy_render_image(width: u32, height: u32) -> Arc<gpui_kit::RenderImage> {
 fn hover_tip_is_suppressed_in_snapshot_mode() {
     // 顶栏向下悬停气泡在快照模式下必须被抑制，避免鼠标移过顶栏图标时整页闪白。
     assert!(should_render_reader_hover_tip(false, false, false));
-    assert!(!should_render_reader_hover_tip(true, false, false));
+    // 气泡收在顶栏带内，快照模式不再抑制。
+    assert!(should_render_reader_hover_tip(true, false, false));
     assert!(!should_render_reader_hover_tip(false, true, false));
     assert!(!should_render_reader_hover_tip(false, false, true));
 }

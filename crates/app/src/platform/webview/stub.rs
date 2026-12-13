@@ -45,6 +45,10 @@ impl NativeWebView for Live {
         Ok(())
     }
 
+    fn eval(&self, _js: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     fn capture_snapshot(
         &self,
     ) -> Option<(

@@ -25,8 +25,8 @@ use web_time::Instant;
 
 /// 状态型 Toast 停留时长。
 pub const TOAST_STATUS_TTL: Duration = Duration::from_secs(3);
-/// 撤销型 Toast 停留时长。
-pub const TOAST_UNDO_TTL: Duration = Duration::from_secs(5);
+/// 撤销型 Toast 停留时长：删除类操作给足 8 秒找到「撤销」。
+pub const TOAST_UNDO_TTL: Duration = Duration::from_secs(8);
 /// 撤销成功后的结果文案停留时长。
 pub const TOAST_RESOLVED_TTL: Duration = Duration::from_millis(1500);
 /// 持久通知最多同时展示条数。
@@ -112,6 +112,12 @@ pub enum NoticeAction {
     OpenConnections,
     /// 打开「设置 → 浏览器扩展」，查看插件升级步骤与各浏览器版本。
     OpenExtension,
+    /// 打开「设置 → 通用」里的软件更新卡片，决定何时重启更新。
+    OpenUpdates,
+    /// 打开日志文件夹（失败类提示统一附带）。
+    OpenLogFolder,
+    /// 取消正在进行的批量导入（已导入的素材保留）。
+    CancelImport,
 }
 
 #[derive(Debug, Clone)]
@@ -129,7 +135,7 @@ pub struct NoticeCard {
 pub enum NoticeRequest {
     /// 状态型：已完成，无需动作。
     Status(String),
-    /// 可撤销：操作已执行，给 5 秒撤销窗口。
+    /// 可撤销：操作已执行，给 8 秒撤销窗口。
     Undo(String),
     /// 持久通知：重要异常 / 不可忽略反馈。
     Important {
@@ -187,7 +193,7 @@ impl NoticeCenter {
         ));
     }
 
-    /// 撤销型 Toast：保留 5 秒供用户撤销。
+    /// 撤销型 Toast：保留 8 秒供用户撤销。
     pub fn push_undo(&mut self, text: String, now: Instant) {
         self.toast = Some(Toast::new(
             text,

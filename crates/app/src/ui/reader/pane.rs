@@ -38,7 +38,10 @@ impl AppView {
                             div()
                                 .text_size(px(12.))
                                 .text_color(p.text_tertiary)
-                                .child("点击中间列表即点即读 · 浏览器按 Alt+Shift+S 一键剪藏"),
+                                .child(format!(
+                                    "点击中间列表即点即读 · 浏览器按 {} 一键剪藏",
+                                    crate::ui::shortcuts::alt_shift_label("S")
+                                )),
                         ),
                 );
         };
@@ -76,7 +79,6 @@ impl AppView {
             .map(|c| c.snapshot.is_some())
             .unwrap_or(false);
         let more_open = self.navigation.popup == Some(crate::PopupKind::ReaderMore);
-        let share_open = self.navigation.popup == Some(crate::PopupKind::ReaderShare);
         let platform = crate::platform::caps();
         let mac = platform.is_macos;
         let k = platform.mod_key_prefix;
@@ -84,7 +86,6 @@ impl AppView {
         let origin_tip = format!("打开原文（{k}O）");
         let typo_tip = format!("排版与字号（{k}= / {k}-）");
         let anno_tip = format!("批注与高亮（{k}⇧H）");
-        let share_tip = "分享 / 导出（⇧E）".to_string();
         // `E` 是全软件统一的归档 / 取消归档；`⌘⇧A` 保留为兼容快捷键。
         let archive_tip = if is_archived {
             "取消归档（E）".to_string()
@@ -92,7 +93,7 @@ impl AppView {
             "归档（E）".to_string()
         };
         let inspector_tip = format!("信息面板（{k}I）");
-        let more_tip = "更多操作".to_string();
+        let more_tip = "更多（⇧E）".to_string();
         // 窗口控制区连续避让：信息栏并排展开后阅读栏不再贴窗右缘，
         // 右簇按钮随之收回，与图库顶栏 window_controls_avoid 同一规则。
         let controls_avoid = if mac {
@@ -162,7 +163,7 @@ impl AppView {
                 .window_control_area(WindowControlArea::Drag),
         );
 
-        // 右：高频 5 项 —— 原文 / 排版 / 批注 / 分享导出 / 归档，其余进「更多」。
+        // 右：高频 4 项 —— 原文 / 排版 / 批注 / 归档，分享与导出一并收进「更多」。
         if let Some(url) = source_url.clone() {
             header = header.child(
                 self.reader_tool_btn(
@@ -259,38 +260,6 @@ impl AppView {
                 })),
             );
         }
-
-        header = header.child(
-            self.reader_tool_btn(
-                "rp:share",
-                IconName::Download,
-                &share_tip,
-                share_open,
-                None,
-                None,
-            )
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("rp:share", if *h { 1. } else { 0. });
-                if *h {
-                    this.tip_enter("reader-top", "rp:share");
-                } else {
-                    this.tip_leave("reader-top", "rp:share");
-                }
-                cx.notify();
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.tip_press("reader-top", "rp:share");
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if this.navigation.popup == Some(crate::PopupKind::ReaderShare) {
-                    this.close_popup();
-                } else {
-                    this.open_popup(crate::PopupKind::ReaderShare, false);
-                }
-                cx.notify();
-            })),
-        );
 
         header = header.child(
             self.reader_tool_btn(
@@ -449,7 +418,6 @@ impl AppView {
                         "rp:origin" => (key, &origin_tip),
                         "rp:typo" => (key, &typo_tip),
                         "rp:anno" => (key, &anno_tip),
-                        "rp:share" => (key, &share_tip),
                         "rp:archive" => (key, &archive_tip),
                         "rp:inspector" => (key, &inspector_tip),
                         _ => (key, &more_tip),
@@ -481,6 +449,12 @@ impl AppView {
             .as_ref()
             .map(|c| c.loading)
             .unwrap_or(false);
+        // 整页加载失败时从列表摘要里取原文地址，给恢复按钮用（失败态 item 已清空）。
+        let error_source_url = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| self.collection.items.iter().find(|i| i.id == c.id))
+            .and_then(|i| i.source_url.clone());
         let main_body: AnyElement = if loading && item_opt.is_none() {
             div()
                 .flex_1()
@@ -493,13 +467,56 @@ impl AppView {
                 .child("正在载入内容…")
                 .into_any_element()
         } else if let Some(err) = self.clip_reader.as_ref().and_then(|c| c.error.clone()) {
-            div()
+            let retry_hover = self.hover_value("rp:error-retry");
+            let origin_hover = self.hover_value("rp:error-origin");
+            let mut actions = h_flex().gap(px(8.)).child(
+                text_button(&p, "rp:error-retry", TextButtonKind::Secondary, retry_hover)
+                    .h(px(28.))
+                    .px(px(12.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .child("重试")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("rp:error-retry", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.retry_clip_reader(cx);
+                    })),
+            );
+            if let Some(url) = error_source_url.clone() {
+                actions = actions.child(
+                    text_button(&p, "rp:error-origin", TextButtonKind::Secondary, origin_hover)
+                        .h(px(28.))
+                        .px(px(12.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .child("在浏览器中打开原网页")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("rp:error-origin", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::OpenUrl(url.clone()));
+                            cx.notify();
+                        })),
+                );
+            }
+            v_flex()
                 .flex_1()
                 .h_full()
-                .p(px(32.))
-                .text_size(px(13.))
-                .text_color(p.danger)
-                .child(format!("加载失败：{err}"))
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .max_w(px(460.))
+                        .text_size(px(13.))
+                        .line_height(relative(1.5))
+                        .text_color(p.danger)
+                        .child(format!("加载失败：{err}")),
+                )
+                .child(actions)
                 .into_any_element()
         } else if let Some(item) = item_opt.clone() {
             if item.kind == ItemKind::Article {
@@ -558,9 +575,12 @@ impl AppView {
         }
 
         if let Some((text, offset, left_side)) = hover_tip {
+            // 快照 / 视频模式气泡收在顶栏带内：原生 WebView 从 52px 起盖住正文区，
+            // 向下伸出的气泡会被遮住，上移到顶栏带里仍然可见。
+            let tip_top = if snapshot_mode || video_mode { 12.0 } else { 54.0 };
             let mut bubble = div()
                 .absolute()
-                .top(px(54.))
+                .top(px(tip_top))
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(6.))
