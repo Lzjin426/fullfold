@@ -5008,7 +5008,7 @@ impl AppView {
                 Some((small, size))
             } else {
                 self.quiet_thumbs
-                    .request(&(original.clone(), 512u32), &self.bg);
+                    .request_pinned(&(original.clone(), 512u32), &self.bg);
                 self.show_notice("正在准备图片预览…".into());
                 None
             }

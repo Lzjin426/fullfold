@@ -5,7 +5,7 @@
 //! 这里只负责排版、缩略图请求与交互。不做轮询：进入仓库与手动刷新触发扫描。
 //! 按文档归属的分组代码与测试保留（`build_quiet_rows` 等），当前入口不再使用。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -15,6 +15,7 @@ use crate::api::FolderId;
 use crate::bg::Job;
 use crate::palette::{alpha_mul, inner_border_radius};
 use crate::ui::metrics;
+use crate::ui::skeleton;
 use crate::ui::widgets::*;
 use crate::{AppSpace, AppView, ContextMenu, ContextMenuKind, NavSel, ViewMode, GRID_PAD_X};
 use gpui_kit::assets::IconName;
@@ -188,14 +189,35 @@ impl QuietGalleryPhase {
     }
 }
 
+/// 缩略图请求优先级：可见行插到队首，预取排到队尾并随换窗取消。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuietThumbPriority {
+    Visible,
+    Prefetch,
+}
+
 /// Quiet 图片缩略图缓存：键是（绝对路径, px）。路径型缓存可随时重取，条目超限整体清空。
+///
+/// 请求先进 UI 侧有界队列再按序派发给后台：快速滚动时只保留最新方向窗口内的排队项，
+/// 离开窗口的直接丢弃；已派发的少量在途任务无法撤回，完成后照常进缓存。
 pub(crate) struct QuietThumbCache {
     entries: HashMap<(PathBuf, u32), PathBuf>,
     pending: HashSet<(PathBuf, u32)>,
     failed: HashSet<(PathBuf, u32)>,
+    /// 待派发队列（键附带平铺下标）：队首先发；换窗时按下标区间整段取消。
+    queue: VecDeque<(PathBuf, u32, usize)>,
+    /// 上一次可见首行与滚动方向（1 向下，-1 向上）；预取窗口据此选向。
+    last_first_row: Option<usize>,
+    dir: i8,
 }
 
 const QUIET_THUMB_CAP: usize = 1500;
+/// 同时在后台处理的缩略图数：其余留在 UI 队列，换向后可取消，不积压。
+const QUIET_THUMB_INFLIGHT: usize = 8;
+/// UI 侧排队上限（约两三屏）：达到后新的预取直接丢弃，等下一帧按新窗口重算。
+const QUIET_THUMB_QUEUE_CAP: usize = 240;
+/// 与网格滚动无关的请求（如灯箱预览）用的哨兵下标：换窗时不被取消。
+const QUIET_THUMB_PINNED: usize = usize::MAX;
 
 impl QuietThumbCache {
     pub(crate) fn new() -> Self {
@@ -203,6 +225,9 @@ impl QuietThumbCache {
             entries: HashMap::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
+            queue: VecDeque::new(),
+            last_first_row: None,
+            dir: 1,
         }
     }
 
@@ -210,6 +235,9 @@ impl QuietThumbCache {
         self.entries.clear();
         self.pending.clear();
         self.failed.clear();
+        self.queue.clear();
+        self.last_first_row = None;
+        self.dir = 1;
     }
 
     pub(crate) fn get(&mut self, key: &(PathBuf, u32)) -> Option<PathBuf> {
@@ -233,22 +261,87 @@ impl QuietThumbCache {
         self.failed.insert(key);
     }
 
-    pub(crate) fn request(&mut self, key: &(PathBuf, u32), bg: &crate::bg::Bg) {
-        if self.pending.contains(key) || self.failed.contains(key) {
+    /// 观察当前可见首行，返回滚动方向；位置不变（停住）时沿用上次方向。
+    pub(crate) fn observe_visible(&mut self, first_row: usize) -> i8 {
+        match self.last_first_row {
+            Some(prev) if first_row > prev => self.dir = 1,
+            Some(prev) if first_row < prev => self.dir = -1,
+            _ => {}
+        }
+        self.last_first_row = Some(first_row);
+        self.dir
+    }
+
+    /// 取消平铺下标落在窗口外的排队请求（在途任务与固定请求不受影响）。
+    pub(crate) fn cancel_outside(&mut self, from: usize, to: usize) {
+        if !self.queue.is_empty() {
+            self.queue
+                .retain(|(_, _, ix)| *ix == QUIET_THUMB_PINNED || (*ix >= from && *ix < to));
+        }
+    }
+
+    /// 请求缩略图：可见行插队首、预取排队尾；有空闲后台槽位就立即派发。
+    pub(crate) fn request(
+        &mut self,
+        key: &(PathBuf, u32),
+        flat_ix: usize,
+        bg: &crate::bg::Bg,
+        priority: QuietThumbPriority,
+    ) {
+        if self.entries.contains_key(key) || self.failed.contains(key) || self.pending.contains(key)
+        {
             return;
         }
-        self.pending.insert(key.clone());
-        bg.send(Job::QuietThumb {
-            source: key.0.clone(),
-            px: key.1,
-        });
+        if let Some(slot) = self.queue.iter().position(|(k, _, _)| k == &key.0) {
+            self.queue[slot].2 = flat_ix;
+            if priority == QuietThumbPriority::Visible && slot > 0 {
+                let entry = self.queue.remove(slot).expect("刚定位到的排队项");
+                self.queue.push_front(entry);
+            }
+            return;
+        }
+        if priority == QuietThumbPriority::Prefetch && self.queue.len() >= QUIET_THUMB_QUEUE_CAP {
+            return;
+        }
+        match priority {
+            QuietThumbPriority::Visible => self.queue.push_front((key.0.clone(), key.1, flat_ix)),
+            QuietThumbPriority::Prefetch => self.queue.push_back((key.0.clone(), key.1, flat_ix)),
+        }
+        self.pump(bg);
+    }
+
+    /// 把排队请求填满空闲后台槽位；每批结果回来（`apply_quiet_thumb`）后再泵下一批。
+    pub(crate) fn pump(&mut self, bg: &crate::bg::Bg) {
+        while self.pending.len() < QUIET_THUMB_INFLIGHT {
+            let Some((source, px, _)) = self.queue.pop_front() else {
+                break;
+            };
+            let key = (source, px);
+            if self.pending.contains(&key)
+                || self.entries.contains_key(&key)
+                || self.failed.contains(&key)
+            {
+                continue;
+            }
+            self.pending.insert(key.clone());
+            bg.send(Job::QuietThumb {
+                source: key.0,
+                px: key.1,
+            });
+        }
+    }
+
+    /// 与滚动窗口无关的请求（灯箱预览）：优先派发，且不被换窗取消。
+    pub(crate) fn request_pinned(&mut self, key: &(PathBuf, u32), bg: &crate::bg::Bg) {
+        self.request(key, QUIET_THUMB_PINNED, bg, QuietThumbPriority::Visible);
     }
 
     /// 取图：SVG 交给 GPUI 直接栅格化，其余走核心生成/读取的静态缩略图。
-    /// `px` 为请求边长（卡片 512、列表 256）。
+    /// `px` 为请求边长（卡片 512、列表 256）；`flat_ix` 为平铺下标（预取换窗用）。
     pub(crate) fn thumb(
         &mut self,
         image: &QuietImage,
+        flat_ix: usize,
         root: &std::path::Path,
         bg: &crate::bg::Bg,
         px: u32,
@@ -261,7 +354,7 @@ impl QuietThumbCache {
         if let Some(path) = self.get(&key) {
             return Some(path);
         }
-        self.request(&key, bg);
+        self.request(&key, flat_ix, bg, QuietThumbPriority::Visible);
         None
     }
 }
@@ -432,7 +525,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 缩略图到达 / 失败后重绘。
+    /// 缩略图到达 / 失败后重绘，并把排队请求补进空出的后台槽位。
     pub(crate) fn apply_quiet_thumb(
         &mut self,
         source: PathBuf,
@@ -444,6 +537,7 @@ impl AppView {
             Ok(p) => self.quiet_thumbs.insert((source, px), p),
             Err(_) => self.quiet_thumbs.mark_failed((source, px)),
         }
+        self.quiet_thumbs.pump(&self.bg);
         cx.notify();
     }
 
@@ -793,6 +887,7 @@ impl AppView {
         };
         let rows = self.quiet_rows.clone();
         let flat = self.quiet_flat.clone();
+        let visible = range.clone();
         let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
         for row_ix in range {
             let Some(row) = rows.get(row_ix) else {
@@ -802,7 +897,7 @@ impl AppView {
             if mode >= 2 {
                 match flat.get(row.start) {
                     Some(image) => out.push(
-                        self.render_quiet_list_row(row.start == 0, image.clone(), cx)
+                        self.render_quiet_list_row(row.start == 0, row.start, image.clone(), cx)
                             .into_any_element(),
                     ),
                     None => out.push(div().into_any_element()),
@@ -820,7 +915,49 @@ impl AppView {
                     .into_any_element(),
             );
         }
+        // 可见行已先占用后台槽位；这里按滚动方向把未来一到两屏排进队列。
+        let px = if mode >= 2 { 256 } else { 512 };
+        self.quiet_prefetch_around(&visible, cols, px);
         out
+    }
+
+    /// 滚动方向预取：可见视口前后留 1–2 屏作为保留窗口，把滚动方向前方的图片
+    /// 以低优先级排进缩略图队列；窗口外的排队请求取消（在途的少量照常完成并进缓存）。
+    /// 必须在可见行渲染之后调用，让可见请求先占后台槽位。
+    fn quiet_prefetch_around(&mut self, visible: &std::ops::Range<usize>, cols: usize, px: u32) {
+        let Some(root) = self.quiet_gallery_root.clone() else {
+            return;
+        };
+        let rows = self.quiet_rows.clone();
+        let flat = self.quiet_flat.clone();
+        if rows.is_empty() || flat.is_empty() || visible.is_empty() {
+            return;
+        }
+        let dir = self.quiet_thumbs.observe_visible(visible.start);
+        let view_rows = visible.len().max(1);
+        let ahead = (view_rows * 2).clamp(4, 12);
+        let keep_lo_row = visible.start.saturating_sub(ahead);
+        let keep_hi_row = (visible.end + ahead).min(rows.len());
+        let keep_from = rows[keep_lo_row].start;
+        let keep_to = (rows[keep_hi_row - 1].start + cols).min(flat.len());
+        self.quiet_thumbs.cancel_outside(keep_from, keep_to);
+        let (ahead_lo, ahead_hi) = if dir >= 0 {
+            (visible.end, keep_hi_row)
+        } else {
+            (keep_lo_row, visible.start)
+        };
+        for row_ix in ahead_lo..ahead_hi {
+            let start = rows[row_ix].start;
+            let end = (start + cols).min(flat.len());
+            for (i, image) in flat[start..end].iter().enumerate() {
+                if image.ext() == "svg" {
+                    continue;
+                }
+                let key = (image.abs_path(&root), px);
+                self.quiet_thumbs
+                    .request(&key, start + i, &self.bg, QuietThumbPriority::Prefetch);
+            }
+        }
     }
 
     /// 按文档分组暂不启用，保留以备后续。
@@ -930,7 +1067,7 @@ impl AppView {
         let mut row = h_flex().gap(px(QUIET_CARD_GAP)).items_start();
         for (i, image) in images.iter().enumerate() {
             let first = start == 0 && i == 0;
-            row = row.child(self.quiet_card(image, first, card_w, card_h, cx));
+            row = row.child(self.quiet_card(image, first, start + i, card_w, card_h, cx));
         }
         row
     }
@@ -939,6 +1076,7 @@ impl AppView {
         &mut self,
         image: &QuietImage,
         first: bool,
+        flat_ix: usize,
         card_w: f32,
         card_h: f32,
         cx: &mut Context<Self>,
@@ -951,7 +1089,9 @@ impl AppView {
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
-        let thumb = self.quiet_thumbs.thumb(image, &root, &self.bg, 512);
+        let thumb = self
+            .quiet_thumbs
+            .thumb(image, flat_ix, &root, &self.bg, 512);
         let has_thumb = thumb.is_some();
         let failed = self.quiet_thumbs.failed(&(abs.clone(), 512));
         let name = image.name.clone();
@@ -970,7 +1110,8 @@ impl AppView {
             .border_color(p.card_border)
             .overflow_hidden()
             .cursor_pointer()
-            .when(!has_thumb, |d| d.bg(p.subtle))
+            // 缩略图未就绪：与图库一致的静态骨架底色占位，就绪后原位淡入替换。
+            .when(!has_thumb, |d| d.bg(skeleton::skeleton_base(&p)))
             .children(thumb.map(|path| {
                 img(path.as_path())
                     .absolute()
@@ -979,6 +1120,12 @@ impl AppView {
                     .rounded(px(inner_border_radius(crate::palette::RADIUS_CARD, 1.0)))
                     .object_fit(ObjectFit::Cover)
                     .image_cache(&self.image_cache)
+                    .with_animation(
+                        ElementId::Name(format!("qg-fade:{}", image.rel).into()),
+                        Animation::new(std::time::Duration::from_millis(160))
+                            .with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(delta),
+                    )
             }))
             .when(!has_thumb && failed, |d| {
                 d.child(
@@ -1102,6 +1249,7 @@ impl AppView {
     fn render_quiet_list_row(
         &mut self,
         first: bool,
+        flat_ix: usize,
         image: QuietImage,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1113,7 +1261,9 @@ impl AppView {
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
-        let thumb = self.quiet_thumbs.thumb(&image, &root, &self.bg, 256);
+        let thumb = self
+            .quiet_thumbs
+            .thumb(&image, flat_ix, &root, &self.bg, 256);
         let has_thumb = thumb.is_some();
         let failed = self.quiet_thumbs.failed(&(abs.clone(), 256));
         let name = image.name.clone();
@@ -1139,7 +1289,7 @@ impl AppView {
                     .flex_shrink_0()
                     .rounded(px(6.))
                     .overflow_hidden()
-                    .when(!has_thumb, |d| d.bg(p.subtle))
+                    .when(!has_thumb, |d| d.bg(skeleton::skeleton_base(&p)))
                     .children(thumb.map(|path| {
                         img(path.as_path())
                             .absolute()
@@ -1148,6 +1298,12 @@ impl AppView {
                             .rounded(px(5.))
                             .object_fit(ObjectFit::Cover)
                             .image_cache(&self.image_cache)
+                            .with_animation(
+                                ElementId::Name(format!("qg-fade:{}", image.rel).into()),
+                                Animation::new(std::time::Duration::from_millis(160))
+                                    .with_easing(ease_out_quint()),
+                                |el, delta| el.opacity(delta),
+                            )
                     }))
                     .when(!has_thumb && failed, |d| {
                         d.child(
@@ -1346,8 +1502,97 @@ mod tests {
             size: 1,
         };
         let bg = crate::bg::Bg::start();
-        let thumb = cache.thumb(&svg, std::path::Path::new("C:/quiet"), &bg, 512);
+        let thumb = cache.thumb(&svg, 0, std::path::Path::new("C:/quiet"), &bg, 512);
         assert_eq!(thumb, Some(PathBuf::from("C:/quiet/.assets/logo.svg")));
+    }
+
+    #[::core::prelude::v1::test]
+    fn thumb_queue_bounds_inflight_and_cancels_outside_window() {
+        let bg = crate::bg::Bg::start();
+        let mut cache = QuietThumbCache::new();
+        for i in 0..QUIET_THUMB_INFLIGHT {
+            cache.request(
+                &(PathBuf::from(format!("busy{i}.png")), 512),
+                i,
+                &bg,
+                QuietThumbPriority::Visible,
+            );
+        }
+        assert_eq!(
+            cache.pending.len(),
+            QUIET_THUMB_INFLIGHT,
+            "后台在途槽位必须有上限"
+        );
+        for i in QUIET_THUMB_INFLIGHT..QUIET_THUMB_INFLIGHT + 6 {
+            cache.request(
+                &(PathBuf::from(format!("ahead{i}.png")), 512),
+                i,
+                &bg,
+                QuietThumbPriority::Prefetch,
+            );
+        }
+        assert_eq!(cache.queue.len(), 6, "槽位占满后的请求留在 UI 队列");
+        // 灯箱类固定请求不被换窗取消。
+        cache.request_pinned(&(PathBuf::from("pinned.png"), 512), &bg);
+        assert_eq!(cache.queue.len(), 7);
+        // 平铺下标 0..10 之外（10、11、12、13）的排队项在换窗后被取消。
+        cache.cancel_outside(0, 10);
+        let left: Vec<usize> = cache.queue.iter().map(|(_, _, ix)| *ix).collect();
+        assert_eq!(
+            left,
+            vec![QUIET_THUMB_PINNED, QUIET_THUMB_INFLIGHT, QUIET_THUMB_INFLIGHT + 1],
+            "固定请求保留，窗口内的排队请求保序保留，窗口外取消"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn visible_request_promotes_queued_prefetch_without_duplicates() {
+        let bg = crate::bg::Bg::start();
+        let mut cache = QuietThumbCache::new();
+        for i in 0..QUIET_THUMB_INFLIGHT {
+            cache.request(
+                &(PathBuf::from(format!("busy{i}.png")), 512),
+                i,
+                &bg,
+                QuietThumbPriority::Visible,
+            );
+        }
+        let promoted = (PathBuf::from("far.png"), 512u32);
+        cache.request(&promoted, 100, &bg, QuietThumbPriority::Prefetch);
+        cache.request(
+            &(PathBuf::from("other.png"), 512u32),
+            101,
+            &bg,
+            QuietThumbPriority::Prefetch,
+        );
+        assert_eq!(cache.queue.len(), 2);
+        // 同一键以可见身份再请求：不重复入队，并插到队首（下一批先发）。
+        cache.request(&promoted, 100, &bg, QuietThumbPriority::Visible);
+        assert_eq!(cache.queue.len(), 2);
+        assert_eq!(
+            cache.queue.front().map(|(k, px, _)| (k.clone(), *px)),
+            Some(promoted),
+        );
+        // 已缓存的键不再入队。
+        cache.insert((PathBuf::from("cached.png"), 512u32), PathBuf::from("c.jpg"));
+        cache.request(
+            &(PathBuf::from("cached.png"), 512u32),
+            102,
+            &bg,
+            QuietThumbPriority::Visible,
+        );
+        assert_eq!(cache.queue.len(), 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn observe_visible_tracks_scroll_direction_and_resets_on_clear() {
+        let mut cache = QuietThumbCache::new();
+        assert_eq!(cache.observe_visible(10), 1, "首次进入按向下预取");
+        assert_eq!(cache.observe_visible(12), 1);
+        assert_eq!(cache.observe_visible(7), -1, "向上滚动应切换方向");
+        assert_eq!(cache.observe_visible(7), -1, "停住时沿用上次方向");
+        cache.clear();
+        assert_eq!(cache.observe_visible(20), 1, "清空后回到默认向下");
     }
 
     #[::core::prelude::v1::test]
