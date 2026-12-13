@@ -45,7 +45,8 @@ mod settings;
 #[doc(hidden)]
 pub use platform::webview as snapshot_webview;
 mod update;
-mod update_install;
+#[doc(hidden)]
+pub mod update_install;
 mod ui;
 #[cfg(target_family = "wasm")]
 pub mod web;
