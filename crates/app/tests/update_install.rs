@@ -94,8 +94,9 @@ fn pending_marker_roundtrip_and_classification() {
     let failed = classify_pending(pending.clone(), Some("failed exit=5"));
     match failed {
         PendingOutcome::Failed { message, .. } => {
-            assert!(message.contains("代码 5"), "{message}");
+            // 失败文案面向用户：说明可能被拦截/占用，并给出打开安装包的兜底。
             assert!(message.contains("拦截"), "{message}");
+            assert!(message.contains("安装包"), "{message}");
         }
         other => panic!("应为安装失败：{other:?}"),
     }
@@ -117,7 +118,7 @@ fn pending_marker_roundtrip_and_classification() {
     );
     assert_eq!(
         failure_message(Some("failed spawn:")),
-        "无法启动安装程序（可能被系统拦截）"
+        "无法启动安装程序（可能被系统拦截），可打开安装包位置手动完成更新"
     );
 }
 

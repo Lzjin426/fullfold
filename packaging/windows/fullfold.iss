@@ -63,6 +63,13 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl,ChineseSimplified
 english.SelectDirLabel3=Choose an install folder. Your local library and settings are stored separately and will not be touched on upgrade or uninstall.
 english.SelectTasksLabel2=Choose optional shortcuts and command-line integration.
 english.FinishedLabel=Fullfold is ready. Your web clips and visual library stay on your own computer.
+english.ConfirmUninstall=Remove %1? Your local library (web clips and visual library) stays on this computer and will not be deleted.
+chinesesimplified.SelectDirLabel3=选择安装位置。你的本地储存库与设置保存在其他位置，更新或卸载都不会动它们。
+chinesesimplified.SelectTasksLabel2=选择可选的快捷方式与命令行集成。
+chinesesimplified.FinishedLabel=Fullfold 已就绪。你的剪藏与图库素材始终保存在你自己的电脑上。
+chinesesimplified.ConfirmUninstall=要卸载 %1 吗？你的本地储存库（内含剪藏与图库素材）会原样保留在电脑上，绝不会被删除。
+chinesesimplified.UninstallAppLabel=卸载 Fullfold
+chinesesimplified.UninstallStatusLabel=正在从电脑中移除 Fullfold（本地储存库会保留）…
 
 [CustomMessages]
 english.CreateDesktopIcon=Create a desktop shortcut

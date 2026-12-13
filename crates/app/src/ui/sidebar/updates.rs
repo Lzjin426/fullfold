@@ -50,6 +50,8 @@ impl AppView {
                 d.cursor_pointer().on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| match &action {
                         update::PillAction::Download => this.download_update(cx),
+                        update::PillAction::CancelDownload => this.cancel_update_download(cx),
+                        update::PillAction::RestartNow => this.restart_update_now(cx),
                         update::PillAction::OpenSettings => {
                             this.open_settings(
                                 crate::ui::settings_modal::SettingsTab::General,

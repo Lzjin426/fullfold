@@ -342,7 +342,7 @@ fn tampered_package_is_rejected_and_deleted() {
     let dir = std::env::temp_dir().join(format!("fullfold_update_bad_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let err = download(&offer, &dir).expect_err("篡改的安装包必须被拒绝");
-    assert!(err.contains("SHA-256"), "{err}");
+    assert!(err.contains("已损坏"), "错误文案应说明安装包损坏：{err}");
     // 损坏文件（含 .part 中间文件）必须被清理。
     assert!(!dir.join("Fullfold-v9.9.9-windows-x64.zip").exists());
     assert!(!dir.join("Fullfold-v9.9.9-windows-x64.zip.part").exists());
@@ -370,7 +370,7 @@ fn missing_checksum_entry_is_rejected() {
     let dir = std::env::temp_dir().join(format!("fullfold_update_nosum_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let err = download(&offer, &dir).expect_err("缺少校验和必须拒绝");
-    assert!(err.contains("SHA256SUMS.txt"), "{err}");
+    assert!(err.contains("校验"), "错误文案应说明缺少校验信息：{err}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -402,15 +402,16 @@ fn pill_model_covers_every_installer_state() {
     };
     let model = pill_model(&downloading).unwrap();
     // 文案不带百分比：进度只由胶囊内 2px 细线表达。
-    assert_eq!(model.text, "正在下载 v0.0.4");
-    assert!(model.trailing.is_none());
+    assert_eq!(model.text, "正在下载 v0.0.4（可随时取消）");
+    assert_eq!(model.trailing.as_deref(), Some("取消"));
+    assert_eq!(model.action, PillAction::CancelDownload);
     assert!((model.progress.unwrap() - 0.42).abs() < 0.001);
 
     let verifying = State::Verifying {
         offer: offer.clone(),
     };
     let model = pill_model(&verifying).unwrap();
-    assert_eq!(model.text, "正在校验 v0.0.4…");
+    assert_eq!(model.text, "正在核对 v0.0.4 的更新包…");
     assert_eq!(model.progress, Some(1.0));
     assert!(model.trailing.is_none());
 
@@ -425,7 +426,7 @@ fn pill_model_covers_every_installer_state() {
     let restarting = State::Restarting {
         version: "0.0.4".to_string(),
     };
-    assert_eq!(pill_model(&restarting).unwrap().text, "即将重启…");
+    assert_eq!(pill_model(&restarting).unwrap().text, "正在重启完成更新…");
 
     let ready = State::Ready {
         version: "0.0.4".to_string(),
@@ -568,7 +569,7 @@ fn cancelled_download_stops_and_cleans_partial_file() {
     cancel.cancel();
     let err = download_with_progress(&offer, &dir, &cancel, &mut |_| {})
         .expect_err("取消后不得完成下载");
-    assert_eq!(err, CANCELLED);
+    assert_eq!(err.message, CANCELLED);
     assert!(!dir.join("Fullfold-v9.9.9-windows-x64.zip").exists());
     assert!(!dir.join("Fullfold-v9.9.9-windows-x64.zip.part").exists());
     let _ = fs::remove_dir_all(&dir);
@@ -746,4 +747,5 @@ fn serve(stream: &mut std::net::TcpStream, routes: &[(String, Route)]) {
 
 fn download(offer: &Offer, dir: &Path) -> Result<PathBuf, String> {
     download_with_progress(offer, dir, &CancelFlag::new(), &mut |_| {})
+        .map_err(|e| e.message)
 }
