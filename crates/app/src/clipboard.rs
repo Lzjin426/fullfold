@@ -290,7 +290,7 @@ mod mac {
     use std::process::Command;
 
     pub fn write(plain: &str, html: &str) -> bool {
-        let dir = std::env::temp_dir().join(format!("tuxia_cb_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fullfold-cb-{}", std::process::id()));
         if fs::create_dir_all(&dir).is_err() {
             return false;
         }
@@ -308,8 +308,8 @@ mod mac {
 ObjC.import('AppKit');
 ObjC.import('Foundation');
 var env = $.NSProcessInfo.processInfo.environment;
-var plainPath = ObjC.unwrap(env.objectForKey('TUXIA_CB_PLAIN'));
-var htmlPath = ObjC.unwrap(env.objectForKey('TUXIA_CB_HTML'));
+var plainPath = ObjC.unwrap(env.objectForKey('FULLFOLD_CB_PLAIN'));
+var htmlPath = ObjC.unwrap(env.objectForKey('FULLFOLD_CB_HTML'));
 var plainStr = $.NSString.stringWithContentsOfFileEncodingError(plainPath, $.NSUTF8StringEncoding, null);
 var htmlData = $.NSData.dataWithContentsOfFile(htmlPath);
 var pb = $.NSPasteboard.generalPasteboard;
@@ -319,8 +319,8 @@ if (htmlData) pb.setDataForType(htmlData, 'public.html');
 if (plainStr) pb.setStringForType(plainStr, 'public.utf8-plain-text');
 "#,
                 ])
-                .env("TUXIA_CB_PLAIN", &plain_path)
-                .env("TUXIA_CB_HTML", &html_path)
+                .env("FULLFOLD_CB_PLAIN", &plain_path)
+                .env("FULLFOLD_CB_HTML", &html_path)
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);

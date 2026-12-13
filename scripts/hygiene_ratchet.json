@@ -1,0 +1,95 @@
+{
+  "_comment": "Fullfold 结构防膨胀棘轮基线：只准降不准涨。新文件不得超上限，存量文件不得超过此处登记的数值。",
+  "file_line_budget": {
+    "default_max": 800,
+    "overrides": {
+      "crates/app/src/bg/mod.rs": 1935,
+      "crates/app/src/bg/quiet_sync.rs": 1081,
+      "crates/app/src/devtools.rs": 1458,
+      "crates/app/src/fake.rs": 918,
+      "crates/app/src/lib.rs": 9511,
+      "crates/app/src/math.rs": 1824,
+      "crates/app/src/quiet_cli.rs": 1326,
+      "crates/app/src/settings.rs": 921,
+      "crates/app/src/snapshot_webview.rs": 2181,
+      "crates/app/src/ui/content.rs": 2886,
+      "crates/app/src/ui/detail_view.rs": 872,
+      "crates/app/src/ui/inspector.rs": 2067,
+      "crates/app/src/ui/menu.rs": 832,
+      "crates/app/src/ui/notifications.rs": 832,
+      "crates/app/src/ui/overlay.rs": 2652,
+      "crates/app/src/ui/quiet_gallery_view.rs": 1554,
+      "crates/app/src/ui/quiet_modal.rs": 2674,
+      "crates/app/src/ui/reader_pane.rs": 6473,
+      "crates/app/src/ui/search_panel.rs": 1185,
+      "crates/app/src/ui/settings_modal.rs": 3046,
+      "crates/app/src/ui/sidebar.rs": 1585,
+      "crates/app/src/update.rs": 1778,
+      "crates/app/src/update_install.rs": 1131,
+      "crates/app/src/web_demo.rs": 1377
+    }
+  },
+  "raw_command_new": {
+    "whitelist": [
+      "crates/app/src/platform/process.rs"
+    ],
+    "overrides": {
+      "crates/app/src/clipboard.rs": 2,
+      "crates/app/src/update_install.rs": 9
+    }
+  },
+  "ui_target_os_leak": {
+    "overrides": {
+      "crates/app/src/ui/content.rs": 1,
+      "crates/app/src/ui/detail_view.rs": 1,
+      "crates/app/src/ui/inspector.rs": 1,
+      "crates/app/src/ui/onboarding.rs": 1,
+      "crates/app/src/ui/overlay.rs": 5,
+      "crates/app/src/ui/quiet_gallery_view.rs": 2,
+      "crates/app/src/ui/quiet_modal.rs": 2,
+      "crates/app/src/ui/quiet_repo_picker.rs": 2,
+      "crates/app/src/ui/reader_pane.rs": 4,
+      "crates/app/src/ui/settings_modal.rs": 3,
+      "crates/app/src/ui/shortcuts.rs": 1,
+      "crates/app/src/ui/sidebar.rs": 1,
+      "crates/app/src/ui/toolbar.rs": 2
+    }
+  },
+  "embedded_test_bloat": {
+    "default_max": 200,
+    "overrides": {
+      "crates/app/src/extension_version.rs": 205,
+      "crates/app/src/lib.rs": 483,
+      "crates/app/src/math.rs": 367,
+      "crates/app/src/reader_frames.rs": 305,
+      "crates/app/src/settings.rs": 341,
+      "crates/app/src/ui/card_exit.rs": 217,
+      "crates/app/src/ui/dialog.rs": 253,
+      "crates/app/src/ui/menu.rs": 253,
+      "crates/app/src/ui/notifications.rs": 207,
+      "crates/app/src/ui/quiet_gallery_view.rs": 273,
+      "crates/app/src/ui/reader_pane.rs": 856,
+      "crates/app/src/update.rs": 774,
+      "crates/app/src/update_install.rs": 288
+    }
+  },
+  "duplicated_patterns": {
+    "modal_backdrop": {
+      "overrides": {
+        "crates/app/src/lib.rs": 1,
+        "crates/app/src/ui/overlay.rs": 3,
+        "crates/app/src/ui/quiet_modal.rs": 2,
+        "crates/app/src/ui/quiet_repo_picker.rs": 1,
+        "crates/app/src/ui/quiet_versions_modal.rs": 1,
+        "crates/app/src/ui/settings_modal.rs": 1,
+        "crates/app/src/ui/shortcuts.rs": 1
+      }
+    },
+    "platform_domain_table": {
+      "min_distinct_domains": 3,
+      "overrides": {
+        "crates/app/src/lib.rs": 1
+      }
+    }
+  }
+}

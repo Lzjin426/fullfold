@@ -30,7 +30,8 @@ pub(crate) const CUSTOM_PROTOCOL: &str = "fullfold";
 ///
 /// Windows 上 WebView2 把自定义协议映射成 `http://fullfold.localhost/…`，
 /// macOS 的 WKWebView 直接用 `fullfold://localhost/…`。
-pub(crate) const LOCAL_SRC_PREFIXES: [&str; 3] = [
+#[doc(hidden)]
+pub const LOCAL_SRC_PREFIXES: [&str; 3] = [
     "fullfold://localhost/",
     "http://fullfold.localhost/",
     "https://fullfold.localhost/",
@@ -40,7 +41,8 @@ pub(crate) const LOCAL_SRC_PREFIXES: [&str; 3] = [
 ///
 /// 只有本地协议内的图片才允许被点击预览：远程未本地化图、`data:`、`blob:`
 /// 等一律 false——JS 侧不拦截、外层 `<a>` 保持默认跳转，绝不吞点击。
-pub(crate) fn is_local_lightbox_src(src: &str) -> bool {
+#[doc(hidden)]
+pub fn is_local_lightbox_src(src: &str) -> bool {
     let lower = src.trim().to_ascii_lowercase();
     LOCAL_SRC_PREFIXES
         .iter()
@@ -92,7 +94,8 @@ const IMAGE_PREVIEW_JS_TEMPLATE: &str = r#"(function () {
 })();"#;
 
 /// 填充协议清单后的实际注入脚本。
-pub(crate) fn image_preview_js() -> String {
+#[doc(hidden)]
+pub fn image_preview_js() -> String {
     let prefixes = LOCAL_SRC_PREFIXES
         .iter()
         .map(|prefix| format!("'{prefix}'"))
@@ -114,7 +117,8 @@ const MAX_FREEZE_BYTES: usize = 64 * 1024 * 1024;
 
 /// 当前挂载的快照：条目 ID + 规范化后的 `files/` 根目录。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MountedSnapshot {
+#[doc(hidden)]
+pub struct MountedSnapshot {
     /// 当前挂载的条目 ID（与请求路径里的第一段比对）。
     pub item_id: String,
     /// `<item_dir>/files`，所有请求只能落在这个目录之下。
@@ -125,7 +129,8 @@ pub(crate) struct MountedSnapshot {
 
 /// 视频播放页规格：由阅读器在「条目已下载可播放」时提供。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct VideoPage {
+#[doc(hidden)]
+pub struct VideoPage {
     /// 相对 `files_root` 的视频文件，例如 `original.mp4`。
     pub file: String,
     /// 相对 `files_root` 的封面帧；没有封面时为 `None`。
@@ -143,11 +148,13 @@ const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
 const MAX_FULL_BODY: u64 = 8 * 1024 * 1024;
 
 /// 跨线程共享的挂载点：自定义协议回调在 WebView 自己的线程读取它。
-pub(crate) type SnapshotMount = Arc<RwLock<Option<MountedSnapshot>>>;
+#[doc(hidden)]
+pub type SnapshotMount = Arc<RwLock<Option<MountedSnapshot>>>;
 
 /// 内嵌快照的宿主状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SnapshotState {
+#[doc(hidden)]
+pub enum SnapshotState {
     /// 还没有实例（未创建或已释放）。
     Idle,
     /// 正在后台创建（Windows 上 `build_as_child` 可能耗时数十毫秒）。
@@ -160,7 +167,8 @@ pub(crate) enum SnapshotState {
 
 /// 每帧从 `AppView` 推给宿主的目标状态。
 #[derive(Clone, Debug)]
-pub(crate) struct SnapshotFrame {
+#[doc(hidden)]
+pub struct SnapshotFrame {
     /// 阅读区当前是「网页快照」模式（而非「纯净阅读」）。
     pub mode_snapshot: bool,
     /// 视频播放页规格；`Some` 表示运行在视频播放模式（与快照互斥）。
@@ -205,7 +213,8 @@ impl Default for SnapshotFrame {
 
 /// 快照入口 URL：`fullfold://localhost/<item_id>/snapshot.html`。
 #[cfg_attr(target_os = "windows", allow(dead_code))] // macOS 与单测使用，Windows 走 `load_url`
-pub(crate) fn snapshot_url(item_id: &str) -> String {
+#[doc(hidden)]
+pub fn snapshot_url(item_id: &str) -> String {
     format!("{CUSTOM_PROTOCOL}://localhost/{item_id}/snapshot.html")
 }
 
@@ -236,7 +245,8 @@ pub(crate) fn video_load_url(item_id: &str) -> String {
 
 /// 请求 URI → (item_id, 相对路径)。同时接受 Windows 上被映射成的
 /// `http://fullfold.localhost/<id>/<rel>` 与 macOS 的 `fullfold://localhost/<id>/<rel>`。
-pub(crate) fn split_request(uri: &str) -> Option<(String, String)> {
+#[doc(hidden)]
+pub fn split_request(uri: &str) -> Option<(String, String)> {
     let rest = uri.split_once("://")?.1;
     let (host, path) = rest.split_once('/')?;
     let host = host.split(':').next().unwrap_or(host);
@@ -257,7 +267,8 @@ pub(crate) fn split_request(uri: &str) -> Option<(String, String)> {
 ///
 /// 全程按 `u8` 处理：`%` 后面可能是中文（`增长50%图.png`、`foo%a中.jpg`），
 /// 对 `&str` 做 `[i+1..i+3]` 裸切片会落在多字节字符中间直接 panic。
-pub(crate) fn percent_decode(text: &str) -> String {
+#[doc(hidden)]
+pub fn percent_decode(text: &str) -> String {
     if !text.contains('%') {
         return text.to_string();
     }
@@ -291,7 +302,8 @@ fn hex_value(byte: u8) -> Option<u8> {
 /// 把一次协议请求解析成磁盘文件，含严格路径穿越防护。
 ///
 /// 只允许当前挂载 `item_id` 之下、`files_root` 之内、确实存在的文件。
-pub(crate) fn resolve_request(mount: &MountedSnapshot, uri: &str) -> Option<PathBuf> {
+#[doc(hidden)]
+pub fn resolve_request(mount: &MountedSnapshot, uri: &str) -> Option<PathBuf> {
     let (item_id, rel) = split_request(uri)?;
     if item_id != mount.item_id {
         return None;
@@ -318,7 +330,8 @@ pub(crate) fn resolve_request(mount: &MountedSnapshot, uri: &str) -> Option<Path
 }
 
 /// 扩展名 → MIME（Quiet 快照里可能出现的一切静态资源）。
-pub(crate) fn mime_for_path(path: &Path) -> &'static str {
+#[doc(hidden)]
+pub fn mime_for_path(path: &Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -352,7 +365,8 @@ pub(crate) fn mime_for_path(path: &Path) -> &'static str {
 }
 
 /// 站内允许导航的 URL：自定义协议、被映射的 http(s) 站内域名与 about:blank。
-pub(crate) fn navigation_allowed(url: &str) -> bool {
+#[doc(hidden)]
+pub fn navigation_allowed(url: &str) -> bool {
     let url = url.trim();
     if url.is_empty() || url == "about:blank" {
         return true;
@@ -398,7 +412,8 @@ fn escape_html(value: &str) -> String {
 
 /// 本地视频播放页（自定义协议动态返回）：原生 `<video controls>`，
 /// 起播由用户点击，不做自动播放；封面与视频都走同一挂载根。
-pub(crate) fn player_html(video: &VideoPage) -> String {
+#[doc(hidden)]
+pub fn player_html(video: &VideoPage) -> String {
     let title = escape_html(&video.title);
     let src = url_path_encode(&video.file);
     let poster = video
@@ -430,7 +445,8 @@ v.addEventListener('error',function(){{err.style.display='block'}});
 /// 解析 `Range: bytes=…`（单段）；非法或无法满足时返回 `None`（按整段处理）。
 ///
 /// 返回闭区间 `(start, end)`，已按文件长度收敛。
-pub(crate) fn parse_range(header: &str, len: u64) -> Option<(u64, u64)> {
+#[doc(hidden)]
+pub fn parse_range(header: &str, len: u64) -> Option<(u64, u64)> {
     let spec = header.trim().strip_prefix("bytes=")?.split(',').next()?.trim();
     if len == 0 {
         return None;
@@ -461,7 +477,8 @@ pub(crate) fn parse_range(header: &str, len: u64) -> Option<(u64, u64)> {
 /// 需要交给系统浏览器打开的站外链接（http/https/mailto）；站内与其他协议返回 None。
 ///
 /// 裸 `www.` 补成 `https://`，保证交给系统的永远是可打开的完整 URL。
-pub(crate) fn external_link(url: &str) -> Option<String> {
+#[doc(hidden)]
+pub fn external_link(url: &str) -> Option<String> {
     let url = url.trim();
     if url.is_empty() || navigation_allowed(url) {
         return None;
@@ -478,7 +495,8 @@ pub(crate) fn external_link(url: &str) -> Option<String> {
 }
 
 /// 首页导航请求是否需要额外拦截（`target="_blank"` 与脚本跳转都走这里）。
-pub(crate) fn new_window_action(url: &str) -> NewWindowAction {
+#[doc(hidden)]
+pub fn new_window_action(url: &str) -> NewWindowAction {
     if navigation_allowed(url) {
         NewWindowAction::Allow
     } else if let Some(link) = external_link(url) {
@@ -489,7 +507,8 @@ pub(crate) fn new_window_action(url: &str) -> NewWindowAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NewWindowAction {
+#[doc(hidden)]
+pub enum NewWindowAction {
     /// 允许默认实现（站内）。
     Allow,
     /// 交给系统浏览器。
@@ -503,7 +522,8 @@ pub(crate) enum NewWindowAction {
 /// 只解析当前条目 `files/` 之内的图片（复用 `resolve_request` 的路径穿越防护），
 /// 拒绝动图扩展名（GPUI 会把全部帧一次性解码）与非图片文件；远程 URL、`data:`/
 /// `blob:` 在归属判定这一步就被拒绝（与 JS 注入脚本共用 `LOCAL_SRC_PREFIXES`）。
-pub(crate) fn preview_path_for(mount: &MountedSnapshot, uri: &str) -> Option<PathBuf> {
+#[doc(hidden)]
+pub fn preview_path_for(mount: &MountedSnapshot, uri: &str) -> Option<PathBuf> {
     if !is_local_lightbox_src(uri) {
         return None;
     }
@@ -526,7 +546,8 @@ pub(crate) fn preview_path_for(mount: &MountedSnapshot, uri: &str) -> Option<Pat
 ///
 /// 仅认 `{"type":"image-preview","src":"…"}`；其余消息（未知类型/坏 JSON/空地址）
 /// 一律忽略，绝不猜测。
-pub(crate) fn parse_image_preview_message(message: &str) -> Option<String> {
+#[doc(hidden)]
+pub fn parse_image_preview_message(message: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(message).ok()?;
     if value.get("type")?.as_str()? != "image-preview" {
         return None;
@@ -540,7 +561,8 @@ pub(crate) fn parse_image_preview_message(message: &str) -> Option<String> {
 
 /// 遮挡矩阵：只有全部「无遮挡」条件成立，才允许显示内嵌 WebView。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct OcclusionInput {
+#[doc(hidden)]
+pub struct OcclusionInput {
     pub space_clips: bool,
     pub mode_snapshot: bool,
     /// 阅读区当前是视频播放模式（已下载的可播放视频条目）。
@@ -573,7 +595,8 @@ pub(crate) struct OcclusionInput {
 }
 
 /// 纯函数版本的「是否显示内嵌快照」：任一遮挡成立立即 false。
-pub(crate) fn should_show_webview(input: &OcclusionInput) -> bool {
+#[doc(hidden)]
+pub fn should_show_webview(input: &OcclusionInput) -> bool {
     if !input.space_clips || input.loading || input.has_error {
         return false;
     }
@@ -608,7 +631,8 @@ pub(crate) fn should_show_webview(input: &OcclusionInput) -> bool {
 /// 网页快照模式下气泡向下弹出位置（`top: 54px`）会伸入快照区：此前因此隐藏整块 WebView，
 /// 导致鼠标仅仅停在顶栏按钮上 500ms 就会整页闪白。快照模式下直接抑制该向下气泡，
 /// 让鼠标滑过顶栏所有按钮时快照纹丝不动、零闪白。
-pub(crate) fn should_render_reader_hover_tip(
+#[doc(hidden)]
+pub fn should_render_reader_hover_tip(
     mode_snapshot: bool,
     typography_open: bool,
     popup_open: bool,
@@ -640,13 +664,15 @@ pub(crate) fn trace(message: impl AsRef<str>) {
 }
 
 /// 空闲回收：隐藏满 `IDLE_REAP_AFTER` 就释放。
-pub(crate) fn idle_expired(idle_since: Instant, now: Instant) -> bool {
+#[doc(hidden)]
+pub fn idle_expired(idle_since: Instant, now: Instant) -> bool {
     now.duration_since(idle_since) >= IDLE_REAP_AFTER
 }
 
 /// 遮挡期间冻结帧的展示载荷（供阅读区在底层铺图，消除打开浮层时的白屏）。
 #[derive(Clone)]
-pub(crate) enum FrozenBackdrop {
+#[doc(hidden)]
+pub enum FrozenBackdrop {
     /// 无需垫底（未遮挡或尚未进入冻结绘制阶段）。
     None,
     /// 已截取的当前 WebView 可见画面（straight BGRA8 `RenderImage`）及抓取时的逻辑宽高。
@@ -660,7 +686,8 @@ pub(crate) enum FrozenBackdrop {
 }
 
 /// 异步冻结帧抓取结果。
-pub(crate) enum FreezeOutcome {
+#[doc(hidden)]
+pub enum FreezeOutcome {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Ready(Arc<gpui_kit::RenderImage>),
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -669,7 +696,8 @@ pub(crate) enum FreezeOutcome {
 }
 
 /// 发起一次异步冻结帧抓取后的句柄（交由 `AppView` 等待回调或超时兜底）。
-pub(crate) struct FreezeJob {
+#[doc(hidden)]
+pub struct FreezeJob {
     pub generation: u64,
     pub item_id: String,
     pub timeout_tx: async_channel::Sender<FreezeOutcome>,
@@ -678,7 +706,8 @@ pub(crate) struct FreezeJob {
 
 /// `SnapshotHost::sync` 返回给 `AppView` 的同步动作。
 #[derive(Default)]
-pub(crate) struct SyncActions {
+#[doc(hidden)]
+pub struct SyncActions {
     /// 需要异步创建 WebView。
     pub create: Option<CreateJob>,
     /// 需要异步等待冻结帧回调（带超时兜底）。
@@ -1232,6 +1261,9 @@ mod platform {
         ) -> Result<(), String> {
             Ok(())
         }
+        pub(crate) fn set_corner_radius(&self, _radius: Option<u32>) -> Result<(), String> {
+            Ok(())
+        }
         pub(crate) fn set_visible(&self, _visible: bool) -> Result<(), String> {
             Ok(())
         }
@@ -1301,7 +1333,8 @@ pub(crate) fn video_page_for(
 // ---------------------------------------------------------------- 宿主
 
 /// 待创建任务的参数（由 `AppView` 在 `cx.spawn_in` 里使用）。
-pub(crate) struct CreateJob {
+#[doc(hidden)]
+pub struct CreateJob {
     /// 发起创建时的代际；晚到的 `install`/`fail` 靠它识别自己已经过期。
     pub generation: u64,
     /// 目标条目，用于确认创建期间没有换文章。
@@ -1318,7 +1351,8 @@ pub(crate) struct CreateJob {
 
 /// `install` 的代际裁决结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InstallVerdict {
+#[doc(hidden)]
+pub enum InstallVerdict {
     /// 代际一致、文章一致：可以挂回。
     Accept,
     /// 旧任务晚到（期间已挂起/换文章/销毁）：丢弃，不改当前状态。
@@ -1328,7 +1362,8 @@ pub(crate) enum InstallVerdict {
 }
 
 /// 纯函数裁决：避免为过期任务破坏更新一轮的状态。
-pub(crate) fn install_verdict(
+#[doc(hidden)]
+pub fn install_verdict(
     generation: u64,
     current: u64,
     mounted_item: Option<&str>,
@@ -1348,7 +1383,8 @@ pub(crate) fn install_verdict(
 /// 挂起/销毁/新建时必须 `reset()`：否则「隐藏后 30 秒内切回」会因为
 /// `visible` 仍记为 `true` 而跳过 `set_visible(true)`，画面永久空白。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct AppliedState {
+#[doc(hidden)]
+pub struct AppliedState {
     rect: Option<(i32, i32, u32, u32)>,
     visible: Option<bool>,
     /// 已下发的原生子窗口圆角（物理像素）：外层 `None` = 尚未下发，内层 `None` = 方角。
@@ -1357,7 +1393,8 @@ pub(crate) struct AppliedState {
 
 impl AppliedState {
     /// 算出本帧真正需要下发的动作，并把记录推进到目标值。
-    pub(crate) fn plan(
+    #[doc(hidden)]
+pub fn plan(
         &mut self,
         physical: (i32, i32, u32, u32),
         visible: bool,
@@ -1380,11 +1417,13 @@ impl AppliedState {
     }
 
     /// 状态未知：下一次必须把尺寸与可见性全部重新下发。
-    pub(crate) fn reset(&mut self) {
+    #[doc(hidden)]
+pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    pub(crate) fn visible(&self) -> Option<bool> {
+    #[doc(hidden)]
+pub fn visible(&self) -> Option<bool> {
         self.visible
     }
 }
@@ -1422,7 +1461,8 @@ impl Default for FreezeState {
 
 /// `FreezeController::step` 返回的单步决策。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FreezeStep {
+#[doc(hidden)]
+pub struct FreezeStep {
     /// 本帧应下发给原生 WebView 的可见性。
     pub effective_visible: bool,
     /// 需要立刻发起异步抓取的代际号。
@@ -1433,7 +1473,8 @@ pub(crate) struct FreezeStep {
 
 /// 与平台无关的冻结帧状态机（可完全脱离真实 WebView 单测）。
 #[derive(Default)]
-pub(crate) struct FreezeController {
+#[doc(hidden)]
+pub struct FreezeController {
     state: FreezeState,
     generation: u64,
     /// 待通过 `cx.drop_image(..., Some(window))` 释放的旧冻结帧纹理。
@@ -1446,7 +1487,8 @@ impl FreezeController {
     /// - `can_capture_live`：此刻是否可以从屏幕上正在显示的真实 WebView 截取一帧
     ///   （平台支持 + 当前非重载 + 原生侧确实可见）。
     /// - `logical_size`：当前视口逻辑宽高（px），抓取成功后用于左上角 1:1 锚定绘制。
-    pub(crate) fn step(
+    #[doc(hidden)]
+pub fn step(
         &mut self,
         occluded: bool,
         can_capture_live: bool,
@@ -1539,7 +1581,8 @@ impl FreezeController {
     }
 
     /// 异步截图回调（或超时兜底）到达；过期代际安全丢弃，返回是否触发了有效状态推进。
-    pub(crate) fn finish(
+    #[doc(hidden)]
+pub fn finish(
         &mut self,
         generation: u64,
         item_id: &str,
@@ -1576,7 +1619,8 @@ impl FreezeController {
     }
 
     /// 供阅读区底层 `render_snapshot_body` 读取当前冻结帧垫图。
-    pub(crate) fn backdrop(&self) -> FrozenBackdrop {
+    #[doc(hidden)]
+pub fn backdrop(&self) -> FrozenBackdrop {
         match &self.state {
             FreezeState::None | FreezeState::Capturing { .. } => FrozenBackdrop::None,
             FreezeState::ReadyToPaint { frame }
@@ -1592,7 +1636,8 @@ impl FreezeController {
     }
 
     /// 清理冻结帧并推进代际：任何曾持有过的纹理全部转入 `retired_images` 供 `drop_image` 释放。
-    pub(crate) fn clear(&mut self) {
+    #[doc(hidden)]
+pub fn clear(&mut self) {
         let had_state = !matches!(self.state, FreezeState::None);
         if had_state {
             self.generation += 1;
@@ -1609,13 +1654,15 @@ impl FreezeController {
     }
 
     /// 取出全部待释放的旧冻结帧纹理。
-    pub(crate) fn drain_retired(&mut self) -> Vec<Arc<gpui_kit::RenderImage>> {
+    #[doc(hidden)]
+pub fn drain_retired(&mut self) -> Vec<Arc<gpui_kit::RenderImage>> {
         std::mem::take(&mut self.retired_images)
     }
 }
 
 /// 阅读区快照宿主：管挂载点、可见性、位置、冻结帧与空闲回收。
-pub(crate) struct SnapshotHost {
+#[doc(hidden)]
+pub struct SnapshotHost {
     mount: SnapshotMount,
     links_tx: async_channel::Sender<String>,
     links_rx: async_channel::Receiver<String>,
@@ -1650,7 +1697,8 @@ impl Default for SnapshotHost {
 }
 
 impl SnapshotHost {
-    pub(crate) fn new() -> Self {
+    #[doc(hidden)]
+pub fn new() -> Self {
         let (links_tx, links_rx) = async_channel::unbounded();
         let (ipc_tx, ipc_rx) = async_channel::unbounded();
         Self {
@@ -1679,7 +1727,8 @@ impl SnapshotHost {
         self.viewport.clone()
     }
 
-    pub(crate) fn state(&self) -> SnapshotState {
+    #[doc(hidden)]
+pub fn state(&self) -> SnapshotState {
         self.state.clone()
     }
 
@@ -1721,7 +1770,8 @@ impl SnapshotHost {
     }
 
     /// 每帧同步：可见性、位置、目标文档、冻结帧与懒创建/回收。
-    pub(crate) fn sync(&mut self, frame: &SnapshotFrame) -> SyncActions {
+    #[doc(hidden)]
+pub fn sync(&mut self, frame: &SnapshotFrame) -> SyncActions {
         let mut actions = SyncActions::default();
 
         // 1) 必须彻底销毁的情形：切空间、欢迎页、换库、无快照、窗口关闭。
@@ -1897,7 +1947,8 @@ impl SnapshotHost {
     /// 创建任务是否仍然有效：代际一致、仍在该文章的快照模式、还没实例。
     ///
     /// 宿主在 `create` 之前用它做最后确认，避免为已切走/已关窗的状态创建原生子窗口。
-    pub(crate) fn create_is_current(&self, generation: u64, item_id: &str) -> bool {
+    #[doc(hidden)]
+pub fn create_is_current(&self, generation: u64, item_id: &str) -> bool {
         generation == self.create_gen
             && self.state == SnapshotState::Creating
             && self.mounted_item.as_deref() == Some(item_id)
@@ -1937,7 +1988,8 @@ impl SnapshotHost {
     }
 
     /// 创建失败：过期错误直接忽略，只有当前代际才记录温和提示。
-    pub(crate) fn fail(&mut self, generation: u64, message: String) {
+    #[doc(hidden)]
+pub fn fail(&mut self, generation: u64, message: String) {
         if generation != self.create_gen {
             return;
         }
@@ -1959,7 +2011,8 @@ impl SnapshotHost {
     }
 
     /// 立即释放 WebView（drop 会关掉 WebView2 控制器并结束 msedgewebview2 子进程）。
-    pub(crate) fn destroy(&mut self) {
+    #[doc(hidden)]
+pub fn destroy(&mut self) {
         if let Some(live) = self.live.take() {
             drop(live);
         }
@@ -1980,9 +2033,15 @@ impl SnapshotHost {
     }
 
     /// 测试/诊断用：当前挂载的条目。
-    #[cfg(test)]
-    pub(crate) fn mounted_item(&self) -> Option<&str> {
+    #[doc(hidden)]
+    pub fn mounted_item(&self) -> Option<&str> {
         self.mounted_item.as_deref()
+    }
+
+    /// 集成测试用：访问原生侧已下发状态。
+    #[doc(hidden)]
+    pub fn applied_mut(&mut self) -> &mut AppliedState {
+        &mut self.applied
     }
 }
 
@@ -2047,749 +2106,8 @@ pub(crate) fn create(_raw: (), _job: &CreateJob) -> Result<platform::Live, Strin
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
     use super::*;
-
-    fn mount() -> (tempfile::TempDir, MountedSnapshot) {
-        let dir = tempfile::tempdir().unwrap();
-        let files = dir.path().join("files");
-        std::fs::create_dir_all(files.join("inline")).unwrap();
-        std::fs::write(files.join("snapshot.html"), b"<html></html>").unwrap();
-        std::fs::write(files.join("inline").join("a 图.png"), b"png").unwrap();
-        let mount = MountedSnapshot {
-            item_id: "cap_123".to_string(),
-            files_root: files,
-            video: None,
-        };
-        (dir, mount)
-    }
-
-    #[test]
-    fn builds_snapshot_url_inside_custom_protocol() {
-        assert_eq!(
-            snapshot_url("cap_123"),
-            "fullfold://localhost/cap_123/snapshot.html"
-        );
-    }
-
-    #[test]
-    fn splits_requests_from_both_platform_schemes() {
-        assert_eq!(
-            split_request("fullfold://localhost/cap_123/snapshot.html"),
-            Some(("cap_123".to_string(), "snapshot.html".to_string()))
-        );
-        assert_eq!(
-            split_request("http://fullfold.localhost/cap_123/inline/a.png?x=1#y"),
-            Some(("cap_123".to_string(), "inline/a.png".to_string()))
-        );
-        assert_eq!(split_request("https://evil.example/cap_123/x"), None);
-        assert_eq!(split_request("fullfold://localhost/"), None);
-    }
-
-    #[test]
-    fn resolves_files_inside_the_mount_only() {
-        let (_dir, mount) = mount();
-        let ok = resolve_request(&mount, "fullfold://localhost/cap_123/snapshot.html")
-            .expect("合法文件应放行");
-        assert!(ok.ends_with("snapshot.html"));
-        let spaced = resolve_request(&mount, "fullfold://localhost/cap_123/inline/a%20%E5%9B%BE.png")
-            .expect("percent-encoded 相对路径应放行");
-        assert!(spaced.is_file());
-
-        // 路径穿越的各种写法
-        for uri in [
-            "fullfold://localhost/cap_123/../secret.txt",
-            "fullfold://localhost/cap_123/%2e%2e/secret.txt",
-            "fullfold://localhost/cap_123/inline/../../secret.txt",
-            "fullfold://localhost/cap_123/%2E%2E%2Fsecret.txt",
-        ] {
-            assert!(resolve_request(&mount, uri).is_none(), "应拒绝穿越：{uri}");
-        }
-        // 绝对路径 / 盘符 / 其他条目
-        assert!(resolve_request(&mount, "fullfold://localhost/cap_123//etc/passwd").is_none());
-        assert!(resolve_request(&mount, "fullfold://localhost/cap_123/C%3A%5CWindows").is_none());
-        assert!(resolve_request(&mount, "fullfold://localhost/other/snapshot.html").is_none());
-        // 不存在的文件
-        assert!(resolve_request(&mount, "fullfold://localhost/cap_123/nope.png").is_none());
-    }
-
-    #[test]
-    fn serves_libraries_whose_path_has_spaces() {
-        // 真实场景：库目录含空格（甚至中文），WebView2 仍必须按 UTF-8 路径读盘。
-        let dir = tempfile::tempdir().unwrap();
-        let lib = dir.path().join("Snapshot 验证库").join("2026-12");
-        let files = lib.join("cap space 9").join("files");
-        std::fs::create_dir_all(files.join("inline 图")).unwrap();
-        std::fs::write(files.join("snapshot.html"), b"<html></html>").unwrap();
-        std::fs::write(files.join("inline 图").join("a b.png"), b"png").unwrap();
-        let mount = MountedSnapshot {
-            item_id: "cap_space_9".to_string(),
-            files_root: files.clone(),
-            video: None,
-        };
-        let html = resolve_request(&mount, "fullfold://localhost/cap_space_9/snapshot.html")
-            .expect("含空格的库路径应解析成功");
-        assert_eq!(html.canonicalize().unwrap(), files.join("snapshot.html").canonicalize().unwrap());
-        let img = resolve_request(
-            &mount,
-            "fullfold://localhost/cap_space_9/inline%20%E5%9B%BE/a%20b.png",
-        )
-            .expect("含空格与中文的相对路径应解析成功");
-        assert!(img.is_file());
-        // 含空格也不能让 `..` 逃逸
-        assert!(resolve_request(&mount, "fullfold://localhost/cap_space_9/../secret.txt").is_none());
-    }
-
-    #[test]
-    fn maps_content_types_for_snapshot_assets() {
-        assert_eq!(
-            mime_for_path(Path::new("snapshot.html")),
-            "text/html; charset=utf-8"
-        );
-        assert_eq!(mime_for_path(Path::new("a.JPG")), "image/jpeg");
-        assert_eq!(mime_for_path(Path::new("a.png")), "image/png");
-        assert_eq!(mime_for_path(Path::new("a.webp")), "image/webp");
-        assert_eq!(mime_for_path(Path::new("a.svg")), "image/svg+xml");
-        assert_eq!(mime_for_path(Path::new("a.css")), "text/css; charset=utf-8");
-        assert_eq!(mime_for_path(Path::new("f.woff2")), "font/woff2");
-        assert_eq!(
-            mime_for_path(Path::new("blob.bin")),
-            "application/octet-stream"
-        );
-    }
-
-    #[test]
-    fn allows_only_internal_navigation() {
-        assert!(navigation_allowed(
-            "fullfold://localhost/cap_123/snapshot.html"
-        ));
-        assert!(navigation_allowed(
-            "http://fullfold.localhost/cap_123/snapshot.html"
-        ));
-        assert!(navigation_allowed("about:blank"));
-        assert!(!navigation_allowed("https://example.com/a"));
-        assert!(!navigation_allowed("mailto:a@b.com"));
-        assert_eq!(
-            external_link("https://example.com/a?b=1#c").as_deref(),
-            Some("https://example.com/a?b=1#c")
-        );
-        assert_eq!(external_link("mailto:a@b.com").as_deref(), Some("mailto:a@b.com"));
-        assert_eq!(
-            external_link("www.example.com/a?b=1").as_deref(),
-            Some("https://www.example.com/a?b=1")
-        );
-        assert!(external_link("fullfold://localhost/cap/x.html").is_none());
-        assert!(external_link("about:blank").is_none());
-        assert_eq!(
-            new_window_action("https://example.com/x"),
-            NewWindowAction::OpenExternal("https://example.com/x".to_string())
-        );
-        assert_eq!(
-            new_window_action("fullfold://localhost/cap_1/x.html"),
-            NewWindowAction::Allow
-        );
-        assert_eq!(new_window_action("javascript:void(0)"), NewWindowAction::Deny);
-    }
-
-    #[test]
-    fn parses_only_image_preview_ipc_messages() {
-        assert_eq!(
-            parse_image_preview_message(
-                r#"{"type":"image-preview","src":"fullfold://localhost/cap_123/inline/a.png"}"#
-            )
-            .as_deref(),
-            Some("fullfold://localhost/cap_123/inline/a.png")
-        );
-        assert_eq!(
-            parse_image_preview_message(
-                r#"{"src":" http://fullfold.localhost/cap_123/a.png ","type":"image-preview"}"#
-            )
-            .as_deref(),
-            Some("http://fullfold.localhost/cap_123/a.png"),
-            "字段顺序无关，地址两侧空白要裁掉"
-        );
-        assert_eq!(parse_image_preview_message(r#"{"type":"other","src":"x"}"#), None);
-        assert_eq!(parse_image_preview_message(r#"{"type":"image-preview","src":"   "}"#), None);
-        assert_eq!(parse_image_preview_message(r#"{"type":"image-preview"}"#), None);
-        assert_eq!(parse_image_preview_message("not json"), None);
-        assert_eq!(parse_image_preview_message(""), None);
-    }
-
-    #[test]
-    fn preview_gate_resolves_snapshot_images_and_blocks_animated() {
-        let (_dir, mount) = mount();
-        std::fs::write(mount.files_root.join("inline").join("anim.gif"), b"gif").unwrap();
-        std::fs::write(mount.files_root.join("inline").join("anim.webp"), b"webp").unwrap();
-        std::fs::write(mount.files_root.join("inline").join("pic.svg"), b"<svg/>").unwrap();
-        std::fs::write(mount.files_root.join("inline").join("doc.pdf"), b"%PDF").unwrap();
-
-        // 两种 scheme、query/fragment 与百分号路径都归一
-        let ok = preview_path_for(
-            &mount,
-            "http://fullfold.localhost/cap_123/inline/a%20%E5%9B%BE.png?x=1#y",
-        )
-        .expect("静态图应放行");
-        assert!(ok.is_file());
-        assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/inline/pic.svg").is_some());
-
-        // 动图扩展名（大小写不敏感）与非图片文件一律拒绝
-        assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/inline/anim.gif").is_none());
-        assert!(
-            preview_path_for(&mount, "http://fullfold.localhost/cap_123/inline/anim.WEBP").is_none()
-        );
-        assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/inline/doc.pdf").is_none());
-
-        // data:/外链/越权/其他条目：绝不解析
-        assert!(preview_path_for(&mount, "data:image/png;base64,AAAA").is_none());
-        assert!(preview_path_for(&mount, "blob:http://fullfold.localhost/deadbeef").is_none());
-        assert!(preview_path_for(&mount, "https://example.com/a.png").is_none());
-        assert!(preview_path_for(&mount, "http://127.0.0.1:8931/img/a.png").is_none());
-        assert!(preview_path_for(&mount, "fullfold://localhost/cap_123/../secret.png").is_none());
-        assert!(preview_path_for(
-            &mount,
-            "http://fullfold.localhost/other/inline/a%20%E5%9B%BE.png"
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn local_lightbox_source_gate_accepts_only_snapshot_schemes() {
-        // 两种平台形态都放行（大小写不敏感，容忍首尾空白）
-        assert!(is_local_lightbox_src(
-            "fullfold://localhost/cap_123/inline/a.png"
-        ));
-        assert!(is_local_lightbox_src(
-            "http://fullfold.localhost/cap_123/inline/a.png"
-        ));
-        assert!(is_local_lightbox_src(
-            "https://fullfold.localhost/cap_123/inline/a.png"
-        ));
-        assert!(is_local_lightbox_src(
-            "  HTTP://FULLFOLD.LOCALHOST/cap_123/a.png "
-        ));
-
-        // 远程未本地化图 / data: / blob: / 站外协议一律不归灯箱管
-        for src in [
-            "https://example.com/a.png",
-            "http://127.0.0.1:8931/img/a.png",
-            "data:image/png;base64,AAAA",
-            "blob:http://fullfold.localhost/deadbeef",
-            "file:///C:/Windows/web/a.png",
-            "//127.0.0.1/a.png",
-            // 前缀钓鱼域名绝不能放行
-            "fullfold://localhost.evil.example/cap_123/a.png",
-            "http://fullfold.localhost.evil.example/cap_123/a.png",
-            "http://evilfullfold.localhost/cap_123/a.png",
-        ] {
-            assert!(!is_local_lightbox_src(src), "不应放行：{src}");
-        }
-    }
-
-    #[test]
-    fn injected_script_gates_url_ownership_before_swallowing_clicks() {
-        // 回归网（A 线补审缺陷）：注入脚本必须内嵌与宿主同源的本地协议清单，
-        // 且在 preventDefault 之前判定归属——否则远程未本地化图被外层 <a> 包裹时
-        // 点击会被吞掉：链接打不开、灯箱也解不出路径。
-        let js = image_preview_js();
-        assert!(
-            !js.contains("__LOCAL_PREFIXES__"),
-            "占位符必须已被协议清单替换"
-        );
-        for prefix in LOCAL_SRC_PREFIXES {
-            assert!(
-                js.contains(&format!("'{prefix}'")),
-                "JS 缺少本地协议前缀：{prefix}"
-            );
-        }
-        let gate = js
-            .find("if (!isLocal(src)) { return; }")
-            .expect("JS 必须在拦截前做归属判定");
-        let prevent = js
-            .find("ev.preventDefault();")
-            .expect("JS 仍须拦截本地图点击");
-        assert!(gate < prevent, "归属判定必须位于 preventDefault 之前");
-        // 既有规则不回归：动图放行仍在拦截之前。
-        let animated = js
-            .find("(gif|webp|apng|avif)")
-            .expect("动图放行规则必须保留");
-        assert!(animated < prevent, "动图放行必须位于 preventDefault 之前");
-    }
-
-    #[test]
-    fn occlusion_matrix_hides_on_any_overlay() {
-        let base = OcclusionInput {
-            space_clips: true,
-            mode_snapshot: true,
-            has_snapshot: true,
-            is_article: true,
-            ..Default::default()
-        };
-        assert!(should_show_webview(&base));
-        // 每个遮挡开关单独打开都必须隐藏
-        let toggles: [(&str, fn(&mut OcclusionInput)); 16] = [
-            ("welcome", |i| i.welcome = true),
-            ("settings", |i| i.settings = true),
-            ("shortcuts", |i| i.shortcuts = true),
-            ("quiet_dialog", |i| i.quiet_dialog = true),
-            ("dialog", |i| i.dialog = true),
-            ("overlay", |i| i.overlay = true),
-            ("reader", |i| i.reader = true),
-            ("drag", |i| i.drag = true),
-            ("context_menu", |i| i.context_menu = true),
-            ("popup", |i| i.popup = true),
-            ("typography", |i| i.typography = true),
-            ("bottom_folder", |i| i.bottom_folder = true),
-            ("notices", |i| i.notices = true),
-            ("hover_tip", |i| i.hover_tip = true),
-            ("selection_popover", |i| i.selection_popover = true),
-            ("image_preview", |i| i.image_preview = true),
-        ];
-        for (label, set) in toggles {
-            let mut input = base.clone();
-            set(&mut input);
-            assert!(!should_show_webview(&input), "{label} 必须隐藏内嵌快照");
-        }
-        // 前置条件不满足也一律隐藏
-        for (label, set) in [
-            ("space", (|i: &mut OcclusionInput| i.space_clips = false) as fn(&mut OcclusionInput)),
-            ("mode", |i: &mut OcclusionInput| i.mode_snapshot = false),
-            ("loading", |i: &mut OcclusionInput| i.loading = true),
-            ("error", |i: &mut OcclusionInput| i.has_error = true),
-            ("no_snapshot", |i: &mut OcclusionInput| i.has_snapshot = false),
-            ("not_article", |i: &mut OcclusionInput| i.is_article = false),
-        ] {
-            let mut input = base.clone();
-            set(&mut input);
-            assert!(!should_show_webview(&input), "{label} 必须隐藏内嵌快照");
-        }
-    }
-
-    #[test]
-    fn video_mode_visibility_and_player_page() {
-        // 视频播放模式：与快照互斥，只要求「剪藏空间 + 视频条目 + 无遮挡」。
-        let mut input = OcclusionInput {
-            space_clips: true,
-            mode_video: true,
-            is_video: true,
-            ..Default::default()
-        };
-        assert!(should_show_webview(&input), "已下载视频应显示内嵌播放器");
-        input.settings = true;
-        assert!(!should_show_webview(&input), "设置遮挡时必须隐藏播放器");
-        let mut input = OcclusionInput {
-            space_clips: true,
-            mode_video: true,
-            is_video: false,
-            ..Default::default()
-        };
-        assert!(!should_show_webview(&input), "非视频条目不能进入播放模式");
-
-        // 宿主：视频帧走 __player__ 导航，不加载 snapshot.html。
-        let mut host = SnapshotHost::new();
-        let frame = SnapshotFrame {
-            mode_snapshot: false,
-            video: Some(VideoPage {
-                file: "original.mp4".to_string(),
-                poster: Some("poster.jpg".to_string()),
-                title: "示例视频".to_string(),
-            }),
-            occluded: false,
-            destroy: false,
-            item_id: "cap_v1".to_string(),
-            files_root: PathBuf::from("C:/tmp/files"),
-            origin: (0.0, 0.0),
-            size: (640.0, 360.0),
-            scale: 1.0,
-            release_focus: false,
-        };
-        let job = host.sync(&frame).create.expect("视频模式应请求创建");
-        assert!(
-            job.url.ends_with("/cap_v1/__player__"),
-            "视频必须加载播放页：{}",
-            job.url
-        );
-        // 创建在飞时不重复创建；代际仍对当前条目有效。
-        assert!(host.sync(&frame).create.is_none());
-        assert!(host.create_is_current(job.generation, "cap_v1"));
-    }
-
-    #[test]
-    fn range_parsing_covers_media_requests() {
-        assert_eq!(parse_range("bytes=0-", 100), Some((0, 99)));
-        assert_eq!(parse_range("bytes=10-19", 100), Some((10, 19)));
-        assert_eq!(parse_range("bytes=90-500", 100), Some((90, 99)));
-        assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
-        assert_eq!(parse_range("bytes=-500", 100), Some((0, 99)));
-        assert_eq!(parse_range("bytes=100-", 100), None, "起点越界视为无效");
-        assert_eq!(parse_range("bytes=5-2", 100), None);
-        assert_eq!(parse_range("bytes=-0", 100), None);
-        assert_eq!(parse_range("items=0-1", 100), None);
-        assert_eq!(parse_range("bytes=0-", 0), None);
-        assert_eq!(parse_range("bytes=0-9, 20-29", 100), Some((0, 9)), "只取单段");
-    }
-
-    #[test]
-    fn player_html_escapes_and_encodes() {
-        let html = player_html(&VideoPage {
-            file: "files or 目录/视频 1.mp4".to_string(),
-            poster: Some("封面.jpg".to_string()),
-            title: "<script>alert('x')</script>".to_string(),
-        });
-        assert!(!html.contains("<script>alert"), "标题必须转义");
-        assert!(html.contains("&lt;script&gt;"), "标题必须转义为实体");
-        assert!(
-            html.contains("files%20or%20%E7%9B%AE%E5%BD%95/%E8%A7%86%E9%A2%91%201.mp4"),
-            "视频路径必须百分号编码"
-        );
-        assert!(html.contains("poster=\"%E5%B0%81%E9%9D%A2.jpg\""));
-        assert!(html.contains("<video"), "播放页必须是原生 video 元素");
-        assert!(html.contains("controls"), "必须带系统原生控制条");
-    }
-
-    #[test]
-    fn reaps_only_after_thirty_idle_seconds() {
-        let now = Instant::now();
-        assert!(!idle_expired(now, now));
-        assert!(!idle_expired(now, now + Duration::from_secs(29)));
-        assert!(idle_expired(now, now + Duration::from_secs(30)));
-        assert!(idle_expired(now, now + Duration::from_secs(90)));
-    }
-
-    #[test]
-    fn percent_decoding_keeps_unknown_escapes() {
-        assert_eq!(percent_decode("a%20b"), "a b");
-        assert_eq!(percent_decode("a%2Fb"), "a/b");
-        assert_eq!(percent_decode("100%"), "100%");
-        assert_eq!(percent_decode("a%zzb"), "a%zzb");
-        // 末尾只剩一个十六进制字符
-        assert_eq!(percent_decode("a%2"), "a%2");
-        assert_eq!(percent_decode("%"), "%");
-    }
-
-    #[test]
-    fn percent_decoding_never_slices_multibyte_chars() {
-        // 用户真实文件名：`%` 紧跟中文，旧实现会 `[i+1..i+3]` 切在多字节字符中间 panic。
-        assert_eq!(percent_decode("增长50%图.png"), "增长50%图.png");
-        assert_eq!(percent_decode("foo%a中.jpg"), "foo%a中.jpg");
-        assert_eq!(percent_decode("%中"), "%中");
-        assert_eq!(percent_decode("100%图%20a.png"), "100%图 a.png");
-        // 合法转义与中文混排仍然正确解码
-        assert_eq!(percent_decode("%E5%9B%BE%20a"), "图 a");
-    }
-
-    fn frame_snapshot(item: &str) -> SnapshotFrame {
-        SnapshotFrame {
-            mode_snapshot: true,
-            video: None,
-            occluded: false,
-            destroy: false,
-            item_id: item.to_string(),
-            files_root: PathBuf::from("C:/tmp/files"),
-            origin: (0.0, 0.0),
-            size: (640.0, 480.0),
-            scale: 1.0,
-            release_focus: false,
-        }
-    }
-
-    #[test]
-    fn applied_state_reapplies_visibility_after_suspend() {
-        // 回归：挂起后 30 秒内切回，若 `applied` 仍记着 visible=true，
-        // 就会跳过 set_visible(true) → 永久白屏。
-        let mut applied = AppliedState::default();
-        assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (true, true, true));
-        assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (false, false, false));
-        // 真正隐藏（挂起）时先下发 false，再清空记录
-        assert_eq!(applied.plan((0, 0, 1120, 840), false, None), (false, true, false));
-        applied.reset();
-        assert_eq!(applied.visible(), None);
-        // 恢复：必须重新下发尺寸与可见性
-        assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (true, true, true));
-    }
-
-    #[test]
-    fn applied_state_rounds_player_child_and_tracks_size() {
-        let mut applied = AppliedState::default();
-        // 视频模式首帧：尺寸、可见、圆角一起下发。
-        assert_eq!(applied.plan((0, 0, 1120, 840), true, Some(18)), (true, true, true));
-        // 状态稳定：什么都不发。
-        assert_eq!(applied.plan((0, 0, 1120, 840), true, Some(18)), (false, false, false));
-        // 视频模式尺寸变化：圆角区域绑定窗口尺寸，必须随尺寸重建。
-        assert_eq!(applied.plan((0, 0, 1120, 700), true, Some(18)), (true, false, true));
-        // 切回快照模式：清除圆角区域，之后不再下发。
-        assert_eq!(applied.plan((0, 0, 1120, 700), true, None), (false, false, true));
-        assert_eq!(applied.plan((0, 0, 1120, 700), true, None), (false, false, false));
-        // 再切回视频模式：重新下发圆角。
-        assert_eq!(applied.plan((0, 0, 1120, 700), true, Some(18)), (false, false, true));
-    }
-
-    #[test]
-    fn suspend_invalidates_pending_create_and_clears_applied() {
-        let mut host = SnapshotHost::new();
-        let frame = frame_snapshot("cap_1");
-        let job = host.sync(&frame).create.expect("应请求创建");
-        // 模拟「此前已经显示过」
-        host.applied.plan((0, 0, 1120, 840), true, None);
-        assert_eq!(host.applied.visible(), Some(true));
-
-        let clean = SnapshotFrame {
-            mode_snapshot: false,
-            ..frame.clone()
-        };
-        assert!(host.sync(&clean).create.is_none());
-        // 创建被作废、状态回到 Idle，30 秒内切回可以重新创建
-        assert_eq!(host.state(), SnapshotState::Idle);
-        assert!(!host.create_is_current(job.generation, "cap_1"));
-        assert_eq!(host.applied.visible(), None, "挂起必须清空已下发状态");
-
-        let job2 = host.sync(&frame).create.expect("切回快照应重新创建");
-        assert_ne!(job2.generation, job.generation, "每次创建都要推进代际");
-        assert!(host.create_is_current(job2.generation, "cap_1"));
-        assert!(!host.create_is_current(job.generation, "cap_1"));
-        // 恢复可见：plan 必须要求重新下发 set_visible
-        let (_, set_visible, _) = host.applied.plan((0, 0, 1120, 840), true, None);
-        assert!(set_visible);
-    }
-
-    #[test]
-    fn switching_item_invalidates_inflight_create() {
-        let mut host = SnapshotHost::new();
-        let first = frame_snapshot("cap_a");
-        let job = host.sync(&first).create.expect("应请求创建");
-        // 创建还没回来就换了文章：旧创建作废，并立刻为新文章发起新的创建
-        let second = frame_snapshot("cap_b");
-        let job_b = host.sync(&second).create.expect("换文章后应为新文章创建");
-        assert_eq!(job_b.item_id, "cap_b");
-        assert_ne!(job_b.generation, job.generation);
-        assert!(!host.create_is_current(job.generation, "cap_a"));
-        assert!(!host.create_is_current(job_b.generation, "cap_a"));
-        assert!(host.create_is_current(job_b.generation, "cap_b"));
-    }
-
-    #[test]
-    fn stale_generation_is_ignored() {
-        // 旧任务晚到：不动当前状态、不记录过期错误。
-        assert_eq!(install_verdict(1, 2, Some("cap_1"), "cap_1"), InstallVerdict::Stale);
-        assert_eq!(
-            install_verdict(2, 2, Some("cap_other"), "cap_1"),
-            InstallVerdict::Abandoned
-        );
-        assert_eq!(install_verdict(2, 2, Some("cap_1"), "cap_1"), InstallVerdict::Accept);
-
-        let mut host = SnapshotHost::new();
-        let frame = frame_snapshot("cap_1");
-        let job = host.sync(&frame).create.expect("应请求创建");
-        host.destroy();
-        assert_eq!(host.state(), SnapshotState::Idle);
-        // 销毁后旧任务到达：既不能装上实例，也不能把状态改成 Failed
-        host.fail(job.generation, "旧任务失败".to_string());
-        assert_eq!(host.state(), SnapshotState::Idle);
-        assert!(!host.create_is_current(job.generation, "cap_1"));
-    }
-
-    #[test]
-    fn host_never_creates_before_measuring() {
-        let mut host = SnapshotHost::new();
-        let frame = SnapshotFrame {
-            mode_snapshot: true,
-            video: None,
-            occluded: false,
-            destroy: false,
-            item_id: "cap_1".to_string(),
-            files_root: PathBuf::from("C:/tmp/files"),
-            origin: (0.0, 0.0),
-            size: (0.0, 0.0),
-            scale: 1.0,
-            release_focus: false,
-        };
-        assert!(host.sync(&frame).create.is_none(), "0×0 不该创建 WebView");
-        assert_eq!(host.state(), SnapshotState::Idle);
-        let frame = SnapshotFrame {
-            size: (640.0, 480.0),
-            ..frame
-        };
-        let job = host.sync(&frame).create.expect("测量后应请求创建");
-        assert!(job.url.ends_with("/cap_1/snapshot.html"));
-        assert_eq!(job.item_id, "cap_1");
-        assert_eq!(host.state(), SnapshotState::Creating);
-        assert!(host.create_is_current(job.generation, "cap_1"));
-        // 创建中不重复发起
-        assert!(host.sync(&frame).create.is_none());
-        // 切回纯净阅读（destroy=false/mode=false）不会立刻销毁，留待 30s 回收
-        host.fail(job.generation, "测试用失败".to_string());
-        assert!(matches!(host.state(), SnapshotState::Failed(_)));
-        host.destroy();
-        assert_eq!(host.state(), SnapshotState::Idle);
-        assert!(host.mounted_item().is_none());
-    }
-
-    fn dummy_render_image(width: u32, height: u32) -> Arc<gpui_kit::RenderImage> {
-        let buf = image::RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 255, 255]));
-        Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(buf)]))
-    }
-
-    #[test]
-    fn hover_tip_is_suppressed_in_snapshot_mode() {
-        // 顶栏向下悬停气泡在快照模式下必须被抑制，避免鼠标移过顶栏图标时整页闪白。
-        assert!(should_render_reader_hover_tip(false, false, false));
-        assert!(!should_render_reader_hover_tip(true, false, false));
-        assert!(!should_render_reader_hover_tip(false, true, false));
-        assert!(!should_render_reader_hover_tip(false, false, true));
-    }
-
-    #[test]
-    fn freeze_lifecycle_paints_before_hiding_and_restores_on_unocclude() {
-        let mut fc = FreezeController::default();
-        let captured_size = (720.0, 540.0);
-
-        // 1) 未遮挡：保持可见，无冻结帧。
-        let s0 = fc.step(false, true, "cap_1", captured_size);
-        assert_eq!(
-            s0,
-            FreezeStep {
-                effective_visible: true,
-                start_capture: None,
-                request_next_frame: false,
-            }
-        );
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
-
-        // 2) 打开浮层（occluded=true）：先发起异步截图，暂保持 WebView 可见避免闪白。
-        let s1 = fc.step(true, true, "cap_1", captured_size);
-        let generation = s1.start_capture.expect("应发起异步截图");
-        assert!(s1.effective_visible, "抓取期间 WebView 必须保持可见");
-        assert!(!s1.request_next_frame);
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
-
-        // 等待期间重复 step 不重复抓图、仍保持可见。
-        let s1b = fc.step(true, true, "cap_1", captured_size);
-        assert!(s1b.effective_visible);
-        assert!(s1b.start_capture.is_none());
-
-        // 3) 截图回调到达：进入 ReadyToPaint，底层垫图立即可供渲染并锁定抓取时的逻辑宽高。
-        let img = dummy_render_image(4, 4);
-        let img_id = img.id;
-        assert!(fc.finish(generation, "cap_1", FreezeOutcome::Ready(img)));
-        assert!(matches!(
-            fc.backdrop(),
-            FrozenBackdrop::Image { ref image, size } if image.id == img_id && size == captured_size
-        ));
-
-        // 4) 帧 N：GPUI 本帧绘制冻结帧，仍保持 WebView 可见 1 帧并请求下一帧。
-        let s2 = fc.step(true, true, "cap_1", captured_size);
-        assert!(s2.effective_visible, "画冻结帧的同一帧先保持 WebView 可见");
-        assert!(s2.request_next_frame, "必须请求下一帧完成隐藏切换");
-        assert!(matches!(
-            fc.backdrop(),
-            FrozenBackdrop::Image { ref image, size } if image.id == img_id && size == captured_size
-        ));
-
-        // 5) 帧 N+1：即便此时窗口缩放或拖分栏，冻结帧仍锁定抓取时的 1:1 逻辑宽高防拉伸。
-        let resized = (960.0, 620.0);
-        let s3 = fc.step(true, true, "cap_1", resized);
-        assert!(!s3.effective_visible, "冻结帧落地后必须隐藏原生 WebView");
-        assert!(!s3.request_next_frame);
-        assert!(matches!(
-            fc.backdrop(),
-            FrozenBackdrop::Image { ref image, size } if image.id == img_id && size == captured_size
-        ));
-
-        // 6) 关闭浮层（occluded=false）：同一帧立刻恢复 WebView 可见并释放冻结帧纹理！
-        let s4 = fc.step(false, true, "cap_1", resized);
-        assert!(s4.effective_visible, "遮挡解除后必须立即恢复可见");
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
-        let retired = fc.drain_retired();
-        assert_eq!(retired.len(), 1, "旧冻结帧必须进入待释放队列以 drop_image");
-        assert_eq!(retired[0].id, img_id);
-        assert!(fc.drain_retired().is_empty());
-    }
-
-    #[test]
-    fn freeze_timeout_and_failure_always_hide_webview_with_fallback() {
-        for outcome_kind in ["timeout", "failed"] {
-            let mut fc = FreezeController::default();
-            let sz = (640.0, 480.0);
-            let s1 = fc.step(true, true, "cap_1", sz);
-            let generation = s1.start_capture.expect("应发起异步截图");
-            assert!(s1.effective_visible);
-
-            let outcome = if outcome_kind == "timeout" {
-                FreezeOutcome::TimedOut
-            } else {
-                FreezeOutcome::Failed("模拟失败".to_string())
-            };
-            assert!(fc.finish(generation, "cap_1", outcome));
-            assert!(matches!(fc.backdrop(), FrozenBackdrop::Fallback));
-
-            // 帧 N 先画柔和兜底提示并请求下一帧，帧 N+1 必定隐藏 WebView（绝不挡住弹窗）。
-            let s2 = fc.step(true, true, "cap_1", sz);
-            assert!(s2.request_next_frame);
-            let s3 = fc.step(true, true, "cap_1", sz);
-            assert!(!s3.effective_visible, "{outcome_kind} 后必须隐藏 WebView");
-            assert!(matches!(fc.backdrop(), FrozenBackdrop::Fallback));
-        }
-    }
-
-    #[test]
-    fn fast_unocclude_during_capture_discards_stale_callback_without_hiding() {
-        let mut fc = FreezeController::default();
-        let sz = (640.0, 480.0);
-        let s1 = fc.step(true, true, "cap_1", sz);
-        let generation = s1.start_capture.expect("应发起异步截图");
-        assert!(s1.effective_visible);
-
-        // 回调尚未到达，用户就关掉了菜单（occluded=false）。
-        let s2 = fc.step(false, true, "cap_1", sz);
-        assert!(s2.effective_visible);
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
-
-        // 晚到的回调必须被代际判定丢弃，不能隐藏 WebView，也不能留下纹理。
-        let stale_img = dummy_render_image(2, 2);
-        assert!(!fc.finish(generation, "cap_1", FreezeOutcome::Ready(stale_img)));
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
-        assert!(fc.drain_retired().is_empty());
-
-        // 再次保持未遮挡，持续可见。
-        let s3 = fc.step(false, true, "cap_1", sz);
-        assert!(s3.effective_visible);
-    }
-
-    #[test]
-    fn freeze_without_live_capture_hides_immediately_with_fallback() {
-        // 非 macOS 平台或 WebView 尚不可见时：不等待截图，立刻隐藏并提供柔和占位。
-        let mut fc = FreezeController::default();
-        let sz = (640.0, 480.0);
-        let s1 = fc.step(true, false, "cap_1", sz);
-        assert!(!s1.effective_visible);
-        assert!(s1.start_capture.is_none());
-        assert!(!s1.request_next_frame);
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::Fallback));
-
-        // 解除遮挡恢复可见。
-        let s2 = fc.step(false, false, "cap_1", sz);
-        assert!(s2.effective_visible);
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
-    }
-
-    #[test]
-    fn clearing_freeze_on_item_switch_or_destroy_retires_texture_and_invalidates_gen() {
-        let mut fc = FreezeController::default();
-        let sz = (640.0, 480.0);
-        let generation = fc.step(true, true, "cap_a", sz).start_capture.unwrap();
-        let img = dummy_render_image(4, 4);
-        assert!(fc.finish(generation, "cap_a", FreezeOutcome::Ready(img)));
-        let _ = fc.step(true, true, "cap_a", sz);
-        let _ = fc.step(true, true, "cap_a", sz);
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::Image { .. }));
-
-        // 换文章 / 切回纯净阅读 / 销毁时调用 clear()
-        fc.clear();
-        assert!(matches!(fc.backdrop(), FrozenBackdrop::None));
-        assert_eq!(fc.drain_retired().len(), 1);
-
-        // 旧文章回调不会污染新状态
-        let late = dummy_render_image(4, 4);
-        assert!(!fc.finish(generation, "cap_a", FreezeOutcome::Ready(late)));
-    }
 
     #[cfg(target_os = "macos")]
     #[test]

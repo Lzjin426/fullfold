@@ -12,7 +12,8 @@
 //! `target_family = "wasm"` 下替换为内存实现或安全空桩，界面代码两侧一致。
 
 mod api;
-mod bg;
+#[doc(hidden)]
+pub mod bg;
 mod boot_perf;
 mod clipboard;
 #[cfg(feature = "devtools")]
@@ -32,13 +33,16 @@ mod native_glass;
 mod overlay_pos;
 mod palette;
 mod pick;
-mod quiet_cli;
+mod platform;
+#[doc(hidden)]
+pub mod quiet_cli;
 mod quicklook_blur;
 mod quicklook_glass;
 mod reader_frames;
 mod reader_images;
 mod settings;
-mod snapshot_webview;
+#[doc(hidden)]
+pub mod snapshot_webview;
 mod update;
 mod update_install;
 mod ui;

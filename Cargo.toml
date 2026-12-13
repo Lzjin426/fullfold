@@ -21,6 +21,15 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# 快速日常开发档（参照 Quiet.md）：本仓轻度优化 + 依赖全优化，开增量编译提速。
+[profile.quick]
+inherits = "dev"
+opt-level = 1
+incremental = true
+
+[profile.quick.package."*"]
+opt-level = 3
+
 # 正式分发用的瘦身编译档：全程序 LTO + 单编译单元 + 剥离符号表，产物体积明显小于 release。
 # 日常 dev 与普通 release 保持原样（编译快），只有打包/发版走 dist（scripts/package_release.sh、
 # .github/workflows/release.yml 统一用 `cargo build --profile dist`，产物在 target/dist，

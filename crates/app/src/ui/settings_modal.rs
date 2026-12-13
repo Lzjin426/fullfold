@@ -94,18 +94,7 @@ pub(crate) fn settings_seg_phases(
 }
 
 fn reveal_in_file_manager(path: &Path) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
+    let _ = crate::platform::shell::open_path(path);
 }
 
 fn find_extension_dist_dir() -> Option<PathBuf> {

@@ -4,7 +4,8 @@
     "fullfold-app",
     "fullfold-bridge",
     "fullfold-cli",
-    "fullfold-core"
+    "fullfold-core",
+    "fullfold-web"
   ],
   "installer": "packaging/windows/fullfold.iss",
   "release_workflow": ".github/workflows/release.yml",
