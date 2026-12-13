@@ -1635,7 +1635,14 @@ impl AppView {
                     clip.hl_sync_pending = false;
                 }
                 this.sync_clip_highlights(cx);
-                // 解析就绪后补一次搜索定位（打开时正文文本还没出现）。
+            }
+            // 搜索定位：解析就绪后的任意订阅事件都重试一次；文本未就绪时自留，
+            // 消费成功后 pending_find 清空，后续事件零开销。
+            if this
+                .clip_reader
+                .as_ref()
+                .is_some_and(|c| c.pending_find.is_some())
+            {
                 this.reveal_clip_find(cx);
             }
             cx.notify();
