@@ -5,19 +5,69 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="description" content="Fullfold 在线演示：本地优先的网页剪藏与素材图库。演示数据仅存在于内存，刷新即重置。" />
   <title>Fullfold 在线演示</title>
+  <script>
+    // 样式生效前先定深浅主题，避免载入页闪白或闪黑。
+    // ?theme=dark / ?theme=light 优先，其次跟随系统；?embed=1 供官网首屏内嵌。
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var theme = params.get('theme');
+      var dark = theme === 'dark' ||
+        (theme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      if (dark) document.documentElement.dataset.theme = 'dark';
+      if (params.get('embed') === '1') document.documentElement.dataset.embed = '1';
+    })();
+  </script>
   <style>
-    :root { color-scheme: light; }
+    :root {
+      color-scheme: light;
+      --bg: #f3f3f5;
+      --ink: #1d1d1f;
+      --muted: #707078;
+      --accent: #2f7cf6;
+      --error-bg: #fff2f2;
+      --error-ink: #b42328;
+      --error-border: rgba(180, 35, 40, 0.12);
+      --mark-shadow: rgba(47, 124, 246, 0.26);
+      --loader-backdrop:
+        radial-gradient(1200px 700px at 28% 18%, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0) 62%),
+        linear-gradient(155deg, #fbfdff 0%, #eef3fa 55%, #e2eaf5 100%);
+      --badge-bg: rgba(255, 255, 255, 0.72);
+      --badge-ink: #4e4e55;
+      --badge-border: rgba(0, 0, 0, 0.06);
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #141416;
+      --ink: #f5f5f7;
+      --muted: #8a8a92;
+      --accent: #409cff;
+      --error-bg: #2a1719;
+      --error-ink: #ff8a8e;
+      --error-border: rgba(255, 138, 142, 0.18);
+      --mark-shadow: rgba(64, 156, 255, 0.30);
+      --loader-backdrop:
+        radial-gradient(1200px 700px at 28% 18%, rgba(96, 128, 176, 0.20), rgba(0, 0, 0, 0) 62%),
+        linear-gradient(155deg, #1d2026 0%, #14161a 55%, #0e1013 100%);
+      --badge-bg: rgba(36, 39, 45, 0.72);
+      --badge-ink: #c9c9cf;
+      --badge-border: rgba(255, 255, 255, 0.08);
+    }
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #eee9e2;
+      background: var(--bg);
       font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     }
+    /* 嵌入官网首屏时页面本身保持透明，画布之外的圆角与缝隙不露底色。 */
+    html[data-embed="1"],
+    html[data-embed="1"] body {
+      background: transparent;
+    }
     body { position: relative; }
-    body > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    body > canvas { position: absolute; inset: 0; width: 100%; height: 100%; background: transparent; }
     #fullfold-loader {
       position: absolute;
       inset: 0;
@@ -26,30 +76,38 @@
       align-items: center;
       justify-content: center;
       gap: 14px;
-      background:
-        radial-gradient(1200px 700px at 30% 20%, rgba(255, 255, 255, 0.85), rgba(0, 0, 0, 0) 60%),
-        linear-gradient(160deg, #f4efe7 0%, #e7e0d6 55%, #ddd5c8 100%);
-      color: #4a443c;
+      background: var(--loader-backdrop);
+      color: var(--ink);
       transition: opacity 0.45s ease;
       z-index: 10;
     }
     #fullfold-loader.hidden { opacity: 0; pointer-events: none; }
     #fullfold-loader .mark {
-      width: 46px;
-      height: 46px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, #c96f4a, #8f3d2e);
-      box-shadow: 0 12px 30px rgba(143, 61, 46, 0.28);
+      position: relative;
+      width: 48px;
+      height: 48px;
+      border-radius: 13px;
+      background: linear-gradient(145deg, #8ec2ff 0%, #3f8df7 55%, #1f66e0 100%);
+      box-shadow: 0 12px 30px var(--mark-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.55);
       animation: breathe 1.6s ease-in-out infinite;
     }
+    #fullfold-loader .mark::after {
+      content: "";
+      position: absolute;
+      inset: 10px;
+      border-radius: 7px;
+      background: linear-gradient(160deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.38));
+      clip-path: polygon(0 0, 100% 0, 100% 56%, 56% 56%, 56% 100%, 0 100%);
+    }
     #fullfold-loader .title { font-size: 17px; font-weight: 600; letter-spacing: 0.02em; }
-    #fullfold-loader .hint { font-size: 12.5px; color: #8a8074; }
+    #fullfold-loader .hint { font-size: 12.5px; color: var(--muted); }
     #fullfold-loader .error {
       max-width: 520px;
       padding: 14px 18px;
       border-radius: 12px;
-      background: #fff4f0;
-      color: #8f2f22;
+      background: var(--error-bg);
+      border: 1px solid var(--error-border);
+      color: var(--error-ink);
       font-size: 13px;
       line-height: 1.6;
       white-space: pre-wrap;
@@ -66,13 +124,17 @@
       z-index: 5;
       padding: 5px 10px;
       border-radius: 999px;
-      background: rgba(30, 27, 23, 0.55);
-      color: rgba(255, 255, 255, 0.86);
+      background: var(--badge-bg);
+      border: 1px solid var(--badge-border);
+      color: var(--badge-ink);
       font-size: 11px;
       letter-spacing: 0.03em;
       pointer-events: none;
-      backdrop-filter: blur(6px);
+      backdrop-filter: blur(10px) saturate(1.25);
+      -webkit-backdrop-filter: blur(10px) saturate(1.25);
     }
+    /* ?embed=1：隐藏浮标，避免遮挡检查器底部的尺寸/大小文字。 */
+    html[data-embed="1"] #fullfold-badge { display: none; }
   </style>
 </head>
 <body>
@@ -93,12 +155,19 @@
         '\n\n请确认通过 HTTP 服务访问本页面（直接打开 index.html 无法加载 WebAssembly）。';
     }
 
+    // 首帧画布内容就绪后告知宿主页面（官网首屏据此结束自己的骨架/入场动画）。
+    function notifyParentReady() {
+      document.documentElement.dataset.fullfoldReady = '1';
+      window.parent.postMessage({ type: 'fullfold-demo-ready' }, '*');
+    }
+
     try {
       const { default: init } = await import('./pkg/fullfold_web.js');
       await init({ module_or_path: './pkg/fullfold_web_bg.wasm' });
       // 等第一帧画布内容出现后再淡出占位层。
       requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
         loader.classList.add('hidden');
+        notifyParentReady();
       }, 350)));
     } catch (error) {
       console.error(error);

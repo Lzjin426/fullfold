@@ -6382,9 +6382,15 @@ impl Render for AppView {
         self.native_glass
             .sync(glass_w, self.palette.is_dark, is_fullscreen, window);
         self.sync_quicklook_glass(window);
+        // 网页演示版在窗口背后铺一层柔和天光，透过半透明侧栏形成玻璃层次；
+        // 桌面端继续走系统原生毛玻璃 / 实色回退。
+        #[cfg(target_family = "wasm")]
+        let root_bg = crate::palette::web_glass_backdrop(&self.palette);
+        #[cfg(not(target_family = "wasm"))]
+        let root_bg = crate::palette::glass_window(&self.palette, is_fullscreen);
         let mut root = h_flex()
             .size_full()
-            .bg(crate::palette::glass_window(&self.palette, is_fullscreen))
+            .bg(root_bg)
             .text_color(self.palette.text)
             .text_size(px(13.))
             .track_focus(&focus)

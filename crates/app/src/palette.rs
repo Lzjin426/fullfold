@@ -214,6 +214,89 @@ pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
     }
 }
 
+/// 网页演示版（wasm）窗口背后的「柔和天光」底：侧栏玻璃面叠在它上面，
+/// 冷白蓝天光 / 深炭冷光透过半透明侧栏形成接近液态玻璃的层次。
+#[cfg(target_family = "wasm")]
+pub fn web_glass_backdrop(p: &Palette) -> gpui_kit::Background {
+    if p.is_dark {
+        gpui_kit::linear_gradient(
+            150.0,
+            gpui_kit::linear_color_stop(c(0x262B34), 0.0),
+            gpui_kit::linear_color_stop(c(0x08090C), 1.0),
+        )
+    } else {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(c(0xF4F9FF), 0.0),
+            gpui_kit::linear_color_stop(c(0xC2D8F1), 1.0),
+        )
+    }
+}
+
+/// 网页演示版侧栏的玻璃雾面色（半透明）：浅色冷白雾、深色深炭雾。
+#[cfg(target_family = "wasm")]
+pub fn web_glass_panel(p: &Palette) -> Hsla {
+    if p.is_dark {
+        with_alpha(0x20242B, 0.52)
+    } else {
+        with_alpha(0xF4F9FF, 0.44)
+    }
+}
+
+/// 网页演示版侧栏左上角的冷色天光折射（斜向淡出）。
+#[cfg(target_family = "wasm")]
+pub fn web_glass_glow(p: &Palette) -> gpui_kit::Background {
+    if p.is_dark {
+        gpui_kit::linear_gradient(
+            135.0,
+            gpui_kit::linear_color_stop(with_alpha(0x7EA4E8, 0.16), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0x7EA4E8, 0.0), 1.0),
+        )
+    } else {
+        gpui_kit::linear_gradient(
+            135.0,
+            gpui_kit::linear_color_stop(with_alpha(0xB8D6FF, 0.28), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xB8D6FF, 0.0), 1.0),
+        )
+    }
+}
+
+/// 网页演示版侧栏右缘的玻璃内高光：贴着分割线的一线亮边。
+#[cfg(target_family = "wasm")]
+pub fn web_glass_rim(p: &Palette) -> gpui_kit::Background {
+    if p.is_dark {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.12), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
+        )
+    } else {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.70), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
+        )
+    }
+}
+
+/// 网页演示版侧栏顶部的玻璃高光（自上而下淡出），模拟弯折面的反光。
+#[cfg(target_family = "wasm")]
+pub fn web_glass_sheen(p: &Palette) -> gpui_kit::Background {
+    if p.is_dark {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.10), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
+        )
+    } else {
+        gpui_kit::linear_gradient(
+            180.0,
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.32), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
+        )
+    }
+}
+
 /// Windows 11 22H2+ Acrylic 侧栏薄雾色。
 ///
 /// 纯函数、不依赖平台与全局开关，便于在任意 CI 平台锁定 Quiet.md 的取值：
@@ -280,6 +363,16 @@ pub fn sidebar_active(p: &Palette, fullscreen: bool) -> Hsla {
 /// 侧栏内轻质胶囊（顶部 +/- 按钮与空间切换滑块）：
 /// 在液态玻璃侧栏上降低白色不透明度，避免出现刺眼的纯白补丁。
 pub fn sidebar_pill(p: &Palette, fullscreen: bool) -> Hsla {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = fullscreen;
+        if p.is_dark {
+            with_alpha(0xFFFFFF, 0.12)
+        } else {
+            with_alpha(0xFFFFFF, 0.46)
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
     if glass_enabled() && !fullscreen {
         if p.is_dark {
             with_alpha(0xFFFFFF, 0.14)

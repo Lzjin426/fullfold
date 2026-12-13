@@ -197,22 +197,33 @@ fn reserved_target_card(
 
 impl AppView {
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        self.popup = None;
-        let entering_ext = tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);
-        if tab == SettingsTab::Connections && self.settings_tab != Some(SettingsTab::Connections) {
-            // 每次切入连接页只探测一次 CLI，不在渲染循环里扫 PATH。
-            self.quiet_bin_cache = None;
-            self.cli_bin_cache = None;
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (tab, cx);
+            self.show_notice("在线试玩暂不开放设置，下载桌面端体验完整功能".to_string());
         }
-        if entering_ext {
-            if let Some(handle) = &self.bridge {
-                handle.refresh_pair_code();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.context_menu = None;
+            self.popup = None;
+            let entering_ext =
+                tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);
+            if tab == SettingsTab::Connections
+                && self.settings_tab != Some(SettingsTab::Connections)
+            {
+                // 每次切入连接页只探测一次 CLI，不在渲染循环里扫 PATH。
+                self.quiet_bin_cache = None;
+                self.cli_bin_cache = None;
             }
-            self.pair_conn_at = None;
+            if entering_ext {
+                if let Some(handle) = &self.bridge {
+                    handle.refresh_pair_code();
+                }
+                self.pair_conn_at = None;
+            }
+            self.settings_tab = Some(tab);
+            cx.notify();
         }
-        self.settings_tab = Some(tab);
-        cx.notify();
     }
 
     pub fn close_settings(&mut self) {

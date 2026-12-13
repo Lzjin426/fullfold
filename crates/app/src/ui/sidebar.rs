@@ -107,11 +107,16 @@ impl AppView {
         let width = self.sidebar_spring.value.clamp(0.0, 400.0);
         let fullscreen = window.is_fullscreen();
 
-        let outer = v_flex()
+        #[cfg(target_family = "wasm")]
+        let outer_bg = crate::palette::web_glass_panel(&p);
+        #[cfg(not(target_family = "wasm"))]
+        let outer_bg = crate::palette::glass_panel(&p, fullscreen);
+        let mut outer = v_flex()
+            .relative()
             .w(px(width))
             .h_full()
             .flex_shrink_0()
-            .bg(crate::palette::glass_panel(&p, fullscreen))
+            .bg(outer_bg)
             .when(!(crate::native_glass::supported() && !fullscreen), |d| {
                 d.border_t_1()
                     .border_color(crate::palette::glass_highlight(&p))
@@ -1070,6 +1075,39 @@ impl AppView {
                             ),
                     ),
             );
+        }
+
+        // 玻璃叠层：左上冷光折射 + 顶部反光 + 右缘内高光；只做视觉叠加，不拦截交互。
+        #[cfg(target_family = "wasm")]
+        {
+            outer = outer
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(460.))
+                        .bg(crate::palette::web_glass_glow(&p)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(240.))
+                        .bg(crate::palette::web_glass_sheen(&p)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right(px(1.))
+                        .w(px(1.))
+                        .h(px(260.))
+                        .bg(crate::palette::web_glass_rim(&p)),
+                );
         }
 
         outer.child(inner)

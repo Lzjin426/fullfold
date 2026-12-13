@@ -7,7 +7,8 @@
 //   {"shot":"01-gallery"}                     截图
 //   {"click":[x,y]}                           在画布上点击（CSS 像素）
 //   {"wait":1500}                             等待毫秒
-//   {"key":"Escape"}                          发送按键
+//   {"key":"Escape"}                          发送按键（可用 code/modifiers）
+//   {"resize":[1100,700]}                     调整视口，模拟官网拖拽 iframe 尺寸
 //   {"eval":"document.title"}                 求值并打印
 //   {"reload":"<url>"}                        重新导航
 //
@@ -163,19 +164,27 @@ async function main() {
       });
       await sleep(step.after || 400);
     }
+    if (step.resize) {
+      const [width, height] = step.resize;
+      await send(ws, "Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await sleep(step.after || 700);
+    }
     if (step.key) {
-      await send(ws, "Input.dispatchKeyEvent", {
-        type: "keyDown",
+      const keyCode =
+        { Escape: 27, ",": 188 }[step.key] ?? 0;
+      const params = {
         key: step.key,
-        code: step.key,
-        windowsVirtualKeyCode: step.key === "Escape" ? 27 : 0,
-      });
-      await send(ws, "Input.dispatchKeyEvent", {
-        type: "keyUp",
-        key: step.key,
-        code: step.key,
-        windowsVirtualKeyCode: step.key === "Escape" ? 27 : 0,
-      });
+        code: step.code || step.key,
+        windowsVirtualKeyCode: keyCode,
+        modifiers: step.modifiers || 0,
+      };
+      await send(ws, "Input.dispatchKeyEvent", { type: "keyDown", ...params });
+      await send(ws, "Input.dispatchKeyEvent", { type: "keyUp", ...params });
       await sleep(step.after || 300);
     }
     if (step.eval) {
