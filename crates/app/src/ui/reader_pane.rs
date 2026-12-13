@@ -240,6 +240,8 @@ pub(crate) struct ClipReaderState {
     pub dir: Option<PathBuf>,
     pub snapshot: Option<PathBuf>,
     pub markdown: Option<String>,
+    /// 视频条目的可播放状态（非视频恒为 `None`）。
+    pub video: Option<crate::bg::ReaderVideoState>,
     pub error: Option<String>,
     pub loading: bool,
     pub tv_state: Option<Entity<TextViewState>>,
@@ -303,6 +305,56 @@ impl ClipReaderState {
     }
 }
 
+/// 视频时长：`m:ss`，超过一小时用 `h:mm:ss`。
+fn duration_label(ms: u64) -> String {
+    let total = ms / 1000;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// 视频平台展示名：已知平台给中文名，其余按来源站点。
+fn video_platform_label(item: &Item) -> Option<String> {
+    let platform = item
+        .source_url
+        .as_deref()
+        .and_then(fullfold_core::video::detect_platform);
+    match platform.as_deref() {
+        Some("x") => Some("X".to_string()),
+        Some("weibo") => Some("微博".to_string()),
+        Some("xiaohongshu") => Some("小红书".to_string()),
+        _ => item
+            .source_url
+            .as_deref()
+            .and_then(|url| site_name(Some(url))),
+    }
+}
+
+/// 播放区中央的半透明提示（加载 / 下载中 / 降级说明）。
+fn video_scrim_text(p: &crate::palette::Palette, text: &str, strong: bool) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(20.))
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(hsla(0., 0., 0., if strong { 0.62 } else { 0.5 }))
+                .text_size(px(12.5))
+                .line_height(relative(1.4))
+                .text_color(hsla(0., 0., 1., 0.94))
+                .child(text.to_string()),
+        )
+}
+
 /// 划词高亮与批注的轻量撤销/重做栈。
 ///
 /// 以整组 `Vec<Highlight>` 快照入栈：添加、改色、修改批注、删除都可整体回退，
@@ -360,6 +412,7 @@ impl ClipReaderState {
             dir: None,
             snapshot: None,
             markdown: None,
+            video: None,
             error: None,
             loading: true,
             tv_state: None,
@@ -1122,6 +1175,8 @@ impl AppView {
         clip.dir = dir;
         clip.snapshot = snapshot;
         clip.markdown = markdown;
+        // 视频状态由调用方在提交后补写；文章与图片条目必须清空，避免沿用上一条目。
+        clip.video = None;
         clip.image_overrides = image_overrides;
         clip.tv_extensions = None;
         clip.ext_width = None;
@@ -1151,6 +1206,7 @@ impl AppView {
         clip.dir = None;
         clip.snapshot = None;
         clip.markdown = None;
+        clip.video = None;
         clip.image_overrides.clear();
         clip.tv_extensions = None;
         clip.ext_width = None;
@@ -1170,6 +1226,7 @@ impl AppView {
         dir: Option<PathBuf>,
         markdown: Option<std::result::Result<String, String>>,
         snapshot: Option<PathBuf>,
+        video: Option<crate::bg::ReaderVideoState>,
         cx: &mut Context<Self>,
     ) {
         if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
@@ -1193,7 +1250,13 @@ impl AppView {
         }
 
         if item.kind != ItemKind::Article {
-            if self.commit_reader_article(id, item, dir, snapshot, None, HashMap::new(), None) {
+            if self.commit_reader_article(id.clone(), item, dir, snapshot, None, HashMap::new(), None) {
+                // 视频条目：提交后补上可播放状态（文章路径恒为 None）。
+                if let Some(clip) = self.clip_reader.as_mut()
+                    && clip.id == id
+                {
+                    clip.video = video;
+                }
                 cx.notify();
             }
             return;
@@ -2761,16 +2824,28 @@ impl AppView {
                 .as_ref()
                 .map(|c| c.view_mode == ReaderViewMode::Snapshot)
                 .unwrap_or(false);
+        // 视频播放模式下原生播放器盖住正文区：顶栏气泡同样必须抑制。
+        let video_mode = item_opt
+            .as_ref()
+            .map(|item| {
+                item.kind == ItemKind::Video
+                    && self
+                        .clip_reader
+                        .as_ref()
+                        .and_then(|c| c.video.as_ref())
+                        .is_some_and(|video| video.ready)
+            })
+            .unwrap_or(false);
 
         // 抽屉布局模式先于正文几何定稿：并排仅在正文不破可读下限时成立（带滞回）。
         self.resolve_anno_drawer_mode(is_article && anno_open, snapshot_mode);
 
         // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
-        // 网页快照模式下抑制向下伸入快照区的气泡，避免鼠标移过顶栏按钮触发整页闪白。
+        // 网页快照 / 视频播放模式下抑制向下伸入内容区的气泡，避免鼠标移过顶栏按钮触发闪烁。
         let tip_base = 14.0 + controls_avoid;
         let mut hover_tip: Option<(String, f32, bool)> = None;
         if crate::snapshot_webview::should_render_reader_hover_tip(
-            snapshot_mode,
+            snapshot_mode || video_mode,
             typo_open,
             self.popup.is_some(),
         ) {
@@ -2848,6 +2923,8 @@ impl AppView {
                 } else {
                     self.render_article_body(&item, window, cx).into_any_element()
                 }
+            } else if item.kind == ItemKind::Video {
+                self.render_video_body(&item, window, cx).into_any_element()
             } else {
                 self.render_clipped_image_body(&item, cx)
             }
@@ -4211,6 +4288,457 @@ impl AppView {
         )
     }
 
+    /// 视频条目的阅读区：已下载走内嵌播放器（Windows WebView2），未下载显示封面与下载四态。
+    fn render_video_body(
+        &mut self,
+        item: &Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let id = item.id.clone();
+        let ready_state = self.clip_reader.as_ref().and_then(|c| c.video.clone());
+        let ready = ready_state.as_ref().is_some_and(|video| video.ready);
+        let ready_file = ready_state.as_ref().and_then(|video| video.file.clone());
+        // 拷出渲染所需的全部下载态，避免与后续 `&mut self` 取缩略图冲突。
+        let dl_state = self
+            .video_dl
+            .get(&id)
+            .map(|dl| (dl.percent(), dl.phase, dl.cancelling, dl.downloaded, dl.total));
+        let fail = self.video_dl_fail.get(&id).cloned();
+        let platform = video_platform_label(item);
+        let is_xhs = item
+            .source_url
+            .as_deref()
+            .and_then(fullfold_core::video::detect_platform)
+            .as_deref()
+            == Some("xiaohongshu");
+        let has_session = self.bridge.as_ref().is_some_and(|bridge| bridge.has_video_session());
+        let source_url = item.source_url.clone();
+        let thumb = self.thumb_for(&id, 1024);
+
+        // 播放区高度跟随阅读栏宽度（16:9），窗口再大也不铺满整页。
+        let pane_w = crate::overlay_pos::pane_width(
+            self.viewport_w,
+            if self.clip_focus_mode {
+                0.0
+            } else {
+                self.sidebar_spring.value.max(0.0)
+            },
+            if self.clip_focus_mode {
+                0.0
+            } else {
+                self.content_w
+            },
+            if self.inspector_state.collapsed() {
+                0.0
+            } else {
+                self.inspector_spring.value.max(0.0)
+            },
+        );
+        let player_h = ((pane_w - 56.0).min(880.0) * 9.0 / 16.0).clamp(200.0, 500.0);
+
+        let mut col = v_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .p(px(28.))
+            .gap(px(14.))
+            .items_center()
+            .overflow_y_scrollbar();
+
+        // 标题 + 来源 + 元信息
+        let mut head = v_flex()
+            .w_full()
+            .max_w(px(900.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(item.title.clone()),
+            );
+        let mut meta_parts: Vec<String> = Vec::new();
+        if let Some(platform) = platform.clone() {
+            meta_parts.push(platform);
+        }
+        if item.duration_ms > 0 {
+            meta_parts.push(duration_label(item.duration_ms));
+        }
+        if ready && item.width > 0 && item.height > 0 {
+            meta_parts.push(format!("{}×{}", item.width, item.height));
+        }
+        if ready && item.bytes > 0 {
+            meta_parts.push(crate::video_intake::bytes_label(item.bytes));
+        } else if !ready {
+            meta_parts.push(match item.expected_bytes {
+                Some(bytes) => format!("预计 {}", crate::video_intake::bytes_label(bytes)),
+                None => "大小未知".to_string(),
+            });
+        }
+        if !meta_parts.is_empty() {
+            head = head.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(p.text_tertiary)
+                    .child(meta_parts.join(" · ")),
+            );
+        }
+        if let Some(url) = source_url {
+            let site = site_name(Some(&url)).unwrap_or_else(|| url.clone());
+            head = head.child(
+                h_flex()
+                    .id("rp:video-origin")
+                    .gap(px(5.))
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .text_color(p.accent)
+                    .child(site)
+                    .child(icon_el(IconName::ExternalLink, 11., p.accent))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.bg.send(Job::OpenUrl(url.clone()));
+                        cx.notify();
+                    })),
+            );
+        }
+        col = col.child(head);
+
+        // ---------- 播放区 ----------
+        let mut player = div()
+            .id("rp:video-player")
+            .w_full()
+            .max_w(px(900.))
+            .h(px(player_h))
+            .relative()
+            .rounded(px(12.))
+            .bg(hsla(0., 0., 0.03, 1.))
+            .border_1()
+            .border_color(p.card_border)
+            .overflow_hidden();
+
+        // 封面帧垫底：播放器创建/遮挡/未下载时都靠它保持画面稳定。
+        if let Some(path) = thumb.clone() {
+            player = player.child(
+                img(path)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            );
+        } else {
+            player = player.child(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_el(IconName::Video, 30., hsla(0., 0., 1., 0.45))),
+            );
+        }
+
+        if ready && crate::snapshot_webview::video_webview_supported() {
+            // 原生播放器子窗口覆盖在 canvas 探针上；GPUI 只负责量尺寸。
+            let sink = self.snapshot_webview.viewport_sink();
+            let scale = window.scale_factor();
+            let probe_sink = sink.clone();
+            let probe = canvas(
+                move |bounds, window, _cx| {
+                    let next = (
+                        bounds.origin.x.as_f32(),
+                        bounds.origin.y.as_f32(),
+                        bounds.size.width.as_f32(),
+                        bounds.size.height.as_f32(),
+                        scale,
+                    );
+                    if probe_sink.get() != next {
+                        probe_sink.set(next);
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .size_full();
+            player = player.child(probe);
+            match self.snapshot_webview.state() {
+                crate::snapshot_webview::SnapshotState::Ready => {}
+                crate::snapshot_webview::SnapshotState::Creating => {
+                    player = player.child(video_scrim_text(&p, "正在准备播放器…", false));
+                }
+                crate::snapshot_webview::SnapshotState::Failed(message) => {
+                    player = player.child(video_scrim_text(
+                        &p,
+                        &format!("无法内嵌播放：{message}"),
+                        true,
+                    ));
+                }
+                crate::snapshot_webview::SnapshotState::Idle => {
+                    player = player.child(video_scrim_text(&p, "准备播放器…", false));
+                }
+            }
+        } else if ready {
+            // macOS：AVPlayer 宿主桩，先用系统播放器兜底（未验证，交付标注）。
+            player = player.child(video_scrim_text(
+                &p,
+                "macOS 内置播放暂未开放，可用系统播放器打开",
+                false,
+            ));
+        } else if let Some((percent, phase, cancelling, downloaded, total)) = dl_state {
+            let text = if cancelling {
+                "正在取消…".to_string()
+            } else if phase == "remux" {
+                "封装转码中…".to_string()
+            } else {
+                match percent {
+                    Some(percent) => format!(
+                        "{percent}% · {} / {}",
+                        crate::video_intake::bytes_label(downloaded),
+                        total
+                            .map(crate::video_intake::bytes_label)
+                            .unwrap_or_else(|| "未知大小".to_string())
+                    ),
+                    None => format!(
+                        "下载中 · {}",
+                        crate::video_intake::bytes_label(downloaded)
+                    ),
+                }
+            };
+            player = player.child(video_scrim_text(&p, &text, false));
+        } else {
+            // 未下载：封面中央给唯一主操作，状态条里不再重复。
+            let hover = self.hover_value("video:dl-main");
+            let main_id = id.clone();
+            let main_tip = match item.expected_bytes {
+                Some(bytes) => format!(
+                    "下载视频（预计 {}）· 点击开始",
+                    crate::video_intake::bytes_label(bytes)
+                ),
+                None => "下载视频（大小未知）· 点击开始".to_string(),
+            };
+            player = player.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        text_button(&p, "video:dl-main", TextButtonKind::Primary, hover)
+                            .h(px(34.))
+                            .px(px(16.))
+                            .text_size(px(13.))
+                            .cursor_pointer()
+                            .tooltip(tip_bubble(main_tip, p))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("video:dl-main", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.start_video_download(main_id.clone(), cx);
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .child(icon_el(IconName::Download, 13., hsla(0., 0., 1., 0.95)))
+                                    .child("下载视频"),
+                            ),
+                    ),
+            );
+        }
+        col = col.child(player);
+
+        // ---------- 状态条：左状态文本，右动作 ----------
+        let status_text = if let Some((percent, phase, cancelling, downloaded, total)) = dl_state {
+            if cancelling {
+                "正在取消下载…".to_string()
+            } else if phase == "remux" {
+                "下载完成，正在封装转码…".to_string()
+            } else {
+                match percent {
+                    Some(percent) => format!(
+                        "下载中 {percent}% · {}{}",
+                        crate::video_intake::bytes_label(downloaded),
+                        total
+                            .map(|total| format!(
+                                " / {}",
+                                crate::video_intake::bytes_label(total)
+                            ))
+                            .unwrap_or_default()
+                    ),
+                    None => format!(
+                        "下载中 · {}",
+                        crate::video_intake::bytes_label(downloaded)
+                    ),
+                }
+            }
+        } else if ready {
+            "已下载，可离线播放".to_string()
+        } else if fail.is_some() {
+            "下载失败".to_string()
+        } else {
+            "尚未下载 · 下载后可在本机离线观看".to_string()
+        };
+        let mut actions = h_flex().gap(px(6.)).items_center();
+        if let Some((_, _, cancelling, ..)) = dl_state {
+            if !cancelling {
+                let cancel_id = id.clone();
+                let hover = self.hover_value("video:cancel");
+                actions = actions.child(
+                    text_button(&p, "video:cancel", TextButtonKind::Secondary, hover)
+                        .h(px(28.))
+                        .px(px(11.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .tooltip(tip_bubble("取消当前下载", p))
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("video:cancel", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.cancel_video_download(&cancel_id, cx);
+                        }))
+                        .child("取消下载"),
+                );
+            }
+        } else if let Some(_reason) = &fail {
+            let hover = self.hover_value("video:retry");
+            let retry_id = id.clone();
+            actions = actions.child(
+                text_button(&p, "video:retry", TextButtonKind::Primary, hover)
+                    .h(px(28.))
+                    .px(px(11.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .tooltip(tip_bubble("重新下载（上次失败）", p))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("video:retry", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.start_video_download(retry_id.clone(), cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .gap(px(5.))
+                            .items_center()
+                            .child(icon_el(IconName::RefreshCw, 12., hsla(0., 0., 1., 0.95)))
+                            .child("重试"),
+                    ),
+            );
+        }
+        if ready {
+            if let Some(file) = ready_file {
+                let hover = self.hover_value("video:system");
+                actions = actions.child(
+                    text_button(&p, "video:system", TextButtonKind::Secondary, hover)
+                        .h(px(28.))
+                        .px(px(11.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .tooltip(tip_bubble("用系统播放器打开", p))
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("video:system", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::OpenPath(file.clone()));
+                            cx.notify();
+                        }))
+                        .child("用系统播放器打开"),
+                );
+            }
+        }
+        col = col.child(
+            h_flex()
+                .w_full()
+                .max_w(px(900.))
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(12.))
+                        .text_color(p.text_secondary)
+                        .child(status_text),
+                )
+                .child(actions),
+        );
+
+        // 失败原因留在原处（重要错误不用会消失的提示）。
+        if let Some(reason) = &fail {
+            col = col.child(
+                div()
+                    .w_full()
+                    .max_w(px(900.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(alpha_mul(p.danger, if p.is_dark { 0.14 } else { 0.08 }))
+                    .text_size(px(12.))
+                    .line_height(relative(1.5))
+                    .text_color(p.danger)
+                    .child(reason.clone()),
+            );
+        }
+
+        // 小红书登录态说明：只在未下载且确有需要时出现，已就绪则给绿色状态。
+        if is_xhs && !ready {
+            col = col.child(
+                h_flex()
+                    .w_full()
+                    .max_w(px(900.))
+                    .gap(px(7.))
+                    .items_start()
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .w(px(7.))
+                            .h(px(7.))
+                            .flex_shrink_0()
+                            .rounded(px(4.))
+                            .bg(if has_session {
+                                hsla(142. / 360., 0.65, 0.45, 1.)
+                            } else {
+                                hsla(38. / 360., 0.85, 0.50, 1.)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(12.))
+                            .line_height(relative(1.5))
+                            .text_color(p.text_secondary)
+                            .child(if has_session {
+                                "已收到浏览器登录态，下载时将一次性使用（不落盘）。"
+                            } else {
+                                "小红书视频需要登录态：在浏览器登录小红书后，用扩展重新「存视频」并同意转交登录态，再回来下载。"
+                            }),
+                    ),
+            );
+        }
+
+        if !item.note.trim().is_empty() {
+            col = col.child(
+                div()
+                    .w_full()
+                    .max_w(px(900.))
+                    .p(px(12.))
+                    .rounded(px(crate::palette::RADIUS_CARD))
+                    .bg(p.subtle)
+                    .text_size(px(13.))
+                    .line_height(relative(1.6))
+                    .text_color(p.text_secondary)
+                    .child(item.note.clone()),
+            );
+        }
+
+        col.into_any_element()
+    }
+
     fn render_clipped_image_body(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         // 动图（GIF/WebP/APNG/AVIF）大图页只用静态 1024 首帧缩略图，避免 GPUI 全帧解码。
@@ -5174,6 +5702,7 @@ mod tests {
             excerpt: None,
             reading_min: 0,
             duration_ms: 0,
+            expected_bytes: None,
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,

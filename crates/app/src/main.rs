@@ -39,6 +39,7 @@ mod update;
 mod update_install;
 mod ui;
 mod version;
+mod video_bridge;
 mod video_extras;
 mod video_intake;
 mod whats_new;
@@ -1077,6 +1078,36 @@ impl ThumbCache {
 
 // ---------- 应用主状态 ----------
 
+/// 视频下载的界面态：进度只靠后台消息推送，界面不做任何轮询。
+pub(crate) struct VideoDlUi {
+    /// 与后台下载共享的取消旗标。
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    /// `download` / `remux`。
+    pub phase: &'static str,
+    /// 用户已点取消，等待后台确认。
+    pub cancelling: bool,
+}
+
+impl VideoDlUi {
+    /// 0–100 的整数百分比；总量未知时为 `None`。
+    pub(crate) fn percent(&self) -> Option<u64> {
+        self.total
+            .filter(|total| *total > 0)
+            .map(|total| (self.downloaded.saturating_mul(100) / total).min(100))
+    }
+}
+
+/// 设置页「视频下载引擎」单次安装的界面态。
+pub(crate) struct VideoEngineInstallUi {
+    pub tool: fullfold_core::video::EngineTool,
+    /// `download` / `verify` / `extract` / `retry`。
+    pub stage: &'static str,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
 pub(crate) struct AppView {
     pub palette: Palette,
     pub theme_pref: ThemePref,
@@ -1300,6 +1331,14 @@ pub(crate) struct AppView {
     /// 文章卡元数据缓存；`None` 表示加载失败（不再重试）。
     pub article_meta: HashMap<ItemId, Option<ArticleMeta>>,
     pub article_meta_pending: HashSet<ItemId>,
+    /// 视频下载界面态（按条目 ID，跨条目切换保留）。
+    pub video_dl: HashMap<ItemId, VideoDlUi>,
+    /// 视频下载失败原因（按条目 ID；重试或成功时清除）。
+    pub video_dl_fail: HashMap<ItemId, String>,
+    /// 设置 → 连接 页的视频引擎状态：进入页面检测一次，`None` 表示检测中。
+    pub video_engines: Option<std::result::Result<bg::VideoEnginesReport, String>>,
+    /// 正在进行的引擎安装（同时只允许一个）。
+    pub video_engine_install: Option<VideoEngineInstallUi>,
     pub undo_trash: Option<UndoTrash>,
     pub undo_status: Option<UndoStatus>,
     /// 纯图标顶栏的悬停意图状态机（500ms 首次等待 / 0ms 相邻切换 / 400ms 宽限）。
@@ -1688,6 +1727,10 @@ impl AppView {
             extension_reports,
             article_meta: HashMap::new(),
             article_meta_pending: HashSet::new(),
+            video_dl: HashMap::new(),
+            video_dl_fail: HashMap::new(),
+            video_engines: None,
+            video_engine_install: None,
             undo_trash: None,
             undo_status: None,
             hover_intent: hover_intent::HoverIntent::new(),
@@ -2466,13 +2509,21 @@ impl AppView {
                 backend: shared_backend,
             });
         let (port_start, port_end) = crate::edition::bridge_port_range();
+        // 扩展「存视频」的真实消费者：桥线程只入队（202 语义），秒存由后台完成。
+        let (video_jobs, video_pending) = self.bg.forwarder();
+        let video_sink: std::sync::Arc<dyn fullfold_bridge::VideoCaptureSink> =
+            std::sync::Arc::new(crate::video_bridge::AppVideoSink::new(
+                video_jobs,
+                video_pending,
+            ));
         let mut config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
             .with_token_path(fullfold_bridge::token_path_for(root))
             .with_port_range(port_start, port_end)
             .with_edition(crate::edition::current().tag())
             .with_extension_version(
                 crate::extension_version::bundled_version().map(str::to_string),
-            );
+            )
+            .with_video_sink(video_sink);
         // 插件版本按浏览器持久化在配置目录（正式版 `fullfold`，开发版 `fullfold-dev`），
         // 不写用户图库；下次启动的旧插件提醒据此判定。
         if let Some(path) = crate::extension_version::reports_path() {
@@ -2958,8 +3009,9 @@ impl AppView {
                 dir,
                 markdown,
                 snapshot,
+                video,
             } => {
-                self.apply_article_full(id, item, dir, markdown, snapshot, cx);
+                self.apply_article_full(id, item, dir, markdown, snapshot, video, cx);
             }
             Msg::QuietDone(result) => match result {
                 Ok(path) => self.show_notice(format!("已导出 {}", path.display())),
@@ -3099,30 +3151,123 @@ impl AppView {
                 downloaded,
                 total,
             } => {
-                // M1 只有底层进度回执；卡片上的进度界面由后续 UI 线接入。
-                let _ = (id, phase, downloaded, total);
-            }
-            Msg::VideoDownloadDone { id, result } => match result {
-                Ok(summary) => {
-                    if let Some(slot) = Rc::make_mut(&mut self.items)
-                        .iter_mut()
-                        .find(|item| item.id == id)
-                    {
-                        slot.video_ready = true;
-                        if summary.duration_ms > 0 {
-                            slot.duration_ms = summary.duration_ms;
-                        }
-                    }
-                    self.show_notice(if summary.already_ready {
-                        "视频已可离线播放".to_string()
-                    } else {
-                        format!("视频下载完成：{}", video_intake::bytes_label(summary.bytes))
-                    });
-                    self.refresh_stats();
-                    self.request_query(false);
+                if let Some(dl) = self.video_dl.get_mut(&id) {
+                    dl.phase = phase;
+                    dl.downloaded = downloaded;
+                    // 引擎没回报总量时沿用此前的估计，避免进度条从头再来。
+                    dl.total = total.or(dl.total);
+                    cx.notify();
                 }
-                Err(message) => self.show_notice(format!("视频下载失败：{message}")),
-            },
+            }
+            Msg::VideoDownloadDone { id, result } => {
+                self.video_dl.remove(&id);
+                match result {
+                    Ok(summary) => {
+                        self.video_dl_fail.remove(&id);
+                        if let Some(slot) = Rc::make_mut(&mut self.items)
+                            .iter_mut()
+                            .find(|item| item.id == id)
+                        {
+                            slot.video_ready = true;
+                            slot.bytes = summary.bytes;
+                            if summary.duration_ms > 0 {
+                                slot.duration_ms = summary.duration_ms;
+                            }
+                            if summary.width > 0 {
+                                slot.width = summary.width;
+                            }
+                            if summary.height > 0 {
+                                slot.height = summary.height;
+                            }
+                        }
+                        // 正在阅读该条目：把播放状态直接补进阅读器，无需重新加载整篇。
+                        if let Some(clip) = self.clip_reader.as_mut()
+                            && clip.id == id
+                        {
+                            clip.video = Some(bg::ReaderVideoState {
+                                ready: true,
+                                file: Some(summary.path.clone()),
+                            });
+                            if let Some(item) = clip.item.as_mut() {
+                                item.bytes = summary.bytes;
+                                if summary.duration_ms > 0 {
+                                    item.duration_ms = summary.duration_ms;
+                                }
+                                if summary.width > 0 {
+                                    item.width = summary.width;
+                                }
+                                if summary.height > 0 {
+                                    item.height = summary.height;
+                                }
+                            }
+                        }
+                        self.show_notice(if summary.already_ready {
+                            "视频已可离线播放".to_string()
+                        } else {
+                            format!("视频下载完成：{}", video_intake::bytes_label(summary.bytes))
+                        });
+                        self.refresh_stats();
+                        self.request_query(false);
+                        cx.notify();
+                    }
+                    Err(message) => {
+                        // 取消是用户主动行为：清干净状态，不落「失败」。
+                        if message.contains("已取消") {
+                            self.show_notice("已取消视频下载".into());
+                        } else {
+                            self.video_dl_fail.insert(id.clone(), message.clone());
+                            self.show_notice(format!("视频下载失败：{message}"));
+                        }
+                        cx.notify();
+                    }
+                }
+            }
+            Msg::VideoEnginesReport { result } => {
+                self.video_engines = Some(result);
+                cx.notify();
+            }
+            Msg::VideoEngineProgress {
+                tool,
+                stage,
+                downloaded,
+                total,
+            } => {
+                match &mut self.video_engine_install {
+                    Some(ui) if ui.tool == tool => {
+                        ui.stage = stage;
+                        ui.downloaded = downloaded;
+                        ui.total = total;
+                    }
+                    _ => {
+                        self.video_engine_install = Some(VideoEngineInstallUi {
+                            tool,
+                            stage,
+                            downloaded,
+                            total,
+                        });
+                    }
+                }
+                cx.notify();
+            }
+            Msg::VideoEngineInstalled { tool, result } => {
+                if self.video_engine_install.as_ref().is_some_and(|ui| ui.tool == tool) {
+                    self.video_engine_install = None;
+                }
+                match result {
+                    Ok(path) => self.show_notice(format!(
+                        "{} 已安装：{}",
+                        tool.label(),
+                        path.display()
+                    )),
+                    Err(message) => self.show_notice(format!(
+                        "{} 安装失败：{message}",
+                        tool.label()
+                    )),
+                }
+                // 安装结束立即复检一次，行状态与按钮随之更新。
+                self.bg.send(Job::VideoEnginesStatus);
+                cx.notify();
+            }
             Msg::Items(items) => {
                 self.sel_items = items;
             }
@@ -3670,10 +3815,122 @@ impl AppView {
         cx.notify();
     }
 
-    /// 手动下载单条视频剪藏（详情页「下载视频」按钮后续接入；M1 提供能力与提示）。
+    /// 手动下载单条视频剪藏：引擎缺失先去设置引导；已下载/下载中不重复触发。
     pub fn start_video_download(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        if self.video_dl.contains_key(&id) {
+            return;
+        }
+        if crate::video_extras::installed_toolset().is_err() {
+            self.show_notice("视频下载引擎未安装：先在设置 → 连接 页安装 yt-dlp 与 ffmpeg".into());
+            self.open_settings(ui::settings_modal::SettingsTab::Connections, cx);
+            self.request_video_engines_status();
+            cx.notify();
+            return;
+        }
+        // 平台与预计体量：卡片摘要优先，回退到已打开的详情条目。
+        let mut platform = None;
+        let mut expected: Option<u64> = None;
+        if let Some(item) = self.items.iter().find(|item| item.id == id) {
+            platform = item.platform.clone();
+            expected = item.expected_bytes;
+        }
+        if let Some(item) = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.item.as_ref())
+            .filter(|item| item.id == id)
+        {
+            if platform.is_none() {
+                platform = item
+                    .source_url
+                    .as_deref()
+                    .and_then(fullfold_core::video::detect_platform);
+            }
+            if expected.is_none() {
+                expected = item.expected_bytes;
+            }
+        }
+        // 磁盘空间预检：宁可先提示，也不让用户在下载失败后才发现空间不够。
+        if let Some(lib) = &self.lib
+            && let Some(free) = crate::video_extras::free_bytes(&lib.root)
+        {
+            const MARGIN: u64 = 256 * 1024 * 1024;
+            let needed = expected.map(|bytes| bytes.saturating_add(MARGIN));
+            let required_text = match needed {
+                Some(bytes) => format!("预计需要 {} 以上", video_intake::bytes_label(bytes)),
+                None => format!(
+                    "视频大小未知，至少需预留 {}",
+                    video_intake::bytes_label(MARGIN * 2)
+                ),
+            };
+            if free < needed.unwrap_or(MARGIN * 2) {
+                self.show_notice(format!(
+                    "磁盘空间不足：当前可用 {}，{}。清理磁盘后重试。",
+                    video_intake::bytes_label(free),
+                    required_text
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        // 小红书下载需要登录态：一次性会话在这里消费，绝不落盘。
+        let cookie = match platform.as_deref() {
+            Some("xiaohongshu") => self
+                .bridge
+                .as_ref()
+                .and_then(|bridge| bridge.take_video_session())
+                .map(|session| session.cookie_header),
+            _ => None,
+        };
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.video_dl_fail.remove(&id);
+        self.video_dl.insert(
+            id.clone(),
+            VideoDlUi {
+                cancel: cancel.clone(),
+                downloaded: 0,
+                total: expected,
+                phase: "download",
+                cancelling: false,
+            },
+        );
         self.show_notice("开始下载视频…".into());
-        self.bg.send(Job::VideoDownload { id });
+        self.bg.send(Job::VideoDownload { id, cancel, cookie });
+        cx.notify();
+    }
+
+    /// 取消正在进行的视频下载：置旗标后等后台回包确认，界面显示「取消中」。
+    pub fn cancel_video_download(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if let Some(dl) = self.video_dl.get_mut(id) {
+            dl.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            dl.cancelling = true;
+            cx.notify();
+        }
+    }
+
+    /// 进入设置「视频下载引擎」区或安装结束后复检一次（无轮询）。
+    pub(crate) fn request_video_engines_status(&mut self) {
+        self.video_engines = None;
+        self.bg.send(Job::VideoEnginesStatus);
+    }
+
+    /// 显式同意体积后安装一个引擎；同时只允许一个安装任务。
+    pub(crate) fn start_video_engine_install(
+        &mut self,
+        tool: fullfold_core::video::EngineTool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.video_engine_install.is_some() {
+            return;
+        }
+        self.video_engine_install = Some(VideoEngineInstallUi {
+            tool,
+            stage: "download",
+            downloaded: 0,
+            total: None,
+        });
+        self.bg.send(Job::VideoEnginesInstall { tool });
         cx.notify();
     }
 
@@ -4455,6 +4712,7 @@ impl AppView {
         let mount = crate::snapshot_webview::MountedSnapshot {
             item_id: item.id.clone(),
             files_root,
+            video: None,
         };
         let Some(path) = crate::snapshot_webview::preview_path_for(&mount, src) else {
             return false;
@@ -6240,7 +6498,8 @@ impl AppView {
     }
 
     pub fn clip_card_height(item: &ItemSummary, avail_w: f32) -> f32 {
-        if item.has_cover {
+        // 视频卡片始终渲染封面区（无封面时给占位与状态徽章），高度模型必须一致。
+        if item.has_cover || item.kind == ItemKind::Video {
             Self::clip_cover_h(avail_w) + 64.0
         } else if item
             .excerpt
@@ -6424,19 +6683,23 @@ impl AppView {
         let is_article = item
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(false);
+        let is_video = item.map(|i| i.kind == ItemKind::Video).unwrap_or(false);
         let typography = clip.map(|c| c.typography_open).unwrap_or(false);
+        let mode_video = is_video && clip.is_some_and(|c| c.video.as_ref().is_some_and(|v| v.ready));
         let hover_tip = crate::snapshot_webview::should_render_reader_hover_tip(
-            mode_snapshot,
+            mode_snapshot || mode_video,
             typography,
             self.popup.is_some(),
         ) && self.hover_intent.open_key().is_some();
         let input = crate::snapshot_webview::OcclusionInput {
             space_clips: self.space == AppSpace::Clips,
             mode_snapshot,
+            mode_video,
             loading,
             has_error,
             has_snapshot,
             is_article,
+            is_video,
             welcome: self.welcome.is_some(),
             settings: self.settings_tab.is_some(),
             shortcuts: self.shortcuts_open,
@@ -6471,6 +6734,10 @@ impl AppView {
             .as_ref()
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(false);
+        let item_video = item
+            .as_ref()
+            .map(|i| i.kind == ItemKind::Video)
+            .unwrap_or(false);
         // 挂载根就是条目目录里的 `files/`（阅读器加载时已缓存到 clip.dir）。
         let background = clip
             .and_then(|c| c.dir.as_ref())
@@ -6482,14 +6749,32 @@ impl AppView {
             .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
             .unwrap_or(false);
         let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
+        // 视频已下载且确实落盘：播放页规格；macOS 暂不走内嵌播放（AVPlayer 桩）。
+        let video_page = if item_video && crate::snapshot_webview::video_webview_supported() {
+            item.as_ref().and_then(|item| {
+                let file = clip
+                    .and_then(|c| c.video.as_ref())
+                    .filter(|video| video.ready)
+                    .and_then(|video| video.file.as_deref())
+                    .filter(|file| file.is_file())?;
+                crate::snapshot_webview::video_page_for(
+                    &item.title,
+                    item.cover.as_deref(),
+                    file,
+                    &background,
+                )
+            })
+        } else {
+            None
+        };
 
-        // 没有快照 / 非文章 / 未打开阅读器 / 离开剪藏空间：立即销毁子进程。
+        // 没有快照 / 未打开阅读器 / 离开剪藏空间：立即销毁子进程。
         let destroy = !(self.space == AppSpace::Clips
-            && item_article
-            && has_snapshot
-            && self.clip_reader.is_some());
+            && self.clip_reader.is_some()
+            && ((item_article && has_snapshot) || video_page.is_some()));
         let frame = crate::snapshot_webview::SnapshotFrame {
             mode_snapshot,
+            video: video_page,
             occluded: !self.should_show_webview(),
             release_focus: self.image_preview.is_some(),
             destroy: destroy || background.as_os_str().is_empty(),

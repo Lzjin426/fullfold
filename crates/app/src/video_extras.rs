@@ -69,6 +69,25 @@ fn engine_missing_hint(engines: &std::path::Path) -> String {
 
 fn noop(_: EngineInstallEvent) {}
 
+/// 目标目录所在卷的可用字节数（下载前的磁盘空间检查）。
+/// 非 Windows 平台暂不提供（返回 `None`，调用方跳过预检）。
+#[cfg(target_os = "windows")]
+pub fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide = HSTRING::from(path.as_os_str());
+    let mut free = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(&wide, Some(&mut free), None, None).ok()?;
+    }
+    Some(free)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn free_bytes(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -282,6 +282,11 @@ impl BridgeHandle {
         self.video_session.take()
     }
 
+    /// 是否已收到待用的一次性登录态（不取走）；供界面显示就绪状态。
+    pub fn has_video_session(&self) -> bool {
+        self.video_session.has()
+    }
+
     /// 停止 accept 循环；可重复调用。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);

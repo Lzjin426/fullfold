@@ -293,6 +293,7 @@ impl FakeBackend {
                 excerpt: None,
                 reading_min: 0,
                 duration_ms: 0,
+                expected_bytes: None,
                 cover: None,
                 inline_images: Vec::new(),
                 // 约三分之一素材带站点图标，用于界面两态演示；图标指向仓库内的占位资源。
@@ -360,6 +361,7 @@ impl FakeBackend {
                 excerpt: None,
                 reading_min: 0,
                 duration_ms: 0,
+                expected_bytes: None,
                 cover: None,
                 inline_images: Vec::new(),
                 site_icon: None,
@@ -535,6 +537,7 @@ impl Backend for FakeBackend {
                 excerpt: i.excerpt.clone(),
                 reading_min: i.reading_min,
                 duration_ms: i.duration_ms,
+                expected_bytes: None,
                 read: i.read,
                 highlight_count: i.highlights.len(),
                 has_cover: i.cover.is_some(),

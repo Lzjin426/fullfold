@@ -16,7 +16,7 @@ use crate::model::{ItemJson, LibraryJson, read_item_json};
 use crate::palette::{COLOR_MATCH_DISTANCE_SQ, parse_hex};
 use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
 
-const SCHEMA_VERSION: &str = "8";
+const SCHEMA_VERSION: &str = "9";
 
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
@@ -92,6 +92,7 @@ impl Index {
                 excerpt TEXT,
                 reading_min INTEGER NOT NULL DEFAULT 0,
                 duration_ms INTEGER NOT NULL DEFAULT 0,
+                expected_bytes INTEGER NOT NULL DEFAULT 0,
                 read INTEGER NOT NULL DEFAULT 0,
                 highlight_count INTEGER NOT NULL DEFAULT 0,
                 has_cover INTEGER NOT NULL DEFAULT 0,
@@ -217,6 +218,7 @@ impl Index {
         let mut has_cover = false;
         let mut has_site_icon = false;
         let mut has_duration = false;
+        let mut has_expected_bytes = false;
         let mut has_video_cols = false;
         let mut has_quiet_path = false;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -229,6 +231,7 @@ impl Index {
                 "has_cover" => has_cover = true,
                 "site_icon" => has_site_icon = true,
                 "duration_ms" => has_duration = true,
+                "expected_bytes" => has_expected_bytes = true,
                 "platform" | "video_file" => has_video_cols = true,
                 "quiet_path" => has_quiet_path = true,
                 _ => {}
@@ -241,6 +244,7 @@ impl Index {
             && has_cover
             && has_site_icon
             && has_duration
+            && has_expected_bytes
             && has_video_cols
             && has_quiet_path)
     }
@@ -488,7 +492,7 @@ impl Index {
                 source_path=?12, source_url=?13, palette=?14, search=?15, status=?16,
                 kind=?17, source_url_norm=?18, author=?19, excerpt=?20, reading_min=?21,
                 read=?22, highlight_count=?23, has_cover=?24, duration_ms=?25, site_icon=?26,
-                platform=?27, video_file=?28, sha256=?29, quiet_path=?30
+                platform=?27, video_file=?28, sha256=?29, quiet_path=?30, expected_bytes=?31
              WHERE id=?1",
             params![
                 item.id,
@@ -521,6 +525,7 @@ impl Index {
                 item.video_file,
                 item.sha256.to_lowercase(),
                 item.quiet_doc.as_ref().map(|q| q.path.as_str()).unwrap_or(""),
+                item.expected_bytes.unwrap_or(0) as i64,
             ],
         )?;
         tx.execute("DELETE FROM item_tags WHERE item_id=?1", params![item.id])?;
@@ -1148,7 +1153,7 @@ impl Index {
 const SUMMARY_COLUMNS: &str = "i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
     i.favorite, i.palette, i.source_url, i.author, i.excerpt,
     i.reading_min, i.read, i.highlight_count, i.has_cover, i.duration_ms,
-    i.site_icon, i.platform, i.video_file";
+    i.site_icon, i.platform, i.video_file, i.expected_bytes";
 
 fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
     let palette: String = row.get(9)?;
@@ -1181,6 +1186,10 @@ fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
             .get::<_, Option<String>>(20)?
             .map(|path| !path.trim().is_empty())
             .unwrap_or(false),
+        expected_bytes: {
+            let expected: i64 = row.get(21)?;
+            (expected > 0).then_some(expected as u64)
+        },
     })
 }
 
@@ -1300,9 +1309,9 @@ impl<'a> ItemInserter<'a> {
                 status, kind, deleted_at, sha256, original_filename, source_path,
                 source_url, source_url_norm, author, excerpt, reading_min,
                 read, highlight_count, has_cover, palette, search, article_text, duration_ms,
-                site_icon, platform, video_file, quiet_path
+                site_icon, platform, video_file, quiet_path, expected_bytes
              ) VALUES(
-                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32
              )",
             params![
                 item.id,
@@ -1336,6 +1345,7 @@ impl<'a> ItemInserter<'a> {
                 item.platform,
                 item.video_file,
                 item.quiet_doc.as_ref().map(|q| q.path.as_str()).unwrap_or(""),
+                item.expected_bytes.unwrap_or(0) as i64,
             ],
         )?;
         self.conn

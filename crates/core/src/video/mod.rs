@@ -54,6 +54,9 @@ pub struct VideoClippingRequest {
     /// 时长（毫秒），桌面探测入口填入；桥载荷可为空。
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// 站点元数据给出的预计文件体积（字节）；桥载荷与拿不到时为空。
+    #[serde(default)]
+    pub expected_bytes: Option<u64>,
 }
 
 /// 秒存结果。
@@ -267,6 +270,7 @@ impl Fullfold {
             duration_ms: request.duration_ms.unwrap_or(0),
             platform,
             media_url,
+            expected_bytes: request.expected_bytes,
             video_file: None,
             cover,
             inline_images: Vec::new(),
@@ -456,6 +460,9 @@ impl Fullfold {
             item.ext = "mp4".to_string();
             item.video_file = Some("files/original.mp4".to_string());
             item.duration_ms = duration_ms;
+            if probe.expected_bytes.is_some() {
+                item.expected_bytes = probe.expected_bytes;
+            }
             if width > 0 {
                 item.width = width;
             }

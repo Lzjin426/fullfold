@@ -58,6 +58,7 @@ fn sample_request(page_url: &str) -> VideoClippingRequest {
         platform: None,
         captured_at: None,
         duration_ms: Some(12_500),
+        expected_bytes: Some(1_000_000),
     }
 }
 
@@ -527,6 +528,7 @@ fn bridge_video_json_contract_parses_and_roundtrips() {
         platform: Some("x".into()),
         captured_at: None,
         duration_ms: None,
+        expected_bytes: None,
     })
     .unwrap();
     assert!(text.contains("\"page_url\""));

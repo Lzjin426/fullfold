@@ -125,6 +125,7 @@ pub fn video_intake(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> {
         platform: probe.platform.clone(),
         captured_at: None,
         duration_ms: Some(probe.duration_ms),
+        expected_bytes: probe.expected_bytes,
     };
     let outcome = backend.save_video_clipping(&request).map_err(video_error)?;
     let item = backend.item(&outcome.id)?;

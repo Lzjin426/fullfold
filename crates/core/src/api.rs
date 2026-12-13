@@ -261,6 +261,8 @@ pub struct ItemSummary {
     pub reading_min: u32,
     /// 视频时长（毫秒）；非视频条目为 0。
     pub duration_ms: u64,
+    /// 视频预计文件体积（站点元数据，字节）；未知或非视频为 `None`。
+    pub expected_bytes: Option<u64>,
     /// 是否已读。
     pub read: bool,
     /// 划词高亮条数。
@@ -335,6 +337,8 @@ pub struct Item {
     pub reading_min: u32,
     /// 视频时长（毫秒）；非视频条目为 0。
     pub duration_ms: u64,
+    /// 视频预计文件体积（站点元数据，字节）；未知或非视频为 `None`。
+    pub expected_bytes: Option<u64>,
     /// 文章封面相对路径，例如 `files/cover.jpg`；视频为封面帧。
     pub cover: Option<String>,
     /// 文章内联图片的本地路径与像素尺寸，供阅读器预留版位。

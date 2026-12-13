@@ -101,6 +101,14 @@ impl VideoSessionSlot {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
     }
+
+    /// 只探测是否已有会话（不取走）；供界面显示「登录态已就绪」。
+    pub(crate) fn has(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
 }
 
 /// M1 回执桩：只生成任务 ID，不保留请求本体。

@@ -168,6 +168,12 @@ pub(crate) fn parse_info(info: &Value) -> Result<VideoProbe, VideoError> {
             _ => None,
         }
         .or_else(|| best_video.and_then(|format| format.get("filesize").and_then(Value::as_u64)))
+        // 单文件直链（archive.org 等）只在顶层给 filesize，格式条目没有 vcodec 标记。
+        .or_else(|| {
+            info.get("filesize")
+                .and_then(Value::as_u64)
+                .or_else(|| info.get("filesize_approx").and_then(Value::as_u64))
+        })
     };
 
     let top_u32 = |key: &str| info.get(key).and_then(Value::as_u64).map(|value| value.min(u32::MAX as u64) as u32);
@@ -365,6 +371,19 @@ mod tests {
         assert_eq!(probe.expected_bytes, Some(1_000_000), "体量提示 = 视频 + 音频");
         assert_eq!(probe.platform.as_deref(), Some("x"));
         assert!(!probe.is_live);
+    }
+
+    #[test]
+    fn parse_info_falls_back_to_top_level_filesize() {
+        // archive.org 这类单文件条目：格式条目没有 vcodec，体积只在顶层。
+        let info = json!({
+            "title": "Big Buck Bunny",
+            "duration": 596.46,
+            "filesize": 332_243_668u64,
+            "formats": [{"format_id": "0", "url": "https://example.com/v.mp4"}],
+        });
+        let probe = parse_info(&info).unwrap();
+        assert_eq!(probe.expected_bytes, Some(332_243_668));
     }
 
     #[test]

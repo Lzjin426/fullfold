@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -197,13 +197,55 @@ pub enum Job {
     VideoProbeAndSave {
         url: String,
     },
-    /// 手动下载单条视频剪藏并原地升级为可播放。
+    /// 本地桥「存视频」：只做秒存（封面 + 元数据），失败仅日志。
+    /// `job_id` 仅用于日志关联，桥侧不回读结果。
+    VideoBridgeIntake {
+        request: fullfold_bridge::VideoCaptureRequest,
+        job_id: String,
+    },
+    /// 手动下载单条视频剪藏并原地升级为可播放；`cancel` 由界面持有用于取消。
     VideoDownload {
         id: ItemId,
+        cancel: Arc<AtomicBool>,
+        cookie: Option<String>,
+    },
+    /// 检测视频引擎（yt-dlp / ffmpeg）安装状态；进入设置页时触发一次。
+    VideoEnginesStatus,
+    /// 安装一个视频引擎（显式同意体积后触发，后台线程执行）。
+    VideoEnginesInstall {
+        tool: fullfold_core::video::EngineTool,
     },
     /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
     BodyBackfill,
     Rescan,
+}
+
+/// 阅读器视频条目的可播放状态（`ArticleFull` 附带，界面据此决定显示播放器还是下载按钮）。
+#[derive(Debug, Clone)]
+pub struct ReaderVideoState {
+    pub ready: bool,
+    pub file: Option<PathBuf>,
+}
+
+/// 设置页「视频下载引擎」单行状态。
+#[derive(Debug, Clone)]
+pub struct VideoEngineRow {
+    pub tool: fullfold_core::video::EngineTool,
+    /// 是否已安装且校验标记一致。
+    pub installed: bool,
+    /// 已安装的可执行文件路径。
+    pub path: Option<PathBuf>,
+    /// 安装包版本。
+    pub version: Option<String>,
+    /// 安装包体积（字节）；清单未记录时为 `None`。
+    pub bytes: Option<u64>,
+}
+
+/// 设置页「视频下载引擎」整卡状态。
+#[derive(Debug, Clone)]
+pub struct VideoEnginesReport {
+    pub dir: PathBuf,
+    pub rows: Vec<VideoEngineRow>,
 }
 
 /// 粘贴入口秒存完成的提示数据。
@@ -268,6 +310,8 @@ pub enum Msg {
         dir: Option<PathBuf>,
         markdown: Option<std::result::Result<String, String>>,
         snapshot: Option<PathBuf>,
+        /// 视频条目附带可播放状态；非视频为 `None`。
+        video: Option<ReaderVideoState>,
     },
     /// 写出的 xml 路径。
     QuietDone(std::result::Result<PathBuf, String>),
@@ -349,6 +393,22 @@ pub enum Msg {
     VideoDownloadDone {
         id: ItemId,
         result: std::result::Result<fullfold_core::video::VideoDownloadSummary, String>,
+    },
+    /// 视频引擎检测结果（进入设置页或安装完成后各查一次）。
+    VideoEnginesReport {
+        result: std::result::Result<VideoEnginesReport, String>,
+    },
+    /// 视频引擎安装进度：`stage` 为 `download` / `verify` / `extract` / `retry`。
+    VideoEngineProgress {
+        tool: fullfold_core::video::EngineTool,
+        stage: &'static str,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    /// 视频引擎安装结束。
+    VideoEngineInstalled {
+        tool: fullfold_core::video::EngineTool,
+        result: std::result::Result<PathBuf, String>,
     },
     Notice(String),
     Rescanned(std::result::Result<(), String>),
@@ -865,6 +925,13 @@ impl Worker {
                 match &self.backend {
                     Some(b) => match b.item(&id) {
                         Ok(item) => {
+                            let video = (item.kind == ItemKind::Video)
+                                .then(|| b.video_state(&id).ok())
+                                .flatten()
+                                .map(|state| ReaderVideoState {
+                                    ready: state.ready,
+                                    file: state.file,
+                                });
                             let dir = b.original_path(&id).ok().and_then(|p| {
                                 let mut cur = p.parent();
                                 while let Some(d) = cur {
@@ -894,6 +961,7 @@ impl Worker {
                                 dir,
                                 markdown,
                                 snapshot,
+                                video,
                             });
                         }
                         Err(e) => {
@@ -903,6 +971,7 @@ impl Worker {
                                 dir: None,
                                 markdown: None,
                                 snapshot: None,
+                                video: None,
                             });
                         }
                     },
@@ -913,6 +982,7 @@ impl Worker {
                             dir: None,
                             markdown: None,
                             snapshot: None,
+                            video: None,
                         });
                     }
                 }
@@ -1189,6 +1259,7 @@ impl Worker {
                                     platform: probe.platform.clone(),
                                     captured_at: None,
                                     duration_ms: Some(probe.duration_ms),
+                                    expected_bytes: probe.expected_bytes,
                                 };
                                 let outcome = backend
                                     .save_video_clipping(&request)
@@ -1209,7 +1280,52 @@ impl Worker {
                     });
                 }
             },
-            Job::VideoDownload { id } => match &self.backend {
+            Job::VideoBridgeIntake { request, job_id } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-video-bridge".into())
+                        .spawn(move || {
+                            let platform = match request.platform {
+                                fullfold_bridge::VideoPlatform::X => "x",
+                                fullfold_bridge::VideoPlatform::Weibo => "weibo",
+                                fullfold_bridge::VideoPlatform::Xiaohongshu => "xiaohongshu",
+                                fullfold_bridge::VideoPlatform::Generic => "generic",
+                            };
+                            let core_request = fullfold_core::video::VideoClippingRequest {
+                                page_url: request.page_url,
+                                media_url: request.media_url,
+                                title: request.title,
+                                poster: request.poster,
+                                platform: Some(platform.to_string()),
+                                captured_at: Some(request.captured_at),
+                                duration_ms: None,
+                                expected_bytes: None,
+                            };
+                            match backend.save_video_clipping(&core_request) {
+                                Ok(outcome) => {
+                                    let _ = tx.send(Msg::VideoIntakeDone {
+                                        result: Ok(VideoIntakeNotice {
+                                            id: outcome.id,
+                                            title: core_request.title,
+                                            duplicate: outcome.duplicate,
+                                            expected_bytes: None,
+                                        }),
+                                    });
+                                }
+                                // 契约：桥「存视频」入库失败只写日志，不回显给扩展。
+                                Err(error) => {
+                                    eprintln!("[bridge] video intake failed job={job_id}: {error}");
+                                }
+                            }
+                        });
+                }
+                None => {
+                    eprintln!("[bridge] video intake skipped job={job_id}: 尚未打开图库");
+                }
+            },
+            Job::VideoDownload { id, cancel, cookie } => match &self.backend {
                 Some(b) => {
                     let backend = b.clone();
                     let tx = self.tx.clone();
@@ -1221,9 +1337,9 @@ impl Worker {
                                 String,
                             > {
                                 let tools = crate::video_extras::installed_toolset()?;
-                                let options =
-                                    fullfold_core::video::VideoDownloadOptions::default();
-                                let cancel = std::sync::atomic::AtomicBool::new(false);
+                                let options = fullfold_core::video::VideoDownloadOptions {
+                                    cookie_header: cookie,
+                                };
                                 let mut last_sent = 0u64;
                                 backend
                                     .download_video(&id, &tools, &options, &cancel, &mut |event| {
@@ -1241,7 +1357,7 @@ impl Worker {
                                                 downloaded,
                                                 total,
                                             } => ("download", downloaded, total),
-                                            // 重试提示走 CLI / 日志；卡片进度由 UI 线接入，这里不刷消息。
+                                            // 重试提示走 CLI / 日志；卡片进度不因重试刷新。
                                             VideoDownloadEvent::Retry { .. } => return,
                                         };
                                         // 进度回执节流到 1MB 粒度，避免大文件刷爆消息通道。
@@ -1258,7 +1374,13 @@ impl Worker {
                                             });
                                         }
                                     })
-                                    .map_err(|error| error.to_string())
+                                    .map_err(|error| {
+                                        // 原始错误只进日志；界面给中文人话与重试指引。
+                                        eprintln!(
+                                            "[video] download failed id={id}: {error}"
+                                        );
+                                        crate::video_intake::download_error_text(&error)
+                                    })
                             })();
                             let _ = tx.send(Msg::VideoDownloadDone { id, result });
                         });
@@ -1269,6 +1391,78 @@ impl Worker {
                         result: Err("尚未打开图库".into()),
                     });
                 }
+            },
+            Job::VideoEnginesStatus => {
+                let dir = crate::video_extras::engines_dir();
+                let mut rows = Vec::new();
+                for tool in [
+                    fullfold_core::video::EngineTool::YtDlp,
+                    fullfold_core::video::EngineTool::Ffmpeg,
+                ] {
+                    let preview = fullfold_core::video::engine_preview(tool);
+                    let installed = fullfold_core::video::is_installed(tool, &dir);
+                    let path = if installed {
+                        let mut skip = |_: fullfold_core::video::EngineInstallEvent| {};
+                        fullfold_core::video::ensure_engine(
+                            tool,
+                            &dir,
+                            &fullfold_core::video::EngineInstallOptions::default(),
+                            &mut skip,
+                        )
+                        .ok()
+                    } else {
+                        None
+                    };
+                    rows.push(VideoEngineRow {
+                        tool,
+                        installed,
+                        path,
+                        version: preview.as_ref().map(|p| p.version.clone()),
+                        bytes: preview.and_then(|p| p.bytes),
+                    });
+                }
+                let _ = self.tx.send(Msg::VideoEnginesReport {
+                    result: Ok(VideoEnginesReport { dir, rows }),
+                });
+            }
+            Job::VideoEnginesInstall { tool } => {
+                let dir = crate::video_extras::engines_dir();
+                let tx = self.tx.clone();
+                let _ = thread::Builder::new()
+                    .name("fullfold-video-engine-install".into())
+                    .spawn(move || {
+                        let mut last_sent = 0u64;
+                        let result = fullfold_core::video::ensure_engine(
+                            tool,
+                            &dir,
+                            &fullfold_core::video::EngineInstallOptions::default(),
+                            &mut |event| {
+                                use fullfold_core::video::EngineInstallEvent as E;
+                                let (stage, downloaded, total) = match event {
+                                    E::Downloading { downloaded, total } => {
+                                        ("download", downloaded, total)
+                                    }
+                                    E::Verifying => ("verify", last_sent, None),
+                                    E::Extracting => ("extract", last_sent, None),
+                                    E::Retry { .. } => ("retry", last_sent, None),
+                                };
+                                let big_step =
+                                    downloaded.saturating_sub(last_sent) >= 1024 * 1024;
+                                let phase_change = !matches!(stage, "download");
+                                if big_step || phase_change {
+                                    last_sent = downloaded;
+                                    let _ = tx.send(Msg::VideoEngineProgress {
+                                        tool,
+                                        stage,
+                                        downloaded,
+                                        total,
+                                    });
+                                }
+                            },
+                        )
+                        .map_err(|error| error.to_string());
+                        let _ = tx.send(Msg::VideoEngineInstalled { tool, result });
+                    });
             },
 
             Job::BodyBackfill => {

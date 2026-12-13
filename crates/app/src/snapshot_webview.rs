@@ -118,7 +118,28 @@ pub(crate) struct MountedSnapshot {
     pub item_id: String,
     /// `<item_dir>/files`，所有请求只能落在这个目录之下。
     pub files_root: PathBuf,
+    /// 视频播放页规格；`None` 表示当前挂载的是文章快照。
+    pub video: Option<VideoPage>,
 }
+
+/// 视频播放页规格：由阅读器在「条目已下载可播放」时提供。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoPage {
+    /// 相对 `files_root` 的视频文件，例如 `original.mp4`。
+    pub file: String,
+    /// 相对 `files_root` 的封面帧；没有封面时为 `None`。
+    pub poster: Option<String>,
+    /// 窗口标题（页面 `<title>`）。
+    pub title: String,
+}
+
+/// 播放页虚拟路径（不是磁盘文件，由自定义协议动态生成）。
+pub(crate) const PLAYER_PATH: &str = "__player__";
+
+/// 自定义协议单次应答体的上限：大视频按 Range 分段返回，绝不整个读进内存。
+const MAX_RANGE_CHUNK: u64 = 2 * 1024 * 1024;
+/// 无 Range 请求时允许整文件返回的上限（快照静态资源都在此列）。
+const MAX_FULL_BODY: u64 = 8 * 1024 * 1024;
 
 /// 跨线程共享的挂载点：自定义协议回调在 WebView 自己的线程读取它。
 pub(crate) type SnapshotMount = Arc<RwLock<Option<MountedSnapshot>>>;
@@ -141,6 +162,8 @@ pub(crate) enum SnapshotState {
 pub(crate) struct SnapshotFrame {
     /// 阅读区当前是「网页快照」模式（而非「纯净阅读」）。
     pub mode_snapshot: bool,
+    /// 视频播放页规格；`Some` 表示运行在视频播放模式（与快照互斥）。
+    pub video: Option<VideoPage>,
     /// 有浮层遮挡（设置/弹窗/选中通知等）：只隐藏，不卸载。
     pub occluded: bool,
     /// 本轮不能显示（切到图库、欢迎页、无快照等）：立即销毁。
@@ -164,6 +187,7 @@ impl Default for SnapshotFrame {
     fn default() -> Self {
         Self {
             mode_snapshot: false,
+            video: None,
             occluded: false,
             destroy: true,
             item_id: String::new(),
@@ -194,6 +218,18 @@ pub(crate) fn load_url(item_id: &str) -> String {
     #[cfg(not(target_os = "windows"))]
     {
         snapshot_url(item_id)
+    }
+}
+
+/// 视频播放页 URL：`<id>/__player__`，与快照共用同一套自定义协议与挂载根。
+pub(crate) fn video_load_url(item_id: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://{CUSTOM_PROTOCOL}.localhost/{item_id}/{PLAYER_PATH}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("{CUSTOM_PROTOCOL}://localhost/{item_id}/{PLAYER_PATH}")
     }
 }
 
@@ -329,6 +365,98 @@ pub(crate) fn navigation_allowed(url: &str) -> bool {
         || lower == "https://fullfold.localhost"
 }
 
+/// `files/` 内的相对路径 → URL 路径段（保留 `/`，其余按百分号编码）。
+pub(crate) fn url_path_encode(rel: &str) -> String {
+    let raw = rel.replace('\\', "/");
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn escape_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 本地视频播放页（自定义协议动态返回）：原生 `<video controls>`，
+/// 起播由用户点击，不做自动播放；封面与视频都走同一挂载根。
+pub(crate) fn player_html(video: &VideoPage) -> String {
+    let title = escape_html(&video.title);
+    let src = url_path_encode(&video.file);
+    let poster = video
+        .poster
+        .as_deref()
+        .map(url_path_encode)
+        .map(|path| format!(" poster=\"{path}\""))
+        .unwrap_or_default();
+    format!(
+        r#"<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<style>
+html,body{{margin:0;height:100%;background:#0b0b0c;overflow:hidden}}
+#wrap{{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}}
+video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;background:#000;outline:none}}
+#err{{position:fixed;left:0;right:0;bottom:18px;text-align:center;font:12px/1.4 system-ui,sans-serif;color:#9b9b9f;display:none}}
+</style></head>
+<body><div id="wrap"><video id="v" controls playsinline preload="metadata"{poster} src="{src}"></video></div>
+<div id="err">本地视频加载失败：文件可能已被移动或删除</div>
+<script>
+var v=document.getElementById('v'),err=document.getElementById('err');
+v.addEventListener('error',function(){{err.style.display='block'}});
+</script></body></html>"#
+    )
+}
+
+/// 解析 `Range: bytes=…`（单段）；非法或无法满足时返回 `None`（按整段处理）。
+///
+/// 返回闭区间 `(start, end)`，已按文件长度收敛。
+pub(crate) fn parse_range(header: &str, len: u64) -> Option<(u64, u64)> {
+    let spec = header.trim().strip_prefix("bytes=")?.split(',').next()?.trim();
+    if len == 0 {
+        return None;
+    }
+    let (start_text, end_text) = spec.split_once('-')?;
+    let (start, end) = if start_text.is_empty() {
+        // 后缀形式 `bytes=-N`：取末尾 N 字节。
+        let suffix: u64 = end_text.trim().parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        (len.saturating_sub(suffix), len - 1)
+    } else {
+        let start: u64 = start_text.trim().parse().ok()?;
+        let end = if end_text.trim().is_empty() {
+            len - 1
+        } else {
+            end_text.trim().parse::<u64>().ok()?.min(len - 1)
+        };
+        if start >= len || start > end {
+            return None;
+        }
+        (start, end)
+    };
+    Some((start, end))
+}
+
 /// 需要交给系统浏览器打开的站外链接（http/https/mailto）；站内与其他协议返回 None。
 ///
 /// 裸 `www.` 补成 `https://`，保证交给系统的永远是可打开的完整 URL。
@@ -414,10 +542,14 @@ pub(crate) fn parse_image_preview_message(message: &str) -> Option<String> {
 pub(crate) struct OcclusionInput {
     pub space_clips: bool,
     pub mode_snapshot: bool,
+    /// 阅读区当前是视频播放模式（已下载的可播放视频条目）。
+    pub mode_video: bool,
     pub loading: bool,
     pub has_error: bool,
     pub has_snapshot: bool,
     pub is_article: bool,
+    /// 当前阅读条目是视频。
+    pub is_video: bool,
     pub welcome: bool,
     pub settings: bool,
     /// 「?」键盘快捷键速查浮层。
@@ -441,13 +573,15 @@ pub(crate) struct OcclusionInput {
 
 /// 纯函数版本的「是否显示内嵌快照」：任一遮挡成立立即 false。
 pub(crate) fn should_show_webview(input: &OcclusionInput) -> bool {
-    if !input.space_clips
-        || !input.mode_snapshot
-        || input.loading
-        || input.has_error
-        || !input.has_snapshot
-        || !input.is_article
-    {
+    if !input.space_clips || input.loading || input.has_error {
+        return false;
+    }
+    let content_ok = if input.mode_video {
+        input.is_video
+    } else {
+        input.mode_snapshot && input.has_snapshot && input.is_article
+    };
+    if !content_ok {
         return false;
     }
     !(input.welcome
@@ -883,33 +1017,108 @@ mod platform {
         })
     }
 
-    /// 自定义协议应答：只读挂载目录里的文件。
+    /// 自定义协议应答：播放页动态生成；文件按 Range 分段读取（大视频不进内存）。
     fn respond(
         mount: &SnapshotMount,
         request: wry::http::Request<Vec<u8>>,
     ) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
         let uri = request.uri().to_string();
         crate::snapshot_webview::trace(format!("req {uri}"));
-        let resolved = {
-            let guard = mount.read().ok();
-            guard
-                .as_ref()
-                .and_then(|m| m.as_ref())
-                .and_then(|m| resolve_request(m, &uri))
+        let current = match mount.read() {
+            Ok(guard) => guard.clone(),
+            Err(_) => None,
         };
-        let Some(path) = resolved else {
+        let Some(current) = current else {
             crate::snapshot_webview::trace(format!("req404 {uri}"));
             return plain(404, "not found");
         };
-        match std::fs::read(&path) {
-            Ok(bytes) => wry::http::Response::builder()
-                .status(200)
-                .header("Content-Type", mime_for_path(&path))
-                .header("Cache-Control", "no-store")
-                .body(std::borrow::Cow::Owned(bytes))
-                .unwrap_or_else(|_| plain(500, "response error")),
-            Err(_) => plain(404, "not found"),
+        // 播放页是虚拟路径，不对应磁盘文件；只认当前挂载的视频条目。
+        if let Some((item_id, rel)) = split_request(&uri)
+            && item_id == current.item_id
+            && percent_decode(&rel).trim_matches('/') == PLAYER_PATH
+        {
+            if let Some(video) = current.video.as_ref() {
+                return html_response(player_html(video));
+            }
+            return plain(404, "not found");
         }
+        let Some(path) = resolve_request(&current, &uri) else {
+            crate::snapshot_webview::trace(format!("req404 {uri}"));
+            return plain(404, "not found");
+        };
+        serve_file(&path, &request)
+    }
+
+    /// 读盘并按 `Range` 分段返回；无 Range 时小文件整段、大文件自动降级为首段 206。
+    fn serve_file(
+        path: &Path,
+        request: &wry::http::Request<Vec<u8>>,
+    ) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+        let Ok(len) = std::fs::metadata(path).map(|meta| meta.len()) else {
+            return plain(404, "not found");
+        };
+        let requested = request
+            .headers()
+            .get("range")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| parse_range(value, len));
+        let mime = mime_for_path(path);
+        let is_media = mime.starts_with("video/") || mime.starts_with("audio/");
+        let (start, end, status) = match requested {
+            Some((start, end)) => (start, end.min(start + MAX_RANGE_CHUNK - 1), 206),
+            None if len == 0 => (0, 0, 200),
+            // 非媒体静态资源维持整段返回（与原行为一致，避免 206 破坏图片/样式加载）。
+            None if !is_media || len <= MAX_FULL_BODY => (0, len - 1, 200),
+            None => (0, (MAX_RANGE_CHUNK - 1).min(len - 1), 206),
+        };
+        let body = if len == 0 {
+            Vec::new()
+        } else {
+            match read_file_range(path, start, end.saturating_sub(start) + 1) {
+                Ok(bytes) => bytes,
+                Err(_) => return plain(404, "not found"),
+            }
+        };
+        let mut builder = wry::http::Response::builder()
+            .status(status)
+            .header("Content-Type", mime)
+            .header("Accept-Ranges", "bytes")
+            .header("Cache-Control", "no-store")
+            .header("Content-Length", body.len().to_string());
+        if status == 206 && len > 0 {
+            builder = builder.header("Content-Range", format!("bytes {start}-{end}/{len}"));
+        }
+        builder
+            .body(std::borrow::Cow::Owned(body))
+            .unwrap_or_else(|_| plain(500, "response error"))
+    }
+
+    fn read_file_range(path: &Path, start: u64, count: u64) -> std::io::Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(path)?;
+        if start > 0 {
+            file.seek(SeekFrom::Start(start))?;
+        }
+        let mut buf = vec![0u8; count as usize];
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            let read = file.read(&mut buf[filled..])?;
+            if read == 0 {
+                break;
+            }
+            filled += read;
+        }
+        buf.truncate(filled);
+        Ok(buf)
+    }
+
+    fn html_response(body: String) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+        wry::http::Response::builder()
+            .status(200)
+            .header("Content-Type", "text/html; charset=utf-8")
+            .header("Cache-Control", "no-store")
+            .body(std::borrow::Cow::Owned(body.into_bytes()))
+            .unwrap_or_else(|_| plain(500, "response error"))
     }
 
     fn plain(status: u16, text: &'static str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
@@ -971,6 +1180,38 @@ mod platform {
 /// 是否支持原生内嵌快照（Linux 为 false，阅读区显示兜底入口）。
 pub(crate) fn supported() -> bool {
     cfg!(any(target_os = "windows", target_os = "macos"))
+}
+
+/// 视频播放是否走内嵌 WebView2：只有 Windows；macOS 预留 AVPlayer 宿主（桩）。
+pub(crate) fn video_webview_supported() -> bool {
+    cfg!(target_os = "windows")
+}
+
+/// 由条目封面与可播放文件推导播放页规格；文件必须真实落在 `files/` 内。
+pub(crate) fn video_page_for(
+    title: &str,
+    cover: Option<&str>,
+    file: &Path,
+    files_root: &Path,
+) -> Option<VideoPage> {
+    let rel = file.strip_prefix(files_root).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    let poster = cover
+        .and_then(|cover| {
+            cover
+                .strip_prefix("files/")
+                .or_else(|| cover.strip_prefix("files\\"))
+        })
+        .map(|path| path.replace('\\', "/"))
+        .filter(|path| files_root.join(path).is_file());
+    Some(VideoPage {
+        file: rel,
+        poster,
+        title: title.to_string(),
+    })
 }
 
 // ---------------------------------------------------------------- 宿主
@@ -1294,6 +1535,8 @@ pub(crate) struct SnapshotHost {
     live: Option<platform::Live>,
     state: SnapshotState,
     mounted_item: Option<String>,
+    /// 当前挂载的视频页规格（与 `mounted_item` 一起判定是否需要重新导航）。
+    mounted_video: Option<VideoPage>,
     /// 原生侧已经生效的尺寸/可见性。
     applied: AppliedState,
     /// 遮挡期间的冻结帧状态机。
@@ -1328,6 +1571,7 @@ impl SnapshotHost {
             live: None,
             state: SnapshotState::Idle,
             mounted_item: None,
+            mounted_video: None,
             applied: AppliedState::default(),
             freeze: FreezeController::default(),
             create_gen: 0,
@@ -1395,7 +1639,8 @@ impl SnapshotHost {
         }
 
         // 2) 切回「纯净阅读」：立即隐藏并卸载，开始计时；满 30 秒再释放。
-        if !frame.mode_snapshot {
+        let video_mode = frame.video.is_some();
+        if !frame.mode_snapshot && !video_mode {
             self.freeze.clear();
             if !self.sheltered {
                 trace("suspend (mode=clean)");
@@ -1421,15 +1666,21 @@ impl SnapshotHost {
 
         self.idle_since = None;
 
-        // 3) 换文章：更新挂载点，必要时重新导航。
+        // 3) 换文章 / 换视频：更新挂载点，必要时重新导航。
         let mount = MountedSnapshot {
             item_id: frame.item_id.clone(),
             files_root: frame.files_root.clone(),
+            video: frame.video.clone(),
         };
-        let url = load_url(&frame.item_id);
-        let item_changed = self.mounted_item.as_deref() != Some(frame.item_id.as_str());
+        let url = if video_mode {
+            video_load_url(&frame.item_id)
+        } else {
+            load_url(&frame.item_id)
+        };
+        let item_changed = self.mounted_item.as_deref() != Some(frame.item_id.as_str())
+            || self.mounted_video.as_ref() != frame.video.as_ref();
         if item_changed {
-            // 换文章：进行中的创建与冻结帧都属于旧文章，直接作废。
+            // 换文章 / 视频文件变化：进行中的创建与冻结帧都属于旧目标，直接作废。
             self.freeze.clear();
             self.create_gen += 1;
             if matches!(self.state, SnapshotState::Creating) {
@@ -1443,6 +1694,7 @@ impl SnapshotHost {
             }
         }
         self.mounted_item = Some(frame.item_id.clone());
+        self.mounted_video = frame.video.clone();
 
         let rect = (frame.origin.0, frame.origin.1, frame.size.0.max(0.0), frame.size.1.max(0.0));
         let scale = frame.scale;
@@ -1617,6 +1869,7 @@ impl SnapshotHost {
         self.create_gen += 1;
         self.state = SnapshotState::Idle;
         self.mounted_item = None;
+        self.mounted_video = None;
         self.applied.reset();
         self.freeze.clear();
         // 画布尺寸随阅读区失效，连同视口一起清零，避免下次创建用旧尺寸。
@@ -1705,6 +1958,7 @@ mod tests {
         let mount = MountedSnapshot {
             item_id: "cap_123".to_string(),
             files_root: files,
+            video: None,
         };
         (dir, mount)
     }
@@ -1770,6 +2024,7 @@ mod tests {
         let mount = MountedSnapshot {
             item_id: "cap_space_9".to_string(),
             files_root: files.clone(),
+            video: None,
         };
         let html = resolve_request(&mount, "fullfold://localhost/cap_space_9/snapshot.html")
             .expect("含空格的库路径应解析成功");
@@ -2009,6 +2264,88 @@ mod tests {
     }
 
     #[test]
+    fn video_mode_visibility_and_player_page() {
+        // 视频播放模式：与快照互斥，只要求「剪藏空间 + 视频条目 + 无遮挡」。
+        let mut input = OcclusionInput {
+            space_clips: true,
+            mode_video: true,
+            is_video: true,
+            ..Default::default()
+        };
+        assert!(should_show_webview(&input), "已下载视频应显示内嵌播放器");
+        input.settings = true;
+        assert!(!should_show_webview(&input), "设置遮挡时必须隐藏播放器");
+        let mut input = OcclusionInput {
+            space_clips: true,
+            mode_video: true,
+            is_video: false,
+            ..Default::default()
+        };
+        assert!(!should_show_webview(&input), "非视频条目不能进入播放模式");
+
+        // 宿主：视频帧走 __player__ 导航，不加载 snapshot.html。
+        let mut host = SnapshotHost::new();
+        let frame = SnapshotFrame {
+            mode_snapshot: false,
+            video: Some(VideoPage {
+                file: "original.mp4".to_string(),
+                poster: Some("poster.jpg".to_string()),
+                title: "示例视频".to_string(),
+            }),
+            occluded: false,
+            destroy: false,
+            item_id: "cap_v1".to_string(),
+            files_root: PathBuf::from("C:/tmp/files"),
+            origin: (0.0, 0.0),
+            size: (640.0, 360.0),
+            scale: 1.0,
+            release_focus: false,
+        };
+        let job = host.sync(&frame).create.expect("视频模式应请求创建");
+        assert!(
+            job.url.ends_with("/cap_v1/__player__"),
+            "视频必须加载播放页：{}",
+            job.url
+        );
+        // 创建在飞时不重复创建；代际仍对当前条目有效。
+        assert!(host.sync(&frame).create.is_none());
+        assert!(host.create_is_current(job.generation, "cap_v1"));
+    }
+
+    #[test]
+    fn range_parsing_covers_media_requests() {
+        assert_eq!(parse_range("bytes=0-", 100), Some((0, 99)));
+        assert_eq!(parse_range("bytes=10-19", 100), Some((10, 19)));
+        assert_eq!(parse_range("bytes=90-500", 100), Some((90, 99)));
+        assert_eq!(parse_range("bytes=-10", 100), Some((90, 99)));
+        assert_eq!(parse_range("bytes=-500", 100), Some((0, 99)));
+        assert_eq!(parse_range("bytes=100-", 100), None, "起点越界视为无效");
+        assert_eq!(parse_range("bytes=5-2", 100), None);
+        assert_eq!(parse_range("bytes=-0", 100), None);
+        assert_eq!(parse_range("items=0-1", 100), None);
+        assert_eq!(parse_range("bytes=0-", 0), None);
+        assert_eq!(parse_range("bytes=0-9, 20-29", 100), Some((0, 9)), "只取单段");
+    }
+
+    #[test]
+    fn player_html_escapes_and_encodes() {
+        let html = player_html(&VideoPage {
+            file: "files or 目录/视频 1.mp4".to_string(),
+            poster: Some("封面.jpg".to_string()),
+            title: "<script>alert('x')</script>".to_string(),
+        });
+        assert!(!html.contains("<script>alert"), "标题必须转义");
+        assert!(html.contains("&lt;script&gt;"), "标题必须转义为实体");
+        assert!(
+            html.contains("files%20or%20%E7%9B%AE%E5%BD%95/%E8%A7%86%E9%A2%91%201.mp4"),
+            "视频路径必须百分号编码"
+        );
+        assert!(html.contains("poster=\"%E5%B0%81%E9%9D%A2.jpg\""));
+        assert!(html.contains("<video"), "播放页必须是原生 video 元素");
+        assert!(html.contains("controls"), "必须带系统原生控制条");
+    }
+
+    #[test]
     fn reaps_only_after_thirty_idle_seconds() {
         let now = Instant::now();
         assert!(!idle_expired(now, now));
@@ -2042,6 +2379,7 @@ mod tests {
     fn frame_snapshot(item: &str) -> SnapshotFrame {
         SnapshotFrame {
             mode_snapshot: true,
+            video: None,
             occluded: false,
             destroy: false,
             item_id: item.to_string(),
@@ -2137,6 +2475,7 @@ mod tests {
         let mut host = SnapshotHost::new();
         let frame = SnapshotFrame {
             mode_snapshot: true,
+            video: None,
             occluded: false,
             destroy: false,
             item_id: "cap_1".to_string(),

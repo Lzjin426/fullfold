@@ -52,7 +52,7 @@ fn is_direct_media(url: &str) -> bool {
     VIDEO_EXTS.iter().any(|ext| lower.ends_with(ext))
 }
 
-/// 把字节数格式化成提示文案（B / KB / MB / GB）。
+/// 把字节数格式化成提示文案（B / KB / MB / GB；KB 起保留一位小数）。
 pub fn bytes_label(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     let value = bytes as f64;
@@ -63,8 +63,36 @@ pub fn bytes_label(bytes: u64) -> String {
     } else if value < KB * KB * KB {
         format!("{:.1} MB", value / KB / KB)
     } else {
-        format!("{:.2} GB", value / KB / KB / KB)
+        format!("{:.1} GB", value / KB / KB / KB)
     }
+}
+
+/// 下载失败的用户可读文案：中文人话 + 下一步动作，不把 yt-dlp 原始报错直接抛给界面。
+pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
+    use fullfold_core::video::VideoError as E;
+    match error {
+        E::EngineMissing(_) => {
+            "视频下载引擎未安装或不可用：到设置 → 连接安装 yt-dlp 与 ffmpeg 后重试。".to_string()
+        }
+        E::LoginRequired(_) => {
+            "该视频需要登录或会员权限：在浏览器登录后重新「存视频」并重试。".to_string()
+        }
+        E::DrmProtected(_) => "该视频受 DRM 保护，无法下载。".to_string(),
+        E::RegionBlocked(_) => "该视频在当前地区不可用。".to_string(),
+        E::Unsupported(_) => {
+            "这个链接暂不支持下载：可能是直播、已删除或不支持的站点。".to_string()
+        }
+        E::Network(_) => "网络中断或站点无响应：检查网络后重试。".to_string(),
+        E::Cancelled => "已取消下载".to_string(),
+        E::Other(message) if has_cjk(message) => message.clone(),
+        // 未识别的 yt-dlp 英文原始报错（snippet）只进日志，界面给通用人话。
+        E::Other(_) => "下载失败：未识别的错误，可重试；若持续失败请查看日志。".to_string(),
+    }
+}
+
+fn has_cjk(text: &str) -> bool {
+    text.chars()
+        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
 #[cfg(test)]
@@ -151,5 +179,34 @@ mod tests {
         assert_eq!(bytes_label(512), "512 B");
         assert_eq!(bytes_label(23_634_477), "22.5 MB");
         assert_eq!(bytes_label(178_508_676), "170.2 MB");
+        // GB 也保留一位小数（与 KB/MB 一致）。
+        assert_eq!(bytes_label(3_221_225_472), "3.0 GB");
+    }
+
+    #[test]
+    fn download_error_text_is_human_readable_and_keeps_chinese_details() {
+        use fullfold_core::video::VideoError as E;
+        // 类别映射为中文人话 + 下一步动作，不暴露原始 stderr。
+        let network = download_error_text(&E::Network(
+            "ERROR: unable to download video data: HTTP Error 503".to_string(),
+        ));
+        assert!(network.contains("网络"), "{network}");
+        assert!(!network.contains("HTTP Error"), "{network}");
+        let login = download_error_text(&E::LoginRequired(
+            "ERROR: Sign in to confirm you're not a bot".to_string(),
+        ));
+        assert!(login.contains("登录"), "{login}");
+        assert!(!login.contains("Sign in"), "{login}");
+        let unsupported = download_error_text(&E::Unsupported("Unsupported URL".into()));
+        assert!(unsupported.contains("不支持"), "{unsupported}");
+        // 取消文案供「已取消」判定复用，不得改动。
+        assert_eq!(download_error_text(&E::Cancelled), "已取消下载");
+        // 已是中文的 Other（落盘 / 路径类）原样保留，便于用户理解。
+        let chinese = download_error_text(&E::Other("落盘失败：磁盘已满".into()));
+        assert_eq!(chinese, "落盘失败：磁盘已满");
+        // 未识别的英文原始报错折叠为通用的可重试提示。
+        let raw = download_error_text(&E::Other("ERROR: something odd".into()));
+        assert!(raw.contains("可重试"), "{raw}");
+        assert!(!raw.contains("something odd"), "{raw}");
     }
 }

@@ -68,6 +68,9 @@ pub(crate) struct ItemJson {
     /// 视频剪藏抓到的媒体直链（下载时优先使用）；秒存后可为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_url: Option<String>,
+    /// 站点元数据给出的预计文件体积（字节）；下载前的体量提示，拿不到时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_bytes: Option<u64>,
     /// 视频播放文件相对路径（如 `files/original.mp4`）；下载完成后写入。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_file: Option<String>,
@@ -302,6 +305,7 @@ impl ItemJson {
             excerpt: self.excerpt.clone(),
             reading_min: self.reading_min,
             duration_ms: self.duration_ms,
+            expected_bytes: self.expected_bytes,
             cover: self.cover.clone(),
             inline_images: self.inline_images.iter().map(ItemInlineImage::to_api).collect(),
             site_icon: self.site_icon.clone(),
