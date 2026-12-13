@@ -24,6 +24,12 @@ jobs:
       - name: Shared payload limits
         run: python3 scripts/payload_limits.py
 
+      - name: Extension version consistency
+        run: python3 scripts/extension_version.py
+
+      - name: Version assets consistency
+        run: python3 scripts/version_assets.py --check
+
       - name: Third-party licences
         run: python3 scripts/licences.py --check
 

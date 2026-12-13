@@ -15,6 +15,9 @@ Thumbs.db
 *.log
 *.pdb
 *.dSYM/
+*.tmp
+*.bak
+*.orig
 
 # 密钥与凭据（红线：绝不入库）
 .env
@@ -33,6 +36,8 @@ Thumbs.db
 docs/reference/
 docs/CONTRACT-*
 docs/PLAN-*
+docs/evidence-*
+fullfold-evidence/
 opti_result_*
 reports/
 .local/
@@ -44,6 +49,9 @@ reports/
 .claude/
 .qoder/
 .codex/
+.orca/
+.agents/
+.cursor/
 .oil-ui/
 .wrangler/
 website/demo/
