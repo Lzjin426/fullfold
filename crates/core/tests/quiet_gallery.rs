@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fullfold_core::quiet_gallery::{scan, IMAGE_LIMIT, IMAGE_LIMIT as LIMIT};
+use fullfold_core::quiet_gallery::scan;
 
 fn temp_base(tag: &str) -> PathBuf {
     let base = std::env::temp_dir().join(format!(
@@ -42,7 +42,7 @@ fn groups_shared_refs_and_uncategorized_from_real_files() {
         b"# \xe5\x91\xa8\xe8\xae\xb0\n\n![s](../.assets/shared.png)\n\n```md\n![skip](.assets/shared.png)\n```\n",
     );
 
-    let result = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+    let result = scan(&root, Some(&cache)).unwrap();
     let gallery = result.gallery;
     assert_eq!(gallery.total_images, 3);
     assert_eq!(gallery.docs_total, 2);
@@ -65,11 +65,10 @@ fn groups_shared_refs_and_uncategorized_from_real_files() {
     // 同一张图可被多篇文档共用，但未归类只收真正没人引用的。
     assert_eq!(gallery.uncategorized.len(), 1);
     assert_eq!(gallery.uncategorized[0].rel, ".assets/unused.webp");
-    assert!(!gallery.truncated);
 
     // 缓存文件真实落盘，且第二次扫描零解析（mtime+大小未变）。
     assert!(cache.is_file(), "索引缓存应写入调用方给出的路径");
-    let again = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+    let again = scan(&root, Some(&cache)).unwrap();
     assert!(again.stats.cache_loaded);
     assert_eq!(again.stats.docs_parsed, 0);
     assert_eq!(again.gallery.groups, gallery.groups);
@@ -78,19 +77,17 @@ fn groups_shared_refs_and_uncategorized_from_real_files() {
 }
 
 #[test]
-fn truncation_and_limit_flag_are_explicit() {
-    let base = temp_base("limit");
+fn no_image_limit_truncation() {
+    // 旧实现超过 5000 张会截断；现在扫描结果必须全量收录。
+    let base = temp_base("nolimit");
     let root = base.join("quiet-lib");
     for i in 0..7 {
         write(&root.join(format!(".assets/p{i}.png")), b"x");
     }
-    let result = scan(&root, None, 5).unwrap();
-    assert!(result.gallery.truncated);
-    assert_eq!(result.gallery.images_found, 7);
-    assert_eq!(result.gallery.total_images, 5);
-    assert_eq!(result.gallery.uncategorized.len(), 5);
+    let result = scan(&root, None).unwrap();
+    assert_eq!(result.gallery.total_images, 7);
+    assert_eq!(result.gallery.uncategorized.len(), 7);
     let _ = std::fs::remove_dir_all(&base);
-    assert_eq!(LIMIT, 5000, "默认上限固定为 5000 张");
 }
 
 #[test]
@@ -102,12 +99,12 @@ fn changed_doc_reparses_only_itself() {
     write(&root.join(".assets/b.png"), b"b");
     write(&root.join("one.xml"), br#"<img src=".assets/a.png"/>"#.as_ref());
     write(&root.join("two.xml"), br#"<img src=".assets/b.png"/>"#.as_ref());
-    let first = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+    let first = scan(&root, Some(&cache)).unwrap();
     assert_eq!(first.stats.docs_parsed, 2);
     // 等一毫秒确保 mtime 变化可被观察到。
     std::thread::sleep(std::time::Duration::from_millis(20));
     write(&root.join("two.xml"), br#"<img src=".assets/a.png"/>"#.as_ref());
-    let second = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+    let second = scan(&root, Some(&cache)).unwrap();
     assert_eq!(second.stats.docs_parsed, 1, "只重新解析改动过的文档");
     let two = second
         .gallery
@@ -122,7 +119,7 @@ fn changed_doc_reparses_only_itself() {
 #[test]
 fn missing_quiet_root_reports_not_found() {
     let base = temp_base("missing");
-    let err = scan(&base.join("no-such-lib"), None, IMAGE_LIMIT).unwrap_err();
+    let err = scan(&base.join("no-such-lib"), None).unwrap_err();
     let text = err.to_string();
     assert!(text.contains("不可用") || text.contains("不存在"), "{text}");
     let _ = std::fs::remove_dir_all(&base);
@@ -149,15 +146,15 @@ fn scale_probe_5000_assets() {
         write(&root.join(format!("docs/doc{d}.xml")), xml.as_bytes());
     }
     let cold = std::time::Instant::now();
-    let first = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+    let first = scan(&root, Some(&cache)).unwrap();
     let cold_ms = cold.elapsed().as_millis();
     let warm = std::time::Instant::now();
-    let second = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+    let second = scan(&root, Some(&cache)).unwrap();
     let warm_ms = warm.elapsed().as_millis();
     let cache_bytes = std::fs::metadata(&cache).map(|m| m.len()).unwrap_or(0);
     println!(
         "SCALE_PROBE assets={} groups={} total={} cold_ms={} warm_ms={} parsed_cold={} parsed_warm={} cache_bytes={}",
-        first.gallery.images_found,
+        first.gallery.uncategorized.len() + first.gallery.groups.iter().map(|g| g.images.len()).sum::<usize>(),
         first.gallery.groups.len(),
         first.gallery.total_images,
         cold_ms,
@@ -166,7 +163,6 @@ fn scale_probe_5000_assets() {
         second.stats.docs_parsed,
         cache_bytes
     );
-    assert!(!first.gallery.truncated);
     assert_eq!(first.gallery.total_images, 5000);
     assert_eq!(second.stats.docs_parsed, 0, "热扫描应全部命中增量缓存");
     let _ = std::fs::remove_dir_all(&base);

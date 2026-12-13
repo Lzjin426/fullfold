@@ -4,7 +4,7 @@
 //! - 遍历库内 `.xml` / `.md` 文档，提取图片引用并解析到库内资产；
 //! - 收齐 `.assets/` 下全部图片（一张不丢），未被任何文档引用或解析不到归属的进「未归类」；
 //! - 按文档 mtime + 大小做增量：没变的文档不重新解析；
-//! - 单次扫描上限（默认 5000 张），超限截断并在结果里标记。
+//! - 不设图片数量上限；扫描过程按阶段回报进度，回调返回 false 即取消（不留半成品缓存）。
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -12,9 +12,6 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{CoreError, Result};
-
-/// 单次扫描最多收录的图片数；超限截断（按库内相对路径排序取前 N 张）。
-pub const IMAGE_LIMIT: usize = 5000;
 
 /// 认作图片的扩展名（小写，不含点）。
 pub const IMAGE_EXTS: &[&str] = &[
@@ -76,11 +73,31 @@ pub struct QuietGallery {
     pub uncategorized: Vec<QuietImage>,
     /// 入册图片总数（分组内去重 + 未归类）。
     pub total_images: usize,
-    /// 图片数超过上限、已截断。
-    pub truncated: bool,
-    /// 截断前的图片总数。
-    pub images_found: usize,
     /// 库内文档总数。
+    pub docs_total: usize,
+}
+
+/// 扫描阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanPhase {
+    /// 遍历库内文件，收集文档与 `.assets` 资产。
+    Walking,
+    /// 解析文档图片引用（增量缓存命中的文档不重复解析）。
+    ParsingDocs,
+    /// 组装分组与未归类结果。
+    Assembling,
+}
+
+/// 扫描进度快照；回调返回 `false` 表示用户取消。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanProgress {
+    /// 当前阶段。
+    pub phase: ScanPhase,
+    /// 已发现的图片资产数。
+    pub images: usize,
+    /// 已处理的文档数（含缓存命中）。
+    pub docs_done: usize,
+    /// 已知的文档总数（遍历阶段为 0）。
     pub docs_total: usize,
 }
 
@@ -128,7 +145,17 @@ pub fn thumbnail_key(path: &Path) -> String {
 ///
 /// `cache_path` 为 `Some` 时读写增量缓存（通常放在 Fullfold 库的 `.fullfold/cache/` 下，
 /// 可随时删除重建）；缓存的库根不一致或版本不认识时自动重新全量解析。
-pub fn scan(root: &Path, cache_path: Option<&Path>, limit: usize) -> Result<QuietScan> {
+pub fn scan(root: &Path, cache_path: Option<&Path>) -> Result<QuietScan> {
+    scan_with_progress(root, cache_path, |_| true)
+}
+
+/// 带进度回调与取消的扫描；回调返回 `false` 时立即停止并返回 `CoreError::Canceled`，
+/// 不写缓存（下次打开仍走增量或全量，结果与取消前一致）。
+pub fn scan_with_progress(
+    root: &Path,
+    cache_path: Option<&Path>,
+    mut report: impl FnMut(&ScanProgress) -> bool,
+) -> Result<QuietScan> {
     let root = std::fs::canonicalize(root)
         .map_err(|e| CoreError::NotFound(format!("Quiet 库目录不可用（{}）：{e}", root.display())))?;
     if !root.is_dir() {
@@ -137,17 +164,30 @@ pub fn scan(root: &Path, cache_path: Option<&Path>, limit: usize) -> Result<Quie
             root.display()
         )));
     }
-    let limit = limit.max(1);
 
-    // 1) 遍历：收集文档与 .assets 图片资产。
+    // 1) 遍历：收集文档与 .assets 图片资产（开始时与每 512 项回报一次进度并检查取消）。
     let mut docs: Vec<(String, PathBuf, i64, u64)> = Vec::new();
     let mut assets: BTreeMap<String, QuietImage> = BTreeMap::new();
+    let walking = |images: usize| ScanProgress {
+        phase: ScanPhase::Walking,
+        images,
+        docs_done: 0,
+        docs_total: 0,
+    };
+    if !report(&walking(0)) {
+        return Err(CoreError::Canceled);
+    }
+    let mut seen = 0usize;
     for entry in walkdir::WalkDir::new(&root)
         .follow_links(false)
         .into_iter()
         .filter_entry(keep_entry)
         .flatten()
     {
+        seen += 1;
+        if seen % 512 == 0 && !report(&walking(assets.len())) {
+            return Err(CoreError::Canceled);
+        }
         if !entry.file_type().is_file() {
             continue;
         }
@@ -186,22 +226,28 @@ pub fn scan(root: &Path, cache_path: Option<&Path>, limit: usize) -> Result<Quie
     }
     docs.sort_by(|a, b| a.0.cmp(&b.0));
 
-    // 2) 上限截断：按相对路径排序取前 N 张，保证结果稳定。
-    let images_found = assets.len();
-    let truncated = assets.len() > limit;
-    if truncated {
-        assets = assets.into_iter().take(limit).collect();
-    }
-    let asset_index = build_asset_index(&root, &assets);
+    // 2) 全量收录：不设上限，资产索引按库内相对路径建立（避免 10 万级 canonicalize）。
+    let asset_index = build_asset_index(&assets);
 
-    // 3) 增量解析文档：mtime + 大小都没变的直接复用缓存引用。
+    // 3) 增量解析文档：mtime + 大小都没变的直接复用缓存引用（每 64 篇回报一次）。
     let mut cache = load_cache(cache_path, &root);
     let cache_loaded = cache.is_some();
     let old_docs = cache.take().unwrap_or_default();
     let mut new_docs: BTreeMap<String, CachedDoc> = BTreeMap::new();
     let mut doc_refs: Vec<(String, Vec<String>)> = Vec::new();
     let mut docs_parsed = 0usize;
-    for (rel, path, mtime, size) in &docs {
+    let docs_total = docs.len();
+    for (done, (rel, path, mtime, size)) in docs.iter().enumerate() {
+        if done % 64 == 0
+            && !report(&ScanProgress {
+                phase: ScanPhase::ParsingDocs,
+                images: assets.len(),
+                docs_done: done,
+                docs_total,
+            })
+        {
+            return Err(CoreError::Canceled);
+        }
         let reused = old_docs.get(rel).filter(|c| c.mtime == *mtime && c.size == *size);
         let refs = match reused {
             Some(cached) => cached.refs.clone(),
@@ -220,6 +266,16 @@ pub fn scan(root: &Path, cache_path: Option<&Path>, limit: usize) -> Result<Quie
         );
         doc_refs.push((rel.clone(), refs));
     }
+    // 4) 组装分组与未归类。
+    if !report(&ScanProgress {
+        phase: ScanPhase::Assembling,
+        images: assets.len(),
+        docs_done: docs_total,
+        docs_total,
+    }) {
+        return Err(CoreError::Canceled);
+    }
+    // 取消检查之后再落缓存：任何取消路径都不留半成品缓存。
     if let Some(path) = cache_path {
         let file = CacheFile {
             version: CACHE_VERSION,
@@ -228,8 +284,6 @@ pub fn scan(root: &Path, cache_path: Option<&Path>, limit: usize) -> Result<Quie
         };
         let _ = crate::util::atomic_write_json(path, &file);
     }
-
-    // 4) 组装分组与未归类。
     let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut groups: Vec<QuietDocGroup> = Vec::new();
     for (doc_rel, refs) in &doc_refs {
@@ -284,9 +338,7 @@ pub fn scan(root: &Path, cache_path: Option<&Path>, limit: usize) -> Result<Quie
             groups,
             uncategorized,
             total_images,
-            truncated,
-            images_found,
-            docs_total: docs.len(),
+            docs_total,
         },
         stats: QuietScanStats {
             docs_parsed,
@@ -434,9 +486,11 @@ fn resolve_to_asset(
         }
         for probe in probes {
             let normalized = normalize_lexically(&probe);
-            let key = path_key(&normalized);
-            if let Some(rel) = asset_index.get(&key) {
-                return Some(rel.clone());
+            let Some(rel) = rel_from_abs(root, &normalized) else {
+                continue;
+            };
+            if let Some(hit) = asset_index.get(&asset_key(&rel)) {
+                return Some(hit.clone());
             }
         }
     }
@@ -505,22 +559,41 @@ fn parse_doc_refs(
     out
 }
 
-fn build_asset_index(root: &Path, assets: &BTreeMap<String, QuietImage>) -> HashMap<String, String> {
+fn build_asset_index(assets: &BTreeMap<String, QuietImage>) -> HashMap<String, String> {
     let mut index = HashMap::with_capacity(assets.len());
     for rel in assets.keys() {
-        let abs = rel_to_path(root, rel);
-        let key = path_key(&abs);
-        index.insert(key.clone(), rel.clone());
-        if cfg!(windows) {
-            index.entry(key.to_ascii_lowercase()).or_insert_with(|| rel.clone());
-        }
+        index.insert(asset_key(rel), rel.clone());
     }
     index
 }
 
-fn path_key(path: &Path) -> String {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    canonical.to_string_lossy().replace('\\', "/")
+/// 资产索引键：库内相对路径（Windows 大小写不敏感，统一小写）。
+///
+/// 不再对每张资产做 `canonicalize`：10 万张时会变成 10 万次设备路径解析，
+/// 且把 10 万条绝对路径常驻内存。引用侧探针先词法规范化，再按库根前缀还原成相对路径。
+fn asset_key(rel: &str) -> String {
+    if cfg!(windows) {
+        rel.to_ascii_lowercase()
+    } else {
+        rel.to_string()
+    }
+}
+
+/// 绝对探针路径 → 库内相对路径（`/` 分隔）；在库外或前缀匹配不上返回 `None`。
+fn rel_from_abs(root: &Path, path: &Path) -> Option<String> {
+    let root_s = root.to_string_lossy().replace('\\', "/");
+    let path_s = path.to_string_lossy().replace('\\', "/");
+    let (root_c, path_c) = if cfg!(windows) {
+        (root_s.to_ascii_lowercase(), path_s.to_ascii_lowercase())
+    } else {
+        (root_s, path_s)
+    };
+    let prefix = if root_c.ends_with('/') {
+        root_c
+    } else {
+        format!("{root_c}/")
+    };
+    path_c.strip_prefix(&prefix).map(str::to_string)
 }
 
 fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
@@ -952,7 +1025,7 @@ mod tests {
             b"![x](../.assets/a.png)\n",
         );
 
-        let first = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+        let first = scan(&root, Some(&cache)).unwrap();
         assert_eq!(first.gallery.total_images, 3);
         assert_eq!(first.gallery.uncategorized.len(), 1);
         assert_eq!(first.gallery.uncategorized[0].rel, ".assets/unused.gif");
@@ -967,7 +1040,7 @@ mod tests {
         assert!(first.stats.docs_parsed >= 2);
 
         // 第二次：文档与资产都没变，不应再解析正文。
-        let second = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+        let second = scan(&root, Some(&cache)).unwrap();
         assert!(second.stats.cache_loaded);
         assert_eq!(second.stats.docs_parsed, 0, "增量缓存应跳过未变化文档");
         assert_eq!(second.gallery.groups, first.gallery.groups);
@@ -978,7 +1051,7 @@ mod tests {
             &root.join("doc1.xml"),
             br#"<doc><img src=".assets/unused.gif"/></doc>"#,
         );
-        let third = scan(&root, Some(&cache), IMAGE_LIMIT).unwrap();
+        let third = scan(&root, Some(&cache)).unwrap();
         assert_eq!(third.stats.docs_parsed, 1);
         assert_eq!(
             third.gallery.uncategorized.len(),
@@ -992,17 +1065,58 @@ mod tests {
     }
 
     #[test]
-    fn scan_truncates_at_limit_and_flags() {
-        let base = std::env::temp_dir().join(format!("fullfold_qg_limit_{}", std::process::id()));
+    fn scan_keeps_all_images_beyond_legacy_limit() {
+        // 旧实现按 IMAGE_LIMIT=5000 截断；现在必须全量收录。
+        let base = std::env::temp_dir().join(format!("fullfold_qg_nolimit_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("lib");
-        for i in 0..5 {
-            write(&root.join(format!(".assets/p{i}.png")), b"x");
+        for i in 0..5201 {
+            std::fs::create_dir_all(root.join(".assets")).unwrap();
+            std::fs::write(root.join(format!(".assets/p{i:05}.png")), b"x").unwrap();
         }
-        let scan_result = scan(&root, None, 3).unwrap();
-        assert!(scan_result.gallery.truncated);
-        assert_eq!(scan_result.gallery.images_found, 5);
-        assert_eq!(scan_result.gallery.total_images, 3);
+        let outcome = scan(&root, None).unwrap();
+        assert_eq!(outcome.gallery.total_images, 5201, "超过旧上限也必须全量收录");
+        assert_eq!(outcome.gallery.uncategorized.len(), 5201);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scan_reports_progress_and_cancels_without_cache() {
+        let base = std::env::temp_dir().join(format!("fullfold_qg_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("lib");
+        let cache = base.join("cache/quiet-gallery.json");
+        for i in 0..3 {
+            write(&root.join(format!(".assets/p{i}.png")), b"x");
+            write(
+                &root.join(format!("doc{i}.xml")),
+                format!("<doc><img src=\".assets/p{i}.png\"/></doc>").as_bytes(),
+            );
+        }
+
+        // 全量跑一遍：阶段顺序必须是 遍历 → 解析（回调至少各一次）→ 组装。
+        let mut phases = Vec::new();
+        let ok = scan_with_progress(&root, Some(&cache), |p| {
+            if phases.last() != Some(&p.phase) {
+                phases.push(p.phase);
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(ok.gallery.total_images, 3);
+        assert_eq!(
+            phases,
+            vec![ScanPhase::Walking, ScanPhase::ParsingDocs, ScanPhase::Assembling]
+        );
+        assert!(cache.exists(), "正常完成必须写增量缓存");
+
+        // 解析阶段取消：返回 Canceled，且不写（覆盖）缓存文件。
+        std::fs::remove_file(&cache).unwrap();
+        let canceled = scan_with_progress(&root, Some(&cache), |p| {
+            p.phase != ScanPhase::ParsingDocs
+        });
+        assert!(matches!(canceled, Err(CoreError::Canceled)));
+        assert!(!cache.exists(), "取消不得留下半成品缓存");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1021,7 +1135,7 @@ mod tests {
             )
             .as_bytes(),
         );
-        let result = scan(&root, None, IMAGE_LIMIT).unwrap();
+        let result = scan(&root, None).unwrap();
         assert_eq!(result.gallery.groups.len(), 0);
         assert_eq!(result.gallery.uncategorized.len(), 1);
         assert_eq!(result.gallery.uncategorized[0].rel, ".assets/real.png");

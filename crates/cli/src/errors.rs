@@ -58,6 +58,7 @@ impl CliError {
                 fullfold_core::CoreError::Unsupported(_) => "unsupported",
                 fullfold_core::CoreError::Locked(_) => "locked",
                 fullfold_core::CoreError::Corrupt(_) => "corrupt",
+                fullfold_core::CoreError::Canceled => "canceled",
                 fullfold_core::CoreError::Io(_) => "io",
             },
             CliError::Io(_) => "io",

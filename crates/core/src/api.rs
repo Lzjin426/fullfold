@@ -187,6 +187,9 @@ pub enum CoreError {
     /// 库正被其它写操作占用。
     #[error("库被占用：{0}")]
     Locked(String),
+    /// 长任务被调用方取消（例如 Quiet 大库扫描）。
+    #[error("已取消")]
+    Canceled,
 }
 
 /// 核心库统一返回类型。

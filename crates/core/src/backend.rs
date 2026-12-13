@@ -2410,6 +2410,7 @@ fn reason(error: &CoreError) -> String {
         CoreError::Unsupported(message) => message.clone(),
         CoreError::Corrupt(message) => format!("数据损坏：{message}"),
         CoreError::Locked(message) => format!("被占用：{message}"),
+        CoreError::Canceled => "已取消".to_string(),
     }
 }
 
