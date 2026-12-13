@@ -1,0 +1,424 @@
+//! Main-window coordination.
+
+use crate::*;
+
+impl AppView {
+    pub fn reset_pane_widths(&mut self, cx: &mut Context<Self>) {
+        self.chrome.sidebar_w = SIDEBAR_W;
+        self.chrome.clip_feed_w = CLIP_FEED_W;
+        if !self.chrome.sidebar_collapsed {
+            self.chrome.sidebar_spring.snap(self.chrome.sidebar_w);
+        }
+        self.sync_layout();
+        self.save_preferences();
+        self.show_notice("已恢复默认分栏宽度".into());
+        cx.notify();
+    }
+
+    pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        let system_dark = !matches!(
+            cx.window_appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let next = self
+            .theme_pref
+            .next_visible(self.palette.is_dark, system_dark);
+        self.set_theme_pref(next, cx);
+    }
+
+    pub fn thumb_for(&mut self, id: &str, px: u32) -> Option<PathBuf> {
+        if let Some(p) = self.library.thumbs.get(id, px) {
+            return Some(p);
+        }
+        let key = (id.to_string(), px);
+        if !self.library.thumbs.pending.contains(&key) && !self.library.thumbs.failed.contains(&key) {
+            self.library.thumbs.pending.insert(key);
+            self.bg.send(Job::Thumb {
+                id: id.to_string(),
+                px,
+            });
+        }
+        None
+    }
+
+    // ---------- 布局 ----------
+
+    pub fn clip_cover_h(avail_w: f32) -> f32 {
+        (avail_w * 0.40).clamp(108.0, 152.0).round()
+    }
+
+    pub fn clip_card_height(item: &ItemSummary, avail_w: f32) -> f32 {
+        // 视频卡片始终渲染封面区（无封面时给占位与状态徽章），高度模型必须一致。
+        if item.has_cover || item.kind == ItemKind::Video {
+            Self::clip_cover_h(avail_w) + 64.0
+        } else if item
+            .excerpt
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        {
+            92.0
+        } else {
+            60.0
+        }
+    }
+
+    pub(crate) fn sync_layout(&mut self) {
+        let is_clips = self.space == AppSpace::Clips;
+        let window_width = self.viewport_w;
+        let sb = self.chrome.sidebar_spring.value.max(0.0);
+        // 剪藏的信息栏与图库一样是并排分栏：展开时挤压阅读区，而不是悬浮遮挡。
+        let insp = self.chrome.inspector_spring.value.max(0.0);
+        let content_w = if is_clips {
+            if self.clip_focus_mode {
+                0.0
+            } else {
+                // macOS 收起侧栏时，红绿灯 + 展开钮 + 标题 + 按钮组需要至少 300px 防裁切
+                let min_feed = if cfg!(target_os = "macos") && self.chrome.sidebar_collapsed {
+                    300.0
+                } else {
+                    CLIP_FEED_MIN_W
+                };
+                // 信息栏展开时先压缩列表、再压缩阅读区，避免阅读区跌破可读宽度。
+                let max_feed = (window_width - sb - insp - 380.0).max(min_feed);
+                self.chrome.clip_feed_w
+                    .clamp(min_feed, CLIP_FEED_MAX_W.min(max_feed))
+            }
+        } else {
+            (window_width - sb - insp).max(240.0)
+        };
+        let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
+        let edge = if is_clips { CLIP_CARD_EDGE_GUTTER } else { 0.0 };
+        let avail = (content_w - pad_x * 2.0 - edge).max(160.0);
+        let mode = if is_clips {
+            3u8
+        } else {
+            match self.navigation.view_mode {
+                ViewMode::Waterfall => 0u8,
+                ViewMode::Rows => 1u8,
+                ViewMode::List => 2u8,
+            }
+        };
+        let gap = GRID_GAP;
+        let target_w = self.navigation.tile_scale.clamp(140.0, 360.0);
+        let cols = if mode >= 2 {
+            1
+        } else {
+            let ideal = ((avail + gap) / (target_w + gap)).round() as usize;
+            let max_by_min_w = ((avail + gap) / (135.0 + gap)).floor().max(1.0) as usize;
+            ideal.min(max_by_min_w).clamp(2, 9)
+        };
+        self.collection.content_w = content_w;
+        let banner = self.has_top_banner();
+        let sig = (mode, cols, self.collection.items.len(), (avail * 2.0) as u32, banner);
+        if sig != self.collection.layout_sig {
+            self.collection.layout_sig = sig;
+            self.collection.cols = cols;
+            self.collection.avail_w = avail;
+            self.collection.tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
+            self.rebuild_rows();
+            if self.collection.reset_scroll_pending {
+                self.collection.list_handle.scroll_to_item(0, ScrollStrategy::Top);
+                self.collection.reset_scroll_pending = false;
+            }
+        }
+    }
+
+    pub fn tile_h(&self, s: &ItemSummary) -> f32 {
+        let aspect = s.width.max(1) as f32 / s.height.max(1) as f32;
+        (self.collection.tile_w / aspect.max(0.06)).round().clamp(84.0, 1200.0)
+    }
+
+    pub(crate) fn rebuild_rows(&mut self) {
+        let n = self.collection.items.len();
+        let gap = GRID_GAP;
+        let top_h = TOP_SAFE_H + self.top_banner_extra();
+        let mut rows = Vec::new();
+        if self.space == AppSpace::Clips {
+            rows.push(size(px(self.collection.avail_w), px(self.clips_top_h())));
+            for item in self.collection.items.iter() {
+                let h = Self::clip_card_height(item, self.collection.avail_w) + CLIP_CARD_GAP;
+                rows.push(size(px(self.collection.avail_w), px(h)));
+            }
+            rows.push(size(px(self.collection.avail_w), px(16.0)));
+            self.collection.mason = Rc::new(Vec::new());
+            self.collection.mason_bands = Rc::new(Vec::new());
+            self.collection.mason_h = 0.0;
+            self.collection.rows = Rc::new(rows);
+            return;
+        }
+        match self.navigation.view_mode {
+            ViewMode::List => {
+                rows.push(size(px(self.collection.avail_w), px(top_h)));
+                for _ in 0..n {
+                    rows.push(size(px(self.collection.avail_w), px(48.0)));
+                }
+                rows.push(size(px(self.collection.avail_w), px(BOTTOM_SAFE_H)));
+                self.collection.mason = Rc::new(Vec::new());
+                self.collection.mason_bands = Rc::new(Vec::new());
+                self.collection.mason_h = 0.0;
+            }
+            ViewMode::Rows => {
+                let row_tile_h = (self.navigation.tile_scale * 0.84).clamp(130.0, 260.0).round();
+                rows.push(size(px(self.collection.avail_w), px(top_h)));
+                let rc = n.div_ceil(self.collection.cols.max(1));
+                for _ in 0..rc {
+                    rows.push(size(px(self.collection.avail_w), px(row_tile_h + gap)));
+                }
+                rows.push(size(px(self.collection.avail_w), px(BOTTOM_SAFE_H)));
+                self.collection.mason = Rc::new(Vec::new());
+                self.collection.mason_bands = Rc::new(Vec::new());
+                self.collection.mason_h = 0.0;
+            }
+            ViewMode::Waterfall => {
+                let cols = self.collection.cols.max(1);
+                let mut heights = vec![top_h; cols];
+                let mut cards: Vec<CardPos> = Vec::with_capacity(n);
+                for (ix, item) in self.collection.items.iter().enumerate() {
+                    let mut c = 0usize;
+                    for k in 1..cols {
+                        if heights[k] < heights[c] {
+                            c = k;
+                        }
+                    }
+                    let h = self.tile_h(item);
+                    cards.push(CardPos {
+                        ix,
+                        x: c as f32 * (self.collection.tile_w + gap),
+                        y: heights[c],
+                        h,
+                    });
+                    heights[c] += h + gap;
+                }
+                let total = heights.iter().cloned().fold(top_h, f32::max) + BOTTOM_SAFE_H;
+                let count = ((total / MASONRY_BAND).ceil() as usize).max(1);
+                let mut bands: Vec<Vec<CardPos>> = vec![Vec::new(); count];
+                for card in &cards {
+                    let b = ((card.y / MASONRY_BAND).floor() as usize).min(count - 1);
+                    bands[b].push(*card);
+                }
+                self.collection.mason_h = total;
+                self.collection.mason = Rc::new(cards);
+                self.collection.mason_bands = Rc::new(bands);
+                for i in 0..count {
+                    let h = if i + 1 == count {
+                        (total - i as f32 * MASONRY_BAND).max(1.0)
+                    } else {
+                        MASONRY_BAND
+                    };
+                    rows.push(size(px(self.collection.avail_w), px(h)));
+                }
+            }
+        }
+        self.collection.rows = Rc::new(rows);
+    }
+
+    // ---------- 每帧动画与后台轮询 ----------
+
+    /// 统一遮挡判定：任何浮层/弹窗/提示出现时都必须立刻隐藏内嵌快照，
+    /// 关闭后自动恢复，避免 WebView 原生子窗口穿透到弹窗之上。
+    pub(crate) fn should_show_webview(&self) -> bool {
+        let clip = self.clip_reader.as_ref();
+        let mode_snapshot = clip
+            .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
+            .unwrap_or(false);
+        let item = clip.and_then(|c| c.item.as_ref());
+        // 切条目期间会保留上一篇的展示：只要还有可展示内容，就不能因为 loading
+        // 把内嵌快照藏掉，否则旧快照会闪一帧空白。
+        let loading = clip
+            .map(|c| c.loading && c.item.is_none())
+            .unwrap_or(true);
+        let has_error = clip.map(|c| c.error.is_some()).unwrap_or(false);
+        let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
+        let is_article = item
+            .map(|i| i.kind == ItemKind::Article)
+            .unwrap_or(false);
+        let is_video = item.map(|i| i.kind == ItemKind::Video).unwrap_or(false);
+        let typography = clip.map(|c| c.typography_open).unwrap_or(false);
+        let mode_video = is_video && clip.is_some_and(|c| c.video.as_ref().is_some_and(|v| v.ready));
+        let hover_tip = crate::snapshot_webview::should_render_reader_hover_tip(
+            mode_snapshot || mode_video,
+            typography,
+            self.navigation.popup.is_some(),
+        ) && self.hover_intent.open_key().is_some();
+        let input = crate::snapshot_webview::OcclusionInput {
+            space_clips: self.space == AppSpace::Clips,
+            mode_snapshot,
+            mode_video,
+            loading,
+            has_error,
+            has_snapshot,
+            is_article,
+            is_video,
+            welcome: self.welcome.is_some(),
+            settings: self.window_controls.settings_tab.is_some(),
+            shortcuts: self.window_controls.shortcuts_open,
+            quiet_dialog: self.quiet_integration.quiet_dialog.is_some(),
+            dialog: self.modal.dialog.is_some(),
+            overlay: self.modal.overlay.is_some(),
+            reader: self.reader.is_some(),
+            drag: self.interaction.drag_count > 0,
+            context_menu: self.navigation.context_menu.is_some(),
+            popup: self.navigation.popup.is_some(),
+            typography,
+            bottom_folder: clip.map(|c| c.bottom_folder_open).unwrap_or(false),
+            notices: !self.notices.cards.is_empty(),
+            hover_tip,
+            selection_popover: clip
+                .map(|c| {
+                    c.view_mode == ui::reader_pane::ReaderViewMode::Clean
+                        && (c.pending_sel.is_some() || c.sel_popover_pos.is_some())
+                })
+                .unwrap_or(false),
+            image_preview: self.modal.image_preview.is_some(),
+        };
+        crate::snapshot_webview::should_show_webview(&input)
+    }
+
+    /// 把阅读区当前状态推给内嵌快照宿主：懒创建、跟随 bounds、遮挡冻结/隐藏、销毁。
+    /// 返回是否需要紧接着请求下一帧动画（用于「先画 1 帧冻结图，再隐藏 WebView」的无缝切换）。
+    pub(crate) fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let clip = self.clip_reader.as_ref();
+        let item = clip.and_then(|c| c.item.clone());
+        let item_article = item
+            .as_ref()
+            .map(|i| i.kind == ItemKind::Article)
+            .unwrap_or(false);
+        let item_video = item
+            .as_ref()
+            .map(|i| i.kind == ItemKind::Video)
+            .unwrap_or(false);
+        // 挂载根就是条目目录里的 `files/`（阅读器加载时已缓存到 clip.dir）。
+        let background = clip
+            .and_then(|c| c.dir.as_ref())
+            .map(|dir| dir.join("files"))
+            .filter(|files| files.is_dir())
+            .unwrap_or_default();
+        let (x, y, w, h, scale) = self.snapshot_webview.viewport_sink().get();
+        let mode_snapshot = clip
+            .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
+            .unwrap_or(false);
+        let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
+        // 视频已下载且确实落盘：播放页规格；macOS 暂不走内嵌播放（AVPlayer 桩）。
+        let video_page = if item_video && crate::snapshot_webview::video_webview_supported() {
+            item.as_ref().and_then(|item| {
+                let file = clip
+                    .and_then(|c| c.video.as_ref())
+                    .filter(|video| video.ready)
+                    .and_then(|video| video.file.as_deref())
+                    .filter(|file| file.is_file())?;
+                crate::snapshot_webview::video_page_for(
+                    &item.title,
+                    item.cover.as_deref(),
+                    file,
+                    &background,
+                )
+            })
+        } else {
+            None
+        };
+
+        // 没有快照 / 未打开阅读器 / 离开剪藏空间：立即销毁子进程。
+        let destroy = !(self.space == AppSpace::Clips
+            && self.clip_reader.is_some()
+            && ((item_article && has_snapshot) || video_page.is_some()));
+        let frame = crate::snapshot_webview::SnapshotFrame {
+            mode_snapshot,
+            video: video_page,
+            occluded: !self.should_show_webview(),
+            release_focus: self.modal.image_preview.is_some(),
+            destroy: destroy || background.as_os_str().is_empty(),
+            // 与 files_root 同源：都以正在展示的条目为准，切条目过渡期不会拿
+            // 新 item_id 配旧 files_root。
+            item_id: item.as_ref().map(|i| i.id.clone()).unwrap_or_default(),
+            files_root: background,
+            origin: (x as f64, y as f64),
+            size: (w as f64, h as f64),
+            scale: if scale > 0.0 { scale } else { 1.0 },
+        };
+        let actions = self.snapshot_webview.sync(&frame);
+        if let Some(job) = actions.create {
+            let generation = job.generation;
+            // 关键：`build_as_child` 必须在 update 之外执行（Windows 会泵送消息）。
+            // `spawn_in` 拿到的窗口上下文可以在创建前再次确认窗口仍然存活。
+            cx.spawn_in(
+                window,
+                async move |this: gpui_kit::WeakEntity<AppView>,
+                            cx: &mut gpui_kit::AsyncWindowContext| {
+                    // 1) 创建前最后确认：宿主仍要这次创建，且窗口还在（句柄现取，避免悬垂）。
+                    let prepared = this.update_in(cx, |this, window, _cx| {
+                        this.snapshot_webview
+                            .create_is_current(generation, &job.item_id)
+                            .then(|| crate::snapshot_webview::current_raw(window))
+                            .flatten()
+                    });
+                    let Ok(Some(raw)) = prepared else {
+                        return;
+                    };
+                    // 2) 原生创建在 update 之外进行。
+                    let built = crate::snapshot_webview::create(raw, &job);
+                    // 3) 代际不一致的晚到结果会被宿主安全丢弃。
+                    let _ = this.update(cx, |this, cx| {
+                        match built {
+                            Ok(live) => this
+                                .snapshot_webview
+                                .install(generation, live, &job.item_id),
+                            Err(err) => this.snapshot_webview.fail(generation, err),
+                        }
+                        cx.notify();
+                    });
+                },
+            )
+            .detach();
+        }
+        if let Some(freeze_job) = actions.freeze {
+            let generation = freeze_job.generation;
+            let item_id = freeze_job.item_id;
+            let timeout_tx = freeze_job.timeout_tx;
+            let rx = freeze_job.rx;
+            // 超时兜底：哪怕 WKWebView 回调异常延迟，120ms 内也必定隐藏 WebView 让出前台给弹窗。
+            cx.spawn(async move |_this, cx: &mut gpui_kit::AsyncApp| {
+                cx.background_executor()
+                    .timer(crate::snapshot_webview::FREEZE_CAPTURE_TIMEOUT)
+                    .await;
+                let _ = timeout_tx.try_send(crate::snapshot_webview::FreezeOutcome::TimedOut);
+            })
+            .detach();
+            // 注意：绝不能在异步回调中调用 `window.request_animation_frame()`（`rendered_entity_stack` 为空会 panic）；
+            // 只需 `cx.notify()` 唤醒下一次 `AppView::render -> tick_animations -> sync_snapshot_webview`。
+            cx.spawn(
+                async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
+                    let outcome = rx
+                        .recv()
+                        .await
+                        .unwrap_or(crate::snapshot_webview::FreezeOutcome::TimedOut);
+                    let _ = this.update(cx, |this, cx| {
+                        if this
+                            .snapshot_webview
+                            .finish_freeze(generation, &item_id, outcome)
+                        {
+                            cx.notify();
+                        }
+                    });
+                },
+            )
+            .detach();
+        }
+        // 切回「纯净阅读」后界面静止就不再出帧，这里补一次 30 秒后的回收唤醒，
+        // 保证隐藏的空闲 WebView 一定会被子进程回收，而不是等下一次交互。
+        if self.snapshot_webview.take_reap_wakeup() {
+            cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
+                let wait = crate::snapshot_webview::IDLE_REAP_AFTER + Duration::from_millis(500);
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.snapshot_webview.maybe_reap_idle(Instant::now());
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        actions.request_next_frame
+    }
+
+
+}

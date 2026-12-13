@@ -69,6 +69,7 @@ CATEGORIES = (
             "crates/app/src/snapshot_webview.rs",
             "crates/core/src/snapshot.rs",
             "crates/app/src/ui/reader_pane.rs",
+            "crates/app/src/ui/reader/**",
         ),
         "rebuild_extension": False,
         "checks": {
@@ -100,9 +101,14 @@ CATEGORIES = (
             "crates/app/src/overlay_pos.rs",
             "crates/app/src/motion.rs",
             "crates/app/src/ui/overlay.rs",
+            "crates/app/src/ui/overlay/**",
             "crates/app/src/ui/settings_modal.rs",
+            "crates/app/src/ui/settings/**",
             "crates/app/src/ui/onboarding.rs",
             "crates/app/src/lib.rs",
+            "crates/app/src/app/**",
+            "crates/app/src/state/**",
+            "crates/app/src/ui/shared/**",
         ),
         "rebuild_extension": False,
         "checks": {
@@ -127,7 +133,9 @@ CATEGORIES = (
             "crates/app/src/hotkey.rs",
             "crates/app/src/ui/toolbar.rs",
             "crates/app/src/ui/sidebar.rs",
+            "crates/app/src/ui/sidebar/**",
             "crates/app/src/ui/content.rs",
+            "crates/app/src/ui/content/**",
         ),
         "rebuild_extension": False,
         "checks": {
@@ -148,7 +156,10 @@ CATEGORIES = (
         "title": "Quiet 导出与含空格 / 中文路径",
         "patterns": (
             "crates/app/src/quiet_cli.rs",
+            "crates/app/src/quiet_cli/**",
+            "crates/app/src/bg/quiet_sync/**",
             "crates/app/src/ui/quiet_modal.rs",
+            "crates/app/src/ui/quiet_modal/**",
             "crates/core/src/quiet_md.rs",
             "crates/app/src/logging.rs",
             "crates/app/src/settings.rs",
@@ -589,9 +600,11 @@ def self_test() -> int:
     # T2：七个平台原生高危类别
     snapshot = classify("crates/app/src/snapshot_webview.rs")
     expect("T2 网页快照", snapshot[0] == "T2" and snapshot[1] == "snapshot")
-    expect("T2 快照读取页", classify("crates/app/src/ui/reader_pane.rs")[1] == "snapshot")
+    expect("T2 快照读取页", classify("crates/app/src/ui/reader/mod.rs")[1] == "snapshot")
     expect("T2 毛玻璃窗口", classify("crates/app/src/native_glass.rs")[1] == "window")
     expect("T2 入口接线", classify("crates/app/src/lib.rs")[1] == "window")
+    expect("T2 拆分窗口代码", classify("crates/app/src/app/window_render.rs")[1] == "window")
+    expect("T2 拆分 Quiet 代码", classify("crates/app/src/quiet_cli/staging.rs")[1] == "quiet")
     expect("T2 中文输入法", classify("crates/app/src/clipboard.rs")[1] == "input")
     expect("T2 Quiet 导出", classify("crates/app/src/quiet_cli.rs")[1] == "quiet")
     expect("T2 大图缓存", classify("crates/app/src/image_cache.rs")[1] == "perf")

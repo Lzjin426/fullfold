@@ -1,0 +1,654 @@
+//! Main-window coordination.
+
+use crate::*;
+
+impl AppView {
+    // ---------- 键盘快捷键 ----------
+
+    /// GPUI 与 WebView2 的 Space 松开共用：短按保留快看，长按松手关闭。
+    pub(crate) fn finish_space_hold(&mut self, cx: &mut Context<Self>) {
+        let action = crate::ui::detail_view::space_release_action(
+            self.collection.space_hold_opened_at.take(),
+            Instant::now(),
+        );
+        if action == crate::ui::detail_view::SpaceRelease::Close
+            && self
+                .modal.overlay
+                .as_ref()
+                .map(|ov| ov.mode == PreviewMode::QuickLook)
+                .unwrap_or(false)
+        {
+            self.close_preview();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn handle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            self.finish_space_hold(cx);
+        }
+    }
+
+    pub(crate) fn handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        let mods = ev.keystroke.modifiers;
+        let cmd = mods.control || mods.platform;
+
+        // 0. Ctrl+K 全局搜索面板：模态吞掉其余按键；shell 的 capture 已先处理导航键，
+        // 这里兜底防止漏键触发主界面快捷键。
+        if self.navigation.search_panel.is_some() {
+            self.handle_search_panel_key(ev, window, cx);
+            return;
+        }
+
+        // 0. 快捷键速查浮层：模态吞掉其余按键；Esc 先清搜索词，再按一次关闭。
+        if self.window_controls.shortcuts_open {
+            if key == "escape" {
+                // 以输入框里的实际文本为准，避免观察尚未同步时误判为「空」而直接关窗。
+                let typed = self.window_controls.shortcut_search.read(cx).value().to_string();
+                if typed.trim().is_empty() {
+                    self.close_shortcuts(window, cx);
+                } else {
+                    self.window_controls.shortcut_query.clear();
+                    self.window_controls.shortcut_search
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        // 0. 设置弹窗（含 ⌘, 切换关闭）
+        if self.window_controls.settings_tab.is_some() {
+            if key == "escape" || (key == "," && cmd) {
+                self.close_settings();
+                cx.notify();
+            }
+            return;
+        }
+        // 0.1 Quiet 导出弹窗：必须先于全局 ⌘, —— 否则导出途中按 ⌘, 会误开设置页
+        if self.quiet_integration.quiet_dialog.is_some() {
+            self.handle_quiet_dialog_key(key, cmd, window, cx);
+            return;
+        }
+        // 0.11 Quiet 仓库选择器：Esc 关闭，其余按键吞掉，不落到主界面快捷键。
+        if self.quiet.repo_picker.is_some() {
+            if key == "escape" {
+                self.close_quiet_repo_picker();
+                cx.notify();
+            }
+            return;
+        }
+        // 0.12 Quiet 版本历史弹窗：Esc 先退出只读查看，再关弹窗。
+        if self.quiet_integration.quiet_versions.is_some() {
+            if key == "escape" {
+                self.quiet_versions_escape();
+                cx.notify();
+            }
+            return;
+        }
+
+        if key == "," && cmd {
+            self.open_settings(ui::settings_modal::SettingsTab::Extension, cx);
+            return;
+        }
+
+        // 0.2 剪藏右栏内联输入态（底部添加标签 / 编辑批注）
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.tag_input.is_some() || clip.editing_hl.is_some() {
+                if key == "escape" {
+                    clip.tag_input = None;
+                    clip.editing_hl = None;
+                    cx.notify();
+                }
+                return;
+            }
+        }
+
+        // 0.3 欢迎页
+        if self.welcome.is_some() {
+            if key == "escape" {
+                self.close_welcome();
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.4 对话框（含确认弹窗与输入弹窗）
+        if self.modal.dialog.is_some() {
+            if let Some(d) = &self.modal.dialog {
+                if d.closing || d.ime_key_consumed.replace(false) {
+                    return;
+                }
+                if d.input
+                    .as_ref()
+                    .map(|input| input.read(cx).is_composing())
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+            // 只接受无修饰键的单击 Enter/Esc；带修饰键交给输入组件或系统。
+            let dialog_key = matches!(key, "escape" | "enter" | "return");
+            if dialog_key
+                && (ev.is_held
+                    || mods.shift
+                    || mods.control
+                    || mods.platform
+                    || mods.alt)
+            {
+                return;
+            }
+            match key {
+                "escape" => {
+                    self.cancel_dialog(cx);
+                }
+                "enter" | "return" => {
+                    self.confirm_dialog(cx);
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // 0.5 搜索输入框聚焦态
+        if self.navigation.search_focused {
+            if key == "escape" {
+                if self.navigation.search_text.trim().is_empty() {
+                    self.dismiss_search_bar(window, cx);
+                } else {
+                    self.clear_search(window, cx);
+                }
+            }
+            return;
+        }
+
+        // 0.6 检查器原地编辑态
+        if self.interaction.editing.is_some() {
+            if key == "escape" {
+                self.interaction.editing = None;
+                cx.notify();
+            } else if cmd && matches!(key, "enter" | "return") {
+                self.commit_edit(window, cx);
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.65 阅读器归档确认气泡：Esc 只收起气泡；未确认的归档绝不执行。
+        if let Some(clip) = &mut self.clip_reader {
+            if clip.archive_confirm_open && (!cmd || key == "escape") {
+                if key == "escape" {
+                    clip.archive_confirm_open = false;
+                    cx.notify();
+                }
+                return;
+            }
+        }
+
+        // 0.7 弹出菜单 / 右键菜单打开时，未带修饰键的单键不穿透到底层列表；
+        // Esc 只负责收起菜单，⌘/Ctrl 组合键仍照常生效。
+        if (self.navigation.popup.is_some() || self.navigation.context_menu.is_some()) && (!cmd || key == "escape") {
+            if key == "escape" {
+                if self.navigation.context_menu.is_some() {
+                    self.navigation.context_menu = None;
+                } else {
+                    self.close_popup();
+                }
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.8 标签/文件夹选择器：详情内打开时先由选择器收 Esc，不能被详情快捷键吞掉。
+        if self.interaction.tag_picker_open || self.interaction.folder_picker_open {
+            if key == "escape" {
+                self.interaction.tag_picker_open = false;
+                self.interaction.folder_picker_open = false;
+                cx.notify();
+            }
+            return;
+        }
+
+        // 0.85 快照正文图片灯箱：Esc 关闭；Quiet 图片支持 ←/→ 切图；单键吞掉，避免落到正文/列表。
+        if self.modal.image_preview.is_some() {
+            match key {
+                "escape" => self.close_image_preview(),
+                "left" => self.quiet_preview_step(-1, cx),
+                "right" => self.quiet_preview_step(1, cx),
+                "0" if !cmd => {
+                    if let Some(st) = &mut self.modal.image_preview {
+                        st.zoom = 1.0;
+                        st.actual = false;
+                        st.pan = point(px(0.), px(0.));
+                    }
+                }
+                "0" => {
+                    if let Some(st) = &mut self.modal.image_preview {
+                        st.actual = !st.actual;
+                        st.zoom = 1.0;
+                        st.pan = point(px(0.), px(0.));
+                    }
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        // 0.9 预览层级快捷键：QuickLook / Detail 分流。
+        if self.modal.overlay.is_some() {
+            let mode = self.modal.overlay.as_ref().map(|ov| ov.mode);
+            // 空格统一走纯状态机：按住/长按连发吞掉；快看图片再按关闭。
+            // 预览层的空格一律消费：GPUI 未消费的可打印键会落到 macOS 输入上下文，
+            // 触发系统提示音（详情层不响应动作，但同样要吞掉事件）。
+            if key == "space" && matches!(mode, Some(PreviewMode::Detail | PreviewMode::QuickLook)) {
+                let action = crate::ui::detail_view::space_press_action(
+                    mode,
+                    None,
+                    None,
+                    self.collection.items.len(),
+                    ev.is_held,
+                    self.collection.space_hold_opened_at.is_some(),
+                );
+                if let crate::ui::detail_view::SpacePress::CloseQuickLook = action {
+                    self.close_preview();
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            match mode {
+                Some(PreviewMode::Detail) => {
+                    match key {
+                        "escape" => self.close_preview(),
+                        "left" => self.preview_step(-1, cx),
+                        "right" => self.preview_step(1, cx),
+                        "f" if !cmd => {
+                            // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
+                        }
+                        "c" if cmd => {
+                            if let Some(id) = self
+                                .modal.overlay
+                                .as_ref()
+                                .and_then(|ov| self.collection.items.get(ov.index))
+                                .map(|i| i.id.clone())
+                            {
+                                self.bg.send(Job::CopyItems(vec![id]));
+                            }
+                        }
+                        "delete" | "backspace" => self.delete_current_preview_item(cx),
+                        "0" if cmd => self.toggle_preview_actual(),
+                        "i" if cmd => self.toggle_inspector(),
+                        "?" if !cmd => self.open_shortcuts(window, cx),
+                        _ => {}
+                    }
+                    cx.notify();
+                    return;
+                }
+                Some(PreviewMode::QuickLook) => {
+                    match key {
+                        "escape" => self.close_preview(),
+                        "left" => self.preview_step(-1, cx),
+                        "right" => self.preview_step(1, cx),
+                        "enter" | "return" => {
+                            if let Some(ix) = self.modal.overlay.as_ref().map(|ov| ov.index) {
+                                self.open_detail(ix, cx);
+                            }
+                        }
+                        "0" if cmd => self.toggle_preview_actual(),
+                        "0" => {
+                            if let Some(ov) = &mut self.modal.overlay {
+                                ov.zoom = 1.0;
+                                ov.actual = false;
+                                ov.pan = point(px(0.), px(0.));
+                            }
+                        }
+                        "1" => {
+                            if let Some(ov) = &mut self.modal.overlay {
+                                ov.actual = true;
+                                ov.zoom = 1.0;
+                                ov.pan = point(px(0.), px(0.));
+                            }
+                        }
+                        "f" if !cmd => {
+                            // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
+                        }
+                        "c" if cmd => {
+                            if let Some(id) = self
+                                .modal.overlay
+                                .as_ref()
+                                .and_then(|ov| self.collection.items.get(ov.index))
+                                .map(|i| i.id.clone())
+                            {
+                                self.bg.send(Job::CopyItems(vec![id]));
+                            }
+                        }
+                        "delete" | "backspace" => self.delete_current_preview_item(cx),
+                        "i" if cmd => self.toggle_inspector(),
+                        "?" if !cmd => self.open_shortcuts(window, cx),
+                        _ => {}
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // 0.4 阅读页叠层快捷键
+        if self.reader.is_some() {
+            match key {
+                "escape" => self.close_reader(),
+                "c" if cmd => self.reader_copy(cx),
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+
+        // 0.45 阅读目录展开时，Esc 先收起目录，不穿透到阅读区与划词选择。
+        if key == "escape" {
+            if let Some(clip) = &mut self.clip_reader {
+                if clip.toc_open() {
+                    clip.toc_pinned = false;
+                    clip.toc_hovered = false;
+                    clip.toc_dismissed = true;
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
+        // 5.4 剪藏阅读区：Shift+E 打开分享 / 导出菜单（E 已统一给「归档 / 取消归档」）。
+        if mods.shift && !cmd && !mods.alt && key == "e" && self.space == AppSpace::Clips {
+            if self.clip_reader.is_some() {
+                if self.navigation.popup == Some(PopupKind::ReaderShare) {
+                    self.close_popup();
+                } else {
+                    self.open_popup(PopupKind::ReaderShare, false);
+                }
+                cx.notify();
+                return;
+            }
+        }
+
+        // 5.5 剪藏阅读区：划词标注撤销/重做 + 顶栏动作快捷键。
+        // 搜索框、批注输入框、检查器编辑态已在上方提前 return，绝不抢文本输入框的撤销。
+        if cmd && self.space == AppSpace::Clips && self.clip_reader.is_some() {
+            if key == "o" || key == "O" {
+                self.open_current_clip_source_url();
+                cx.notify();
+                return;
+            }
+            if key == "z" {
+                if mods.shift {
+                    self.redo_highlight_change(cx);
+                } else {
+                    self.undo_highlight_change(cx);
+                }
+                cx.notify();
+                return;
+            }
+            if key == "y" {
+                self.redo_highlight_change(cx);
+                cx.notify();
+                return;
+            }
+            if mods.shift {
+                match key {
+                    "f" => {
+                        self.toggle_clip_focus(cx);
+                        return;
+                    }
+                    "h" => {
+                        if let Some(c) = &mut self.clip_reader {
+                            c.annotations_open = !c.annotations_open;
+                        }
+                        self.close_popup();
+                        cx.notify();
+                        return;
+                    }
+                    "e" => {
+                        if self.navigation.popup == Some(PopupKind::ReaderShare) {
+                            self.close_popup();
+                        } else {
+                            self.open_popup(PopupKind::ReaderShare, false);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "a" => {
+                        self.toggle_clip_archive(cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // 5.7 图库空格：优先已选，其次当前悬停卡片；短按/长按由 key_up 收尾。
+        // 空格属于预览交互，无论最终是否打开快看（无目标、长按连发等）都由应用消费：
+        // GPUI 未消费的可打印键会落到 macOS 输入上下文，触发系统提示音。
+        if self.space == AppSpace::Gallery
+            && !matches!(self.navigation.nav, NavSel::QuietRepo(_))
+            && key == "space"
+            && self.modal.overlay.is_none()
+            && !cmd
+            && !mods.shift
+            && !mods.alt
+        {
+            cx.stop_propagation();
+            if !ev.is_held {
+                let selected = self
+                    .collection.selection
+                    .first()
+                    .and_then(|id| self.collection.items.iter().position(|item| &item.id == id));
+                if let crate::ui::detail_view::SpacePress::Open(ix) =
+                    crate::ui::detail_view::space_press_action(
+                        None,
+                        selected,
+                        self.collection.hovered_gallery_item,
+                        self.collection.items.len(),
+                        ev.is_held,
+                        self.collection.space_hold_opened_at.is_some(),
+                    )
+                {
+                    self.open_quicklook_from_gallery(ix, window, cx);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        // 6. 画廊主视图快捷键
+        match key {
+            "escape" => {
+                if self
+                    .clip_reader
+                    .as_ref()
+                    .and_then(|c| c.pending_sel.as_ref())
+                    .is_some()
+                {
+                    if let Some(c) = &mut self.clip_reader {
+                        c.pending_sel = None;
+                        if let Some(tv) = c.tv_state.clone() {
+                            tv.update(cx, |s, cx| s.clear_selection(cx));
+                        }
+                    }
+                } else if self.navigation.context_menu.is_some() {
+                    self.navigation.context_menu = None;
+                } else if self.navigation.search_open {
+                    self.dismiss_search_bar(window, cx);
+                } else if self.navigation.popup.is_some() {
+                    self.close_popup();
+                } else if self.interaction.tag_picker_open || self.interaction.folder_picker_open {
+                    self.interaction.tag_picker_open = false;
+                    self.interaction.folder_picker_open = false;
+                } else if self.space == AppSpace::Clips && !self.chrome.inspector_state.collapsed() {
+                    // 剪藏信息栏可固定：Esc 先收起它，再按一次才清文章选中。
+                    self.set_inspector_open(false);
+                } else if !self.collection.selection.is_empty() {
+                    self.collection.selection.clear();
+                    self.load_selection();
+                } else if !self.navigation.search_text.trim().is_empty() {
+                    self.clear_search(window, cx);
+                }
+            }
+            "space" if self.space == AppSpace::Clips => {
+                if let Some(ix) = self
+                    .collection.selection
+                    .first()
+                    .and_then(|id| self.collection.items.iter().position(|i| &i.id == id))
+                {
+                    self.open_any(ix, window, cx);
+                } else if !self.collection.items.is_empty() {
+                    self.select_index(0, false, cx);
+                    self.open_any(0, window, cx);
+                }
+            }
+            "enter" | "return" => {
+                if self.quiet_gallery_active() {
+                    // Quiet 图库是只读浏览视图：Enter 不打开图库条目，也不产生隐藏选中。
+                } else if self.space == AppSpace::Gallery {
+                    if let Some(ix) = self.gallery_target_index() {
+                        self.open_detail(ix, cx);
+                    } else if !self.collection.items.is_empty() {
+                        self.open_detail(0, cx);
+                    }
+                } else if let Some(ix) = self
+                    .collection.selection
+                    .first()
+                    .and_then(|id| self.collection.items.iter().position(|i| &i.id == id))
+                {
+                    self.open_any(ix, window, cx);
+                } else if !self.collection.items.is_empty() {
+                    self.select_index(0, false, cx);
+                    self.open_any(0, window, cx);
+                }
+            }
+            "left" | "right" | "up" | "down" => {
+                self.navigate_arrow(key, mods.shift, cx);
+            }
+            "a" if cmd => {
+                if !self.quiet_gallery_active() {
+                    self.collection.selection = self.collection.items.iter().map(|i| i.id.clone()).collect();
+                    self.collection.anchor_ix = if self.collection.items.is_empty() { None } else { Some(0) };
+                    self.load_selection();
+                }
+            }
+            "=" | "+" if cmd && self.space == AppSpace::Clips => {
+                let next = (self.settings.reader_font_size + 1).min(22);
+                self.settings.reader_font_size = next;
+                self.save_preferences();
+                self.show_notice(format!("正文字号 {next} px"));
+            }
+            "-" if cmd && self.space == AppSpace::Clips => {
+                let next = self.settings.reader_font_size.saturating_sub(1).max(13);
+                self.settings.reader_font_size = next;
+                self.save_preferences();
+                self.show_notice(format!("正文字号 {next} px"));
+            }
+            "0" if cmd && self.space == AppSpace::Clips => {
+                self.settings.reader_font_size = 15;
+                self.save_preferences();
+                self.show_notice("正文字号已重置为 15 px".into());
+            }
+            "c" if cmd => {
+                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
+                    self.clip_reader_copy(cx);
+                } else if !self.collection.selection.is_empty() {
+                    self.bg.send(Job::CopyItems(self.collection.selection.clone()));
+                }
+            }
+            "1" if cmd => self.set_space(AppSpace::Clips, window, cx),
+            "2" if cmd => self.set_space(AppSpace::Gallery, window, cx),
+            "o" | "O" if !cmd && !mods.alt => {
+                self.open_current_clip_source_url();
+            }
+            "v" if cmd => {
+                // 剪贴板只有文本且含「视频类」链接时走粘贴秒存；其余保持原图片导入逻辑。
+                if !self.paste_video_link(cx) {
+                    let target_folder = self.current_folder_id();
+                    self.import_from_clipboard(target_folder, cx);
+                }
+            }
+            "f" if cmd => {
+                if self.navigation.search_open {
+                    self.dismiss_search_bar(window, cx);
+                } else {
+                    self.navigation.search_open = true;
+                    let fh = self.navigation.search.read(cx).focus_handle(cx);
+                    fh.focus(window, cx);
+                }
+            }
+            "k" if cmd && !mods.alt && !mods.shift => {
+                self.open_search_panel(window, cx);
+            }
+            "e" if !cmd && !mods.alt && !mods.shift => {
+                self.archive_toggle_selection(cx);
+            }
+            "t" if !cmd && !mods.alt && !mods.shift => {
+                self.open_picker_for_selection(true, cx);
+            }
+            "m" if !cmd && !mods.alt && !mods.shift => {
+                self.open_picker_for_selection(false, cx);
+            }
+            "j" if !cmd && !mods.alt && !mods.shift => {
+                self.navigate_arrow("down", false, cx);
+            }
+            "k" if !cmd && !mods.alt && !mods.shift => {
+                self.navigate_arrow("up", false, cx);
+            }
+            // 只认 Shift+/ 产出的 "?"：裸 "/" 不弹速查卡（避免与搜索习惯冲突）。
+            "?" if !cmd && !mods.alt => {
+                self.open_shortcuts(window, cx);
+            }
+            "u" | "U" => {
+                if !cmd && self.navigation.nav == NavSel::Archived && !self.collection.selection.is_empty() {
+                    let ids = self.collection.selection.clone();
+                    let n = ids.len();
+                    self.set_status_for(ids, ItemStatus::Filed, format!("已取消归档 {n} 项"), cx);
+                }
+            }
+            "\\" if cmd => {
+                let next = !self.chrome.sidebar_collapsed;
+                self.set_sidebar_collapsed(next);
+            }
+            "i" if cmd => {
+                self.toggle_inspector();
+            }
+            "[" if cmd => self.hist_back(window, cx),
+            "]" if cmd => self.hist_forward(window, cx),
+            "=" | "+" if cmd => self.adjust_tile_scale(28.0),
+            "-" if cmd => self.adjust_tile_scale(-28.0),
+            "0" if cmd => self.adjust_tile_scale(0.0),
+            "delete" | "backspace" => {
+                if !self.quiet_gallery_active() && !self.collection.selection.is_empty() {
+                    let ids = self.collection.selection.clone();
+                    if self.navigation.nav == NavSel::Trash {
+                        self.open_confirm_purge_dialog(ids, cx);
+                    } else {
+                        self.trash_items(ids, cx);
+                    }
+                }
+            }
+            "pagedown" | "pageup" | "home" | "end" => {
+                let viewport = self.collection.list_handle.bounds().size.height.as_f32();
+                let content = self.collection.list_handle.content_size().height.as_f32();
+                let current = -self.collection.list_handle.offset().y.as_f32();
+                let target = match key {
+                    "pagedown" => current + viewport * 0.9,
+                    "pageup" => current - viewport * 0.9,
+                    "home" => 0.0,
+                    _ => (content - viewport).max(0.0),
+                }
+                .clamp(0.0, (content - viewport).max(0.0));
+                self.collection.list_handle.set_offset(point(px(0.), px(-target)));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}

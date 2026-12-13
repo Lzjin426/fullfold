@@ -1,0 +1,421 @@
+//! Background job and message protocol.
+
+use super::*;
+
+/// Quiet 图库一次成功扫描的结果。
+pub struct QuietGalleryOutcome {
+    /// 实际扫描的 Quiet 库根。
+    pub root: PathBuf,
+    /// 分组与未归类结果。
+    pub gallery: fullfold_core::quiet_gallery::QuietGallery,
+    /// 本次扫描耗时（毫秒，含遍历与增量解析）。
+    pub scan_ms: u64,
+    /// 是否命中了上次的索引缓存。
+    pub cache_used: bool,
+}
+
+pub enum Job {
+    Open {
+        path: PathBuf,
+    },
+    SetFake,
+    Query {
+        generation: u64,
+        filter: Filter,
+        sort: Sort,
+    },
+    Counts(Option<ScopeFilter>),
+    Tags(Option<ScopeFilter>),
+    Folders(Option<ScopeFilter>),
+    Item {
+        id: ItemId,
+        want_exif: bool,
+    },
+    Items(Vec<ItemId>),
+    Patch {
+        id: ItemId,
+        patch: Patch,
+    },
+    PatchMany {
+        ids: Vec<ItemId>,
+        patch: Patch,
+    },
+    Trash(Vec<ItemId>),
+    Restore(Vec<ItemId>),
+    Purge(Vec<ItemId>),
+    EmptyTrash,
+    CreateFolder {
+        name: String,
+        parent: Option<FolderId>,
+        scope: ScopeFilter,
+    },
+    CreateTag {
+        name: String,
+        scope: ScopeFilter,
+    },
+    DeleteTag {
+        name: String,
+        scope: ScopeFilter,
+    },
+    RenameFolder {
+        id: FolderId,
+        name: String,
+    },
+    SetFolderColor {
+        id: FolderId,
+        color: Option<String>,
+    },
+    DeleteFolder(FolderId),
+    MoveFolder {
+        id: FolderId,
+        new_parent: Option<FolderId>,
+    },
+    ImportInto {
+        sources: Vec<ImportSource>,
+        folder: Option<FolderId>,
+    },
+    Thumb {
+        id: ItemId,
+        px: u32,
+    },
+    OriginalForPreview(ItemId),
+    CopyItems(Vec<ItemId>),
+    RevealInFinder(ItemId),
+    OpenExternal(ItemId),
+    Export {
+        ids: Vec<ItemId>,
+        dest_dir: PathBuf,
+    },
+    /// 文章卡临时元数据：读 item.json 并定位条目目录（封面绝对路径随结果返回）。
+    ArticleMeta(ItemId),
+    /// 开发版测试样例：库挂载后后台补种（仅开发版构建编入）。
+    #[cfg(fullfold_dev_edition)]
+    SeedDevSamples { ffmpeg: Option<PathBuf> },
+    /// 阅读页正文：`files/content.md` 的 Markdown 原文。
+    ArticleDoc(ItemId),
+    /// 三栏剪藏阅读器一次性加载完整条目、目录、正文与本地快照路径。
+    ArticleFull(ItemId),
+    /// 用系统默认浏览器打开指定 URL（跳回原网页）。
+    OpenUrl(String),
+    /// 用系统默认应用/浏览器打开指定本地文件（如离线 snapshot.html）。
+    OpenPath(PathBuf),
+    /// Quiet 导出（无 CLI 时的兜底）：生成 DocxXML，写入 `dest`，资源复制到同目录 `.assets/`。
+    QuietExport {
+        id: ItemId,
+        dest: PathBuf,
+    },
+    /// Quiet CLI：探测 CLI 并列出所有 Quiet 库。
+    QuietLoadLibraries,
+    /// Quiet 图库：增量扫描指定仓库根（只读；结果按仓库 id 归属）。
+    QuietGalleryScan {
+        repo_id: String,
+        root: PathBuf,
+        cache: PathBuf,
+        /// 取消标志：置 true 后扫描尽快返回 `CoreError::Canceled`。
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    },
+    /// 在系统文件管理器中定位任意本地文件（Quiet 只读菜单用，不依赖图库条目）。
+    RevealPath {
+        path: PathBuf,
+    },
+    /// Quiet 只读菜单：把 Quiet 库内图片读入剪贴板（大文件在后台读）。
+    CopyQuietImage {
+        path: PathBuf,
+    },
+    /// Quiet 图库：为库外图片生成/取回缩略图（缓存键按路径，mtime 变化自动失效）。
+    QuietThumb {
+        source: PathBuf,
+        px: u32,
+    },
+    /// Quiet CLI：列出指定库下所有多级子文件夹。
+    QuietLoadFolders {
+        bin: PathBuf,
+        library: String,
+    },
+    /// Quiet CLI：在指定父目录下新建子文件夹。
+    QuietCreateFolder {
+        bin: PathBuf,
+        library: String,
+        parent_in: String,
+        name: String,
+    },
+    /// Quiet CLI：批量导出条目为 Quiet 富文本文档（`.xml`）。
+    QuietCliImport {
+        bin: PathBuf,
+        ids: Vec<ItemId>,
+        target_in: String,
+        title_override: Option<String>,
+        include_highlights: bool,
+        open_after: bool,
+        library_root: Option<PathBuf>,
+        /// 仅测试/隔离环境使用；生产必须为 None，避免 `--library` 与带库名的 target_in 冲突。
+        cli_library: Option<PathBuf>,
+        /// 失联后重新关联：允许覆盖旧关联指针，新建文档并重绑。
+        relink: bool,
+    },
+    /// Quiet 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
+    QuietSyncScan,
+    /// Quiet 实时推送：先落盘新批注，再立即尝试推到 Quiet。
+    QuietPushNotes {
+        id: ItemId,
+        enqueue: Vec<QuietPendingComment>,
+    },
+    /// 在 Quiet 中打开已关联文档。
+    QuietOpenDoc {
+        bin: PathBuf,
+        library: Option<PathBuf>,
+        doc: String,
+    },
+    /// 解除 Quiet 关联（不动 Quiet 文档与已存版本）。
+    QuietUnlink {
+        id: ItemId,
+    },
+    /// 读取条目目录下的 Quiet 版本列表。
+    QuietVersions(ItemId),
+    /// 读取一个版本快照全文。
+    QuietVersionRead {
+        id: ItemId,
+        file: String,
+    },
+    /// 本地桥捕获：落库（去重 + status=inbox），结果回填桥的 reply 通道。
+    SaveCapture {
+        payload: CapturePayload,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<CaptureReport, String>>,
+    },
+    /// 桌面粘贴链接：探测元数据后秒存进剪藏栏。
+    VideoProbeAndSave {
+        url: String,
+    },
+    /// 本地桥「存视频」：只做秒存（封面 + 元数据），失败仅日志。
+    /// `job_id` 仅用于日志关联，桥侧不回读结果。
+    VideoBridgeIntake {
+        request: fullfold_bridge::VideoCaptureRequest,
+        job_id: String,
+    },
+    /// 手动下载单条视频剪藏并原地升级为可播放；`cancel` 由界面持有用于取消。
+    VideoDownload {
+        id: ItemId,
+        cancel: Arc<AtomicBool>,
+        cookie: Option<String>,
+    },
+    /// 检测视频引擎（yt-dlp / ffmpeg）安装状态；进入设置页时触发一次。
+    VideoEnginesStatus,
+    /// 安装一个视频引擎（显式同意体积后触发，后台线程执行）。
+    VideoEnginesInstall {
+        tool: fullfold_core::video::EngineTool,
+    },
+    /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
+    BodyBackfill,
+    Rescan,
+}
+
+/// 阅读器视频条目的可播放状态（`ArticleFull` 附带，界面据此决定显示播放器还是下载按钮）。
+#[derive(Debug, Clone)]
+pub struct ReaderVideoState {
+    pub ready: bool,
+    pub file: Option<PathBuf>,
+}
+
+/// 设置页「视频下载引擎」单行状态。
+#[derive(Debug, Clone)]
+pub struct VideoEngineRow {
+    pub tool: fullfold_core::video::EngineTool,
+    /// 是否已安装且校验标记一致。
+    pub installed: bool,
+    /// 已安装的可执行文件路径。
+    pub path: Option<PathBuf>,
+    /// 安装包版本。
+    pub version: Option<String>,
+    /// 安装包体积（字节）；清单未记录时为 `None`。
+    pub bytes: Option<u64>,
+}
+
+/// 设置页「视频下载引擎」整卡状态。
+#[derive(Debug, Clone)]
+pub struct VideoEnginesReport {
+    pub dir: PathBuf,
+    pub rows: Vec<VideoEngineRow>,
+}
+
+/// 粘贴入口秒存完成的提示数据。
+pub struct VideoIntakeNotice {
+    pub id: ItemId,
+    pub title: String,
+    pub duplicate: bool,
+    pub expected_bytes: Option<u64>,
+}
+
+pub enum Msg {
+    Opened(std::result::Result<LibraryInfo, String>),
+    Query {
+        generation: u64,
+        page: std::result::Result<Page, String>,
+    },
+    Counts(std::result::Result<Counts, String>),
+    Tags(std::result::Result<Vec<TagCount>, String>),
+    Folders(std::result::Result<Vec<Folder>, String>),
+    Item {
+        id: ItemId,
+        item: std::result::Result<Item, String>,
+        exif: Option<std::result::Result<Exif, String>>,
+    },
+    Items(Vec<Item>),
+    Patched {
+        id: ItemId,
+        result: std::result::Result<Item, String>,
+    },
+    OpDone {
+        what: &'static str,
+        result: std::result::Result<(), String>,
+    },
+    ImportProgress(ImportProgress),
+    ImportDone(std::result::Result<ImportReport, String>),
+    Thumb {
+        id: ItemId,
+        px: u32,
+        path: std::result::Result<PathBuf, String>,
+    },
+    OriginalPath {
+        id: ItemId,
+        path: std::result::Result<PathBuf, String>,
+    },
+    CopyReady {
+        paths: Vec<PathBuf>,
+        image_bytes: Option<(Vec<u8>, String)>,
+        error: Option<String>,
+    },
+    /// 开发版测试样例种子结果（仅开发版构建编入）。
+    #[cfg(fullfold_dev_edition)]
+    DevSamples(std::result::Result<fullfold_core::dev_samples::DevSeedOutcome, String>),
+    /// (完整条目, 条目目录)
+    ArticleMeta {
+        id: ItemId,
+        result: std::result::Result<(Item, Option<PathBuf>), String>,
+    },
+    ArticleDoc {
+        id: ItemId,
+        markdown: std::result::Result<String, String>,
+    },
+    ArticleFull {
+        id: ItemId,
+        item: std::result::Result<Item, String>,
+        dir: Option<PathBuf>,
+        markdown: Option<std::result::Result<String, String>>,
+        snapshot: Option<PathBuf>,
+        /// 视频条目附带可播放状态；非视频为 `None`。
+        video: Option<ReaderVideoState>,
+    },
+    /// 写出的 xml 路径。
+    QuietDone(std::result::Result<PathBuf, String>),
+    QuietLibraries(std::result::Result<(PathBuf, Vec<QuietLibrary>), String>),
+    /// Quiet 图库扫描结果：携带仓库 id，界面侧据此丢弃切走后返回的旧结果。
+    QuietGalleryScanned {
+        repo_id: String,
+        result: std::result::Result<QuietGalleryOutcome, String>,
+    },
+    /// Quiet 图库扫描进度（后台节流后上报）。
+    QuietGalleryProgress {
+        repo_id: String,
+        progress: fullfold_core::quiet_gallery::ScanProgress,
+    },
+    /// Quiet 图库扫描被取消（不落错误态，保留已有结果）。
+    QuietGalleryCanceled {
+        repo_id: String,
+    },
+    /// Quiet 图库缩略图生成结果。
+    QuietThumb {
+        source: PathBuf,
+        px: u32,
+        path: std::result::Result<PathBuf, String>,
+    },
+    QuietFolders {
+        library: String,
+        result: std::result::Result<Vec<QuietFolder>, String>,
+    },
+    QuietFolderCreated {
+        library: String,
+        result: std::result::Result<String, String>,
+    },
+    QuietCliDone(std::result::Result<String, String>),
+    /// 启动扫描的单项结果：失联标记、新版本、推送计数与刷新后的条目。
+    QuietSyncItem {
+        id: ItemId,
+        lost: bool,
+        version: Option<QuietVersion>,
+        pushed: usize,
+        pending: usize,
+        item: Option<Item>,
+    },
+    /// 启动扫描结束；`error` 为整体不可用原因（如未安装 CLI）。
+    QuietScanDone {
+        error: Option<String>,
+    },
+    /// 实时推送结束。
+    QuietNotesPushed {
+        id: ItemId,
+        pushed: usize,
+        pending: usize,
+        error: Option<String>,
+        item: Option<Item>,
+    },
+    /// 解除关联结果。
+    QuietUnlinked {
+        id: ItemId,
+        result: std::result::Result<Item, String>,
+    },
+    /// 版本列表。
+    QuietVersions {
+        id: ItemId,
+        result: std::result::Result<Vec<QuietVersion>, String>,
+    },
+    /// 单个版本快照全文。
+    QuietVersionContent {
+        id: ItemId,
+        file: String,
+        result: std::result::Result<String, String>,
+    },
+    /// 本地桥捕获落库完成（新增/重复数，成功后刷新列表）。
+    CaptureSaved {
+        accepted: usize,
+        duplicates: usize,
+    },
+    /// 粘贴链接秒存完成。
+    VideoIntakeDone {
+        result: std::result::Result<VideoIntakeNotice, String>,
+    },
+    /// 视频下载进度；`phase` 为 `download` / `remux`。
+    VideoDownloadProgress {
+        id: ItemId,
+        phase: &'static str,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    /// 视频下载结束（成功或失败）。
+    VideoDownloadDone {
+        id: ItemId,
+        result: std::result::Result<fullfold_core::video::VideoDownloadSummary, String>,
+    },
+    /// 视频引擎检测结果（进入设置页或安装完成后各查一次）。
+    VideoEnginesReport {
+        result: std::result::Result<VideoEnginesReport, String>,
+    },
+    /// 视频引擎安装进度：`stage` 为 `download` / `verify` / `extract` / `retry`。
+    VideoEngineProgress {
+        tool: fullfold_core::video::EngineTool,
+        stage: &'static str,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    /// 视频引擎安装结束。
+    VideoEngineInstalled {
+        tool: fullfold_core::video::EngineTool,
+        result: std::result::Result<PathBuf, String>,
+    },
+    Notice(String),
+    Rescanned(std::result::Result<(), String>),
+    /// 正文副表回填结束：`indexed` 为本次回填条数，`ms` 为总耗时。
+    BodyBackfillDone {
+        indexed: usize,
+        ms: u64,
+    },
+}

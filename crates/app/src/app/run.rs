@@ -1,0 +1,151 @@
+//! Desktop application entry point.
+
+use crate::*;
+
+pub fn run_desktop() {
+    // Windows 自动更新助手：以无窗口模式等待旧进程退出、静默运行安装包并处理结果。
+    // 必须在日志/GPUI 初始化之前分流，避免助手进程创建窗口或写入界面日志。
+    #[cfg(target_os = "windows")]
+    if let Some(code) = update_install::windows_helper_entry() {
+        std::process::exit(code);
+    }
+    // 最早阶段落盘日志：Windows GUI 子系统没有控制台，闪退只能靠这里留痕。
+    logging::install();
+    boot_perf::start();
+    // 开发版 / 正式版身份：影响名称、系统标识、端口段、自动更新，以及配置/日志目录
+    // （正式版 `fullfold` 不变，开发版 `fullfold-dev` 完全隔离）。
+    let edition = edition::current();
+    // 窗口创建前应用持久化的「透明玻璃效果」，决定初始 WindowBackgroundAppearance。
+    let boot_settings = settings::load();
+    palette::set_translucent_glass(boot_settings.translucent_glass);
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+
+    // macOS：最小化 / ⌘H 后点 Dock 图标（或再次双击 .app）由系统发
+    // applicationShouldHandleReopen，gpui-pre 只在应用注册 on_reopen 后才通告。
+    // 不注册则窗口永远留在 Dock；其它平台无此事件，只有 install 收口 mac。
+    #[cfg(target_os = "macos")]
+    macos_reopen::install(&app);
+
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        // 进程级身份：只有开发版设置显式 AppUserModelID（Windows 任务栏/通知）；
+        // 正式版保持系统按 exe 路径推导的隐式身份，与安装器快捷方式一致，避免固定任务栏后出现双图标。
+        // macOS 的 Bundle ID 来自 Info.plist，这一步本来就是无操作。
+        if edition.sets_explicit_aumid() {
+            cx.set_app_identity(edition.bundle_id(), edition.app_name());
+        }
+        // KaTeX 字体只注册一次；正文公式排版依赖它。
+        math::load_fonts(cx);
+        apply_theme(ThemePref::Light, cx);
+
+        #[cfg(target_os = "macos")]
+        let (titlebar, window_background, use_display_p3) = (
+            Some(TitlebarOptions {
+                // 透明标题栏不绘制文字，但原生窗口标题仍会出现在「窗口」菜单、
+                // 调度中心与辅助功能里：开发版必须带 [DEV]。
+                title: Some(edition.window_title().into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(20.))),
+            }),
+            // 支持 macOS 26+ 原生 NSGlassEffectView 时使用 Transparent，避免旧 NSVisualEffectView 叠白冲淡液态玻璃；
+            // 用户关闭「透明玻璃效果」时整个窗口退回不透明底色。
+            if !boot_settings.translucent_glass {
+                WindowBackgroundAppearance::Opaque
+            } else if crate::native_glass::supported() {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Blurred
+            },
+            true,
+        );
+
+        #[cfg(not(target_os = "macos"))]
+        let (titlebar, window_background, use_display_p3) = (
+            Some(TitlebarOptions {
+                title: Some(edition.window_title().into()),
+                // Windows 自绘一体化顶栏：隐藏系统白色标题栏，保留 DWM 阴影与靠边分屏命中。
+                appears_transparent: cfg!(target_os = "windows"),
+                traffic_light_position: None,
+            }),
+            if crate::palette::glass_enabled() {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
+            false,
+        );
+
+        let win_size = if std::env::var("FULLFOLD_SHOWCASE_SCENE").is_ok() {
+            size(px(1220.), px(762.))
+        } else {
+            size(px(1360.), px(860.))
+        };
+        // 窗口位置与尺寸：有保存值就按当前屏幕钳制恢复，否则居中。
+        const MIN_WIN_W: f32 = 1040.0;
+        const MIN_WIN_H: f32 = 660.0;
+        let showcase = std::env::var("FULLFOLD_SHOWCASE_SCENE").is_ok();
+        // 显示器可用区（已扣任务栏 / 菜单栏）与对应 DisplayId：恢复副屏坐标时
+        // 必须把命中的那块屏一并交给 WindowOptions，否则 GPUI 会用主屏校验并丢弃保存值。
+        let screens: Vec<(DisplayId, window_state::ScreenRect)> = if showcase {
+            Vec::new()
+        } else {
+            cx.displays()
+                .iter()
+                .map(|d| {
+                    let b = d.visible_bounds();
+                    (
+                        d.id(),
+                        window_state::ScreenRect::new(
+                            b.origin.x.as_f32(),
+                            b.origin.y.as_f32(),
+                            b.size.width.as_f32(),
+                            b.size.height.as_f32(),
+                        ),
+                    )
+                })
+                .collect()
+        };
+        let rects: Vec<window_state::ScreenRect> = screens.iter().map(|(_, r)| *r).collect();
+        let saved = if showcase {
+            None
+        } else {
+            settings::window_bounds(&boot_settings).filter(|b| b.is_valid())
+        };
+        let (restored, screen_ix) = match saved {
+            Some(saved) => window_state::clamp_bounds_on_screen(saved, &rects, MIN_WIN_W, MIN_WIN_H),
+            None => (
+                window_state::centered_bounds(
+                    &rects,
+                    win_size.width.as_f32(),
+                    win_size.height.as_f32(),
+                    MIN_WIN_W,
+                    MIN_WIN_H,
+                ),
+                if rects.is_empty() { None } else { Some(0) },
+            ),
+        };
+        let window_bounds = if screens.is_empty() {
+            WindowBounds::centered(None, win_size, cx)
+        } else {
+            WindowBounds::Windowed(Bounds {
+                origin: point(px(restored.x), px(restored.y)),
+                size: size(px(restored.w), px(restored.h)),
+            })
+        };
+        let window_options = WindowOptions {
+            window_bounds: Some(window_bounds),
+            display_id: screen_ix.and_then(|ix| screens.get(ix).map(|(id, _)| *id)),
+            window_min_size: Some(size(px(MIN_WIN_W), px(MIN_WIN_H))),
+            titlebar,
+            window_background,
+            use_display_p3,
+            ..Default::default()
+        };
+
+        gpui_kit::open_window(window_options, cx, |window, cx| {
+            boot_perf::mark("window");
+            cx.new(|cx| AppView::new(window, cx))
+        })
+        .expect("无法打开窗口");
+    });
+}

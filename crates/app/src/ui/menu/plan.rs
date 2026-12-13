@@ -1,0 +1,176 @@
+//! Context menu entries and selection behavior.
+
+use super::*;
+
+// ---------- 右键菜单模型（纯逻辑，可单测） ----------
+
+/// 右键选中集合的统计。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SelectionSummary {
+    pub total: usize,
+    pub images: usize,
+    pub articles: usize,
+}
+
+/// 右键菜单的语义条目；渲染层负责换成图标、快捷键与点击行为。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MenuEntry {
+    Open(ItemKind),
+    OpenUrl,
+    QuietExport(String),
+    MediaExport(String),
+    Copy(String),
+    CopyUrl,
+    Reveal,
+    OpenExternal,
+    FolderPicker(String),
+    Restore,
+    Trash(String),
+    Purge,
+    NewSubfolder,
+    RenameFolder,
+    FolderColor,
+    MoveToRoot,
+    DeleteFolder,
+    DeleteTag,
+    EmptyTrash,
+}
+
+/// 打开类菜单项文案：文章打开阅读、图片预览。
+pub(crate) fn open_label(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Article => "打开阅读",
+        ItemKind::Image => "预览大图",
+        // 历史视频条目不会出现在列表中，仅为枚举穷举保留。
+        ItemKind::Video => "打开",
+    }
+}
+
+fn quiet_export_label(total: usize) -> String {
+    if total > 1 {
+        format!("导出 {total} 项到 Quiet…")
+    } else {
+        "导出到 Quiet…".into()
+    }
+}
+
+fn copy_label(sel: &SelectionSummary) -> String {
+    if sel.total > 1 {
+        format!("复制 {} 个文件路径", sel.total)
+    } else if sel.articles == 1 {
+        "复制正文".into()
+    } else {
+        "复制原图".into()
+    }
+}
+
+/// 导出媒体文案：基于整个选中集合判断，报出准确图片张数。
+///
+/// - 有图片：`导出原图…` / `导出 N 张原图…`
+/// - 集合里没有图片（纯文章）时不显示。
+pub(crate) fn media_export_label(sel: &SelectionSummary) -> Option<String> {
+    match sel.images {
+        0 => None,
+        images => Some(if sel.total == 1 {
+            "导出原图…".into()
+        } else {
+            format!("导出 {images} 张原图…")
+        }),
+    }
+}
+
+fn folder_picker_label(total: usize) -> String {
+    if total > 1 {
+        "将选中项归入文件夹".into()
+    } else {
+        "归入文件夹".into()
+    }
+}
+
+fn trash_label(total: usize) -> String {
+    if total > 1 {
+        format!("移入回收站 ({total})")
+    } else {
+        "移入回收站".into()
+    }
+}
+
+/// 条目右键菜单的冻结分栏顺序：
+/// ① 打开 → ② 跳回原网页 → ③ 导出/分享 ｜ ④ 复制 → ⑤ 系统定位 ｜
+/// ⑥ 整理 ｜ ⑦ 危险操作（永远最底部）。
+///
+/// 空组保留为空 Vec，由 `panel_slots` 在渲染时跳过，绝不画线。
+pub(crate) fn item_menu_plan(
+    sel: &SelectionSummary,
+    primary: Option<ItemKind>,
+    primary_url: Option<&str>,
+    in_trash: bool,
+    has_folders: bool,
+) -> Vec<Vec<MenuEntry>> {
+    let single = sel.total == 1;
+
+    // ① 打开 → ② 跳回原网页 → ③ 导出 / 分享
+    let mut open = Vec::new();
+    if single {
+        if let Some(kind) = primary {
+            open.push(MenuEntry::Open(kind));
+        }
+        if primary_url.is_some() {
+            open.push(MenuEntry::OpenUrl);
+        }
+    }
+    if !in_trash {
+        open.push(MenuEntry::QuietExport(quiet_export_label(sel.total)));
+    }
+    if let Some(label) = media_export_label(sel) {
+        open.push(MenuEntry::MediaExport(label));
+    }
+
+    // ④ 复制 → ⑤ 系统定位
+    let mut copy = vec![MenuEntry::Copy(copy_label(sel))];
+    if single && primary_url.is_some() {
+        copy.push(MenuEntry::CopyUrl);
+    }
+    if single {
+        copy.push(MenuEntry::Reveal);
+        copy.push(MenuEntry::OpenExternal);
+    }
+
+    // ⑥ 整理
+    let mut organize = Vec::new();
+    if in_trash {
+        organize.push(MenuEntry::Restore);
+    } else if has_folders {
+        organize.push(MenuEntry::FolderPicker(folder_picker_label(sel.total)));
+    }
+
+    // ⑦ 危险操作
+    let danger = if in_trash {
+        vec![MenuEntry::Purge]
+    } else {
+        vec![MenuEntry::Trash(trash_label(sel.total))]
+    };
+
+    vec![open, copy, organize, danger]
+}
+
+/// 文件夹右键菜单：整理操作、颜色选择各成一组，删除单独一组并用 danger 色。
+pub(crate) fn folder_menu_plan(is_child: bool) -> Vec<Vec<MenuEntry>> {
+    let mut actions = vec![MenuEntry::NewSubfolder, MenuEntry::RenameFolder];
+    if is_child {
+        actions.push(MenuEntry::MoveToRoot);
+    }
+    vec![
+        actions,
+        vec![MenuEntry::FolderColor],
+        vec![MenuEntry::DeleteFolder],
+    ]
+}
+
+pub(crate) fn tag_menu_plan() -> Vec<Vec<MenuEntry>> {
+    vec![vec![MenuEntry::DeleteTag]]
+}
+
+pub(crate) fn trash_nav_menu_plan() -> Vec<Vec<MenuEntry>> {
+    vec![vec![MenuEntry::EmptyTrash]]
+}

@@ -1,0 +1,555 @@
+//! Background desktop ops.
+
+use super::*;
+
+impl Worker {
+    pub(super) fn run_desktop_ops(&mut self, job: Job) {
+        match job {
+            Job::CopyItems(ids) => match &self.backend {
+                Some(b) => {
+                    let mut paths = Vec::new();
+                    for id in &ids {
+                        if let Ok(p) = b.original_path(id) {
+                            paths.push(p);
+                        }
+                    }
+                    if paths.is_empty() {
+                        let _ = self.tx.send(Msg::CopyReady {
+                            paths,
+                            image_bytes: None,
+                            error: Some("找不到可复制的原图文件".into()),
+                        });
+                    } else {
+                        #[cfg(target_family = "wasm")]
+                        {
+                            // 网页演示：把演示素材 URL 抓成字节，复制真位图而不是伪路径文本。
+                            if paths.len() == 1 {
+                                if let Some(url) = crate::web_demo::asset_url(&paths[0]) {
+                                    let ext = paths[0]
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .unwrap_or("png")
+                                        .to_lowercase();
+                                    let tx = self.tx.clone();
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let msg = match crate::web_demo::fetch_bytes(&url).await {
+                                            Ok(bytes) => Msg::CopyReady {
+                                                paths: Vec::new(),
+                                                image_bytes: Some((bytes, ext)),
+                                                error: None,
+                                            },
+                                            Err(e) => Msg::CopyReady {
+                                                paths: Vec::new(),
+                                                image_bytes: None,
+                                                error: Some(format!("复制图片失败：{e}")),
+                                            },
+                                        };
+                                        let _ = tx.send(msg);
+                                    });
+                                    return;
+                                }
+                            }
+                            let _ = self.tx.send(Msg::Notice(
+                                "网页演示版只支持单张图片复制".into(),
+                            ));
+                            return;
+                        }
+                        #[cfg(target_family = "wasm")]
+                        let image_bytes: Option<(Vec<u8>, String)> = None;
+                        #[cfg(not(target_family = "wasm"))]
+                        let image_bytes = if paths.len() == 1 {
+                            let is_img = b
+                                .item(&ids[0])
+                                .map(|it| it.kind == ItemKind::Image)
+                                .unwrap_or(false);
+                            if is_img {
+                                let p = &paths[0];
+                                let ext = p
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or("png")
+                                    .to_lowercase();
+                                // SVG 等 GPUI 剪贴板解不了的格式只复制文件路径。
+                                let clipboard_image = matches!(
+                                    ext.as_str(),
+                                    "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif"
+                                        | "tiff" | "ico"
+                                );
+                                clipboard_image.then(|| std::fs::read(p).ok()).flatten().map(|bytes| (bytes, ext))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let _ = self.tx.send(Msg::CopyReady {
+                            paths,
+                            image_bytes,
+                            error: None,
+                        });
+                    }
+                }
+                None => {
+                    let _ = self.tx.send(Msg::CopyReady {
+                        paths: Vec::new(),
+                        image_bytes: None,
+                        error: Some("尚未打开图库".into()),
+                    });
+                }
+            },
+            #[cfg(not(target_family = "wasm"))]
+            Job::RevealInFinder(id) => match &self.backend {
+                Some(b) => match b.original_path(&id) {
+                    Ok(path) => {
+                        if let Err(e) = crate::platform::shell::reveal_in_file_manager(&path) {
+                            let _ = self.tx.send(Msg::Notice(format!("无法定位文件：{e}")));
+                        }
+                    }
+                    Err(e) => {
+                        let _ = self.tx.send(Msg::Notice(err(e)));
+                    }
+                },
+                None => {}
+            },
+            #[cfg(not(target_family = "wasm"))]
+            Job::OpenExternal(id) => match &self.backend {
+                Some(b) => match b.original_path(&id) {
+                    Ok(path) => {
+                        if let Err(e) = crate::platform::shell::open_path(&path) {
+                            let _ = self.tx.send(Msg::Notice(format!("无法外部打开：{e}")));
+                        }
+                    }
+                    Err(e) => {
+                        let _ = self.tx.send(Msg::Notice(err(e)));
+                    }
+                },
+                None => {}
+            },
+            #[cfg(not(target_family = "wasm"))]
+            Job::Export { ids, dest_dir } => match &self.backend {
+                Some(b) => {
+                    let mut ok = 0usize;
+                    let mut fail = 0usize;
+                    for id in &ids {
+                        let item_res = b.item(id);
+                        let path_res = b.original_path(id);
+                        match (item_res, path_res) {
+                            (Ok(item), Ok(src)) => {
+                                let name = if item.original_filename.trim().is_empty() {
+                                    format!("{}.{}", item.title, item.ext)
+                                } else {
+                                    item.original_filename.clone()
+                                };
+                                let dst = unique_dest(&dest_dir, &name);
+                                if std::fs::copy(&src, &dst).is_ok() {
+                                    ok += 1;
+                                } else {
+                                    fail += 1;
+                                }
+                            }
+                            _ => fail += 1,
+                        }
+                    }
+                    let msg = if fail == 0 {
+                        format!("已导出 {ok} 张原图到 {}", dest_dir.display())
+                    } else {
+                        format!("导出完成：成功 {ok}，失败 {fail}")
+                    };
+                    let _ = self.tx.send(Msg::Notice(msg));
+                }
+                None => {
+                    let _ = self.tx.send(Msg::Notice("尚未打开图库".into()));
+                }
+            },
+            Job::ArticleMeta(id) => {
+                let result = match &self.backend {
+                    Some(b) => match b.item(&id) {
+                        Ok(item) => {
+                            // original_path 对文章返回封面或正文，向上找 item.json 得条目目录。
+                            #[cfg(not(target_family = "wasm"))]
+                            let dir = b.original_path(&id).ok().and_then(|p| {
+                                let mut cur = p.parent();
+                                while let Some(d) = cur {
+                                    if d.join("item.json").is_file() {
+                                        return Some(d.to_path_buf());
+                                    }
+                                    cur = d.parent();
+                                }
+                                None
+                            });
+                            // 网页演示库没有磁盘目录：正文直接随 ArticleDoc.text 送达。
+                            #[cfg(target_family = "wasm")]
+                            let dir: Option<PathBuf> = None;
+                            Ok((item, dir))
+                        }
+                        Err(e) => Err(err(e)),
+                    },
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::ArticleMeta { id, result });
+            }
+            Job::ArticleDoc(id) => {
+                let markdown = match &self.backend {
+                    Some(b) => match b.article(&id) {
+                        #[cfg(not(target_family = "wasm"))]
+                        Ok(doc) => std::fs::read_to_string(&doc.markdown_path).map_err(|e| {
+                            format!("读取正文失败：{e}")
+                        }),
+                        // 网页演示库把 Markdown 正文放在 ArticleDoc.text 里（无磁盘）。
+                        #[cfg(target_family = "wasm")]
+                        Ok(doc) => Ok(doc.text),
+                        Err(e) => Err(err(e)),
+                    },
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::ArticleDoc { id, markdown });
+            }
+            Job::ArticleFull(id) => {
+                match &self.backend {
+                    Some(b) => match b.item(&id) {
+                        Ok(item) => {
+                            let video = (item.kind == ItemKind::Video)
+                                .then(|| b.video_state(&id).ok())
+                                .flatten()
+                                .map(|state| ReaderVideoState {
+                                    ready: state.ready,
+                                    file: state.file,
+                                });
+                            #[cfg(not(target_family = "wasm"))]
+                            let dir = b.original_path(&id).ok().and_then(|p| {
+                                let mut cur = p.parent();
+                                while let Some(d) = cur {
+                                    if d.join("item.json").is_file() {
+                                        return Some(d.to_path_buf());
+                                    }
+                                    cur = d.parent();
+                                }
+                                None
+                            });
+                            #[cfg(target_family = "wasm")]
+                            let dir: Option<PathBuf> = None;
+                            let (markdown, snapshot) = if item.kind == ItemKind::Article {
+                                match b.article(&id) {
+                                    #[cfg(not(target_family = "wasm"))]
+                                    Ok(doc) => {
+                                        let md = std::fs::read_to_string(&doc.markdown_path)
+                                            .map_err(|e| format!("读取正文失败：{e}"));
+                                        let snap = doc.html_path.filter(|path| path.is_file());
+                                        (Some(md), snap)
+                                    }
+                                    #[cfg(target_family = "wasm")]
+                                    Ok(doc) => (Some(Ok(doc.text)), None),
+                                    Err(e) => (Some(Err(err(e))), None),
+                                }
+                            } else {
+                                (None, None)
+                            };
+                            let _ = self.tx.send(Msg::ArticleFull {
+                                id,
+                                item: Ok(item),
+                                dir,
+                                markdown,
+                                snapshot,
+                                video,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = self.tx.send(Msg::ArticleFull {
+                                id,
+                                item: Err(err(e)),
+                                dir: None,
+                                markdown: None,
+                                snapshot: None,
+                                video: None,
+                            });
+                        }
+                    },
+                    None => {
+                        let _ = self.tx.send(Msg::ArticleFull {
+                            id,
+                            item: Err("尚未打开图库".into()),
+                            dir: None,
+                            markdown: None,
+                            snapshot: None,
+                            video: None,
+                        });
+                    }
+                }
+            }
+            Job::OpenUrl(url) => {
+                #[cfg(not(target_family = "wasm"))]
+                if let Err(e) = crate::platform::shell::open_url(&url) {
+                    let _ = self.tx.send(Msg::Notice(format!("无法打开链接：{e}")));
+                }
+                #[cfg(target_family = "wasm")]
+                {
+                    if !crate::web_demo::open_url(&url) {
+                        let _ = self.tx.send(Msg::Notice("浏览器拦截了新窗口".into()));
+                    }
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::OpenPath(path) => {
+                if let Err(e) = crate::platform::shell::open_path(&path) {
+                    let _ = self.tx.send(Msg::Notice(format!("无法打开文件：{e}")));
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::RevealPath { path } => {
+                let _ = crate::platform::shell::reveal_in_file_manager(&path);
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::CopyQuietImage { path } => {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_lowercase();
+                let clipboard_image = matches!(
+                    ext.as_str(),
+                    "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico"
+                );
+                let bytes = clipboard_image.then(|| std::fs::read(&path).ok()).flatten();
+                let _ = self.tx.send(Msg::CopyReady {
+                    paths: vec![path],
+                    image_bytes: bytes.map(|b| (b, ext)),
+                    error: None,
+                });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietLoadLibraries => {
+                let result = match quiet_cli::find_quiet_bin() {
+                    Some(bin) => quiet_cli::list_libraries(&bin).map(|libs| (bin, libs)),
+                    None => Err("未检测到 quiet CLI（可在 Quiet 设置 → 连接 Agent 中安装命令行工具）".into()),
+                };
+                let _ = self.tx.send(Msg::QuietLibraries(result));
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietGalleryScan {
+                repo_id,
+                root,
+                cache,
+                cancel,
+            } => {
+                let started = std::time::Instant::now();
+                let mut last_report = started - std::time::Duration::from_secs(1);
+                let outcome = fullfold_core::quiet_gallery::scan_with_progress(
+                    &root,
+                    Some(&cache),
+                    |progress| {
+                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            return false;
+                        }
+                        if last_report.elapsed() >= std::time::Duration::from_millis(150) {
+                            last_report = std::time::Instant::now();
+                            let _ = self.tx.send(Msg::QuietGalleryProgress {
+                                repo_id: repo_id.clone(),
+                                progress: *progress,
+                            });
+                        }
+                        true
+                    },
+                );
+                match outcome {
+                    Ok(scan) => {
+                        let result = Ok(QuietGalleryOutcome {
+                            root,
+                            gallery: scan.gallery,
+                            scan_ms: started.elapsed().as_millis() as u64,
+                            cache_used: scan.stats.cache_loaded,
+                        });
+                        let _ = self.tx.send(Msg::QuietGalleryScanned { repo_id, result });
+                    }
+                    Err(fullfold_core::CoreError::Canceled) => {
+                        let _ = self.tx.send(Msg::QuietGalleryCanceled { repo_id });
+                    }
+                    Err(e) => {
+                        let _ = self
+                            .tx
+                            .send(Msg::QuietGalleryScanned { repo_id, result: Err(e.to_string()) });
+                    }
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietThumb { source, px } => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_thumbnail(&source, px).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietThumb { source, px, path: result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietLoadFolders { bin, library } => {
+                let result = quiet_cli::list_folders(&bin, &library);
+                let _ = self.tx.send(Msg::QuietFolders { library, result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietCreateFolder {
+                bin,
+                library,
+                parent_in,
+                name,
+            } => {
+                let result = quiet_cli::create_folder(&bin, &parent_in, &name);
+                let _ = self.tx.send(Msg::QuietFolderCreated { library, result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietCliImport {
+                bin,
+                ids,
+                target_in,
+                title_override,
+                include_highlights,
+                open_after,
+                library_root,
+                cli_library,
+                relink,
+            } => {
+                match &self.backend {
+                    Some(b) => {
+                        let backend = b.clone();
+                        let tx = self.tx.clone();
+                        // 批量导出要与列表/搜索/切目录并行，不能占着后台查询队列。
+                        let _ = thread::Builder::new()
+                            .name("fullfold-quiet-import".into())
+                            .spawn(move || {
+                                let result = quiet_import(
+                                    &backend,
+                                    &bin,
+                                    &ids,
+                                    &target_in,
+                                    title_override.as_deref(),
+                                    include_highlights,
+                                    open_after,
+                                    library_root.as_deref(),
+                                    cli_library.as_deref(),
+                                    relink,
+                                );
+                                let _ = tx.send(Msg::QuietCliDone(result));
+                            });
+                    }
+                    None => {
+                        let _ = self.tx.send(Msg::QuietCliDone(Err("尚未打开图库".into())));
+                    }
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietSyncScan => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-quiet-scan".into())
+                        .spawn(move || quiet_sync_scan(&backend, &tx));
+                }
+                None => {
+                    let _ = self.tx.send(Msg::QuietScanDone {
+                        error: Some("尚未打开图库".into()),
+                    });
+                }
+            },
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietPushNotes { id, enqueue } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-quiet-push".into())
+                        .spawn(move || {
+                            let (item, pushed, pending, error) =
+                                quiet_push_notes(&backend, &id, enqueue);
+                            let _ = tx.send(Msg::QuietNotesPushed {
+                                id,
+                                pushed,
+                                pending,
+                                error,
+                                item,
+                            });
+                        });
+                }
+                None => {
+                    let _ = self.tx.send(Msg::QuietNotesPushed {
+                        id,
+                        pushed: 0,
+                        pending: 0,
+                        error: Some("尚未打开图库".into()),
+                        item: None,
+                    });
+                }
+            },
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietOpenDoc { bin, library, doc } => {
+                if let Err(e) = quiet_cli::open_doc(&bin, &doc, library.as_deref()) {
+                    let _ = self.tx.send(Msg::Notice(format!("无法在 Quiet 中打开：{e}")));
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietUnlink { id } => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_unlink(&id).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietUnlinked { id, result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietVersions(id) => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_versions(&id).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietVersions { id, result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietVersionRead { id, file } => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_version_read(&id, &file).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietVersionContent { id, file, result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietExport { id, dest } => {
+                let result = match &self.backend {
+                    Some(b) => match b.export_quiet(&id) {
+                        Ok(quiet) => (|| -> std::result::Result<PathBuf, String> {
+                            let dst = unique_dest(
+                                dest.parent().unwrap_or(std::path::Path::new(".")),
+                                &dest
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| "article.xml".into()),
+                            );
+                            let Some(parent) = dst.parent() else {
+                                return Err("导出路径没有父目录".to_string());
+                            };
+                            if let Err(e) = std::fs::create_dir_all(parent) {
+                                return Err(format!("创建导出目录失败：{e}"));
+                            }
+                            let (xml, created) = match stage_xml_assets(
+                                &quiet.xml,
+                                &quiet.assets,
+                                &quiet.asset_names,
+                                &id,
+                                Some(parent),
+                            ) {
+                                Ok(staged) => staged,
+                                Err(e) => return Err(e),
+                            };
+                            if let Err(e) = std::fs::write(&dst, xml.as_bytes()) {
+                                for path in created {
+                                    let _ = std::fs::remove_file(path);
+                                }
+                                return Err(format!("写入 XML 失败：{e}"));
+                            }
+                            Ok(dst)
+                        })(),
+                        Err(e) => Err(err(e)),
+                    },
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietDone(result));
+            }
+            _ => unreachable!("job dispatched to wrong worker"),
+        }
+    }
+}

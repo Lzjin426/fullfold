@@ -1,0 +1,622 @@
+//! 全出血轻雾面侧栏（Resurf 风格）。
+//!
+//! - 支持将单选/多选素材卡片直接拖到侧栏文件夹（归入）、标签（打标）、回收站（删除）。
+//! - 支持将 Finder/外部文件直接拖到指定侧栏文件夹导入归类。
+//! - 支持文件夹树折叠展开、右键菜单（新建子文件夹/重命名/删除）、双击重命名、拖拽调整父子层级。
+
+use crate::api::Folder;
+use crate::bg::Job;
+use crate::fake::fmt_num;
+use crate::palette::{alpha_mul, folder_tint, mix, transparent};
+use crate::ui::metrics;
+use crate::ui::widgets::*;
+use crate::update;
+use crate::{
+    AppSpace, AppView, ContextMenu, ContextMenuKind, DragFolder, DragGhost, DragItems, NavSel,
+    PopupKind,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::time::Instant;
+
+const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
+    ("收件箱", IconName::Inbox, NavSel::Inbox),
+    ("全部", IconName::BookOpen, NavSel::All),
+    ("归档", IconName::Archive, NavSel::Archived),
+];
+
+/// 侧栏行统一左内边距、图标槽与图标/文字间距；三组行共用同一套轴线。
+const SIDEBAR_ROW_PAD: f32 = 10.0;
+const SIDEBAR_ICON_SLOT: f32 = 16.0;
+const SIDEBAR_ROW_GAP: f32 = 8.0;
+
+const GALLERY_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
+    ("收件箱", IconName::Inbox, NavSel::Inbox),
+    ("全部", IconName::Images, NavSel::All),
+    ("归档", IconName::Archive, NavSel::Archived),
+];
+
+/// 侧栏专用分组标题：浅色玻璃底上加深一档，保证「文件夹 / 标签」清晰可读。
+fn sidebar_section_label(text: &str, p: &crate::palette::Palette) -> Div {
+    t_caption()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(crate::palette::sidebar_section_text(p))
+        .child(text.to_string())
+}
+
+/// 网页演示版：macOS 桌面窗口左上角的红黄绿交通灯。
+/// 仅装饰、无关闭/最小化行为；实色 + 细描边对齐 macOS 原生观感。
+#[cfg(target_family = "wasm")]
+fn web_traffic_lights() -> Div {
+    let dot = |fill: u32, edge: Hsla| {
+        div()
+            .w(px(13.))
+            .h(px(13.))
+            .rounded(px(6.5))
+            .bg(rgb(fill))
+            .border_1()
+            .border_color(edge)
+    };
+    h_flex()
+        // header 已有 px(12.)，再补 4px 让红灯左缘落在 x=16；
+        // 13px 圆点在 52px header 内垂直居中（y≈19.5）。
+        .pl(px(4.))
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(8.))
+        .child(dot(0xFF5F57, crate::palette::with_alpha(0xE0443E, 0.85)))
+        .child(dot(0xFEBC2E, crate::palette::with_alpha(0xDEA123, 0.85)))
+        .child(dot(0x28C840, crate::palette::with_alpha(0x1AAB29, 0.85)))
+}
+
+impl AppView {
+    fn row_shell(
+        &self,
+        key: &str,
+        indent: f32,
+        selected: bool,
+        hover: f32,
+        fullscreen: bool,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let bg = if selected {
+            crate::palette::sidebar_active(&p, fullscreen)
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        div()
+            .id(key.to_string())
+            .relative()
+            .h(px(31.))
+            .flex_shrink_0()
+            .pl(px(SIDEBAR_ROW_PAD + indent))
+            .pr(px(SIDEBAR_ROW_PAD))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
+            .bg(bg)
+            .flex()
+            .items_center()
+            .gap(px(SIDEBAR_ROW_GAP))
+            .cursor_pointer()
+    }
+
+    fn capsule_icon_btn(&self, key: &str, icon: IconName, active: bool) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = self.hover_value(key);
+        let bg = if active {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let fg = if active { p.accent } else { p.text_secondary };
+        div()
+            .id(key.to_string())
+            .w(px(26.))
+            .h(px(24.))
+            .rounded(px(crate::palette::RADIUS_PILL))
+            .bg(bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon_el(icon, metrics::ICON_ROW, fg))
+    }
+
+    pub fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let width = self.chrome.sidebar_spring.value.clamp(0.0, 400.0);
+        let fullscreen = window.is_fullscreen();
+
+        #[cfg(target_family = "wasm")]
+        let outer_bg = crate::palette::web_glass_panel(&p);
+        #[cfg(not(target_family = "wasm"))]
+        let outer_bg = crate::palette::glass_panel(&p, fullscreen);
+        let mut outer = v_flex()
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .bg(outer_bg)
+            .when(!(crate::native_glass::supported() && !fullscreen), |d| {
+                d.border_t_1()
+                    .border_color(crate::palette::glass_highlight(&p))
+            })
+            .when(width > 1.0, |d| d.border_r_1().border_color(p.divider))
+            .overflow_hidden();
+
+        if width < 1.0 {
+            return outer;
+        }
+
+        let mut inner = v_flex().w(px(self.chrome.sidebar_w)).h_full().flex_shrink_0();
+
+        let nav = self.navigation.nav.clone();
+        let row_text_default = crate::palette::sidebar_row_text(&p);
+
+        // —— 顶部标题栏区 ——
+        {
+            #[cfg(not(target_family = "wasm"))]
+            let lib_name = self
+                .lib
+                .as_ref()
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| crate::edition::current().app_name().to_string());
+
+            #[allow(unused_mut)]
+            let mut import_btn = self.capsule_icon_btn(
+                "side:import",
+                IconName::Plus,
+                self.navigation.popup == Some(PopupKind::ImportMenu) && self.navigation.popup_anchor_left,
+            );
+            #[cfg(feature = "devtools")]
+            {
+                import_btn = import_btn.relative().child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.sidebar_add_btn.clone(),
+                ));
+            }
+            let import_btn = import_btn
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("side:import", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.navigation.popup == Some(PopupKind::ImportMenu) && this.navigation.popup_anchor_left {
+                        this.close_popup();
+                    } else {
+                        this.open_popup(PopupKind::ImportMenu, true);
+                    }
+                    cx.notify();
+                }));
+
+            let header_pill = h_flex()
+                .h(px(28.))
+                .p(px(2.))
+                .gap(px(2.))
+                .flex_shrink_0()
+                .rounded(px(crate::palette::RADIUS_PILL))
+                .bg(crate::palette::sidebar_pill(&p, fullscreen))
+                .border_1()
+                .border_color(p.border)
+                .items_center()
+                .shadow(pill_shadow(p.is_dark))
+                .child(import_btn)
+                .child(
+                    self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("side:collapse", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.set_sidebar_collapsed(true);
+                            cx.notify();
+                        })),
+                );
+
+            let mut header = h_flex()
+                .h(px(52.))
+                .px(px(12.))
+                .gap(px(8.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_between();
+
+            // 网页演示版统一 macOS 外观：左上角装饰性交通灯，右上角不放任何
+            // Windows 最小化/最大化/关闭按钮；桌面端分支保持原样。
+            #[cfg(target_family = "wasm")]
+            {
+                header = header.child(web_traffic_lights());
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if crate::platform::caps().is_macos {
+                    header = header.child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w(px(72.))
+                            .window_control_area(WindowControlArea::Drag),
+                    );
+                } else {
+                    #[allow(unused_mut)]
+                    let mut title = div()
+                        .relative()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .pl(px(4.))
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .text_ellipsis()
+                        .window_control_area(WindowControlArea::Drag);
+                    #[cfg(feature = "devtools")]
+                    {
+                        title = title.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.sidebar_title.clone(),
+                        ));
+                    }
+                    header = header.child(title.child(lib_name));
+                }
+            }
+
+            inner = inner.child(header.child(header_pill));
+        }
+
+        // —— 空间切换：网页剪藏（三栏 Cubox） vs 图库（瀑布流素材库） ——
+        {
+            let is_clips = self.space == AppSpace::Clips;
+            // 共享滑块底座：0 = 剪藏，1 = 图像。百分比定位让窄窗/宽窗都精确落在
+            // 两个等宽分段上；retarget 从当前动画位置接力，快速连点不闪跳。
+            let slide = self.presentation.space_slide.value(Instant::now()).clamp(0., 1.);
+            let muted = crate::palette::sidebar_muted_text(&p);
+            let thumb = seg_slide_thumb(&p, slide, 2, 2.0, crate::palette::RADIUS_TROUGH);
+            let seg = h_flex()
+                .mx(px(10.))
+                .mb(px(8.))
+                .p(px(2.))
+                .h(px(30.))
+                .rounded(px(crate::palette::RADIUS_TROUGH))
+                .bg(crate::palette::seg_trough(&p))
+                .border_1()
+                .border_color(crate::palette::seg_trough_border(&p))
+                .shadow(seg_trough_shadow(p.is_dark))
+                .gap(px(2.))
+                .flex_shrink_0()
+                .child(
+                    h_flex()
+                        .relative()
+                        .id("side:space:clips")
+                        .flex_1()
+                        .h_full()
+                        .gap(px(6.))
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(thumb)
+                        .child(icon_el(
+                            IconName::BookOpen,
+                            metrics::ICON_ROW,
+                            mix(p.accent, muted, slide),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_BODY))
+                                .font_weight(if is_clips {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(mix(p.text, muted, slide))
+                                .child("剪藏"),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.set_space(AppSpace::Clips, window, cx);
+                        })),
+                )
+                .child(
+                    h_flex()
+                        .id("side:space:gallery")
+                        .flex_1()
+                        .h_full()
+                        .gap(px(6.))
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(
+                            IconName::Images,
+                            metrics::ICON_ROW,
+                            mix(muted, p.accent, slide),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_BODY))
+                                .font_weight(if !is_clips {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(mix(muted, p.text, slide))
+                                .child("图像"),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.set_space(AppSpace::Gallery, window, cx);
+                        })),
+                );
+            inner = inner.child(seg);
+        }
+
+        // —— 统一可滚动导航列表 ——
+        let scroll = self.render_sidebar_navigation(fullscreen, cx);
+        inner = inner.child(scroll);
+
+        // —— 回收站：固定在文件夹 / 标签列表下方、贴近底栏，与顶部主导航区分 ——
+        {
+            let key = "nav:回收站";
+            let selected = nav == NavSel::Trash;
+            let hover = self.hover_value(key);
+            let fg = if selected { p.text } else { row_text_default };
+            let danger = p.danger;
+            let danger_soft = alpha_mul(danger, 0.14);
+            let row = self
+                .row_shell(key, 0., selected, hover, fullscreen)
+                .child(icon_el(
+                    IconName::Trash,
+                    SIDEBAR_ICON_SLOT,
+                    if selected { p.text } else { p.text_secondary },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(13.))
+                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                        .text_color(fg)
+                        .child("回收站"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(crate::palette::sidebar_section_text(&p))
+                        .child(fmt_num(self.collection.counts.trashed)),
+                )
+                .drag_over::<DragItems>(move |s, _, _, _| s.bg(danger_soft).border_color(danger))
+                .on_drop(cx.listener(|this, drag: &DragItems, _, cx| {
+                    this.trash_items(drag.ids.clone(), cx);
+                }))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("nav:回收站", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.navigation.context_menu = Some(ContextMenu {
+                            kind: ContextMenuKind::TrashNav,
+                            pos: ev.position,
+                        });
+                        cx.notify();
+                    }),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.set_nav(NavSel::Trash, window, cx);
+                }));
+
+            inner = inner.child(
+                v_flex()
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .pt(px(6.))
+                    .pb(px(4.))
+                    .border_t_1()
+                    .border_color(alpha_mul(p.divider, 0.7))
+                    .child(row),
+            );
+        }
+
+        // —— 侧栏底部更新卡片（Quiet 式，一次性、不遮挡正文） ——
+        if self.updates.whats_new_open {
+            inner = inner.child(self.render_whats_new_card(window, cx));
+        }
+
+        // —— 更新入口：主题/设置按钮正上方的 32px 胶囊（发现新版才出现） ——
+        if let Some(entry) = self.render_update_entry(cx) {
+            inner = inner.child(div().px(px(10.)).pb(px(6.)).child(entry));
+        }
+
+        // —— 底部极简栏：库切换 + 主题切钮 + 设置入口 ——
+        {
+            let key = "nav:library";
+            let hover = self.hover_value(key);
+            let name = self
+                .lib
+                .as_ref()
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| "打开图库".to_string());
+            let theme_key = "nav:theme";
+            let theme_hover = self.hover_value(theme_key);
+            let theme_icon = if p.is_dark {
+                IconName::Sun
+            } else {
+                IconName::Moon
+            };
+            let settings_key = "nav:settings";
+            let settings_hover = self.hover_value(settings_key);
+
+            inner = inner.child(
+                h_flex()
+                    .h(px(44.))
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id(key)
+                            .h(px(30.))
+                            .px(px(8.))
+                            .rounded(px(8.))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .child(icon_el(
+                                IconName::Folders,
+                                metrics::ICON_TOOLBAR,
+                                p.text_secondary,
+                            ))
+                            .child(
+                                div()
+                                    .max_w(px(108.))
+                                    .text_size(px(metrics::TEXT_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_secondary)
+                                    .text_ellipsis()
+                                    .child(name),
+                            )
+                            .child(icon_el(IconName::ChevronDown, 12., p.text_tertiary))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("nav:library", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.open_welcome(true);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(2.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .id(theme_key)
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .rounded(px(8.))
+                                    .bg(alpha_mul(p.hover, theme_hover))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icon_el(
+                                        theme_icon,
+                                        metrics::ICON_TOOLBAR,
+                                        p.text_secondary,
+                                    ))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("nav:theme", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    // macOS 把「激活非前台窗口」的首次点击标记为聚焦点击
+                                    // （first_mouse），按 down 立即处理，避免等待 click 配对时
+                                    // 因窗口激活触发的重绘而丢掉这一次切换。
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            this.cycle_theme(cx);
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(settings_key)
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .rounded(px(8.))
+                                    .bg(alpha_mul(p.hover, settings_hover))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icon_el(
+                                        IconName::Settings,
+                                        metrics::ICON_TOOLBAR,
+                                        p.text_secondary,
+                                    ))
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target(
+                                            "nav:settings",
+                                            if *h { 1. } else { 0. },
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.open_settings(
+                                            crate::ui::settings_modal::SettingsTab::Extension,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        // 玻璃叠层：顶部反光 + 右缘内高光；透明底由补丁后的画布直接合成。
+        #[cfg(target_family = "wasm")]
+        {
+            outer = outer
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(240.))
+                        .bg(crate::palette::web_glass_sheen(&p)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right(px(1.))
+                        .w(px(1.))
+                        .h(px(260.))
+                        .bg(crate::palette::web_glass_rim(&p)),
+                );
+        }
+
+        outer.child(inner)
+    }
+
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP, SIDEBAR_ROW_PAD};
+
+    fn text_left(indent: f32) -> f32 {
+        SIDEBAR_ROW_PAD + indent + SIDEBAR_ICON_SLOT + SIDEBAR_ROW_GAP
+    }
+
+    #[::core::prelude::v1::test]
+    fn top_level_rows_share_one_text_axis() {
+        // 系统导航 / 顶级文件夹 / 标签：图标槽 16 + 间距 8 + 左内边距 10 = 34。
+        assert_eq!(text_left(0.0), 34.0);
+        assert_eq!(SIDEBAR_ICON_SLOT, 16.0);
+        assert_eq!(SIDEBAR_ROW_GAP, 8.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn nested_folders_indent_by_fourteen() {
+        assert_eq!(text_left(14.0), 48.0);
+        assert_eq!(text_left(28.0), 62.0);
+        assert!(text_left(14.0) > text_left(0.0));
+    }
+}
+
+mod navigation;
+mod updates;

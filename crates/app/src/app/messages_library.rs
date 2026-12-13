@@ -1,0 +1,381 @@
+//! Main-window background message handling.
+
+use crate::*;
+
+impl AppView {
+    pub(crate) fn handle_library_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        match msg {
+            Msg::Opened(Ok(info)) => {
+                println!(
+                    "OPENED {} in {}ms proc={}ms",
+                    info.root.display(),
+                    self.boot.elapsed().as_millis(),
+                    boot_perf::ms()
+                );
+                self.attach_library(info, window, cx);
+            }
+            #[cfg(fullfold_dev_edition)]
+            Msg::DevSamples(result) => {
+                match result {
+                    Ok(outcome) => {
+                        self.dev_samples_state = match outcome.status {
+                            fullfold_core::dev_samples::DevSeedStatus::Seeded => "seeded",
+                            fullfold_core::dev_samples::DevSeedStatus::UpToDate => "up-to-date",
+                            fullfold_core::dev_samples::DevSeedStatus::SkippedNonEmpty => "skipped",
+                        };
+                        if outcome.status == fullfold_core::dev_samples::DevSeedStatus::Seeded {
+                            let mut body = format!(
+                                "已为开发库生成 {} 条样例（统一标签 dev-samples）。",
+                                outcome.seeded
+                            );
+                            if outcome.video == fullfold_core::dev_samples::DevVideoStatus::SkippedNoFfmpeg {
+                                body.push_str("视频样例因本机未安装 ffmpeg 已跳过。");
+                            }
+                            if let Some(skipped) = outcome.skipped.first() {
+                                body.push_str(skipped);
+                                body.push('。');
+                            }
+                            body.push_str("用 fullfold-cli dev-samples --reset 可随时重置。");
+                            self.notify_important(
+                                "dev-samples",
+                                "开发版测试样例已就绪",
+                                body,
+                                false,
+                                None,
+                            );
+                            self.refresh_stats();
+                            self.request_query(false);
+                        }
+                    }
+                    Err(error) => {
+                        self.dev_samples_state = "failed";
+                        eprintln!("DEV-SAMPLES seed failed: {error}");
+                    }
+                }
+                // 样例状态变化要立刻落到 devtools 状态文件（E2E 等待 seed 完成）。
+                #[cfg(feature = "devtools")]
+                crate::devtools::touch_state(self, cx);
+                cx.notify();
+            }
+            Msg::Opened(Err(e)) => {
+                if self.welcome.is_none() {
+                    self.open_welcome(self.lib.is_some());
+                }
+                if let Some(w) = &mut self.welcome {
+                    w.busy = false;
+                    w.error = Some(e);
+                }
+            }
+            Msg::Query { generation, page } => {
+                if generation == self.query_gen {
+                    match page {
+                        Ok(page) => {
+                            self.presentation.loading.finish(Instant::now());
+                            self.presentation.load_error = None;
+                            self.collection.total = page.total;
+                            if boot_perf::enabled() {
+                                println!(
+                                    "LIST total={} space={} proc={}ms",
+                                    self.collection.total,
+                                    self.space.as_str(),
+                                    boot_perf::ms()
+                                );
+                            }
+                            let prev_preview = self.modal.overlay.as_ref().map(|ov| {
+                                (ov.index, ov.item_id.clone(), ov.mode)
+                            });
+                            let old_previewable: Vec<bool> = self
+                                .collection.items
+                                .iter()
+                                .map(|i| i.kind == ItemKind::Image)
+                                .collect();
+                            self.collection.items = Rc::new(page.items);
+                            // 列表换血后悬停/长按目标都可能失效，先清掉避免误开旧下标。
+                            self.collection.hovered_gallery_item = None;
+                            self.collection.space_hold_opened_at = None;
+                            // 新列表已到达：仍在列表里的离场条目继续隐藏等待下次刷新，
+                            // 已被移除的条目立即释放，避免淡出结束后满透明度复活。
+                            let present: HashSet<&str> =
+                                self.collection.items.iter().map(|i| i.id.as_str()).collect();
+                            self.presentation.card_exit.retain_present(present, Instant::now());
+                            self.presentation.roll_total.set(self.collection.total);
+                            if self.query_clear_on_apply {
+                                self.collection.selection.clear();
+                                self.collection.anchor_ix = None;
+                                self.collection.sel_item = None;
+                                self.collection.sel_items.clear();
+                                self.interaction.tag_picker_open = false;
+                                self.interaction.folder_picker_open = false;
+                            } else {
+                                // 保留仍然存在于当前视图中的选中项
+                                let valid: HashSet<&str> =
+                                    self.collection.items.iter().map(|i| i.id.as_str()).collect();
+                                self.collection.selection.retain(|id| valid.contains(id.as_str()));
+                                if self.collection.selection.is_empty() {
+                                    self.collection.sel_item = None;
+                                    self.collection.sel_items.clear();
+                                }
+                            }
+                            self.collection.layout_sig = (255, 0, 0, 0, false);
+                            // 剪藏三栏模式下：若当前右栏无内容（或当前项已不在列表），自动打开首条剪藏
+                            if self.space == AppSpace::Clips {
+                                let cur_valid = self
+                                    .clip_reader
+                                    .as_ref()
+                                    .map(|c| self.collection.items.iter().any(|i| i.id == c.id))
+                                    .unwrap_or(false);
+                                if !cur_valid {
+                                    if let Some(first) = self.collection.items.first().cloned() {
+                                        self.collection.selection = vec![first.id.clone()];
+                                        self.collection.anchor_ix = Some(0);
+                                        self.load_selection();
+                                        self.open_clip_in_pane(first.id, cx);
+                                    } else {
+                                        self.queue_reader_image_releases();
+                                        self.clip_reader = None;
+                                    }
+                                } else if self.collection.selection.is_empty() {
+                                    // 阅读栏文章仍有效、选中却被刷掉了（Esc/清选区刷新）：
+                                    // 把选中补回该文章，避免右侧检查器空态。
+                                    self.sync_clip_selection_with_reader();
+                                }
+                            }
+                            // 列表刷新后按 ID 对齐预览：换位置更新下标，被移除则顺延；
+                            // 找不到可预览项时立即关闭，避免 overlay 悬空吞按键。
+                            if let Some((old_index, old_id, mode)) = prev_preview {
+                                let new_ids: Vec<ItemId> =
+                                    self.collection.items.iter().map(|item| item.id.clone()).collect();
+                                let new_previewable: Vec<bool> = self
+                                    .collection.items
+                                    .iter()
+                                    .map(|i| i.kind == ItemKind::Image)
+                                    .collect();
+                                match preview_index_after_refresh(
+                                    old_index,
+                                    old_id.as_deref(),
+                                    &old_previewable,
+                                    &new_ids,
+                                    &new_previewable,
+                                ) {
+                                    Some(ix) => {
+                                        let id = self.collection.items[ix].id.clone();
+                                        let same = old_id.as_deref() == Some(id.as_str());
+                                        if same {
+                                            if let Some(ov) = &mut self.modal.overlay {
+                                                ov.index = ix;
+                                                ov.item_id = Some(id.clone());
+                                            }
+                                        } else {
+                                            self.open_preview(ix);
+                                            if let Some(ov) = &mut self.modal.overlay {
+                                                ov.mode = mode;
+                                                ov.item_id = Some(id.clone());
+                                            }
+                                        }
+                                        if !self.collection.selection.iter().any(|selected| selected == &id) {
+                                            self.collection.selection = vec![id];
+                                            self.collection.anchor_ix = Some(ix);
+                                            self.load_selection();
+                                        }
+                                    }
+                                    None => {
+                                        self.dismiss_preview_immediately();
+                                        self.collection.selection.clear();
+                                        self.collection.anchor_ix = None;
+                                        self.collection.sel_item = None;
+                                        self.collection.sel_items.clear();
+                                    }
+                                }
+                            }
+                            // Ctrl+K 面板确认打开的条目：面板词已在就地结果里落地，这里按 id 打开。
+                            if let Some(id) = self.navigation.pending_panel_open.take() {
+                                if let Some(ix) = self.collection.items.iter().position(|i| i.id == id) {
+                                    self.collection.selection = vec![id];
+                                    self.collection.anchor_ix = Some(ix);
+                                    self.load_selection();
+                                    self.open_any(ix, window, cx);
+                                    cx.notify();
+                                } else {
+                                    self.navigation.pending_panel_find = None;
+                                    self.show_notice("该条目被当前筛选排除".into());
+                                }
+                            }
+                            if let Some(scene) = self.showcase_scene.take() {
+                                match scene.as_str() {
+                                    "gallery" => {
+                                        if !self.collection.items.is_empty() {
+                                            self.select_index(0, false, cx);
+                                        }
+                                        self.chrome.inspector_state.force_open(true);
+                                        self.chrome.inspector_spring.snap(INSPECTOR_W);
+                                        self.sync_layout();
+                                    }
+                                    "settings" => {
+                                        // 截图 / 自动化可用 FULLFOLD_SETTINGS_TAB 指定初始页签。
+                                        let tab = match std::env::var("FULLFOLD_SETTINGS_TAB")
+                                            .ok()
+                                            .as_deref()
+                                        {
+                                            Some("general") => {
+                                                ui::settings_modal::SettingsTab::General
+                                            }
+                                            Some("reader") => {
+                                                ui::settings_modal::SettingsTab::Reader
+                                            }
+                                            Some("connections") => {
+                                                ui::settings_modal::SettingsTab::Connections
+                                            }
+                                            _ => ui::settings_modal::SettingsTab::Extension,
+                                        };
+                                        self.open_settings(tab, cx);
+                                    }
+                                    _ => {}
+                                }
+                                cx.notify();
+                            }
+                            #[cfg(target_family = "wasm")]
+                            crate::web_scene::apply_once(self, window, cx);
+                            // 列表首次就绪即初始化 devtools（空库也要写状态）；spec 只应用一次。
+                            #[cfg(feature = "devtools")]
+                            {
+                                devtools::apply_after_list(self, window, cx);
+                            }
+                            if !self.ready_logged {
+                                self.ready_logged = true;
+                                println!(
+                                    "READY total={} in {}ms proc={}ms",
+                                    self.collection.total,
+                                    self.boot.elapsed().as_millis(),
+                                    boot_perf::ms()
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            self.presentation.loading.finish(Instant::now());
+                            self.presentation.load_error = Some(e.clone());
+                            self.presentation.card_exit.clear();
+                            self.show_notice(e);
+                        }
+                    }
+                }
+            }
+            Msg::Counts(Ok(c)) => {
+                let inbox = c.inbox;
+                self.collection.counts = c;
+                if let Ok(mut st) = self.bridge_status.lock() {
+                    st.inbox = inbox;
+                }
+                if self.navigation.landing_pending {
+                    self.navigation.landing_pending = false;
+                    if inbox > 0 && self.showcase_scene.is_none() {
+                        self.navigation.nav = NavSel::Inbox;
+                        self.request_query(true);
+                        self.hist_push();
+                        self.collection.reset_scroll_pending = true;
+                    }
+                }
+            }
+            Msg::Tags(Ok(t)) => {
+                if let Ok(mut st) = self.bridge_status.lock() {
+                    st.tags = t.iter().map(|tc| tc.name.clone()).collect();
+                }
+                self.collection.tags = t;
+            }
+            Msg::Folders(Ok(f)) => {
+                if let Ok(mut st) = self.bridge_status.lock() {
+                    st.folders = f
+                        .iter()
+                        .map(|fld| fullfold_bridge::BridgeFolder {
+                            id: fld.id.clone(),
+                            name: fld.name.clone(),
+                            parent: fld.parent.clone(),
+                            color: fld.color.clone(),
+                        })
+                        .collect();
+                }
+                self.collection.folders = f;
+            }
+            Msg::Counts(Err(e)) | Msg::Tags(Err(e)) | Msg::Folders(Err(e)) => {
+                self.show_notice(e);
+            }
+            Msg::Item { id, item, exif } => {
+                // 阅读器常开时不受选中门控：导出自动关联后立即回填 Quiet 指针。
+                if let (Some(clip), Ok(it)) = (&mut self.clip_reader, &item) {
+                    if clip.item.as_ref().is_some_and(|current| current.id == it.id) {
+                        if let Some(current) = clip.item.as_mut() {
+                            current.quiet_doc = it.quiet_doc.clone();
+                        }
+                    }
+                }
+                if self.collection.selection.first().map(|s| s == &id).unwrap_or(false) {
+                    match item {
+                        Ok(it) => self.collection.sel_item = Some((id, it, exif.and_then(|e| e.ok()))),
+                        Err(e) => {
+                            self.show_notice(e);
+                            self.collection.sel_item = None;
+                        }
+                    }
+                }
+            }
+            Msg::ArticleMeta { id, result } => {
+                self.article_meta_pending.remove(&id);
+                match result {
+                    Ok((item, dir)) => {
+                        let cover = item.cover.as_ref().and_then(|rel| {
+                            dir.as_ref().map(|d| d.join(rel.replace('\\', "/")))
+                        });
+                        let meta = ArticleMeta {
+                            author: item.author.clone(),
+                            published_at: item.published_at.clone(),
+                            reading_min: item.reading_min,
+                            source_url: item.source_url.clone(),
+                            cover,
+                            dir,
+                        };
+                        if let Some(rd) = &mut self.reader {
+                            if rd.id == id {
+                                rd.author = meta.author.clone();
+                                rd.published_at = meta.published_at.clone();
+                                rd.source_url = meta.source_url.clone();
+                                rd.reading_min = meta.reading_min;
+                                rd.dir = meta.dir.clone();
+                                rd.cover = meta.cover.clone();
+                            }
+                        }
+                        self.article_meta.insert(id, Some(meta));
+                    }
+                    Err(_) => {
+                        self.article_meta.insert(id, None);
+                    }
+                }
+            }
+            Msg::ArticleDoc { id, markdown } => {
+                if let Some(rd) = &mut self.reader {
+                    if rd.id == id {
+                        match markdown {
+                            Ok(text) => {
+                                rd.markdown = Some(text);
+                                rd.error = None;
+                            }
+                            Err(e) => {
+                                rd.markdown = None;
+                                rd.error = Some(e);
+                            }
+                        }
+                    }
+                }
+            }
+            Msg::ArticleFull {
+                id,
+                item,
+                dir,
+                markdown,
+                snapshot,
+                video,
+            } => {
+                self.apply_article_full(id, item, dir, markdown, snapshot, video, cx);
+            }
+            _ => unreachable!("message dispatched to wrong handler"),
+        }
+    }
+}

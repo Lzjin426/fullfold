@@ -1,0 +1,572 @@
+//! 网页剪藏模式第三栏：常驻沉浸阅读器 + 划词高亮与批注 + 底部快捷归类栏 + 网页单图预览。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::text::{
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
+    TextView, TextViewState, TextViewStyle,
+};
+use gpui_kit::component::{h_flex, v_flex, Sizable};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::api::{Highlight, Item, ItemId, ItemKind, ItemStatus, Patch};
+use crate::bg::Job;
+use crate::palette::{alpha_mul, folder_color, transparent};
+use crate::site_name;
+use crate::ui::menu::list_natural_height;
+use crate::ui::widgets::*;
+use crate::AppView;
+
+pub(crate) const HL_COLORS: [(&str, &str, u32); 5] = [
+    ("yellow", "黄", 0xFACC15),
+    ("green", "绿", 0x4ADE80),
+    ("blue", "蓝", 0x60A5FA),
+    ("pink", "粉", 0xF472B6),
+    ("purple", "紫", 0xC084FC),
+];
+
+pub(crate) fn highlight_hsla(name: &str, is_dark: bool) -> Hsla {
+    let hex = HL_COLORS
+        .iter()
+        .find(|(k, _, _)| *k == name)
+        .map(|(_, _, h)| *h)
+        .unwrap_or(0xFACC15);
+    let mut c: Hsla = rgb(hex).into();
+    c.a = if is_dark { 0.38 } else { 0.44 };
+    c
+}
+
+pub(crate) fn highlight_dot_hsla(name: &str) -> Hsla {
+    let hex = HL_COLORS
+        .iter()
+        .find(|(k, _, _)| *k == name)
+        .map(|(_, _, h)| *h)
+        .unwrap_or(0xFACC15);
+    rgb(hex).into()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingSelection {
+    pub start: usize,
+    pub end: usize,
+    pub quote: String,
+}
+
+/// 纯净阅读左缘刻度条的一条标题。
+#[derive(Clone, Debug)]
+pub(crate) struct TocEntry {
+    /// 标题级别：1 / 2 / 3。
+    pub level: u8,
+    /// 去掉行内标记后的标题文字。
+    pub title: String,
+    /// 标题块在 TextView 分块列表里的下标；点击跳转与滚动高亮都靠它。
+    pub block_ix: usize,
+}
+
+/// 从正文 Markdown 提取一至三级标题目录；无标题或解析失败返回空。
+///
+/// 必须用与 TextView 相同的 `markdown`（mdast）解析器与 GFM + 数学构造：
+/// TextView 的虚拟列表一个顶层节点一行，`block_ix` 才能直接与
+/// `ListState::logical_scroll_top` 对应。
+fn extract_toc(markdown: &str) -> Vec<TocEntry> {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        markdown::to_mdast(markdown, &options)
+    }))
+    .ok()
+    .and_then(|result| result.ok());
+    let Some(Node::Root(root)) = parsed else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (ix, node) in root.children.iter().enumerate() {
+        let Node::Heading(heading) = node else {
+            continue;
+        };
+        if !(1..=3).contains(&heading.depth) {
+            continue;
+        }
+        let title = heading_text(&heading.children)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if title.is_empty() {
+            continue;
+        }
+        out.push(TocEntry {
+            level: heading.depth,
+            title,
+            block_ix: ix,
+        });
+    }
+    out
+}
+
+fn heading_text(nodes: &[gpui_kit::component::text::markdown_ast::Node]) -> String {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let mut out = String::new();
+    for node in nodes {
+        match node {
+            Node::Text(text) => out.push_str(&text.value),
+            Node::InlineCode(code) => out.push_str(&code.value),
+            Node::InlineMath(math) => out.push_str(&math.value),
+            Node::Image(image) => out.push_str(&image.alt),
+            Node::Break(_) => out.push(' '),
+            other => {
+                if let Some(children) = other.children() {
+                    out.push_str(&heading_text(children));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 目录刻度条布局：间距随标题数收缩（上限 10px），整列高度绝不超过阅读区预算。
+fn toc_tick_layout(count: usize, max_rail_h: f32) -> (f32, f32) {
+    let count = count.max(1);
+    let slot = (max_rail_h / count as f32).min(10.0);
+    (slot, slot * count as f32)
+}
+
+/// 正文列左右内边距：滚动条由 TextView 内建、贴自身右缘绘制，滚动视口必须拉满
+/// 整个面板，滚动条才能贴住面板右缘；文字排版宽度用内边距还原成原先
+/// 「居中 `max_w` 列 + 两侧 `side_pad`」的几何，换行位置不变。
+///
+/// 两侧内边距必须等宽：折叠态目录只是左缘刻度条，不占布局宽度；目录卡展开时
+/// 绝对定位悬浮，绝不能再把正文整体推向右側（窄窗尤其明显）。
+fn reader_column_pads(pane_w: f32, content_max_w: f32, side_pad: f32) -> (f32, f32) {
+    let gutter = ((pane_w - content_max_w) * 0.5).max(0.0);
+    (gutter + side_pad, gutter + side_pad)
+}
+
+/// 右侧划词标注抽屉的固定宽度（与 `render_annotations_sidebar` 同源）。
+const ANNO_DRAWER_W: f32 = 276.0;
+/// 正文列可读下限：常规版宽（740）的一半。抽屉并排会把正文压到这条线以下时，
+/// 抽屉改为覆盖式浮层，不再继续挤压正文。
+const MIN_READING_COL_W: f32 = 370.0;
+/// 并排 <-> 浮层的滞回带：已浮层时，正文要宽过「下限 + 该带宽」才回到并排，
+/// 避免窗口在阈值附近拖动时抽屉来回闪烁。
+const ANNO_MODE_HYSTERESIS: f32 = 32.0;
+/// 窄于该宽度时按紧凑档给刻度条留对称侧距（不再为目录卡预留左槽）。
+const COMPACT_PANE_W: f32 = 780.0;
+/// 紧凑档对称侧距（刻度条贴在左缘 28px 内）。
+const COMPACT_SIDE_PAD: f32 = 32.0;
+/// 常规档左右内边距（右侧 28 为滚动条让位，见 `reader_column_pads`）。
+const REGULAR_SIDE_PAD: f32 = 28.0;
+
+/// 右侧划词标注抽屉的布局模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnnoDrawerMode {
+    /// 抽屉作为右侧固定列并排占位（正文按并排几何收窄，但仍保可读下限）。
+    SideBySide,
+    /// 抽屉贴右缘覆盖为浮层：正文保持满宽，不再被挤压。
+    Overlay,
+}
+
+/// 正文列在给定面板宽度下的对称侧距：窄窗 32、常规 28。
+fn reader_side_pad(pane_w: f32) -> f32 {
+    if pane_w < COMPACT_PANE_W {
+        COMPACT_SIDE_PAD
+    } else {
+        REGULAR_SIDE_PAD
+    }
+}
+
+/// 抽屉并排时正文列的实际宽度（按对称侧距计算）：
+/// 并排只在它仍不破可读下限时成立。
+fn anno_text_width(pane_w: f32, content_max_w: f32) -> f32 {
+    let narrowed = (pane_w - ANNO_DRAWER_W).max(0.0);
+    let (l, r) = reader_column_pads(narrowed, content_max_w, reader_side_pad(narrowed));
+    (narrowed - l - r).max(0.0)
+}
+
+/// 批注抽屉布局判定：并排为默认；正文会跌破可读下限时转浮层。
+/// `prev` 为上一帧模式，用于滞回：已并排跌到下限定值才转浮层，
+/// 已浮层要宽过「下限 + 滞回带」才回并排。
+fn anno_drawer_mode(
+    pane_w: f32,
+    content_max_w: f32,
+    prev: Option<AnnoDrawerMode>,
+) -> AnnoDrawerMode {
+    let text_w = anno_text_width(pane_w, content_max_w);
+    let fits = text_w >= MIN_READING_COL_W;
+    match prev {
+        Some(AnnoDrawerMode::SideBySide) if fits => AnnoDrawerMode::SideBySide,
+        Some(AnnoDrawerMode::Overlay) if text_w < MIN_READING_COL_W + ANNO_MODE_HYSTERESIS => {
+            AnnoDrawerMode::Overlay
+        }
+        _ => {
+            if fits {
+                AnnoDrawerMode::SideBySide
+            } else {
+                AnnoDrawerMode::Overlay
+            }
+        }
+    }
+}
+
+/// 阅读区的两种呈现：打磨过的纯净正文，或原生内嵌的离线网页快照。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ReaderViewMode {
+    /// 默认：GPUI 排版的纯净阅读。
+    #[default]
+    Clean,
+    /// 原生内嵌 WebView 渲染的离线快照（保留网页原样式与本地图片）。
+    Snapshot,
+}
+
+pub(crate) struct ClipReaderState {
+    pub id: ItemId,
+    pub item: Option<Item>,
+    pub dir: Option<PathBuf>,
+    pub snapshot: Option<PathBuf>,
+    pub markdown: Option<String>,
+    /// 视频条目的可播放状态（非视频恒为 `None`）。
+    pub video: Option<crate::bg::ReaderVideoState>,
+    pub error: Option<String>,
+    pub loading: bool,
+    pub tv_state: Option<Entity<TextViewState>>,
+    pub _tv_sub: Option<Subscription>,
+    pub was_selecting: bool,
+    pub sync_sel_frames: u8,
+    pub active_hl_color: String,
+    pub sel_anchor_pos: Option<Point<Pixels>>,
+    pub sel_popover_pos: Option<Point<Pixels>>,
+    pub pending_sel: Option<PendingSelection>,
+    pub typography_open: bool,
+    /// 归档按钮的轻量二次确认气泡；未确认前绝不执行归档。
+    pub archive_confirm_open: bool,
+    /// 挂载 TextView 时的展示用 Markdown（首行缩进开启时段落带全角空格前缀）；
+    /// 高亮同步以它为「渲染源已就绪」的比对基准。
+    pub display_markdown: Option<String>,
+    /// 展示偏移与正文偏移的互换表（首行缩进关闭时为空表）。
+    pub indent_map: IndentMap,
+    /// 当前呈现方式：纯净阅读 / 网页快照（无快照或非文章时固定 Clean）。
+    pub view_mode: ReaderViewMode,
+    pub annotations_open: bool,
+    /// 批注抽屉布局模式；None = 抽屉关闭，下次打开按当前宽度重新判定。
+    pub anno_mode: Option<AnnoDrawerMode>,
+    pub bottom_folder_open: bool,
+    pub tag_input: Option<(Entity<InputState>, Subscription)>,
+    pub editing_hl: Option<(String, Entity<InputState>, Subscription)>,
+    /// 当前文章的划词高亮 / 批注撤销栈（快照整组 highlights）。
+    pub hl_history: HighlightHistory,
+    /// TextView 的 Markdown 异步解析尚未提交时挂起的高亮同步：
+    /// 挂载时同步一次必然拿不到渲染文本，解析提交后必须再同步一次才能画出底色。
+    pub hl_sync_pending: bool,
+    /// 正文本地动图 URI -> 静态首帧缓存路径（避免 GPUI 全帧解码）。
+    pub image_overrides: HashMap<String, PathBuf>,
+    /// 当前文章的正文 Markdown 扩展（公式 + 图片版位），随 TextView 一起重建。
+    pub tv_extensions: Option<MarkdownExtensions>,
+    /// 版位扩展固化的内容列宽；None 表示当前文章没有可预留版位的图片。
+    pub ext_width: Option<f32>,
+    /// 列宽防抖重建的代数号：只有最后一次计划的重建会生效。
+    pub width_rebuild_gen: u64,
+    /// 正文一至三级标题目录；空表示没有标题，不显示目录。
+    pub toc: Vec<TocEntry>,
+    /// 当前章节下标（按滚动位置跟随）；None 表示还在首个标题之前。
+    pub toc_current: Option<usize>,
+    /// 鼠标悬停在左缘刻度条 / 目录卡上。
+    pub toc_hovered: bool,
+    /// 点击刻度固定目录（触屏 / 键盘路径），移出后仍保持展开。
+    pub toc_pinned: bool,
+    /// Esc / 点卡片外临时压下；指针重新进入刻度条后复位。
+    pub toc_dismissed: bool,
+    /// 打开后要定位并滚到的搜索词（来自 Ctrl+K 正文命中 / 就地搜索）；
+    /// 正文解析就绪后消费一次即清。
+    pub pending_find: Option<String>,
+    /// 最近一帧的逻辑滚动位置（块下标），E2E 取证与目录跟随共用。
+    pub last_scroll_top: Option<usize>,
+}
+
+impl ClipReaderState {
+    /// 目录当前是否可见：悬停展开或点击固定，且未被 Esc / 外点临时压下。
+    pub(crate) fn toc_open(&self) -> bool {
+        (self.toc_hovered || self.toc_pinned) && !self.toc_dismissed
+    }
+}
+
+/// 视频时长：`m:ss`，超过一小时用 `h:mm:ss`。
+fn duration_label(ms: u64) -> String {
+    let total = ms / 1000;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// 视频平台展示名：已知平台走 `fullfold_core::sites` 统一映射，其余按来源站点。
+fn video_platform_label(item: &Item) -> Option<String> {
+    let platform = item
+        .source_url
+        .as_deref()
+        .and_then(fullfold_core::sites::detect_video_platform);
+    platform
+        .and_then(fullfold_core::sites::video_platform_display_name)
+        .map(str::to_string)
+        .or_else(|| item.source_url.as_deref().and_then(|url| site_name(Some(url))))
+}
+
+/// 播放区中央的半透明提示（加载 / 下载中 / 降级说明）。
+fn video_scrim_text(p: &crate::palette::Palette, text: &str, strong: bool) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(20.))
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(hsla(0., 0., 0., if strong { 0.62 } else { 0.5 }))
+                .text_size(px(12.5))
+                .line_height(relative(1.4))
+                .text_color(hsla(0., 0., 1., 0.94))
+                .child(text.to_string()),
+        )
+}
+
+/// 划词高亮与批注的轻量撤销/重做栈。
+///
+/// 以整组 `Vec<Highlight>` 快照入栈：添加、改色、修改批注、删除都可整体回退，
+/// 且不依赖后端事务；每次真实改动前压栈，撤销/重做互换快照。
+#[derive(Clone, Default)]
+pub(crate) struct HighlightHistory {
+    undo: Vec<Vec<Highlight>>,
+    redo: Vec<Vec<Highlight>>,
+}
+
+const HL_HISTORY_CAP: usize = 60;
+
+impl HighlightHistory {
+    /// 改动前记录当前状态；新改动会清空重做链。
+    pub(crate) fn record(&mut self, current: &[Highlight]) {
+        if self.undo.last().is_some_and(|last| last == current) {
+            return;
+        }
+        self.undo.push(current.to_vec());
+        if self.undo.len() > HL_HISTORY_CAP {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// 撤销：返回上一份快照，并把当前状态压入重做链。
+    pub(crate) fn undo(&mut self, current: &[Highlight]) -> Option<Vec<Highlight>> {
+        let prev = self.undo.pop()?;
+        self.redo.push(current.to_vec());
+        Some(prev)
+    }
+
+    /// 重做：返回下一份快照，并把当前状态压回撤销链。
+    pub(crate) fn redo(&mut self, current: &[Highlight]) -> Option<Vec<Highlight>> {
+        let next = self.redo.pop()?;
+        self.undo.push(current.to_vec());
+        Some(next)
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+impl ClipReaderState {
+    pub fn loading(id: ItemId) -> Self {
+        Self {
+            id,
+            item: None,
+            dir: None,
+            snapshot: None,
+            markdown: None,
+            video: None,
+            error: None,
+            loading: true,
+            tv_state: None,
+            _tv_sub: None,
+            was_selecting: false,
+            sync_sel_frames: 0,
+            active_hl_color: "yellow".to_string(),
+            sel_anchor_pos: None,
+            sel_popover_pos: None,
+            pending_sel: None,
+            typography_open: false,
+            archive_confirm_open: false,
+            display_markdown: None,
+            indent_map: IndentMap::default(),
+            view_mode: ReaderViewMode::Clean,
+            annotations_open: false,
+            anno_mode: None,
+            bottom_folder_open: false,
+            tag_input: None,
+            editing_hl: None,
+            hl_history: HighlightHistory::default(),
+            hl_sync_pending: false,
+            image_overrides: HashMap::new(),
+            tv_extensions: None,
+            ext_width: None,
+            width_rebuild_gen: 0,
+            toc: Vec::new(),
+            toc_current: None,
+            toc_hovered: false,
+            toc_pinned: false,
+            toc_dismissed: false,
+            pending_find: None,
+            last_scroll_top: None,
+        }
+    }
+
+    /// item 数据（高亮/标签等）写回的目标 ID：一律取正在展示的条目。
+    ///
+    /// 切条目过渡期 `id` 已指向新条目 B，而 `item` 仍是屏幕上正在展示的
+    /// 旧条目 A；此时按 `id` 写回会把 A 上的改动错算到 B 头上。
+    pub(crate) fn displayed_item_id(&self) -> Option<&ItemId> {
+        self.item.as_ref().map(|i| &i.id)
+    }
+}
+
+mod logic;
+use logic::*;
+pub(crate) use logic::{preferred_reader_image, resolve_reader_font, strip_render_indent, IndentMap, CenteredImagePlugin, CENTER_IMAGE_NAME};
+
+/// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，
+/// 等宽字形由渲染器默认取主题 mono 族。
+fn inline_code_chip_style(p: &crate::palette::Palette) -> StyleRefinement {
+    StyleRefinement::default()
+        .bg(p.hover)
+        .rounded(px(crate::palette::RADIUS_CHIP))
+        .px(px(4.))
+        .py(px(1.))
+}
+
+/// 正文图片点击 → 单图灯箱：只接管本地静态图（动图保持静态首帧展示，不打开）。
+fn reader_image_click_handler(
+    weak: WeakEntity<AppView>,
+    resolver: crate::reader_images::ReaderImageResolver,
+) -> crate::reader_images::ImageClickFn {
+    std::sync::Arc::new(move |dest: &str, _window: &mut Window, cx: &mut App| {
+        let ext = std::path::Path::new(dest)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        if crate::is_animated_ext(ext) {
+            return;
+        }
+        let crate::reader_images::ResolvedImage::Local(path) = resolver.resolve(dest) else {
+            return;
+        };
+        let _ = weak.update(cx, |app, cx| app.open_clean_image_preview(path, cx));
+    })
+}
+
+/// 阅读分段「纯净 / 快照」与侧栏空间切换共用 `widgets::seg_slide_thumb`
+/// （瓷片底 + 细描边 + 滑块阴影 + 百分比定位），材质只认 seg_thumb token。
+mod loading;
+mod layout;
+mod highlights;
+mod toolbar;
+mod pane;
+mod snapshot;
+mod article;
+mod selection_video;
+mod images_annotations;
+mod bottom;
+
+
+/// 阅读器来源行的站点名：x.com / twitter.com 统一显示简洁的 `X`，其余保持主机名。
+pub(crate) fn clip_source_site(url: Option<&str>) -> Option<String> {
+    // 与 main.rs 的 site_name 共用同一份品牌白名单，避免阅读区与列表卡口径不一致。
+    site_name(url)
+}
+
+/// 来源行日期：ISO 时间戳压成 `YYYY-MM-DD`，已经是简短日期的保持原样。
+pub(crate) fn clip_source_date(raw: Option<&str>) -> Option<String> {
+    let value = raw.map(str::trim).filter(|value| !value.is_empty())?;
+    let date = value.split(['T', ' ']).next().unwrap_or(value);
+    let bytes = date.as_bytes();
+    let iso_date = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit());
+    if iso_date {
+        return Some(date.to_string());
+    }
+    Some(value.to_string())
+}
+
+pub(crate) fn clip_source_line(item: &Item) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(site) = clip_source_site(item.source_url.as_deref()) {
+        parts.push(site);
+    }
+    if let Some(author) = item
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(author.to_string());
+    }
+    if let Some(date) = clip_source_date(item.published_at.as_deref()) {
+        parts.push(date);
+    }
+    if item.reading_min > 0 {
+        parts.push(format!("{} 分钟", item.reading_min));
+    }
+    parts.join(" · ")
+}
+
+/// 批注输入框：回车与失焦都必须提交，避免未按回车的草稿丢失。
+pub(crate) fn note_commits_on(event: &InputEvent) -> bool {
+    matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+}
+
+/// 正文加载完成后的等待门：只有确实存在需要现解码的图片
+/// （动图首帧，或超 2048px 且未命中缓存的本地静态大图）才等后台处理；
+/// 普通图文文章直接首帧渲染，不再闪「正在载入内容…」。
+fn reader_wait_frames(plan: &crate::reader_frames::HydratePlan) -> bool {
+    matches!(plan, crate::reader_frames::HydratePlan::Pending)
+}
+
+/// 把正文里仍未本地化的远程图片补记到 `failed_images`（按原始地址去重）。
+///
+/// 桌面端没有网络图片加载器（`NullHttpClient`），远程图只会显示为可见占位图；
+/// 记入失败列表后，顶部的「N 张外链图片未本地化」提示才能如实反映正文里的图片。
+/// 返回本次新增的条数。
+pub(crate) fn record_remote_images(failed: &mut Vec<String>, markdown: &str) -> usize {
+    let mut added = 0;
+    for url in crate::reader_frames::collect_remote_image_targets(markdown) {
+        if failed.iter().any(|seen| seen.trim() == url) {
+            continue;
+        }
+        failed.push(url);
+        added += 1;
+    }
+    added
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_reader_pane_tests.rs"]
+mod tests;

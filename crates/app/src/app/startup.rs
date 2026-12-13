@@ -1,0 +1,533 @@
+//! Main-window coordination.
+
+use crate::*;
+
+impl AppView {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let bg = Bg::start();
+        let settings = settings::load();
+        // 启动提示要在桥启动前就能判定：先读上次会话按浏览器记录（只含版本与时间）。
+        let extension_reports = extension_version::load_reports();
+        // 「透明玻璃效果」用户开关：在主题/首帧之前生效，palette 的玻璃函数统一读取它。
+        crate::palette::set_translucent_glass(settings.translucent_glass);
+        let fake = std::env::var("FULLFOLD_FAKE").ok().as_deref() == Some("1");
+        let demo_lib = std::env::var("FULLFOLD_DEMO_LIB")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let showcase_scene = std::env::var("FULLFOLD_SHOWCASE_SCENE")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let is_demo = fake || demo_lib.is_some();
+        #[cfg(feature = "devtools")]
+        let dev_theme = devtools::startup_theme();
+        #[cfg(not(feature = "devtools"))]
+        let dev_theme: Option<ThemePref> = None;
+        let theme_pref = dev_theme
+            .or_else(|| {
+                std::env::var("FULLFOLD_THEME")
+                    .ok()
+                    .map(|t| ThemePref::from_str(&t))
+            })
+            .unwrap_or_else(|| ThemePref::from_str(&settings.theme));
+        apply_theme(theme_pref, cx);
+        let palette = resolve_palette(theme_pref, cx);
+        #[cfg(feature = "devtools")]
+        let dev_space = devtools::startup_space();
+        #[cfg(not(feature = "devtools"))]
+        let dev_space: Option<AppSpace> = None;
+        let space = dev_space.unwrap_or_else(|| match showcase_scene.as_deref() {
+            Some("gallery") => AppSpace::Gallery,
+            Some("clips" | "settings") => AppSpace::Clips,
+            _ => AppSpace::from_str(&settings.space),
+        });
+        let inspector_state = inspector_pref::InspectorState::for_space(
+            settings.gallery_inspector_open,
+            settings.clips_inspector_open,
+            space,
+        );
+        let view_mode = ViewMode::from_str(&settings.view_mode);
+        let tile_scale = if showcase_scene.is_some() {
+            230.0
+        } else {
+            (settings.tile_scale as f32).clamp(140.0, 360.0)
+        };
+        let sidebar_w = if showcase_scene.is_some() {
+            SIDEBAR_W
+        } else {
+            (settings.sidebar_width as f32).clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W)
+        };
+        let clip_feed_w = if showcase_scene.is_some() {
+            326.0
+        } else {
+            (settings.clip_feed_width as f32).clamp(CLIP_FEED_MIN_W, CLIP_FEED_MAX_W)
+        };
+
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、备注、标签、文件名…"));
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(&search, window, {
+            let search = search.clone();
+            move |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let next = search.read(cx).value().to_string();
+                    if next != this.navigation.search_text {
+                        this.navigation.search_text = next;
+                        this.navigation.search_dirty_at = Some(Instant::now());
+                        // 去抖后再查询：连续击键只发最后一拍，芯片点击等显式动作不等去抖。
+                        this.navigation.search_debounce_at = Some(Instant::now());
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    if this.navigation.search_debounce_at.take().is_some() {
+                        this.request_query(true);
+                    }
+                    if this.navigation.search_dirty_at.take().is_some() {
+                        this.hist_push();
+                    }
+                    this.dismiss_search_bar(window, cx);
+                }
+                InputEvent::Focus => this.navigation.search_focused = true,
+                InputEvent::Blur => this.navigation.search_focused = false,
+            }
+        }));
+
+        let shortcut_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索操作或按键…")
+        });
+        // 速查卡搜索用「观察输入实体」而不是 Change 事件：部分输入路径（逐键、IME、
+        // 程序化 set_value）不会派发 Change，但每次文本变化都会通知实体本身。
+        subs.push(cx.observe(&shortcut_search, |this, input, cx| {
+            let next = input.read(cx).value().to_string();
+            if next != this.window_controls.shortcut_query {
+                this.window_controls.shortcut_query = next;
+                cx.notify();
+            }
+        }));
+
+        #[cfg(feature = "devtools")]
+        let demo_update = demo_update_state();
+        #[cfg(not(feature = "devtools"))]
+        let demo_update: Option<update::State> = None;
+        let demo_update_active = demo_update.is_some();
+        // 设置弹窗四处分段滑块的初始相位与当前偏好一致（不播动画）。
+        let (seg_theme, seg_space, seg_lh, seg_rw) = ui::settings_modal::settings_seg_phases(
+            theme_pref,
+            space,
+            settings.reader_line_height,
+            &settings.reader_width,
+        );
+        let mut app = Self {
+            palette,
+            theme_pref,
+            bg,
+            is_fake: is_demo,
+            fake_backend: fake,
+            showcase_scene: showcase_scene.clone(),
+            lib: None,
+            welcome: None,
+            library: state::library::LibraryState {
+            thumbs: ThumbCache::default(),
+            image_cache: cx.new(|_| {
+                image_cache::BudgetedImageCache::new(image_cache::IMAGE_BUDGET_BYTES)
+            }),
+            pending_image_releases: Vec::new(),
+            pending_backdrop_releases: Vec::new(),
+            orig_cache: HashMap::new(),
+            orig_pending: HashSet::new(),
+            orig_failed: HashMap::new(),
+            },
+            space,
+            clip_focus_mode: false,
+            clip_reader: None,
+            snapshot_webview: snapshot_webview::SnapshotHost::new(),
+            quiet_integration: state::quiet_integration::QuietIntegrationState {
+            quiet_dialog: None,
+            quiet_versions: None,
+            quiet_lost: HashSet::new(),
+            quiet_cli_missing: false,
+            quiet_scan_versions: 0,
+            },
+            navigation: state::nav_filter::NavFilterState {
+            nav: NavSel::All,
+            sort: settings.sort_value(),
+            view_mode,
+            tile_scale,
+            popup: None,
+            popup_anchor_left: false,
+            popup_anim: Tween::new(0.0),
+            context_menu: None,
+            search,
+            search_focused: false,
+            search_text: String::new(),
+            search_open: false,
+            search_dirty_at: None,
+            search_debounce_at: None,
+            last_query_text: String::new(),
+            conds: Conditions::default(),
+            hist: Vec::new(),
+            hist_ix: 0,
+            landing_pending: false,
+            tags_expanded: false,
+            collapsed_folders: HashSet::new(),
+            search_panel: None,
+            pending_panel_open: None,
+            pending_panel_find: None,
+            panel_recents: Vec::new(),
+            },
+            collection: state::collection::CollectionState {
+            items: Rc::new(Vec::new()),
+            rows: Rc::new(Vec::new()),
+            total: 0,
+            counts: Counts::default(),
+            tags: Vec::new(),
+            folders: Vec::new(),
+            selection: Vec::new(),
+            anchor_ix: None,
+            sel_item: None,
+            sel_items: Vec::new(),
+            hovered_gallery_item: None,
+            space_hold_opened_at: None,
+            list_handle: VirtualListScrollHandle::new(),
+            marquee: None,
+            marquee_anchor: None,
+            layout_sig: (255, 0, 0, 0, false),
+            mason: Rc::new(Vec::new()),
+            mason_bands: Rc::new(Vec::new()),
+            mason_h: 0.0,
+            cols: 4,
+            tile_w: 210.0,
+            avail_w: 900.0,
+            content_w: 932.0,
+            reset_scroll_pending: false,
+            },
+            chrome: state::chrome::ChromeState {
+            sidebar_w,
+            clip_feed_w,
+            pane_drag: None,
+            sidebar_spring: Spring::new(if settings.sidebar_collapsed { 0.0 } else { sidebar_w }),
+            inspector_spring: Spring::new(inspector_state.target_width()),
+            sidebar_collapsed: settings.sidebar_collapsed,
+            inspector_state,
+            },
+            #[cfg(feature = "devtools")]
+            devtools_hub: devtools::DevHub::default(),
+            #[cfg(feature = "devtools")]
+            dev_scale: 1.0,
+            #[cfg(feature = "devtools")]
+            dev_dirty: false,
+            #[cfg(feature = "devtools")]
+            dev_toc_scroll_start: None,
+            presentation: state::presentation::PresentationState {
+            last_frame: Instant::now(),
+            hover: HashMap::new(),
+            thumb_fade: HashMap::new(),
+            thumb_faded: HashSet::new(),
+            roll_total: RollingNumber::new(0),
+            view_fade: Tween::new(1.0),
+            space_slide: Tween::new(if space == AppSpace::Clips { 0.0 } else { 1.0 }),
+            quiet_hover_tweens: HashMap::new(),
+            quiet_enter: None,
+            quiet_motion_hold: crate::motion::QuietMotionHold::default(),
+            reader_seg_slide: SegSlide::new(0.0),
+            settings_theme_slide: SegSlide::new(seg_theme),
+            settings_space_slide: SegSlide::new(seg_space),
+            settings_lh_slide: SegSlide::new(seg_lh),
+            settings_rw_slide: SegSlide::new(seg_rw),
+            loading: DelayedLoading::new(),
+            card_exit: CardExitTracker::new(),
+            deferred_query: None,
+            view_gen: 0,
+            load_error: None,
+            },
+            modal: state::modal::ModalState {
+            dialog: None,
+            overlay: None,
+            image_preview: None,
+            },
+            quiet: state::quiet::QuietState {
+                phase: ui::quiet_gallery_view::QuietGalleryPhase::Hidden,
+                root: None,
+                pending: false,
+                repos: {
+                let mut repos = Vec::with_capacity(settings.quiet_repos.len());
+                for repo in &settings.quiet_repos {
+                    let id = ui::quiet_gallery_view::quiet_repo_id(&repo.path);
+                    if repos.iter().any(|r: &ui::quiet_gallery_view::QuietRepo| r.id == id) {
+                        continue;
+                    }
+                    repos.push(ui::quiet_gallery_view::QuietRepo {
+                        available: ui::quiet_gallery_view::quiet_repo_available(&repo.path),
+                        id,
+                        name: repo.name.clone(),
+                        path: repo.path.clone(),
+                    });
+                }
+                repos
+            },
+                repo_counts: HashMap::new(),
+                loaded_repo: None,
+                flat: Rc::new(Vec::new()),
+                repo_picker: None,
+                scan_ms: 0,
+                cache_used: false,
+                scan_cancel: None,
+                cancel_auto: false,
+                scan_progress: None,
+                owners: HashMap::new(),
+                epoch: 0,
+                layout_key: (0, 0, 0, 0),
+                rows: Rc::new(Vec::new()),
+                sizes: Rc::new(Vec::new()),
+                scroll: VirtualListScrollHandle::new(),
+                thumbs: ui::quiet_gallery_view::QuietThumbCache::new(),
+            },
+            snapshot_preview_focus_pending: false,
+            quicklook_backdrop: None,
+            reader: None,
+            bridge: None,
+            bridge_error: None,
+            window_controls: state::window_controls::WindowControlsState {
+            settings_tab: None,
+            shortcuts_open: false,
+            shortcut_query: String::new(),
+            shortcut_search,
+            bounds_saved: saved_window_bounds(window),
+            bounds_pending: None,
+            bounds_debounce_active: false,
+            },
+            pair_connected: false,
+            pair_conn_at: None,
+            bridge_status: std::sync::Arc::new(std::sync::Mutex::new(
+                fullfold_bridge::BridgeStatus::default(),
+            )),
+            extension_reports,
+            article_meta: HashMap::new(),
+            article_meta_pending: HashSet::new(),
+            video: state::video::VideoState::default(),
+            undo_trash: None,
+            undo_status: None,
+            hover_intent: hover_intent::HoverIntent::new(),
+            notices: ui::notifications::NoticeCenter::new(),
+            interaction: state::interaction::InteractionState {
+            tag_picker_open: false,
+            folder_picker_open: false,
+            editing: None,
+            import: None,
+            import_hint: None,
+            exif_open: false,
+            clipboard_hint: None,
+            drag_count: 0,
+            capture_hotkey_ok: true,
+            capture_import_pending: false,
+            },
+            query_gen: 0,
+            query_clear_on_apply: true,
+            pending_deleted_folder: None,
+            grid_focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
+            focused_once: false,
+            perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
+            frame_dts: VecDeque::with_capacity(240),
+            frames_since_report: 0,
+            updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)),
+            conn_quiet_open: false,
+            quiet_bin_cache: None,
+            cli_bin_cache: None,
+            subscriptions: Vec::new(),
+            settings,
+            viewport_w: 1280.0,
+            viewport_h: 820.0,
+            native_glass: native_glass::NativeSidebarGlass::default(),
+            quicklook_glass: quicklook_glass::NativeQuicklookBlur::default(),
+            boot: Instant::now(),
+            ready_logged: false,
+            #[cfg(any(fullfold_dev_edition, feature = "devtools"))]
+            dev_samples_state: "",
+        };
+        // 窗口移动/缩放：只记最新矩形，2s 防抖落盘；拖完静止也能写回最终坐标。
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.note_window_bounds(window, cx);
+        }));
+        // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
+        subs.push(cx.on_app_quit(|this, _cx| {
+            this.flush_pending_window_bounds();
+            async {}
+        }));
+        app.subscriptions = subs;
+        // 关闭窗口前把最终位置/尺寸落盘（最大化/全屏时保留上一次窗口态）。
+        {
+            let entity = cx.entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                let saved = saved_window_bounds(window);
+                entity.update(cx, |this, _| {
+                    this.window_controls.bounds_pending = None;
+                    if let Some(saved) = saved {
+                        this.persist_window_bounds(saved);
+                    }
+                });
+                true
+            });
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            // 上次自动更新落下的结果：安装器拉起的新实例在启动时消费，成功静默、失败带回胶囊。
+            // 开发版永远不参与更新，存在历史标记也不消费，避免误报。
+            if !demo_update_active && !edition::current().is_dev() {
+                if let Some(outcome) = update_install::consume_pending() {
+                    match outcome {
+                        update_install::PendingOutcome::Installed { version } => {
+                            update_install::clear_install_state();
+                            app.updates.status = update::State::Current;
+                            app.show_notice(format!("已自动更新到 v{version}"));
+                        }
+                        update_install::PendingOutcome::Failed {
+                            version,
+                            installer,
+                            message,
+                        } => {
+                            // 失败落盘：跨会话保留原因与「重试安装」，并阻止同版本自动重试。
+                            update_install::record_install_failure(&version, &installer, &message);
+                            app.updates.status = update::State::InstallFailed {
+                                version,
+                                path: installer,
+                                message,
+                            };
+                            // 记下本次检查时间，避免失败后立刻再次自动下载；手动重试仍可。
+                            app.settings.update_checked_at = Some(update::now_secs());
+                            app.save_preferences();
+                        }
+                    }
+                } else {
+                    // 没有本次安装结果时恢复上次会话落盘的失败 / 待手动安装状态。
+                    let persisted = update_install::load_install_state();
+                    if let Some(failed) = persisted.failed {
+                        app.updates.status = update::State::InstallFailed {
+                            version: failed.version,
+                            path: failed.installer,
+                            message: failed.reason,
+                        };
+                    } else if let Some(ready) = persisted.ready {
+                        if ready.installer.is_file() {
+                            app.updates.status = update::State::Ready {
+                                version: ready.version,
+                                path: ready.installer,
+                            };
+                        } else {
+                            // 安装包已被系统清理：不再展示死入口。
+                            update_install::clear_install_state();
+                        }
+                    }
+                }
+            }
+        }
+        // 启动时自动检查更新：12h 节流、离线静默、性能基准模式跳过。
+        app.schedule_auto_update_check(cx);
+        // 浏览器插件版本：任一浏览器落后就安静提示一次（同一批版本只提示一次）。
+        app.maybe_show_extension_update_hint();
+
+        // 内嵌快照里的外链：常驻等待，收到即交给系统浏览器。
+        // 不能依赖 tick_animations 轮询——画面静止时 GPUI 不出帧，点击会没有反应。
+        let snapshot_links = app.snapshot_webview.external_links();
+        cx.spawn(async move |this, cx| {
+            while let Ok(url) = snapshot_links.recv().await {
+                crate::snapshot_webview::trace(format!("open external {url}"));
+                let sent = this.update(cx, |this, _cx| this.bg.send(Job::OpenUrl(url)));
+                if sent.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // 内嵌快照里的正文图片点击：同样常驻等待，收到即尝试打开单图灯箱。
+        // 解析/越权/动图闸门全部在 UI 线程完成，IPC 线程只负责转发原始消息。
+        let snapshot_previews = app.snapshot_webview.image_previews();
+        cx.spawn(async move |this, cx| {
+            while let Ok(message) = snapshot_previews.recv().await {
+                let Some(src) =
+                    crate::snapshot_webview::parse_image_preview_message(&message)
+                else {
+                    continue;
+                };
+                crate::snapshot_webview::trace(format!("image preview {src}"));
+                let alive = this.update(cx, |this, cx| {
+                    if this.open_image_preview(&src) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // 全局捕获热键：独立线程注册 Ctrl+Alt+V，命中后在 UI 线程读剪贴板走导入管线。
+        // E2E 可用 FULLFOLD_NO_HOTKEY=1 停用注册：并行实例并存时避免「被占用」提示干扰截图。
+        let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
+        if std::env::var("FULLFOLD_NO_HOTKEY").as_deref() != Ok("1") {
+            hotkey::spawn(hot_tx);
+        }
+        cx.spawn(async move |this, cx| {
+            while let Ok(ev) = hot_rx.recv().await {
+                match ev {
+                    hotkey::HotkeyEvent::Registered(ok) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.interaction.capture_hotkey_ok = ok;
+                            if !ok {
+                                this.notify_important(
+                                    "hotkey-occupied",
+                                    "全局捕获快捷键被占用",
+                                    "Ctrl+Alt+V 已被其他应用占用，捕获快捷键暂不可用。",
+                                    true,
+                                    None,
+                                );
+                                cx.notify();
+                            }
+                        });
+                    }
+                    hotkey::HotkeyEvent::Pressed => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.handle_global_capture(cx);
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+
+        // 后台消息唤醒：列表缩略图/阅读正文等 Job 常在「最后一帧 layout」里发出，
+        // 若等下一次鼠标移动才 pump_bg，封面会一直空白、阅读区停在载入态。
+        // 常驻监听后台的轻量唤醒信号，收到即重绘并消费消息；空闲时零轮询。
+        {
+            let wake = app.bg.wake_rx.clone();
+            cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
+                while wake.recv().await.is_ok() {
+                    let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        if fake {
+            app.bg.send(Job::SetFake);
+        } else if let Some(path) = demo_lib {
+            app.bg.send(Job::Open {
+                path: PathBuf::from(path),
+            });
+        } else if let Some(last) = app.settings.last.clone() {
+            app.bg.send(Job::Open {
+                path: PathBuf::from(last),
+            });
+        } else {
+            app.open_welcome(false);
+        }
+        app
+    }
+
+
+}

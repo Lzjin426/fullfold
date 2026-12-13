@@ -1,0 +1,438 @@
+//! Content tiles.
+
+use super::*;
+
+impl AppView {
+    pub(super) fn tile(
+        &mut self,
+        ix: usize,
+        item: &ItemSummary,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let id = item.id.clone();
+        let key = format!("tile:{id}");
+        let selected = self.collection.selection.iter().any(|s| s == &id);
+        let hover = self.hover_value(&key);
+        let fade = self.card_fade(&id);
+
+        // 安全读取色板（修复全透明 PNG 色板为空时直接 Panic 的致命 Bug）
+        let base = item
+            .palette
+            .first()
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(p.subtle);
+        let second = item
+            .palette
+            .get(1)
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(base);
+        let placeholder_bg = mix(base, second, 0.25);
+
+        let size_text = format!("{}×{}", item.width, item.height);
+        let thumb = self.thumb_for(&id, 512);
+        let drag_payload = self.make_drag_payload(&id);
+        let drag_thumb = thumb.clone();
+        let ghost_cache = self.library.image_cache.clone();
+        let drag_bg = placeholder_bg;
+        let drag_border = p.card_border;
+        let drag_badge = p.badge;
+        let drag_w = self.collection.tile_w;
+        let drag_h = height;
+        let _ = window;
+
+        // 卡片统一 RADIUS_CARD(12)：选中态外框 12 − 2px 描边 − 2.5px 垫 ≈ 8；
+        // 普通态内层紧贴 1px 边框，用精确内圆角避免抗锯齿白角渗边。
+        let inner_radius = if selected {
+            8.0
+        } else {
+            crate::palette::RADIUS_CARD
+        };
+        let media_radius = if selected {
+            inner_radius
+        } else {
+            inner_border_radius(crate::palette::RADIUS_CARD, 1.0)
+        };
+        let is_article = item.kind == ItemKind::Article;
+        let article_meta = if is_article {
+            self.article_meta_for(&id)
+        } else {
+            None
+        };
+        let base_inner = if is_article {
+            // 文章卡：封面（有则用）+ 底部标题两行截断与来源行；尺寸与图片卡一致。
+            // 一律使用 512 静态缩略图：绝不把 cover.gif 等动图原图喂进列表解码（数百帧会吃 GB 内存）。
+            let has_cover = article_meta
+                .as_ref()
+                .and_then(|m| m.cover.as_ref())
+                .is_some();
+            let cover = if has_cover { thumb.clone() } else { None };
+            let mut meta_parts: Vec<String> = Vec::new();
+            if let Some(m) = &article_meta {
+                if let Some(site) = site_name(m.source_url.as_deref()) {
+                    meta_parts.push(site);
+                }
+                if let Some(author) = m.author.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    meta_parts.push(author.to_string());
+                }
+                if m.reading_min > 0 {
+                    meta_parts.push(format!("{} 分钟", m.reading_min));
+                }
+            }
+            let mut meta_text = meta_parts.join(" · ");
+            if meta_text.is_empty() {
+                meta_text = "文章".to_string();
+            }
+            div()
+                .relative()
+                .size_full()
+                .rounded(px(inner_radius))
+                .when(!has_cover, |d| d.bg(placeholder_bg))
+                .when(!selected, |d| d.border_1().border_color(p.card_border))
+                .overflow_hidden()
+                .children(cover.map(|path| {
+                    crate::ui::widgets::asset_img(path)
+                        .size_full()
+                        .rounded(px(media_radius))
+                        .object_fit(ObjectFit::Cover)
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(0.))
+                        .left(px(0.))
+                        .right(px(0.))
+                        .p(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .rounded_b(px(media_radius))
+                        .when(has_cover, |d| d.bg(hsla(0., 0., 0., 0.52)))
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_TITLE_M))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(relative(metrics::LH_OBJECT))
+                                .line_clamp(2)
+                                .text_color(if has_cover { white() } else { p.text })
+                                .child(item.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(if has_cover {
+                                    hsla(0., 0., 1., 0.72)
+                                } else {
+                                    p.text_tertiary
+                                })
+                                .text_ellipsis()
+                                .child(meta_text),
+                        ),
+                )
+        } else {
+            div()
+                .relative()
+                .size_full()
+                .rounded(px(inner_radius))
+                .when(thumb.is_none(), |d| d.bg(placeholder_bg))
+                .when(!selected, |d| d.border_1().border_color(p.card_border))
+                .overflow_hidden()
+                .children(thumb.map(|path| {
+                    crate::ui::widgets::asset_img(path.as_path())
+                        .size_full()
+                        .rounded(px(media_radius))
+                        .object_fit(ObjectFit::Cover)
+                }))
+        };
+        let inner = base_inner
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(8.))
+                        .left(px(8.))
+                        .w(px(20.))
+                        .h(px(20.))
+                        .rounded(px(10.))
+                        .bg(p.accent)
+                        .border_1()
+                        .border_color(hsla(0., 0., 1., 0.9))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .shadow(vec![BoxShadow {
+                            color: hsla(0., 0., 0., 0.16),
+                            offset: point(px(0.), px(2.)),
+                            blur_radius: px(6.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                        .child(icon_el(IconName::Check, metrics::ICON_INLINE, white())),
+                )
+            })
+            .when(hover > 0.02 && !is_article, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(7.))
+                        .right(px(7.))
+                        .h(px(18.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .bg(p.badge)
+                        .opacity(hover * 0.92)
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_BADGE))
+                                .text_color(hsla(0., 0., 1., 0.92))
+                                .child(size_text),
+                        ),
+                )
+            });
+
+        let hover_shadow_a = if p.is_dark { 0.32 } else { 0.11 };
+        let exit = self
+            .presentation.card_exit
+            .visual(&id, Instant::now())
+            .unwrap_or(ExitVisual::NONE);
+        let exit_w = (self.collection.tile_w * exit.scale).max(1.0);
+        let exit_h = (height * exit.scale).max(1.0);
+        let exit_dx = (self.collection.tile_w - exit_w) * 0.5;
+        let mut tile = div()
+            .id(format!("tile-{id}"))
+            .relative()
+            .w(px(exit_w))
+            .h(px(exit_h))
+            .left(px(exit_dx))
+            .top(px(exit.shift_y))
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .when(selected, |d| {
+                d.bg(p.canvas)
+                    .p(px(2.5))
+                    .border_2()
+                    .border_color(p.accent)
+            })
+            .opacity(fade * exit.opacity)
+            .when(hover > 0.01 && !selected, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., hover_shadow_a * hover),
+                    offset: point(px(0.), px(6.)),
+                    blur_radius: px(20.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+            })
+            .cursor_pointer()
+            .child(inner)
+            .on_drag(drag_payload, move |d, _offset, _, cx| {
+                let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(drag_w, drag_h);
+                cx.new(|_| DragThumbGhost {
+                    w,
+                    h,
+                    pad_x,
+                    pad_y,
+                    radius: crate::DRAG_GHOST_RADIUS,
+                    thumb: drag_thumb.clone(),
+                    bg: drag_bg,
+                    border: drag_border,
+                    badge: drag_badge,
+                    count: d.ids.len(),
+                    image_cache: ghost_cache.clone(),
+                })
+            })
+            .on_hover(cx.listener({
+                let key = key.clone();
+                move |this, h: &bool, _, cx| {
+                    if this.space == AppSpace::Gallery {
+                        if *h {
+                            this.collection.hovered_gallery_item = Some(ix);
+                        } else if this.collection.hovered_gallery_item == Some(ix) {
+                            this.collection.hovered_gallery_item = None;
+                        }
+                    }
+                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_mouse_down(ix, ev, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_right_click(ix, ev.position, window, cx);
+                }),
+            );
+        #[cfg(feature = "devtools")]
+        if ix == 0 {
+            tile = tile.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.gallery_tile_first.clone(),
+            ));
+        }
+        tile
+    }
+
+    pub(super) fn list_row(
+        &mut self,
+        ix: usize,
+        item: ItemSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let id = item.id.clone();
+        let key = format!("row:{id}");
+        let selected = self.collection.selection.iter().any(|s| s == &id);
+        let hover = self.hover_value(&key);
+        let bg = if selected {
+            p.accent_soft
+        } else if hover > 0.001 {
+            alpha_mul(p.hover, hover)
+        } else {
+            transparent()
+        };
+        let thumb_color = item
+            .palette
+            .first()
+            .map(|c| hex_to_hsla(c))
+            .unwrap_or(p.subtle);
+        let thumb = self.thumb_for(&id, 512);
+        let drag_payload = self.make_drag_payload(&id);
+        let drag_thumb = thumb.clone();
+        let ghost_cache = self.library.image_cache.clone();
+        let drag_bg = thumb_color;
+        let drag_border = p.card_border;
+        let drag_badge = p.badge;
+        let dims_label = if item.kind == ItemKind::Article {
+            match self.article_meta_for(&id) {
+                Some(meta) if meta.reading_min > 0 => format!("文章 · {} 分钟", meta.reading_min),
+                _ => "文章".to_string(),
+            }
+        } else {
+            format!("{} × {}", item.width, item.height)
+        };
+        let _ = window;
+
+        let exit = self
+            .presentation.card_exit
+            .visual(&id, Instant::now())
+            .unwrap_or(ExitVisual::NONE);
+        h_flex()
+            .id(format!("listrow-{id}"))
+            .relative()
+            .top(px(exit.shift_y))
+            .opacity(exit.opacity)
+            .w_full()
+            .h(px(46.))
+            .px(px(10.))
+            .rounded(px(crate::palette::RADIUS_CONTROL))
+            .gap(px(12.))
+            .items_center()
+            .bg(bg)
+            .cursor_pointer()
+            .child(
+                div()
+                    .w(px(34.))
+                    .h(px(34.))
+                    .rounded(px(6.))
+                    .when(thumb.is_none(), |d| d.bg(thumb_color))
+                    .border_1()
+                    .border_color(p.card_border)
+                    .overflow_hidden()
+                    .children(thumb.map(|path| {
+                        crate::ui::widgets::asset_img(path.as_path())
+                            .size_full()
+                            .rounded(px(inner_border_radius(6.0, 1.0)))
+                            .object_fit(ObjectFit::Cover)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(13.))
+                    .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                    .text_color(p.text)
+                    .text_ellipsis()
+                    .child(item.title.clone()),
+            )
+            .child(
+                div()
+                    .w(px(104.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(dims_label),
+            )
+            .child(
+                div()
+                    .w(px(76.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(fmt_size(item.bytes)),
+            )
+            .child(
+                div()
+                    .w(px(88.))
+                    .text_size(px(12.))
+                    .text_color(p.text_tertiary)
+                    .child(fmt_date_cn(item.added_at)),
+            )
+            .on_drag(drag_payload, move |d, _offset, _, cx| {
+                let (w, h, pad_x, pad_y) = crate::drag_ghost_geometry(34., 34.);
+                cx.new(|_| DragThumbGhost {
+                    w,
+                    h,
+                    // 34px 缩略图在 46px 行内垂直居中（上下各 6），左内边距 10。
+                    pad_x: 10. + pad_x,
+                    pad_y: 6. + pad_y,
+                    radius: crate::DRAG_GHOST_RADIUS,
+                    thumb: drag_thumb.clone(),
+                    bg: drag_bg,
+                    border: drag_border,
+                    badge: drag_badge,
+                    count: d.ids.len(),
+                    image_cache: ghost_cache.clone(),
+                })
+            })
+            .on_hover(cx.listener({
+                let key = key.clone();
+                move |this, h: &bool, _, cx| {
+                    if this.space == AppSpace::Gallery {
+                        if *h {
+                            this.collection.hovered_gallery_item = Some(ix);
+                        } else if this.collection.hovered_gallery_item == Some(ix) {
+                            this.collection.hovered_gallery_item = None;
+                        }
+                    }
+                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_mouse_down(ix, ev, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_tile_right_click(ix, ev.position, window, cx);
+                }),
+            )
+    }
+
+    // ---------- 窗口根层弹层（绝不被窄栏 overflow_hidden 裁切） ----------
+}

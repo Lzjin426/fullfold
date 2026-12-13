@@ -1,0 +1,322 @@
+//! Navigation, selection, and workspace state.
+
+use crate::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneDragKind {
+    Sidebar,
+    ClipFeed,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PaneDrag {
+    pub kind: PaneDragKind,
+    pub start_x: f32,
+    pub start_w: f32,
+}
+
+/// 图库空白区按下后拖出的框选状态（坐标均为窗口坐标）。
+#[derive(Clone)]
+pub(crate) struct MarqueeState {
+    /// 鼠标按下的起点。
+    pub start: Point<Pixels>,
+    /// 当前鼠标位置。
+    pub current: Point<Pixels>,
+    /// 网格视口（承接按下的容器）的窗口矩形。
+    pub bounds: Bounds<Pixels>,
+    /// 已越过拖拽阈值、选框正在生效。
+    pub active: bool,
+}
+
+/// 框选拖拽载荷：只作类型标记，真实坐标在 `AppView::marquee` 里维护。
+#[derive(Clone, Copy)]
+pub(crate) struct MarqueeDrag;
+
+// ---------- 基础枚举 ----------
+
+/// 顶层工作空间：彻底分离「网页剪藏（三栏阅读）」与「图库（瀑布流素材库）」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppSpace {
+    Clips,
+    Gallery,
+}
+
+impl AppSpace {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AppSpace::Clips => "clips",
+            AppSpace::Gallery => "gallery",
+        }
+    }
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "gallery" => AppSpace::Gallery,
+            _ => AppSpace::Clips,
+        }
+    }
+    pub fn scope(self) -> ScopeFilter {
+        match self {
+            AppSpace::Clips => ScopeFilter::Clips,
+            AppSpace::Gallery => ScopeFilter::Gallery,
+        }
+    }
+}
+
+/// 落盘失败后的补偿任务：改色是唯一先改 UI 再写盘的操作，失败时必须重拉文件夹校正乐观值。
+pub(crate) fn folder_resync_job_after_failure(what: &str, scope: ScopeFilter) -> Option<Job> {
+    (what == "set_folder_color").then_some(Job::Folders(Some(scope)))
+}
+
+/// 文件夹图标色：优先自定义色，找不到文件夹时按 id 哈希回退。
+pub(crate) fn folder_tint_for(folders: &[Folder], id: &str) -> Hsla {
+    folders
+        .iter()
+        .find(|f| f.id == id)
+        .map(|f| crate::palette::folder_tint(f.color.as_deref(), id))
+        .unwrap_or_else(|| crate::palette::folder_tint(None, id))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewMode {
+    Waterfall,
+    Rows,
+    List,
+}
+
+impl ViewMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ViewMode::Waterfall => "waterfall",
+            ViewMode::Rows => "rows",
+            ViewMode::List => "list",
+        }
+    }
+    pub(crate) fn from_str(s: &str) -> Self {
+        match s {
+            "rows" => ViewMode::Rows,
+            "list" => ViewMode::List,
+            _ => ViewMode::Waterfall,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum NavSel {
+    All,
+    Unread,
+    Inbox,
+    Archived,
+    Highlighted,
+    Uncategorized,
+    Untagged,
+    Tag(String),
+    Folder(String),
+    Trash,
+    /// 图像空间里的某个已导入 Quiet 仓库（只读浏览，不属于图库条目）。
+    QuietRepo(String),
+}
+
+impl NavSel {
+    /// 解析旧版配置可能保存的导航名（大小写不敏感）。
+    ///
+    /// 「未分类 / 未标签」已从独立导航并入「全部」的筛选，旧值统一回退到
+    /// `All`，并告诉调用方要自动勾选哪个筛选位，绝不因旧配置崩溃或丢数据。
+    pub(crate) fn from_saved_label(raw: &str) -> Option<(NavSel, bool, bool)> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" | "全部" => Some((NavSel::All, false, false)),
+            "unread" | "未读" => Some((NavSel::Unread, false, false)),
+            "inbox" | "收件箱" => Some((NavSel::Inbox, false, false)),
+            "archived" | "archive" | "归档" => Some((NavSel::Archived, false, false)),
+            // 「收藏 / 星标」导航已从界面移除，旧配置安全回退到「全部」。
+            "favorites" | "starred" | "星标" => Some((NavSel::All, false, false)),
+            "highlighted" | "标注" => Some((NavSel::Highlighted, false, false)),
+            "unfiled" | "uncategorized" | "未分类" => Some((NavSel::All, true, false)),
+            "untagged" | "未标签" | "未打标签" => Some((NavSel::All, false, true)),
+            "trash" | "回收站" => Some((NavSel::Trash, false, false)),
+            _ => None,
+        }
+    }
+
+    /// 旧版侧栏把「未分类 / 未标签」当独立导航；升级后它们已并入「全部」筛选。
+    /// 任何来源（旧配置、旧历史快照）读到旧导航都在这里安全回退。
+    pub(crate) fn normalize_legacy(self) -> (NavSel, bool, bool) {
+        match self {
+            NavSel::Uncategorized => {
+                NavSel::from_saved_label("unfiled").unwrap_or((NavSel::All, true, false))
+            }
+            NavSel::Untagged => {
+                NavSel::from_saved_label("untagged").unwrap_or((NavSel::All, false, true))
+            }
+            other => (other, false, false),
+        }
+    }
+}
+
+/// 瀑布流卡片位置：逐张放最矮列。
+#[derive(Clone, Copy)]
+pub struct CardPos {
+    pub ix: usize,
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+}
+
+/// 历史快照：导航 + 搜索 + 筛选 + 排序，供 ←→ 回退/前进（≤50 步）。
+#[derive(Clone)]
+pub struct NavSnap {
+    pub(crate) nav: NavSel,
+    pub(crate) text: String,
+    pub(crate) sort: Sort,
+    pub(crate) conds: Conditions,
+}
+
+/// 就地筛选的唯一条件状态：所有入口（筛选弹层 / 侧栏标签与文件夹 /
+/// 信息栏色带 / 格式筛选）都写这一份，条件条按它渲染、清除也只有一处。
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Conditions {
+    pub tags: Vec<String>,
+    pub folders: Vec<FolderId>,
+    pub kinds: Vec<ItemKind>,
+    pub colors: Vec<String>,
+    pub exts: Vec<String>,
+    pub uncategorized: bool,
+    pub untagged: bool,
+}
+
+impl Conditions {
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty()
+            && self.folders.is_empty()
+            && self.kinds.is_empty()
+            && self.colors.is_empty()
+            && self.exts.is_empty()
+            && !self.uncategorized
+            && !self.untagged
+    }
+
+    /// 芯片数量（不含搜索词），空态与入口角标用它。
+    pub fn count(&self) -> usize {
+        self.tags.len()
+            + self.folders.len()
+            + self.kinds.len()
+            + self.colors.len()
+            + self.exts.len()
+            + usize::from(self.uncategorized)
+            + usize::from(self.untagged)
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.iter().any(|t| t == tag)
+    }
+
+    pub fn has_folder(&self, id: &str) -> bool {
+        self.folders.iter().any(|f| f == id)
+    }
+
+    /// 去重开关：返回 true 表示加入，false 表示移除。
+    pub fn toggle_tag(&mut self, tag: &str) -> bool {
+        toggle_in(&mut self.tags, tag)
+    }
+
+    pub fn toggle_folder(&mut self, id: &str) -> bool {
+        toggle_in(&mut self.folders, id)
+    }
+
+    pub fn toggle_kind(&mut self, kind: ItemKind) -> bool {
+        if let Some(pos) = self.kinds.iter().position(|k| *k == kind) {
+            self.kinds.remove(pos);
+            false
+        } else {
+            self.kinds.push(kind);
+            true
+        }
+    }
+
+    pub fn toggle_color(&mut self, hex: &str) -> bool {
+        toggle_in(&mut self.colors, hex)
+    }
+
+    pub fn toggle_ext(&mut self, ext: &str) -> bool {
+        toggle_in(&mut self.exts, ext)
+    }
+}
+
+/// 字符串向量的去重开关；抽出来让标签/文件夹/颜色/格式共用同一语义并可单测。
+pub(crate) fn toggle_in(list: &mut Vec<String>, item: &str) -> bool {
+    if let Some(pos) = list.iter().position(|x| x == item) {
+        list.remove(pos);
+        false
+    } else {
+        list.push(item.to_string());
+        true
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ThemePref {
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemePref {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+            ThemePref::System => "system",
+        }
+    }
+
+    /// 侧栏主题钮的下一个目标档位：跳过与当前实际外观相同的档位。
+    ///
+    /// 深色系统下当前为「深色」时，下一档「跟随系统」仍是深色，旧循环会让
+    /// 第一次点击毫无视觉变化（Mac 用户实测「点两次才切换」）。这里保证每次
+    /// 点击都落到视觉上不同的档位；「跟随系统」仍可在设置里显式选择。
+    pub(crate) fn next_visible(self, dark_now: bool, system_dark: bool) -> ThemePref {
+        let order = [ThemePref::Light, ThemePref::Dark, ThemePref::System];
+        let start = order.iter().position(|pref| *pref == self).unwrap_or(0);
+        for step in 1..=order.len() {
+            let candidate = order[(start + step) % order.len()];
+            let candidate_dark = match candidate {
+                ThemePref::Light => false,
+                ThemePref::Dark => true,
+                ThemePref::System => system_dark,
+            };
+            if candidate_dark != dark_now {
+                return candidate;
+            }
+        }
+        order[(start + 1) % order.len()]
+    }
+
+    pub(crate) fn from_str(s: &str) -> Self {
+        match s {
+            "dark" => ThemePref::Dark,
+            "system" => ThemePref::System,
+            _ => ThemePref::Light,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PopupKind {
+    Filter,
+    ImportMenu,
+    /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML。信息面板开关只在阅读顶栏。
+    ReaderMore,
+    /// 阅读区通用「分享 / 导出」多目标菜单。
+    ReaderShare,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditField {
+    Title,
+    Note,
+    Tag,
+    SourceUrl,
+}

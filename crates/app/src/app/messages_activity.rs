@@ -1,0 +1,576 @@
+//! Main-window background message handling.
+
+use crate::*;
+
+impl AppView {
+    pub(crate) fn handle_activity_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        match msg {
+            Msg::QuietDone(result) => match result {
+                Ok(path) => self.show_notice(format!("已导出 {}", path.display())),
+                Err(e) => self.notify_important(
+                    "quiet-export",
+                    "导出失败",
+                    e,
+                    true,
+                    None,
+                ),
+            },
+            Msg::QuietLibraries(res) => {
+                // 仓库选择器与导出弹窗共用同一个列库任务：按当前打开的弹窗路由。
+                if self.quiet_integration.quiet_dialog.is_some() {
+                    self.handle_quiet_libraries(res);
+                } else {
+                    self.handle_quiet_repo_picker_libraries(res);
+                    cx.notify();
+                }
+            }
+            Msg::QuietGalleryScanned { repo_id, result } => {
+                self.apply_quiet_gallery_scan(repo_id, result, window, cx);
+            }
+            Msg::QuietGalleryProgress { repo_id, progress } => {
+                if self.quiet.pending
+                    && self.quiet.loaded_repo.as_deref() == Some(repo_id.as_str())
+                    && self.quiet_gallery_active()
+                {
+                    self.quiet.scan_progress = Some(progress);
+                    cx.notify();
+                }
+            }
+            Msg::QuietGalleryCanceled { repo_id } => {
+                if self.quiet.loaded_repo.as_deref() == Some(repo_id.as_str()) {
+                    let auto = std::mem::take(&mut self.quiet.cancel_auto);
+                    self.quiet.pending = false;
+                    self.quiet.scan_progress = None;
+                    self.quiet.scan_cancel = None;
+                    // 取消不落错误态：已有结果保留；从未成功过就回到隐藏态。
+                    if !matches!(
+                        self.quiet.phase,
+                        ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
+                    ) {
+                        self.quiet.phase = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
+                        // 离开视图触发的取消：用户很可能马上回来，回到视图后自动重扫，
+                        // 不停在「没有可用的 Quiet 仓库」等手动刷新。
+                        if auto && self.quiet_gallery_active() {
+                            if let crate::NavSel::QuietRepo(id) = &self.navigation.nav {
+                                let id = id.clone();
+                                self.request_quiet_repo_scan(&id);
+                            }
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+            Msg::QuietThumb { source, px, path } => {
+                self.apply_quiet_thumb(source, px, path, cx);
+            }
+            Msg::QuietFolders { library, result } => self.handle_quiet_folders(library, result),
+            Msg::QuietFolderCreated { library, result } => {
+                self.handle_quiet_folder_created(library, result, window, cx);
+            }
+            Msg::QuietCliDone(res) => {
+                let ok = res.is_ok();
+                self.handle_quiet_cli_done(res);
+                // 导出成功后刷新当前阅读器条目的关联状态，Share 菜单立即显示「已在 Quiet 中」。
+                if ok {
+                    if let Some(id) = self.clip_reader.as_ref().map(|clip| clip.id.clone()) {
+                        self.bg.send(Job::Item {
+                            id,
+                            want_exif: false,
+                        });
+                    }
+                }
+            }
+            Msg::QuietSyncItem {
+                id,
+                lost,
+                version,
+                pushed: _,
+                pending: _,
+                item,
+            } => {
+                if lost {
+                    self.quiet_integration.quiet_lost.insert(id.clone());
+                } else {
+                    self.quiet_integration.quiet_lost.remove(&id);
+                }
+                if let Some(item) = item {
+                    self.apply_quiet_doc(&id, item.quiet_doc.clone());
+                }
+                if let Some(version) = version {
+                    if self.quiet_integration.quiet_versions.as_ref().is_some_and(|dlg| dlg.id == id) {
+                        self.bg.send(Job::QuietVersions(id.clone()));
+                    }
+                    self.quiet_integration.quiet_scan_versions += 1;
+                    let _ = version;
+                }
+            }
+            Msg::QuietScanDone { error } => {
+                self.quiet_integration.quiet_cli_missing =
+                    error.as_deref().is_some_and(|e| e.contains("未检测到 quiet"));
+                if self.quiet_integration.quiet_scan_versions > 0 {
+                    self.show_notice(format!(
+                        "已从 Quiet 同步 {} 个新版本",
+                        self.quiet_integration.quiet_scan_versions
+                    ));
+                }
+                self.quiet_integration.quiet_scan_versions = 0;
+            }
+            Msg::QuietNotesPushed {
+                id,
+                pushed,
+                item,
+                ..
+            } => {
+                if let Some(item) = item {
+                    self.apply_quiet_doc(&id, item.quiet_doc.clone());
+                }
+                if pushed > 0 {
+                    self.show_notice(format!("已推送 {pushed} 条批注到 Quiet"));
+                }
+            }
+            Msg::QuietUnlinked { id, result } => match result {
+                Ok(_item) => {
+                    self.apply_quiet_doc(&id, None);
+                    self.quiet_integration.quiet_lost.remove(&id);
+                    self.show_notice("已解除 Quiet 关联（Quiet 文档与已存版本保留）".into());
+                }
+                Err(e) => self.notify_important("quiet-unlink", "解除关联失败", e, true, None),
+            },
+            Msg::QuietVersions { id, result } => self.handle_quiet_versions(id, result),
+            Msg::QuietVersionContent { id, file, result } => {
+                self.handle_quiet_version_content(id, file, result);
+            }
+            Msg::CaptureSaved {
+                accepted,
+                duplicates,
+            } => {
+                let msg = if duplicates > 0 {
+                    format!("已收入收件箱 {accepted} 项，重复 {duplicates} 项")
+                } else {
+                    format!("已收入收件箱 {accepted} 项")
+                };
+                self.show_notice(msg);
+                self.refresh_stats();
+                self.request_query(false);
+            }
+            Msg::VideoIntakeDone { result } => match result {
+                Ok(notice) => {
+                    let suffix = notice
+                        .expected_bytes
+                        .map(|bytes| format!("，预计 {}", video_intake::bytes_label(bytes)))
+                        .unwrap_or_default();
+                    let text = if notice.duplicate {
+                        format!("视频剪藏已在库中：{}{suffix}", notice.title)
+                    } else {
+                        format!("已秒存视频剪藏：{}{suffix}（不会自动下载）", notice.title)
+                    };
+                    self.show_notice(text);
+                    self.refresh_stats();
+                    self.request_query(false);
+                }
+                Err(message) => self.show_notice(format!("视频秒存失败：{message}")),
+            },
+            Msg::VideoDownloadProgress {
+                id,
+                phase,
+                downloaded,
+                total,
+            } => {
+                if let Some(dl) = self.video.downloads.get_mut(&id) {
+                    dl.phase = phase;
+                    dl.downloaded = downloaded;
+                    // 引擎没回报总量时沿用此前的估计，避免进度条从头再来。
+                    dl.total = total.or(dl.total);
+                    cx.notify();
+                }
+            }
+            Msg::VideoDownloadDone { id, result } => {
+                self.video.downloads.remove(&id);
+                match result {
+                    Ok(summary) => {
+                        self.video.failures.remove(&id);
+                        if let Some(slot) = Rc::make_mut(&mut self.collection.items)
+                            .iter_mut()
+                            .find(|item| item.id == id)
+                        {
+                            slot.video_ready = true;
+                            slot.bytes = summary.bytes;
+                            if summary.duration_ms > 0 {
+                                slot.duration_ms = summary.duration_ms;
+                            }
+                            if summary.width > 0 {
+                                slot.width = summary.width;
+                            }
+                            if summary.height > 0 {
+                                slot.height = summary.height;
+                            }
+                        }
+                        // 正在阅读该条目：把播放状态直接补进阅读器，无需重新加载整篇。
+                        if let Some(clip) = self.clip_reader.as_mut()
+                            && clip.id == id
+                        {
+                            clip.video = Some(bg::ReaderVideoState {
+                                ready: true,
+                                file: Some(summary.path.clone()),
+                            });
+                            if let Some(item) = clip.item.as_mut() {
+                                item.bytes = summary.bytes;
+                                if summary.duration_ms > 0 {
+                                    item.duration_ms = summary.duration_ms;
+                                }
+                                if summary.width > 0 {
+                                    item.width = summary.width;
+                                }
+                                if summary.height > 0 {
+                                    item.height = summary.height;
+                                }
+                            }
+                        }
+                        self.show_notice(if summary.already_ready {
+                            "视频已可离线播放".to_string()
+                        } else {
+                            format!("视频下载完成：{}", video_intake::bytes_label(summary.bytes))
+                        });
+                        self.refresh_stats();
+                        self.request_query(false);
+                        cx.notify();
+                    }
+                    Err(message) => {
+                        // 取消是用户主动行为：清干净状态，不落「失败」。
+                        if message.contains("已取消") {
+                            self.show_notice("已取消视频下载".into());
+                        } else {
+                            self.video.failures.insert(id.clone(), message.clone());
+                            self.show_notice(format!("视频下载失败：{message}"));
+                        }
+                        cx.notify();
+                    }
+                }
+            }
+            Msg::VideoEnginesReport { result } => {
+                self.video.engines = Some(result);
+                cx.notify();
+            }
+            Msg::VideoEngineProgress {
+                tool,
+                stage,
+                downloaded,
+                total,
+            } => {
+                match &mut self.video.install {
+                    Some(ui) if ui.tool == tool => {
+                        ui.stage = stage;
+                        ui.downloaded = downloaded;
+                        ui.total = total;
+                    }
+                    _ => {
+                        self.video.install = Some(VideoEngineInstallUi {
+                            tool,
+                            stage,
+                            downloaded,
+                            total,
+                        });
+                    }
+                }
+                cx.notify();
+            }
+            Msg::VideoEngineInstalled { tool, result } => {
+                if self.video.install.as_ref().is_some_and(|ui| ui.tool == tool) {
+                    self.video.install = None;
+                }
+                match result {
+                    Ok(path) => self.show_notice(format!(
+                        "{} 已安装：{}",
+                        tool.label(),
+                        path.display()
+                    )),
+                    Err(message) => self.show_notice(format!(
+                        "{} 安装失败：{message}",
+                        tool.label()
+                    )),
+                }
+                // 安装结束立即复检一次，行状态与按钮随之更新。
+                self.bg.send(Job::VideoEnginesStatus);
+                cx.notify();
+            }
+            Msg::Items(items) => {
+                self.collection.sel_items = items;
+            }
+            Msg::Patched { id, result } => match result {
+                Ok(item) => {
+                    // 同步更新单选详情、多选列表与画廊卡片（确保标题立即同步）
+                    if matches!(&self.collection.sel_item, Some((cur, _, _)) if cur == &id) {
+                        let exif = self.collection.sel_item.as_ref().and_then(|(_, _, e)| e.clone());
+                        self.collection.sel_item = Some((id.clone(), item.clone(), exif));
+                    }
+                    if let Some(slot) = self.collection.sel_items.iter_mut().find(|i| i.id == id) {
+                        *slot = item.clone();
+                    }
+                    if let Some(slot) = Rc::make_mut(&mut self.collection.items)
+                        .iter_mut()
+                        .find(|i| i.id == id)
+                    {
+                        slot.title = item.title.clone();
+                        slot.favorite = item.favorite;
+                        slot.read = item.read;
+                        slot.highlight_count = item.highlights.len();
+                        slot.tags = item.tags.clone();
+                    }
+                    let mut sync_hl = false;
+                    if let Some(clip) = &mut self.clip_reader {
+                        // 以「正在展示的条目」为准，而不是目标 id：切条目期间
+                        // clip.item 仍是上一篇，补丁回包不能提前把它换成新条目。
+                        if clip.item.as_ref().is_some_and(|i| i.id == id) {
+                            let prev_hl = clip
+                                .item
+                                .as_ref()
+                                .map(|i| i.highlights.clone())
+                                .unwrap_or_default();
+                            sync_hl = prev_hl != item.highlights;
+                            let mut next = item.clone();
+                            // 阅读器会把正文里的远程图片补记进 failed_images；
+                            // 回包只带核心层数据，这里重新补一次，避免提示条闪没。
+                            // 用户已点 × 关闭过提示的条目不再补记。
+                            if !next.failed_images_dismissed {
+                                if let Some(md) = clip.markdown.as_deref() {
+                                    ui::reader_pane::record_remote_images(&mut next.failed_images, md);
+                                }
+                            }
+                            clip.item = Some(next);
+                        }
+                    }
+                    if sync_hl {
+                        self.sync_clip_highlights(cx);
+                    }
+                    // 新增的批注实时推到 Quiet（异步，不阻塞 UI；失败进待推队列）。
+                    self.maybe_queue_quiet_notes(&item, cx);
+                    self.refresh_stats();
+                    if self.edit_may_change_view() {
+                        self.defer_query_after_exit();
+                    }
+                }
+                Err(e) => self.notify_important(
+                    "patch-failed",
+                    "修改未保存",
+                    e,
+                    true,
+                    None,
+                ),
+            },
+            Msg::OpDone { what, result } => match result {
+                Ok(()) => {
+                    self.refresh_stats();
+                    match what {
+                        "trash" => {
+                            self.defer_query_after_exit();
+                        }
+                        "restore" | "purge" | "empty_trash" => {
+                            self.request_query(true);
+                        }
+                        "patch_many" => {
+                            self.load_selection();
+                            self.defer_query_after_exit();
+                        }
+                        "delete_folder" => {
+                            if let Some(del_id) = self.pending_deleted_folder.take() {
+                                if self.navigation.nav == NavSel::Folder(del_id.clone()) {
+                                    self.navigation.nav = NavSel::All;
+                                    self.collection.reset_scroll_pending = true;
+                                }
+                                // 文件夹芯片随文件夹删除一并移除，避免指向已不存在的条件。
+                                self.navigation.conds.folders.retain(|f| f != &del_id);
+                            }
+                            self.load_selection();
+                            self.request_query(false);
+                        }
+                        "create_folder"
+                        | "rename_folder"
+                        | "move_folder"
+                        | "create_tag"
+                        | "delete_tag" => {
+                            self.load_selection();
+                            self.request_query(false);
+                        }
+                        _ => {
+                            if self.edit_may_change_view() {
+                                self.request_query(false);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.pending_deleted_folder = None;
+                    // 改色失败：本地乐观值还没落盘，重拉盘上状态让侧栏回滚。
+                    if let Some(job) = folder_resync_job_after_failure(what, self.space.scope()) {
+                        self.bg.send(job);
+                    }
+                    self.notify_important(
+                        "op-failed",
+                        "操作未完成",
+                        e,
+                        true,
+                        None,
+                    );
+                }
+            },
+            Msg::ImportProgress(p) => {
+                if let Some(im) = &mut self.interaction.import {
+                    if p.total > 0 {
+                        im.target = (p.done as f32 / p.total as f32).clamp(0.0, 1.0);
+                    } else {
+                        im.target = (im.target + 0.07).min(0.9);
+                    }
+                }
+                // 大批量后台导入：右上角持久进度卡，完成前一直可见。
+                if p.total >= 10 {
+                    let detail = if p.total > 0 {
+                        let pct = (p.done * 100 / p.total).min(100);
+                        format!("已完成 {pct}%（{} / {}）", p.done, p.total)
+                    } else {
+                        format!("已处理 {} 项", p.done)
+                    };
+                    self.notices
+                        .update_card("import-progress", detail, Instant::now());
+                }
+            }
+            Msg::ImportDone(result) => {
+                self.interaction.import = None;
+                self.notices.remove_card("import-progress");
+                match result {
+                    Ok(report) => {
+                        for (name, reason) in &report.failed {
+                            eprintln!("IMPORT failed {name}: {reason}");
+                        }
+                        let mut msg = if std::mem::take(&mut self.interaction.capture_import_pending) {
+                            if report.failed.is_empty() {
+                                format!(
+                                    "已收入收件箱 {} 项，重复 {} 项",
+                                    report.imported, report.duplicates
+                                )
+                            } else {
+                                format!(
+                                    "已收入收件箱 {} 项，重复 {} 项，失败 {} 项",
+                                    report.imported,
+                                    report.duplicates,
+                                    report.failed.len()
+                                )
+                            }
+                        } else if report.duplicates == 0 && report.failed.is_empty() {
+                            format!("已导入 {} 张素材", report.imported)
+                        } else {
+                            format!(
+                                "导入完成：新增 {}，重复 {}，失败 {}",
+                                report.imported,
+                                report.duplicates,
+                                report.failed.len()
+                            )
+                        };
+                        if let Some((name, reason)) = report.failed.first() {
+                            msg.push_str(&format!("（{name}：{reason}）"));
+                        }
+                        self.show_notice(msg);
+                        if !report.failed.is_empty() {
+                            let sample = report
+                                .failed
+                                .iter()
+                                .take(2)
+                                .map(|f| f.0.clone())
+                                .collect::<Vec<_>>()
+                                .join("、");
+                            self.notify_important(
+                                "import-failed",
+                                format!("导入未全部完成（失败 {} 项）", report.failed.len()),
+                                format!("{sample}{}。可重试扫描或检查磁盘写入权限。",
+                                    if report.failed.len() > 2 { " 等" } else { "" }),
+                                true,
+                                Some(ui::notifications::NoticeAction::RetryRescan),
+                            );
+                        }
+                        self.refresh_stats();
+                        self.request_query(false);
+                    }
+                    Err(e) => {
+                        self.notify_important(
+                            "import-failed",
+                            "导入失败",
+                            e,
+                            true,
+                            Some(ui::notifications::NoticeAction::RetryRescan),
+                        );
+                    }
+                }
+            }
+            Msg::Thumb { id, px, path } => {
+                match path {
+                    Ok(p) => self.library.thumbs.insert(id, px, p),
+                    Err(_) => self.library.thumbs.mark_failed(&id, px),
+                }
+                // 动图首帧/大图缩略图到达后要立刻重绘，否则 Detail 会停在加载提示。
+                cx.notify();
+            }
+            Msg::OriginalPath { id, path } => {
+                self.library.orig_pending.remove(&id);
+                if let Ok(p) = path {
+                    self.library.orig_failed.remove(&id);
+                    self.library.orig_cache.insert(id.clone(), p.clone());
+                    // 原图路径回填后立刻重绘，让预览从「正在加载原图」切到 Ready。
+                    cx.notify();
+                } else if let Err(reason) = path {
+                    // 记下失败，渲染层据此显示「原图丢失」兜底卡，且不再重发请求。
+                    self.library.orig_failed.insert(id, reason);
+                    cx.notify();
+                }
+            }
+            Msg::CopyReady {
+                paths,
+                image_bytes,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.show_notice(err);
+                } else if let Some((bytes, ext)) = image_bytes {
+                    let fmt = match ext.as_str() {
+                        "jpg" | "jpeg" => ImageFormat::Jpeg,
+                        "gif" => ImageFormat::Gif,
+                        "webp" => ImageFormat::Webp,
+                        "bmp" => ImageFormat::Bmp,
+                        "tif" | "tiff" => ImageFormat::Tiff,
+                        "ico" => ImageFormat::Ico,
+                        _ => ImageFormat::Png,
+                    };
+                    let img = Image::from_bytes(fmt, bytes);
+                    cx.write_to_clipboard(ClipboardItem::new_image(&img));
+                    self.show_notice("已复制原图到剪贴板".into());
+                } else if !paths.is_empty() {
+                    let joined = paths
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    cx.write_to_clipboard(ClipboardItem::new_string(joined));
+                    self.show_notice(format!("已复制 {} 个文件路径到剪贴板", paths.len()));
+                }
+            }
+            Msg::Notice(msg) => self.show_notice(msg),
+            Msg::Rescanned(result) => {
+                match result {
+                    Ok(()) => self.show_notice("图库扫描完成".into()),
+                    Err(e) => self.notify_failure("扫描图库失败", e),
+                }
+                self.request_query(false);
+                self.refresh_stats();
+                // 扫描会重建索引并清空正文副表：同会话内立即补一次后台回填。
+                if !self.fake_backend {
+                    self.bg.send(Job::BodyBackfill);
+                }
+            }
+            Msg::BodyBackfillDone { indexed, ms } => {
+                crate::logging::line(
+                    "info",
+                    &format!("body-backfill done indexed={indexed} elapsed={ms}ms"),
+                );
+            }
+            _ => unreachable!("message dispatched to wrong handler"),
+        }
+    }
+}

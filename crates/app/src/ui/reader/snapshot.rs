@@ -1,0 +1,292 @@
+//! Reader pane snapshot.
+
+use super::*;
+
+impl AppView {
+    /// 「纯净阅读 | 网页快照」分段切换：材质与侧栏空间切换同一套 seg 槽底 / 滑块
+    /// token（凹槽 + 描边 + 内阴影；滑块瓷片 + 描边 + 投影），底座随切换缓出平移、
+    /// 文字颜色与滑块同相过渡；尺寸与交互保持原样。
+    pub(super) fn reader_view_mode_toggle(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let current = self
+            .clip_reader
+            .as_ref()
+            .map(|c| c.view_mode)
+            .unwrap_or(ReaderViewMode::Clean);
+        let slide = self.presentation.reader_seg_slide.value(Instant::now());
+        let mut seg = h_flex()
+            .relative()
+            .p(px(2.))
+            .gap(px(2.))
+            .rounded(px(10.))
+            .bg(crate::palette::seg_trough(&p))
+            .border_1()
+            .border_color(crate::palette::seg_trough_border(&p))
+            .shadow(seg_trough_shadow(p.is_dark));
+        #[cfg(feature = "devtools")]
+        {
+            seg = seg.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_seg.clone(),
+            ));
+        }
+        for (ix, (id, label, value)) in [
+            ("rvm:clean", "纯净阅读", ReaderViewMode::Clean),
+            ("rvm:snapshot", "网页快照", ReaderViewMode::Snapshot),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = current == value;
+            // 等宽分段是共享滑块百分比定位的结构前提；两个标签同为四字，视觉宽度不变。
+            let mut tab = div()
+                .id(id)
+                .relative()
+                .flex_1()
+                .px(px(10.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                .text_size(px(12.))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if ix == 0 {
+                    crate::palette::mix(p.text, p.text_secondary, slide)
+                } else {
+                    crate::palette::mix(p.text_secondary, p.text, slide)
+                })
+                .cursor_pointer();
+            // 滑块必须先画：它是绝对定位底色层，排在文字之后会把标签盖成水洗色。
+            if ix == 0 {
+                tab = tab.child(seg_slide_thumb(&p, slide, 2, 2.0, 10.0));
+            }
+            tab = tab.child(label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_reader_view_mode(value, cx);
+            }));
+            seg = seg.child(tab);
+        }
+        seg
+    }
+
+    /// 网页快照宿主区域：用 `canvas` 探针把精确 bounds 交给内嵌 WebView，
+    /// WebView 自己作为原生子窗口覆盖在上面（GPUI 不画它）。
+    pub(super) fn render_snapshot_body(
+        &mut self,
+        _item: &Item,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let supported = crate::snapshot_webview::supported();
+        let state = self.snapshot_webview.state();
+        let sink = self.snapshot_webview.viewport_sink();
+        let scale = window.scale_factor();
+
+        // 底色与纯净阅读一致，WebView 尚未铺满时不会闪白。
+        let mut host = div()
+            .flex_1()
+            .h_full()
+            .relative()
+            .bg(p.canvas)
+            .overflow_hidden();
+
+        let probe_sink = sink.clone();
+        let probe = canvas(
+            move |bounds, window, _cx| {
+                let next = (
+                    bounds.origin.x.as_f32(),
+                    bounds.origin.y.as_f32(),
+                    bounds.size.width.as_f32(),
+                    bounds.size.height.as_f32(),
+                    scale,
+                );
+                if probe_sink.get() != next {
+                    probe_sink.set(next);
+                    // 任一次布局变化都补一帧：快捷键收起批注栏、最大化/还原、拖拽松手
+                    // 都不会触发 GPUI 连续重绘，不补帧的话原生子窗口会停在旧尺寸盖住内容。
+                    // 下一帧值相同就不再请求，天然只多一帧。
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .size_full();
+        host = host.child(probe);
+
+        match &state {
+            crate::snapshot_webview::SnapshotState::Ready => {
+                match self.snapshot_webview.frozen_backdrop() {
+                    crate::snapshot_webview::FrozenBackdrop::None => host,
+                    crate::snapshot_webview::FrozenBackdrop::Image {
+                        image,
+                        size: (w, h),
+                    } => host.child(
+                        img(image)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(px(w))
+                            .h(px(h)),
+                    ),
+                    crate::snapshot_webview::FrozenBackdrop::Fallback => host.child(
+                        v_flex()
+                            .absolute()
+                            .inset_0()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.))
+                            .child(icon_el(IconName::Globe, 24., p.text_tertiary))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.text_tertiary)
+                                    .child("浮层展开中，关闭后恢复网页快照"),
+                            ),
+                    ),
+                }
+            }
+            crate::snapshot_webview::SnapshotState::Creating => host.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(p.text_secondary)
+                            .child("正在加载离线网页快照…"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_tertiary)
+                            .child("首次加载需要启动系统 WebView 组件"),
+                    ),
+            ),
+            crate::snapshot_webview::SnapshotState::Failed(message) => {
+                let reason = if supported {
+                    message.clone()
+                } else {
+                    "当前平台未启用内嵌快照，可用系统浏览器查看".to_string()
+                };
+                host.child(
+                    v_flex()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_el(IconName::Globe, 30., p.text_tertiary))
+                        .child(
+                            div()
+                                .mt(px(8.))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text_secondary)
+                                .child("无法内嵌显示这篇网页快照"),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .max_w(px(420.))
+                                .text_size(px(11.5))
+                                .text_color(p.text_tertiary)
+                                .child(reason),
+                        )
+                        .child(self.snapshot_open_external_button(cx)),
+                )
+            }
+            crate::snapshot_webview::SnapshotState::Idle => host.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.5))
+                    .text_color(p.text_tertiary)
+                    .child("准备离线快照…"),
+            ),
+        }
+    }
+
+    /// 「在浏览器打开离线快照」按钮（初始化失败/平台不支持时的温和降级）。
+    pub(super) fn snapshot_open_external_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        div()
+            .id("snapshot:open-external")
+            .mt(px(12.))
+            .px(px(14.))
+            .h(px(30.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(8.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.divider)
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text)
+            .cursor_pointer()
+            .child(icon_el(IconName::ExternalLink, 14., p.text_secondary))
+            .child("在浏览器打开离线快照")
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(path) = this
+                    .clip_reader
+                    .as_ref()
+                    .and_then(|c| c.snapshot.clone())
+                {
+                    this.bg.send(Job::OpenPath(path));
+                    this.show_notice("已在浏览器打开离线快照".into());
+                }
+                cx.notify();
+            }))
+    }
+
+    /// 切换阅读区呈现方式；切回纯净阅读时宿主会隐藏并卸载，空闲 30s 后释放子进程。
+    pub(crate) fn set_reader_view_mode(
+        &mut self,
+        mode: ReaderViewMode,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(clip) = &mut self.clip_reader else {
+            return;
+        };
+        if clip.view_mode == mode {
+            return;
+        }
+        if mode == ReaderViewMode::Snapshot && clip.snapshot.is_none() {
+            return;
+        }
+        clip.view_mode = mode;
+        // 切换渲染层时旧浮层一律作废：划词气泡/排版弹层/底部分组都不是快照页的元素，
+        // 留着会被原生子窗口盖住或错位。
+        clip.pending_sel = None;
+        clip.sel_popover_pos = None;
+        clip.typography_open = false;
+        clip.archive_confirm_open = false;
+        clip.bottom_folder_open = false;
+        // 分段共享滑块与模式同源：从当前动画位置接力（快速连点可中途反向）；
+        // 系统要求减少动态效果时直接落位。
+        let slide_target = if mode == ReaderViewMode::Snapshot {
+            1.0
+        } else {
+            0.0
+        };
+        self.presentation.reader_seg_slide
+            .set(slide_target, cx.reduce_motion(), Instant::now());
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+}

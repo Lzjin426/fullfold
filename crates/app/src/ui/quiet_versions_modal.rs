@@ -63,13 +63,13 @@ impl AppView {
             .filter(|clip| clip.id == id)
             .and_then(|clip| clip.item.as_ref().map(|item| item.title.clone()))
             .or_else(|| {
-                self.items
+                self.collection.items
                     .iter()
                     .find(|item| item.id == id)
                     .map(|item| item.title.clone())
             })
             .unwrap_or_else(|| "Quiet 版本".to_string());
-        self.quiet_versions = Some(QuietVersionsDialog {
+        self.quiet_integration.quiet_versions = Some(QuietVersionsDialog {
             id: id.clone(),
             title,
             loading: true,
@@ -82,13 +82,13 @@ impl AppView {
     }
 
     pub fn close_quiet_versions(&mut self) {
-        self.quiet_versions = None;
+        self.quiet_integration.quiet_versions = None;
     }
 
     /// Esc：先退出只读查看，再关弹窗。
     pub fn quiet_versions_escape(&mut self) {
         let viewing = self
-            .quiet_versions
+            .quiet_integration.quiet_versions
             .as_ref()
             .map(|dlg| dlg.selected.is_some())
             .unwrap_or(false);
@@ -100,7 +100,7 @@ impl AppView {
     }
 
     pub fn quiet_versions_back(&mut self) {
-        if let Some(dlg) = &mut self.quiet_versions {
+        if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
             dlg.selected = None;
         }
     }
@@ -110,7 +110,7 @@ impl AppView {
         id: ItemId,
         result: std::result::Result<Vec<QuietVersion>, String>,
     ) {
-        let Some(dlg) = &mut self.quiet_versions else {
+        let Some(dlg) = &mut self.quiet_integration.quiet_versions else {
             return;
         };
         if dlg.id != id {
@@ -127,7 +127,7 @@ impl AppView {
     }
 
     pub fn select_quiet_version(&mut self, file: String) {
-        let Some(dlg) = &mut self.quiet_versions else {
+        let Some(dlg) = &mut self.quiet_integration.quiet_versions else {
             return;
         };
         let Some(meta) = dlg.versions.iter().find(|v| v.file == file) else {
@@ -151,7 +151,7 @@ impl AppView {
         file: String,
         result: std::result::Result<String, String>,
     ) {
-        let Some(dlg) = &mut self.quiet_versions else {
+        let Some(dlg) = &mut self.quiet_integration.quiet_versions else {
             return;
         };
         if dlg.id != id {
@@ -172,7 +172,7 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let dlg = self.quiet_versions.as_ref()?;
+        let dlg = self.quiet_integration.quiet_versions.as_ref()?;
         let p = self.palette;
         let title = dlg.title.clone();
         let loading = dlg.loading;
@@ -526,10 +526,7 @@ impl AppView {
         shell = shell.child(header).child(body);
 
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
+            crate::ui::shared::modal_shell::frame()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
@@ -540,13 +537,9 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().inset_0().bg(hsla(0., 0., 0.04, 0.48)))
+                .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
                 .child(
-                    v_flex()
-                        .relative()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
+                    crate::ui::shared::modal_shell::centered()
                         .child(shell),
                 ),
         )

@@ -82,7 +82,7 @@ impl AppView {
 
         let is_macos = crate::platform::caps().is_macos;
         let left_pad = if is_macos {
-            (crate::MAC_TRAFFIC_LIGHT_SAFE_W - self.sidebar_spring.value.max(0.0)).max(
+            (crate::MAC_TRAFFIC_LIGHT_SAFE_W - self.chrome.sidebar_spring.value.max(0.0)).max(
                 if self.space == AppSpace::Clips { 10.0 } else { 16.0 },
             )
         } else if self.space == AppSpace::Clips {
@@ -94,7 +94,7 @@ impl AppView {
         // 不能给中栏标题额外留 124px。检查器展开后已经挡住窗口控制区，也无需再避让。
         let window_controls_avoid = window_controls_avoid(
             self.space == AppSpace::Gallery,
-            self.inspector_spring.value,
+            self.chrome.inspector_spring.value,
             is_macos,
         );
         let right_pad = if self.space == AppSpace::Clips {
@@ -120,7 +120,7 @@ impl AppView {
             ));
 
         // 侧栏收起时展示展开侧栏轻胶囊
-        if self.sidebar_collapsed {
+        if self.chrome.sidebar_collapsed {
             let expand_pill = pill_group(&p).flex_shrink_0().child(
                 self.pill_inner_btn("tb:sidebar-open", IconName::PanelLeftOpen, false, true, false)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -176,11 +176,11 @@ impl AppView {
 
         // 视图标题（剪藏三栏靠左对齐；图库宽画廊居中对齐；点击平滑滚回顶部）
         // Quiet 仓库的页头自带宽标题与计数，这里不再叠第二个标题。
-        if !matches!(self.nav, NavSel::QuietRepo(_)) {
+        if !matches!(self.navigation.nav, NavSel::QuietRepo(_)) {
             let key = "tb:viewpill";
             let hover = self.hover_value(key);
-            let total = fmt_num(self.roll_total.value());
-            let (title_icon, title_icon_color) = match &self.nav {
+            let total = fmt_num(self.presentation.roll_total.value());
+            let (title_icon, title_icon_color) = match &self.navigation.nav {
                 NavSel::Unread => (IconName::CircleDot, p.accent),
                 NavSel::Inbox => (IconName::Inbox, p.text_secondary),
                 NavSel::All => (
@@ -196,11 +196,11 @@ impl AppView {
                 NavSel::Uncategorized => (IconName::Folder, p.text_secondary),
                 NavSel::Untagged => (IconName::Tag, p.text_secondary),
                 NavSel::Tag(_) => (IconName::Hash, p.accent),
-                NavSel::Folder(id) => (IconName::Folder, crate::folder_tint_for(&self.folders, id)),
+                NavSel::Folder(id) => (IconName::Folder, crate::folder_tint_for(&self.collection.folders, id)),
                 NavSel::Trash => (IconName::Trash, p.text_secondary),
                 NavSel::QuietRepo(_) => (IconName::Moon, p.text_secondary),
             };
-            let total_label = if matches!(self.nav, NavSel::Inbox | NavSel::Archived) {
+            let total_label = if matches!(self.navigation.nav, NavSel::Inbox | NavSel::Archived) {
                 format!("· {total}")
             } else {
                 total
@@ -247,7 +247,7 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.list_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        this.collection.list_handle.scroll_to_item(0, ScrollStrategy::Top);
                         cx.notify();
                     }))
                     // 同排胶囊一并挡住下层：点标题只滚回顶部，不清选中。
@@ -267,8 +267,8 @@ impl AppView {
         // 右侧按钮组：
         // - 剪藏模式合并为紧凑三合一胶囊（筛选 | 搜索 | 检查器开关），窄栏绝不挤压裁切；
         // - 图库模式保持两组轻胶囊（筛选+搜索 / 导入+检查器开关）。
-        let filter_active = self.popup == Some(PopupKind::Filter);
-        let has_filters = !self.conds.is_empty();
+        let filter_active = self.navigation.popup == Some(PopupKind::Filter);
+        let has_filters = !self.navigation.conds.is_empty();
         let filter_btn = self
             .pill_inner_btn(
                 "tb:filter",
@@ -282,7 +282,7 @@ impl AppView {
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                if this.popup == Some(PopupKind::Filter) {
+                if this.navigation.popup == Some(PopupKind::Filter) {
                     this.close_popup();
                 } else {
                     this.open_popup(PopupKind::Filter, false);
@@ -293,20 +293,20 @@ impl AppView {
             .pill_inner_btn(
                 "tb:search",
                 IconName::Search,
-                self.search_open,
+                self.navigation.search_open,
                 true,
-                !self.search_text.trim().is_empty(),
+                !self.navigation.search_text.trim().is_empty(),
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("tb:search", if *h { 1. } else { 0. });
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                if this.search_open {
+                if this.navigation.search_open {
                     this.dismiss_search_bar(window, cx);
                 } else {
-                    this.search_open = true;
-                    let fh = this.search.read(cx).focus_handle(cx);
+                    this.navigation.search_open = true;
+                    let fh = this.navigation.search.read(cx).focus_handle(cx);
                     fh.focus(window, cx);
                 }
                 cx.notify();
@@ -319,7 +319,7 @@ impl AppView {
                 .pill_inner_btn(
                     "tb:inspector",
                     IconName::PanelRight,
-                    !self.inspector_state.collapsed(),
+                    !self.chrome.inspector_state.collapsed(),
                     true,
                     false,
                 )
@@ -338,8 +338,8 @@ impl AppView {
                     self.pill_inner_btn(
                         "tb:import",
                         IconName::Plus,
-                        self.popup == Some(PopupKind::ImportMenu) && !self.popup_anchor_left,
-                        self.lib.is_some() && self.import.is_none(),
+                        self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
+                        self.lib.is_some() && self.interaction.import.is_none(),
                         false,
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -347,8 +347,8 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if this.lib.is_some() && this.import.is_none() {
-                            if this.popup == Some(PopupKind::ImportMenu) && !this.popup_anchor_left {
+                        if this.lib.is_some() && this.interaction.import.is_none() {
+                            if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
                                 this.close_popup();
                             } else {
                                 this.open_popup(PopupKind::ImportMenu, false);

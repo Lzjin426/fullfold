@@ -36,10 +36,10 @@
    - 扩展按 `extension/src/lib/sites/registry.ts` 匹配 12 个站点适配器（未命中回退 Defuddle 活 DOM 提取），在浏览器上下文内直拉防盗链图片并经 `payload.ts` 预检限额。
    - 经 `127.0.0.1` 探测正式版 `47800–47809`（回退开发版 `47810–47819`），`crates/bridge/` 鉴权验限额后交 `crates/core/src/capture.rs` 去重落盘；站点域名与防盗链 Referer 唯一真相源在 `crates/core/src/sites.rs`。
 3. **阅读器、离线快照与大图渲染**
-   - 正文 Markdown 走 `ui/reader_pane.rs` + `ui/reader_blocks.rs`；离线快照经 `core/src/snapshot.rs` 去脚本保样式，桌面端由 `platform/webview/` 以自定义协议 `fullfold://localhost/` 挂载到 Windows WebView2 / macOS WKWebView（Linux/Wasm 空桩实现同一 `NativeWebView` 契约并在测试期强制编译）。
+   - 正文 Markdown 走 `ui/reader/` + `ui/reader_blocks.rs`；离线快照经 `core/src/snapshot.rs` 去脚本保样式，桌面端由 `platform/webview/` 以自定义协议 `fullfold://localhost/` 挂载到 Windows WebView2 / macOS WKWebView（Linux/Wasm 空桩实现同一 `NativeWebView` 契约并在测试期强制编译）。
    - 图片按显示档位取缩略图（256/512/1024）并经 `image_cache.rs`（`BudgetedImageCache` 按字节 LRU 淘汰释放纹理）；动图统一走静态首帧 JPEG。
 4. **Quiet.md 双向集成**
-   - `bg/quiet_sync.rs` + `quiet_cli.rs`（经 `platform::process::run_capture` 调用本机 `quiet` CLI）完成 DocxXML 四色原位高亮导出、批注锚定回推与版本快照扫描；`core/src/quiet_gallery.rs` 提供 Quiet 仓库只读图片索引。
+   - `bg/quiet_sync/` + `quiet_cli/`（经 `platform::process::run_capture` 调用本机 `quiet` CLI）完成 DocxXML 四色原位高亮导出、批注锚定回推与版本快照扫描；`core/src/quiet_gallery.rs` 提供 Quiet 仓库只读图片索引。
 5. **跨平台隔离、共享配置与自动更新**
    - `Edition`、`AppSettings`（含 `.tuxia` 正式版迁移）、引擎目录与阅读排版预设统一收口 `crates/core/src/config/`；子进程（Windows 自动 `CREATE_NO_WINDOW`）、系统壳层、平台能力快照（`caps.rs`）与原生 WebView 全部收口 `crates/app/src/platform/`。
    - `update.rs` / `update_install.rs` 负责版本探测、校验下载与平台安装；开发版（`Fullfold Dev`）彻底隔离 `fullfold-dev` 配置/日志/端口并关闭自动更新。
@@ -54,10 +54,12 @@
 | `crates/bridge/src/` | 127.0.0.1 HTTP 桥、配对鉴权、v4 协议、载荷限额 | `crates/bridge/src/lib.rs`、`video.rs` | `extension/README.md` |
 | `crates/cli/src/` | 无头 CLI 读写与导出、内嵌 AI 技能指引 | `crates/cli/src/commands.rs` | `docs/AGENT_INSTALL.md` |
 | `crates/app/src/platform/` | 跨端底层隔离：能力快照、子进程、系统壳层与三端原生 WebView | `platform/{caps,process,shell}.rs`、`platform/webview/*.rs` | `AGENTS.md` |
-| `crates/app/src/bg/` | 后台任务队列、异步 Backend 调度、Quiet 双向同步 | `crates/app/src/bg/{mod,quiet_sync}.rs` | `docs/CORE-API.md` |
-| `crates/app/src/`（非 UI） | 应用入口与状态、主题色板、动效、图片缓存、原生毛玻璃、更新与薄配置适配 | `lib.rs`、`palette.rs`、`image_cache.rs`、`settings.rs`、`edition.rs` | `docs/design/DESIGN_SYSTEM.md` |
-| `crates/app/src/ui/` | 三栏工作区、共享视觉原语、声明式快捷键表、弹层与模态框 | `ui/{widgets,metrics,menu,dialog,shortcuts}.rs`、`reader_pane.rs` | `docs/design/DESIGN_SYSTEM.md` |
-| `crates/app/tests/` | 独立集成测试（Quiet 同步、WebView 状态机、Quiet CLI、设置兼容） | `crates/app/tests/*.rs` | `CONTRIBUTING.md` |
+| `crates/app/src/bg/` | 后台任务队列、异步 Backend 调度、Quiet 双向同步 | `bg/{protocol,library_ops,desktop_ops,video_ops}.rs`、`bg/quiet_sync/` | `docs/CORE-API.md` |
+| `crates/app/src/app/`、`state/` | 主窗口协调、分域状态及切库重置 | `app/*.rs`、`state/*.rs`、`lib.rs` | `AGENTS.md` |
+| `crates/app/src/`（非 UI） | 主题、动效、图片缓存、原生毛玻璃、更新与配置适配 | `palette.rs`、`image_cache.rs`、`update/` | `docs/design/DESIGN_SYSTEM.md` |
+| `crates/app/src/ui/` | 三栏工作区、阅读器、设置、图库与弹层 | `ui/{reader,content,settings,inspector,overlay,quiet_gallery,quiet_modal}/` | `docs/design/DESIGN_SYSTEM.md` |
+| `crates/app/src/ui/shared/` | 共用弹窗遮罩、容器与拖拽浮影 | `modal_shell.rs`、`drag_ghost.rs` | `AGENTS.md` |
+| `crates/app/tests/` | 集成测试与保留私有访问的外置单元测试 | `crates/app/tests/*.rs`、`tests/unit/*.rs` | `CONTRIBUTING.md` |
 | `crates/web/` | Wasm 网页演示入口（复用 `fullfold-app` + `patches/gpui-pre-web`） | `crates/web/src/lib.rs`、`crates/app/src/web*.rs` | `CONTRIBUTING.md` |
 | `extension/` | MV3 浏览器扩展：12 站点适配器、活 DOM 提取、离线快照、视频登记、离线队列 | `extension/public/manifest.json`、`src/lib/sites/registry.ts`、`payload.ts` | `extension/README.md` |
 | `skills/fullfold/` | AI 代理技能定义与更新检查脚本 | `skills/fullfold/SKILL.md`、`version.json` | `docs/AGENT_INSTALL.md` |

@@ -1160,7 +1160,7 @@ def check_duplicated_patterns(rel_path: str, text: str, ratchet: dict) -> list[s
     backdrop_limit = int(backdrop_cfg.get("overrides", {}).get(rel_path, 0))
     masked = _mask_rust_literals(text)
     backdrop_hits = list(MODAL_BACKDROP_RE.finditer(masked))
-    if len(backdrop_hits) > backdrop_limit:
+    if rel_path != "crates/app/src/ui/shared/modal_shell.rs" and len(backdrop_hits) > backdrop_limit:
         problems.append(
             f"[R5] 禁止新增重复全屏弹窗遮罩 .absolute().inset_0().bg(...)（当前 {len(backdrop_hits)} 处 > 上限 {backdrop_limit} 处）"
         )
@@ -1607,7 +1607,7 @@ box_el = box_el.children(img(p));
     real_reverts = [
         (
             "settings right_pane",
-            "crates/app/src/ui/settings_modal.rs",
+            "crates/app/src/ui/settings/shell.rs",
             """        let right_pane = v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -1623,7 +1623,7 @@ box_el = box_el.children(img(p));
         ),
         (
             "overlay QuickLook header",
-            "crates/app/src/ui/overlay.rs",
+            "crates/app/src/ui/overlay/preview.rs",
             """            .gap(px(6.))
             .items_center()
             .border_b_1()""",
@@ -1642,7 +1642,7 @@ box_el = box_el.children(img(p));
         ),
         (
             "content cover",
-            "crates/app/src/ui/content.rs",
+            "crates/app/src/ui/content/rows.rs",
             """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded_t(px(inner_border_radius(10.0, 1.0)))
@@ -1666,7 +1666,7 @@ box_el = box_el.children(img(p));
         ),
         (
             "drag ghost",
-            "crates/app/src/lib.rs",
+            "crates/app/src/ui/shared/drag_ghost.rs",
             """                    crate::ui::widgets::asset_img(p.as_path())
                         .size_full()
                         .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
@@ -1717,7 +1717,7 @@ box_el = box_el.children(img(p));
     )
 
     # 同一行同语句/跨语句双命中只保留一条。
-    content_source = (ROOT / "crates/app/src/ui/content.rs").read_text(encoding="utf-8")
+    content_source = (ROOT / "crates/app/src/ui/content/rows.rs").read_text(encoding="utf-8")
     content_fallback = content_source.replace(
         """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
@@ -1941,6 +1941,11 @@ box_el = box_el.children(img(p));
     expect(
         "R5a 新文件重复全屏遮罩拦截",
         bool(check_duplicated_patterns("crates/app/src/ui/new_modal.rs", backdrop_src, mock_ratchet)),
+    )
+    expect(
+        "R5a 仅共享遮罩壳放行",
+        not check_duplicated_patterns("crates/app/src/ui/shared/modal_shell.rs", backdrop_src, mock_ratchet)
+        and bool(check_duplicated_patterns("crates/app/src/ui/shared/other.rs", backdrop_src, mock_ratchet)),
     )
     expect(
         "R5a 注释与字符串里的遮罩不误报",
