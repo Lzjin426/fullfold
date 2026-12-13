@@ -1,7 +1,6 @@
 //! 捕获图片下载：阻塞 HTTP、15s 超时、最多 3 次重定向、单图 20MB。
 
 use std::io::Read;
-use std::time::Duration;
 
 use image::ImageFormat;
 use sha2::{Digest, Sha256};
@@ -157,10 +156,7 @@ pub(crate) fn download_image(
         return Err("unsupported_scheme".to_string());
     }
 
-    let agent = ureq::builder()
-        .timeout(Duration::from_secs(15))
-        .redirects(3)
-        .build();
+    let agent = crate::net::agent();
     let mut req = agent
         .get(url)
         .set("User-Agent", BROWSER_UA)

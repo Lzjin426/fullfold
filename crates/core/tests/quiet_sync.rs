@@ -18,6 +18,7 @@ fn temp_root(tag: &str) -> std::path::PathBuf {
 
 fn save_article(backend: &Fullfold, title: &str) -> ItemId {
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: format!("https://example.com/{title}"),
@@ -113,6 +114,7 @@ fn only_articles_can_link_quiet_docs() {
     // 1x1 合法 PNG data URI
     let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Images,
         source: CaptureSource {
             url: "https://example.com/pic.png".into(),

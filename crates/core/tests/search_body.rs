@@ -10,6 +10,7 @@ use fullfold_core::{
 
 fn capture_article(backend: &Fullfold, title: &str, url: &str, markdown: &str) -> String {
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: url.to_string(),

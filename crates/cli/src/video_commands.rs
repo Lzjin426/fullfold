@@ -110,6 +110,8 @@ pub fn video_intake(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> {
         captured_at: None,
         duration_ms: Some(probe.duration_ms),
         expected_bytes: probe.expected_bytes,
+        tags: Vec::new(),
+        folders: Vec::new(),
     };
     let outcome = backend.save_video_clipping(&request).map_err(video_error)?;
     let item = backend.item(&outcome.id)?;
@@ -188,6 +190,7 @@ pub fn video_download(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> 
     let tools = require_toolset(&engines, true)?;
     let options = VideoDownloadOptions {
         cookie_header: cookie,
+        force: false,
     };
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut logged_step = 0u64;
@@ -309,7 +312,7 @@ pub fn video_engines(json: bool, rest: Rest) -> Result<()> {
             let mut last_logged = 0u64;
             let path = ensure_engine(tool, &engines, &EngineInstallOptions::default(), &mut |event| {
                 match event {
-                    EngineInstallEvent::Downloading { downloaded, total } => {
+                    EngineInstallEvent::Downloading { downloaded, total, source: _ } => {
                         if downloaded.saturating_sub(last_logged) > 5 * 1024 * 1024 {
                             last_logged = downloaded;
                             if !json {

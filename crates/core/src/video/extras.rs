@@ -1,14 +1,22 @@
-//! 视频引擎（yt-dlp / ffmpeg）安装管理：固定版本、SHA-256 校验、退避重试、
-//! 临时文件 + 原子 rename。已安装的引擎直接复用，不再联网。
+//! 视频引擎（yt-dlp / ffmpeg）安装管理：固定版本、SHA-256 校验、多下载源回退、
+//! 可取消、临时文件 + 原子 rename；并支持「从本地文件导入」跳过联网。
+//!
+//! 下载源顺序见 [`EngineArtifact::download_sources`]：官方 GitHub 源在前，
+//! 国内镜像（`ghfast.top` / `gh-proxy.com`）随后自动回退；任何来源都必须通过
+//! 硬编码 SHA-256 校验，镜像无法投毒。已安装的引擎直接复用，不再联网。
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use super::manifest::{self, EngineArtifact};
 use super::VideoError;
+
+/// 本地导入的校验标记：与 SHA-256 一样能证明「这个二进制是用户确认要用的」。
+const IMPORTED_MARKER: &str = "imported";
 
 /// 可由首启引导下载的外部引擎。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +43,30 @@ impl EngineTool {
             EngineTool::Ffmpeg => "ffmpeg",
         }
     }
+
+    /// 默认可执行文件名（本地导入在该平台上应使用的名字）。
+    pub fn binary_name(self) -> &'static str {
+        if cfg!(windows) {
+            match self {
+                EngineTool::YtDlp => "yt-dlp.exe",
+                EngineTool::Ffmpeg => "ffmpeg.exe",
+            }
+        } else {
+            match self {
+                EngineTool::YtDlp => "yt-dlp",
+                EngineTool::Ffmpeg => "ffmpeg",
+            }
+        }
+    }
+}
+
+/// 已安装引擎的来源：应用管理的固定版本，或用户从本地文件导入。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledKind {
+    /// 应用下载并校验过的固定版本。
+    Managed,
+    /// 用户从本地文件导入的版本。
+    Imported,
 }
 
 /// 安装前展示给用户的体积 / 许可信息（显式同意体量用）。
@@ -81,6 +113,8 @@ pub enum EngineInstallEvent {
         downloaded: u64,
         /// 总字节；未知为 `None`。
         total: Option<u64>,
+        /// 当前尝试的下载源序号（从 1 开始）；切换镜像时递增。
+        source: u32,
     },
     /// 校验 SHA-256。
     Verifying,
@@ -105,7 +139,7 @@ pub fn engine_preview(tool: EngineTool) -> Option<EnginePreview> {
     })
 }
 
-/// 确保引擎已安装：存在且校验标记匹配时直接复用；否则下载安装到
+/// 确保引擎已安装：已安装/已导入时直接复用；否则下载安装到
 /// `<base_dir>/<tool>/<version>/<filename>`。返回可执行文件绝对路径。
 pub fn ensure_engine(
     tool: EngineTool,
@@ -113,18 +147,38 @@ pub fn ensure_engine(
     options: &EngineInstallOptions,
     on_event: &mut dyn FnMut(EngineInstallEvent),
 ) -> Result<PathBuf, VideoError> {
+    ensure_engine_with_cancel(tool, base_dir, options, &AtomicBool::new(false), on_event)
+}
+
+/// 可取消的安装：`cancel` 置位后尽快返回 [`VideoError::Cancelled`]。
+pub fn ensure_engine_with_cancel(
+    tool: EngineTool,
+    base_dir: &Path,
+    options: &EngineInstallOptions,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(EngineInstallEvent),
+) -> Result<PathBuf, VideoError> {
+    if let Some(path) = installed_path(tool, base_dir) {
+        return Ok(path);
+    }
     let artifact = manifest::artifact(tool).ok_or_else(|| {
         VideoError::EngineMissing(format!(
-            "当前平台尚未固定 {} 的下载源（{}）",
+            "当前平台尚未固定 {} 的下载源（{}）；可以改用「从本地文件导入」。",
             tool.label(),
             std::env::consts::OS
         ))
     })?;
-    ensure_artifact(artifact, base_dir, options, on_event)
+    ensure_artifact(artifact, base_dir, options, cancel, on_event)
 }
 
 fn marker_path(dir: &Path) -> PathBuf {
     dir.join(".sha256")
+}
+
+fn read_marker(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(marker_path(dir))
+        .ok()
+        .map(|text| text.trim().to_string())
 }
 
 fn installed_binary(artifact: &EngineArtifact, base_dir: &Path) -> PathBuf {
@@ -134,19 +188,41 @@ fn installed_binary(artifact: &EngineArtifact, base_dir: &Path) -> PathBuf {
         .join(artifact.filename)
 }
 
-/// 已安装且校验标记一致。
-pub fn is_installed(tool: EngineTool, base_dir: &Path) -> bool {
-    let Some(artifact) = manifest::artifact(tool) else {
-        return false;
-    };
+fn imported_binary(tool: EngineTool, base_dir: &Path) -> PathBuf {
+    base_dir
+        .join(tool.dir_name())
+        .join(IMPORTED_MARKER)
+        .join(tool.binary_name())
+}
+
+fn managed_binary_is_valid(artifact: &EngineArtifact, base_dir: &Path) -> bool {
     let binary = installed_binary(artifact, base_dir);
-    if !binary.is_file() {
-        return false;
+    binary.is_file()
+        && read_marker(binary.parent().unwrap_or(base_dir))
+            .is_some_and(|marker| marker == artifact.sha256)
+}
+
+/// 已安装引擎的路径与来源；应用管理与本地导入都算已安装。
+pub fn installed_engine(tool: EngineTool, base_dir: &Path) -> Option<(PathBuf, InstalledKind)> {
+    if let Some(artifact) = manifest::artifact(tool)
+        && managed_binary_is_valid(artifact, base_dir)
+    {
+        return Some((installed_binary(artifact, base_dir), InstalledKind::Managed));
     }
-    let marker = marker_path(binary.parent().unwrap_or(base_dir));
-    std::fs::read_to_string(marker)
-        .map(|sha| sha.trim() == artifact.sha256)
-        .unwrap_or(false)
+    let imported = imported_binary(tool, base_dir);
+    imported
+        .is_file()
+        .then_some((imported, InstalledKind::Imported))
+}
+
+/// 已安装引擎的可执行文件路径。
+pub fn installed_path(tool: EngineTool, base_dir: &Path) -> Option<PathBuf> {
+    installed_engine(tool, base_dir).map(|(path, _)| path)
+}
+
+/// 已安装（应用管理或本地导入）。
+pub fn is_installed(tool: EngineTool, base_dir: &Path) -> bool {
+    installed_engine(tool, base_dir).is_some()
 }
 
 /// 安装一个清单产物；`base_dir` 即应用的 `engines/` 目录。
@@ -154,16 +230,29 @@ pub(crate) fn ensure_artifact(
     artifact: &EngineArtifact,
     base_dir: &Path,
     options: &EngineInstallOptions,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(EngineInstallEvent),
+) -> Result<PathBuf, VideoError> {
+    let sources = artifact.download_sources();
+    ensure_artifact_with_sources(artifact, base_dir, &sources, options, cancel, on_event)
+}
+
+/// 指定下载源顺序的安装实现（测试可注入本地服务器序列）。
+pub(crate) fn ensure_artifact_with_sources(
+    artifact: &EngineArtifact,
+    base_dir: &Path,
+    sources: &[String],
+    options: &EngineInstallOptions,
+    cancel: &AtomicBool,
     on_event: &mut dyn FnMut(EngineInstallEvent),
 ) -> Result<PathBuf, VideoError> {
     let dir = base_dir
         .join(artifact.tool.dir_name())
         .join(artifact.version);
     let binary = dir.join(artifact.filename);
-    let marker_matches = std::fs::read_to_string(marker_path(&dir))
-        .map(|sha| sha.trim() == artifact.sha256)
-        .unwrap_or(false);
-    if binary.is_file() && marker_matches {
+    if binary.is_file()
+        && read_marker(&dir).is_some_and(|marker| marker == artifact.sha256)
+    {
         return Ok(binary);
     }
     std::fs::create_dir_all(&dir)
@@ -171,24 +260,37 @@ pub(crate) fn ensure_artifact(
 
     let attempts = options.attempts.max(1);
     let mut last_error = VideoError::Network("引擎下载尚未开始".to_string());
+    let mut index = 0usize;
     for attempt in 1..=attempts {
-        match install_once(artifact, &dir, on_event) {
-            Ok(()) => return Ok(binary),
-            Err(error) => {
-                last_error = error;
-                if attempt < attempts {
-                    let wait = options
-                        .backoff
-                        .get((attempt - 1) as usize)
-                        .copied()
-                        .unwrap_or(Duration::from_secs(5));
-                    on_event(EngineInstallEvent::Retry {
-                        attempt: attempt + 1,
-                        reason: last_error.to_string(),
-                    });
-                    std::thread::sleep(wait);
+        while index < sources.len() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(VideoError::Cancelled);
+            }
+            let source_index = index as u32 + 1;
+            index += 1;
+            match install_once(artifact, &dir, &sources[index - 1], source_index, cancel, on_event) {
+                Ok(()) => return Ok(binary),
+                Err(VideoError::Cancelled) => return Err(VideoError::Cancelled),
+                Err(error) => {
+                    last_error = error;
+                    // 镜像/官方源失败：立即换下一个源；`.part` 在 install_once 内
+                    // 按重新开始清理，避免跨源拼接出错误内容。
                 }
             }
+        }
+        if attempt < attempts {
+            let wait = options
+                .backoff
+                .get((attempt - 1) as usize)
+                .copied()
+                .unwrap_or(Duration::from_secs(5));
+            on_event(EngineInstallEvent::Retry {
+                attempt: attempt + 1,
+                reason: last_error.to_string(),
+            });
+            std::thread::sleep(wait);
+            // 新尝试重新从官方源开始（网络可能已经恢复）。
+            index = 0;
         }
     }
     Err(last_error)
@@ -198,6 +300,9 @@ pub(crate) fn ensure_artifact(
 fn install_once(
     artifact: &EngineArtifact,
     dir: &Path,
+    source: &str,
+    source_index: u32,
+    cancel: &AtomicBool,
     on_event: &mut dyn FnMut(EngineInstallEvent),
 ) -> Result<(), VideoError> {
     let download_name = if artifact.is_archive() {
@@ -206,10 +311,13 @@ fn install_once(
         artifact.filename.to_string()
     };
     let part = dir.join(format!("{download_name}.part"));
-    download_with_resume(artifact, &part, on_event)?;
+    download_with_resume(artifact, source, &part, source_index, cancel, on_event)?;
 
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VideoError::Cancelled);
+    }
     on_event(EngineInstallEvent::Verifying);
-    verify_file(&part, artifact.sha256, artifact.size)?;
+    verify_file(&part, artifact.sha256)?;
 
     let binary = dir.join(artifact.filename);
     match artifact.archive_entry {
@@ -234,6 +342,36 @@ fn install_once(
     Ok(())
 }
 
+/// 从用户本地选择的文件导入引擎：复制进引擎目录并标记为「用户确认」。
+///
+/// 不联网、不校验版本；只要用户指明的是可执行文件即可（跨平台不强制扩展名）。
+pub fn install_from_file(
+    tool: EngineTool,
+    source: &Path,
+    base_dir: &Path,
+) -> Result<PathBuf, VideoError> {
+    if !source.is_file() {
+        return Err(VideoError::Other(format!(
+            "选择的文件不存在：{}",
+            source.display()
+        )));
+    }
+    let dir = base_dir.join(tool.dir_name()).join(IMPORTED_MARKER);
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| VideoError::Other(format!("创建引擎目录失败：{error}")))?;
+    let binary = dir.join(tool.binary_name());
+    let staged = dir.join(format!("{}.staged", tool.binary_name()));
+    let _ = std::fs::remove_file(&staged);
+    std::fs::copy(source, &staged)
+        .map_err(|error| VideoError::Other(format!("复制{}失败：{error}", tool.label())))?;
+    let _ = std::fs::remove_file(&binary);
+    std::fs::rename(&staged, &binary)
+        .map_err(|error| VideoError::Other(format!("放置{}失败：{error}", tool.label())))?;
+    make_executable(&binary)?;
+    let _ = std::fs::write(marker_path(&dir), IMPORTED_MARKER);
+    Ok(binary)
+}
+
 /// Unix 上补执行位（macOS 的 yt-dlp / ffmpeg 都依赖它才能启动）；Windows 空实现。
 fn make_executable(path: &Path) -> Result<(), VideoError> {
     #[cfg(unix)]
@@ -250,20 +388,24 @@ fn make_executable(path: &Path) -> Result<(), VideoError> {
 }
 
 /// 下载到 `.part`；已有部分文件时带 Range 续传，服务器忽略 Range 则从头再来。
+///
+/// 超时与代理统一走 [`crate::net::agent`]（连接 15s / 读取 30s），弱网不假死。
 fn download_with_resume(
     artifact: &EngineArtifact,
+    source: &str,
     part: &Path,
+    source_index: u32,
+    cancel: &AtomicBool,
     on_event: &mut dyn FnMut(EngineInstallEvent),
 ) -> Result<(), VideoError> {
     let mut start = std::fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
-    if artifact.has_size() && start > artifact.size {
+    if start > 0 && artifact.has_size() && start > artifact.size.saturating_mul(2) {
+        // 明显异常的残留（多半是别的源留下的半包）：直接重下。
         let _ = std::fs::remove_file(part);
         start = 0;
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .build();
-    let mut request = agent.get(artifact.url);
+    let agent = crate::net::agent();
+    let mut request = agent.get(source);
     if start > 0 {
         request = request.set("Range", &format!("bytes={start}-"));
     }
@@ -289,15 +431,24 @@ fn download_with_resume(
     let content_len = response
         .header("Content-Length")
         .and_then(|value| value.parse::<u64>().ok());
-    let mut total = content_len.map(|len| len + start);
-    if artifact.has_size() {
-        total = Some(artifact.size);
-    }
+    // 进度总量：优先展示清单登记体积（估计值），其次服务器给的长度。
+    let total = if artifact.has_size() {
+        Some(artifact.size)
+    } else {
+        content_len.map(|len| len + start)
+    };
     let mut downloaded = start;
-    on_event(EngineInstallEvent::Downloading { downloaded, total });
+    on_event(EngineInstallEvent::Downloading {
+        downloaded,
+        total,
+        source: source_index,
+    });
     let mut reader = response.into_reader();
     let mut buf = vec![0u8; 128 * 1024];
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(VideoError::Cancelled);
+        }
         let read = reader
             .read(&mut buf)
             .map_err(|error| VideoError::Network(format!("下载中断：{error}")))?;
@@ -307,11 +458,17 @@ fn download_with_resume(
         file.write_all(&buf[..read])
             .map_err(|error| VideoError::Other(format!("写入临时文件失败：{error}")))?;
         downloaded += read as u64;
-        on_event(EngineInstallEvent::Downloading { downloaded, total });
+        on_event(EngineInstallEvent::Downloading {
+            downloaded,
+            total,
+            source: source_index,
+        });
     }
     file.flush()
         .map_err(|error| VideoError::Other(format!("写入临时文件失败：{error}")))?;
-    if let Some(expected) = total
+    // 完整性与哈希校验以服务器声明的 Content-Length 为准；清单体积只是提示，
+    // 不能拿估计值判定「下载不完整」。
+    if let Some(expected) = content_len.map(|len| len + start)
         && downloaded < expected
     {
         return Err(VideoError::Network(format!(
@@ -321,16 +478,8 @@ fn download_with_resume(
     Ok(())
 }
 
-fn verify_file(path: &Path, expected_sha: &str, expected_size: u64) -> Result<(), VideoError> {
-    let actual_size = std::fs::metadata(path)
-        .map_err(|error| VideoError::Other(format!("读取下载文件失败：{error}")))?
-        .len();
-    if expected_size > 0 && actual_size != expected_size {
-        let _ = std::fs::remove_file(path);
-        return Err(VideoError::Network(format!(
-            "引擎体积不符：{actual_size} != {expected_size}"
-        )));
-    }
+/// 校验下载文件；SHA-256 是唯一真相，清单体积只用于快速排查明显异常。
+fn verify_file(path: &Path, expected_sha: &str) -> Result<(), VideoError> {
     let mut file = std::fs::File::open(path)
         .map_err(|error| VideoError::Other(format!("读取下载文件失败：{error}")))?;
     let mut hasher = Sha256::new();
@@ -347,9 +496,10 @@ fn verify_file(path: &Path, expected_sha: &str, expected_size: u64) -> Result<()
     let actual = crate::util::hex_lower(&hasher.finalize());
     if actual != expected_sha {
         let _ = std::fs::remove_file(path);
-        return Err(VideoError::Network(format!(
-            "引擎哈希校验失败：{actual} != {expected_sha}"
-        )));
+        return Err(VideoError::Network(
+            "引擎文件校验未通过（下载可能被篡改或镜像返回了错误内容），已自动尝试其它下载源。"
+                .to_string(),
+        ));
     }
     Ok(())
 }
@@ -365,7 +515,7 @@ fn extract_zip_entry(zip: &Path, entry: &str, dest: &Path) -> Result<(), VideoEr
     std::fs::create_dir_all(&work)
         .map_err(|error| VideoError::Other(format!("创建解压目录失败：{error}")))?;
     let extracted = work.join(entry);
-    let tar_ok = std::process::Command::new("tar")
+    let tar_ok = crate::util::child_command("tar")
         .arg("-xf")
         .arg(zip)
         .arg("-C")
@@ -377,7 +527,7 @@ fn extract_zip_entry(zip: &Path, entry: &str, dest: &Path) -> Result<(), VideoEr
     if !tar_ok || !extracted.is_file() {
         #[cfg(target_os = "windows")]
         {
-            let ps = std::process::Command::new("powershell")
+            let ps = crate::util::child_command("powershell")
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
@@ -398,7 +548,7 @@ fn extract_zip_entry(zip: &Path, entry: &str, dest: &Path) -> Result<(), VideoEr
         }
         #[cfg(target_os = "macos")]
         {
-            let ditto = std::process::Command::new("ditto")
+            let ditto = crate::util::child_command("ditto")
                 .arg("-xk")
                 .arg(zip)
                 .arg(&work)
@@ -573,7 +723,8 @@ mod tests {
         let artifact = test_artifact(Box::leak(server.addr.clone().into_boxed_str()), &body);
         let tmp = tempfile::tempdir().unwrap();
         let mut events = Vec::new();
-        let path = ensure_artifact(&artifact, tmp.path(), &fast_options(1), &mut |event| {
+        let cancel = AtomicBool::new(false);
+        let path = ensure_artifact(&artifact, tmp.path(), &fast_options(1), &cancel, &mut |event| {
             events.push(event)
         })
         .unwrap();
@@ -582,7 +733,8 @@ mod tests {
         assert_eq!(server.hits.load(Ordering::Relaxed), 1);
 
         // 第二次调用复用，不再联网。
-        let path2 = ensure_artifact(&artifact, tmp.path(), &fast_options(1), &mut |_| {}).unwrap();
+        let path2 = ensure_artifact(&artifact, tmp.path(), &fast_options(1), &cancel, &mut |_| {})
+            .unwrap();
         assert_eq!(path, path2);
         assert_eq!(server.hits.load(Ordering::Relaxed), 1, "已安装引擎必须直接复用");
         assert!(events.iter().any(|event| matches!(
@@ -604,7 +756,8 @@ mod tests {
         let artifact = test_artifact(Box::leak(server.addr.clone().into_boxed_str()), &body);
         let tmp = tempfile::tempdir().unwrap();
         let mut retries = 0usize;
-        let path = ensure_artifact(&artifact, tmp.path(), &fast_options(2), &mut |event| {
+        let cancel = AtomicBool::new(false);
+        let path = ensure_artifact(&artifact, tmp.path(), &fast_options(2), &cancel, &mut |event| {
             if matches!(event, EngineInstallEvent::Retry { .. }) {
                 retries += 1;
             }
@@ -629,7 +782,8 @@ mod tests {
         );
         let artifact = test_artifact(Box::leak(server.addr.clone().into_boxed_str()), &body);
         let tmp = tempfile::tempdir().unwrap();
-        let result = ensure_artifact(&artifact, tmp.path(), &fast_options(3), &mut |_| {});
+        let cancel = AtomicBool::new(false);
+        let result = ensure_artifact(&artifact, tmp.path(), &fast_options(3), &cancel, &mut |_| {});
         assert!(matches!(result, Err(VideoError::Network(_))));
         assert_eq!(server.hits.load(Ordering::Relaxed), 3, "恰好尝试三次");
         assert!(!tmp.path().join("yt-dlp").join("test-1").join("yt-dlp.exe").exists());
@@ -642,8 +796,120 @@ mod tests {
         let mut artifact = test_artifact(Box::leak(server.addr.clone().into_boxed_str()), &body);
         artifact.size = 0; // 只校验哈希
         let tmp = tempfile::tempdir().unwrap();
-        let result = ensure_artifact(&artifact, tmp.path(), &fast_options(1), &mut |_| {});
+        let cancel = AtomicBool::new(false);
+        let result = ensure_artifact(&artifact, tmp.path(), &fast_options(1), &cancel, &mut |_| {});
         assert!(matches!(result, Err(VideoError::Network(_))));
+    }
+
+    /// 回归：清单体积只是提示，不能因估计偏差拒绝哈希正确的文件（mac yt-dlp 估计值）。
+    #[test]
+    fn size_estimate_mismatch_still_passes_when_hash_matches() {
+        let body = b"real-binary-body".to_vec();
+        let server = spawn_server(vec![], body.clone());
+        let mut artifact = test_artifact(Box::leak(server.addr.clone().into_boxed_str()), &body);
+        artifact.size = body.len() as u64 + 4096; // 估计值偏大
+        let tmp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let path = ensure_artifact(&artifact, tmp.path(), &fast_options(1), &cancel, &mut |_| {})
+            .expect("哈希正确时必须成功");
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+    }
+
+    /// 回归：官方源失败后自动回退到镜像源，最终仍强校验哈希。
+    #[test]
+    fn falls_back_to_next_source_after_failure() {
+        let body = b"mirror-served-body".to_vec();
+        let bad = spawn_server(vec![ScriptAction::Fail500], body.clone());
+        let good = spawn_server(vec![], body.clone());
+        let artifact = test_artifact(Box::leak(good.addr.clone().into_boxed_str()), &body);
+        let sources = vec![
+            format!("{}/missing", bad.addr),
+            good.addr.clone(),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let path = ensure_artifact_with_sources(
+            &artifact,
+            tmp.path(),
+            &sources,
+            &fast_options(1),
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("第二个源必须接管");
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        assert!(bad.hits.load(Ordering::Relaxed) >= 1);
+        assert!(good.hits.load(Ordering::Relaxed) >= 1);
+    }
+
+    /// 回归：镜像返回被篡改内容时必须拒绝并回退到下一个源。
+    #[test]
+    fn tampered_mirror_content_falls_back_to_good_source() {
+        let body = b"trusted-body".to_vec();
+        let tampered = spawn_server(vec![], b"evil-body".to_vec());
+        let good = spawn_server(vec![], body.clone());
+        let artifact = test_artifact(Box::leak(good.addr.clone().into_boxed_str()), &body);
+        let sources = vec![tampered.addr.clone(), good.addr.clone()];
+        let tmp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let path = ensure_artifact_with_sources(
+            &artifact,
+            tmp.path(),
+            &sources,
+            &fast_options(1),
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("篡改源失败后必须回退");
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+    }
+
+    #[test]
+    fn cancellation_stops_download() {
+        let body = vec![7u8; 512 * 1024];
+        let server = spawn_server(vec![], body.clone());
+        let artifact = test_artifact(Box::leak(server.addr.clone().into_boxed_str()), &body);
+        let tmp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(true);
+        let result = ensure_artifact(&artifact, tmp.path(), &fast_options(1), &cancel, &mut |_| {});
+        assert!(matches!(result, Err(VideoError::Cancelled)));
+    }
+
+    #[test]
+    fn install_from_file_marks_imported_and_reuses_without_network() {
+        let body = b"local-user-binary".to_vec();
+        let server = spawn_server(vec![ScriptAction::Fail500], body.clone());
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("downloaded-yt-dlp");
+        std::fs::write(&local, &body).unwrap();
+        let imported = install_from_file(EngineTool::YtDlp, &local, tmp.path()).unwrap();
+        assert!(imported.is_file());
+        assert_eq!(std::fs::read(&imported).unwrap(), body);
+        assert!(is_installed(EngineTool::YtDlp, tmp.path()));
+        assert_eq!(
+            installed_engine(EngineTool::YtDlp, tmp.path()),
+            Some((imported.clone(), InstalledKind::Imported))
+        );
+        // 导入后 ensure 直接复用，不会去联网。
+        let cancel = AtomicBool::new(false);
+        let reused = ensure_engine_with_cancel(
+            EngineTool::YtDlp,
+            tmp.path(),
+            &fast_options(1),
+            &cancel,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(reused, imported);
+        assert_eq!(server.hits.load(Ordering::Relaxed), 0, "导入后不得联网");
+    }
+
+    #[test]
+    fn install_from_file_rejects_missing_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("nope");
+        let result = install_from_file(EngineTool::Ffmpeg, &missing, tmp.path());
+        assert!(matches!(result, Err(VideoError::Other(_))));
     }
 
     #[cfg(target_os = "windows")]

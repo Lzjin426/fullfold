@@ -99,6 +99,7 @@ fn seeds_articles_images_video_skipped_and_repeats_cleanly() {
 
     // 手动条目在 reset 后必须保留：只清理清单内的样例。
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Images,
         source: CaptureSource {
             url: "https://example.com/manual-after-samples".to_string(),
@@ -130,6 +131,7 @@ fn non_empty_library_is_never_touched() {
     let lib = Fullfold::open(&library).expect("建库");
     // 手工放入一条用户内容。
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Images,
         source: CaptureSource {
             url: "https://example.com/manual".to_string(),

@@ -92,6 +92,7 @@ fn main() {
 
     // 文章 4（排在列表第 4 位）
     let art4 = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://developer.apple.com/design/human-interface-guidelines/materials".into(),
@@ -130,6 +131,7 @@ fn main() {
 
     // 文章 3（排在列表第 3 位）
     let art3 = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://obsidian.md/clipper".into(),
@@ -172,6 +174,7 @@ fn main() {
 
     // 文章 2（排在列表第 2 位）
     let art2 = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://quiet.md/blog/rust-gpui-craft".into(),
@@ -237,6 +240,7 @@ fn main() {
     );
 
     let art1 = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://fullfold.dev/notes/first-principles-local-first".into(),

@@ -75,6 +75,7 @@ fn run(argv: Vec<String>) -> Result<()> {
         return dev_samples_command::run(command_args, &library, globals.json);
     }
     let settings = settings::load(globals.config.as_deref());
+    fullfold_core::net::set_proxy_config(settings.proxy_config());
     if !settings.cli_enabled {
         return Err(CliError::Disabled);
     }

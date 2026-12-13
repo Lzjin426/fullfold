@@ -159,6 +159,7 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
         "<html><body><h1>测试文章</h1><p>独特正文短语<script>alert(1)</script></p><iframe src=\"https://evil\"></iframe><form><input></form><p class=\"intro\" style=\"color:red\" onclick=\"x()\">段落</p><img src=\"{cover}\" onerror=\"alert(1)\"><img src=\"{inline}\" class=\"pic\"><img src=\"{missing}\"></body></html>"
     );
     CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: source(),
         images: vec![
@@ -424,6 +425,7 @@ fn snapshot_background_failures_stay_out_of_body_hints() {
         ..Default::default()
     };
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: source(),
         images: vec![
@@ -488,6 +490,7 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
 </div><script src="https://cdn.example/app.js"></script></body></html>"#
     );
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: source(),
         images: vec![
@@ -565,6 +568,7 @@ fn image_capture_deduplicates_and_reports_404() {
     let cover = server.url("/cover.png");
     let missing = server.url("/missing.png");
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Images,
         source: source(),
         images: vec![
@@ -628,6 +632,7 @@ fn image_capture_deduplicates_and_reports_404() {
 
     // 同图再捕获：按 sha256 去重。
     let only_cover = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Images,
         source: source(),
         images: vec![payload.images[0].clone()],
@@ -699,6 +704,7 @@ fn article_without_source_html_skips_snapshot_file() {
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://x.com/alice/status/1".to_string(),
@@ -735,6 +741,7 @@ fn clear_failed_images_patch_clears_and_persists_after_reopen() {
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://example.com/posts/dismiss".to_string(),
@@ -979,6 +986,7 @@ fn fully_transparent_images_are_rejected_from_body_and_cover() {
         "<html><body><h1>透明占位图</h1><p>正文短语在这里。</p><img src=\"{placeholder}\"><img src=\"{half_alpha}\"><img src=\"{white}\"></body></html>"
     );
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: source(),
         images: vec![
@@ -1023,4 +1031,50 @@ fn fully_transparent_images_are_rejected_from_body_and_cover() {
         "透明占位图引用应删除：{markdown}"
     );
     assert_eq!(markdown.matches("files/inline/").count(), 2, "{markdown}");
+}
+
+/// 回归：重复文章默认只合并标签，不重抓正文；refresh=true 才原地刷新且 ID 不变。
+#[test]
+fn duplicate_refresh_updates_content_in_place_and_merges_tags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path()).unwrap();
+    let first = CapturePayload {
+        refresh: false,
+        kind: CaptureKind::Article,
+        source: source(),
+        article: Some(CaptureArticle {
+            markdown: "# 原始标题\n\n旧正文。\n".to_string(),
+            html: "<h1>原始标题</h1><p>旧正文。</p>".to_string(),
+            text: "原始标题 旧正文。".to_string(),
+            reading_min: 1,
+        }),
+        tags: vec!["旧标签".to_string()],
+        ..Default::default()
+    };
+    let report = backend.save_capture(&first, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let content_path = backend.original_path(&id).unwrap();
+
+    // 普通重复（正文未变）：只合并标签/文件夹，不重抓正文。
+    let mut duplicate = first.clone();
+    duplicate.tags = vec!["新标签".to_string()];
+    let report = backend.save_capture(&duplicate, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 0);
+    assert_eq!(report.duplicates, 1);
+    assert_eq!(report.items, vec![id.clone()]);
+    assert!(fs::read_to_string(&content_path).unwrap().contains("旧正文"));
+    let tags = backend.item(&id).unwrap().tags;
+    assert!(tags.iter().any(|tag| tag == "新标签"), "标签应合并：{tags:?}");
+
+    // refresh=true（正文已变化）：同一 ID 原地刷新正文，且不会新增条目。
+    duplicate.article.as_mut().unwrap().markdown = "# 新标题\n\n新正文。\n".to_string();
+    duplicate.article.as_mut().unwrap().html = "<h1>新标题</h1><p>新正文。</p>".to_string();
+    duplicate.refresh = true;
+    let report = backend.save_capture(&duplicate, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 0);
+    assert_eq!(report.duplicates, 1);
+    assert_eq!(report.items, vec![id.clone()]);
+    assert!(fs::read_to_string(&content_path).unwrap().contains("新正文"));
+    assert_eq!(backend.counts().unwrap().all, 1);
 }

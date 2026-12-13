@@ -19,6 +19,7 @@ fn perf_article_1mb() {
         markdown.pop();
     }
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://example.com/big-article".to_string(),

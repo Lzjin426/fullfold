@@ -646,6 +646,8 @@ pub struct CapturePayload {
     pub note: String,
     /// 可选：扩展压缩好的站点图标（64×64 PNG data URL 或裸 Base64），仅文章捕获使用。
     pub site_icon: Option<String>,
+    /// 强制重抓：命中重复时仍按本次载荷补齐缺失图片/快照，并更新分类标签。
+    pub refresh: bool,
 }
 
 /// 捕获结果。

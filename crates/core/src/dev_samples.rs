@@ -855,6 +855,7 @@ fn gallery_payload(images: &[SeedImage]) -> CapturePayload {
         folders: Vec::new(),
         note: String::new(),
         site_icon: None,
+        refresh: false,
     }
 }
 
@@ -934,6 +935,8 @@ fn seed_all(lib: &Fullfold, root: &Path, ffmpeg: Option<&Path>) -> Result<DevSee
                     captured_at: Some("2026-12-09T10:00:00Z".to_string()),
                     duration_ms: Some(10_000),
                     expected_bytes: Some(mp4.len() as u64),
+                    tags: Vec::new(),
+                    folders: Vec::new(),
                 };
                 match lib.save_video_clipping(&request) {
                     Ok(outcome) => {
@@ -1020,6 +1023,7 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
         folders: Vec::new(),
         note: String::new(),
         site_icon: site_icon(),
+        refresh: false,
     }
 }
 

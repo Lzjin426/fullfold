@@ -448,6 +448,24 @@ impl Index {
             .optional()?)
     }
 
+    /// 文章强制重抓：按来源 URL 找同站文章（不看正文 hash）；回收站条目最后考虑，
+    /// 由刷新逻辑给出「先恢复再重抓」的明确提示。
+    pub(crate) fn find_article_by_source_url(&self, source_url_norm: &str) -> Result<Option<ItemId>> {
+        if source_url_norm.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM items
+                 WHERE kind='article' AND source_url_norm=?1
+                 ORDER BY deleted_at IS NOT NULL, added_at DESC LIMIT 1",
+                params![source_url_norm],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// 按规范化来源 URL 查找未进回收站的条目（供浏览器扩展去重提示）。
     pub(crate) fn find_by_source_url(&self, source_url_norm: &str) -> Result<Option<ItemId>> {
         if source_url_norm.is_empty() {

@@ -593,6 +593,7 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
     // 单篇 1MB 文章：走与本地桥完全相同的 save_capture 入库管线。
     let markdown = big_markdown(1000 * 1024, 900_001);
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://bench.example.com/clip/ingest-1mb".into(),

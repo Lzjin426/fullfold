@@ -40,6 +40,7 @@ fn to_base64(bytes: &[u8]) -> String {
 
 fn capture(backend: &Fullfold, url: &str, color: [u8; 4], exif: Option<Exif>) -> String {
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Images,
         source: CaptureSource {
             url: "https://unsplash.com/photos/snow-capped-mountains-Bkci_8qcdvQ".to_string(),

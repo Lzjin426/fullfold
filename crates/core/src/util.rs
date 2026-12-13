@@ -99,6 +99,19 @@ pub fn staging_dir(root: &Path) -> PathBuf {
 /// 旧版本使用的暂存目录名；打开库时清理掉。
 pub(crate) const LEGACY_TMP_DIR: &str = "tmp";
 
+/// 创建已配置平台默认标志的子进程命令：Windows 下自动 `CREATE_NO_WINDOW`，
+/// 后台调用 yt-dlp / ffmpeg / tar 时不会弹出控制台黑窗。
+pub(crate) fn child_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 /// 把整个目录从 `src` 移到 `dst`（`dst` 必须不存在）。
 ///
 /// 优先 `rename`；在云同步目录（iCloud / Dropbox / OneDrive 等 File Provider）或跨卷时

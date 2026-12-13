@@ -18,6 +18,15 @@ pub struct Settings {
     pub library: Option<PathBuf>,
     /// 实际读取的设置文件路径。
     pub config_path: Option<PathBuf>,
+    /// 完整解析结果；CLI 只关心其中少数字段，保留全量避免重复实现迁移规则。
+    pub app: fullfold_core::config::settings::AppSettings,
+}
+
+impl Settings {
+    /// 代理设置交给核心唯一真相源解析（与桌面端共用同一套迁移与归一化）。
+    pub fn proxy_config(&self) -> fullfold_core::net::ProxyConfig {
+        self.app.proxy_config()
+    }
 }
 
 /// 读取设置；`override_path` 优先于环境变量，再回退平台默认位置。
@@ -27,11 +36,12 @@ pub fn load(override_path: Option<&Path>) -> Settings {
         return Settings::default();
     };
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let (cli_enabled, library) = parse(&text);
+    let app = fullfold_core::config::settings::parse_settings_json(&text);
     Settings {
-        cli_enabled,
-        library,
+        cli_enabled: app.cli_enabled,
+        library: app.last.clone().map(PathBuf::from),
         config_path: Some(path),
+        app,
     }
 }
 

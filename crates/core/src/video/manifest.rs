@@ -2,8 +2,13 @@
 //!
 //! 版本、下载地址与 SHA-256 全部内嵌在程序里，升级引擎 = 改这里的常量。
 //! 下载体积是「显式同意」的依据：安装前先展示体积与许可，用户确认后才发起下载。
+//! 每个产物同时登记国内镜像前缀（`ghfast.top` / `gh-proxy.com`），官方源失败时
+//! 自动回退；无论从哪个源下载，最终都强校验硬编码 SHA-256，镜像无法投毒。
 
 use super::extras::EngineTool;
+
+/// 国内 GitHub 加速镜像前缀：拼在原始下载地址前面即可用。
+pub const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
 
 /// 一个可下载的引擎产物。
 #[derive(Debug, Clone, Copy)]
@@ -12,7 +17,7 @@ pub struct EngineArtifact {
     pub tool: EngineTool,
     /// 版本标签（同时用作安装子目录名）。
     pub version: &'static str,
-    /// 下载地址。
+    /// 官方下载地址。
     pub url: &'static str,
     /// 下载产物的 SHA-256（小写十六进制）。
     pub sha256: &'static str,
@@ -35,6 +40,15 @@ impl EngineArtifact {
     /// 是否为压缩包（需要解压条目）。
     pub const fn is_archive(&self) -> bool {
         self.archive_entry.is_some()
+    }
+
+    /// 依次尝试的下载地址：官方源在前，随后是镜像前缀拼接出的加速源。
+    pub fn download_sources(&self) -> Vec<String> {
+        let mut sources = vec![self.url.to_string()];
+        for prefix in MIRROR_PREFIXES {
+            sources.push(format!("{prefix}{}", self.url));
+        }
+        sources
     }
 }
 
@@ -85,7 +99,9 @@ const MACOS_ARM64_ARTIFACTS: &[EngineArtifact] = &[
         version: "2026.12.06",
         url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos",
         sha256: "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417",
-        size: 0,
+        // 官方清单未公开该资产字节数：给一个合理估计用于安装前体积提示；
+        // 校验以 SHA-256 为准，体积只做展示，不会因估计偏差拒绝正确文件。
+        size: 26_000_000,
         filename: "yt-dlp",
         archive_entry: None,
         license: "Unlicense",
@@ -171,5 +187,27 @@ mod tests {
         assert!(!ff.is_archive(), "mac ffmpeg 是单文件二进制，无需解压");
         assert!(ff.license.contains("GPL"));
         assert_eq!(ff.version, "6.1.1");
+        assert!(
+            yt.size > 0,
+            "mac yt-dlp 未记录体积，安装前的显式同意信息会缺失"
+        );
+    }
+
+    /// 回归：官方源在国内常被卡住；清单必须给出官方 + 国内镜像的完整回退链。
+    #[test]
+    fn download_sources_put_official_first_and_mirrors_after() {
+        for artifact in ARTIFACTS {
+            let sources = artifact.download_sources();
+            assert_eq!(sources[0], artifact.url, "官方源必须排第一");
+            assert!(sources.len() >= 3, "至少官方 + 两个镜像：{sources:?}");
+            for prefix in MIRROR_PREFIXES {
+                assert!(
+                    sources
+                        .iter()
+                        .any(|source| source == &format!("{prefix}{}", artifact.url)),
+                    "缺少镜像源 {prefix}：{sources:?}"
+                );
+            }
+        }
     }
 }

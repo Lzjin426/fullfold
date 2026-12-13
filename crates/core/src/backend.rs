@@ -221,7 +221,7 @@ impl Fullfold {
     }
 
     /// 过滤并去重捕获载荷里的目标文件夹 ID，忽略不存在的 ID 防止破坏捕获流程。
-    fn valid_capture_folders(&self, folders: &[FolderId]) -> Result<Vec<FolderId>> {
+    pub(crate) fn valid_capture_folders(&self, folders: &[FolderId]) -> Result<Vec<FolderId>> {
         if folders.is_empty() {
             return Ok(Vec::new());
         }
@@ -606,14 +606,17 @@ impl Backend for Fullfold {
             if article.html.len() > capture::MAX_HTML_BYTES {
                 return Err(CoreError::Unsupported("文章 HTML 超过 16MB".to_string()));
             }
-            // 先查重，命中则零下载直接返回。
+            // 先查重：命中则零下载直接返回；但如果用户选择「强制重抓」，继续走
+            // 补图/换快照流程（重复说明正文没变，只是补上次没抓到的资源）。
             let source_url_norm = article::normalize_url(Some(payload.source.url.trim()));
             let markdown_sha = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
-            if self
+            let duplicate = self
                 .db()?
-                .find_article_duplicate(&source_url_norm, &markdown_sha)?
-                .is_some()
+                .find_article_duplicate(&source_url_norm, &markdown_sha)?;
+            if let Some(existing) = duplicate
+                && !payload.refresh
             {
+                self.apply_duplicate_article_meta(&existing, payload)?;
                 let title = {
                     let from_source = payload.source.title.trim();
                     if from_source.is_empty() {
@@ -632,6 +635,7 @@ impl Backend for Fullfold {
                 });
                 return Ok(CaptureReport {
                     duplicates: 1,
+                    items: vec![existing],
                     ..Default::default()
                 });
             }
@@ -1227,6 +1231,15 @@ impl Backend for Fullfold {
     fn original_path(&self, id: &ItemId) -> Result<PathBuf> {
         let located = self.locate(id)?;
         let item = read_item_json(&located.dir)?;
+        // 视频条目优先返回已下载的视频文件（「用系统播放器打开」的入口）。
+        if item.kind == ItemKind::Video
+            && let Some(relative) = &item.video_file
+        {
+            let path = located.dir.join(relative);
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
         if let Some(path) = source_image(&located.dir) {
             return Ok(path);
         }
@@ -1660,6 +1673,256 @@ impl Fullfold {
         Ok(id)
     }
 
+    /// 命中重复时把本次剪藏的标签/文件夹/备注并进已有文章（不白抓一遍全扔掉）。
+    fn apply_duplicate_article_meta(&self, id: &ItemId, payload: &CapturePayload) -> Result<()> {
+        let tags = normalize_tags(&payload.tags);
+        let folders = self.valid_capture_folders(&payload.folders)?;
+        let note = payload.note.trim();
+        if tags.is_empty() && folders.is_empty() && note.is_empty() {
+            return Ok(());
+        }
+        let located = self.locate(id)?;
+        if located.trashed {
+            return Ok(());
+        }
+        let mut item = read_item_json(&located.dir)?;
+        let mut changed = false;
+        for tag in tags {
+            if !item.tags.contains(&tag) {
+                item.tags.push(tag);
+                changed = true;
+            }
+        }
+        for folder in folders {
+            if !item.folders.contains(&folder) {
+                item.folders.push(folder);
+                changed = true;
+            }
+        }
+        if !note.is_empty() && item.note.trim().is_empty() {
+            item.note = note.to_string();
+            changed = true;
+        }
+        if item.status == ItemStatus::Inbox && !item.folders.is_empty() {
+            item.status = ItemStatus::Filed;
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, false)?;
+        self.finish_mutation(was_dirty)?;
+        Ok(())
+    }
+
+    /// 「强制重抓」：正文相同（重复）时只补上次没抓到的图片/快照与分类标签，
+    /// 原地更新已有条目，保住条目 ID、划词高亮与 Quiet 关联。
+    fn refresh_duplicate_article(
+        &self,
+        existing: &ItemId,
+        payload: &CapturePayload,
+        resolved: &HashMap<String, DownloadResult>,
+        progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<CaptureReport> {
+        let article = payload
+            .article
+            .as_ref()
+            .ok_or_else(|| CoreError::Unsupported("文章捕获缺少 article".to_string()))?;
+        let located = self.locate(existing)?;
+        if located.trashed {
+            return Err(CoreError::Unsupported(
+                "文章在回收站，先恢复再强制重抓".to_string(),
+            ));
+        }
+        let mut item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(format!("条目 {existing} 不是文章")));
+        }
+        let source_url = payload.source.url.trim();
+        let files = located.dir.join("files");
+        fs::create_dir_all(&files)?;
+        let mut report = CaptureReport::default();
+        let mut mapping: HashMap<String, String> = HashMap::new();
+        let mut cover: Option<(String, u32, u32, Vec<String>)> = None;
+        let mut inline_images: Vec<crate::model::ItemInlineImage> = Vec::new();
+        let mut inline_data_count = 0usize;
+        let mut dropped_images: HashSet<String> = HashSet::new();
+        for (idx, image) in payload.images.iter().enumerate() {
+            let key = capture_image_key(idx, image);
+            let outcome = resolved
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| Err("missing_image".to_string()));
+            match outcome {
+                Ok(downloaded) => {
+                    if downloaded.fully_transparent {
+                        add_capture_dropped_url(&mut dropped_images, source_url, &image.url);
+                        continue;
+                    }
+                    if image.url.trim().starts_with("data:") {
+                        let too_big = downloaded.bytes.len() > capture::MAX_INLINE_DATA_IMAGE_BYTES;
+                        let too_many = inline_data_count >= capture::MAX_INLINE_DATA_IMAGES;
+                        if too_big || too_many {
+                            let reason = if too_big {
+                                "内联图片超过 2MB 上限，已跳过".to_string()
+                            } else {
+                                format!(
+                                    "内联图片超过单页 {} 张上限，已跳过",
+                                    capture::MAX_INLINE_DATA_IMAGES
+                                )
+                            };
+                            report
+                                .failed
+                                .push(("data:image;(inline)".to_string(), reason));
+                            continue;
+                        }
+                        inline_data_count += 1;
+                    }
+                    let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
+                    let (relative, display_w, display_h, payload_bytes) = match &downloaded.render {
+                        Some(render) => {
+                            let original_rel = if is_cover {
+                                format!("files/cover.{}", downloaded.ext)
+                            } else {
+                                format!("files/inline/{}.{}", &downloaded.sha256[..8], downloaded.ext)
+                            };
+                            let original_path = located.dir.join(&original_rel);
+                            if !original_path.is_file() {
+                                atomic_write(&original_path, &downloaded.bytes)?;
+                            }
+                            let rel = if is_cover {
+                                "files/cover.png".to_string()
+                            } else {
+                                format!("files/inline/{}.png", &downloaded.sha256[..8])
+                            };
+                            (rel, render.width, render.height, render.png.as_slice())
+                        }
+                        None => {
+                            let rel = if is_cover {
+                                format!("files/cover.{}", downloaded.ext)
+                            } else {
+                                format!("files/inline/{}.{}", &downloaded.sha256[..8], downloaded.ext)
+                            };
+                            (rel, downloaded.width, downloaded.height, downloaded.bytes.as_slice())
+                        }
+                    };
+                    let path = located.dir.join(&relative);
+                    if !path.is_file() {
+                        atomic_write(&path, payload_bytes)?;
+                    }
+                    add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
+                    if relative.starts_with("files/inline/")
+                        && !inline_images.iter().any(|saved| saved.path == relative)
+                    {
+                        inline_images.push(crate::model::ItemInlineImage {
+                            path: relative.clone(),
+                            width: display_w,
+                            height: display_h,
+                        });
+                    }
+                    if relative.starts_with("files/cover.") && cover.is_none() {
+                        cover = Some((relative, display_w, display_h, downloaded.palette.clone()));
+                    }
+                }
+                Err(reason) => report.failed.push((image.url.clone(), reason)),
+            }
+        }
+        capture::drop_snapshot_only_failures(&payload.images, &mut report.failed);
+
+        let rewritten = article::rewrite_markdown_urls(&article.markdown, &mapping);
+        let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
+        atomic_write(&files.join("content.md"), rewritten.as_bytes())?;
+        if !article.html.trim().is_empty() {
+            let raw = article.html.clone();
+            let snapshot = if crate::snapshot::is_full_document(&raw) {
+                crate::snapshot::sanitize(&raw, source_url, &mapping)
+            } else {
+                article::sanitize_html(&raw, source_url, &mapping)
+            };
+            atomic_write(&files.join("snapshot.html"), snapshot.as_bytes())?;
+        }
+        if let Some(bytes) = payload
+            .site_icon
+            .as_deref()
+            .and_then(capture::decode_site_icon)
+        {
+            let path = files.join("site-icon.png");
+            if atomic_write(&path, &bytes).is_ok() {
+                item.site_icon = Some("files/site-icon.png".to_string());
+            }
+        }
+
+        for tag in normalize_tags(&payload.tags) {
+            if !item.tags.contains(&tag) {
+                item.tags.push(tag);
+            }
+        }
+        for folder in self.valid_capture_folders(&payload.folders)? {
+            if !item.folders.contains(&folder) {
+                item.folders.push(folder);
+            }
+        }
+        let note = payload.note.trim();
+        if !note.is_empty() && item.note.trim().is_empty() {
+            item.note = note.to_string();
+        }
+        if item.status == ItemStatus::Inbox && !item.folders.is_empty() {
+            item.status = ItemStatus::Filed;
+        }
+        item.bytes = rewritten.len() as u64;
+        item.inline_images = inline_images;
+        if let Some((relative, width, height, palette)) = cover {
+            item.cover = Some(relative);
+            item.width = width;
+            item.height = height;
+            item.palette = palette;
+        }
+        item.failed_images = report
+            .failed
+            .iter()
+            .map(|(url, _)| url.clone())
+            .filter(|url| !url.starts_with("data:"))
+            .collect();
+        item.failed_images_dismissed = false;
+        if let Some(excerpt) = clean_option(payload.source.excerpt.as_deref()) {
+            item.excerpt = Some(excerpt);
+        }
+        item.reading_min = if article.reading_min > 0 {
+            article.reading_min
+        } else {
+            estimate_reading_min(&article::plain_text(&rewritten))
+        };
+        if !payload.source.title.trim().is_empty() {
+            item.title = payload.source.title.trim().to_string();
+        }
+        if let Some(author) = clean_option(payload.source.author.as_deref()) {
+            item.author = Some(author);
+        }
+        if let Some(published) = clean_option(payload.source.published_at.as_deref()) {
+            item.published_at = Some(published);
+        }
+        // 调用方 save_capture 已持有写锁：这里不能再取一次（同进程互斥锁会死锁）。
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, false)?;
+        self.finish_mutation(was_dirty)?;
+        progress(ImportProgress {
+            done: 1,
+            total: 1,
+            current: item.title.clone(),
+            duplicates: 1,
+            failed: report.failed.len(),
+        });
+        Ok(CaptureReport {
+            duplicates: 1,
+            items: vec![existing.clone()],
+            ..report
+        })
+    }
+
     fn capture_article(
         &self,
         payload: &CapturePayload,
@@ -1684,11 +1947,18 @@ impl Fullfold {
             }
         };
 
-        if self
+        let mut duplicate = self
             .db()?
-            .find_article_duplicate(&source_url_norm, &markdown_sha)?
-            .is_some()
-        {
+            .find_article_duplicate(&source_url_norm, &markdown_sha)?;
+        // 强制重抓按来源 URL 兜底：页面内容变了也要原地覆盖已有文章，而不是新建条目。
+        if duplicate.is_none() && payload.refresh {
+            duplicate = self.db()?.find_article_by_source_url(&source_url_norm)?;
+        }
+        if let Some(existing) = duplicate {
+            if payload.refresh {
+                return self.refresh_duplicate_article(&existing, payload, resolved, progress);
+            }
+            self.apply_duplicate_article_meta(&existing, payload)?;
             progress(ImportProgress {
                 done: 1,
                 total: 1,
@@ -1698,6 +1968,7 @@ impl Fullfold {
             });
             return Ok(CaptureReport {
                 duplicates: 1,
+                items: vec![existing],
                 ..Default::default()
             });
         }

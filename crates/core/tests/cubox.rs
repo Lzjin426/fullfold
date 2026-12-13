@@ -62,6 +62,7 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
     );
     let inline_b64 = to_base64(&png_bytes([40, 200, 90, 255]));
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: "https://x.com/leyang/status/123456".to_string(),
@@ -112,6 +113,7 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
     let img_report = backend
         .save_capture(
             &CapturePayload {
+                refresh: false,
                 kind: CaptureKind::Images,
                 source: CaptureSource {
                     url: "https://x.com/leyang/status/999".to_string(),

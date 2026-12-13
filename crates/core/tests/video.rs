@@ -59,6 +59,8 @@ fn sample_request(page_url: &str) -> VideoClippingRequest {
         captured_at: None,
         duration_ms: Some(12_500),
         expected_bytes: Some(1_000_000),
+        tags: Vec::new(),
+        folders: Vec::new(),
     }
 }
 
@@ -262,8 +264,9 @@ fn main() {
         vec![7u8; 65536]
     };
     std::fs::write(&path, data).unwrap();
-    println!("download:32768 NA");
-    println!("download:65536 65536");
+    // 模拟 yt-dlp 应用 --progress-template 后的真实输出：类型前缀被吞、哨兵保留。
+    println!("FULLFOLD_PROG 32768 NA NA");
+    println!("FULLFOLD_PROG 65536 65536 65536");
 }
 "#;
 
@@ -565,6 +568,8 @@ fn bridge_video_json_contract_parses_and_roundtrips() {
         captured_at: None,
         duration_ms: None,
         expected_bytes: None,
+        tags: Vec::new(),
+        folders: Vec::new(),
     })
     .unwrap();
     assert!(text.contains("\"page_url\""));

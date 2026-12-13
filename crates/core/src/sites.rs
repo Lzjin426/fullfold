@@ -3,8 +3,11 @@
 //! 零平台/UI 依赖，原生桌面端、CLI、本地桥与 `wasm32` 网页演示共用本模块，
 //! 杜绝各 crate 重复维护域名表造成漂移。
 
-/// 当前唯一支持一次性登录态转交的视频平台标识。
-pub const VIDEO_SESSION_PLATFORM: &str = "xiaohongshu";
+/// 需要（或强烈建议）一次性登录态的平台：这些站点下载前通常要求登录会话。
+///
+/// 桌面端按此表决定要不要向扩展索要一次性 Cookie；桥侧会话端点也只接受
+/// 表中的平台，避免通道被当成通用 Cookie 转发器。
+pub const VIDEO_SESSION_PLATFORMS: &[&str] = &["x", "weibo", "xiaohongshu", "bilibili"];
 
 /// 微信图床/头像精确白名单：只认明确子域，`evil-mmbiz.qpic.cn` 之类冒名域名不借公众号 Referer。
 const WECHAT_IMAGE_HOSTS: &[&str] = &[
@@ -76,7 +79,8 @@ pub fn display_site_name(url: Option<&str>) -> Option<String> {
     Some(brand.to_string())
 }
 
-/// 按 URL 推断支持的视频平台标识（`x` / `weibo` / `xiaohongshu`）；未命中返回 `None`。
+/// 按 URL 推断支持的视频平台标识（`x` / `weibo` / `xiaohongshu` / `bilibili`）；
+/// 未命中返回 `None`。
 pub fn detect_video_platform(url: &str) -> Option<&'static str> {
     let host = extract_http_host(url)?;
     if host_matches(&host, "x.com") || host_matches(&host, "twitter.com") || host == "t.co" {
@@ -85,6 +89,8 @@ pub fn detect_video_platform(url: &str) -> Option<&'static str> {
         Some("weibo")
     } else if host_matches(&host, "xiaohongshu.com") || host_matches(&host, "xhslink.com") {
         Some("xiaohongshu")
+    } else if host_matches(&host, "bilibili.com") || host_matches(&host, "b23.tv") {
+        Some("bilibili")
     } else {
         None
     }
@@ -99,6 +105,8 @@ pub fn normalize_video_extractor(extractor: &str) -> String {
         "weibo".to_string()
     } else if lower.contains("xiaohongshu") || lower.contains("redbook") {
         "xiaohongshu".to_string()
+    } else if lower.contains("bilibili") || lower.contains("bili") {
+        "bilibili".to_string()
     } else {
         lower
     }
@@ -117,7 +125,7 @@ pub fn video_platform_display_name(platform: &str) -> Option<&'static str> {
 
 /// 该视频平台下载时是否允许走一次性登录态转交通道。
 pub fn video_platform_needs_session(platform: &str) -> bool {
-    platform == VIDEO_SESSION_PLATFORM
+    VIDEO_SESSION_PLATFORMS.contains(&platform.trim().to_ascii_lowercase().as_str())
 }
 
 /// 根据图床主机名返回防盗链兜底 Referer；不需要固定 Referer 时返回 `None`。
@@ -193,8 +201,31 @@ mod tests {
         assert_eq!(detect_video_platform("https://t.co/abc"), Some("x"));
         assert_eq!(detect_video_platform("https://m.weibo.cn/detail/1"), Some("weibo"));
         assert_eq!(detect_video_platform("https://xhslink.com/a/b"), Some("xiaohongshu"));
+        assert_eq!(detect_video_platform("https://www.bilibili.com/video/BV1xx"), Some("bilibili"));
+        assert_eq!(detect_video_platform("https://b23.tv/abc"), Some("bilibili"));
         assert_eq!(detect_video_platform("https://eviltwitter.com/x"), None);
+        assert_eq!(detect_video_platform("https://evilbilibili.com/video"), None);
         assert_eq!(detect_video_platform("ftp://x.com/u"), None);
+    }
+
+    #[test]
+    fn video_sessions_cover_all_supported_platforms() {
+        for platform in ["x", "weibo", "xiaohongshu", "bilibili"] {
+            assert!(
+                video_platform_needs_session(platform),
+                "{platform} 应允许一次性登录态转交"
+            );
+            assert!(video_platform_display_name(platform).is_some());
+        }
+        assert!(video_platform_needs_session(" Xiaohongshu "));
+        assert!(!video_platform_needs_session("generic"));
+        assert!(!video_platform_needs_session("tiktok"));
+        // 提取器名称归一：XxxBilibili → bilibili，大小写不敏感。
+        assert_eq!(normalize_video_extractor("Bilibili"), "bilibili");
+        assert_eq!(normalize_video_extractor("BiliBiliBangumi"), "bilibili");
+        assert_eq!(normalize_video_extractor("Twitter"), "x");
+        assert_eq!(normalize_video_extractor("Weibo"), "weibo");
+        assert_eq!(normalize_video_extractor("XiaoHongShu"), "xiaohongshu");
     }
 
     #[test]

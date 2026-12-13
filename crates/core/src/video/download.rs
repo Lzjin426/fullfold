@@ -7,7 +7,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -19,6 +19,14 @@ use super::{VideoError, VideoToolset};
 /// 首选 H.264 + AAC 的分流格式；没有符合项时退回任意 mp4 / 最佳流，由下载后
 /// 的编码校验 + 转码兜底。
 pub(crate) const FORMAT_SELECTOR: &str = "bv*[vcodec^=avc1][ext=mp4]+ba[acodec^=mp4a][ext=m4a]/b[vcodec^=avc1][acodec^=mp4a]/bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b";
+
+/// 进度行的显式哨兵前缀。`download:` 在 `--progress-template` 里是**类型前缀**，
+/// 会被 yt-dlp 吞掉不输出；旧实现用 `strip_prefix("download:")` 永远匹配不到，
+/// 导致进度恒为 `0 B`。现在前缀写进模板正文，解析侧按哨兵定位。
+pub(crate) const PROGRESS_MARKER: &str = "FULLFOLD_PROG";
+
+/// yt-dlp 进度模板：`downloaded guestimate total` 三个数字（不可用时输出 `NA`）。
+pub(crate) const PROGRESS_TEMPLATE: &str = "download:FULLFOLD_PROG %(progress.downloaded_bytes)s %(progress.total_bytes_estimate)s %(progress.total_bytes)s";
 
 /// 下载失败重试策略：总计 `attempts` 次尝试，第 n 次失败后按 `backoff[n-1]` 等待。
 #[derive(Debug, Clone)]
@@ -169,7 +177,7 @@ fn run_ytdlp(
     on_progress: &mut dyn FnMut(VideoDownloadEvent),
 ) -> Result<PathBuf, VideoError> {
     let output_template = workdir.join("dl.%(ext)s");
-    let mut command = Command::new(&tools.yt_dlp);
+    let mut command = crate::util::child_command(&tools.yt_dlp);
     command.args([
         "--no-playlist",
         "--newline",
@@ -181,12 +189,15 @@ fn run_ytdlp(
         "--fragment-retries",
         "0",
         "--progress-template",
-        "download:%(progress.downloaded_bytes)s %(progress.total_bytes_estimate)s",
+        PROGRESS_TEMPLATE,
         "-f",
         FORMAT_SELECTOR,
         "--merge-output-format",
         "mp4",
     ]);
+    if let Some(proxy) = crate::net::ytdlp_proxy() {
+        command.args(["--proxy", &proxy]);
+    }
     if let Some(dir) = tools.ffmpeg.parent() {
         command.arg("--ffmpeg-location").arg(dir);
     }
@@ -231,13 +242,8 @@ fn run_ytdlp(
                 break;
             }
             let Ok(line) = line else { break };
-            if let Some(rest) = line.trim().strip_prefix("download:") {
-                let mut parts = rest.split_whitespace();
-                let downloaded = parts.next().and_then(|v| v.parse::<u64>().ok());
-                let total = parts.next().and_then(|v| v.parse::<u64>().ok());
-                if let Some(downloaded) = downloaded {
-                    on_progress(VideoDownloadEvent::Progress { downloaded, total });
-                }
+            if let Some((downloaded, total)) = parse_progress_line(&line) {
+                on_progress(VideoDownloadEvent::Progress { downloaded, total });
             }
         }
     }
@@ -254,6 +260,22 @@ fn run_ytdlp(
         return Err(classify_stderr(&stderr));
     }
     find_downloaded(workdir)
+}
+
+/// 解析一行 yt-dlp 进度输出。
+///
+/// 新模板形如 `FULLFOLD_PROG 123456 789000 NA`（估计总量 / 精确总量）；
+/// `NA` 表示该字段当前不可用。没有哨兵的行（`[download] 42.3% ...` 等旧格式）
+/// 一律忽略——回归：旧代码把 `download:` 当行首前缀嗅探，进度永远是 0。
+pub(crate) fn parse_progress_line(line: &str) -> Option<(u64, Option<u64>)> {
+    let rest = line.split(PROGRESS_MARKER).nth(1)?.trim();
+    let mut parts = rest.split_whitespace();
+    let downloaded = parts.next().and_then(|value| value.parse::<u64>().ok())?;
+    let total = parts
+        .next()
+        .and_then(|value| value.parse::<u64>().ok())
+        .or_else(|| parts.next().and_then(|value| value.parse::<u64>().ok()));
+    Some((downloaded, total))
 }
 
 /// 在工作区里找 yt-dlp 的最终产物（忽略 `.part` / `.ytdl` 中间文件）。
@@ -378,7 +400,7 @@ fn run_ffmpeg(
     extra: &[&str],
     label: &str,
 ) -> Result<(), VideoError> {
-    let output_proc = Command::new(&tools.ffmpeg)
+    let output_proc = crate::util::child_command(&tools.ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(input)
         .args(extra)
@@ -404,7 +426,7 @@ fn run_ffmpeg(
 /// 探测媒体编码：ffprobe 存在就用 JSON；不存在时降级到 `ffmpeg -i` 解析 stderr。
 fn probe_media(tools: &VideoToolset, file: &Path) -> Result<MediaCaps, VideoError> {
     if let Some(ffprobe) = ffprobe_beside(&tools.ffmpeg) {
-        let output = Command::new(&ffprobe)
+        let output = crate::util::child_command(&ffprobe)
             .args([
                 "-v",
                 "error",
@@ -425,7 +447,7 @@ fn probe_media(tools: &VideoToolset, file: &Path) -> Result<MediaCaps, VideoErro
             ))
         });
     }
-    let output = Command::new(&tools.ffmpeg)
+    let output = crate::util::child_command(&tools.ffmpeg)
         .args(["-hide_banner", "-i"])
         .arg(file)
         .stdin(Stdio::null())
@@ -550,6 +572,40 @@ mod tests {
         assert!(FORMAT_SELECTOR.contains("[acodec^=mp4a]"));
         // 兜底必须保留，否则无 AVC 源会直接失败而不是走转码修正。
         assert!(FORMAT_SELECTOR.ends_with("/bv*+ba/b"));
+    }
+
+    #[test]
+    fn progress_template_carries_a_matchable_marker() {
+        // 回归：旧模板 `download:%(…` 的 `download:` 是类型前缀，会被 yt-dlp 吞掉，
+        // 解析端 strip_prefix("download:") 永远失败 → 进度恒为 0 B。
+        assert!(PROGRESS_TEMPLATE.starts_with("download:FULLFOLD_PROG "));
+        assert!(PROGRESS_TEMPLATE.contains("%(progress.downloaded_bytes)s"));
+        assert!(PROGRESS_TEMPLATE.contains("%(progress.total_bytes_estimate)s"));
+        assert!(PROGRESS_TEMPLATE.contains("%(progress.total_bytes)s"));
+    }
+
+    #[test]
+    fn progress_parser_ignores_old_format_and_reads_new_marker() {
+        // 旧实现只看行首 `download:`：真实输出没有它，必须被判红。
+        assert_eq!(parse_progress_line("1234 5678 NA"), None);
+        assert_eq!(parse_progress_line("[download]  42.3% of 10MiB"), None);
+
+        // 新模板：估计总量缺失时用精确总量兜底。
+        assert_eq!(
+            parse_progress_line("FULLFOLD_PROG 1234 5678 NA"),
+            Some((1234, Some(5678)))
+        );
+        assert_eq!(
+            parse_progress_line("FULLFOLD_PROG 1234 NA 4321"),
+            Some((1234, Some(4321)))
+        );
+        assert_eq!(
+            parse_progress_line("FULLFOLD_PROG 1234 NA NA"),
+            Some((1234, None))
+        );
+        // 已下载字节是 `NA`（尚未开始）时不给 UI 喂坏数据。
+        assert_eq!(parse_progress_line("FULLFOLD_PROG NA NA NA"), None);
+        assert_eq!(parse_progress_line(""), None);
     }
 
     #[test]

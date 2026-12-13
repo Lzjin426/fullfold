@@ -10,8 +10,9 @@ mod probe;
 
 pub use download::{VideoDownloadEvent, VideoPhase};
 pub use extras::{
-    engine_preview, ensure_engine, is_installed, EngineInstallEvent, EngineInstallOptions,
-    EnginePreview, EngineTool,
+    engine_preview, ensure_engine, ensure_engine_with_cancel, install_from_file, installed_engine,
+    installed_path, is_installed, EngineInstallEvent, EngineInstallOptions, EnginePreview,
+    EngineTool, InstalledKind,
 };
 pub use manifest::EngineArtifact;
 pub use probe::{probe_url, VideoProbe};
@@ -57,6 +58,12 @@ pub struct VideoClippingRequest {
     /// 站点元数据给出的预计文件体积（字节）；桥载荷与拿不到时为空。
     #[serde(default)]
     pub expected_bytes: Option<u64>,
+    /// 剪藏时顺手打上的标签。
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// 剪藏时顺手归入的文件夹 ID。
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 /// 秒存结果。
@@ -94,6 +101,8 @@ pub struct VideoDownloadOptions {
     /// 一次性 Cookie 请求头（如 `name=value; name2=value2`）。
     /// 只在本次进程内传给 yt-dlp，绝不落盘。
     pub cookie_header: Option<String>,
+    /// 强制重新下载：已存在播放文件时也重新抓取（「重新下载视频」菜单）。
+    pub force: bool,
 }
 
 /// 下载完成摘要。
@@ -166,7 +175,11 @@ impl Fullfold {
             return Err(VideoError::Unsupported("缺少合法的视频链接".to_string()));
         }
         let source_url_norm = article::normalize_url(Some(page_url));
+        let tags = crate::util::normalize_tags(request.tags.iter().map(String::as_str));
+        let folders = self.valid_capture_folders(&request.folders)?;
         if let Some(existing) = self.db()?.find_video_duplicate(&source_url_norm)? {
+            // 重复秒存不白存：把这次的标签/文件夹并进已有条目。
+            self.merge_video_meta(&existing, &tags, &folders)?;
             return Ok(VideoIntakeOutcome {
                 id: existing,
                 duplicate: true,
@@ -225,11 +238,15 @@ impl Fullfold {
             id: id.clone(),
             title,
             note: String::new(),
-            tags: Vec::new(),
-            folders: Vec::new(),
+            tags: tags.clone(),
+            folders: folders.clone(),
             favorite: false,
             kind: crate::api::ItemKind::Video,
-            status: crate::api::ItemStatus::Inbox,
+            status: if folders.is_empty() {
+                crate::api::ItemStatus::Inbox
+            } else {
+                crate::api::ItemStatus::Filed
+            },
             added_at: ms_to_rfc3339(added_at),
             original_filename: "video.mp4".to_string(),
             ext: "mp4".to_string(),
@@ -305,6 +322,45 @@ impl Fullfold {
         })
     }
 
+    /// 重复秒存时把新标签/文件夹并进已有视频条目（不白存一次剪藏）。
+    fn merge_video_meta(
+        &self,
+        id: &ItemId,
+        tags: &[String],
+        folders: &[crate::api::FolderId],
+    ) -> crate::api::Result<()> {
+        if tags.is_empty() && folders.is_empty() {
+            return Ok(());
+        }
+        let located = self.locate(id)?;
+        let mut item = read_item_json(&located.dir)?;
+        let mut changed = false;
+        for tag in tags {
+            if !item.tags.iter().any(|existing| existing == tag) {
+                item.tags.push(tag.clone());
+                changed = true;
+            }
+        }
+        for folder in folders {
+            if !item.folders.contains(folder) {
+                item.folders.push(folder.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        if item.status == crate::api::ItemStatus::Inbox && !item.folders.is_empty() {
+            item.status = crate::api::ItemStatus::Filed;
+        }
+        let _guard = self.write_guard()?;
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, located.trashed)?;
+        self.finish_mutation(was_dirty)?;
+        Ok(())
+    }
+
     /// 读取视频条目的可播放状态。
     pub(crate) fn video_state_of(&self, id: &ItemId) -> crate::api::Result<VideoState> {
         let located = self.locate(id)?;
@@ -356,7 +412,9 @@ impl Fullfold {
                 tools.ffmpeg.display()
             )));
         }
-        if let Some(relative) = &item.video_file {
+        if !options.force
+            && let Some(relative) = &item.video_file
+        {
             let path = located.dir.join(relative);
             if path.is_file() {
                 return Ok(VideoDownloadSummary {

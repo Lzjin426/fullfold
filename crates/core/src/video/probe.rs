@@ -2,8 +2,6 @@
 //!
 //! 探测输出同时承担「下载前校验」职责：直播、登录/会员、地区限制与 DRM 都在这里拒绝。
 
-use std::process::Command;
-
 use serde_json::Value;
 
 use super::{VideoError, VideoToolset};
@@ -43,8 +41,11 @@ pub fn probe_url(
             tools.yt_dlp.display()
         )));
     }
-    let mut command = Command::new(&tools.yt_dlp);
+    let mut command = crate::util::child_command(&tools.yt_dlp);
     command.args(["-J", "--no-playlist", "--no-warnings"]);
+    if let Some(proxy) = crate::net::ytdlp_proxy() {
+        command.args(["--proxy", &proxy]);
+    }
     if let Some(cookie) = cookie_header.map(str::trim).filter(|value| !value.is_empty()) {
         command.args(["--add-header", &format!("Cookie: {cookie}")]);
     }

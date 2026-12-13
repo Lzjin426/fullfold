@@ -88,6 +88,10 @@ pub struct AppSettings {
     pub last_seen_version: Option<String>,
     /// 已提示过的旧插件批次签名。
     pub extension_prompted: Option<String>,
+    /// 网络代理模式：`system`（默认跟随系统）/ `manual` / `direct`。
+    pub proxy_mode: String,
+    /// 手动代理地址（如 `http://127.0.0.1:7890`）；`manual` 模式使用。
+    pub proxy_url: String,
 }
 
 impl Default for AppSettings {
@@ -124,6 +128,8 @@ impl Default for AppSettings {
             update_checked_at: None,
             last_seen_version: None,
             extension_prompted: None,
+            proxy_mode: "system".to_string(),
+            proxy_url: String::new(),
         }
     }
 }
@@ -188,6 +194,18 @@ impl AppSettings {
             .extension_prompted
             .take()
             .filter(|v| !v.trim().is_empty());
+        if !matches!(self.proxy_mode.as_str(), "system" | "manual" | "direct") {
+            self.proxy_mode = "system".to_string();
+        }
+        self.proxy_url = self.proxy_url.trim().to_string();
+        if self.proxy_mode != "manual" {
+            self.proxy_url = String::new();
+        }
+    }
+
+    /// 当前设置对应的网络代理配置（进程启动与保存设置后注入 `net`）。
+    pub fn proxy_config(&self) -> crate::net::ProxyConfig {
+        crate::net::ProxyConfig::from_settings(&self.proxy_mode, &self.proxy_url)
     }
 }
 
@@ -247,6 +265,8 @@ mod io_impl {
         update_checked_at: Option<u64>,
         last_seen_version: Option<String>,
         extension_prompted: Option<String>,
+        proxy_mode: String,
+        proxy_url: String,
     }
 
     impl Default for RawAppSettings {
@@ -285,6 +305,8 @@ mod io_impl {
                 update_checked_at: d.update_checked_at,
                 last_seen_version: d.last_seen_version,
                 extension_prompted: d.extension_prompted,
+                proxy_mode: d.proxy_mode,
+                proxy_url: d.proxy_url,
             }
         }
     }
@@ -366,6 +388,8 @@ mod io_impl {
         s.update_checked_at = obj.get("update_checked_at").and_then(Value::as_u64);
         s.last_seen_version = get_str("last_seen_version");
         s.extension_prompted = get_str("extension_prompted");
+        if let Some(v) = get_str("proxy_mode") { s.proxy_mode = v; }
+        if let Some(v) = get_str("proxy_url") { s.proxy_url = v; }
         s.normalize();
         s
     }
@@ -415,6 +439,8 @@ mod io_impl {
                 update_checked_at: raw.update_checked_at,
                 last_seen_version: raw.last_seen_version,
                 extension_prompted: raw.extension_prompted,
+                proxy_mode: raw.proxy_mode,
+                proxy_url: raw.proxy_url,
             };
             s.normalize();
             return s;
@@ -532,5 +558,35 @@ mod tests {
         assert_eq!(s.last.as_deref(), Some("/tmp/ok"));
         assert_eq!(s.reader_font, "system");
         assert_eq!(s.reader_font_size, 22);
+    }
+
+    #[test]
+    fn proxy_settings_default_system_and_normalize_manual_url() {
+        // 旧配置没有代理字段：默认跟随系统，地址为空。
+        let old = r#"{"theme":"light"}"#;
+        let s = parse_settings_json(old);
+        assert_eq!(s.proxy_mode, "system");
+        assert_eq!(s.proxy_url, "");
+        assert_eq!(
+            s.proxy_config().mode,
+            crate::net::ProxyMode::System
+        );
+
+        let manual = r#"{"proxy_mode":"manual","proxy_url":"  http://127.0.0.1:7890  "}"#;
+        let s = parse_settings_json(manual);
+        assert_eq!(s.proxy_mode, "manual");
+        assert_eq!(s.proxy_url, "http://127.0.0.1:7890");
+        assert_eq!(s.proxy_config().mode, crate::net::ProxyMode::Manual);
+
+        // 非 manual 模式不保留地址；未知模式回退跟随系统。
+        let direct = r#"{"proxy_mode":"direct","proxy_url":"http://127.0.0.1:7890"}"#;
+        let s = parse_settings_json(direct);
+        assert_eq!(s.proxy_mode, "direct");
+        assert_eq!(s.proxy_url, "");
+
+        let bogus = r#"{"proxy_mode":"turbo","proxy_url":"x"}"#;
+        let s = parse_settings_json(bogus);
+        assert_eq!(s.proxy_mode, "system");
+        assert_eq!(s.proxy_url, "");
     }
 }
