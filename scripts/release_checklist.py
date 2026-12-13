@@ -102,7 +102,7 @@ CATEGORIES = (
             "crates/app/src/ui/overlay.rs",
             "crates/app/src/ui/settings_modal.rs",
             "crates/app/src/ui/onboarding.rs",
-            "crates/app/src/main.rs",
+            "crates/app/src/lib.rs",
         ),
         "rebuild_extension": False,
         "checks": {
@@ -591,7 +591,7 @@ def self_test() -> int:
     expect("T2 网页快照", snapshot[0] == "T2" and snapshot[1] == "snapshot")
     expect("T2 快照读取页", classify("crates/app/src/ui/reader_pane.rs")[1] == "snapshot")
     expect("T2 毛玻璃窗口", classify("crates/app/src/native_glass.rs")[1] == "window")
-    expect("T2 入口接线", classify("crates/app/src/main.rs")[1] == "window")
+    expect("T2 入口接线", classify("crates/app/src/lib.rs")[1] == "window")
     expect("T2 中文输入法", classify("crates/app/src/clipboard.rs")[1] == "input")
     expect("T2 Quiet 导出", classify("crates/app/src/quiet_cli.rs")[1] == "quiet")
     expect("T2 大图缓存", classify("crates/app/src/image_cache.rs")[1] == "perf")
@@ -616,11 +616,11 @@ def self_test() -> int:
     )
     mixed = analyse(["docs/a.md", "crates/core/src/meta.rs"])
     expect("文档 + 源码聚合为 T1", mixed["tier"] == "T1")
-    hot = analyse(["crates/core/src/meta.rs", "crates/app/src/main.rs"])
+    hot = analyse(["crates/core/src/meta.rs", "crates/app/src/lib.rs"])
     expect("源码 + 高危聚合为 T2", hot["tier"] == "T2")
     expect(
         "去重后触发文件只算一次",
-        len(analyse(["crates/app/src/main.rs", "crates/app/src/main.rs"])["files"]) == 1,
+        len(analyse(["crates/app/src/lib.rs", "crates/app/src/lib.rs"])["files"]) == 1,
     )
     expect(
         "快照改动命中两类时不重复",

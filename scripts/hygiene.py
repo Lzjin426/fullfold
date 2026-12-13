@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -100,12 +101,62 @@ FORBIDDEN_PREFIXES = (
     "docs/CONTRACT-",
     "docs/PLAN-",
     "docs/reference/",
+    "docs/evidence-",
     ".fullfold/",
+    ".tuxia/",
+    ".worktrees/",
+    ".local/",
+    ".claude/",
+    ".qoder/",
+    ".codex/",
+    ".orca/",
+    ".agents/",
+    ".cursor/",
+    ".oil-ui/",
+    ".wrangler/",
+    "website/demo/",
     "extension/dist/",
+    "dist/",
+    "dist-preview/",
+    "dist-release.",
+    "target/",
+    "archive/",
+    "fullfold-evidence/",
+    "opti_result_",
 )
-# 任意层级都禁入的目录段（`extension/node_modules/...` 同样拦截）。
-FORBIDDEN_SEGMENTS = {"node_modules"}
-FORBIDDEN_SUFFIXES = (".patch", ".key", ".pem", ".pdb", ".p12", ".pfx")
+# 任意层级都禁入的目录段（与 .gitignore 对齐，`extension/node_modules/...` 同样拦截）。
+FORBIDDEN_SEGMENTS = {
+    "node_modules",
+    "__pycache__",
+    ".fullfold",
+    ".tuxia",
+    ".worktrees",
+    ".local",
+    ".claude",
+    ".qoder",
+    ".codex",
+    ".orca",
+    ".agents",
+    ".cursor",
+    ".oil-ui",
+    ".wrangler",
+    "fullfold-evidence",
+}
+FORBIDDEN_SUFFIXES = (
+    ".patch",
+    ".key",
+    ".pem",
+    ".pdb",
+    ".p12",
+    ".pfx",
+    ".crt",
+    ".mobileprovision",
+    ".log",
+    ".tmp",
+    ".bak",
+    ".orig",
+    ".pyc",
+)
 ENV_ALLOW = {".env.example", ".env.sample", ".env.template"}
 
 SEMVER_RE = re.compile(
@@ -234,6 +285,14 @@ def same_bytes(left: bytes, right: bytes) -> bool:
 
 ROUND_OK = "gpui-round-ok"
 ROUND_EDGE_NAMES = ("header", "footer", "body", "nav_col", "right_pane", "sc_footer")
+ROUND_EDGE_LOCAL_RES = tuple(
+    (name, re.compile(rf"\blet\s+(?:mut\s+)?{re.escape(name)}\b"))
+    for name in ROUND_EDGE_NAMES
+)
+TOP_CONTAINER_RE = re.compile(r"(?:div|h_flex|v_flex)\s*\(")
+SELF_ASSIGN_RE = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*\1\b")
+LOCAL_LET_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=")
+ASSIGN_HEAD_RE = re.compile(r"\s*([A-Za-z_]\w*)\s*=(?!=)")
 ROUND_METHODS = (".rounded(", ".rounded_t(", ".rounded_b(", ".rounded_l(", ".rounded_r(")
 
 
@@ -263,8 +322,9 @@ def _char_literal_end(text: str, i: int) -> int | None:
     return None
 
 
+@functools.lru_cache(maxsize=64)
 def _mask_rust_literals(text: str) -> str:
-    """把注释、字符串与字符字面量替换成空格，保留生命周期与偏移。"""
+    """把注释、字符串与字符字面量替换成空格，保留生命周期与偏移（按内容缓存）。"""
     out = list(text)
     i = 0
     n = len(text)
@@ -314,7 +374,8 @@ def _mask_rust_literals(text: str) -> str:
     return "".join(out)
 
 
-def _statements(masked: str) -> list[tuple[int, int]]:
+@functools.lru_cache(maxsize=64)
+def _statements(masked: str) -> tuple[tuple[int, int], ...]:
     """按括号深度 0 的 `;` 切语句；闭包内部的 `;` 不会切断外层构建链。"""
     spans: list[tuple[int, int]] = []
     start = 0
@@ -334,7 +395,7 @@ def _statements(masked: str) -> list[tuple[int, int]]:
             start = i + 1
     if masked[start:].strip():
         spans.append((start, len(masked)))
-    return spans
+    return tuple(spans)
 
 
 def _line_start(text: str, pos: int) -> int:
@@ -519,10 +580,10 @@ def _top_level_containers(masked: str, start: int, end: int) -> list[int]:
             elif c == "}":
                 brace = max(0, brace - 1)
         elif paren == 0 and brace == 0:
-            m = re.match(r"(?:div|h_flex|v_flex)\s*\(", masked[i:])
+            m = TOP_CONTAINER_RE.match(masked, i)
             if m:
                 found.append(i)
-                i += len(m.group(0))
+                i = m.end()
                 continue
         i += 1
     return found
@@ -589,8 +650,8 @@ def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
         exempt = _has_marker(text, start, end)
 
         # 跟踪本地容器变量（含跨语句追加链）。
-        local = re.search(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*=", chunk)
-        assignment = re.match(r"\s*([A-Za-z_]\w*)\s*=(?!=)", chunk)
+        local = LOCAL_LET_RE.search(chunk)
+        assignment = None if local else ASSIGN_HEAD_RE.match(chunk)
         if local:
             head = _chain_head(chunk[local.end() :])
             vars[local.group(1)] = (".rounded" in head, ".overflow_hidden()" in head)
@@ -641,35 +702,36 @@ def check_gpui_rounding(text: str) -> list[tuple[int, str]]:
         # 跨语句：var = var... 可能只补 overflow，也可能追加 img。
         # 追加语句可能包在 `if let ... { }` 里，不能只在语句首找赋值。
         has_child = ".child(" in chunk or ".children(" in chunk
-        for var in list(vars):
-            assign = re.search(
-                rf"\b{re.escape(var)}\s*=\s*{re.escape(var)}\b", chunk
-            )
-            if not assign:
-                continue
-            head = _chain_head(chunk[assign.end() :])
-            old_round, old_clip = vars[var]
-            vars[var] = (
-                old_round or ".rounded" in head,
-                old_clip or ".overflow_hidden()" in head,
-            )
-            rounded, clipped = vars[var]
-            if exempt or not has_child or not (rounded and clipped):
-                continue
-            pos = 0
-            while True:
-                img_at = chunk.find("img(", pos)
-                if img_at < 0:
-                    break
-                if not _has_round(_chain_text(masked, start + img_at)):
-                    problems.append(
-                        (
-                            _line_of(masked, start + img_at),
-                            "追加到圆角+overflow 容器的 img() 缺少 rounded_* 内圆角"
-                            "（确需直角请行尾写 // gpui-round-ok）",
+        if vars and "=" in chunk:
+            seen_vars: set[str] = set()
+            for assign in SELF_ASSIGN_RE.finditer(chunk):
+                var = assign.group(1)
+                if var not in vars or var in seen_vars:
+                    continue
+                seen_vars.add(var)
+                head = _chain_head(chunk[assign.end() :])
+                old_round, old_clip = vars[var]
+                vars[var] = (
+                    old_round or ".rounded" in head,
+                    old_clip or ".overflow_hidden()" in head,
+                )
+                rounded, clipped = vars[var]
+                if exempt or not has_child or not (rounded and clipped):
+                    continue
+                pos = 0
+                while True:
+                    img_at = chunk.find("img(", pos)
+                    if img_at < 0:
+                        break
+                    if not _has_round(_chain_text(masked, start + img_at)):
+                        problems.append(
+                            (
+                                _line_of(masked, start + img_at),
+                                "追加到圆角+overflow 容器的 img() 缺少 rounded_* 内圆角"
+                                "（确需直角请行尾写 // gpui-round-ok）",
+                            )
                         )
-                    )
-                pos = img_at + 4
+                    pos = img_at + 4
 
         # 自定义圆角+边框输入壳：只认直接 child，避免卡片内排版 div 误报。
         if not exempt:
@@ -705,15 +767,14 @@ def check_gpui_modal_edges(text: str) -> list[tuple[int, str]]:
     if "RADIUS_DIALOG" not in text:
         return []
     masked = _mask_rust_literals(text)
+    fn_spans_by_name = {name: _function_spans(masked, name) for name in ROUND_EDGE_NAMES}
     problems: list[tuple[int, str]] = []
     for start, end in _statements(masked):
         if _has_marker(text, start, end):
             continue
         chunk = masked[start:end]
-        for name in ROUND_EDGE_NAMES:
-            local = re.search(
-                rf"\blet\s+(?:mut\s+)?{re.escape(name)}\b", chunk
-            )
+        for name, local_re in ROUND_EDGE_LOCAL_RES:
+            local = local_re.search(chunk)
             if local:
                 eq = chunk.find("=", local.end())
                 if eq >= 0:
@@ -721,7 +782,7 @@ def check_gpui_modal_edges(text: str) -> list[tuple[int, str]]:
                     _report_modal_edge(
                         problems, masked, start + local.start(), _chain_head(expr)
                     )
-            for fs, fe in _function_spans(masked, name):
+            for fs, fe in fn_spans_by_name[name]:
                 if start <= fs < end:
                     if _has_marker(text, fs, fe):
                         continue
@@ -1330,6 +1391,30 @@ def self_test() -> int:
     expect("拦截 p12 证书", bool(check_forbidden_path("keys/app.p12")))
     expect("拦截 pfx 证书", bool(check_forbidden_path("keys/app.pfx")))
     expect("拦截扩展产物", bool(check_forbidden_path("extension/dist/x.js")))
+    for label, sample in (
+        (".oil-ui/", ".oil-ui/state.json"),
+        (".claude/", ".claude/settings.json"),
+        (".qoder/", ".qoder/cache.json"),
+        (".codex/", ".codex/session.json"),
+        (".orca/", ".orca/state.json"),
+        (".agents/", ".agents/tmp.md"),
+        (".cursor/", ".cursor/rules.mdc"),
+        (".wrangler/", ".wrangler/state/kv.db"),
+        (".worktrees/", ".worktrees/feat/a.rs"),
+        (".tuxia/", ".tuxia/index.db"),
+        (".local/", ".local/notes.md"),
+        ("website/demo/", "website/demo/index.wasm"),
+        ("dist/", "dist/v0.0.2/app.dmg"),
+        ("target/", "target/debug/fullfold"),
+        ("archive/", "archive/old.zip"),
+        ("docs/evidence-*", "docs/evidence-w1/shot.png"),
+        ("fullfold-evidence/", "fullfold-evidence/run.png"),
+        ("*.log", "logs/debug.log"),
+        ("*.tmp", "scratch.tmp"),
+        ("*.bak", "config.bak"),
+        ("*.orig", "merge.orig"),
+    ):
+        expect(f"拦截与 .gitignore 对齐的禁入路径 {label}", bool(check_forbidden_path(sample)))
     expect("放行正常文档", not check_forbidden_path("docs/CORE-API.md"))
 
     expect("semver 合法", semver_ok("1.2.3"))
