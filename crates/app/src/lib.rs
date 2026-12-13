@@ -6146,8 +6146,9 @@ impl AppView {
     /// Windows 一体化自绘窗口控制：最小化 / 最大化（还原）/ 关闭。
     ///
     /// 命中区使用原生 `WindowControlArea`，保留 Windows 靠边分屏、双击最大化与关闭拦截；
-    /// macOS 走系统红绿灯，完全不进入此函数。
-    #[cfg(not(target_os = "macos"))]
+    /// macOS 走系统红绿灯，网页演示版保持 macOS 视觉（侧栏左上角装饰性交通灯），
+    /// 两者都不进入此函数。
+    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
     fn render_window_controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.palette;
         let maximized = window.is_maximized();
@@ -6252,7 +6253,9 @@ impl AppView {
         Some(bar.child(min_btn).child(max_btn).child(close_btn))
     }
 
-    #[cfg(target_os = "macos")]
+    /// macOS 走系统红绿灯；网页演示版由侧栏左上角绘制同款装饰性交通灯，
+    /// 右上角不显示任何 Windows 窗口按钮。
+    #[cfg(any(target_os = "macos", target_family = "wasm"))]
     fn render_window_controls(&self, _window: &Window, _cx: &mut Context<Self>) -> Option<Div> {
         None
     }

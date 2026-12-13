@@ -46,6 +46,28 @@ fn sidebar_section_label(text: &str, p: &crate::palette::Palette) -> Div {
         .child(text.to_string())
 }
 
+/// 网页演示版：macOS 桌面窗口左上角的红黄绿交通灯。
+/// 仅装饰、无关闭/最小化行为，作为网页试玩统一 macOS 视觉的一部分。
+#[cfg(target_family = "wasm")]
+fn web_traffic_lights() -> Div {
+    let dot = |color: Hsla| {
+        div()
+            .w(px(12.))
+            .h(px(12.))
+            .rounded(px(6.))
+            .bg(color)
+            .border_1()
+            .border_color(crate::palette::with_alpha(0x000000, 0.05))
+    };
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(8.))
+        .child(dot(crate::palette::with_alpha(0xF2635B, 0.86)))
+        .child(dot(crate::palette::with_alpha(0xF3BD4A, 0.86)))
+        .child(dot(crate::palette::with_alpha(0x53BE69, 0.82)))
+}
+
 impl AppView {
     fn row_shell(
         &self,
@@ -140,6 +162,7 @@ impl AppView {
 
         // —— 顶部标题栏区 ——
         {
+            #[cfg(not(target_family = "wasm"))]
             let lib_name = self
                 .lib
                 .as_ref()
@@ -204,38 +227,48 @@ impl AppView {
                 .items_center()
                 .justify_between();
 
-            if cfg!(target_os = "macos") {
-                header = header.child(
-                    div()
+            // 网页演示版统一 macOS 外观：左上角装饰性交通灯，右上角不放任何
+            // Windows 最小化/最大化/关闭按钮；桌面端分支保持原样。
+            #[cfg(target_family = "wasm")]
+            {
+                header = header.child(web_traffic_lights());
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if cfg!(target_os = "macos") {
+                    header = header.child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w(px(72.))
+                            .window_control_area(WindowControlArea::Drag),
+                    );
+                } else {
+                    #[allow(unused_mut)]
+                    let mut title = div()
+                        .relative()
                         .flex_1()
                         .h_full()
-                        .min_w(px(72.))
-                        .window_control_area(WindowControlArea::Drag),
-                );
-            } else {
-                #[allow(unused_mut)]
-                let mut title = div()
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .pl(px(4.))
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .text_ellipsis()
-                    .window_control_area(WindowControlArea::Drag);
-                #[cfg(feature = "devtools")]
-                {
-                    title = title.child(crate::devtools::rect_probe(
-                        self.devtools_hub.rects.sidebar_title.clone(),
-                    ));
+                        .flex()
+                        .items_center()
+                        .pl(px(4.))
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .text_ellipsis()
+                        .window_control_area(WindowControlArea::Drag);
+                    #[cfg(feature = "devtools")]
+                    {
+                        title = title.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.sidebar_title.clone(),
+                        ));
+                    }
+                    header = header.child(title.child(lib_name));
                 }
-                header = header.child(title.child(lib_name));
             }
 
             inner = inner.child(header.child(header_pill));
