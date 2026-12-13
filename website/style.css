@@ -531,12 +531,17 @@ main,
 
 .window-frame {
   position: relative;
-  border-radius: 16px;
+  border-radius: 24px;
   overflow: hidden;
-  border: 1px solid var(--border-strong);
+  border: 0;
   background: var(--surface);
-  box-shadow: var(--shadow-window);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.09), var(--shadow-window);
   aspect-ratio: 2440 / 1524;
+  isolation: isolate;
+}
+
+:root[data-theme="dark"] .window-frame {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.11), var(--shadow-window);
 }
 
 .window-slide {
@@ -544,6 +549,7 @@ main,
   width: 100%;
   height: 100%;
   object-fit: cover;
+  border-radius: inherit;
   opacity: 0;
   position: absolute;
   inset: 0;
@@ -562,6 +568,7 @@ main,
   width: 100%;
   height: 100%;
   border: 0;
+  border-radius: inherit;
   background: transparent;
   opacity: 0;
   pointer-events: none;
@@ -569,14 +576,19 @@ main,
   transition: opacity 320ms var(--ease);
 }
 
+/* 固定绑在窗口框内的柔和天光背板，保证滚动/切换视图时侧栏透明毛玻璃始终如一，绝不漂移变色 */
 .hero-stage[data-demo="ready"] .window-frame {
-  background: transparent;
-  backdrop-filter: saturate(190%) blur(28px);
-  -webkit-backdrop-filter: saturate(190%) blur(28px);
+  background:
+    radial-gradient(ellipse 38% 72% at 8% 28%, rgba(124, 184, 255, 0.24) 0%, rgba(186, 218, 255, 0.10) 56%, transparent 82%),
+    linear-gradient(180deg, #eef4fc 0%, #f5f7fb 100%);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
 }
 
 :root[data-theme="dark"] .hero-stage[data-demo="ready"] .window-frame {
-  background: transparent;
+  background:
+    radial-gradient(ellipse 38% 72% at 8% 28%, rgba(64, 148, 255, 0.22) 0%, rgba(47, 110, 210, 0.08) 56%, transparent 82%),
+    linear-gradient(180deg, #171a22 0%, #14161b 100%);
 }
 
 .hero-stage[data-demo="ready"] .window-slide {
@@ -720,89 +732,24 @@ body.is-resizing .demo-frame {
 .reset-size-btn:hover { color: var(--text); border-color: var(--border-strong); }
 .reset-size-btn:active { transform: scale(0.95); }
 
+/* 桌面端在线试玩：直接在软件画面里点「剪藏 / 图像」切换，右下角不显示外挂切换条；仅拖拽缩放后露出重置按钮 */
+@media (min-width: 960px) {
+  .hero-stage .stage-bar {
+    display: none;
+  }
+  .hero-stage.is-resized .stage-bar,
+  .hero-stage[data-demo="static"] .stage-bar {
+    display: flex;
+  }
+  .hero-stage:not([data-demo="static"]) #heroSwitcher,
+  .hero-stage:not([data-demo="static"]) .zoom-btn {
+    display: none;
+  }
+}
+
 @media (max-width: 959px) {
   .resize-handle,
   .reset-size-btn { display: none !important; }
-}
-
-.demo-toggle-btn {
-  height: 34px;
-  padding: 0 13px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 12.5px;
-  font-weight: 560;
-  cursor: pointer;
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: border-color 150ms var(--ease), background-color 150ms var(--ease), color 150ms var(--ease), transform 140ms var(--ease);
-}
-
-.demo-toggle-btn::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.demo-toggle-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-
-.demo-toggle-btn:active {
-  transform: scale(0.95);
-}
-
-.hero-stage[data-demo="ready"] .demo-toggle-btn {
-  background: var(--ink-btn);
-  color: var(--ink-btn-fg);
-  border-color: var(--ink-btn);
-}
-
-.hero-stage[data-demo="ready"] .demo-toggle-btn::before {
-  background: #34d399;
-}
-
-.demo-open-link {
-  width: 34px;
-  height: 34px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-2);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-decoration: none;
-  transition: border-color 150ms var(--ease), color 150ms var(--ease), transform 140ms var(--ease);
-}
-
-.demo-open-link:hover { border-color: var(--border-strong); color: var(--text); }
-.demo-open-link:active { transform: scale(0.94); }
-
-.demo-open-link svg {
-  width: 15px;
-  height: 15px;
-  stroke: currentColor;
-  stroke-width: 1.85;
-  fill: none;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.hero-stage[data-demo="ready"] .zoom-btn {
-  display: none;
-}
-
-@media (max-width: 959px) {
-  .demo-toggle-btn,
-  .demo-open-link { display: none; }
 }
 
 .stage-note {
@@ -1813,10 +1760,10 @@ dialog.modal.is-open::backdrop {
   .container { padding: 0 18px; }
   .hero { padding: 36px 18px 0; }
   .hero h1 { font-size: 32px; line-height: 1.22; }
-  .window-frame { border-radius: 9px; }
+  .window-frame { border-radius: 12px; }
   .platform-dock { width: 100%; }
   .dl-btn { flex: 1 1 104px; min-width: 104px; padding: 0 14px; height: 42px; }
-  .stage-bar { justify-content: center; margin-top: 16px; }
+  .stage-bar { justify-content: flex-end; margin-top: 14px; }
   .section { margin-top: 76px; }
   .bento-card { padding: 18px; }
   .bc-head { flex-direction: column; }

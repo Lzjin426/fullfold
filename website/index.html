@@ -12,7 +12,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <title>Fullfold · 网页剪藏与本地图库</title>
   <link rel="icon" type="image/webp" href="assets/fullfold.webp">
-  <link rel="preload" as="image" href="assets/gallery.webp">
+  <link rel="preload" as="image" href="assets/gallery.webp?v=mac04">
   <script>
     (function () {
       try {
@@ -24,8 +24,8 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=mobile02">
-  <script src="app.js?v=mobile01" defer></script>
+  <link rel="stylesheet" href="style.css?v=mac04">
+  <script src="app.js?v=mac04" defer></script>
 </head>
 <body>
   <div class="ambient-wash" aria-hidden="true"></div>
@@ -111,8 +111,8 @@
       <figure class="hero-stage" id="heroStage" data-view="gallery" data-demo="idle">
         <div class="window-shell" id="heroWindowShell">
           <div class="window-frame" id="heroWindowFrame">
-            <img class="window-slide active" data-s="gallery" data-light="assets/gallery.webp" data-dark="assets/gallery-dark.webp" src="assets/gallery.webp" width="1440" height="900" alt="Fullfold 本地视觉图库与右侧主色信息栏" data-en="Fullfold local visual gallery and color inspector" fetchpriority="high">
-            <img class="window-slide" data-s="clips" data-light="assets/clips.webp" data-dark="assets/clips-dark.webp" src="assets/clips.webp" width="1440" height="900" alt="Fullfold 网页剪藏与三栏纯净阅读" data-en="Fullfold three-pane web clipper and clean Markdown reader" loading="lazy">
+            <img class="window-slide active" data-s="gallery" data-light="assets/gallery.webp?v=mac04" data-dark="assets/gallery-dark.webp?v=mac04" src="assets/gallery.webp?v=mac04" width="1440" height="900" alt="Fullfold 本地视觉图库与右侧主色信息栏" data-en="Fullfold local visual gallery and color inspector" fetchpriority="high">
+            <img class="window-slide" data-s="clips" data-light="assets/clips.webp?v=mac04" data-dark="assets/clips-dark.webp?v=mac04" src="assets/clips.webp?v=mac04" width="1440" height="900" alt="Fullfold 网页剪藏与三栏纯净阅读" data-en="Fullfold three-pane web clipper and clean Markdown reader" loading="lazy">
             <iframe class="demo-frame" id="liveDemoFrame" title="Fullfold 浏览器在线试玩 / Fullfold live browser demo" allow="clipboard-write"></iframe>
           </div>
           <!-- 四周可见拖动栏（左/右/下胶囊拉手 + 四角隐形热区） -->
@@ -133,10 +133,6 @@
               <button class="active" type="button" role="tab" aria-selected="true" data-t="gallery" data-en="Gallery">图库视图</button>
               <button type="button" role="tab" aria-selected="false" data-t="clips" data-en="Web Clips">剪藏视图</button>
             </div>
-            <button class="demo-toggle-btn" id="demoModeBtn" type="button" data-en="Live demo">在线试玩</button>
-            <a class="demo-open-link" id="demoOpenLink" href="demo/" target="_blank" rel="noopener" aria-label="新窗口打开全屏试玩 / Open full-screen demo" title="新窗口全屏试玩">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m0-6L10 14M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
-            </a>
             <button class="zoom-btn" type="button" data-open="zoom" aria-haspopup="dialog" aria-label="放大查看大图 / Enlarge preview" title="查看大图">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg>
             </button>

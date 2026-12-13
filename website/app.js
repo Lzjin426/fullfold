@@ -115,12 +115,10 @@
     btn.classList.toggle('is-current', btn.dataset.os === detectedOs);
   });
 
-  /* 4. 首屏真软件视图切换 + 浏览器实时在线试玩（桌面端自动无缝切入，支持随时切回静态图） */
+  /* 4. 首屏真软件视图切换 + 浏览器实时在线试玩（桌面端自动无缝切入） */
   const heroStage = document.getElementById('heroStage');
   const heroSwitcher = document.getElementById('heroSwitcher');
   const liveDemoFrame = document.getElementById('liveDemoFrame');
-  const demoModeBtn = document.getElementById('demoModeBtn');
-  const demoOpenLink = document.getElementById('demoOpenLink');
 
   let demoState = 'idle'; // idle | loading | ready | static
   let currentHeroView = 'gallery';
@@ -138,7 +136,7 @@
 
   function buildDemoUrl(view, embed) {
     const p = new URLSearchParams();
-    p.set('v', '2e1f4a2f41');
+    p.set('v', '5a02ebb8e5');
     if (embed) p.set('embed', '1');
     p.set('theme', root.dataset.theme === 'dark' ? 'dark' : 'light');
     if (view === 'clips') p.set('scene', 'article');
@@ -148,16 +146,6 @@
   function syncDemoUi() {
     if (!heroStage) return;
     heroStage.dataset.demo = demoState;
-    if (demoOpenLink) demoOpenLink.href = buildDemoUrl(currentHeroView, false);
-    if (demoModeBtn) {
-      if (demoState === 'ready') {
-        demoModeBtn.textContent = isEnglish() ? 'Live · Screenshot' : '试玩中 · 切截图';
-      } else if (demoState === 'loading') {
-        demoModeBtn.textContent = isEnglish() ? 'Loading…' : '载入试玩…';
-      } else {
-        demoModeBtn.textContent = isEnglish() ? 'Live demo' : '在线试玩';
-      }
-    }
   }
 
   /* 首屏软件窗口四周拖拽缩放（左/右/下可见拖动栏 + 四角热区，双击边缘或点按钮还原） */
@@ -244,12 +232,6 @@
     liveDemoFrame.src = buildDemoUrl(view || currentHeroView, true);
   }
 
-  function stopLiveDemo() {
-    demoState = 'static';
-    if (liveDemoFrame) liveDemoFrame.removeAttribute('src');
-    syncDemoUi();
-  }
-
   reloadLiveDemoForTheme = () => {
     if (demoState === 'ready' || demoState === 'loading') {
       startLiveDemo(currentHeroView);
@@ -293,17 +275,12 @@
       btn.addEventListener('click', () => setHeroView(btn.dataset.t));
     });
   }
-  if (demoModeBtn) {
-    demoModeBtn.addEventListener('click', () => {
-      if (demoState === 'ready' || demoState === 'loading') {
-        stopLiveDemo();
-      } else {
-        startLiveDemo(currentHeroView);
-      }
-    });
-  }
   document.querySelectorAll('[data-hero-jump]').forEach(card => {
-    card.addEventListener('click', () => setHeroView(card.dataset.heroJump));
+    card.addEventListener('click', () => {
+      const targetId = card.dataset.heroJump === 'clips' ? 'readerDemo' : 'galleryDemo';
+      const targetEl = document.getElementById(targetId);
+      if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
   });
 
   /* 桌面端首帧绘制后静默启动在线试玩，就绪即丝滑淡入 */
