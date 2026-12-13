@@ -4371,11 +4371,6 @@ impl AppView {
         }
         if ready && item.bytes > 0 {
             meta_parts.push(crate::video_intake::bytes_label(item.bytes));
-        } else if !ready {
-            meta_parts.push(match item.expected_bytes {
-                Some(bytes) => format!("预计 {}", crate::video_intake::bytes_label(bytes)),
-                None => "大小未知".to_string(),
-            });
         }
         if !meta_parts.is_empty() {
             head = head.child(
@@ -4510,13 +4505,6 @@ impl AppView {
             // 未下载：封面中央给唯一主操作，状态条里不再重复。
             let hover = self.hover_value("video:dl-main");
             let main_id = id.clone();
-            let main_tip = match item.expected_bytes {
-                Some(bytes) => format!(
-                    "下载视频（预计 {}）· 点击开始",
-                    crate::video_intake::bytes_label(bytes)
-                ),
-                None => "下载视频（大小未知）· 点击开始".to_string(),
-            };
             player = player.child(
                 div()
                     .absolute()
@@ -4530,7 +4518,6 @@ impl AppView {
                             .px(px(16.))
                             .text_size(px(13.))
                             .cursor_pointer()
-                            .tooltip(tip_bubble(main_tip, p))
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("video:dl-main", if *h { 1. } else { 0. });
                                 cx.notify();
@@ -4592,7 +4579,6 @@ impl AppView {
                         .px(px(11.))
                         .text_size(px(12.))
                         .cursor_pointer()
-                        .tooltip(tip_bubble("取消当前下载", p))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("video:cancel", if *h { 1. } else { 0. });
                             cx.notify();
@@ -4612,7 +4598,6 @@ impl AppView {
                     .px(px(11.))
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .tooltip(tip_bubble("重新下载（上次失败）", p))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("video:retry", if *h { 1. } else { 0. });
                         cx.notify();
@@ -4638,7 +4623,6 @@ impl AppView {
                         .px(px(11.))
                         .text_size(px(12.))
                         .cursor_pointer()
-                        .tooltip(tip_bubble("用系统播放器打开", p))
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("video:system", if *h { 1. } else { 0. });
                             cx.notify();

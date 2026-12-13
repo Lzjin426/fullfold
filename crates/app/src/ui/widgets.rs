@@ -539,41 +539,6 @@ pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// 轻量悬停提示气泡：单句状态 + 可点动作，跟随元素悬浮显示。
-pub(crate) struct TipBubble {
-    text: SharedString,
-    palette: Palette,
-}
-
-impl Render for TipBubble {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette;
-        div()
-            .px(px(8.))
-            .py(px(5.))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.card_border)
-            .text_size(px(11.))
-            .line_height(relative(1.4))
-            .text_color(p.text)
-            .child(self.text.clone())
-    }
-}
-
-/// 生成 `Div::tooltip(...)` 需要的回调；提示文案在调用时取一次。
-pub(crate) fn tip_bubble(
-    text: impl Into<SharedString>,
-    palette: Palette,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text = text.into();
-    move |_window, cx| {
-        let text = text.clone();
-        cx.new(|_| TipBubble { text, palette }).into()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{mix, nat_cmp, seg_label_tint, seg_thumb_offset, text_button_style, Hsla, TextButtonKind};

@@ -1108,17 +1108,8 @@ impl AppView {
         let video_dl = self
             .video_dl
             .get(&id)
-            .map(|dl| (dl.percent(), dl.phase, dl.cancelling, dl.downloaded, dl.total));
+            .map(|dl| (dl.percent(), dl.phase, dl.cancelling));
         let video_fail = self.video_dl_fail.contains_key(&id);
-        let duration_text = (item.duration_ms > 0).then(|| {
-            let total = item.duration_ms / 1000;
-            let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
-            if h > 0 {
-                format!("{h}:{m:02}:{s:02}")
-            } else {
-                format!("{m}:{s:02}")
-            }
-        });
         let cover_bg = item
             .palette
             .first()
@@ -1253,76 +1244,8 @@ impl AppView {
             }
 
             if is_video {
-                // 左下角信息：下载中显示体量进度，其它状态显示时长 / 分辨率 / 体积。
-                let mut chips: Vec<String> = Vec::new();
-                if let Some((_, phase, cancelling, downloaded, total)) = video_dl {
-                    chips.push(if cancelling {
-                        "取消中".to_string()
-                    } else if phase == "remux" {
-                        format!(
-                            "转码中 · {}",
-                            crate::video_intake::bytes_label(downloaded)
-                        )
-                    } else {
-                        match total {
-                            Some(total) => format!(
-                                "{} / {}",
-                                crate::video_intake::bytes_label(downloaded),
-                                crate::video_intake::bytes_label(total)
-                            ),
-                            None => format!(
-                                "已下载 {}",
-                                crate::video_intake::bytes_label(downloaded)
-                            ),
-                        }
-                    });
-                } else {
-                    if let Some(text) = duration_text.clone() {
-                        chips.push(text);
-                    }
-                    if video_fail {
-                        chips.push("下载失败".to_string());
-                    } else if video_ready {
-                        if item.width > 0 && item.height > 0 {
-                            chips.push(format!("{}×{}", item.width, item.height));
-                        }
-                        if item.bytes > 0 {
-                            chips.push(crate::video_intake::bytes_label(item.bytes));
-                        }
-                    } else {
-                        // 下载前必须给出体量预期：站点给了就用，拿不到就明确「大小未知」。
-                        chips.push(match item.expected_bytes {
-                            Some(bytes) => format!(
-                                "预计 {}",
-                                crate::video_intake::bytes_label(bytes)
-                            ),
-                            None => "大小未知".to_string(),
-                        });
-                    }
-                }
-                if !chips.is_empty() {
-                    cover = cover.child(
-                        h_flex()
-                            .absolute()
-                            .left(px(8.))
-                            .bottom(px(8.))
-                            .gap(px(4.))
-                            .children(chips.into_iter().map(|text| {
-                                div()
-                                    .px(px(6.))
-                                    .h(px(18.))
-                                    .rounded(px(4.))
-                                    .bg(hsla(0., 0., 0., 0.55))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(10.5))
-                                    .text_color(hsla(0., 0., 1., 0.92))
-                                    .child(text)
-                            })),
-                    );
-                }
                 // 下载进度线：紧贴封面底边，不挤压布局。
-                if let Some((Some(percent), _, _, _, _)) = video_dl {
+                if let Some((Some(percent), _, _)) = video_dl {
                     cover = cover.child(
                         div()
                             .absolute()
@@ -1352,7 +1275,7 @@ impl AppView {
                 let stop_down = cx.listener(|_, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                 });
-                let badge = if let Some((percent, phase, cancelling, _, _)) = video_dl {
+                let badge = if let Some((percent, phase, cancelling)) = video_dl {
                     // 下载中：百分比胶囊，点击取消（不打开卡片）。
                     let label = if cancelling {
                         "取消中".to_string()
@@ -1364,16 +1287,6 @@ impl AppView {
                             None => "下载中".to_string(),
                         }
                     };
-                    let tip = if cancelling {
-                        "正在取消下载…".to_string()
-                    } else if phase == "remux" {
-                        "下载完成，正在封装转码".to_string()
-                    } else {
-                        match percent {
-                            Some(value) => format!("下载中 {value}% · 点击取消"),
-                            None => "下载中 · 点击取消".to_string(),
-                        }
-                    };
                     let cancel_id = id.clone();
                     badge_base()
                         .id("clipvid:cancel")
@@ -1382,7 +1295,6 @@ impl AppView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.cancel_video_download(&cancel_id, cx);
                         }))
-                        .tooltip(tip_bubble(tip, p))
                         .text_size(px(10.))
                         .text_color(hsla(0., 0., 1., 0.94))
                         .child(label)
@@ -1396,24 +1308,15 @@ impl AppView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.start_video_download(retry_id.clone(), cx);
                         }))
-                        .tooltip(tip_bubble("上次下载失败 · 点击重试", p))
                         .child(icon_el(IconName::RefreshCw, 12., hsla(0., 0., 1., 0.94)))
                 } else if video_ready {
                     // 已下载：播放标识；点卡片本身即进入阅读区播放。
                     badge_base()
                         .id("clipvid:ready")
-                        .tooltip(tip_bubble("已下载，可离线播放 · 点击卡片播放", p))
                         .child(icon_el(IconName::Play, 11., hsla(0., 0., 1., 0.94)))
                 } else {
                     // 未下载：手动下载入口。
                     let dl_id = id.clone();
-                    let tip = match item.expected_bytes {
-                        Some(bytes) => format!(
-                            "下载视频（预计 {}）· 点击开始",
-                            crate::video_intake::bytes_label(bytes)
-                        ),
-                        None => "下载视频（大小未知）· 点击开始".to_string(),
-                    };
                     badge_base()
                         .id("clipvid:download")
                         .cursor_pointer()
@@ -1421,7 +1324,6 @@ impl AppView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.start_video_download(dl_id.clone(), cx);
                         }))
-                        .tooltip(tip_bubble(tip, p))
                         .child(icon_el(IconName::Download, 12., hsla(0., 0., 1., 0.94)))
                 };
                 cover = cover.child(badge);
