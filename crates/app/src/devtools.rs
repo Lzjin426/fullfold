@@ -107,6 +107,17 @@ pub(crate) struct RectSlots {
     /// Quiet 仓库右键菜单「移除此仓库」行。
     pub quiet_repo_remove_item: RectSlot,
 
+    /// Quiet 视图底部浮岛：三种视图模式与密度缩放按钮；E2E 真点验证布局生效。
+    pub dock_view_waterfall: RectSlot,
+    pub dock_view_rows: RectSlot,
+    pub dock_view_list: RectSlot,
+    pub dock_zoom_out: RectSlot,
+    pub dock_zoom_in: RectSlot,
+    /// Quiet 灯箱上一张/下一张与信息栏开关按钮。
+    pub quiet_prev: RectSlot,
+    pub quiet_next: RectSlot,
+    pub quiet_info: RectSlot,
+
     /// 剪藏列表第一张卡片（用于真实拖拽幽灵取证）。
     pub clip_card_first: RectSlot,
 
@@ -961,6 +972,7 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::FolderAdd => "folder-add",
         ContextMenuKind::QuietRepo { .. } => "quiet-repo",
         ContextMenuKind::QuietImage { .. } => "quiet-image",
+        ContextMenuKind::QuietPreview { .. } => "quiet-preview",
     }
 }
 
@@ -994,7 +1006,6 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
         QuietGalleryPhase::Ready(gallery) => serde_json::json!({
             "phase": "ready",
             "total": gallery.total_images,
-            "truncated": gallery.truncated,
             "root": app.quiet_gallery_root.as_ref().map(|r| r.display().to_string()),
             "scan_ms": app.quiet_scan_ms,
             "cache_used": app.quiet_cache_used,
@@ -1010,6 +1021,24 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
             })).collect::<Vec<_>>(),
             "uncategorized": gallery.uncategorized.len(),
             "pending": app.quiet_gallery_pending,
+            // 布局映射（与图库同一套计算）：模式/列数/瓦片宽/行数，供 E2E 断言滑块与模式生效。
+            "layout": {
+                "mode": app.quiet_layout_key.0,
+                "cols": app.quiet_layout_key.1,
+                "tile_w": app.quiet_layout_key.3 as f32 / 2.0,
+                "rows": app.quiet_rows.len(),
+            },
+            "progress": app.quiet_scan_progress.map(|p| serde_json::json!({
+                "phase": match p.phase {
+                    fullfold_core::quiet_gallery::ScanPhase::Walking => "walking",
+                    fullfold_core::quiet_gallery::ScanPhase::ParsingDocs => "parsing",
+                    fullfold_core::quiet_gallery::ScanPhase::Assembling => "assembling",
+                },
+                "images": p.images,
+                "docs_done": p.docs_done,
+                "docs_total": p.docs_total,
+            })),
+            "scan_cancel": app.quiet_scan_cancel.is_some(),
         }),
     };
     if let Some(obj) = value.as_object_mut() {
@@ -1019,6 +1048,21 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
         obj.insert(
             "picker_open".into(),
             serde_json::json!(app.quiet_repo_picker.is_some()),
+        );
+        obj.insert(
+            "preview".into(),
+            match &app.image_preview {
+                Some(st) if matches!(st.anchor, crate::ImagePreviewAnchor::QuietGallery) => {
+                    serde_json::json!({
+                        "open": true,
+                        "index": st.quiet_index,
+                        "total": app.quiet_flat.len(),
+                        "info_open": st.info_open,
+                        "path": st.path.display().to_string(),
+                    })
+                }
+                _ => serde_json::json!({"open": false}),
+            },
         );
     }
     value
@@ -1320,6 +1364,14 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "quiet_repo_picker_first": rect_json(&rects.quiet_repo_picker_first),
             "sidebar_quiet_repo_first": rect_json(&rects.sidebar_quiet_repo_first),
             "quiet_repo_remove_item": rect_json(&rects.quiet_repo_remove_item),
+            "dock_view_waterfall": rect_json(&rects.dock_view_waterfall),
+            "dock_view_rows": rect_json(&rects.dock_view_rows),
+            "dock_view_list": rect_json(&rects.dock_view_list),
+            "dock_zoom_out": rect_json(&rects.dock_zoom_out),
+            "dock_zoom_in": rect_json(&rects.dock_zoom_in),
+            "quiet_prev": rect_json(&rects.quiet_prev),
+            "quiet_next": rect_json(&rects.quiet_next),
+            "quiet_info": rect_json(&rects.quiet_info),
             "clip_card_first": rect_json(&rects.clip_card_first),
             "drag_ghost": rect_json(&drag_ghost_slot()),
 

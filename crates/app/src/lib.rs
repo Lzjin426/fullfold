@@ -69,6 +69,7 @@ use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::component::{h_flex, v_flex, Theme, ThemeMode, VirtualListScrollHandle};
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder;
 
 use api::*;
 use ui::card_exit::CardExitTracker;
@@ -744,6 +745,12 @@ pub(crate) enum ContextMenuKind {
     QuietRepo { id: String, name: String, path: String },
     /// Quiet 图库图片：菜单只提供「导入到图库」的目标文件夹选择。
     QuietImage { abs: PathBuf, name: String },
+    /// Quiet 灯箱只读菜单：在文件夹中显示 / 复制图片 / 复制路径 / 打开所属文档位置。
+    QuietPreview {
+        abs: PathBuf,
+        name: String,
+        rel: String,
+    },
 }
 
 #[derive(Clone)]
@@ -914,6 +921,10 @@ pub(crate) struct ImagePreview {
     pub actual: bool,
     pub anim: Tween,
     pub closing: bool,
+    /// Quiet 图库图片：在 `quiet_flat` 中的下标（支持上一张/下一张与信息栏归属）。
+    pub quiet_index: Option<usize>,
+    /// Quiet 灯箱只读信息栏是否展开。
+    pub info_open: bool,
 }
 
 /// 灯箱图片的原始像素尺寸；SVG / 解码失败返回 None（由渲染层按适配框兜底）。
@@ -1303,8 +1314,17 @@ pub(crate) struct AppView {
     /// 最近一次扫描耗时与缓存命中（性能取证用）。
     pub quiet_scan_ms: u64,
     pub quiet_cache_used: bool,
+    /// 正在进行的扫描的取消开关（仓库 id + 标志）；重新扫描 / 手动取消 / 离开视图时置位。
+    quiet_scan_cancel: Option<(String, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    /// 最近一次取消来自「离开 Quiet 视图」：回到视图时应自动重扫；手动取消则不重扫。
+    quiet_cancel_auto: bool,
+    /// 扫描进度（仅扫描期间有意义，后台 150ms 节流上报）。
+    pub quiet_scan_progress: Option<fullfold_core::quiet_gallery::ScanProgress>,
+    /// 平铺顺序图片 → 所属文档（rel → 文档相对路径；未归类不在此表）。
+    pub quiet_owners: HashMap<String, String>,
     quiet_epoch: u64,
-    quiet_layout_key: (usize, u64),
+    /// Quiet 布局键：(视图模式, 列数, 世代, tile 宽度×2)。
+    quiet_layout_key: (u8, usize, u64, u32),
     quiet_rows: Rc<Vec<ui::quiet_gallery_view::QuietFlatRow>>,
     quiet_sizes: Rc<Vec<Size<Pixels>>>,
     quiet_scroll: VirtualListScrollHandle,
@@ -1712,8 +1732,12 @@ impl AppView {
             quiet_repo_picker: None,
             quiet_scan_ms: 0,
             quiet_cache_used: false,
+            quiet_scan_cancel: None,
+            quiet_cancel_auto: false,
+            quiet_scan_progress: None,
+            quiet_owners: HashMap::new(),
             quiet_epoch: 0,
-            quiet_layout_key: (0, 0),
+            quiet_layout_key: (0, 0, 0, 0),
             quiet_rows: Rc::new(Vec::new()),
             quiet_sizes: Rc::new(Vec::new()),
             quiet_scroll: VirtualListScrollHandle::new(),
@@ -2436,13 +2460,16 @@ impl AppView {
         // Quiet 图库：换库后重置扫描结果；仓库引用来自设置，无需重扫（进入仓库时才扫）。
         self.quiet_thumbs.clear();
         self.quiet_epoch += 1;
-        self.quiet_layout_key = (0, self.quiet_epoch);
+        self.quiet_layout_key = (0, 0, self.quiet_epoch, 0);
         self.quiet_gallery = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
         self.quiet_gallery_root = None;
         self.quiet_gallery_pending = false;
         self.quiet_loaded_repo = None;
         self.quiet_flat = Rc::new(Vec::new());
+        self.quiet_owners.clear();
         self.quiet_repo_counts.clear();
+        self.quiet_cancel_auto = false;
+        self.cancel_quiet_scan();
         for repo in &mut self.quiet_repos {
             repo.available = ui::quiet_gallery_view::quiet_repo_available(&repo.path);
         }
@@ -3055,6 +3082,39 @@ impl AppView {
             }
             Msg::QuietGalleryScanned { repo_id, result } => {
                 self.apply_quiet_gallery_scan(repo_id, result, window, cx);
+            }
+            Msg::QuietGalleryProgress { repo_id, progress } => {
+                if self.quiet_gallery_pending
+                    && self.quiet_loaded_repo.as_deref() == Some(repo_id.as_str())
+                    && self.quiet_gallery_active()
+                {
+                    self.quiet_scan_progress = Some(progress);
+                    cx.notify();
+                }
+            }
+            Msg::QuietGalleryCanceled { repo_id } => {
+                if self.quiet_loaded_repo.as_deref() == Some(repo_id.as_str()) {
+                    let auto = std::mem::take(&mut self.quiet_cancel_auto);
+                    self.quiet_gallery_pending = false;
+                    self.quiet_scan_progress = None;
+                    self.quiet_scan_cancel = None;
+                    // 取消不落错误态：已有结果保留；从未成功过就回到隐藏态。
+                    if !matches!(
+                        self.quiet_gallery,
+                        ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
+                    ) {
+                        self.quiet_gallery = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
+                        // 离开视图触发的取消：用户很可能马上回来，回到视图后自动重扫，
+                        // 不停在「没有可用的 Quiet 仓库」等手动刷新。
+                        if auto && self.quiet_gallery_active() {
+                            if let crate::NavSel::QuietRepo(id) = &self.nav {
+                                let id = id.clone();
+                                self.request_quiet_repo_scan(&id);
+                            }
+                        }
+                    }
+                    cx.notify();
+                }
             }
             Msg::QuietThumb { source, px, path } => {
                 self.apply_quiet_thumb(source, px, path, cx);
@@ -4754,6 +4814,8 @@ impl AppView {
             actual: false,
             anim: Tween::new(0.0),
             closing: false,
+            quiet_index: None,
+            info_open: false,
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
@@ -4797,6 +4859,8 @@ impl AppView {
             actual: false,
             anim: Tween::new(0.0),
             closing: false,
+            quiet_index: None,
+            info_open: false,
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
@@ -4822,36 +4886,18 @@ impl AppView {
         }
     }
 
-    /// Quiet 图库图片灯箱：只读浏览，不联动图库列表；动图走 1024 静态首帧。
+    /// Quiet 图库图片灯箱：只读浏览，支持上一张/下一张与只读信息栏；动图走静态首帧。
     pub fn open_quiet_image_preview(&mut self, image: &fullfold_core::quiet_gallery::QuietImage) {
         if self.space != AppSpace::Gallery || !matches!(self.nav, NavSel::QuietRepo(_)) {
             return;
         }
-        let original = image.abs_path(self.quiet_gallery_root.as_deref().unwrap_or_else(|| {
-            std::path::Path::new(".")
-        }));
-        let ext = image.ext();
-        // 动图与 GPUI 不一定能解码的格式（tiff/ico/avif…）都走静态首帧缩略图；
-        // svg 由 GPUI 直接栅格化，png/jpg/bmp 直接用原图。
-        let needs_thumb =
-            is_animated_ext(&ext) || !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "svg" | "bmp");
-        let path = if needs_thumb {
-            if let Some(big) = self.quiet_thumbs.get(&(original.clone(), 1024u32)) {
-                big
-            } else if let Some(small) = self.quiet_thumbs.get(&(original.clone(), 512u32)) {
-                small
-            } else {
-                self.quiet_thumbs
-                    .request(&(original.clone(), 512u32), &self.bg);
-                self.show_notice("正在准备图片预览…".into());
-                return;
-            }
-        } else {
-            original
+        let index = self.quiet_flat.iter().position(|i| i.rel == image.rel);
+        let Some((path, img_size)) = self.quiet_preview_media(image) else {
+            return;
         };
         let mut st = ImagePreview {
             anchor: ImagePreviewAnchor::QuietGallery,
-            img_size: preview_pixel_size(&path),
+            img_size,
             path,
             zoom: 1.0,
             pan: point(px(0.), px(0.)),
@@ -4860,6 +4906,8 @@ impl AppView {
             actual: false,
             anim: Tween::new(0.0),
             closing: false,
+            quiet_index: index,
+            info_open: true,
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
@@ -4871,6 +4919,75 @@ impl AppView {
         }
     }
 
+    /// Quiet 图片的灯箱媒体路径与像素尺寸。
+    ///
+    /// 动图与 GPUI 不一定能解码的格式（tiff/ico/avif…）都走静态首帧缩略图；
+    /// svg 由 GPUI 直接栅格化，png/jpg/bmp 直接用原图。缩略图就绪前返回 None 并排队。
+    fn quiet_preview_media(
+        &mut self,
+        image: &fullfold_core::quiet_gallery::QuietImage,
+    ) -> Option<(PathBuf, Option<(f32, f32)>)> {
+        let original = image.abs_path(self.quiet_gallery_root.as_deref().unwrap_or_else(|| {
+            std::path::Path::new(".")
+        }));
+        let ext = image.ext();
+        let needs_thumb =
+            is_animated_ext(&ext) || !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "svg" | "bmp");
+        if needs_thumb {
+            if let Some(big) = self.quiet_thumbs.get(&(original.clone(), 1024u32)) {
+                let size = preview_pixel_size(&big);
+                Some((big, size))
+            } else if let Some(small) = self.quiet_thumbs.get(&(original.clone(), 512u32)) {
+                let size = preview_pixel_size(&small);
+                Some((small, size))
+            } else {
+                self.quiet_thumbs
+                    .request(&(original.clone(), 512u32), &self.bg);
+                self.show_notice("正在准备图片预览…".into());
+                None
+            }
+        } else {
+            let size = preview_pixel_size(&original);
+            Some((original, size))
+        }
+    }
+
+    /// Quiet 灯箱上一张/下一张：在平铺序列内循环，只换图片内容，保留灯箱与缩放归位。
+    pub fn quiet_preview_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(st) = &self.image_preview else {
+            return;
+        };
+        if !matches!(st.anchor, ImagePreviewAnchor::QuietGallery) {
+            return;
+        }
+        let Some(ix) = st.quiet_index else {
+            return;
+        };
+        let n = self.quiet_flat.len();
+        if n == 0 {
+            return;
+        }
+        let step = if delta >= 0 { 1isize } else { -1isize };
+        let next = ((ix as isize + step).rem_euclid(n as isize)) as usize;
+        let image = self.quiet_flat[next].clone();
+        let Some((path, img_size)) = self.quiet_preview_media(&image) else {
+            return;
+        };
+        if let Some(st) = &mut self.image_preview {
+            st.quiet_index = Some(next);
+            st.path = path;
+            st.img_size = img_size;
+            st.zoom = 1.0;
+            st.actual = false;
+            st.pan = point(px(0.), px(0.));
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
     /// 快照灯箱的小图标按钮：与快看顶栏同款 28px 悬停底。
     fn snapshot_preview_icon_button(
         &self,
@@ -4879,7 +4996,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        div()
+        let mut btn = div()
             .id(key)
             .w(px(28.))
             .h(px(28.))
@@ -4890,18 +5007,159 @@ impl AppView {
             .justify_center()
             .cursor_pointer()
             .bg(alpha_mul(p.hover, self.hover_value(key)))
-            .child(icon_el(icon, 14., p.text_secondary))
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(key, if *h { 1. } else { 0. });
-                cx.notify();
-            }))
+            .child(icon_el(icon, 14., p.text_secondary));
+        #[cfg(feature = "devtools")]
+        {
+            let probe = match key {
+                "sp:prev" => Some(self.devtools_hub.rects.quiet_prev.clone()),
+                "sp:next" => Some(self.devtools_hub.rects.quiet_next.clone()),
+                "sp:info" => Some(self.devtools_hub.rects.quiet_info.clone()),
+                _ => None,
+            };
+            if let Some(slot) = probe {
+                btn = btn.child(crate::devtools::rect_probe(slot));
+            }
+        }
+        btn = btn.on_hover(cx.listener(move |this, h: &bool, _, cx| {
+            this.set_hover_target(key, if *h { 1. } else { 0. });
+            cx.notify();
+        }));
+        btn
+    }
+
+    /// Quiet 灯箱只读信息栏：名称 / 路径 / 尺寸 / 大小 / 所属文档（点击定位到文件管理器）。
+    fn render_quiet_preview_info(
+        &self,
+        ix: usize,
+        image: Option<&fullfold_core::quiet_gallery::QuietImage>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette;
+        let _ = ix;
+        let (rel, bytes, name) = image
+            .map(|i| (i.rel.clone(), i.size, i.name.clone()))
+            .unwrap_or_default();
+        let abs = self
+            .quiet_gallery_root
+            .as_ref()
+            .map(|root| {
+                let mut path = root.clone();
+                for part in rel.split('/') {
+                    if !part.is_empty() {
+                        path.push(part);
+                    }
+                }
+                path
+            })
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let dims = self
+            .image_preview
+            .as_ref()
+            .and_then(|st| st.img_size)
+            .map(|(w, h)| format!("{w:.0} × {h:.0} px"))
+            .unwrap_or_else(|| "—".to_string());
+        let owner = self.quiet_owners.get(&rel).cloned();
+        let owner_title = owner.as_ref().map(|doc| {
+            std::path::Path::new(doc)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| doc.clone())
+        });
+        let owner_hover = self.hover_value("sp:owner");
+        let row = |label: &str, value: AnyElement| {
+            v_flex()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(crate::ui::metrics::TEXT_BADGE))
+                        .text_color(p.text_tertiary)
+                        .child(label.to_string()),
+                )
+                .child(value)
+        };
+        let value_style = |text: String| {
+            div()
+                .min_w(px(0.))
+                .text_size(px(crate::ui::metrics::TEXT_CAPTION))
+                .line_height(relative(crate::ui::metrics::LH_BODY))
+                .text_color(p.text_secondary)
+                .child(text)
+        };
+        let mut panel = v_flex()
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .w(px(232.))
+            .flex_shrink_0()
+            .px(px(14.))
+            .py(px(12.))
+            .gap(px(12.))
+            .bg(p.raised)
+            .border_l_1()
+            .border_color(p.divider)
+            .occlude()
+            .child(
+                div()
+                    .text_size(px(crate::ui::metrics::TEXT_CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child("图片信息"),
+            )
+            .child(row("名称", value_style(name).into_any_element()))
+            .child(row("路径", value_style(abs).into_any_element()))
+            .child(row("尺寸", value_style(dims).into_any_element()))
+            .child(row("大小", value_style(crate::fake::fmt_size(bytes)).into_any_element()));
+        let owner_value = match (&owner_title, &owner) {
+            (Some(title), Some(doc)) => {
+                let doc = doc.clone();
+                let jump = div()
+                    .id("sp:owner")
+                    .min_w(px(0.))
+                    .rounded(px(5.))
+                    .px(px(4.))
+                    .mx(px(-4.))
+                    .cursor_pointer()
+                    .bg(crate::palette::alpha_mul(p.hover, owner_hover))
+                    .text_size(px(crate::ui::metrics::TEXT_CAPTION))
+                    .text_color(p.accent)
+                    .child(title.clone())
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("sp:owner", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(root) = this.quiet_gallery_root.clone() {
+                            let mut path = root;
+                            for part in doc.split('/') {
+                                if !part.is_empty() {
+                                    path.push(part);
+                                }
+                            }
+                            this.bg.send(crate::bg::Job::RevealPath { path });
+                        }
+                    }));
+                jump.into_any_element()
+            }
+            _ => value_style("未归类（没有文档引用）".to_string()).into_any_element(),
+        };
+        panel = panel.child(row("所属文档", owner_value));
+        panel
     }
 
     /// 快照正文图片灯箱：与图库快看同款的遮罩 + 卡片 + 缩放/拖动/双击交互（单图、无切图）。
     fn render_image_preview(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let now = Instant::now();
-        let (path, zoom, pan, actual, prog, img_size) = {
+        let (path, zoom, pan, actual, prog, img_size, quiet_meta, info_open) = {
             let st = self.image_preview.as_ref()?;
+            let quiet_meta = match st.anchor {
+                ImagePreviewAnchor::QuietGallery => {
+                    st.quiet_index.map(|ix| (ix, self.quiet_flat.get(ix).cloned()))
+                }
+                _ => None,
+            };
             (
                 st.path.clone(),
                 st.zoom,
@@ -4909,6 +5167,8 @@ impl AppView {
                 st.actual,
                 st.anim.value(now).clamp(0.0, 1.0),
                 st.img_size,
+                quiet_meta,
+                st.info_open,
             )
         };
         let p = self.palette;
@@ -4938,10 +5198,16 @@ impl AppView {
             if actual_mode { "适应窗口" } else { "实际大小" },
             crate::ui::shortcuts::combo_label("0", cfg!(target_os = "macos"))
         );
-        let title = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "图片预览".to_string());
+        let title = quiet_meta
+            .as_ref()
+            .and_then(|(_, image)| image.as_ref().map(|i| i.name.clone()))
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "图片预览".to_string())
+            });
+        // Quiet 灯箱：上一张/下一张（与正常库 QuickLook 相同的 ←/→ 语义）+ 「i / n」计数。
+        let quiet_nav = quiet_meta.as_ref().map(|(ix, _)| (*ix, self.quiet_flat.len()));
 
         let header = h_flex()
             .flex_shrink_0()
@@ -4967,8 +5233,49 @@ impl AppView {
                             .text_ellipsis()
                             .child(title),
                     ),
-            )
-            .child(
+            );
+        let mut header = header;
+        if let Some((ix, total)) = quiet_nav {
+            header = header
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .text_size(px(11.5))
+                        .text_color(p.text_tertiary)
+                        .child(format!("{} / {}", ix + 1, total)),
+                )
+                .child(
+                    self.snapshot_preview_icon_button("sp:prev", IconName::ChevronLeft, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.quiet_preview_step(-1, cx);
+                        })),
+                )
+                .child(
+                    self.snapshot_preview_icon_button("sp:next", IconName::ChevronRight, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.quiet_preview_step(1, cx);
+                        })),
+                )
+                .child(
+                    self.snapshot_preview_icon_button(
+                        "sp:info",
+                        if info_open {
+                            IconName::PanelRightClose
+                        } else {
+                            IconName::PanelRightOpen
+                        },
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(st) = &mut this.image_preview {
+                            st.info_open = !st.info_open;
+                        }
+                        cx.notify();
+                    })),
+                );
+        }
+        let header = header.child(
                 h_flex()
                     .flex_shrink_0()
                     .gap(px(3.))
@@ -5047,6 +5354,19 @@ impl AppView {
         } else {
             p.canvas
         };
+        let quiet_menu = quiet_meta.as_ref().and_then(|(_, image)| {
+            image.as_ref().map(|img| {
+                (
+                    img.abs_path(
+                        self.quiet_gallery_root
+                            .as_deref()
+                            .unwrap_or_else(|| std::path::Path::new(".")),
+                    ),
+                    img.name.clone(),
+                    img.rel.clone(),
+                )
+            })
+        });
         let image_box = div()
             .id("sp:img")
             .relative()
@@ -5057,6 +5377,24 @@ impl AppView {
             .rounded(px(8.))
             .overflow_hidden()
             .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
+            .when(quiet_menu.is_some(), |d| {
+                let (abs, name, rel) = quiet_menu.clone().expect("checked");
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.context_menu = Some(crate::ContextMenu {
+                            kind: ContextMenuKind::QuietPreview {
+                                abs: abs.clone(),
+                                name: name.clone(),
+                                rel: rel.clone(),
+                            },
+                            pos: ev.position,
+                        });
+                        cx.notify();
+                    }),
+                )
+            })
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if ev.click_count() >= 2 {
@@ -5146,6 +5484,12 @@ impl AppView {
                 .justify_center()
                 .child(image_box),
         );
+        // Quiet 只读信息栏：路径 / 尺寸 / 大小 / 所属文档（可定位到文件管理器）。
+        if let Some((ix, image)) = quiet_meta.as_ref() {
+            if info_open {
+                body = body.child(self.render_quiet_preview_info(*ix, image.as_ref(), cx));
+            }
+        }
 
         let card = v_flex()
             .id("sp:card")
@@ -5832,6 +6176,11 @@ impl AppView {
             }
         }
         self.nav = nav;
+        if !matches!(self.nav, NavSel::QuietRepo(_)) {
+            // 离开视图触发的取消标记为「自动」：马上回来看不到 Ready 时应自动重扫。
+            self.quiet_cancel_auto = self.quiet_scan_cancel.is_some();
+            self.cancel_quiet_scan();
+        }
         self.reset_scroll_pending = true;
         self.request_query(true);
         self.hist_push();
@@ -7455,10 +7804,12 @@ impl AppView {
             return;
         }
 
-        // 0.85 快照正文图片灯箱：Esc 关闭；单键吞掉，避免落到正文/列表。
+        // 0.85 快照正文图片灯箱：Esc 关闭；Quiet 图片支持 ←/→ 切图；单键吞掉，避免落到正文/列表。
         if self.image_preview.is_some() {
             match key {
                 "escape" => self.close_image_preview(),
+                "left" => self.quiet_preview_step(-1, cx),
+                "right" => self.quiet_preview_step(1, cx),
                 "0" if !cmd => {
                     if let Some(st) = &mut self.image_preview {
                         st.zoom = 1.0;
@@ -8254,11 +8605,11 @@ impl Render for AppView {
                 .child(root)
                 .children(root_popup)
                 .children(drag)
-                .children(ctx_menu)
                 .children(dialog)
                 .children(search_panel)
                 .children(overlay)
                 .children(snapshot_image)
+                .children(ctx_menu)
                 .children(reader)
                 .children(settings_dlg)
                 .children(shortcuts)
@@ -8277,11 +8628,11 @@ impl Render for AppView {
             .children(sel_popover)
             .children(root_popup)
             .children(drag)
-            .children(ctx_menu)
             .children(dialog)
             .children(search_panel)
             .children(overlay)
             .children(snapshot_image)
+            .children(ctx_menu)
             .children(reader)
             .children(settings_dlg)
             .children(shortcuts)

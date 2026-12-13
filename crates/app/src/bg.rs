@@ -132,6 +132,16 @@ pub enum Job {
         repo_id: String,
         root: PathBuf,
         cache: PathBuf,
+        /// 取消标志：置 true 后扫描尽快返回 `CoreError::Canceled`。
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    },
+    /// 在系统文件管理器中定位任意本地文件（Quiet 只读菜单用，不依赖图库条目）。
+    RevealPath {
+        path: PathBuf,
+    },
+    /// Quiet 只读菜单：把 Quiet 库内图片读入剪贴板（大文件在后台读）。
+    CopyQuietImage {
+        path: PathBuf,
     },
     /// Quiet 图库：为库外图片生成/取回缩略图（缓存键按路径，mtime 变化自动失效）。
     QuietThumb {
@@ -327,6 +337,15 @@ pub enum Msg {
     QuietGalleryScanned {
         repo_id: String,
         result: std::result::Result<QuietGalleryOutcome, String>,
+    },
+    /// Quiet 图库扫描进度（后台节流后上报）。
+    QuietGalleryProgress {
+        repo_id: String,
+        progress: fullfold_core::quiet_gallery::ScanProgress,
+    },
+    /// Quiet 图库扫描被取消（不落错误态，保留已有结果）。
+    QuietGalleryCanceled {
+        repo_id: String,
     },
     /// Quiet 图库缩略图生成结果。
     QuietThumb {
@@ -1085,6 +1104,28 @@ impl Worker {
                 }
             }
             #[cfg(not(target_family = "wasm"))]
+            Job::RevealPath { path } => {
+                reveal_in_file_manager(&path);
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::CopyQuietImage { path } => {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_lowercase();
+                let clipboard_image = matches!(
+                    ext.as_str(),
+                    "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico"
+                );
+                let bytes = clipboard_image.then(|| std::fs::read(&path).ok()).flatten();
+                let _ = self.tx.send(Msg::CopyReady {
+                    paths: vec![path],
+                    image_bytes: bytes.map(|b| (b, ext)),
+                    error: None,
+                });
+            }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietLoadLibraries => {
                 let result = match quiet_cli::find_quiet_bin() {
                     Some(bin) => quiet_cli::list_libraries(&bin).map(|libs| (bin, libs)),
@@ -1097,21 +1138,46 @@ impl Worker {
                 repo_id,
                 root,
                 cache,
+                cancel,
             } => {
                 let started = std::time::Instant::now();
-                let result = fullfold_core::quiet_gallery::scan(
+                let mut last_report = started - std::time::Duration::from_secs(1);
+                let outcome = fullfold_core::quiet_gallery::scan_with_progress(
                     &root,
                     Some(&cache),
-                    fullfold_core::quiet_gallery::IMAGE_LIMIT,
-                )
-                .map(|scan| QuietGalleryOutcome {
-                    root,
-                    gallery: scan.gallery,
-                    scan_ms: started.elapsed().as_millis() as u64,
-                    cache_used: scan.stats.cache_loaded,
-                })
-                .map_err(|e| e.to_string());
-                let _ = self.tx.send(Msg::QuietGalleryScanned { repo_id, result });
+                    |progress| {
+                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            return false;
+                        }
+                        if last_report.elapsed() >= std::time::Duration::from_millis(150) {
+                            last_report = std::time::Instant::now();
+                            let _ = self.tx.send(Msg::QuietGalleryProgress {
+                                repo_id: repo_id.clone(),
+                                progress: *progress,
+                            });
+                        }
+                        true
+                    },
+                );
+                match outcome {
+                    Ok(scan) => {
+                        let result = Ok(QuietGalleryOutcome {
+                            root,
+                            gallery: scan.gallery,
+                            scan_ms: started.elapsed().as_millis() as u64,
+                            cache_used: scan.stats.cache_loaded,
+                        });
+                        let _ = self.tx.send(Msg::QuietGalleryScanned { repo_id, result });
+                    }
+                    Err(fullfold_core::CoreError::Canceled) => {
+                        let _ = self.tx.send(Msg::QuietGalleryCanceled { repo_id });
+                    }
+                    Err(e) => {
+                        let _ = self
+                            .tx
+                            .send(Msg::QuietGalleryScanned { repo_id, result: Err(e.to_string()) });
+                    }
+                }
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietThumb { source, px } => {
@@ -2891,6 +2957,23 @@ impl Worker {
         }
         true
     }
+}
+
+/// 在系统文件管理器中定位文件（Windows `explorer /select`；macOS Finder 显示）。
+#[cfg(not(target_family = "wasm"))]
+fn reveal_in_file_manager(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg("-R").arg(path).status();
+    #[cfg(target_os = "windows")]
+    let status = Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn()
+        .map(|_| ());
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let status = Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path))
+        .status();
+    let _ = status;
 }
 
 #[cfg(not(target_family = "wasm"))]

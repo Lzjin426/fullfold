@@ -1605,6 +1605,129 @@ impl AppView {
                     menu.push(item, menu_metrics::ROW_H);
                 }
             }
+            ContextMenuKind::QuietPreview { abs, name, rel } => {
+                // 只读菜单：在文件夹中显示 / 复制图片 / 复制路径 / 打开所属文档位置。
+                menu.block();
+                menu.push(
+                    div()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w(px(0.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(p.text_tertiary)
+                                .child(name),
+                        ),
+                    menu_metrics::SECTION_H,
+                );
+                menu.block();
+                let key = "ctx:qg-prev-reveal";
+                menu.push(
+                    menu_item(
+                        key,
+                        IconName::FolderOpen,
+                        "在文件夹中显示",
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener({
+                        let abs = abs.clone();
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.bg.send(crate::bg::Job::RevealPath { path: abs.clone() });
+                            cx.notify();
+                        }
+                    })),
+                    menu_metrics::ROW_H,
+                );
+                let key = "ctx:qg-prev-copy-img";
+                menu.push(
+                    menu_item(
+                        key,
+                        IconName::Copy,
+                        "复制图片",
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener({
+                        let abs = abs.clone();
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            this.bg.send(crate::bg::Job::CopyQuietImage { path: abs.clone() });
+                            cx.notify();
+                        }
+                    })),
+                    menu_metrics::ROW_H,
+                );
+                let key = "ctx:qg-prev-copy-path";
+                menu.push(
+                    menu_item(
+                        key,
+                        IconName::Link,
+                        "复制路径",
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener({
+                        let abs = abs.clone();
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.context_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                abs.display().to_string(),
+                            ));
+                            this.show_notice("已复制图片路径".into());
+                            cx.notify();
+                        }
+                    })),
+                    menu_metrics::ROW_H,
+                );
+                if let Some(doc) = self.quiet_owners.get(rel.as_str()).cloned() {
+                    let key = "ctx:qg-prev-doc";
+                    menu.push(
+                        menu_item(
+                            key,
+                            IconName::FileText,
+                            "打开所属文档所在位置",
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener({
+                            let doc = doc.clone();
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.context_menu = None;
+                                if let Some(root) = this.quiet_gallery_root.clone() {
+                                    let mut path = root;
+                                    for part in doc.split('/') {
+                                        if !part.is_empty() {
+                                            path.push(part);
+                                        }
+                                    }
+                                    this.bg.send(crate::bg::Job::RevealPath { path });
+                                }
+                                cx.notify();
+                            }
+                        })),
+                        menu_metrics::ROW_H,
+                    );
+                }
+            }
             ContextMenuKind::FolderAdd => {
                 // 「文件夹 +」：新建文件夹恒可用；导入 Quiet 仓库需本机 CLI。
                 let has_cli = match &self.quiet_bin_cache {

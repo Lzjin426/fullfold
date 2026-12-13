@@ -140,6 +140,203 @@ fn site_row_icon_el(icon: SiteRowIcon, p: &crate::palette::Palette) -> AnyElemen
 }
 
 impl AppView {
+    /// 底部浮岛：视图模式（瀑布流/行/列表）+ 密度缩放。图库与 Quiet 仓库视图共用。
+    pub(crate) fn render_view_dock(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        // 底部浮岛：图库与 Quiet 仓库视图共用（剪藏模式不展示）。
+        {
+            const DOCK_W: f32 = 166.0;
+            let dock_left = ((self.content_w - DOCK_W) * 0.5).max(16.0);
+            let mut vp = h_flex()
+                .absolute()
+                .bottom(px(16.))
+                .left(px(dock_left))
+                .w(px(DOCK_W))
+                .h(px(34.))
+                .px(px(4.))
+                .gap(px(2.))
+                .rounded(px(crate::palette::RADIUS_PILL))
+                // 浮岛悬在内容之上：整块拦截鼠标，避免点击穿透到下方卡片。
+                .occlude()
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .items_center()
+                .justify_center()
+                .shadow(pill_shadow(p.is_dark));
+
+            for (mode, icon, key) in [
+                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall"),
+                (ViewMode::Rows, IconName::Rows3, "fg:view:rows"),
+                (ViewMode::List, IconName::List, "fg:view:list"),
+            ] {
+                #[cfg(feature = "devtools")]
+                let probe = match key {
+                    "fg:view:waterfall" => Some(self.devtools_hub.rects.dock_view_waterfall.clone()),
+                    "fg:view:rows" => Some(self.devtools_hub.rects.dock_view_rows.clone()),
+                    _ => Some(self.devtools_hub.rects.dock_view_list.clone()),
+                };
+                let active = self.view_mode == mode;
+                let hover = self.hover_value(key);
+                let bg = if active {
+                    p.active
+                } else if hover > 0.001 {
+                    alpha_mul(p.hover, hover)
+                } else {
+                    transparent()
+                };
+                let fg = if active { p.text } else { p.text_secondary };
+                vp = vp.child(
+                    div()
+                        .id(key)
+                        .w(px(28.))
+                        .h(px(26.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target(key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .when(cfg!(feature = "devtools"), |d| {
+                            #[cfg(feature = "devtools")]
+                            {
+                                if let Some(slot) = probe.clone() {
+                                    return d.child(crate::devtools::rect_probe(slot));
+                                }
+                            }
+                            d
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if this.view_mode != mode {
+                                this.view_mode = mode;
+                                this.restart_view_fade();
+                                this.reset_scroll_pending = true;
+                                this.layout_sig = (255, 0, 0, 0, false);
+                                this.save_preferences();
+                                if this.quiet_gallery_active() {
+                                    this.quiet_epoch += 1;
+                                    this.quiet_scroll.set_offset(point(px(0.), px(0.)));
+                                }
+                                #[cfg(feature = "devtools")]
+                                {
+                                    this.dev_dirty = true;
+                                }
+                                this.grid_focus.focus(window, cx);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+
+            // 细竖分隔线 + 缩略图密度缩放（- / +）
+            let zoom_out_h = self.hover_value("fg:zoom:out");
+            let zoom_in_h = self.hover_value("fg:zoom:in");
+            let can_zoom_out = self.tile_scale > 145.0 && self.view_mode != ViewMode::List;
+            let can_zoom_in = self.tile_scale < 355.0 && self.view_mode != ViewMode::List;
+            vp = vp
+                .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(p.divider))
+                .child(
+                    div()
+                        .id("fg:zoom:out")
+                        .when(cfg!(feature = "devtools"), |d| {
+                            #[cfg(feature = "devtools")]
+                            {
+                                return d.child(crate::devtools::rect_probe(
+                                    self.devtools_hub.rects.dock_zoom_out.clone(),
+                                ));
+                            }
+                            #[allow(unreachable_code)]
+                            d
+                        })
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
+                        .bg(if can_zoom_out {
+                            alpha_mul(p.hover, zoom_out_h)
+                        } else {
+                            transparent()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(can_zoom_out, |d| d.cursor_pointer())
+                        .text_size(px(metrics::ICON_TOOLBAR))
+                        .text_color(if can_zoom_out {
+                            p.text_secondary
+                        } else {
+                            alpha_mul(p.text_tertiary, 0.4)
+                        })
+                        .child("−")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("fg:zoom:out", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if can_zoom_out {
+                                this.adjust_tile_scale(-28.0);
+                                if this.quiet_gallery_active() {
+                                    this.quiet_epoch += 1;
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("fg:zoom:in")
+                        .when(cfg!(feature = "devtools"), |d| {
+                            #[cfg(feature = "devtools")]
+                            {
+                                return d.child(crate::devtools::rect_probe(
+                                    self.devtools_hub.rects.dock_zoom_in.clone(),
+                                ));
+                            }
+                            #[allow(unreachable_code)]
+                            d
+                        })
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
+                        .bg(if can_zoom_in {
+                            alpha_mul(p.hover, zoom_in_h)
+                        } else {
+                            transparent()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(can_zoom_in, |d| d.cursor_pointer())
+                        .text_size(px(metrics::ICON_TOOLBAR))
+                        .text_color(if can_zoom_in {
+                            p.text_secondary
+                        } else {
+                            alpha_mul(p.text_tertiary, 0.4)
+                        })
+                        .child("+")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("fg:zoom:in", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if can_zoom_in {
+                                this.adjust_tile_scale(28.0);
+                                if this.quiet_gallery_active() {
+                                    this.quiet_epoch += 1;
+                                }
+                                cx.notify();
+                            }
+                        })),
+                );
+
+            vp
+        }
+    }
+
     pub fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         // Quiet 图库是图像空间里的只读特殊视图，不来自图库条目列表。
@@ -329,150 +526,8 @@ impl AppView {
             );
         }
 
-        // 底部浮岛：仅图库模式展示视图+密度缩放（剪藏模式只放文章，底部干净无冲突切换）
         if !is_clips {
-            const DOCK_W: f32 = 166.0;
-            let dock_left = ((self.content_w - DOCK_W) * 0.5).max(16.0);
-            let mut vp = h_flex()
-                .absolute()
-                .bottom(px(16.))
-                .left(px(dock_left))
-                .w(px(DOCK_W))
-                .h(px(34.))
-                .px(px(4.))
-                .gap(px(2.))
-                .rounded(px(crate::palette::RADIUS_PILL))
-                .bg(p.raised)
-                .border_1()
-                .border_color(p.border)
-                .items_center()
-                .justify_center()
-                .shadow(pill_shadow(p.is_dark));
-
-            for (mode, icon, key) in [
-                (ViewMode::Waterfall, IconName::LayoutGrid, "fg:view:waterfall"),
-                (ViewMode::Rows, IconName::Rows3, "fg:view:rows"),
-                (ViewMode::List, IconName::List, "fg:view:list"),
-            ] {
-                let active = self.view_mode == mode;
-                let hover = self.hover_value(key);
-                let bg = if active {
-                    p.active
-                } else if hover > 0.001 {
-                    alpha_mul(p.hover, hover)
-                } else {
-                    transparent()
-                };
-                let fg = if active { p.text } else { p.text_secondary };
-                vp = vp.child(
-                    div()
-                        .id(key)
-                        .w(px(28.))
-                        .h(px(26.))
-                        .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target(key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            if this.view_mode != mode {
-                                this.view_mode = mode;
-                                this.restart_view_fade();
-                                this.reset_scroll_pending = true;
-                                this.layout_sig = (255, 0, 0, 0, false);
-                                this.save_preferences();
-                                #[cfg(feature = "devtools")]
-                                {
-                                    this.dev_dirty = true;
-                                }
-                                this.grid_focus.focus(window, cx);
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
-
-            // 细竖分隔线 + 缩略图密度缩放（- / +）
-            let zoom_out_h = self.hover_value("fg:zoom:out");
-            let zoom_in_h = self.hover_value("fg:zoom:in");
-            let can_zoom_out = self.tile_scale > 145.0 && self.view_mode != ViewMode::List;
-            let can_zoom_in = self.tile_scale < 355.0 && self.view_mode != ViewMode::List;
-            vp = vp
-                .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(p.divider))
-                .child(
-                    div()
-                        .id("fg:zoom:out")
-                        .w(px(24.))
-                        .h(px(24.))
-                        .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(if can_zoom_out {
-                            alpha_mul(p.hover, zoom_out_h)
-                        } else {
-                            transparent()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(can_zoom_out, |d| d.cursor_pointer())
-                        .text_size(px(metrics::ICON_TOOLBAR))
-                        .text_color(if can_zoom_out {
-                            p.text_secondary
-                        } else {
-                            alpha_mul(p.text_tertiary, 0.4)
-                        })
-                        .child("−")
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("fg:zoom:out", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if can_zoom_out {
-                                this.adjust_tile_scale(-28.0);
-                                cx.notify();
-                            }
-                        })),
-                )
-                .child(
-                    div()
-                        .id("fg:zoom:in")
-                        .w(px(24.))
-                        .h(px(24.))
-                        .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(if can_zoom_in {
-                            alpha_mul(p.hover, zoom_in_h)
-                        } else {
-                            transparent()
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(can_zoom_in, |d| d.cursor_pointer())
-                        .text_size(px(metrics::ICON_TOOLBAR))
-                        .text_color(if can_zoom_in {
-                            p.text_secondary
-                        } else {
-                            alpha_mul(p.text_tertiary, 0.4)
-                        })
-                        .child("+")
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("fg:zoom:in", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if can_zoom_in {
-                                this.adjust_tile_scale(28.0);
-                                cx.notify();
-                            }
-                        })),
-                );
-
-            area = area.child(vp);
+            area = area.child(self.render_view_dock(cx));
         }
 
         // 搜索输入栏：

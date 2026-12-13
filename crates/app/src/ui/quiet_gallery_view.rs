@@ -16,7 +16,7 @@ use crate::bg::Job;
 use crate::palette::{alpha_mul, inner_border_radius};
 use crate::ui::metrics;
 use crate::ui::widgets::*;
-use crate::{AppSpace, AppView, ContextMenu, ContextMenuKind, NavSel, GRID_PAD_X};
+use crate::{AppSpace, AppView, ContextMenu, ContextMenuKind, NavSel, ViewMode, GRID_PAD_X};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::v_virtual_list;
@@ -24,13 +24,40 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-/// 图片卡片边长（正方形，Cover 裁切）；列数按可用宽度自动排。
-pub(crate) const QUIET_CARD_W: f32 = 168.0;
-const QUIET_CARD_GAP: f32 = 12.0;
-/// 平铺网格的行高（虚拟列表用固定行高）。
-const QUIET_ROW_H: f32 = QUIET_CARD_W + 14.0;
+/// 卡片列间距（与图库网格一致）。
+const QUIET_CARD_GAP: f32 = GRID_GAP;
+/// 列表模式行高（与图库列表一致）。
+const QUIET_LIST_ROW_H: f32 = 48.0;
 /// 按文档分组暂不启用（组头行高），保留以备后续。
 const QUIET_GROUP_H: f32 = 58.0;
+
+use crate::GRID_GAP;
+
+/// Quiet 视图布局映射：与图库同一套计算（列数按可用宽度与密度目标宽求整，夹在 2..=9；
+/// 列表模式单列全宽）。返回（模式, 列数, 瓦片宽）；模式 0=瀑布流 1=行 2=列表。
+pub(crate) fn quiet_layout_metrics(content_w: f32, mode: u8, tile_scale: f32) -> (u8, usize, f32) {
+    let avail = (content_w - GRID_PAD_X * 2.0).max(160.0);
+    let gap = QUIET_CARD_GAP;
+    let target = tile_scale.clamp(140.0, 360.0);
+    let cols = if mode >= 2 {
+        1
+    } else {
+        let ideal = ((avail + gap) / (target + gap)).round() as usize;
+        let max_by_min_w = ((avail + gap) / (135.0 + gap)).floor().max(1.0) as usize;
+        ideal.min(max_by_min_w).clamp(2, 9)
+    };
+    let tile_w = if mode >= 2 {
+        avail
+    } else {
+        ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0)
+    };
+    (mode, cols, tile_w)
+}
+
+/// 行模式瓦片高度（与图库行模式一致）。
+fn quiet_row_tile_h(tile_scale: f32) -> f32 {
+    (tile_scale * 0.84).clamp(130.0, 260.0).round()
+}
 
 /// 已导入侧栏的 Quiet 仓库（只读图库来源）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,18 +244,20 @@ impl QuietThumbCache {
         });
     }
 
-    /// 卡片取图：SVG 交给 GPUI 直接栅格化，其余走核心生成/读取的静态缩略图。
-    pub(crate) fn card_thumb(
+    /// 取图：SVG 交给 GPUI 直接栅格化，其余走核心生成/读取的静态缩略图。
+    /// `px` 为请求边长（卡片 512、列表 256）。
+    pub(crate) fn thumb(
         &mut self,
         image: &QuietImage,
         root: &std::path::Path,
         bg: &crate::bg::Bg,
+        px: u32,
     ) -> Option<PathBuf> {
         let abs = image.abs_path(root);
         if image.ext() == "svg" {
             return Some(abs);
         }
-        let key = (abs, 512u32);
+        let key = (abs, px);
         if let Some(path) = self.get(&key) {
             return Some(path);
         }
@@ -312,17 +341,45 @@ impl AppView {
         }
         self.quiet_gallery_pending = true;
         self.quiet_loaded_repo = Some(repo_id.to_string());
+        self.quiet_scan_progress = None;
         let Some(lib) = &self.lib else {
             return;
         };
         let cache = fullfold_core::meta_dir(&lib.root)
             .join("cache")
             .join(quiet_repo_cache_name(repo_id));
+        // 同一时刻只保留一条扫描：新请求先取消还在跑的旧任务。
+        self.quiet_cancel_auto = false;
+        self.cancel_quiet_scan();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.quiet_scan_cancel = Some((repo_id.to_string(), cancel.clone()));
         self.bg.send(Job::QuietGalleryScan {
             repo_id: repo_id.to_string(),
             root: PathBuf::from(&repo.path),
             cache,
+            cancel,
         });
+    }
+
+    /// 取消正在进行（或排队中）的 Quiet 扫描；已完成的画面保留。
+    pub(crate) fn cancel_quiet_scan(&mut self) {
+        if let Some((_, flag)) = self.quiet_scan_cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.quiet_scan_progress = None;
+    }
+
+    /// 平铺顺序图片 → 所属文档（rel → 文档相对路径），只读信息栏与灯箱菜单用。
+    pub(crate) fn rebuild_quiet_owners(&mut self, gallery: &QuietGallery) {
+        let mut owners = HashMap::new();
+        for group in &gallery.groups {
+            for image in &group.images {
+                owners
+                    .entry(image.rel.clone())
+                    .or_insert_with(|| group.doc_rel.clone());
+            }
+        }
+        self.quiet_owners = owners;
     }
 
     /// 扫描结果落地：重建平铺模型、复位滚动，侧栏计数与失联态随之更新。
@@ -338,6 +395,8 @@ impl AppView {
             return;
         }
         self.quiet_gallery_pending = false;
+        self.quiet_scan_cancel = None;
+        self.quiet_scan_progress = None;
         match result {
             Ok(outcome) => {
                 if let Some(repo) = self.quiet_repos.iter_mut().find(|r| r.id == repo_id) {
@@ -347,6 +406,7 @@ impl AppView {
                     .insert(repo_id.clone(), outcome.gallery.total_images);
                 self.quiet_gallery_root = Some(outcome.root);
                 self.quiet_flat = Rc::new(flatten_quiet_images(&outcome.gallery));
+                self.rebuild_quiet_owners(&outcome.gallery);
                 self.quiet_gallery = QuietGalleryPhase::Ready(outcome.gallery);
                 self.quiet_scan_ms = outcome.scan_ms;
                 self.quiet_cache_used = outcome.cache_used;
@@ -354,7 +414,7 @@ impl AppView {
                 //（缓存键不带 mtime，靠清理避免同会话显示旧图）。
                 self.quiet_thumbs.clear();
                 self.quiet_epoch += 1;
-                self.quiet_layout_key = (0, self.quiet_epoch);
+                self.quiet_layout_key = (0, 0, self.quiet_epoch, 0);
                 self.quiet_scroll.set_offset(point(px(0.), px(0.)));
             }
             Err(message) => {
@@ -366,7 +426,7 @@ impl AppView {
                 self.quiet_flat = Rc::new(Vec::new());
                 self.quiet_gallery = QuietGalleryPhase::Error(message);
                 self.quiet_epoch += 1;
-                self.quiet_layout_key = (0, self.quiet_epoch);
+                self.quiet_layout_key = (0, 0, self.quiet_epoch, 0);
             }
         }
         cx.notify();
@@ -428,20 +488,39 @@ impl AppView {
     }
 
     fn sync_quiet_layout(&mut self) {
-        let cols = ((((self.content_w - GRID_PAD_X * 2.0) + QUIET_CARD_GAP)
-            / (QUIET_CARD_W + QUIET_CARD_GAP))
-            .floor() as usize)
-            .max(1);
-        let key = (cols, self.quiet_epoch);
+        let mode = match self.view_mode {
+            ViewMode::Waterfall => 0u8,
+            ViewMode::Rows => 1u8,
+            ViewMode::List => 2u8,
+        };
+        let (_, cols, tile_w) = quiet_layout_metrics(self.content_w, mode, self.tile_scale);
+        let key = (mode, cols, self.quiet_epoch, (tile_w * 2.0) as u32);
         if self.quiet_layout_key == key {
             return;
         }
         self.quiet_layout_key = key;
-        let rows = build_flat_rows(self.quiet_flat.len(), cols);
-        let sizes: Vec<Size<Pixels>> = rows
-            .iter()
-            .map(|_| size(px(self.content_w), px(QUIET_ROW_H)))
-            .collect();
+        let total = self.quiet_flat.len();
+        let rows: Vec<QuietFlatRow> = if mode >= 2 {
+            (0..total).map(|i| QuietFlatRow { start: i }).collect()
+        } else {
+            build_flat_rows(total, cols)
+        };
+        let sizes: Vec<Size<Pixels>> = match mode {
+            2 => rows
+                .iter()
+                .map(|_| size(px(self.content_w), px(QUIET_LIST_ROW_H)))
+                .collect(),
+            1 => {
+                let row_h = quiet_row_tile_h(self.tile_scale);
+                rows.iter()
+                    .map(|_| size(px(self.content_w), px(row_h + QUIET_CARD_GAP)))
+                    .collect()
+            }
+            _ => rows
+                .iter()
+                .map(|_| size(px(self.content_w), px(tile_w + QUIET_CARD_GAP)))
+                .collect(),
+        };
         self.quiet_rows = Rc::new(rows);
         self.quiet_sizes = Rc::new(sizes);
     }
@@ -481,12 +560,64 @@ impl AppView {
                 ));
             }
             QuietGalleryPhase::Loading => {
-                body = body.child(quiet_center_state(
-                    IconName::Loader,
-                    "正在扫描 Quiet 仓库…",
-                    "只读取库内文档与 .assets 图片，不会写入 Quiet 库。",
+                let hint = match self.quiet_scan_progress {
+                    Some(progress) if progress.phase == fullfold_core::quiet_gallery::ScanPhase::Walking => {
+                        format!("正在遍历文件 · 已发现 {} 张图片", progress.images)
+                    }
+                    Some(progress) if progress.phase == fullfold_core::quiet_gallery::ScanPhase::ParsingDocs => {
+                        format!(
+                            "正在解析文档 {}/{} · 已发现 {} 张图片",
+                            progress.docs_done, progress.docs_total, progress.images
+                        )
+                    }
+                    Some(_) => "正在整理结果…".to_string(),
+                    None => "只读取库内文档与 .assets 图片，不会写入 Quiet 库。".to_string(),
+                };
+                let cancel_hover = self.hover_value("qg:cancel-scan");
+                let cancel = text_button(
                     &p,
-                ));
+                    "qg:cancel-scan",
+                    TextButtonKind::Secondary,
+                    cancel_hover,
+                )
+                .cursor_pointer()
+                .child("取消扫描")
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("qg:cancel-scan", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.quiet_cancel_auto = false;
+                    this.cancel_quiet_scan();
+                    this.quiet_gallery_pending = false;
+                    this.quiet_gallery = QuietGalleryPhase::Hidden;
+                    cx.notify();
+                }));
+                body = body.child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .child(icon_el(IconName::Loader, 28., p.text_tertiary))
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_TITLE_M))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child("正在扫描 Quiet 仓库…"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(430.))
+                                .text_center()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .line_height(relative(metrics::LH_BODY))
+                                .text_color(p.text_tertiary)
+                                .child(hint),
+                        )
+                        .child(cancel),
+                );
             }
             QuietGalleryPhase::Error(message) => {
                 body = body.child(quiet_center_state(
@@ -529,6 +660,10 @@ impl AppView {
         }
 
         area = area.child(body).child(toolbar);
+        if matches!(self.quiet_gallery, QuietGalleryPhase::Ready(_)) && !self.quiet_rows.is_empty()
+        {
+            area = area.child(self.render_view_dock(cx));
+        }
 
         // 导入进度细线（与图库一致）。
         if let Some(im) = &self.import {
@@ -552,14 +687,6 @@ impl AppView {
     fn render_quiet_header(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let total = self.quiet_gallery.total();
-        let truncated = matches!(
-            &self.quiet_gallery,
-            QuietGalleryPhase::Ready(g) if g.truncated
-        );
-        let images_found = match &self.quiet_gallery {
-            QuietGalleryPhase::Ready(g) => g.images_found,
-            _ => 0,
-        };
         let repo_name = self
             .active_quiet_repo()
             .map(|repo| repo.name.clone())
@@ -595,21 +722,6 @@ impl AppView {
                         .text_size(px(metrics::TEXT_CAPTION))
                         .text_color(p.text_tertiary)
                         .child(format!("{total} 张")),
-                )
-            })
-            .when(truncated, |d| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .h(px(18.))
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .bg(p.accent_soft)
-                        .flex()
-                        .items_center()
-                        .text_size(px(metrics::TEXT_BADGE))
-                        .text_color(p.accent)
-                        .child(format!("已达上限，仅收录前 {images_found} 张中的 5000 张")),
                 )
             })
             .child(div().flex_1().min_w(px(8.)))
@@ -667,7 +779,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let _ = window;
-        let cols = self.quiet_layout_key.0.max(1);
+        let mode = self.quiet_layout_key.0;
+        let cols = if mode >= 2 {
+            1
+        } else {
+            self.quiet_layout_key.1.max(1)
+        };
+        let tile_w = self.quiet_layout_key.3 as f32 / 2.0;
+        let card_h = if mode == 1 {
+            quiet_row_tile_h(self.tile_scale)
+        } else {
+            tile_w
+        };
         let rows = self.quiet_rows.clone();
         let flat = self.quiet_flat.clone();
         let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
@@ -676,6 +799,16 @@ impl AppView {
                 out.push(div().into_any_element());
                 continue;
             };
+            if mode >= 2 {
+                match flat.get(row.start) {
+                    Some(image) => out.push(
+                        self.render_quiet_list_row(row.start == 0, image.clone(), cx)
+                            .into_any_element(),
+                    ),
+                    None => out.push(div().into_any_element()),
+                }
+                continue;
+            }
             let start = row.start;
             let end = (start + cols).min(flat.len());
             let images: Vec<QuietImage> = flat
@@ -683,7 +816,7 @@ impl AppView {
                 .map(|slice| slice.to_vec())
                 .unwrap_or_default();
             out.push(
-                self.render_quiet_cards_row(start, images, cx)
+                self.render_quiet_cards_row(start, images, tile_w, card_h, cx)
                     .into_any_element(),
             );
         }
@@ -790,12 +923,14 @@ impl AppView {
         &mut self,
         start: usize,
         images: Vec<QuietImage>,
+        card_w: f32,
+        card_h: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut row = h_flex().gap(px(QUIET_CARD_GAP)).items_start();
         for (i, image) in images.iter().enumerate() {
             let first = start == 0 && i == 0;
-            row = row.child(self.quiet_card(image, first, cx));
+            row = row.child(self.quiet_card(image, first, card_w, card_h, cx));
         }
         row
     }
@@ -804,6 +939,8 @@ impl AppView {
         &mut self,
         image: &QuietImage,
         first: bool,
+        card_w: f32,
+        card_h: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
@@ -814,7 +951,7 @@ impl AppView {
             .clone()
             .unwrap_or_else(|| PathBuf::from("."));
         let abs = image.abs_path(&root);
-        let thumb = self.quiet_thumbs.card_thumb(image, &root, &self.bg);
+        let thumb = self.quiet_thumbs.thumb(image, &root, &self.bg, 512);
         let has_thumb = thumb.is_some();
         let failed = self.quiet_thumbs.failed(&(abs.clone(), 512));
         let name = image.name.clone();
@@ -825,8 +962,8 @@ impl AppView {
         let mut card = div()
             .id(key.clone())
             .relative()
-            .w(px(QUIET_CARD_W))
-            .h(px(QUIET_CARD_W))
+            .w(px(card_w))
+            .h(px(card_h))
             .flex_shrink_0()
             .rounded(px(crate::palette::RADIUS_CARD))
             .border_1()
@@ -961,6 +1098,138 @@ impl AppView {
         card
     }
 
+    /// 列表模式单行：48px 高，缩略图 + 名称 + 相对路径 + 文件大小（与图库列表同高）。
+    fn render_quiet_list_row(
+        &mut self,
+        first: bool,
+        image: QuietImage,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let key = format!("qg:{}", image.rel);
+        let hover = self.hover_value(&key);
+        let root = self
+            .quiet_gallery_root
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("."));
+        let abs = image.abs_path(&root);
+        let thumb = self.quiet_thumbs.thumb(&image, &root, &self.bg, 256);
+        let has_thumb = thumb.is_some();
+        let failed = self.quiet_thumbs.failed(&(abs.clone(), 256));
+        let name = image.name.clone();
+        let rel = image.rel.clone();
+        let size_text = crate::fake::fmt_size(image.size);
+        let abs_for_menu = abs.clone();
+        let name_for_menu = name.clone();
+        let image_for_preview = image.clone();
+        let mut row = h_flex()
+            .id(key.clone())
+            .h(px(QUIET_LIST_ROW_H))
+            .px(px(10.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(px(crate::palette::RADIUS_CONTROL))
+            .cursor_pointer()
+            .bg(alpha_mul(p.hover, hover))
+            .child(
+                div()
+                    .relative()
+                    .w(px(32.))
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .rounded(px(6.))
+                    .overflow_hidden()
+                    .when(!has_thumb, |d| d.bg(p.subtle))
+                    .children(thumb.map(|path| {
+                        img(path.as_path())
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .rounded(px(5.))
+                            .object_fit(ObjectFit::Cover)
+                            .image_cache(&self.image_cache)
+                    }))
+                    .when(!has_thumb && failed, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(IconName::ImageOff, 14., p.text_tertiary)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(metrics::TEXT_BODY))
+                    .text_color(p.text)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .max_w(px(320.))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(metrics::TEXT_CAPTION))
+                    .text_color(p.text_tertiary)
+                    .child(rel),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(metrics::TEXT_CAPTION))
+                    .text_color(p.text_tertiary)
+                    .child(size_text),
+            )
+            .on_hover(cx.listener({
+                let key = key.clone();
+                move |this, h: &bool, _, cx| {
+                    this.set_hover_target(&key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        return;
+                    }
+                    this.open_quiet_image_preview(&image_for_preview);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_quiet_import_menu(
+                        abs_for_menu.clone(),
+                        name_for_menu.clone(),
+                        ev.position,
+                        cx,
+                    );
+                }),
+            );
+        #[cfg(feature = "devtools")]
+        {
+            if first {
+                row = row.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.quiet_card_first.clone(),
+                ));
+            }
+        }
+        row
+    }
+
     /// 右键 / 悬停「导入」共用：弹出目标文件夹菜单（默认收件箱）。
     fn open_quiet_import_menu(
         &mut self,
@@ -1037,8 +1306,6 @@ mod tests {
             groups: vec![doc("a", 5), doc("b", 2)],
             uncategorized: vec![image(".assets/u.png")],
             total_images: 8,
-            truncated: false,
-            images_found: 8,
             docs_total: 2,
         };
         let rows = build_quiet_rows(&gallery, 3);
@@ -1079,7 +1346,7 @@ mod tests {
             size: 1,
         };
         let bg = crate::bg::Bg::start();
-        let thumb = cache.card_thumb(&svg, std::path::Path::new("C:/quiet"), &bg);
+        let thumb = cache.thumb(&svg, std::path::Path::new("C:/quiet"), &bg, 512);
         assert_eq!(thumb, Some(PathBuf::from("C:/quiet/.assets/logo.svg")));
     }
 
@@ -1102,8 +1369,6 @@ mod tests {
                 image(".assets/Beta.PNG"),
             ],
             total_images: 5,
-            truncated: false,
-            images_found: 5,
             docs_total: 2,
         };
         let flat = flatten_quiet_images(&gallery);
@@ -1134,6 +1399,29 @@ mod tests {
         assert_eq!(build_flat_rows(3, 3).len(), 1);
         // 零列按 1 列兜底：每张图各占一行。
         assert_eq!(build_flat_rows(3, 0).len(), 3);
+    }
+
+    #[::core::prelude::v1::test]
+    fn layout_metrics_match_gallery_engine() {
+        // 列表模式：单列全宽。
+        let (mode, cols, tile_w) = quiet_layout_metrics(1200.0, 2, 200.0);
+        assert_eq!((mode, cols), (2, 1));
+        assert!((tile_w - (1200.0 - GRID_PAD_X * 2.0)).abs() < 0.5);
+        // 瀑布流：列数按目标宽求整（与图库同一公式），夹在 2..=9。
+        let (_, cols, tile_w) = quiet_layout_metrics(1200.0, 0, 200.0);
+        assert_eq!(cols, 6);
+        assert!((tile_w - 184.67).abs() < 0.5, "tile_w={tile_w}");
+        // 密度滑块两端：更小的目标宽 → 更多列；更大的目标宽 → 更少列。
+        let (_, cols_small, _) = quiet_layout_metrics(1200.0, 0, 145.0);
+        let (_, cols_big, _) = quiet_layout_metrics(1200.0, 0, 355.0);
+        assert!(cols_small > cols_big, "{cols_small} vs {cols_big}");
+        // 极窄窗口：与图库一致兜底 2 列。
+        let (_, cols, _) = quiet_layout_metrics(300.0, 0, 200.0);
+        assert_eq!(cols, 2);
+        // 密度值越界会被夹紧（145–355 口径外的输入不改变列数上限行为）。
+        let (_, c1, _) = quiet_layout_metrics(1200.0, 0, 10.0);
+        let (_, c2, _) = quiet_layout_metrics(1200.0, 0, 145.0);
+        assert_eq!(c1, c2);
     }
 
     #[::core::prelude::v1::test]

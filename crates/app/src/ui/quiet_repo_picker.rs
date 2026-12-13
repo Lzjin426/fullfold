@@ -157,7 +157,7 @@ impl AppView {
             self.quiet_flat = Rc::new(Vec::new());
             self.quiet_thumbs.clear();
             self.quiet_epoch += 1;
-            self.quiet_layout_key = (0, self.quiet_epoch);
+            self.quiet_layout_key = (0, 0, self.quiet_epoch, 0);
         }
         if matches!(&self.nav, NavSel::QuietRepo(nav_id) if nav_id == id) {
             self.set_nav(NavSel::All, window, cx);
