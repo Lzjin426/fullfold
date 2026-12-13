@@ -54,18 +54,18 @@ impl PlatformCaps {
                 "在资源管理器中显示"
             },
             quiet_cli_missing_help: if is_windows {
-                "未检测到 quiet 命令。请确认已安装 Quiet 桌面版，且命令行已加入系统 PATH，然后重新检测。"
+                "未找到 Quiet 连接组件。请先安装 Quiet 桌面版；装好后点「重新检测」，也可以直接手动选择 quiet 程序。"
             } else if is_macos {
-                "未检测到 quiet 命令。请在 Quiet「设置 → Agent」中安装命令行工具，然后重新检测。"
+                "未找到 Quiet 连接组件。请在 Quiet 的「设置 → Agent」里安装连接组件，然后点「重新检测」。"
             } else {
-                "未检测到 quiet 命令。请安装 Quiet CLI 并确保它在 PATH 中，然后重新检测。"
+                "未找到 Quiet 连接组件。请先安装 Quiet，然后在弹窗里手动选择 quiet 程序。"
             },
             quiet_cli_missing_hint: if is_windows {
-                "未检测到 quiet 命令。请确认已安装 Quiet 桌面版，并在 Quiet 设置里安装命令行工具后点「重新检测」。"
+                "未找到 Quiet 连接组件。请先安装 Quiet 桌面版；也可以在弹窗里手动选择 quiet 程序。"
             } else if is_macos {
-                "未检测到 quiet 命令。请在 Quiet「设置 → Agent」中安装命令行工具后点「重新检测」。"
+                "未找到 Quiet 连接组件。请在 Quiet 的「设置 → Agent」里安装后点「重新检测」。"
             } else {
-                "未检测到 quiet 命令。请安装 Quiet CLI 并确保它在 PATH 中，然后点「重新检测」。"
+                "未找到 Quiet 连接组件。请先安装 Quiet，也可以在弹窗里手动选择 quiet 程序。"
             },
         }
     }
@@ -126,9 +126,142 @@ pub(crate) fn find_fullfold_cli() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// 用户主目录（`HOME`，Windows 退回 `USERPROFILE`）。
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// 文稿目录：macOS / Linux 为 `~/Documents`，Windows 为 `%USERPROFILE%\Documents`。
+pub(crate) fn documents_dir() -> Option<PathBuf> {
+    home_dir().map(|home| home.join("Documents"))
+}
+
+/// 一键建库的默认储存库位置：文稿目录下的 `Fullfold`。
+pub(crate) fn default_library_root() -> Option<PathBuf> {
+    documents_dir().map(|docs| docs.join(crate::ui::onboarding::DEFAULT_LIBRARY_FOLDER))
+}
+
+/// 「危险」的新建库落点判定：主目录 / 桌面 / 下载 / 文稿等特殊目录，
+/// 或任何非空文件夹都不允许原地建库（否则会往桌面写 `.fullfold/` 并全盘扫描）。
+/// 路径比较按平台大小写规则归一；目录可能不存在（如 Linux 无「桌面」）。
+pub(crate) fn new_library_needs_subfolder(
+    selected: &std::path::Path,
+    special_dirs: &[PathBuf],
+    dir_non_empty: bool,
+) -> bool {
+    if dir_non_empty {
+        return true;
+    }
+    let c = caps();
+    let norm = |p: &std::path::Path| {
+        let text = p.to_string_lossy().replace('\\', "/");
+        let text = text.trim_end_matches('/').to_string();
+        if c.case_insensitive_fs {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    let selected = norm(selected);
+    special_dirs
+        .iter()
+        .map(|dir| norm(dir))
+        .any(|dir| !dir.is_empty() && dir == selected)
+}
+
+/// 常见特殊目录集合（主目录 / 桌面 / 下载 / 文稿）；不存在的目录也保留，
+/// 便于纯函数单测覆盖三端差异。
+pub(crate) fn special_user_dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(home) = home_dir() {
+        out.push(home.join("Desktop"));
+        out.push(home.join("Downloads"));
+        out.push(home.join("Documents"));
+        out.push(home);
+    }
+    out
+}
+
+/// 新建储存库的安全落点：选中特殊目录或非空文件夹时自动改用其下 `Fullfold`
+/// 子文件夹；普通空文件夹则原地使用。
+pub(crate) fn safe_new_library_target(
+    selected: &std::path::Path,
+    special_dirs: &[PathBuf],
+    dir_non_empty: bool,
+) -> PathBuf {
+    if new_library_needs_subfolder(selected, special_dirs, dir_non_empty) {
+        selected.join(crate::ui::onboarding::DEFAULT_LIBRARY_FOLDER)
+    } else {
+        selected.to_path_buf()
+    }
+}
+
+/// 目录是否非空（只有 `.DS_Store` 视为空）；读不了目录按非空处理，走安全子文件夹。
+pub(crate) fn dir_has_entries(dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_name().to_string_lossy() != ".DS_Store"
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::PlatformCaps;
+    use super::{new_library_needs_subfolder, safe_new_library_target, PlatformCaps};
+    use std::path::{Path, PathBuf};
+
+    fn specials() -> Vec<PathBuf> {
+        vec![
+            PathBuf::from("/home/alice/Desktop"),
+            PathBuf::from("/home/alice/Downloads"),
+            PathBuf::from("/home/alice/Documents"),
+            PathBuf::from("/home/alice"),
+        ]
+    }
+
+    #[test]
+    fn desktop_documents_downloads_and_home_always_get_subfolder() {
+        for dir in [
+            "/home/alice/Desktop",
+            "/home/alice/Downloads",
+            "/home/alice/Documents",
+            "/home/alice",
+        ] {
+            let selected = Path::new(dir);
+            let target = safe_new_library_target(selected, &specials(), false);
+            assert_eq!(
+                target,
+                selected.join("Fullfold"),
+                "{dir} 不允许原地建库"
+            );
+        }
+        // 尾部分隔符不影响判定。
+        assert!(new_library_needs_subfolder(
+            Path::new("/home/alice/Desktop/"),
+            &specials(),
+            false
+        ));
+    }
+
+    #[test]
+    fn non_empty_or_unreadable_dirs_also_get_subfolder() {
+        let ordinary = Path::new("/home/alice/Pictures/Inbox");
+        assert!(!new_library_needs_subfolder(ordinary, &specials(), false));
+        assert_eq!(
+            safe_new_library_target(ordinary, &specials(), false),
+            ordinary
+        );
+        // 非空目录：即便不是特殊目录也不原地建库。
+        assert!(new_library_needs_subfolder(ordinary, &specials(), true));
+        assert_eq!(
+            safe_new_library_target(ordinary, &specials(), true),
+            ordinary.join("Fullfold")
+        );
+    }
 
     #[test]
     fn macos_and_windows_caps_expose_expected_keys_and_labels() {

@@ -5,6 +5,8 @@ use crate::*;
 impl AppView {
     pub(crate) fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pump_bg(window, cx);
+        // 从后台切回：轻量核对当前关联文章是否有新版本（不做全库扫描）。
+        self.check_quiet_on_focus(window, cx);
 
         let now = Instant::now();
         // 弹簧动画用夹紧后的 dt，避免后台恢复时一次跳太远；性能打点记录未夹紧的真实帧间隔。
@@ -40,12 +42,6 @@ impl AppView {
         // 016：Toast 倒计时与通知卡入场淡入需要帧；静止后自动停帧。
         if self.notices.tick(now) {
             active = true;
-        }
-        // 撤销数据严格绑定当前 Undo Toast：悬停暂停多久都有效，Toast 被覆盖/
-        // 过期/撤销后立即清理，不再使用独立墙钟清空。
-        if !self.notices.undo_active() {
-            self.undo_trash = None;
-            self.undo_status = None;
         }
 
         // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
@@ -200,9 +196,6 @@ impl AppView {
                             })
                             .unwrap_or(false)
                 }
-                ImagePreviewAnchor::QuietGallery => {
-                    self.space == AppSpace::Gallery && matches!(self.navigation.nav, NavSel::QuietRepo(_))
-                }
             };
             if !still_valid {
                 self.modal.image_preview = None;
@@ -335,5 +328,37 @@ impl AppView {
         }
     }
 
+
+    /// 窗口从后台回到前台：只核对当前阅读器里的关联文章，不做全库扫描。
+    pub(crate) fn check_quiet_on_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let active = window.is_window_active();
+        let was_active = self.quiet_integration.focus_was_active;
+        self.quiet_integration.focus_was_active = active;
+        if !active || was_active || self.quiet_integration.quiet_cli_missing {
+            return;
+        }
+        let Some(id) = self
+            .clip_reader
+            .as_ref()
+            .filter(|clip| {
+                clip.item
+                    .as_ref()
+                    .map(|item| item.quiet_doc.is_some())
+                    .unwrap_or(false)
+            })
+            .map(|clip| clip.id.clone())
+        else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(last) = self.quiet_integration.last_focus_check {
+            if now.saturating_duration_since(last) < std::time::Duration::from_secs(5) {
+                return;
+            }
+        }
+        self.quiet_integration.last_focus_check = Some(now);
+        self.bg.send(crate::bg::Job::QuietSyncDoc { id });
+        cx.notify();
+    }
 
 }

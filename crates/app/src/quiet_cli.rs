@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 
 #[cfg(not(target_family = "wasm"))]
+mod connect;
+#[cfg(not(target_family = "wasm"))]
+pub use connect::*;
+#[cfg(not(target_family = "wasm"))]
 mod staging;
 #[cfg(not(target_family = "wasm"))]
 pub use staging::*;
@@ -31,56 +35,6 @@ pub struct QuietFolder {
     pub title: String,
     /// 相对库根的深度（0 = 顶层子文件夹）。
     pub depth: usize,
-}
-
-/// 探测本机 `quiet` CLI 路径。
-#[cfg(not(target_family = "wasm"))]
-pub fn find_quiet_bin() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(path_var) = std::env::var("PATH") {
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        let exe = if cfg!(windows) { "quiet.exe" } else { "quiet" };
-        for dir in path_var.split(sep) {
-            if !dir.is_empty() {
-                candidates.push(PathBuf::from(dir).join(exe));
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = std::env::var_os("HOME") {
-            candidates.push(PathBuf::from(home).join(".local/bin/quiet"));
-        }
-        candidates.push(PathBuf::from("/Applications/Quiet.app/Contents/MacOS/quiet"));
-        candidates.push(PathBuf::from("/opt/homebrew/bin/quiet"));
-        candidates.push(PathBuf::from("/usr/local/bin/quiet"));
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(home) = std::env::var_os("HOME") {
-            candidates.push(PathBuf::from(home).join(".local/bin/quiet"));
-        }
-    }
-    // Windows 安装包不会把 quiet.exe 加进 PATH，按安装位置兜底。
-    #[cfg(target_os = "windows")]
-    {
-        let mut roots: Vec<PathBuf> = Vec::new();
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            roots.push(PathBuf::from(&local).join("Programs"));
-        }
-        if let Some(pf) = std::env::var_os("ProgramFiles") {
-            roots.push(PathBuf::from(&pf));
-        }
-        if let Some(pf) = std::env::var_os("ProgramFiles(x86)") {
-            roots.push(PathBuf::from(&pf));
-        }
-        for root in roots {
-            for sub in ["quiet.md", "Quiet", "quiet"] {
-                candidates.push(root.join(sub).join("quiet.exe"));
-            }
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
 }
 
 /// 列出 Quiet 当前打开的全部顶层库。
@@ -443,7 +397,7 @@ pub enum QuietErrorKind {
 
 pub fn classify_error(error: &str) -> QuietErrorKind {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("无法启动 quiet cli")
+    if lower.contains("无法启动 quiet 连接组件") || lower.contains("无法启动 quiet cli")
         || lower.contains("os error 2")
         || lower.contains("no such file")
     {
@@ -664,13 +618,13 @@ fn run_quiet_timeout(
     let captured = crate::platform::process::run_capture(bin, args, stdin_data, timeout).map_err(
         |err| match err {
             crate::platform::process::CaptureError::Spawn(e) => {
-                format!("无法启动 quiet CLI（{}）：{e}", bin.display())
+                format!("无法启动 Quiet 连接组件（{}）：{e}", bin.display())
             }
             crate::platform::process::CaptureError::Timeout(t) => {
-                format!("Quiet CLI 超时（{}s 未返回）", t.as_secs())
+                format!("Quiet 连接组件响应超时（{} 秒）", t.as_secs())
             }
             crate::platform::process::CaptureError::Wait(e) => {
-                format!("等待 quiet CLI 结束失败：{e}")
+                format!("等待 Quiet 连接组件结束失败：{e}")
             }
         },
     )?;
@@ -679,13 +633,13 @@ fn run_quiet_timeout(
     if !captured.status.success() {
         // Quiet 的 `--json` 报错写在 stderr：优先抽人类可读的 message。
         if let Some(msg) = quiet_error_message(&stderr).or_else(|| quiet_error_message(&stdout)) {
-            return Err(format!("Quiet CLI 报错：{msg}"));
+            return Err(format!("Quiet 连接组件报错：{msg}"));
         }
         let detail = if !stderr.is_empty() { stderr } else { stdout };
-        return Err(format!("Quiet CLI 执行失败：{detail}"));
+        return Err(format!("Quiet 连接组件执行失败：{detail}"));
     }
     if let Some(e) = captured.stdin_write_error {
-        return Err(format!("向 quiet CLI 写入内容失败：{e}"));
+        return Err(format!("向 Quiet 连接组件发送内容失败：{e}"));
     }
     Ok(stdout)
 }

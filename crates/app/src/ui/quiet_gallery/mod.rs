@@ -1,8 +1,9 @@
-//! Quiet 图库视图：只读浏览已导入 Quiet 仓库里的图片，常规图库式平铺网格；
-//! 点图看单图灯箱，单张导入图库。
+//! Quiet 图库视图：只读浏览已导入 Quiet 仓库里的图片。
 //!
-//! 扫描与增量缓存都在 `fullfold_core::quiet_gallery` 与后台线程完成；
-//! 这里只负责排版、缩略图请求与交互。不做轮询：进入仓库与手动刷新触发扫描。
+//! 排版与主图库同源：真瀑布流按图片真实宽高比排布，行 / 列表模式与图库等高；
+//! 底部留出安全区，缩略图走有界 LRU。扫描与增量缓存都在
+//! `fullfold_core::quiet_gallery` 与后台线程完成；这里只负责排版、缩略图请求与交互。
+//! 不做轮询：进入仓库与手动刷新触发扫描。
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -10,59 +11,23 @@ use std::rc::Rc;
 
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
 
-use crate::api::FolderId;
-use crate::bg::Job;
-use crate::palette::{alpha_mul, inner_border_radius};
+use crate::palette::inner_border_radius;
 use crate::ui::metrics;
 use crate::ui::skeleton;
 use crate::ui::widgets::*;
-use crate::{AppSpace, AppView, ContextMenu, ContextMenuKind, NavSel, ViewMode, GRID_PAD_X};
+use crate::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::v_virtual_list;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-
-/// 卡片列间距（与图库网格一致）。
-const QUIET_CARD_GAP: f32 = GRID_GAP;
-/// 列表模式行高（与图库列表一致）。
-const QUIET_LIST_ROW_H: f32 = 48.0;
-
-use crate::GRID_GAP;
-
-/// Quiet 视图布局映射：与图库同一套计算（列数按可用宽度与密度目标宽求整，夹在 2..=9；
-/// 列表模式单列全宽）。返回（模式, 列数, 瓦片宽）；模式 0=瀑布流 1=行 2=列表。
-pub(crate) fn quiet_layout_metrics(content_w: f32, mode: u8, tile_scale: f32) -> (u8, usize, f32) {
-    let avail = (content_w - GRID_PAD_X * 2.0).max(160.0);
-    let gap = QUIET_CARD_GAP;
-    let target = tile_scale.clamp(140.0, 360.0);
-    let cols = if mode >= 2 {
-        1
-    } else {
-        let ideal = ((avail + gap) / (target + gap)).round() as usize;
-        let max_by_min_w = ((avail + gap) / (135.0 + gap)).floor().max(1.0) as usize;
-        ideal.min(max_by_min_w).clamp(2, 9)
-    };
-    let tile_w = if mode >= 2 {
-        avail
-    } else {
-        ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0)
-    };
-    (mode, cols, tile_w)
-}
-
-/// 行模式瓦片高度（与图库行模式一致）。
-fn quiet_row_tile_h(tile_scale: f32) -> f32 {
-    (tile_scale * 0.84).clamp(130.0, 260.0).round()
-}
 
 /// 已导入侧栏的 Quiet 仓库（只读图库来源）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuietRepo {
     /// 稳定 id：库根路径的规范化写法（Windows 小写、`/` 分隔）。
     pub id: String,
-    /// 显示名（quiet 库名；同名视为同一仓库）。
+    /// 显示名（quiet 库名；同名不同路径的仓库可同时挂载）。
     pub name: String,
     /// 库根路径（原样保留，供展示与启动校验）。
     pub path: String,
@@ -73,9 +38,10 @@ pub(crate) struct QuietRepo {
 /// 仓库 id：路径规范化（能 canonicalize 就取真实路径；剥掉 Windows verbatim 前缀；
 /// Windows 统一小写），保证同一库无论从设置还是 quiet CLI 进来都得到同一个 id。
 pub(crate) fn quiet_repo_id(path: &str) -> String {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let canonical = fullfold_core::quiet_gallery::strip_verbatim_path(
+        &std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)),
+    );
     let mut text = canonical.to_string_lossy().replace('\\', "/");
-    // `canonicalize` 在 Windows 上返回 `//?/C:/…`（UNC 为 `//?/UNC/server/share`）。
     if let Some(rest) = text.strip_prefix("//?/UNC/") {
         text = format!("//{rest}");
     } else if let Some(rest) = text.strip_prefix("//?/") {
@@ -92,7 +58,7 @@ pub(crate) fn quiet_repo_available(path: &str) -> bool {
     Path::new(path.trim()).is_dir()
 }
 
-/// 追加仓库：路径相同或同名视为已存在，返回（下标, 是否新增）。
+/// 追加仓库：仅按路径（id）去重，同名不同路径允许同时挂载。
 pub(crate) fn push_quiet_repo(
     repos: &mut Vec<QuietRepo>,
     name: &str,
@@ -107,7 +73,7 @@ pub(crate) fn push_quiet_repo(
             .unwrap_or_else(|| "Quiet".to_string());
     }
     let id = quiet_repo_id(&path);
-    if let Some(ix) = repos.iter().position(|r| r.id == id || r.name == name) {
+    if let Some(ix) = repos.iter().position(|r| r.id == id) {
         return (ix, false);
     }
     repos.push(QuietRepo {
@@ -125,7 +91,7 @@ pub(crate) fn quiet_repo_cache_name(repo_id: &str) -> String {
     format!("quiet-gallery-{}.json", &digest[..16])
 }
 
-/// 平铺网格行：`start` 为该行第一张图片在 `quiet_flat` 里的下标。
+/// 平铺网格行：`start` 为瀑布流的分带下标，或行/列表模式该行首张图片的下标。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QuietFlatRow {
     pub start: usize,
@@ -173,11 +139,20 @@ pub(crate) enum QuietGalleryPhase {
     #[default]
     Hidden,
     Loading,
+    /// 用户手动取消了扫描：显示专属「已暂停」态 + 重新扫描入口。
+    Paused,
     Ready(QuietGallery),
     Error(String),
 }
 
 impl QuietGalleryPhase {
+    /// 取消扫描后收敛阶段：已有结果与「已暂停」必须保留，其余才回隐藏态。
+    pub(crate) fn settle_after_cancel(&mut self) {
+        if !matches!(self, QuietGalleryPhase::Ready(_) | QuietGalleryPhase::Paused) {
+            *self = QuietGalleryPhase::Hidden;
+        }
+    }
+
     pub(crate) fn total(&self) -> Option<usize> {
         match self {
             QuietGalleryPhase::Ready(g) => Some(g.total_images),
@@ -193,12 +168,14 @@ pub(crate) enum QuietThumbPriority {
     Prefetch,
 }
 
-/// Quiet 图片缩略图缓存：键是（绝对路径, px）。路径型缓存可随时重取，条目超限整体清空。
+/// Quiet 图片缩略图缓存：键是（绝对路径, px），有界 LRU（超过上限只淘汰最久未用）。
 ///
 /// 请求先进 UI 侧有界队列再按序派发给后台：快速滚动时只保留最新方向窗口内的排队项，
 /// 离开窗口的直接丢弃；已派发的少量在途任务无法撤回，完成后照常进缓存。
 pub(crate) struct QuietThumbCache {
     entries: HashMap<(PathBuf, u32), PathBuf>,
+    /// 最近使用的键在队尾，队首最久未用（LRU 淘汰顺序）。
+    order: VecDeque<(PathBuf, u32)>,
     pending: HashSet<(PathBuf, u32)>,
     failed: HashSet<(PathBuf, u32)>,
     /// 待派发队列（键附带平铺下标）：队首先发；换窗时按下标区间整段取消。
@@ -208,18 +185,19 @@ pub(crate) struct QuietThumbCache {
     dir: i8,
 }
 
-const QUIET_THUMB_CAP: usize = 1500;
+pub(crate) const QUIET_THUMB_CAP: usize = 1500;
 /// 同时在后台处理的缩略图数：其余留在 UI 队列，换向后可取消，不积压。
-const QUIET_THUMB_INFLIGHT: usize = 8;
+pub(crate) const QUIET_THUMB_INFLIGHT: usize = 8;
 /// UI 侧排队上限（约两三屏）：达到后新的预取直接丢弃，等下一帧按新窗口重算。
-const QUIET_THUMB_QUEUE_CAP: usize = 240;
-/// 与网格滚动无关的请求（如灯箱预览）用的哨兵下标：换窗时不被取消。
-const QUIET_THUMB_PINNED: usize = usize::MAX;
+pub(crate) const QUIET_THUMB_QUEUE_CAP: usize = 240;
+/// 与网格滚动无关的请求（如预览）用的哨兵下标：换窗时不被取消。
+pub(crate) const QUIET_THUMB_PINNED: usize = usize::MAX;
 
 impl QuietThumbCache {
     pub(crate) fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            order: VecDeque::new(),
             pending: HashSet::new(),
             failed: HashSet::new(),
             queue: VecDeque::new(),
@@ -230,6 +208,7 @@ impl QuietThumbCache {
 
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.order.clear();
         self.pending.clear();
         self.failed.clear();
         self.queue.clear();
@@ -238,7 +217,13 @@ impl QuietThumbCache {
     }
 
     pub(crate) fn get(&mut self, key: &(PathBuf, u32)) -> Option<PathBuf> {
-        self.entries.get(key).cloned()
+        let hit = self.entries.get(key).cloned()?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            if let Some(entry) = self.order.remove(pos) {
+                self.order.push_back(entry);
+            }
+        }
+        Some(hit)
     }
 
     pub(crate) fn failed(&self, key: &(PathBuf, u32)) -> bool {
@@ -246,11 +231,20 @@ impl QuietThumbCache {
     }
 
     pub(crate) fn insert(&mut self, key: (PathBuf, u32), path: PathBuf) {
-        if self.entries.len() >= QUIET_THUMB_CAP {
-            self.entries.clear();
-        }
         self.pending.remove(&key);
-        self.entries.insert(key, path);
+        if self.entries.insert(key.clone(), path).is_some() {
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+        }
+        self.order.push_back(key);
+        // LRU 只淘汰最久未用的一张，绝不整表清零（滚动不会再闪白）。
+        while self.entries.len() > QUIET_THUMB_CAP {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
     }
 
     pub(crate) fn mark_failed(&mut self, key: (PathBuf, u32)) {
@@ -321,14 +315,14 @@ impl QuietThumbCache {
                 continue;
             }
             self.pending.insert(key.clone());
-            bg.send(Job::QuietThumb {
+            bg.send(crate::bg::Job::QuietThumb {
                 source: key.0,
                 px: key.1,
             });
         }
     }
 
-    /// 与滚动窗口无关的请求（灯箱预览）：优先派发，且不被换窗取消。
+    /// 与滚动窗口无关的请求（预览）：优先派发，且不被换窗取消。
     pub(crate) fn request_pinned(&mut self, key: &(PathBuf, u32), bg: &crate::bg::Bg) {
         self.request(key, QUIET_THUMB_PINNED, bg, QuietThumbPriority::Visible);
     }
@@ -356,10 +350,17 @@ impl QuietThumbCache {
     }
 }
 
-mod state;
-mod gallery;
 mod cards;
+mod gallery;
+mod layout;
+mod state;
 
+pub(crate) use layout::{
+    QUIET_CARD_GAP, QUIET_LIST_ROW_H, build_quiet_masonry, build_quiet_rows,
+    quiet_layout_metrics, quiet_row_tile_h, QuietCardPos,
+};
+#[cfg(test)]
+pub(crate) use layout::{quiet_card_h, QuietMasonry};
 
 fn quiet_center_state(icon: IconName, title: &str, hint: &str, p: &crate::palette::Palette) -> Div {
     v_flex()
@@ -384,6 +385,55 @@ fn quiet_center_state(icon: IconName, title: &str, hint: &str, p: &crate::palett
                 .text_color(p.text_tertiary)
                 .child(hint.to_string()),
         )
+}
+
+/// 侧栏河马图标的转正进度：选中态恒为 1；否则取悬停补间（0..=1）。
+pub(crate) fn quiet_icon_upright(selected: bool, hover_progress: f32) -> f32 {
+    if selected {
+        1.0
+    } else {
+        hover_progress.clamp(0.0, 1.0)
+    }
+}
+
+/// 顶部 Quiet 仓库刷新按钮（浮岛式工具栏右侧复用）。
+pub(crate) fn quiet_refresh_button(
+    app: &AppView,
+    cx: &mut Context<AppView>,
+) -> Stateful<Div> {
+    let p = app.palette;
+    let pending = app.quiet.pending;
+    let hover = app.hover_value("qg:refresh");
+    div()
+        .id("qg:refresh")
+        .flex_shrink_0()
+        .w(px(28.))
+        .h(px(28.))
+        .rounded(px(crate::palette::RADIUS_CONTROL))
+        .bg(crate::palette::alpha_mul(p.hover, hover))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(!pending, |d| d.cursor_pointer())
+        .opacity(if pending { 0.45 } else { 1.0 })
+        .child(icon_el(
+            IconName::RefreshCw,
+            metrics::ICON_TOOLBAR,
+            if pending { p.text_tertiary } else { p.text_secondary },
+        ))
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target("qg:refresh", if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            if !this.quiet.pending {
+                if let crate::NavSel::QuietRepo(id) = this.navigation.nav.clone() {
+                    this.request_quiet_repo_scan(&id);
+                    this.show_notice("正在刷新 Quiet 仓库…".into());
+                }
+            }
+            cx.notify();
+        }))
 }
 
 #[cfg(test)]

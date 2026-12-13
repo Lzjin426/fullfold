@@ -19,7 +19,8 @@ impl AppView {
         self.cli_bin_cache.clone().flatten()
     }
 
-    pub(super) fn render_settings_connections(
+    /// 设置 → 扩展与高级：视频引擎、网络代理、Quiet 联动与开发者工具。
+    pub(super) fn render_settings_advanced(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -43,7 +44,7 @@ impl AppView {
         let clear_hover = self.hover_value("set:conn:clear-quiet");
         let head_hover = self.hover_value("set:conn:quiet-head");
 
-        // ---- 目标 1：Quiet.md（已内置可用，可展开配置） ----
+        // ---- 可选联动：Quiet.md（不安装也能完整使用 Fullfold） ----
         let quiet_card = v_flex()
             .rounded(px(crate::palette::RADIUS_CARD))
             .bg(p.subtle)
@@ -91,7 +92,7 @@ impl AppView {
                                             .text_size(px(10.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(p.accent)
-                                            .child("已内置"),
+                                            .child("可选联动 · 不用 Quiet 可忽略"),
                                     ),
                             )
                             .child(
@@ -103,10 +104,10 @@ impl AppView {
                                     .text_color(p.text_tertiary)
                                     .child(match &quiet_bin {
                                         Some(bin) => format!(
-                                            "Quiet CLI 已就绪 · {}",
+                                            "Quiet 连接组件已就绪 · {}",
                                             bin.display()
                                         ),
-                                        None => "未检测到 quiet CLI（可在 Quiet 设置 → 连接 Agent 中安装）"
+                                        None => "未找到 Quiet 连接组件（可在 Quiet 的「设置 → Agent」里安装）"
                                             .to_string(),
                                     }),
                             ),
@@ -235,103 +236,6 @@ impl AppView {
                     )
             });
 
-        // ---- 目标 2/3：Notion、Obsidian（预留扩展位） ----
-        let notion_card = reserved_target_card(
-            &p,
-            "N",
-            "Notion",
-            "同步剪藏与批注到数据库",
-        );
-        let obsidian_card = reserved_target_card(
-            &p,
-            "O",
-            "Obsidian",
-            "写入本地 Markdown 笔记库",
-        );
-
-        // ---- 本地 Fullfold 图库 ----
-        let lib_name = self
-            .lib
-            .as_ref()
-            .map(|l| l.name.clone())
-            .unwrap_or_else(|| "未打开库".to_string());
-        let lib_root = self.lib.as_ref().map(|l| l.root.clone());
-        let lib_root_display = lib_root
-            .as_ref()
-            .map(|r| r.display().to_string())
-            .unwrap_or_else(|| "请选择或新建一个本地库目录".to_string());
-        let open_lib_hover = self.hover_value("set:conn:open-lib");
-        let lib_root_click = lib_root.clone();
-
-        // 名称/路径与操作按钮同一行，保持连接中心清爽。
-        let lib_card = h_flex()
-            .rounded(px(crate::palette::RADIUS_CARD))
-            .bg(p.subtle)
-            .border_1()
-            .border_color(p.divider)
-            .p(px(12.))
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(format!("本地库 · {lib_name}")),
-                    )
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(11.))
-                            .text_color(p.text_tertiary)
-                            .child(lib_root_display),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap(px(8.))
-                    .when(lib_root.is_some(), |d| {
-                        let (_, fg, _) =
-                            text_button_style(&p, TextButtonKind::Secondary, open_lib_hover);
-                        d.child(
-                            text_button(
-                                &p,
-                                "set:conn:open-lib",
-                                TextButtonKind::Secondary,
-                                open_lib_hover,
-                            )
-                            .h(px(28.))
-                            .px(px(11.))
-                            .gap(px(5.))
-                            .text_size(px(12.))
-                            .cursor_pointer()
-                            .child(icon_el(IconName::FolderOpen, 13., fg))
-                            .child("打开所在文件夹")
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target(
-                                    "set:conn:open-lib",
-                                    if *h { 1. } else { 0. },
-                                );
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |_, _: &ClickEvent, _, _| {
-                                if let Some(root) = &lib_root_click {
-                                    reveal_in_file_manager(root);
-                                }
-                            })),
-                        )
-                    }),
-            );
-
         // ---- AI 与命令行（第一波 fullfold-cli 的 cli_enabled 总开关） ----
         let cli_on = self.settings.cli_enabled;
         let cli_bin = self.fullfold_cli_probe();
@@ -406,7 +310,7 @@ impl AppView {
                                             .child(if cli_on {
                                                 "当前状态：已开启，fullfold-cli 可用"
                                             } else {
-                                                "当前状态：已关闭，fullfold-cli 返回退出码 5"
+                                                "当前状态：未开启"
                                             }),
                                     ),
                             )
@@ -447,7 +351,7 @@ impl AppView {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.quiet_bin_cache = None;
                                 this.cli_bin_cache = None;
-                                this.show_notice("已重新检测本地 CLI".into());
+                                this.show_notice("已重新检测 Quiet 连接组件".to_string());
                                 cx.notify();
                             })),
                     ),
@@ -511,23 +415,73 @@ impl AppView {
 
         let engines_card = self.render_video_engines_card(window, cx);
 
+        // 开发者与 AI 工具接入：默认折叠，关闭时只显示一行「未开启」。
+        let dev_open = self.window_controls.settings_dev_tools_open;
+        let dev_toggle_hover = self.hover_value("set:adv:dev-toggle");
+        let cli_on = self.settings.cli_enabled;
+        let dev_section = v_flex()
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.divider)
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .id("set:adv:dev-toggle")
+                    .px(px(12.))
+                    .py(px(10.))
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .bg(alpha_mul(p.hover, dev_toggle_hover))
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("开发者与 AI 工具接入"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(if cli_on {
+                                        "已开启 · fullfold-cli 可供终端与 AI 工具读写储存库"
+                                    } else {
+                                        "未开启 · 普通使用完全不需要"
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(p.text_tertiary)
+                            .child(if dev_open { "收起 ▴" } else { "展开 ▾" }),
+                    )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("set:adv:dev-toggle", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.window_controls.settings_dev_tools_open =
+                            !this.window_controls.settings_dev_tools_open;
+                        cx.notify();
+                    })),
+            )
+            .when(dev_open, |d| d.child(sep(&p)).child(div().p(px(12.)).child(cli_card)));
+
         v_flex()
             .gap(px(6.))
             .child(section_label("网络代理", &p))
             .child(self.render_proxy_card(window, cx))
             .child(section_label("视频下载引擎", &p))
             .child(engines_card)
-            .child(section_label("导出与连接目标", &p))
+            .child(section_label("第三方联动（可选）", &p))
             .child(quiet_card)
-            .child(
-                h_flex()
-                    .gap(px(10.))
-                    .child(notion_card.flex_1())
-                    .child(obsidian_card.flex_1()),
-            )
-            .child(section_label("本地图库", &p))
-            .child(lib_card)
-            .child(section_label("AI 与命令行", &p))
-            .child(cli_card)
+            .child(section_label("开发者与 AI 工具接入", &p))
+            .child(dev_section)
     }
 }

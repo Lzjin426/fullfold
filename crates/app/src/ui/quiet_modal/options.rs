@@ -59,7 +59,7 @@ impl AppView {
                                 .text_ellipsis()
                                 .text_size(px(11.))
                                 .text_color(p.text_tertiary)
-                                .child("在文首汇总，正文保持原样"),
+                                .child("嵌入正文对应段落，未匹配项汇总在文首；导出后仍保持关联同步"),
                         ),
                 )
                 .child(toggle_switch(&p, include_hl))
@@ -148,13 +148,52 @@ impl AppView {
     }
 
     /// 已关联状态卡：只做「在 Quiet 打开 / 解除关联」；失联时把主操作换成「重新关联」。
-    pub(super) fn render_quiet_linked_dialog(&mut self, doc: crate::api::QuietDoc, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_quiet_linked_dialog(
+        &mut self,
+        doc: crate::api::QuietDoc,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.palette;
         let lost = self
-            .quiet_integration.quiet_dialog
+            .quiet_integration
+            .quiet_dialog
             .as_ref()
             .map(|q| q.lost)
             .unwrap_or(false);
+        let link_existing = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.link_existing)
+            .unwrap_or(false);
+        let link_input = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .and_then(|q| q.link_input.as_ref().map(|(input, _)| input.clone()));
+        let link_loading = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.link_loading)
+            .unwrap_or(false);
+        let link_results = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.link_results.clone())
+            .unwrap_or_default();
+        let link_error = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .and_then(|q| q.link_error.clone());
+        let link_query_empty = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.link_query.trim().is_empty())
+            .unwrap_or(true);
         let has_cli = self
             .quiet_integration.quiet_dialog
             .as_ref()
@@ -250,9 +289,142 @@ impl AppView {
                             .text_size(px(11.5))
                             .line_height(relative(1.5))
                             .text_color(p.danger)
-                            .child("Quiet 里的这篇文档已被删除或改名。你可以重新关联一篇新文档，或解除关联。"),
+                            .child("Quiet 里的这篇文档已被删除或改名。你可以找回已有文档重新指定，或新建一份副本再关联。"),
                     ),
             );
+        }
+        if lost && link_existing {
+            let search_h = self.hover_value("ql:link-search");
+            let mut panel = v_flex()
+                .w_full()
+                .rounded(px(RADIUS_CARD))
+                .bg(p.subtle)
+                .border_1()
+                .border_color(p.divider)
+                .p(px(12.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child("搜索并指定已有 Quiet 文档"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(relative(1.5))
+                        .text_color(p.text_tertiary)
+                        .child("输入标题或正文关键词，按回车搜索；选中后只把本条剪藏重新关联过去，不改文档内容。"),
+                );
+            if let Some(input) = &link_input {
+                panel = panel.child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(div().flex_1().min_w(px(0.)).child(Input::new(input).small()))
+                        .child(
+                            quiet_button(&p, "ql:link-search", "搜索", false, search_h)
+                                .h(px(28.))
+                                .px(px(11.))
+                                .when(!link_loading, |d| d.cursor_pointer())
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("ql:link-search", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.search_quiet_docs(cx);
+                                })),
+                        ),
+                );
+            }
+            if link_loading {
+                panel = panel.child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .child(icon_el(IconName::LoaderCircle, 13., p.text_tertiary))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.text_tertiary)
+                                .child("正在搜索…"),
+                        ),
+                );
+            } else if let Some(err) = link_error {
+                panel = panel.child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(relative(1.5))
+                        .text_color(p.danger)
+                        .child(err),
+                );
+            } else if !link_results.is_empty() {
+                let mut rows = v_flex().w_full().gap(px(2.));
+                for hit in link_results {
+                    let key = format!("ql:link:{}", hit.path);
+                    let hover = self.hover_value(&key);
+                    let hit2 = hit.clone();
+                    rows = rows.child(
+                        h_flex()
+                            .id(key.clone())
+                            .w_full()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .gap(px(8.))
+                            .rounded(px(RADIUS_CHIP))
+                            .bg(alpha_mul(p.hover, hover))
+                            .items_center()
+                            .cursor_pointer()
+                            .child(icon_el(IconName::FileText, 13., p.text_secondary))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(if hit.title.is_empty() {
+                                                hit.path.clone()
+                                            } else {
+                                                hit.title.clone()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(p.text_tertiary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(hit.path.clone()),
+                                    ),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.link_quiet_doc_hit(hit2.clone(), cx);
+                            })),
+                    );
+                }
+                panel = panel.child(rows);
+            } else if !link_query_empty {
+                panel = panel.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.text_tertiary)
+                        .child("没有找到匹配的文档"),
+                );
+            }
+            body = body.child(panel);
         }
         let mut card = v_flex()
             .w_full()
@@ -312,11 +484,13 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(amber)
-                            .child(format!("{pending} 条批注待推送，下次启动会重试")),
+                            .child(format!("{pending} 条批注待推送，下次同步会重试")),
                     ),
             );
         }
-        body = body.child(card);
+        if !(lost && link_existing) {
+            body = body.child(card);
+        }
 
         // ---- 底栏 ----
         let unlink_hover = self.hover_value("ql:unlink");
@@ -359,32 +533,50 @@ impl AppView {
                             })),
                     )
                     .child(if lost {
-                        quiet_button(&p, "ql:relink", "重新关联", true, relink_hover)
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("ql:relink", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.begin_quiet_relink(cx);
-                            }))
-                    } else {
-                        let open = quiet_button(&p, "ql:open", "在 Quiet 打开", true, open_hover)
-                            .when(!has_cli, |d| {
-                                d.bg(p.hover).border_color(p.hover).text_color(p.text_tertiary)
+                        h_flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(
+                                quiet_button(&p, "ql:relink-copy", "新建副本并重新关联", false, relink_hover)
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("ql:relink-copy", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        this.begin_quiet_relink(cx);
+                                    })),
+                            )
+                            .child({
+                                let h = self.hover_value("ql:relink");
+                                quiet_button(&p, "ql:relink", "重新指定已有文档", true, h)
+                                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                        this.set_hover_target("ql:relink", if *h { 1. } else { 0. });
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.begin_quiet_link_existing(window, cx);
+                                    }))
                             })
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("ql:open", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }));
-                        if has_cli {
-                            open.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.open_linked_quiet_doc(cx);
-                                this.close_quiet_export_dialog();
-                                cx.notify();
-                            }))
-                        } else {
-                            open
-                        }
+                    } else {
+                        h_flex().child({
+                            let open = quiet_button(&p, "ql:open", "在 Quiet 打开", true, open_hover)
+                                .when(!has_cli, |d| {
+                                    d.bg(p.hover).border_color(p.hover).text_color(p.text_tertiary)
+                                })
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("ql:open", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }));
+                            if has_cli {
+                                open.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.open_linked_quiet_doc(cx);
+                                    this.close_quiet_export_dialog();
+                                    cx.notify();
+                                }))
+                            } else {
+                                open
+                            }
+                        })
                     }),
             );
 

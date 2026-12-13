@@ -667,32 +667,6 @@ impl AppView {
                             )),
                     ),
             );
-        } else if session_platform.is_some() && !ready {
-            col = col.child(
-                h_flex()
-                    .w_full()
-                    .max_w(px(900.))
-                    .gap(px(7.))
-                    .items_start()
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .w(px(7.))
-                            .h(px(7.))
-                            .flex_shrink_0()
-                            .rounded(px(4.))
-                            .bg(hsla(142. / 360., 0.65, 0.45, 1.)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(12.))
-                            .line_height(relative(1.5))
-                            .text_color(p.text_secondary)
-                            .child("已收到浏览器登录态：下载时临时使用，结束后立即清空、不落盘。"),
-                    ),
-            );
         }
 
         if !item.note.trim().is_empty() {

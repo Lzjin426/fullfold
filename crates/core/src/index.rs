@@ -995,17 +995,18 @@ impl Index {
         let mut body_hits: Vec<BodyHit> = Vec::new();
         let mut body_total = 0usize;
         let fts_tokens: Vec<&String> = tokens.iter().filter(|t| t.chars().count() >= 3).collect();
+        let short_tokens: Vec<&String> = tokens.iter().filter(|t| t.chars().count() < 3).collect();
         if !fts_tokens.is_empty() {
             let match_expr = fts_tokens
                 .iter()
                 .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
                 .collect::<Vec<_>>()
                 .join(" ");
-            // 短词保持 P1 语义：每个词都必须出现在旧搜索列（元数据+正文）里。
+            // 短词与长词同组时也必须落在正文列：混合查询不能把短词放宽到元数据。
             let mut short_clauses: Vec<String> = Vec::new();
             let mut short_values: Vec<Value> = Vec::new();
-            for token in tokens.iter().filter(|t| t.chars().count() < 3) {
-                short_clauses.push("i.search LIKE ? ESCAPE '\\'".to_string());
+            for token in &short_tokens {
+                short_clauses.push("i.article_text LIKE ? ESCAPE '\\'".to_string());
                 short_values.push(Value::Text(format!("%{}%", escape_like(token))));
             }
             let short_sql = if short_clauses.is_empty() {
@@ -1053,6 +1054,52 @@ impl Index {
                 })
             })?;
             body_hits = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        } else if !short_tokens.is_empty() {
+            // 只有 1–2 字短词（中文正文常见）时不能整组缺席：改走正文列 LIKE，
+            // 每个词都必须出现在正文里，摘要围绕首个命中在 Rust 侧生成并打标记。
+            let mut short_clauses: Vec<String> = Vec::new();
+            let mut short_values: Vec<Value> = Vec::new();
+            for token in &short_tokens {
+                short_clauses.push("i.article_text LIKE ? ESCAPE '\\'".to_string());
+                short_values.push(Value::Text(format!("%{}%", escape_like(token))));
+            }
+            let body_where = format!(
+                "{base} AND {} AND NOT ({meta_sql})",
+                short_clauses.join(" AND ")
+            );
+            let count_sql = format!("SELECT COUNT(*) FROM items i WHERE {body_where}");
+            let mut count_values = short_values.clone();
+            count_values.extend(meta_values.iter().cloned());
+            let total: i64 =
+                self.conn
+                    .query_row(&count_sql, params_from_iter(count_values.iter()), |row| {
+                        row.get(0)
+                    })?;
+            body_total = total as usize;
+
+            let page_sql = format!(
+                "SELECT i.id, i.title, i.article_text FROM items i
+                 WHERE {body_where}
+                 ORDER BY i.added_at DESC, i.rowid DESC LIMIT ?"
+            );
+            let mut page_values = count_values;
+            page_values.push(Value::Integer(per_group as i64));
+            let mut stmt = self.conn.prepare(&page_sql)?;
+            let rows = stmt.query_map(params_from_iter(page_values.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, title, article_text) = row?;
+                body_hits.push(BodyHit {
+                    id,
+                    title,
+                    snippet: short_body_snippet(&article_text, &short_tokens),
+                });
+            }
         }
 
         Ok(SearchGroups {
@@ -1428,6 +1475,91 @@ fn escape_like(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// 1–2 字短词的正文摘要：以首个命中为中心取 ±`WINDOW` 字符窗口，
+/// 窗口内每个命中词用 `\u{1}`…`\u{2}` 标记（与 FTS `snippet()` 输出同一约定）。
+pub(crate) fn short_body_snippet(text: &str, tokens: &[&String]) -> String {
+    const WINDOW: usize = 24;
+    let lower = text.to_lowercase();
+    // 忽略大小写的匹配需要同字节长度视图；长度不一致（罕见 Unicode 折叠）时退回原文。
+    let hay = if lower.len() == text.len() {
+        lower.as_str()
+    } else {
+        text
+    };
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for token in tokens {
+        let needle = token.to_lowercase();
+        if needle.is_empty() {
+            continue;
+        }
+        let mut start = 0usize;
+        while let Some(pos) = hay[start..].find(&needle) {
+            let begin = start + pos;
+            let end = begin + needle.len();
+            spans.push((begin, end));
+            start = end;
+        }
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (b, e) in spans {
+        match merged.last_mut() {
+            Some((_, pe)) if b <= *pe => *pe = (*pe).max(e),
+            _ => merged.push((b, e)),
+        }
+    }
+    let Some(&first) = merged.first() else {
+        return text.chars().take(WINDOW * 2).collect();
+    };
+    // 以字符数（不是字节数）控制窗口，避免中文摘要被截得只剩几个字。
+    let head_chars = text[..first.0].chars().count();
+    let take_back = head_chars.min(WINDOW);
+    let win_start = if take_back == 0 {
+        first.0
+    } else {
+        text[..first.0]
+            .char_indices()
+            .rev()
+            .nth(take_back - 1)
+            .map(|(ix, _)| ix)
+            .unwrap_or(0)
+    };
+    let tail = &text[first.1..];
+    let win_end = first.1
+        + tail
+            .char_indices()
+            .nth(WINDOW)
+            .map(|(ix, _)| ix)
+            .unwrap_or(tail.len());
+    let mut out = String::new();
+    if win_start > 0 {
+        out.push('…');
+    }
+    let mut cursor = win_start;
+    for (b, e) in merged
+        .iter()
+        .copied()
+        .filter(|(b, e)| *b < win_end && *e > win_start)
+    {
+        let b = b.max(win_start);
+        let e = e.min(win_end);
+        if cursor < b {
+            out.push_str(&text[cursor..b]);
+        }
+        out.push('\u{1}');
+        out.push_str(&text[b..e]);
+        out.push('\u{2}');
+        cursor = e;
+    }
+    if cursor < win_end {
+        out.push_str(&text[cursor..win_end]);
+    }
+    if win_end < text.len() {
+        out.push('…');
+    }
+    out
 }
 
 /// 扫描库根与回收站；坏条目计入失败数但不阻断。

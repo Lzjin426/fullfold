@@ -89,26 +89,53 @@ impl AppView {
             scroll = scroll.child(row);
         }
 
-        // 1.5 Quiet 仓库（仅图像空间）：通过「文件夹 + → 导入 Quiet 仓库…」加入的只读图库来源。
-        // 支持多个仓库并存；目录失效时显示「失联」，右键只移除引用、绝不删 Quiet 文件。
-        if self.space == AppSpace::Gallery && !self.quiet.repos.is_empty() {
-            scroll = scroll.child(
-                h_flex()
-                    .id("nav:quiet-repos-header")
-                    .mt(px(16.))
-                    .mb(px(4.))
-                    .pl(px(10.))
-                    .pr(px(4.))
-                    .h(px(24.))
-                    .items_center()
-                    .justify_between()
-                    .child(sidebar_section_label("Quiet 仓库", &p)),
-            );
+        // 1.5 Quiet 仓库（仅图像空间）：通过分栏右侧 + 加入的只读图库来源。
+        // 支持多个仓库并存（同名不同路径也允许）；目录失效时显示「失联」，
+        // 右键只移除引用、绝不删 Quiet 文件。
+        if self.space == AppSpace::Gallery {
+            let add_key = "nav:quiet-add";
+            let add_hover = self.hover_value(add_key);
+            let add_btn = div()
+                .id(add_key)
+                .w(px(22.))
+                .h(px(22.))
+                .rounded(px(crate::palette::RADIUS_CHIP))
+                .bg(alpha_mul(p.hover, add_hover))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon_el(
+                    IconName::Plus,
+                    metrics::ICON_ROW,
+                    mix(crate::palette::sidebar_section_text(&p), p.text, add_hover),
+                ))
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("nav:quiet-add", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.open_quiet_repo_picker(cx);
+                }));
+            let header = h_flex()
+                .id("nav:quiet-repos-header")
+                .mt(px(16.))
+                .mb(px(4.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .h(px(24.))
+                .items_center()
+                .justify_between()
+                .child(sidebar_section_label("Quiet 仓库", &p))
+                .child(add_btn);
+            scroll = scroll.child(header);
             let repos = self.quiet.repos.clone();
-            for (repo_ix, repo) in repos.iter().enumerate() {
+            for (_repo_ix, repo) in repos.iter().enumerate() {
                 let key = format!("nav:quiet-repo:{}", repo.id);
-                let quiet_motion = self.quiet_hover_progress(&key, &repo.name);
+                let hover_progress = self.quiet_hover_progress(&key, &repo.name);
                 let selected = matches!(&nav, NavSel::QuietRepo(id) if id == &repo.id);
+                let quiet_motion =
+                    crate::ui::quiet_gallery_view::quiet_icon_upright(selected, hover_progress);
                 let hover = self.hover_value(&key);
                 let fg = if selected { p.text } else { row_text_default };
                 let icon_fg = if selected {
@@ -200,7 +227,7 @@ impl AppView {
                         }),
                     );
                 #[cfg(feature = "devtools")]
-                if repo_ix == 0 {
+                if _repo_ix == 0 {
                     row = row.child(crate::devtools::rect_probe(
                         self.devtools_hub.rects.sidebar_quiet_repo_first.clone(),
                     ));

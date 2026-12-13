@@ -847,6 +847,7 @@ fn gallery_payload(images: &[SeedImage]) -> CapturePayload {
         })
         .collect();
     CapturePayload {
+        refresh: false,
         kind: CaptureKind::Images,
         source,
         images,
@@ -855,7 +856,6 @@ fn gallery_payload(images: &[SeedImage]) -> CapturePayload {
         folders: Vec::new(),
         note: String::new(),
         site_icon: None,
-        refresh: false,
     }
 }
 
@@ -1003,6 +1003,7 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
         });
     }
     CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             url: spec.url.to_string(),
@@ -1023,7 +1024,6 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
         folders: Vec::new(),
         note: String::new(),
         site_icon: site_icon(),
-        refresh: false,
     }
 }
 

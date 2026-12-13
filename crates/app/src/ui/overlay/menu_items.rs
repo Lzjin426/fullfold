@@ -379,7 +379,7 @@ impl AppView {
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.navigation.context_menu = None;
-                            this.trash_items(ids.clone(), cx);
+                            this.request_trash(ids.clone(), cx);
                         }));
                         panel.push(item, menu_metrics::ROW_H);
                     }

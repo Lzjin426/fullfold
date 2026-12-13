@@ -3,12 +3,13 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::api::{ItemId, QuietVersion};
 use crate::bg::Job;
-use crate::palette::{alpha_mul, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG};
+use crate::palette::{alpha_mul, Palette, RADIUS_CARD, RADIUS_CHIP, RADIUS_CONTROL, RADIUS_DIALOG};
 use crate::ui::widgets::*;
 use crate::AppView;
 
@@ -24,11 +25,17 @@ pub(crate) struct QuietVersionsDialog {
     pub error: Option<String>,
     pub versions: Vec<QuietVersion>,
     pub selected: Option<QuietVersionView>,
+    /// 已点「用此版本恢复正文」，等待二次确认。
+    pub confirm_restore: bool,
+    /// 恢复请求进行中。
+    pub restoring: bool,
 }
 
 pub(crate) struct QuietVersionView {
     pub file: String,
     pub rev: String,
+    /// 版本序号（1 = 最早），列表与查看页统一用「版本 #N」。
+    pub number: usize,
     pub synced_at: i64,
     pub loading: bool,
     pub error: Option<String>,
@@ -45,14 +52,30 @@ pub(crate) fn fmt_stamp(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// rev 太长时只展示前 10 位。
-pub(crate) fn short_rev(rev: &str) -> String {
-    let short: String = rev.chars().take(10).collect();
-    if short.is_empty() {
-        "—".to_string()
-    } else {
-        short
-    }
+/// 版本序号文案：1 = 最早一版；列表与查看页统一格式。
+pub(crate) fn version_label(number: usize) -> String {
+    format!("版本 #{number}")
+}
+
+fn version_action_button(
+    p: &Palette,
+    key: &str,
+    label: &str,
+    primary: bool,
+    hover: f32,
+) -> Stateful<Div> {
+    text_button(
+        p,
+        key,
+        if primary {
+            TextButtonKind::Primary
+        } else {
+            TextButtonKind::Secondary
+        },
+        hover,
+    )
+    .cursor_pointer()
+    .child(label.to_string())
 }
 
 impl AppView {
@@ -76,6 +99,8 @@ impl AppView {
             error: None,
             versions: Vec::new(),
             selected: None,
+            confirm_restore: false,
+            restoring: false,
         });
         self.bg.send(Job::QuietVersions(id));
         cx.notify();
@@ -117,6 +142,8 @@ impl AppView {
             return;
         }
         dlg.loading = false;
+        dlg.restoring = false;
+        dlg.confirm_restore = false;
         match result {
             Ok(versions) => {
                 dlg.error = None;
@@ -130,13 +157,19 @@ impl AppView {
         let Some(dlg) = &mut self.quiet_integration.quiet_versions else {
             return;
         };
-        let Some(meta) = dlg.versions.iter().find(|v| v.file == file) else {
+        let Some((ix, meta)) = dlg
+            .versions
+            .iter()
+            .enumerate()
+            .find(|(_, v)| v.file == file)
+        else {
             return;
         };
         let id = dlg.id.clone();
         dlg.selected = Some(QuietVersionView {
             file: file.clone(),
             rev: meta.rev.clone(),
+            number: dlg.versions.len() - ix,
             synced_at: meta.synced_at,
             loading: true,
             error: None,
@@ -176,18 +209,22 @@ impl AppView {
         let p = self.palette;
         let title = dlg.title.clone();
         let loading = dlg.loading;
+        let dlg_id = dlg.id.clone();
         let error = dlg.error.clone();
         let versions = dlg.versions.clone();
         let selected = dlg.selected.as_ref().map(|view| {
             (
                 view.file.clone(),
                 view.rev.clone(),
+                view.number,
                 view.synced_at,
                 view.loading,
                 view.error.clone(),
                 view.content.clone(),
             )
         });
+        let confirm_restore = dlg.confirm_restore;
+        let restoring = dlg.restoring;
 
         // ---- 顶栏 ----
         let subtitle = if selected.is_some() {
@@ -227,7 +264,34 @@ impl AppView {
                             .child(format!("{title} · {subtitle}")),
                     ),
             )
-            .child({
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .child({
+                        let hover = self.hover_value("qv:sync");
+                        version_action_button(&p, "qv:sync", "立即同步", false, hover)
+                            .h(px(26.))
+                            .px(px(10.))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("qv:sync", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener({
+                                let id = dlg_id.clone();
+                                move |this, _: &ClickEvent, _, cx| {
+                                    if let Some(dlg) = &mut this.quiet_integration.quiet_versions {
+                                        if dlg.id == id {
+                                            dlg.loading = true;
+                                        }
+                                    }
+                                    this.bg.send(Job::QuietSyncDoc { id: id.clone() });
+                                    this.show_notice("正在与 Quiet 同步…".to_string());
+                                    cx.notify();
+                                }
+                            }))
+                    })
+                    .child({
                 let hover = self.hover_value("qv:close");
                 div()
                     .id("qv:close")
@@ -248,7 +312,8 @@ impl AppView {
                         this.close_quiet_versions();
                         cx.notify();
                     }))
-            });
+                    }),
+            );
 
         // ---- 正文：列表 / 只读快照 ----
         let mut body = v_flex()
@@ -284,7 +349,7 @@ impl AppView {
             );
         }
 
-        if let Some((file, rev, synced_at, view_loading, view_error, content)) = selected {
+        if let Some((file, _rev, number, synced_at, view_loading, view_error, content)) = selected {
             // 返回行
             let back_hover = self.hover_value("qv:back");
             body = body.child(
@@ -325,9 +390,135 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
-                            .child(format!("rev {}", short_rev(&rev))),
+                            .child(version_label(number)),
                     ),
             );
+            // 查看页操作：复制全文 / 用此版本恢复正文（二次确认）。
+            let copy_h = self.hover_value("qv:copy");
+            let restore_h = self.hover_value("qv:restore");
+            let restore_file = file.clone();
+            let mut actions = h_flex().gap(px(8.)).items_center().child(
+                version_action_button(&p, "qv:copy", "复制全文", false, copy_h)
+                    .h(px(26.))
+                    .px(px(10.))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qv:copy", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let Some(dlg) = &this.quiet_integration.quiet_versions else {
+                            return;
+                        };
+                        let Some(view) = dlg.selected.as_ref() else {
+                            return;
+                        };
+                        if view.content.is_empty() {
+                            return;
+                        }
+                        cx.write_to_clipboard(ClipboardItem::new_string(view.content.clone()));
+                        this.show_notice("已复制版本全文".to_string());
+                        cx.notify();
+                    })),
+            );
+            if !view_loading && view_error.is_none() && !content.is_empty() {
+                if restoring {
+                    actions = actions.child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(icon_el(IconName::LoaderCircle, 12., p.text_tertiary))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.text_tertiary)
+                                    .child("正在恢复 Quiet 正文…"),
+                            ),
+                    );
+                } else {
+                    actions = actions.child(
+                        version_action_button(&p, "qv:restore", "用此版本恢复正文", false, restore_h)
+                            .h(px(26.))
+                            .px(px(10.))
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("qv:restore", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(dlg) = &mut this.quiet_integration.quiet_versions {
+                                    dlg.confirm_restore = true;
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
+            body = body.child(actions);
+            if confirm_restore {
+                let confirm_h = self.hover_value("qv:restore-confirm");
+                let cancel_h = self.hover_value("qv:restore-cancel");
+                body = body.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .p(px(10.))
+                        .rounded(px(RADIUS_CARD))
+                        .bg(alpha_mul(p.danger, 0.08))
+                        .border_1()
+                        .border_color(alpha_mul(p.danger, 0.28))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(relative(1.5))
+                                .text_color(p.text_secondary)
+                                .child("将把 Quiet 里的正文整体替换为这个版本；Quiet 会保留当前内容的历史记录，可再从「版本历史」找回。"),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    version_action_button(&p, "qv:restore-cancel", "取消", false, cancel_h)
+                                        .h(px(26.))
+                                        .px(px(10.))
+                                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                            this.set_hover_target("qv:restore-cancel", if *h { 1. } else { 0. });
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            if let Some(dlg) = &mut this.quiet_integration.quiet_versions {
+                                                dlg.confirm_restore = false;
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    version_action_button(&p, "qv:restore-confirm", "确认恢复", true, confirm_h)
+                                        .h(px(26.))
+                                        .px(px(10.))
+                                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                            this.set_hover_target("qv:restore-confirm", if *h { 1. } else { 0. });
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            let Some(dlg) = &mut this.quiet_integration.quiet_versions else {
+                                                return;
+                                            };
+                                            if dlg.restoring {
+                                                return;
+                                            }
+                                            let id = dlg.id.clone();
+                                            dlg.restoring = true;
+                                            dlg.confirm_restore = false;
+                                            this.bg.send(Job::QuietVersionRestore {
+                                                id,
+                                                file: restore_file.clone(),
+                                            });
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                );
+            }
             let view_box = v_flex()
                 .w_full()
                 .rounded(px(RADIUS_CARD))
@@ -357,12 +548,14 @@ impl AppView {
                         .child(err),
                 )
             } else {
-                view_box.child(
-                    div()
-                        .text_size(px(12.5))
-                        .line_height(relative(1.65))
-                        .text_color(p.text)
-                        .child(content),
+                view_box.h(px(300.)).child(
+                    TextView::markdown(
+                        SharedString::from(format!("qv:content:{file}")),
+                        SharedString::from(content),
+                    )
+                    .selectable(true)
+                    .scrollable(true)
+                    .size_full(),
                 )
             };
             let _ = file;
@@ -402,7 +595,7 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
-                            .child("在 Quiet 里修改正文或批注后，下次启动会自动存档"),
+                            .child("在 Quiet 里修改正文或批注后，点阅读器里的「立即同步」即可存档"),
                     ),
             );
         } else {
@@ -421,7 +614,7 @@ impl AppView {
                 let key = format!("qv:row:{}", version.file);
                 let hover = self.hover_value(&key);
                 let file = version.file.clone();
-                let mut row = h_flex()
+                let row = h_flex()
                     .id(key.clone())
                     .h(px(ROW_H))
                     .flex_shrink_0()
@@ -469,8 +662,8 @@ impl AppView {
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .child(format!(
-                                        "rev {} · {}",
-                                        short_rev(&version.rev),
+                                        "{} · {}",
+                                        version_label(versions.len() - ix),
                                         crate::video_intake::bytes_label(version.bytes)
                                     )),
                             ),
@@ -548,13 +741,12 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{fmt_stamp, short_rev};
+    use super::{fmt_stamp, version_label};
 
     #[test]
-    fn short_rev_truncates_and_handles_empty() {
-        assert_eq!(short_rev("49144bb96a47"), "49144bb96a");
-        assert_eq!(short_rev("abc"), "abc");
-        assert_eq!(short_rev(""), "—");
+    fn version_label_uses_readable_ordinal() {
+        assert_eq!(version_label(1), "版本 #1");
+        assert_eq!(version_label(12), "版本 #12");
     }
 
     #[test]

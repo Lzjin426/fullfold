@@ -147,6 +147,8 @@ impl AppView {
             quiet_lost: HashSet::new(),
             quiet_cli_missing: false,
             quiet_scan_versions: 0,
+            focus_was_active: false,
+            last_focus_check: None,
             },
             navigation: state::nav_filter::NavFilterState {
             nav: NavSel::All,
@@ -200,6 +202,8 @@ impl AppView {
             avail_w: 900.0,
             content_w: 932.0,
             reset_scroll_pending: false,
+            scroll_memory: HashMap::new(),
+            pending_scroll_restore: None,
             },
             chrome: state::chrome::ChromeState {
             sidebar_w,
@@ -230,6 +234,7 @@ impl AppView {
             quiet_enter: None,
             quiet_motion_hold: crate::motion::QuietMotionHold::default(),
             reader_seg_slide: SegSlide::new(0.0),
+            snapshot_scroll_frac: 0.0,
             settings_theme_slide: SegSlide::new(seg_theme),
             settings_space_slide: SegSlide::new(seg_space),
             settings_lh_slide: SegSlide::new(seg_lh),
@@ -277,10 +282,17 @@ impl AppView {
                 owners: HashMap::new(),
                 epoch: 0,
                 layout_key: (0, 0, 0, 0),
+                masonry: Rc::new(Vec::new()),
+                bands: Rc::new(Vec::new()),
                 rows: Rc::new(Vec::new()),
                 sizes: Rc::new(Vec::new()),
                 scroll: VirtualListScrollHandle::new(),
                 thumbs: ui::quiet_gallery_view::QuietThumbCache::new(),
+                selection: Vec::new(),
+                anchor_rel: None,
+                hovered: None,
+                marquee: None,
+                marquee_anchor: None,
             },
             snapshot_preview_focus_pending: false,
             quicklook_backdrop: None,
@@ -289,6 +301,7 @@ impl AppView {
             bridge_error: None,
             window_controls: state::window_controls::WindowControlsState {
             settings_tab: None,
+            settings_dev_tools_open: false,
             shortcuts_open: false,
             shortcut_query: String::new(),
             shortcut_search,
@@ -305,8 +318,7 @@ impl AppView {
             article_meta: HashMap::new(),
             article_meta_pending: HashSet::new(),
             video: state::video::VideoState::default(),
-            undo_trash: None,
-            undo_status: None,
+            undo_stack: Vec::new(),
             hover_intent: hover_intent::HoverIntent::new(),
             notices: ui::notifications::NoticeCenter::new(),
             interaction: state::interaction::InteractionState {
@@ -331,6 +343,8 @@ impl AppView {
             frame_dts: VecDeque::with_capacity(240),
             frames_since_report: 0,
             updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)),
+            cache_usage: None,
+            cache_pending: false,
             conn_quiet_open: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
@@ -353,6 +367,8 @@ impl AppView {
         // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
         subs.push(cx.on_app_quit(|this, _cx| {
             this.flush_pending_window_bounds();
+            // 用户明确选过「下次退出时更新」：Windows 交给独立更新助手进程。
+            this.run_deferred_update_on_quit();
             async {}
         }));
         app.subscriptions = subs;
@@ -446,6 +462,13 @@ impl AppView {
         let snapshot_previews = app.snapshot_webview.image_previews();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = snapshot_previews.recv().await {
+                // 快照页滚动百分比：记下来供切回纯净阅读时接力位置。
+                if let Some(f) = crate::snapshot_webview::parse_scroll_message(&message) {
+                    let _ = this.update(cx, |this, _cx| {
+                        this.presentation.snapshot_scroll_frac = f;
+                    });
+                    continue;
+                }
                 let Some(src) =
                     crate::snapshot_webview::parse_image_preview_message(&message)
                 else {
@@ -467,7 +490,9 @@ impl AppView {
         // 全局捕获热键：独立线程注册 Ctrl+Alt+V，命中后在 UI 线程读剪贴板走导入管线。
         // E2E 可用 FULLFOLD_NO_HOTKEY=1 停用注册：并行实例并存时避免「被占用」提示干扰截图。
         let (hot_tx, hot_rx) = async_channel::unbounded::<hotkey::HotkeyEvent>();
-        if std::env::var("FULLFOLD_NO_HOTKEY").as_deref() != Ok("1") {
+        if std::env::var("FULLFOLD_NO_HOTKEY").as_deref() != Ok("1")
+            && app.settings.global_capture_hotkey
+        {
             hotkey::spawn(hot_tx);
         }
         cx.spawn(async move |this, cx| {

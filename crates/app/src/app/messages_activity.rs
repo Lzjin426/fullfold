@@ -42,19 +42,20 @@ impl AppView {
                     self.quiet.pending = false;
                     self.quiet.scan_progress = None;
                     self.quiet.scan_cancel = None;
-                    // 取消不落错误态：已有结果保留；从未成功过就回到隐藏态。
-                    if !matches!(
-                        self.quiet.phase,
-                        ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
-                    ) {
-                        self.quiet.phase = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
-                        // 离开视图触发的取消：用户很可能马上回来，回到视图后自动重扫，
-                        // 不停在「没有可用的 Quiet 仓库」等手动刷新。
-                        if auto && self.quiet_gallery_active() {
-                            if let crate::NavSel::QuietRepo(id) = &self.navigation.nav {
-                                let id = id.clone();
-                                self.request_quiet_repo_scan(&id);
-                            }
+                    // 取消不落错误态：已有结果与手动暂停保留；其余才回隐藏态。
+                    self.quiet.phase.settle_after_cancel();
+                    // 离开视图触发的取消：用户很可能马上回来，回到视图后自动重扫，
+                    // 但手动「暂停扫描」不能自动重扫，必须停在「已暂停」。
+                    if auto
+                        && self.quiet_gallery_active()
+                        && !matches!(
+                            self.quiet.phase,
+                            ui::quiet_gallery_view::QuietGalleryPhase::Paused
+                        )
+                    {
+                        if let crate::NavSel::QuietRepo(id) = &self.navigation.nav {
+                            let id = id.clone();
+                            self.request_quiet_repo_scan(&id);
                         }
                     }
                     cx.notify();
@@ -106,7 +107,7 @@ impl AppView {
             }
             Msg::QuietScanDone { error } => {
                 self.quiet_integration.quiet_cli_missing =
-                    error.as_deref().is_some_and(|e| e.contains("未检测到 quiet"));
+                    error.as_deref().is_some_and(|e| e.contains("未找到 Quiet 连接组件"));
                 if self.quiet_integration.quiet_scan_versions > 0 {
                     self.show_notice(format!(
                         "已从 Quiet 同步 {} 个新版本",
@@ -118,14 +119,36 @@ impl AppView {
             Msg::QuietNotesPushed {
                 id,
                 pushed,
+                pending,
+                error,
                 item,
-                ..
             } => {
                 if let Some(item) = item {
                     self.apply_quiet_doc(&id, item.quiet_doc.clone());
                 }
-                if pushed > 0 {
-                    self.show_notice(format!("已推送 {pushed} 条批注到 Quiet"));
+                match error {
+                    Some(err) => {
+                        // 批注没推上不能静默：明确告诉用户原因，并保留待推队列。
+                        let detail = if pending > 0 {
+                            format!("{err}（{pending} 条批注已保存，下次可重试）")
+                        } else {
+                            err
+                        };
+                        self.notify_important(
+                            "quiet-push-notes",
+                            "批注推送失败",
+                            detail,
+                            true,
+                            Some(crate::ui::notifications::NoticeAction::OpenConnections),
+                        );
+                    }
+                    None if pushed > 0 => {
+                        self.show_notice(format!("已同步 {pushed} 条批注到 Quiet"));
+                    }
+                    None if pending > 0 => {
+                        self.show_notice(format!("还有 {pending} 条批注待同步"));
+                    }
+                    None => {}
                 }
             }
             Msg::QuietUnlinked { id, result } => match result {
@@ -139,6 +162,51 @@ impl AppView {
             Msg::QuietVersions { id, result } => self.handle_quiet_versions(id, result),
             Msg::QuietVersionContent { id, file, result } => {
                 self.handle_quiet_version_content(id, file, result);
+            }
+            Msg::QuietVersionRestored { id, result } => match result {
+                Ok(_) => {
+                    self.show_notice("已用该版本恢复 Quiet 正文".to_string());
+                    if self
+                        .quiet_integration
+                        .quiet_versions
+                        .as_ref()
+                        .is_some_and(|dlg| dlg.id == id)
+                    {
+                        self.bg.send(Job::QuietVersions(id));
+                    }
+                }
+                Err(e) => {
+                    if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
+                        dlg.restoring = false;
+                    }
+                    self.notify_important(
+                        "quiet-version-restore",
+                        "恢复正文失败",
+                        e,
+                        true,
+                        Some(crate::ui::notifications::NoticeAction::OpenConnections),
+                    );
+                }
+            },
+            Msg::QuietDocsFound { result } => {
+                self.handle_quiet_docs_found(result);
+                cx.notify();
+            }
+            Msg::QuietDocLinked { id, result } => {
+                self.handle_quiet_doc_linked(id, result);
+                cx.notify();
+            }
+            Msg::QuietImportProgress {
+                done,
+                total,
+                title,
+            } => {
+                if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+                    q.export_done = done;
+                    q.export_total = total;
+                    q.export_current = title;
+                }
+                cx.notify();
             }
             Msg::CaptureSaved {
                 accepted,
@@ -477,29 +545,51 @@ impl AppView {
                 }
             },
             Msg::ImportProgress(p) => {
+                let now = Instant::now();
+                let mut show_card = false;
                 if let Some(im) = &mut self.interaction.import {
+                    im.done = p.done;
+                    im.total = p.total;
                     if p.total > 0 {
                         im.target = (p.done as f32 / p.total as f32).clamp(0.0, 1.0);
                     } else {
                         im.target = (im.target + 0.07).min(0.9);
                     }
+                    show_card = import_card_due(p.total, im.started_at, now);
                 }
-                // 大批量后台导入：右上角持久进度卡，完成前一直可见。
-                if p.total >= 10 {
+                // 文件数 ≥3 或耗时超 600ms：弹出可取消的进度卡（「已完成 X/Y · 取消」）。
+                if show_card && !self.interaction.import.as_ref().is_some_and(|im| im.cancelling) {
                     let detail = if p.total > 0 {
-                        let pct = (p.done * 100 / p.total).min(100);
-                        format!("已完成 {pct}%（{} / {}）", p.done, p.total)
+                        format!("已完成 {} / {}（重复 {}，失败 {}）", p.done, p.total, p.duplicates, p.failed)
                     } else {
                         format!("已处理 {} 项", p.done)
                     };
-                    self.notices
-                        .update_card("import-progress", detail, Instant::now());
+                    self.notices.push_card(
+                        "import-progress",
+                        "正在导入素材",
+                        detail,
+                        ui::notifications::Tone::Neutral,
+                        Some(ui::notifications::NoticeAction::CancelImport),
+                        now,
+                    );
                 }
             }
             Msg::ImportDone(result) => {
+                let cancelled = self
+                    .interaction
+                    .import
+                    .as_ref()
+                    .map(|im| im.cancelling)
+                    .unwrap_or(false);
                 self.interaction.import = None;
                 self.notices.remove_card("import-progress");
                 match result {
+                    Ok(report) if cancelled => {
+                        self.show_notice(format!(
+                            "已取消导入，保存了已完成的 {} 项",
+                            report.imported
+                        ));
+                    }
                     Ok(report) => {
                         for (name, reason) in &report.failed {
                             eprintln!("IMPORT failed {name}: {reason}");
@@ -563,6 +653,29 @@ impl AppView {
                     }
                 }
             }
+            Msg::CacheUsage(result) => {
+                self.cache_pending = false;
+                if let Ok(usage) = result {
+                    self.cache_usage = Some(usage);
+                }
+                cx.notify();
+            }
+            Msg::CacheCleared(result) => {
+                self.cache_pending = false;
+                match result {
+                    Ok(freed) => {
+                        self.show_notice(format!(
+                            "已清理缩略图缓存，释放 {}",
+                            video_intake::bytes_label(freed)
+                        ));
+                        self.request_cache_usage(cx);
+                        // 列表缩略图会按需重建：请求一次刷新让当前视图自然回填。
+                        self.request_query(false);
+                    }
+                    Err(e) => self.notify_failure("清理缓存失败", e),
+                }
+                cx.notify();
+            }
             Msg::Thumb { id, px, path } => {
                 match path {
                     Ok(p) => self.library.thumbs.insert(id, px, p),
@@ -617,8 +730,8 @@ impl AppView {
             Msg::Notice(msg) => self.show_notice(msg),
             Msg::Rescanned(result) => {
                 match result {
-                    Ok(()) => self.show_notice("图库扫描完成".into()),
-                    Err(e) => self.notify_failure("扫描图库失败", e),
+                    Ok(()) => self.show_notice("储存库扫描完成".into()),
+                    Err(e) => self.notify_failure("扫描储存库失败", e),
                 }
                 self.request_query(false);
                 self.refresh_stats();

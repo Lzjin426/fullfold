@@ -8,7 +8,8 @@ impl AppView {
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
+            // Enter 与失焦都视为提交：点别处不会悄悄丢掉刚输入的标签。
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 let raw = ent.read(cx).value().trim().to_string();
                 if let Some(clip) = &mut this.clip_reader {
                     clip.tag_input = None;

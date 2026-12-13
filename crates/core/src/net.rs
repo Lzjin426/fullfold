@@ -363,11 +363,17 @@ mod transport {
 
     /// 统一构造带代理与超时的 ureq Agent。
     pub fn agent() -> ureq::Agent {
+        agent_with_redirects(3)
+    }
+
+    /// 统一代理感知 Agent；`redirects` 为 0 时由调用方手动跟随并逐跳校验协议
+    ///（软件更新器必须保留这一安全语义）。
+    pub fn agent_with_redirects(redirects: u32) -> ureq::Agent {
         let resolved = super::resolve(&super::proxy_config());
         let mut builder = ureq::AgentBuilder::new()
             .timeout_connect(CONNECT_TIMEOUT)
             .timeout_read(READ_TIMEOUT)
-            .redirects(3);
+            .redirects(redirects);
         if let Some(proxy) = resolved.http.as_deref() {
             if let Ok(parsed) = ureq::Proxy::new(proxy) {
                 builder = builder.proxy(parsed);
@@ -393,7 +399,9 @@ mod transport {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use transport::{agent, probe_connectivity, ytdlp_proxy, CONNECT_TIMEOUT, READ_TIMEOUT};
+pub use transport::{
+    agent, agent_with_redirects, probe_connectivity, ytdlp_proxy, CONNECT_TIMEOUT, READ_TIMEOUT,
+};
 
 #[cfg(test)]
 mod tests {
@@ -469,7 +477,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn windows_registry_proxy_values_are_parsed() {
         // 关闭状态即使有地址也不生效。
         assert!(parse_windows_proxy_values("0x0", "127.0.0.1:7890").is_none());
@@ -493,6 +500,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn process_config_roundtrips() {
         // 全局状态有并发风险：本测试只做一次设值与回读，结束后恢复直连。
         let original = proxy_config();

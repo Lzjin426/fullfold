@@ -1,6 +1,7 @@
 //! Settings reader.
 
 use super::*;
+use crate::ui::reader_pane::READER_FONT_PRESETS;
 
 impl AppView {
     pub(super) fn render_settings_reader(&mut self, cx: &mut Context<Self>) -> Div {
@@ -35,7 +36,7 @@ impl AppView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
-                                    .child("调整剪藏阅读区的正文基础字号（13–22 px）"),
+                                    .child("调整阅读正文的基础字号（13–22）"),
                             ),
                     )
                     .child(
@@ -73,7 +74,7 @@ impl AppView {
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.text)
-                                    .child(format!("{fs} px")),
+                                    .child(fs.to_string()),
                             )
                             .child(
                                 div()
@@ -223,7 +224,7 @@ impl AppView {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
-                                    .child("窄 620px · 适中 720px · 宽 880px"),
+                                    .child("窄 · 适中 · 宽（字号不变，单行字数会随之变化）"),
                             ),
                     )
                     .child({
@@ -305,6 +306,86 @@ impl AppView {
                         }
                         seg
                     }),
+            )
+            .child(sep(&p))
+            // 4. 字体预设（黑体 / 宋体 / 楷体 / 圆体）：与阅读器弹层同源。
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("正文字体"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child("按系统已安装字体自动回退，缺字时保持默认黑体"),
+                            ),
+                    )
+                    .child({
+                        let current_font = self.settings.reader_font.clone();
+                        h_flex()
+                            .gap(px(4.))
+                            .children(READER_FONT_PRESETS.into_iter().map(|(v, lbl)| {
+                                let active = current_font == v;
+                                div()
+                                    .id(format!("set:rd:font:{v}"))
+                                    .px(px(8.))
+                                    .h(px(26.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                                    .bg(if active { p.accent_soft } else { p.raised })
+                                    .border_1()
+                                    .border_color(if active { p.accent_soft } else { p.border })
+                                    .text_size(px(12.))
+                                    .text_color(if active { p.accent } else { p.text_secondary })
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .child(lbl)
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.set_reader_font(v, cx);
+                                    }))
+                            }))
+                    }),
+            )
+            .child(sep(&p))
+            // 5. 首行缩进（与阅读器弹层同一持久化字段）。
+            .child(
+                h_flex()
+                    .id("set:rd:indent")
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child("首行缩进两字"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child("中文长文阅读更接近纸质书；复制与高亮不会带出缩进空格"),
+                            ),
+                    )
+                    .child(toggle_switch(&p, self.settings.reader_indent))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let next = !this.settings.reader_indent;
+                        this.set_reader_indent(next, cx);
+                    })),
             );
 
         let preview_card = v_flex()

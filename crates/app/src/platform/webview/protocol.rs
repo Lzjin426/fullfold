@@ -53,8 +53,9 @@ const IMAGE_PREVIEW_JS_TEMPLATE: &str = r#"(function () {
     // 归属判定：远程未本地化图/data:/blob: 不拦截，外层链接照常打开，绝不吞点击。
     if (!isLocal(src)) { return; }
     var path = String(src).split('#')[0].split('?')[0].toLowerCase();
-    // 动图不开预览（GPUI 会一次性解码全部帧）：不拦截，保持外层链接的原有跳转行为。
-    if (/\.(gif|webp|apng|avif)$/.test(path)) { return; }
+    // 动图不开预览（GPUI 会一次性解码全部帧）；WebP/AVIF 由宿主按文件头判断，
+    // 静态的照常打开灯箱，真动图在宿主侧静默忽略。
+    if (/\.(gif|apng)$/.test(path)) { return; }
     try {
       if (!window.ipc || !window.ipc.postMessage) { return; }
       window.ipc.postMessage(JSON.stringify({ type: 'image-preview', src: String(src) }));
@@ -62,6 +63,31 @@ const IMAGE_PREVIEW_JS_TEMPLATE: &str = r#"(function () {
     ev.preventDefault();
     ev.stopPropagation();
   }, true);
+  // 滚动百分比回报：纯净阅读 ⇄ 网页快照切换时按同一相对位置接力。
+  var ffLast = -1;
+  var ffQueued = false;
+  function ffReportScroll() {
+    ffQueued = false;
+    var doc = document.documentElement;
+    var max = doc ? doc.scrollHeight - window.innerHeight : 0;
+    var f = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+    if (Math.abs(f - ffLast) < 0.003) { return; }
+    ffLast = f;
+    try {
+      if (window.ipc && window.ipc.postMessage) {
+        window.ipc.postMessage(JSON.stringify({ type: 'scroll', f: f }));
+      }
+    } catch (err) {}
+  }
+  window.addEventListener('scroll', function () {
+    if (ffQueued) { return; }
+    ffQueued = true;
+    if (window.requestAnimationFrame) {
+      window.requestAnimationFrame(ffReportScroll);
+    } else {
+      setTimeout(ffReportScroll, 16);
+    }
+  }, { passive: true });
 })();"#;
 
 /// 填充协议清单后的实际注入脚本。
@@ -73,6 +99,25 @@ pub fn image_preview_js() -> String {
         .collect::<Vec<_>>()
         .join(", ");
     IMAGE_PREVIEW_JS_TEMPLATE.replace("__LOCAL_PREFIXES__", &prefixes)
+}
+
+/// 加载期主题底色脚本：空文档期把页面根背景设成应用画布色，内容就绪
+/// （DOMContentLoaded / load）后立即移除，还原存档页自身配色。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn theme_backdrop_js(bg: (u8, u8, u8)) -> String {
+    format!(
+        r#"(() => {{
+  const root = document.documentElement;
+  if (!root) return;
+  root.style.setProperty('background-color', 'rgb({r}, {g}, {b})', 'important');
+  const restore = () => root.style.removeProperty('background-color');
+  document.addEventListener('DOMContentLoaded', restore, {{ once: true }});
+  window.addEventListener('load', restore, {{ once: true }});
+}})();"#,
+        r = bg.0,
+        g = bg.1,
+        b = bg.2
+    )
 }
 
 /// 当前挂载的快照：条目 ID + 规范化后的 `files/` 根目录。
@@ -418,7 +463,8 @@ pub fn preview_path_for(mount: &MountedSnapshot, uri: &str) -> Option<PathBuf> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if crate::is_animated_ext(&ext) {
+    // 按文件头判断真动图：静态 WebP / AVIF 允许进入灯箱。
+    if crate::media_sniff::is_animated_image_file(&path, &ext) {
         return None;
     }
     if !mime_for_path(&path).starts_with("image/") {
@@ -439,6 +485,17 @@ pub fn parse_image_preview_message(message: &str) -> Option<String> {
         return None;
     }
     Some(src.to_string())
+}
+
+/// 快照页滚动百分比回报（0..1）；非法值直接忽略。
+#[doc(hidden)]
+pub fn parse_scroll_message(message: &str) -> Option<f32> {
+    let value: serde_json::Value = serde_json::from_str(message).ok()?;
+    if value.get("type")?.as_str()? != "scroll" {
+        return None;
+    }
+    let f = value.get("f")?.as_f64()? as f32;
+    f.is_finite().then(|| f.clamp(0.0, 1.0))
 }
 
 /// 由条目封面与可播放文件推导播放页规格；文件必须真实落在 `files/` 内。
@@ -498,6 +555,7 @@ pub(super) fn build_wry_webview(
     url: &str,
     bounds: wry::Rect,
     visible: bool,
+    bg: (u8, u8, u8),
     links: async_channel::Sender<String>,
     ipc: async_channel::Sender<String>,
 ) -> Result<(wry::WebView, wry::WebContext), String> {
@@ -536,7 +594,8 @@ pub(super) fn build_wry_webview(
         .with_url(url)
         .with_bounds(bounds)
         .with_visible(visible)
-        .with_background_color((255, 255, 255, 255))
+        .with_background_color((bg.0, bg.1, bg.2, 255))
+        .with_initialization_script(theme_backdrop_js(bg))
         .with_initialization_script(image_preview_js())
         .with_ipc_handler(move |request: wry::http::Request<String>| {
             let _ = ipc.try_send(request.body().clone());

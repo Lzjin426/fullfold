@@ -18,6 +18,22 @@ pub(crate) async fn folder(_title: &str) -> Option<PathBuf> {
     None
 }
 
+/// 手动选择 Quiet 程序（quiet.exe / quiet）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn quiet_bin() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_title("选择 Quiet 程序")
+        .pick_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+/// 网页演示没有本机 Quiet 程序。
+#[cfg(target_family = "wasm")]
+pub(crate) async fn quiet_bin() -> Option<PathBuf> {
+    None
+}
+
 /// 选择 Quiet XML 的保存位置。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) async fn save_xml(default_name: &str) -> Option<PathBuf> {

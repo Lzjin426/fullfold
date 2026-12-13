@@ -38,11 +38,6 @@ pub const CHECK_INTERVAL_SECS: u64 = 10 * 60;
 /// 校验和文件名。
 pub const SHA256SUMS: &str = "SHA256SUMS.txt";
 const USER_AGENT: &str = "fullfold-updater";
-/// 元数据 API（release JSON / 校验和）的短总超时。
-const API_TIMEOUT_SECS: u64 = 25;
-/// 安装包流式下载：只限制连接与单次读取，避免大包被整次超时掐断。
-const DOWNLOAD_CONNECT_TIMEOUT_SECS: u64 = 15;
-const DOWNLOAD_READ_TIMEOUT_SECS: u64 = 30;
 /// 安装包硬上限（512 MiB）：超过即拒收并删除已写入的分片。
 pub const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 /// 手动跟随重定向的最大跳数。
@@ -50,6 +45,8 @@ const MAX_REDIRECTS: usize = 5;
 
 mod release;
 pub use release::*;
+mod download;
+pub use download::*;
 
 /// 可下载的新版本（已匹配当前平台安装包与校验和文件）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,8 +92,13 @@ pub enum State {
         received: u64,
         total: Option<u64>,
     },
-    /// 下载完成，正在核对 SHA-256（期间仍可取消，尚未安装）。
+    /// 下载完成，正在核对文件完整性（期间仍可取消，尚未安装）。
     Verifying { offer: Offer },
+    /// 已下载并通过校验，等用户确认后重启更新（绝不自动强退）。
+    Staged {
+        version: String,
+        path: PathBuf,
+    },
     /// 已下载并通过校验，但当前运行方式不支持自动安装（需要用户手动打开安装包）。
     Ready {
         version: String,
@@ -140,6 +142,10 @@ impl State {
 pub enum PillAction {
     /// 开始下载（发现新版本时）。
     Download,
+    /// 取消正在进行的下载（保留断点，之后可续传）。
+    CancelDownload,
+    /// 用户确认后立即重启并完成更新。
+    RestartNow,
     /// 打开设置页「软件更新」卡片。
     OpenSettings,
     /// 打开安装包所在文件夹（安装失败 / 需手动安装时的兜底）。
@@ -193,13 +199,13 @@ pub fn pill_model(state: &State) -> Option<PillModel> {
             received,
             total,
         } => Some(PillModel {
-            text: format!("正在下载 v{}", offer.version),
+            text: format!("正在下载 v{}（可随时取消）", offer.version),
             progress: Some(download_progress(*received, *total).unwrap_or(0.0)),
-            trailing: None,
-            action: PillAction::OpenSettings,
+            trailing: Some("取消".to_string()),
+            action: PillAction::CancelDownload,
         }),
         State::Verifying { offer } => Some(PillModel {
-            text: format!("正在校验 v{}…", offer.version),
+            text: format!("正在核对 v{} 的更新包…", offer.version),
             // 校验阶段已下载完毕：细线整条点亮。
             progress: Some(1.0),
             trailing: None,
@@ -212,10 +218,16 @@ pub fn pill_model(state: &State) -> Option<PillModel> {
             action: PillAction::OpenSettings,
         }),
         State::Restarting { .. } => Some(PillModel {
-            text: "即将重启…".to_string(),
+            text: "正在重启完成更新…".to_string(),
             progress: None,
             trailing: None,
             action: PillAction::OpenSettings,
+        }),
+        State::Staged { version, .. } => Some(PillModel {
+            text: format!("v{version} 已就绪，重启即可更新"),
+            progress: None,
+            trailing: Some("立即重启".to_string()),
+            action: PillAction::RestartNow,
         }),
         State::Ready { version, path } => Some(PillModel {
             text: format!("v{version} 已下载"),
@@ -355,317 +367,19 @@ pub fn validate_asset_name(name: &str) -> Result<(), String> {
 
 // ---------- HTTP ----------
 
-/// 元数据请求：短总超时（release JSON、SHA256SUMS）。
+/// 元数据请求：统一走代理感知 Agent；重定向仍由本模块手动跟随并逐跳校验。
 #[cfg(not(target_family = "wasm"))]
 fn api_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(API_TIMEOUT_SECS))
-        .build()
+    fullfold_core::net::agent_with_redirects(0)
 }
 
-/// 安装包下载：只限制连接与单次读取，避免真实网络下大包被整次超时掐断。
+/// 安装包下载：同样走统一代理（连接 15s / 单次读取 30s），不自动跟随重定向。
 #[cfg(not(target_family = "wasm"))]
 fn download_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(Duration::from_secs(DOWNLOAD_CONNECT_TIMEOUT_SECS))
-        .timeout_read(Duration::from_secs(DOWNLOAD_READ_TIMEOUT_SECS))
-        .build()
+    fullfold_core::net::agent_with_redirects(0)
 }
 
 /// 手动跟随重定向：每一跳都先做协议校验，杜绝 HTTPS → HTTP 降级（不以事后检查代替）。
-#[cfg(not(target_family = "wasm"))]
-fn call_following(url: &str, agent: &ureq::Agent, accept_json: bool) -> Result<ureq::Response, String> {
-    let mut current = url.to_string();
-    for _ in 0..=MAX_REDIRECTS {
-        validate_url(&current)?;
-        let mut req = agent.get(&current).set("User-Agent", USER_AGENT);
-        if accept_json {
-            req = req.set("Accept", "application/vnd.github+json");
-        }
-        match req.call() {
-            Ok(resp) => {
-                // redirects(0) 时 3xx 是正常响应，需要手动校验并跟随。
-                let status = resp.status();
-                if (300..400).contains(&status) {
-                    let location = resp
-                        .header("Location")
-                        .ok_or_else(|| "更新服务器重定向缺少 Location".to_string())?;
-                    current = resolve_location(&current, location);
-                    continue;
-                }
-                // 纵深防御：最终 URL 也必须是允许的协议。
-                validate_url(resp.get_url())?;
-                return Ok(resp);
-            }
-            Err(ureq::Error::Status(code, resp)) if (300..400).contains(&code) => {
-                let location = resp
-                    .header("Location")
-                    .ok_or_else(|| "更新服务器重定向缺少 Location".to_string())?;
-                current = resolve_location(&current, location);
-                continue;
-            }
-            Err(e) => return Err(format!("无法连接更新服务器：{e}")),
-        }
-    }
-    Err(format!("更新地址重定向次数超过上限（{MAX_REDIRECTS}）"))
-}
-
-/// 解析 `Location`：支持绝对地址与以 `/` 开头的站内路径。
-#[cfg(not(target_family = "wasm"))]
-fn resolve_location(base: &str, location: &str) -> String {
-    let loc = location.trim();
-    if loc.starts_with("https://") || loc.starts_with("http://") {
-        return loc.to_string();
-    }
-    if loc.starts_with('/') {
-        if let Some(idx) = base.find("://") {
-            let rest = &base[idx + 3..];
-            let end = rest
-                .find('/')
-                .map(|i| idx + 3 + i)
-                .unwrap_or(base.len());
-            return format!("{}{}", &base[..end], loc);
-        }
-    }
-    loc.to_string()
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn http_get_text(url: &str) -> Result<String, String> {
-    let resp = call_following(url, &api_agent(), true)?;
-    resp.into_string()
-        .map_err(|e| format!("读取更新信息失败：{e}"))
-}
-
-/// 检查最新版本；无更新返回 `Ok(None)`，网络/解析问题返回 `Err`（调用方决定是否静默）。
-#[cfg(not(target_family = "wasm"))]
-pub fn check(api: &str, current: &str, target: Target) -> Result<Option<Offer>, String> {
-    let current_version =
-        Version::parse(current).ok_or_else(|| format!("当前版本号无法解析：{current}"))?;
-    let body = http_get_text(api)?;
-    let release = parse_release(&body)?;
-    let Some(latest) = Version::parse(&release.tag) else {
-        return Err(format!("发布标签无法解析：{}", release.tag));
-    };
-    if latest <= current_version {
-        return Ok(None);
-    }
-    let asset = target
-        .select_asset(&release.assets)
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "新版本 {} 未提供当前平台（{}）的安装包",
-                display_version(&release.tag),
-                target.label()
-            )
-        })?;
-    // 下载前就拒绝带路径的资产名，避免后续落盘阶段才暴露问题。
-    validate_asset_name(&asset.name)?;
-    validate_url(&asset.url)?;
-    let sums = release
-        .assets
-        .iter()
-        .find(|a| a.name == SHA256SUMS)
-        .ok_or_else(|| format!("新版本 {} 缺少 {SHA256SUMS}", display_version(&release.tag)))?;
-    validate_url(&sums.url)?;
-    Ok(Some(Offer {
-        version: latest.to_string(),
-        tag: release.tag.clone(),
-        asset,
-        sums_url: sums.url.clone(),
-        notes: release.notes,
-        page_url: release.page_url,
-    }))
-}
-
-// ---------- 下载与校验 ----------
-
-/// 从 `SHA256SUMS.txt` 中取出指定文件的校验和（支持 `hash  name` 与 `hash *name`）。
-/// 单列/格式不符的行直接跳过，不影响后面的有效行。
-pub fn find_sha256(sums: &str, name: &str) -> Option<String> {
-    for line in sums.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut it = line.split_whitespace();
-        let Some(hash) = it.next() else { continue };
-        let Some(file) = it.next() else { continue };
-        let file = file.trim_start_matches('*');
-        let leaf = file.rsplit(['/', '\\']).next().unwrap_or(file);
-        if (leaf == name || file == name)
-            && hash.len() == 64
-            && hash.chars().all(|c| c.is_ascii_hexdigit())
-        {
-            return Some(hash.to_ascii_lowercase());
-        }
-    }
-    None
-}
-
-/// 计算文件 SHA-256（小写十六进制）。
-#[cfg(not(target_family = "wasm"))]
-pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut f = fs::File::open(path).map_err(|e| format!("打开文件失败：{e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| format!("读取文件失败：{e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-/// 用户取消下载的共享标记（胶囊上的 × = 「本次稍后」）。
-#[derive(Clone, Debug, Default)]
-pub struct CancelFlag(Arc<AtomicBool>);
-
-impl CancelFlag {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 取消下载（当前侧栏 UI 不提供取消入口，保留给单测与后续入口）。
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
-/// 用户主动取消下载时的错误文案；调用方据此回到「稍后」而不是失败。
-pub const CANCELLED: &str = "更新已取消";
-
-/// 下载过程中的事件：进度（含总大小，未知为 None）与开始校验。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DownloadEvent {
-    Progress { received: u64, total: Option<u64> },
-    Verifying,
-}
-
-/// 是否超过安装包硬上限（预检 Content-Length 与读取后复核共用）。
-fn exceeds_download_cap(bytes: u64) -> bool {
-    bytes > MAX_DOWNLOAD_BYTES
-}
-
-/// 带进度回调与取消能力的下载：写入 `.part` 后再校验，成功才改名为正式文件。
-///
-/// 进度回调在 UI 线程之外被调用（下载线程），调用方通过通道把事件送回界面；
-/// 取消标记在每次读取分片之间检查，最多等一个读取超时（30s）就会中止。
-#[cfg(not(target_family = "wasm"))]
-pub fn download_with_progress(
-    offer: &Offer,
-    dir: &Path,
-    cancel: &CancelFlag,
-    on_event: &mut dyn FnMut(DownloadEvent),
-) -> Result<PathBuf, String> {
-    validate_asset_name(&offer.asset.name)?;
-    validate_url(&offer.asset.url)?;
-    validate_url(&offer.sums_url)?;
-    let name = offer.asset.name.clone();
-    let _ = fs::create_dir_all(dir);
-    let dest = dir.join(&name);
-    let tmp = dir.join(format!("{name}.part"));
-    let result = download_inner(offer, &name, &tmp, &dest, cancel, on_event);
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-        let _ = fs::remove_file(&dest);
-    }
-    result.map(|_| dest)
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn download_inner(
-    offer: &Offer,
-    name: &str,
-    tmp: &Path,
-    dest: &Path,
-    cancel: &CancelFlag,
-    on_event: &mut dyn FnMut(DownloadEvent),
-) -> Result<(), String> {
-    let resp = call_following(&offer.asset.url, &download_agent(), false)
-        .map_err(|e| format!("下载安装包失败：{e}"))?;
-    if cancel.is_cancelled() {
-        return Err(CANCELLED.to_string());
-    }
-    // 预检声明的体积；未知长度时由 reader 的 take 上限兜底。
-    let total = resp
-        .header("Content-Length")
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    if let Some(declared) = total {
-        if exceeds_download_cap(declared) {
-            return Err(format!(
-                "安装包体积（{declared} 字节）超过下载上限（{MAX_DOWNLOAD_BYTES} 字节），已取消下载"
-            ));
-        }
-    }
-    on_event(DownloadEvent::Progress { received: 0, total });
-    {
-        let mut file = fs::File::create(tmp).map_err(|e| format!("创建下载文件失败：{e}"))?;
-        let mut reader = resp.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
-        let mut buf = [0u8; 64 * 1024];
-        let mut received = 0u64;
-        let mut last_emit = Instant::now();
-        loop {
-            if cancel.is_cancelled() {
-                return Err(CANCELLED.to_string());
-            }
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| format!("读取下载数据失败：{e}"))?;
-            if n == 0 {
-                break;
-            }
-            received += n as u64;
-            file.write_all(&buf[..n])
-                .map_err(|e| format!("写入下载文件失败：{e}"))?;
-            // 界面只需要约 20Hz 的进度：分片事件按 50ms 节流，收尾再补一次。
-            if last_emit.elapsed() >= Duration::from_millis(50) {
-                last_emit = Instant::now();
-                on_event(DownloadEvent::Progress { received, total });
-            }
-        }
-        file.flush().map_err(|e| format!("写入下载文件失败：{e}"))?;
-        file.sync_all()
-            .map_err(|e| format!("写入下载文件失败：{e}"))?;
-        on_event(DownloadEvent::Progress { received, total });
-    }
-    let written = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
-    if exceeds_download_cap(written) {
-        return Err(format!(
-            "安装包下载超过上限（{written} > {MAX_DOWNLOAD_BYTES} 字节），已删除不完整文件"
-        ));
-    }
-    if cancel.is_cancelled() {
-        return Err(CANCELLED.to_string());
-    }
-    let sums = http_get_text(&offer.sums_url)?;
-    let expected = find_sha256(&sums, name).ok_or_else(|| {
-        format!("{SHA256SUMS} 中缺少 {name} 的校验和，已拒绝安装")
-    })?;
-    if cancel.is_cancelled() {
-        return Err(CANCELLED.to_string());
-    }
-    on_event(DownloadEvent::Verifying);
-    let actual = sha256_file(tmp)?;
-    if actual != expected {
-        return Err(format!(
-            "安装包校验失败（SHA-256 不匹配：期望 {expected}，实际 {actual}），已删除损坏文件"
-        ));
-    }
-    fs::rename(tmp, dest).map_err(|e| format!("保存安装包失败：{e}"))?;
-    Ok(())
-}
-
 /// 打开安装包所在文件夹（Windows 资源管理器 / macOS Finder）。
 #[cfg(not(target_family = "wasm"))]
 pub fn reveal_installer(path: &Path) {
@@ -682,17 +396,6 @@ pub fn check(_api: &str, _current: &str, _target: Target) -> Result<Option<Offer
 #[cfg(target_family = "wasm")]
 pub fn download_dir() -> PathBuf {
     PathBuf::from("web-demo-downloads")
-}
-
-/// 网页演示没有安装包下载。
-#[cfg(target_family = "wasm")]
-pub fn download_with_progress(
-    _offer: &Offer,
-    _dir: &Path,
-    _cancel: &CancelFlag,
-    _on_event: &mut dyn FnMut(DownloadEvent),
-) -> Result<PathBuf, String> {
-    Err("网页演示版不支持下载更新".to_string())
 }
 
 /// 网页演示没有本地安装包可定位。
@@ -729,5 +432,67 @@ mod tests {
         assert!(exceeds_download_cap(MAX_DOWNLOAD_BYTES + 1));
         assert!(exceeds_download_cap(u64::MAX));
     }
+
+    #[test]
+    fn resume_plan_keeps_partial_downloads_and_skips_complete_ones() {
+        assert_eq!(resume_plan(0, Some(100)), ResumePlan::Fresh);
+        assert_eq!(resume_plan(0, None), ResumePlan::Fresh);
+        assert_eq!(resume_plan(40, Some(100)), ResumePlan::Resume(40));
+        assert_eq!(resume_plan(100, Some(100)), ResumePlan::Complete);
+        // 分片比声明还大：旧残留，重下。
+        assert_eq!(resume_plan(120, Some(100)), ResumePlan::Fresh);
+        // 总大小未知时只能信分片，从它的末尾续传。
+        assert_eq!(resume_plan(70, None), ResumePlan::Resume(70));
+    }
+
+    #[test]
+    fn network_errors_are_translated_to_plain_chinese() {
+        let dns = friendly_network_error("Dns Failed: failed to lookup address");
+        assert!(dns.contains("网络"), "{dns}");
+        let timeout = friendly_network_error("Network Error: timed out reading response");
+        assert!(timeout.contains("超时"), "{timeout}");
+        let tls = friendly_network_error("tls handshake certificate error");
+        assert!(tls.contains("安全连接"), "{tls}");
+        let generic = friendly_network_error("io: unexpected eof");
+        assert!(!generic.to_ascii_lowercase().contains("eof"), "{generic}");
+        assert!(generic.contains("稍后重试"), "{generic}");
+    }
+
+    #[test]
+    fn verified_update_is_staged_not_auto_restarted() {
+        // 下载校验通过后只进入「已就绪」：提示用户自行决定何时重启，绝不自动强退。
+        let state = State::Staged {
+            version: "0.4.0".into(),
+            path: PathBuf::from("/tmp/Fullfold.dmg"),
+        };
+        let model = pill_model(&state).expect("已就绪必须展示胶囊");
+        assert_eq!(model.action, PillAction::RestartNow);
+        assert!(model.text.contains("重启即可更新"), "{}", model.text);
+        assert!(!state.is_busy(), "已就绪不属于忙碌态");
+        assert_eq!(model.progress, None);
+        // 下载中必须提供取消入口，文案不再带裸百分比。
+        let offer = Offer {
+            version: "0.4.0".into(),
+            tag: "v0.4.0".into(),
+            asset: Asset {
+                name: "Fullfold.dmg".into(),
+                url: "https://example.com/Fullfold.dmg".into(),
+                size: Some(1024),
+            },
+            sums_url: "https://example.com/SHA256SUMS.txt".into(),
+            notes: None,
+            page_url: None,
+        };
+        let downloading = State::Downloading {
+            offer,
+            received: 512,
+            total: Some(1024),
+        };
+        let model = pill_model(&downloading).unwrap();
+        assert_eq!(model.action, PillAction::CancelDownload);
+        assert_eq!(model.trailing.as_deref(), Some("取消"));
+        assert!((model.progress.unwrap() - 0.5).abs() < 0.01);
+    }
+
 
 }

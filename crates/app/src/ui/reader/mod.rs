@@ -257,6 +257,8 @@ pub(crate) struct ClipReaderState {
     /// 批注抽屉布局模式；None = 抽屉关闭，下次打开按当前宽度重新判定。
     pub anno_mode: Option<AnnoDrawerMode>,
     pub bottom_folder_open: bool,
+    /// 底栏标签超过 6 个时，是否已展开显示全部。
+    pub bottom_tags_expanded: bool,
     pub tag_input: Option<(Entity<InputState>, Subscription)>,
     pub editing_hl: Option<(String, Entity<InputState>, Subscription)>,
     /// 当前文章的划词高亮 / 批注撤销栈（快照整组 highlights）。
@@ -417,6 +419,7 @@ impl ClipReaderState {
             annotations_open: false,
             anno_mode: None,
             bottom_folder_open: false,
+            bottom_tags_expanded: false,
             tag_input: None,
             editing_hl: None,
             hl_history: HighlightHistory::default(),
@@ -446,7 +449,7 @@ impl ClipReaderState {
 
 mod logic;
 use logic::*;
-pub(crate) use logic::{preferred_reader_image, resolve_reader_font, strip_render_indent, IndentMap, CenteredImagePlugin, CENTER_IMAGE_NAME};
+pub(crate) use logic::{preferred_reader_image, resolve_reader_font, strip_render_indent, IndentMap, CenteredImagePlugin, CENTER_IMAGE_NAME, READER_FONT_PRESETS};
 
 /// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，
 /// 等宽字形由渲染器默认取主题 mono 族。
@@ -468,12 +471,13 @@ fn reader_image_click_handler(
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
-        if crate::is_animated_ext(ext) {
-            return;
-        }
         let crate::reader_images::ResolvedImage::Local(path) = resolver.resolve(dest) else {
             return;
         };
+        // 按文件头判断真动图：静态 WebP / AVIF 也要能打开灯箱。
+        if crate::media_sniff::is_animated_image_file(&path, ext) {
+            return;
+        }
         let _ = weak.update(cx, |app, cx| app.open_clean_image_preview(path, cx));
     })
 }

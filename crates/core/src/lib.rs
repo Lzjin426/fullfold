@@ -23,6 +23,8 @@ pub mod dev_samples;
 #[cfg(not(target_family = "wasm"))]
 pub mod quiet_gallery;
 #[cfg(not(target_family = "wasm"))]
+pub mod quiet_image_size;
+#[cfg(not(target_family = "wasm"))]
 pub mod version;
 #[cfg(not(target_family = "wasm"))]
 pub mod video;
@@ -58,3 +60,10 @@ pub use article::{quiet_defuse_callout, quiet_sanitize_annotation};
 pub use backend::Fullfold;
 #[cfg(not(target_family = "wasm"))]
 pub use util::{meta_dir, staging_dir};
+
+/// 下载图片直链（「粘贴图片链接」导入用）：返回原始字节与规范扩展名。
+/// 只接受 http/https，限额与防盗链头与浏览器剪藏共用同一条下载路径。
+#[cfg(not(target_family = "wasm"))]
+pub fn fetch_remote_image(url: &str) -> std::result::Result<(Vec<u8>, String), String> {
+    capture::download_image(url, None).map(|image| (image.bytes, image.ext.to_string()))
+}

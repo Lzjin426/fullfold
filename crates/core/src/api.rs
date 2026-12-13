@@ -730,6 +730,23 @@ pub struct ImportProgress {
     pub failed: usize,
 }
 
+/// 可删重建缓存的占用（字节）：缩略图缓存与 SQLite 索引。
+/// 两者都可由 `item.json` + 原始文件重建，清理绝不触碰用户数据。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    /// 缩略图缓存目录占用。
+    pub thumbs_bytes: u64,
+    /// SQLite 索引文件占用。
+    pub index_bytes: u64,
+}
+
+impl CacheUsage {
+    /// 两类缓存合计占用。
+    pub fn total_bytes(&self) -> u64 {
+        self.thumbs_bytes.saturating_add(self.index_bytes)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 /// 导入结果。
 pub struct ImportReport {
@@ -842,6 +859,30 @@ pub trait Backend {
         sources: Vec<ImportSource>,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<ImportReport>;
+
+    /// 可取消导入：每处理一项检查一次取消旗标；取消后已导入的条目保留。
+    /// 默认实现退化为不可取消的 [`Backend::import`]（演示 / 假后端无需逐项中断）。
+    fn import_cancelable(
+        &self,
+        sources: Vec<ImportSource>,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<ImportReport> {
+        let _ = cancel;
+        self.import(sources, progress)
+    }
+
+    /// 可删重建缓存的占用（缩略图 / 索引），供「设置 → 存储与数据」展示。
+    fn cache_usage(&self) -> Result<CacheUsage> {
+        Err(CoreError::Unsupported(
+            "当前后端不统计缓存占用".to_string(),
+        ))
+    }
+
+    /// 一键清理可删重建的缓存（缩略图），返回释放的字节数。
+    fn clear_cache(&self) -> Result<u64> {
+        Err(CoreError::Unsupported("当前后端不支持清理缓存".to_string()))
+    }
 
     /// 开发版测试样例：播种（清单齐全时零写入）。仅开发版构建存在。
     #[cfg(fullfold_dev_edition)]

@@ -122,6 +122,10 @@ impl AppView {
         if self.space == next {
             return;
         }
+        // 切空间前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
+        self.flush_editing(cx);
+        // 记下旧空间的滚动位置；新空间落地后恢复到它上次的位置。
+        self.remember_current_scroll();
         if self.space == AppSpace::Clips && next == AppSpace::Gallery {
             self.queue_reader_image_releases();
         }
@@ -170,6 +174,7 @@ impl AppView {
             .set(self.chrome.inspector_state.target_width());
         self.collection.layout_sig = (255, 0, 0, 0, false);
         self.collection.reset_scroll_pending = true;
+        self.prepare_scroll_restore();
         self.save_preferences();
         self.refresh_stats();
         self.request_query(true);

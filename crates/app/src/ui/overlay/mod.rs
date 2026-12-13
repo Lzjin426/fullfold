@@ -12,6 +12,7 @@ use crate::palette::{
     FOLDER_COLORS, alpha_mul, hex_to_hsla, inner_border_radius, mix, RADIUS_DIALOG,
 };
 use crate::ui::dialog::{dialog_meta, dialog_validate_for_state, DialogValidation};
+use crate::PreviewSource;
 use crate::ui::detail_view::zoom_label;
 use crate::ui::menu::{
     folder_menu_plan, item_menu_plan, menu_folder_list, menu_item, menu_panel, menu_section,
@@ -171,7 +172,7 @@ pub(crate) fn folder_add_menu_items(quiet_cli_present: bool) -> Vec<FolderAddIte
             hint: Some(if quiet_cli_present {
                 "把本机 Quiet 库作为只读图库来源"
             } else {
-                "未检测到 quiet CLI · 安装后可用"
+                "未找到 Quiet 连接组件 · 装好后可用"
             }),
             enabled: quiet_cli_present,
         },
@@ -205,7 +206,7 @@ mod tests {
             .find(|item| item.entry == FolderAddEntry::ImportQuiet)
             .unwrap();
         assert!(!quiet_missing.enabled, "未装 CLI 时导入项必须禁用");
-        assert!(quiet_missing.hint.unwrap().contains("未检测到 quiet CLI"));
+        assert!(quiet_missing.hint.unwrap().contains("未找到 Quiet 连接组件"));
         let new_folder = missing
             .iter()
             .find(|item| item.entry == FolderAddEntry::NewFolder)

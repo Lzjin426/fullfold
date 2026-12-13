@@ -1,8 +1,9 @@
-//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开）：
-//! - 浏览器扩展：本地桥状态、6 位配对码、有效倒计时、一键复制/重新生成、打开扩展目录
-//! - 外观与通用：浅色 / 深色 / 跟随系统、默认打开空间、重置分栏宽度
-//! - 阅读器：字号、行距、版心宽度 + 即时排版预览
-//! - 连接：Quiet.md CLI 状态与默认导出偏好 + 当前 Fullfold 库目录
+//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），固定 5 栏：
+//! - 通用：主题 / 透明效果 / 工作空间 / 分栏 / 快捷键速查 / 全局粘贴热键 / 软件更新
+//! - 阅读器：字体（黑体/宋体/楷体/圆体）、首行缩进、字号、行距、版心宽度
+//! - 浏览器插件：本地桥状态、6 位配对码、各浏览器版本
+//! - 存储与数据：当前储存库、打开文件夹、切换/新建、重新扫描、缓存占用与清理、日志
+//! - 扩展与高级：视频下载引擎、Quiet 可选联动、默认折叠的开发者与 AI 工具接入
 
 use std::path::{Path, PathBuf};
 use web_time::Instant;
@@ -21,46 +22,51 @@ use crate::{AppSpace, AppView, ThemePref};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
-    Extension,
     General,
     Reader,
-    Connections,
+    Extension,
+    Storage,
+    Advanced,
 }
 
 impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
-            SettingsTab::Extension => "浏览器扩展",
-            SettingsTab::General => "外观与通用",
+            SettingsTab::General => "通用",
             SettingsTab::Reader => "阅读器",
-            SettingsTab::Connections => "连接",
+            SettingsTab::Extension => "浏览器插件",
+            SettingsTab::Storage => "存储与数据",
+            SettingsTab::Advanced => "扩展与高级",
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
-            SettingsTab::Extension => "连接 Chrome / Edge / Arc 扩展，捕获网页文章与防盗链图片",
-            SettingsTab::General => "调整主题外观、默认进入空间与窗口分栏",
-            SettingsTab::Reader => "自定义剪藏文章的排版字号、行距与阅读版心宽度",
-            SettingsTab::Connections => "管理导出目标（Quiet.md / Notion / Obsidian）、本地库与命令行 AI 接入",
+            SettingsTab::General => "主题外观、工作空间、快捷键与软件更新",
+            SettingsTab::Reader => "字体、字号、行距与版心宽度",
+            SettingsTab::Extension => "连接 Chrome / Edge / Arc 插件，捕获网页文章与防盗链图片",
+            SettingsTab::Storage => "当前储存库位置、缓存占用与本地文件安心承诺",
+            SettingsTab::Advanced => "视频下载引擎、网络代理、Quiet 联动与开发者工具",
         }
     }
 
     fn icon(self) -> IconName {
         match self {
-            SettingsTab::Extension => IconName::Globe,
-            SettingsTab::General => IconName::Sun,
+            SettingsTab::General => IconName::SlidersHorizontal,
             SettingsTab::Reader => IconName::BookOpen,
-            SettingsTab::Connections => IconName::Send,
+            SettingsTab::Extension => IconName::Globe,
+            SettingsTab::Storage => IconName::HardDrive,
+            SettingsTab::Advanced => IconName::Wrench,
         }
     }
 }
 
-const SETTINGS_TABS: [SettingsTab; 4] = [
-    SettingsTab::Extension,
+const SETTINGS_TABS: [SettingsTab; 5] = [
     SettingsTab::General,
     SettingsTab::Reader,
-    SettingsTab::Connections,
+    SettingsTab::Extension,
+    SettingsTab::Storage,
+    SettingsTab::Advanced,
 ];
 
 /// 设置弹窗四处分段共享滑块的相位（段单位 `idx/(N-1)`，0..=1）：
@@ -137,80 +143,13 @@ fn find_fullfold_cli() -> Option<PathBuf> {
     crate::platform::caps::find_fullfold_cli()
 }
 
-/// 预留扩展位卡片（Notion / Obsidian）：状态「即将支持」，不可配置。
-fn reserved_target_card(
-    p: &Palette,
-    letter: &'static str,
-    name: &'static str,
-    desc: &'static str,
-) -> Div {
-    v_flex()
-        .min_w(px(0.))
-        .rounded(px(crate::palette::RADIUS_CARD))
-        .bg(p.subtle)
-        .border_1()
-        .border_color(p.divider)
-        .p(px(13.))
-        .gap(px(6.))
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(9.))
-                        .child(
-                            div()
-                                .w(px(22.))
-                                .h(px(22.))
-                                .rounded(px(6.))
-                                .bg(p.hover)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_secondary)
-                                .child(letter),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text)
-                                .child(name),
-                        ),
-                )
-                .child(
-                    div()
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(crate::palette::RADIUS_PILL))
-                        .bg(p.hover)
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text_tertiary)
-                        .child("即将支持"),
-                ),
-        )
-        .child(
-            div()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .text_size(px(11.))
-                .text_color(p.text_tertiary)
-                .child(desc),
-        )
-}
-
 mod shell;
 mod extension;
 mod general;
 mod updates_tab;
 mod reader;
 mod connections;
+mod storage;
 mod video;
 mod proxy;
 

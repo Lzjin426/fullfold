@@ -17,6 +17,21 @@ impl AppView {
         if self.collection.sel_item.is_none() && !(is_tag && !self.collection.selection.is_empty()) {
             return;
         }
+        // 绑定的写回目标：后面切卡片 / 切空间 / 换库都不影响这次提交落到哪个条目。
+        let Some(target_item_id) = self
+            .collection
+            .sel_item
+            .as_ref()
+            .map(|(id, _, _)| id.clone())
+            .or_else(|| self.collection.selection.first().cloned())
+        else {
+            return;
+        };
+        let target_ids = if self.collection.selection.is_empty() {
+            vec![target_item_id.clone()]
+        } else {
+            self.collection.selection.clone()
+        };
         let current = match (&self.collection.sel_item, field) {
             (Some((_, item, _)), EditField::Title) => item.title.clone(),
             (Some((_, item, _)), EditField::Note) => item.note.clone(),
@@ -46,6 +61,8 @@ impl AppView {
             self.interaction.editing = Some(Editing {
                 field,
                 input: EditInput::Multi(ta),
+                target_item_id,
+                target_ids,
                 _sub: sub,
             });
         } else {
@@ -65,6 +82,8 @@ impl AppView {
             self.interaction.editing = Some(Editing {
                 field,
                 input: EditInput::Single(input),
+                target_item_id,
+                target_ids,
                 _sub: sub,
             });
         }
@@ -72,6 +91,18 @@ impl AppView {
     }
 
     pub fn commit_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_edit_impl(cx);
+    }
+
+    /// 切换卡片 / 导航 / 空间 / 储存库前调用：未提交的标题与备注先安全刷盘到
+    /// 开始编辑时绑定的条目，绝不因为切换丢掉用户刚敲的字。
+    pub(crate) fn flush_editing(&mut self, cx: &mut Context<Self>) {
+        if self.interaction.editing.is_some() {
+            self.commit_edit_impl(cx);
+        }
+    }
+
+    fn commit_edit_impl(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = self.interaction.editing.take() else {
             return;
         };
@@ -81,41 +112,16 @@ impl AppView {
         };
         if matches!(ed.field, EditField::Tag) {
             self.interaction.tag_picker_open = false;
-            let tag_val = value.trim().to_string();
-            if tag_val.is_empty() {
-                return;
-            }
-            let patch = Patch {
-                add_tags: vec![tag_val],
-                ..Default::default()
-            };
-            if self.collection.selection.len() > 1 {
-                let ids = self.collection.selection.clone();
-                self.bg.send(Job::PatchMany { ids, patch });
-            } else if let Some((id, _, _)) = self.collection.sel_item.clone() {
+        }
+        match edit_commit_plan(ed.field, &value, &ed.target_item_id, &ed.target_ids) {
+            EditCommit::Patch { id, patch } => {
                 self.bg.send(Job::Patch { id, patch });
             }
-            return;
+            EditCommit::PatchMany { ids, patch } => {
+                self.bg.send(Job::PatchMany { ids, patch });
+            }
+            EditCommit::Skip => {}
         }
-        let Some((id, _, _)) = self.collection.sel_item.clone() else {
-            return;
-        };
-        let patch = match ed.field {
-            EditField::Title => Patch {
-                title: Some(value),
-                ..Default::default()
-            },
-            EditField::Note => Patch {
-                note: Some(value),
-                ..Default::default()
-            },
-            EditField::SourceUrl => Patch {
-                source_url: Some(value),
-                ..Default::default()
-            },
-            EditField::Tag => return,
-        };
-        self.bg.send(Job::Patch { id, patch });
     }
 
     pub(super) fn toggle_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
@@ -388,10 +394,17 @@ impl AppView {
 
     pub fn open_confirm_empty_trash_dialog(&mut self, cx: &mut Context<Self>) {
         self.navigation.context_menu = None;
+        // 当前视图就是回收站时，列表里每一条都是即将永久删除的条目，按真实类型汇总；
+        // 其他入口（菜单）拿不到完整清单时退化为通用文案。
+        let summary = if self.navigation.nav == NavSel::Trash {
+            purge_summary_of(self.collection.items.iter())
+        } else {
+            PurgeSummary::default()
+        };
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
-            kind: DialogKind::ConfirmEmptyTrash,
+            kind: DialogKind::ConfirmEmptyTrash { summary },
             input: None,
             _sub: None,
             _observe: None,
@@ -403,15 +416,21 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn open_confirm_purge_dialog(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+    /// 批量删除确认（≥5 项或含带文字批注的高亮）。
+    pub fn open_confirm_trash_dialog(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
         if ids.is_empty() {
             return;
         }
+        self.flush_editing(cx);
+        let noted_highlights = self.selection_has_noted_highlights(&ids);
         self.navigation.context_menu = None;
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
-            kind: DialogKind::ConfirmPurge(ids),
+            kind: DialogKind::ConfirmTrash {
+                ids,
+                noted_highlights,
+            },
             input: None,
             _sub: None,
             _observe: None,
@@ -421,6 +440,55 @@ impl AppView {
             closing: false,
         });
         cx.notify();
+    }
+
+    pub fn open_confirm_purge_dialog(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let summary = self.purge_summary_for(&ids);
+        self.navigation.context_menu = None;
+        let mut anim = Spring::new(0.0);
+        anim.set(1.0);
+        self.modal.dialog = Some(DialogState {
+            kind: DialogKind::ConfirmPurge { ids, summary },
+            input: None,
+            _sub: None,
+            _observe: None,
+            input_focused: false,
+            ime_key_consumed: Rc::new(Cell::new(false)),
+            anim,
+            closing: false,
+        });
+        cx.notify();
+    }
+
+    /// 按稳定 ID 汇总条目类型（跨列表 / 选中 / 阅读区去重）。
+    fn purge_summary_for(&self, ids: &[ItemId]) -> PurgeSummary {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut summary = PurgeSummary::default();
+        let mut add = |id: &str, kind: ItemKind| {
+            if ids.iter().any(|want| want == id) && seen.insert(id.to_string()) {
+                match kind {
+                    ItemKind::Article => summary.articles += 1,
+                    ItemKind::Video => summary.videos += 1,
+                    _ => summary.images += 1,
+                }
+            }
+        };
+        for item in self.collection.items.iter() {
+            add(&item.id, item.kind);
+        }
+        for item in self.collection.sel_items.iter() {
+            add(&item.id, item.kind);
+        }
+        if let Some((id, item, _)) = &self.collection.sel_item {
+            add(id, item.kind);
+        }
+        if let Some(item) = self.clip_reader.as_ref().and_then(|clip| clip.item.as_ref()) {
+            add(&item.id, item.kind);
+        }
+        summary
     }
 
     pub(super) fn close_dialog(&mut self) {
@@ -493,12 +561,18 @@ impl AppView {
                 self.bg.send(Job::DeleteFolder(id));
                 self.show_notice(format!("已删除文件夹「{name}」（图片保留在图库中）"));
             }
-            DialogKind::ConfirmEmptyTrash => {
+            DialogKind::ConfirmTrash { ids, .. } => {
+                self.trash_items(ids, cx);
+            }
+            DialogKind::ConfirmEmptyTrash { .. } => {
+                // 永久清空后，栈里针对回收站条目的撤销都会失效：一次性清掉。
+                self.undo_stack.clear();
                 self.bg.send(Job::EmptyTrash);
                 self.show_notice("已清空回收站".into());
             }
-            DialogKind::ConfirmPurge(ids) => {
+            DialogKind::ConfirmPurge { ids, .. } => {
                 let n = ids.len();
+                self.undo_stack.clear();
                 self.bg.send(Job::Purge(ids));
                 self.show_notice(format!("已彻底删除 {n} 项素材"));
             }

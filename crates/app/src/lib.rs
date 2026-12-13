@@ -17,6 +17,9 @@ mod app;
 pub mod bg;
 mod boot_perf;
 mod clipboard;
+mod clipboard_text;
+#[doc(hidden)]
+pub mod error_copy;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod edition;
@@ -29,6 +32,7 @@ mod inspector_pref;
 mod logging;
 mod macos_reopen;
 mod math;
+mod media_sniff;
 mod motion;
 mod native_glass;
 mod overlay_pos;
@@ -196,8 +200,8 @@ pub(crate) struct AppView {
     pub article_meta_pending: HashSet<ItemId>,
     /// 视频下载和引擎状态。
     pub video: state::video::VideoState,
-    pub undo_trash: Option<UndoTrash>,
-    pub undo_status: Option<UndoStatus>,
+    /// 多步撤销栈（Cmd/Ctrl+Z）：删除进回收站与批量状态变更都记录在此。
+    pub undo_stack: Vec<UndoAction>,
     /// 纯图标顶栏的悬停意图状态机（500ms 首次等待 / 0ms 相邻切换 / 400ms 宽限）。
     pub hover_intent: hover_intent::HoverIntent,
     /// 桌面端两级提示：顶部 Toast + 右上角持久通知卡。
@@ -220,6 +224,9 @@ pub(crate) struct AppView {
 
     /// 更新与版本历史状态。
     pub updates: state::update::UpdateState,
+    /// 「存储与数据」页的缓存占用（缩略图 + 索引）与刷新状态。
+    pub cache_usage: Option<CacheUsage>,
+    pub cache_pending: bool,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
     pub conn_quiet_open: bool,
     /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
@@ -246,7 +253,7 @@ pub(crate) struct AppView {
 /// 下载线程 → 界面的事件：进度/校验事件与最终结果共用一条通道。
 enum UpdateDownloadMsg {
     Event(update::DownloadEvent),
-    Done(std::result::Result<PathBuf, String>),
+    Done(std::result::Result<PathBuf, update::DownloadFailure>),
 }
 
 /// devtools / 截图专用：用 `FULLFOLD_UPDATE_SCENE` 把胶囊钉在某个状态，
@@ -327,6 +334,10 @@ impl AppView {
                 Msg::QuietUnlinked { .. } |
                 Msg::QuietVersions { .. } |
                 Msg::QuietVersionContent { .. } |
+                Msg::QuietVersionRestored { .. } |
+                Msg::QuietDocsFound { .. } |
+                Msg::QuietDocLinked { .. } |
+                Msg::QuietImportProgress { .. } |
                 Msg::CaptureSaved { .. } |
                 Msg::VideoIntakeDone { .. } |
                 Msg::VideoIntakeFailed { .. } |
@@ -349,6 +360,8 @@ impl AppView {
                 Msg::CopyReady { .. } |
                 Msg::Notice(..) |
                 Msg::Rescanned(..) |
+                Msg::CacheUsage(..) |
+                Msg::CacheCleared(..) |
                 Msg::BodyBackfillDone { .. }) => self.handle_activity_message(msg, window, cx),
         }
         #[cfg(feature = "devtools")]

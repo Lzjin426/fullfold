@@ -3,10 +3,10 @@
 //! 只替换图库中间内容区，左侧栏与右侧检查器保持现有实现不变；所有颜色取自
 //! `palette.rs`。
 
-use crate::api::ItemSummary;
+use std::path::PathBuf;
 use crate::palette::{alpha_mul, hex_to_hsla, inner_border_radius, mix};
 use crate::ui::widgets::{icon_el, popup_shadow};
-use crate::{AppView, PreviewAssetState, PreviewMode};
+use crate::{AppView, PreviewAssetState, PreviewMode, PreviewReveal, PreviewSource};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -24,9 +24,9 @@ impl AppView {
     /// QuickLook/Detail 共用的原图内容：就绪图、加载提示、真实丢失兜底、示范色卡。
     pub(crate) fn preview_asset_card(
         &self,
-        item: &ItemSummary,
         state: PreviewAssetState,
         radius: f32,
+        reveal: Option<PreviewReveal>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
@@ -69,8 +69,7 @@ impl AppView {
                 )
                 .into(),
             PreviewAssetState::Missing(reason) => {
-                let id = item.id.clone();
-                v_flex()
+                let mut card = v_flex()
                     .size_full()
                     .items_center()
                     .justify_center()
@@ -91,10 +90,11 @@ impl AppView {
                             .text_color(p.text_tertiary)
                             .text_center()
                             .child(reason),
-                    )
-                    .child(
+                    );
+                if let Some(target) = reveal {
+                    card = card.child(
                         div()
-                            .id(format!("preview:locate:{}", item.id))
+                            .id("preview:locate")
                             .mt(px(2.))
                             .h(px(28.))
                             .px(px(10.))
@@ -111,11 +111,11 @@ impl AppView {
                             .child(icon_el(IconName::FolderOpen, 12., p.text_secondary))
                             .child("定位文件")
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                                this.bg
-                                    .send(crate::bg::Job::RevealInFinder(id.clone()));
+                                this.reveal_preview_target(target.clone());
                             })),
-                    )
-                    .into()
+                    );
+                }
+                card.into()
             }
             PreviewAssetState::Placeholder => v_flex()
                 .size_full()
@@ -155,6 +155,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
+        let source = self.preview_source();
         let Some((index, zoom, pan, actual)) = self
             .modal.overlay
             .as_ref()
@@ -163,15 +164,25 @@ impl AppView {
         else {
             return div();
         };
-        let Some(item) = self.collection.items.get(index).cloned() else {
+        let total = self.preview_len();
+        if total == 0 {
             self.modal.overlay = None;
             return div();
+        }
+        let index = index.min(total - 1);
+        if let Some(ov) = &mut self.modal.overlay {
+            ov.index = index;
+        }
+        let title = self.preview_title(index);
+        let (img_w, img_h) = self.preview_dims(index);
+        let (c0, c1) = self.preview_placeholder_colors(index);
+        let reveal = self.preview_reveal_target(index);
+        let item_id = if source == PreviewSource::Gallery {
+            self.collection.items.get(index).map(|item| item.id.clone())
+        } else {
+            None
         };
-        let total = self.collection.items.len();
-        let title = item.title.clone();
         let counter = format!("{} / {}", index + 1, total);
-        let id_copy = item.id.clone();
-        let id_reveal = item.id.clone();
 
         let back = self
             .detail_icon_button("detail:back", IconName::ChevronLeft, false, false, cx)
@@ -226,29 +237,41 @@ impl AppView {
                 }
                 cx.notify();
             }));
-        let copy_btn = self
-            .detail_icon_button("detail:copy", IconName::Copy, false, false, cx)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                this.bg.send(crate::bg::Job::CopyItems(vec![id_copy.clone()]));
-            }));
-        let reveal_btn = self
-            .detail_icon_button("detail:reveal", IconName::FolderOpen, false, false, cx)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                this.bg
-                    .send(crate::bg::Job::RevealInFinder(id_reveal.clone()));
-            }));
-        let delete_btn = self
-            .detail_icon_button("detail:delete", IconName::Trash, false, true, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                // 与 GPUI Delete 快捷键共用同一条删除/顺延路径。
-                this.delete_current_preview_item(cx);
-            }));
+        // 主图库专有动作（复制/删除）只在图库来源出现；Quiet 是只读源。
+        let mut file_tools = h_flex().h(px(30.)).gap(px(2.)).items_center();
+        if let Some(id) = item_id.clone() {
+            let copy_id = id.clone();
+            let copy_btn = self
+                .detail_icon_button("detail:copy", IconName::Copy, false, false, cx)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                    this.bg.send(crate::bg::Job::CopyItems(vec![copy_id.clone()]));
+                }));
+            let delete_btn = self
+                .detail_icon_button("detail:delete", IconName::Trash, false, true, cx)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    // 与 GPUI Delete 快捷键共用同一条删除/顺延路径。
+                    this.delete_current_preview_item(cx);
+                }));
+            let reveal_id = id.clone();
+            let reveal_btn = self
+                .detail_icon_button("detail:reveal", IconName::FolderOpen, false, false, cx)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                    this.bg
+                        .send(crate::bg::Job::RevealInFinder(reveal_id.clone()));
+                }));
+            file_tools = file_tools.child(copy_btn).child(reveal_btn).child(delete_btn);
+        } else if let Some(target) = reveal.clone() {
+            let reveal_btn = self
+                .detail_icon_button("detail:reveal", IconName::FolderOpen, false, false, cx)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                    this.reveal_preview_target(target.clone());
+                }));
+            file_tools = file_tools.child(reveal_btn);
+        }
 
         let detail_h = self.viewport_h.max(300.0);
         let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
         let canvas_w = (self.collection.content_w - 1.0).max(240.0);
-        let img_w = item.width.max(1) as f32;
-        let img_h = item.height.max(1) as f32;
         let max_w = (canvas_w - 112.0).max(120.0);
         let max_h = (canvas_h - 72.0).max(100.0);
         let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
@@ -315,10 +338,7 @@ impl AppView {
             .child(fit_btn)
             .child(actual_btn)
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(p.divider));
-        center_tools = center_tools
-            .child(copy_btn)
-            .child(reveal_btn)
-            .child(delete_btn);
+        center_tools = center_tools.child(file_tools);
 
         let (left_pad, right_pad) = detail_toolbar_pads(
             crate::platform::caps().is_macos,
@@ -434,17 +454,7 @@ impl AppView {
         let image_bg = if matches!(&asset, PreviewAssetState::Ready { .. }) {
             crate::palette::transparent()
         } else {
-            mix(
-                item.palette
-                    .first()
-                    .map(|c| crate::palette::hex_to_hsla(c))
-                    .unwrap_or(p.subtle),
-                item.palette
-                    .get(2)
-                    .map(|c| crate::palette::hex_to_hsla(c))
-                    .unwrap_or(p.subtle),
-                0.25,
-            )
+            mix(c0, c1, 0.25)
         };
         let mut image_box = div()
             .relative()
@@ -475,9 +485,9 @@ impl AppView {
                 }
             }));
         image_box = image_box.child(self.preview_asset_card(
-            &item,
             asset,
             inner_border_radius(6.0, 1.0),
+            reveal.clone(),
             cx,
         ));
         canvas = canvas
@@ -523,10 +533,31 @@ impl AppView {
         let visible = ((self.collection.content_w / 64.0).floor() as usize).max(1);
         let radius = ((visible.saturating_sub(1) / 2).max(2)).min(FILMSTRIP_RADIUS);
         let range = filmstrip_window(total, index, radius);
-        let strip_items: Vec<(usize, ItemSummary)> = range
-            .clone()
-            .filter_map(|ix| self.collection.items.get(ix).cloned().map(|item| (ix, item)))
-            .collect();
+        let strip_items: Vec<(usize, Option<PathBuf>, Hsla)> = match source {
+            PreviewSource::Gallery => range
+                .clone()
+                .filter_map(|ix| {
+                    self.collection.items.get(ix).cloned().map(|item| {
+                        let thumb = self.thumb_for(&item.id, 128);
+                        let bg = item
+                            .palette
+                            .first()
+                            .map(|color| hex_to_hsla(color))
+                            .unwrap_or(p.subtle);
+                        (ix, thumb, bg)
+                    })
+                })
+                .collect(),
+            PreviewSource::Quiet => range
+                .clone()
+                .filter_map(|ix| {
+                    let image = self.quiet.flat.get(ix)?.clone();
+                    let root = self.quiet.root.clone()?;
+                    let thumb = self.quiet.thumbs.thumb(&image, ix, &root, &self.bg, 128);
+                    Some((ix, thumb, p.subtle))
+                })
+                .collect(),
+        };
         let mut strip = h_flex()
             .flex_shrink_0()
             .h(px(76.))
@@ -551,14 +582,8 @@ impl AppView {
                     cx.notify();
                 }
             }));
-        for (ix, summary) in strip_items {
+        for (ix, thumb, cell_bg) in strip_items {
             let selected = ix == index;
-            let thumb = self.thumb_for(&summary.id, 128);
-            let cell_bg = summary
-                .palette
-                .first()
-                .map(|color| hex_to_hsla(color))
-                .unwrap_or(p.subtle);
             let mut cell = div()
                 .id(format!("film:{ix}"))
                 .relative()
@@ -582,7 +607,11 @@ impl AppView {
                 );
             }
             strip = strip.child(cell.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.open_detail(ix, cx);
+                if this.preview_source() == PreviewSource::Quiet {
+                    this.open_quiet_detail(ix, cx);
+                } else {
+                    this.open_detail(ix, cx);
+                }
             })));
         }
 
@@ -685,99 +714,5 @@ impl AppView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        detail_toolbar_pads, filmstrip_window, space_press_action, space_release_action,
-        zoom_label, SpacePress, SpaceRelease,
-    };
-    use crate::PreviewMode;
-    use std::time::Duration;
-use web_time::Instant;
-
-    #[test]
-    fn space_press_prioritizes_selection_then_hover() {
-        assert_eq!(
-            space_press_action(None, Some(3), Some(1), 8, false, false),
-            SpacePress::Open(3)
-        );
-        assert_eq!(
-            space_press_action(None, None, Some(2), 8, false, false),
-            SpacePress::Open(2)
-        );
-        assert_eq!(
-            space_press_action(None, None, None, 8, false, false),
-            SpacePress::Ignore
-        );
-        assert_eq!(
-            space_press_action(Some(PreviewMode::QuickLook), Some(3), Some(1), 8, false, false),
-            SpacePress::CloseQuickLook
-        );
-        assert_eq!(
-            space_press_action(Some(PreviewMode::Detail), Some(3), Some(1), 8, false, false),
-            SpacePress::Ignore
-        );
-        assert_eq!(
-            space_press_action(None, Some(9), Some(1), 8, false, false),
-            SpacePress::Open(1)
-        );
-        // 长按连发 / 按住期间不能把刚打开的快看关掉。
-        assert_eq!(
-            space_press_action(Some(PreviewMode::QuickLook), Some(3), Some(1), 8, true, true),
-            SpacePress::Ignore
-        );
-        assert_eq!(
-            space_press_action(Some(PreviewMode::Detail), Some(3), Some(1), 8, false, true),
-            SpacePress::Ignore
-        );
-    }
-
-    #[test]
-    fn space_release_short_keeps_and_long_closes() {
-        let now = Instant::now();
-        assert_eq!(space_release_action(None, now), SpaceRelease::Ignore);
-        assert_eq!(
-            space_release_action(Some(now - Duration::from_millis(120)), now),
-            SpaceRelease::Keep
-        );
-        assert_eq!(
-            space_release_action(Some(now - Duration::from_millis(300)), now),
-            SpaceRelease::Close
-        );
-        assert_eq!(
-            space_release_action(Some(now - Duration::from_millis(800)), now),
-            SpaceRelease::Close
-        );
-    }
-
-    #[test]
-    fn detail_toolbar_avoids_window_controls() {
-        // Windows：检查器收起时右侧必须让出 124px 窗口控制区；展开后内容已避开。
-        assert_eq!(detail_toolbar_pads(false, 0.0, false), (14.0, 124.0));
-        assert_eq!(detail_toolbar_pads(false, 224.0, true), (14.0, 14.0));
-        // macOS：侧栏收起时红绿灯侵入左侧，安全区为 84px；展开后至少 14px。
-        assert_eq!(detail_toolbar_pads(true, 0.0, true), (84.0, 14.0));
-        assert_eq!(detail_toolbar_pads(true, 224.0, true), (14.0, 14.0));
-    }
-
-    #[test]
-    fn zoom_label_distinguishes_fit_from_actual_pixels() {
-        // 适应态：基准倍率显示「适应」，不再冒充 100%；手动缩放显示真实像素比。
-        assert_eq!(zoom_label(false, 1.0, 0.31), "适应");
-        assert_eq!(zoom_label(false, 2.0, 0.31), "62%");
-        // 只有 1:1 模式才显示真实倍率百分比。
-        assert_eq!(zoom_label(true, 1.0, 0.31), "100%");
-        assert_eq!(zoom_label(true, 2.0, 0.31), "200%");
-        assert_eq!(zoom_label(true, 0.9, 0.31), "90%");
-    }
-
-    #[test]
-    fn filmstrip_window_boundaries() {
-        assert_eq!(filmstrip_window(0, 0, 24), 0..0);
-        assert_eq!(filmstrip_window(1, 0, 24), 0..1);
-        assert_eq!(filmstrip_window(5, 2, 24), 0..5);
-        assert_eq!(filmstrip_window(100, 0, 24), 0..49);
-        assert_eq!(filmstrip_window(100, 50, 24), 26..75);
-        assert_eq!(filmstrip_window(100, 99, 24), 51..100);
-        assert_eq!(filmstrip_window(10, 10, 24), 0..0);
-    }
-}
+#[path = "../../tests/unit/ui_detail_view_tests.rs"]
+mod tests;

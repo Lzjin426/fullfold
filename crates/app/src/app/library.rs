@@ -4,6 +4,8 @@ use crate::*;
 
 impl AppView {
     pub(crate) fn attach_library(&mut self, info: LibraryInfo, window: &mut Window, cx: &mut Context<Self>) {
+        // 换库前先把未提交的标题 / 备注写回旧库条目，绝不丢字。
+        self.flush_editing(cx);
         // 全新安装 / 首次建库引导：更新卡必须保持安静，只静默记录版本号。
         // 必须在 remember() 写入 recent 之前判断，否则新装也会被当成老用户；
         // 同时要求没有上次库路径，避免「上次库失效、重新选库」的老用户被当成新装。
@@ -53,8 +55,7 @@ impl AppView {
         self.modal.dialog = None;
         self.interaction.reset_for_library();
         self.navigation.context_menu = None;
-        self.undo_trash = None;
-        self.undo_status = None;
+        self.undo_stack.clear();
         self.presentation.loading.reset();
         self.break_view_motion();
         self.presentation.load_error = None;

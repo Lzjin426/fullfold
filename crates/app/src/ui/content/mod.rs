@@ -18,8 +18,8 @@ use crate::ui::skeleton;
 use crate::ui::widgets::*;
 use crate::{
     AppSpace, AppView, DragItems, DragThumbGhost, MarqueeDrag, MarqueeState, NavSel, PopupKind,
-    Sort, ViewMode, CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X, MASONRY_BAND,
-    TOP_SAFE_H,
+    PreviewSource, Sort, ViewMode, CLIP_CARD_GAP, CLIP_PAD_X, GRID_GAP, GRID_PAD_X,
+    MASONRY_BAND, TOP_SAFE_H,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -46,6 +46,16 @@ const POPUP_COLORS: [(&str, &str); 12] = [
 ];
 
 const POPUP_EXTS: [&str; 8] = ["jpg", "png", "webp", "gif", "bmp", "tiff", "ico", "svg"];
+
+/// 颜色条件芯片的中文名：已知调色板给出「红色 / 蓝色」等，未知色值温和回退。
+pub(crate) fn color_filter_label(hex: &str) -> String {
+    let needle = hex.trim();
+    POPUP_COLORS
+        .iter()
+        .find(|(value, _)| value.eq_ignore_ascii_case(needle))
+        .map(|(_, name)| format!("{name}色"))
+        .unwrap_or_else(|| "自定义颜色".to_string())
+}
 
 /// 主色网格固定列数：12 色排成整齐对称的 6 × 2 两行。
 const POPUP_COLOR_COLS: usize = 6;
@@ -183,6 +193,14 @@ mod tests {
         assert!((cell * 6.0 - 248.0).abs() < 0.01, "六格等宽铺满可用宽度");
         assert!(cell >= 24.0, "格子不能小于色块本身");
         assert_eq!(color_cell_width(60.0), 24.0, "极窄窗口仍保证色块放得下");
+    }
+
+    #[::core::prelude::v1::test]
+    fn color_chip_labels_use_chinese_names_and_soft_fallback() {
+        assert_eq!(color_filter_label("#EF4444"), "红色");
+        assert_eq!(color_filter_label("#3b82f6"), "蓝色", "大小写不敏感");
+        assert_eq!(color_filter_label("#123456"), "自定义颜色");
+        assert_eq!(color_filter_label(""), "自定义颜色");
     }
 
     #[::core::prelude::v1::test]

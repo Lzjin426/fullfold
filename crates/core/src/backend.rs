@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::api::{
+    CacheUsage,
     ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, Exif, Filter, Folder, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietDoc, QuietExport,
@@ -504,61 +505,35 @@ impl Backend for Fullfold {
         sources: Vec<ImportSource>,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<ImportReport> {
-        let _guard = self.write_guard()?;
-        let mut work: Vec<Work> = Vec::new();
-        let mut failed: Vec<(String, String)> = Vec::new();
+        self.import_inner(sources, None, progress)
+    }
 
-        for source in sources {
-            match source {
-                ImportSource::Paths(paths) => {
-                    for path in paths {
-                        if path.is_dir() {
-                            collect_dir(&path, &mut work);
-                        } else if path.is_file() {
-                            work.push(Work::File(path));
-                        } else {
-                            failed.push((path.display().to_string(), "路径不存在".to_string()));
-                        }
-                    }
-                }
-                ImportSource::Bytes { bytes, filename } => {
-                    work.push(Work::Bytes { bytes, filename });
-                }
-            }
-        }
+    fn import_cancelable(
+        &self,
+        sources: Vec<ImportSource>,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<ImportReport> {
+        self.import_inner(sources, Some(cancel), progress)
+    }
 
-        let total = work.len();
-        let mut imported = 0usize;
-        let mut imported_ids: Vec<ItemId> = Vec::new();
-        let mut duplicates = 0usize;
-        let was_dirty = self.mark_dirty()?;
-
-        for (index, work) in work.into_iter().enumerate() {
-            let name = work.name();
-            match self.import_one(work) {
-                Ok(ImportOutcome::Imported(id)) => {
-                    imported += 1;
-                    imported_ids.push(id);
-                }
-                Ok(ImportOutcome::Duplicate) => duplicates += 1,
-                Err(error) => failed.push((name.clone(), reason(&error))),
-            }
-            progress(ImportProgress {
-                done: index + 1,
-                total,
-                current: name,
-                duplicates,
-                failed: failed.len(),
-            });
-        }
-
-        self.finish_mutation(was_dirty)?;
-        Ok(ImportReport {
-            imported,
-            imported_ids,
-            duplicates,
-            failed,
+    fn cache_usage(&self) -> Result<CacheUsage> {
+        let thumbs = self.meta_dir.join("cache").join("thumbs");
+        let index = fs::metadata(self.meta_dir.join("index.db"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Ok(CacheUsage {
+            thumbs_bytes: dir_size_bytes(&thumbs),
+            index_bytes: index,
         })
+    }
+
+    fn clear_cache(&self) -> Result<u64> {
+        let thumbs = self.meta_dir.join("cache").join("thumbs");
+        let freed = dir_size_bytes(&thumbs);
+        let _ = fs::remove_dir_all(&thumbs);
+        fs::create_dir_all(&thumbs)?;
+        Ok(freed)
     }
 
     #[cfg(fullfold_dev_edition)]
@@ -1308,6 +1283,25 @@ enum ImportOutcome {
     Duplicate,
 }
 
+/// 目录内所有普通文件的字节数之和（读不了目录按 0 计，不阻断界面）。
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
 /// 捕获时是否已归入文件夹：已归夹的条目直接落为「已整理」，不再进收件箱。
 fn initial_status(folders: &[FolderId]) -> ItemStatus {
     if folders.is_empty() {
@@ -1318,6 +1312,75 @@ fn initial_status(folders: &[FolderId]) -> ItemStatus {
 }
 
 impl Fullfold {
+    /// 导入主体：`cancel` 在每个文件之间检查，取消后停止处理剩余项（已导入的保留）。
+    fn import_inner(
+        &self,
+        sources: Vec<ImportSource>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<ImportReport> {
+        let _guard = self.write_guard()?;
+        let mut work: Vec<Work> = Vec::new();
+        let mut failed: Vec<(String, String)> = Vec::new();
+
+        for source in sources {
+            match source {
+                ImportSource::Paths(paths) => {
+                    for path in paths {
+                        if path.is_dir() {
+                            collect_dir(&path, &mut work);
+                        } else if path.is_file() {
+                            work.push(Work::File(path));
+                        } else {
+                            failed.push((path.display().to_string(), "路径不存在".to_string()));
+                        }
+                    }
+                }
+                ImportSource::Bytes { bytes, filename } => {
+                    work.push(Work::Bytes { bytes, filename });
+                }
+            }
+        }
+
+        let total = work.len();
+        let mut imported = 0usize;
+        let mut imported_ids: Vec<ItemId> = Vec::new();
+        let mut duplicates = 0usize;
+        let was_dirty = self.mark_dirty()?;
+
+        for (index, work) in work.into_iter().enumerate() {
+            if cancel.is_some_and(|flag| {
+                flag.load(std::sync::atomic::Ordering::Relaxed)
+            }) {
+                break;
+            }
+            let name = work.name();
+            match self.import_one(work) {
+                Ok(ImportOutcome::Imported(id)) => {
+                    imported += 1;
+                    imported_ids.push(id);
+                }
+                Ok(ImportOutcome::Duplicate) => duplicates += 1,
+                Err(error) => failed.push((name.clone(), reason(&error))),
+            }
+            progress(ImportProgress {
+                done: index + 1,
+                total,
+                current: name,
+                duplicates,
+                failed: failed.len(),
+            });
+        }
+
+        self.finish_mutation(was_dirty)?;
+        Ok(ImportReport {
+            imported,
+            imported_ids,
+            duplicates,
+            failed,
+        })
+    }
+
     fn import_one(&self, work: Work) -> Result<ImportOutcome> {
         let (bytes, filename, source_path, source_mtime) = match work {
             Work::File(path) => {

@@ -5,7 +5,7 @@ use super::*;
 impl AppView {
     pub fn render_quiet_export_dialog(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         // 已关联：状态卡（在 Quiet 打开 / 解除关联 / 失联时重新关联）。
@@ -30,6 +30,10 @@ impl AppView {
         let locked = exporting;
 
         let kinds = self.quiet_selection_kinds();
+        let linked_count = self.quiet_selection_linked_count();
+        let export_done = q.export_done;
+        let export_total = q.export_total;
+        let export_current = q.export_current.clone();
         let show_highlights = show_highlight_option(&kinds);
         let first_item = ids
             .first()
@@ -43,9 +47,13 @@ impl AppView {
                 .map(|item| source_label(item.source_url.as_deref(), item.kind, item.reading_min))
                 .unwrap_or_default()
         } else {
-            batch_summary(&kinds)
+            let mut meta = batch_summary(&kinds)
                 .trim_start_matches("已选 ")
-                .to_string()
+                .to_string();
+            if linked_count > 0 {
+                meta.push_str(&format!(" · 其中 {linked_count} 篇已关联将跳过"));
+            }
+            meta
         };
         let mut content_row = h_flex()
             .h(px(42.))
@@ -170,6 +178,20 @@ impl AppView {
         let close_hover = self.hover_value("qd:close");
 
         let mut footer_left = h_flex().items_center();
+        if exporting && export_total > 0 {
+            footer_left = footer_left.child(
+                div()
+                    .max_w(px(300.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.5))
+                    .text_color(p.text_tertiary)
+                    .child(format!(
+                        "第 {export_done} / {export_total} 篇 · {export_current}"
+                    )),
+            );
+        }
         if show_xml_fallback(ids.len(), &kinds) {
             let fid = ids[0].clone();
             let xml_link = div()
@@ -190,7 +212,7 @@ impl AppView {
                     p.text_tertiary
                 })
                 .when(!locked, |d| d.cursor_pointer())
-                .child("导出本地 .xml 文件…")
+                .child("另存为 Quiet 导入文件…")
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("qd:xml", if *h { 1. } else { 0. });
                     cx.notify();
@@ -274,9 +296,13 @@ impl AppView {
                             d.child(icon_el(IconName::LoaderCircle, 12., p.text_tertiary))
                         })
                         .child(if exporting {
-                            "正在导入 Quiet…"
+                            if export_total > 0 {
+                                format!("正在导入 {export_done} / {export_total}…")
+                            } else {
+                                "正在导入 Quiet…".to_string()
+                            }
                         } else {
-                            "导出到 Quiet"
+                            "导出到 Quiet".to_string()
                         })
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("qd:submit", if *h { 1. } else { 0. });

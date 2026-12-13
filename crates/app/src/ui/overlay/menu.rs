@@ -150,8 +150,7 @@ impl AppView {
                     menu.push(item, menu_metrics::ROW_H);
                 }
             }
-            ContextMenuKind::QuietPreview { abs, name, rel } => {
-                // 只读菜单：在文件夹中显示 / 复制图片 / 复制路径 / 打开所属文档位置。
+            ContextMenuKind::QuietBatch { rels } => {
                 menu.block();
                 menu.push(
                     div()
@@ -166,17 +165,18 @@ impl AppView {
                                 .text_ellipsis()
                                 .text_size(px(metrics::TEXT_CAPTION))
                                 .text_color(p.text_tertiary)
-                                .child(name),
+                                .child(format!("已选 {} 张", rels.len())),
                         ),
                     menu_metrics::SECTION_H,
                 );
                 menu.block();
-                let key = "ctx:qg-prev-reveal";
+                menu.push(menu_section("批量导入到图库", &p), menu_metrics::SECTION_H);
+                let key = "ctx:qg-batch-inbox";
                 menu.push(
                     menu_item(
                         key,
-                        IconName::FolderOpen,
-                        "在文件夹中显示",
+                        IconName::Inbox,
+                        "收件箱（默认）",
                         None,
                         false,
                         &p,
@@ -184,89 +184,38 @@ impl AppView {
                         cx,
                     )
                     .on_click(cx.listener({
-                        let abs = abs.clone();
+                        let rels = rels.clone();
                         move |this, _: &ClickEvent, _, cx| {
                             this.navigation.context_menu = None;
-                            this.bg.send(crate::bg::Job::RevealPath { path: abs.clone() });
-                            cx.notify();
+                            this.import_quiet_selection(rels.clone(), None, cx);
                         }
                     })),
                     menu_metrics::ROW_H,
                 );
-                let key = "ctx:qg-prev-copy-img";
-                menu.push(
-                    menu_item(
-                        key,
-                        IconName::Copy,
-                        "复制图片",
-                        None,
-                        false,
-                        &p,
-                        self.hover_value(key),
-                        cx,
-                    )
-                    .on_click(cx.listener({
-                        let abs = abs.clone();
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
-                            this.bg.send(crate::bg::Job::CopyQuietImage { path: abs.clone() });
-                            cx.notify();
-                        }
-                    })),
-                    menu_metrics::ROW_H,
-                );
-                let key = "ctx:qg-prev-copy-path";
-                menu.push(
-                    menu_item(
-                        key,
-                        IconName::Link,
-                        "复制路径",
-                        None,
-                        false,
-                        &p,
-                        self.hover_value(key),
-                        cx,
-                    )
-                    .on_click(cx.listener({
-                        let abs = abs.clone();
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.navigation.context_menu = None;
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                abs.display().to_string(),
-                            ));
-                            this.show_notice("已复制图片路径".into());
-                            cx.notify();
-                        }
-                    })),
-                    menu_metrics::ROW_H,
-                );
-                if let Some(doc) = self.quiet.owners.get(rel.as_str()).cloned() {
-                    let key = "ctx:qg-prev-doc";
+                for (ix, (folder_id, label)) in
+                    quiet_import_folder_choices(&self.collection.folders).into_iter().enumerate()
+                {
+                    let key = format!("ctx:qg-batch-folder:{ix}");
                     menu.push(
                         menu_item(
-                            key,
-                            IconName::FileText,
-                            "打开所属文档所在位置",
+                            key.as_str(),
+                            IconName::Folder,
+                            label,
                             None,
                             false,
                             &p,
-                            self.hover_value(key),
+                            self.hover_value(&key),
                             cx,
                         )
                         .on_click(cx.listener({
-                            let doc = doc.clone();
+                            let rels = rels.clone();
                             move |this, _: &ClickEvent, _, cx| {
                                 this.navigation.context_menu = None;
-                                if let Some(root) = this.quiet.root.clone() {
-                                    let mut path = root;
-                                    for part in doc.split('/') {
-                                        if !part.is_empty() {
-                                            path.push(part);
-                                        }
-                                    }
-                                    this.bg.send(crate::bg::Job::RevealPath { path });
-                                }
-                                cx.notify();
+                                this.import_quiet_selection(
+                                    rels.clone(),
+                                    Some(folder_id.clone()),
+                                    cx,
+                                );
                             }
                         })),
                         menu_metrics::ROW_H,
@@ -378,7 +327,7 @@ impl AppView {
                             .text_ellipsis()
                             .text_size(px(10.5))
                             .text_color(p.text_tertiary)
-                            .child("安装 Quiet 桌面版后即可导入"),
+                            .child("在 Quiet 的「设置 → Agent」里安装连接组件后即可导入"),
                         26.0,
                     );
                 }

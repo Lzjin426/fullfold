@@ -7,6 +7,11 @@ impl AppView {
         let p = self.palette;
         let width = self.chrome.inspector_spring.value.max(0.0);
 
+        // Quiet 只读仓库：信息栏走专用的图片元信息面板（导入 / 定位到文件管理器）。
+        if self.quiet_gallery_active() {
+            return self.render_quiet_inspector(window, cx);
+        }
+
         let _ = window;
         // 图库与剪藏统一：右侧正常分栏（弹性宽度动画），不是悬浮遮挡层。
         let mut outer = v_flex()
@@ -210,7 +215,7 @@ impl AppView {
                             cx.notify();
                         }))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.trash_items(ids_del.clone(), cx);
+                            this.request_trash(ids_del.clone(), cx);
                         })),
                 );
                 for row in wrapped_action_rows(actions) {
@@ -658,7 +663,7 @@ impl AppView {
                 .child(self.detail_row("添加于", fmt_datetime_cn(item.added_at)));
             if !item.failed_images.is_empty() {
                 info_card = info_card.child(self.detail_row(
-                    "未本地化图",
+                    "未保存的图片",
                     format!("{} 张", item.failed_images.len()),
                 ));
             }

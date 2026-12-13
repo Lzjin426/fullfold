@@ -320,7 +320,7 @@ impl Worker {
             Job::QuietLoadLibraries => {
                 let result = match quiet_cli::find_quiet_bin() {
                     Some(bin) => quiet_cli::list_libraries(&bin).map(|libs| (bin, libs)),
-                    None => Err("未检测到 quiet CLI（可在 Quiet 设置 → 连接 Agent 中安装命令行工具）".into()),
+                    None => Err("未找到 Quiet 连接组件（可在 Quiet 设置 → 连接 Agent 中安装）".into()),
                 };
                 let _ = self.tx.send(Msg::QuietLibraries(result));
             }
@@ -413,6 +413,15 @@ impl Worker {
                         let _ = thread::Builder::new()
                             .name("fullfold-quiet-import".into())
                             .spawn(move || {
+                                let progress_tx = tx.clone();
+                                let mut progress =
+                                    |done: usize, total: usize, title: &str| {
+                                        let _ = progress_tx.send(Msg::QuietImportProgress {
+                                            done,
+                                            total,
+                                            title: title.to_string(),
+                                        });
+                                    };
                                 let result = quiet_import(
                                     &backend,
                                     &bin,
@@ -424,6 +433,7 @@ impl Worker {
                                     library_root.as_deref(),
                                     cli_library.as_deref(),
                                     relink,
+                                    &mut progress,
                                 );
                                 let _ = tx.send(Msg::QuietCliDone(result));
                             });
@@ -441,6 +451,21 @@ impl Worker {
                     let _ = thread::Builder::new()
                         .name("fullfold-quiet-scan".into())
                         .spawn(move || quiet_sync_scan(&backend, &tx));
+                }
+                None => {
+                    let _ = self.tx.send(Msg::QuietScanDone {
+                        error: Some("尚未打开图库".into()),
+                    });
+                }
+            },
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietSyncDoc { id } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-quiet-sync-doc".into())
+                        .spawn(move || quiet_sync::quiet_sync_doc(&backend, &tx, &id));
                 }
                 None => {
                     let _ = self.tx.send(Msg::QuietScanDone {
@@ -498,6 +523,27 @@ impl Worker {
                     None => Err("尚未打开图库".into()),
                 };
                 let _ = self.tx.send(Msg::QuietVersions { id, result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietVersionRestore { id, file } => {
+                let result = match &self.backend {
+                    Some(b) => quiet_sync::quiet_restore_version(b, &id, &file),
+                    None => Err("尚未打开图库".to_string()),
+                };
+                let _ = self.tx.send(Msg::QuietVersionRestored { id, result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietSearchDocs { bin, library, query } => {
+                let result = quiet_cli::search_docs(&bin, library.as_deref(), &query);
+                let _ = self.tx.send(Msg::QuietDocsFound { result });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietLinkDoc { id, doc } => {
+                let result = match &self.backend {
+                    Some(b) => b.quiet_link(&id, doc).map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::QuietDocLinked { id, result });
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietVersionRead { id, file } => {

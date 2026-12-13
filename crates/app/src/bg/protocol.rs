@@ -73,7 +73,13 @@ pub enum Job {
     ImportInto {
         sources: Vec<ImportSource>,
         folder: Option<FolderId>,
+        /// 批量导入取消旗标：每个文件之间检查，取消后已导入的保留。
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
+    /// 统计可删重建缓存占用（设置 → 存储与数据）。
+    CacheUsage,
+    /// 一键清理缩略图缓存。
+    ClearCache,
     Thumb {
         id: ItemId,
         px: u32,
@@ -155,6 +161,10 @@ pub enum Job {
     },
     /// Quiet 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
     QuietSyncScan,
+    /// 单篇轻量检查（窗口重新获得焦点时）：只核对当前文章，不做全库扫描。
+    QuietSyncDoc {
+        id: ItemId,
+    },
     /// Quiet 实时推送：先落盘新批注，再立即尝试推到 Quiet。
     QuietPushNotes {
         id: ItemId,
@@ -176,6 +186,22 @@ pub enum Job {
     QuietVersionRead {
         id: ItemId,
         file: String,
+    },
+    /// 用某个版本快照恢复 Quiet 正文。
+    QuietVersionRestore {
+        id: ItemId,
+        file: String,
+    },
+    /// 按关键词搜索 Quiet 已有文档（失联后重新指定用）。
+    QuietSearchDocs {
+        bin: PathBuf,
+        library: Option<PathBuf>,
+        query: String,
+    },
+    /// 把条目重新关联到一篇已有 Quiet 文档。
+    QuietLinkDoc {
+        id: ItemId,
+        doc: QuietDoc,
     },
     /// 本地桥捕获：落库（去重 + status=inbox），结果回填桥的 reply 通道。
     SaveCapture {
@@ -291,6 +317,8 @@ pub enum Msg {
     },
     ImportProgress(ImportProgress),
     ImportDone(std::result::Result<ImportReport, String>),
+    CacheUsage(std::result::Result<CacheUsage, String>),
+    CacheCleared(std::result::Result<u64, String>),
     Thumb {
         id: ItemId,
         px: u32,
@@ -394,6 +422,26 @@ pub enum Msg {
         id: ItemId,
         file: String,
         result: std::result::Result<String, String>,
+    },
+    /// 版本恢复结果。
+    QuietVersionRestored {
+        id: ItemId,
+        result: std::result::Result<String, String>,
+    },
+    /// Quiet 文档搜索结果。
+    QuietDocsFound {
+        result: std::result::Result<Vec<crate::quiet_cli::QuietDocHit>, String>,
+    },
+    /// 重新关联到已有文档的结果。
+    QuietDocLinked {
+        id: ItemId,
+        result: std::result::Result<Item, String>,
+    },
+    /// 批量导出进度：当前处理到第几篇。
+    QuietImportProgress {
+        done: usize,
+        total: usize,
+        title: String,
     },
     /// 本地桥捕获落库完成（新增/重复数，成功后刷新列表）。
     CaptureSaved {

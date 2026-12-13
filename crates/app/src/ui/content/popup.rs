@@ -23,10 +23,9 @@ impl AppView {
                     menu_metrics::WIDTH
                 }
             }
-            PopupKind::ReaderMore => menu_metrics::WIDTH,
-            PopupKind::ReaderShare => 248.0,
+            PopupKind::ReaderMore => 248.0,
         };
-        let is_reader_menu = matches!(kind, PopupKind::ReaderMore | PopupKind::ReaderShare);
+        let is_reader_menu = matches!(kind, PopupKind::ReaderMore);
         let top_y = if is_reader_menu { 54.0 } else { 48.0 };
         // 只有预估内容超过可用高度才限高滚动；短弹层保持自然高度，绝不留白。
         // 上限给足（720），让图库筛选这类中长弹层在常见窗口高度下完整展开；
@@ -224,57 +223,72 @@ impl AppView {
                         .gap(px(metrics::SPACE_6))
                         .flex_shrink_0();
                     for chunk in POPUP_COLORS.chunks(POPUP_COLOR_COLS) {
-                        let mut row = h_flex().h(px(24.)).flex_shrink_0();
-                        for (hex, _) in chunk {
+                        let mut row = h_flex().h(px(40.)).flex_shrink_0();
+                        for (hex, color_name) in chunk {
                             let active = self.navigation.conds.colors.iter().any(|c| c == hex);
                             let key = format!("pop:color:{hex}");
                             let hover = self.hover_value(&key);
                             let swatch = hex_to_hsla(hex);
+                            let name = (*color_name).to_string();
                             let hex = hex.to_string();
                             row = row.child(
-                                div().w(px(cell_w)).h_full().flex().justify_center().child(
-                                    div()
-                                        .id(key.clone())
-                                        .w(px(24.))
-                                        .h(px(24.))
-                                        .rounded(px(12.))
-                                        .p(px(metrics::SPACE_2))
-                                        .border_2()
-                                        .border_color(if active {
-                                            p.text
-                                        } else if hover > 0.01 {
-                                            alpha_mul(p.text_tertiary, 0.5 * hover)
-                                        } else {
-                                            transparent()
-                                        })
-                                        .cursor_pointer()
-                                        .child(
-                                            div()
-                                                .size_full()
-                                                .rounded(px(10.))
-                                                .bg(swatch)
-                                                .border_1()
-                                                .border_color(p.card_border),
-                                        )
-                                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                            cx.notify();
-                                        }))
-                                        .on_click(cx.listener(
-                                            move |this, _: &ClickEvent, _, cx| {
-                                                this.navigation.conds.toggle_color(&hex);
-                                                this.request_query(true);
-                                                this.hist_push();
+                                v_flex()
+                                    .w(px(cell_w))
+                                    .items_center()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .id(key.clone())
+                                            .w(px(22.))
+                                            .h(px(22.))
+                                            .rounded(px(11.))
+                                            .p(px(metrics::SPACE_2))
+                                            .border_2()
+                                            .border_color(if active {
+                                                p.text
+                                            } else if hover > 0.01 {
+                                                alpha_mul(p.text_tertiary, 0.5 * hover)
+                                            } else {
+                                                transparent()
+                                            })
+                                            .cursor_pointer()
+                                            .child(
+                                                div()
+                                                    .size_full()
+                                                    .rounded(px(9.))
+                                                    .bg(swatch)
+                                                    .border_1()
+                                                    .border_color(p.card_border),
+                                            )
+                                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                                this.set_hover_target(&key, if *h { 1. } else { 0. });
                                                 cx.notify();
-                                            },
-                                        )),
-                                ),
+                                            }))
+                                            .on_click(cx.listener(
+                                                move |this, _: &ClickEvent, _, cx| {
+                                                    this.navigation.conds.toggle_color(&hex);
+                                                    this.request_query(true);
+                                                    this.hist_push();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(if active {
+                                                p.text
+                                            } else {
+                                                p.text_tertiary
+                                            })
+                                            .child(name),
+                                    ),
                             );
                         }
                         color_grid = color_grid.child(row);
                     }
                     let rows = POPUP_COLORS.len().div_ceil(POPUP_COLOR_COLS);
-                    let h = list_natural_height(rows, 24.0, metrics::SPACE_6);
+                    let h = list_natural_height(rows, 40.0, metrics::SPACE_6);
                     menu.push(color_grid, h);
                     menu.push(menu_section("格式", &p), menu_metrics::SECTION_H);
                     let mut ext_row = h_flex()
@@ -445,8 +459,7 @@ impl AppView {
                     };
                     menu.push(row, menu_metrics::ROW_H);
                 }
-            }
-            PopupKind::ReaderShare => {
+                // 分享 / 导出并入「更多」：Quiet 富文本目标 + 已关联时的版本历史。
                 menu.block();
                 menu.push(menu_section("导出与分享", &p), menu_metrics::SECTION_H);
                 {
@@ -461,7 +474,7 @@ impl AppView {
                     let (title, subtitle) = match &linked {
                         Some(_) => ("已在 Quiet 中", "打开 Quiet 文档 · 解除关联"),
                         None if self.quiet_integration.quiet_cli_missing => {
-                            ("导出到 Quiet", "未检测到 Quiet 命令行 · 点击查看指引")
+                            ("导出到 Quiet", "未找到 Quiet 连接组件 · 点击查看指引")
                         }
                         None => ("导出到 Quiet", "富文本文档 · 本地知识库"),
                     };
@@ -557,47 +570,6 @@ impl AppView {
                         }
                     }
                 }
-                menu.block();
-                for (key, icon, label, html) in [
-                    ("pop:share:md", IconName::Copy, "复制 Markdown", false),
-                    ("pop:share:html", IconName::ClipboardPaste, "复制 HTML", true),
-                ] {
-                    let hover = self.hover_value(key);
-                    let row = menu_item(key, icon, label, None, false, &p, hover, cx).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.close_popup();
-                            if html {
-                                this.clip_reader_copy_html(cx);
-                            } else {
-                                this.clip_reader_copy_markdown(cx);
-                            }
-                        }),
-                    );
-                    menu.push(row, menu_metrics::ROW_H);
-                }
-                menu.block();
-                menu.push(
-                    menu_section("更多目标（即将支持）", &p),
-                    menu_metrics::SECTION_H,
-                );
-                for (label, icon) in [
-                    ("Notion（敬请期待）", IconName::FileImage),
-                    ("Readwise（敬请期待）", IconName::BookOpen),
-                ] {
-                    menu.push(
-                        h_flex()
-                            .flex_shrink_0()
-                            .h(px(menu_metrics::ROW_H))
-                            .px(px(menu_metrics::ROW_PAD_X))
-                            .gap(px(metrics::SPACE_8))
-                            .items_center()
-                            .text_size(px(menu_metrics::FONT))
-                            .text_color(p.text_tertiary)
-                            .child(icon_el(icon, menu_metrics::ICON, alpha_mul(p.text_tertiary, 0.75)))
-                            .child(label),
-                        menu_metrics::ROW_H,
-                    );
-                }
             }
         }
 
@@ -611,14 +583,9 @@ impl AppView {
         let desired_x = if self.navigation.popup_anchor_left {
             12.0
         } else if is_reader_menu {
-            // 与触发按钮右缘对齐：分享按钮比「···」向左多让 2 个 34px 槽位。
+            // 与「···」按钮右缘对齐。
             let controls = crate::platform::caps::topbar_right_inset(14.0);
-            let share_offset = if matches!(kind, PopupKind::ReaderShare) {
-                68.0
-            } else {
-                0.0
-            };
-            self.viewport_w - insp - panel_w - (controls + share_offset)
+            self.viewport_w - insp - panel_w - controls
         } else if is_gallery {
             self.viewport_w - insp - panel_w - 16.0
         } else {

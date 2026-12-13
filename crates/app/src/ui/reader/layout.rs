@@ -270,6 +270,13 @@ impl AppView {
                     } else {
                         fallback.trim().to_string()
                     };
+                    // 首行缩进是展示层效果：存进高亮 quote 前剥掉行首成对全角空格，
+                    // 否则导出 Quiet / 复制批注时会带出假空格。
+                    let quote = if clip.indent_map.has_indent() {
+                        strip_render_indent(&quote)
+                    } else {
+                        quote
+                    };
                     if !quote.is_empty() && source_range.start < source_range.end {
                         clip.pending_sel = Some(PendingSelection {
                             start: source_range.start,

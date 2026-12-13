@@ -41,9 +41,9 @@ pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
 #[allow(unused_imports)]
 pub use protocol::{
     external_link, image_preview_js, is_local_lightbox_src, mime_for_path, navigation_allowed,
-    new_window_action, parse_image_preview_message, parse_range, percent_decode, player_html,
-    preview_path_for, resolve_request, snapshot_url, split_request, MountedSnapshot,
-    NewWindowAction, SnapshotMount, VideoPage, LOCAL_SRC_PREFIXES,
+    new_window_action, parse_image_preview_message, parse_range, parse_scroll_message,
+    percent_decode, player_html, preview_path_for, resolve_request, snapshot_url, split_request,
+    MountedSnapshot, NewWindowAction, SnapshotMount, VideoPage, LOCAL_SRC_PREFIXES,
 };
 #[allow(unused_imports)]
 pub(crate) use protocol::{load_url, trace, video_load_url, video_page_for};
@@ -63,6 +63,8 @@ pub(crate) trait NativeWebView {
     fn focus_parent(&self) -> Result<(), String>;
     fn focus_webview(&self) -> Result<(), String>;
     fn load(&self, url: &str) -> Result<(), String>;
+    /// 在页面里执行一段脚本（只用于滚动接力等无害操作）。
+    fn eval(&self, js: &str) -> Result<(), String>;
     fn capture_snapshot(
         &self,
     ) -> Option<(
@@ -142,6 +144,8 @@ pub struct CreateJob {
     pub origin: (f64, f64),
     pub size: (f64, f64),
     pub scale: f32,
+    /// 加载期主题底色（应用画布色），首个内容帧前避免暗色主题闪白。
+    pub bg: (u8, u8, u8),
     pub links: async_channel::Sender<String>,
     pub ipc: async_channel::Sender<String>,
 }
@@ -162,6 +166,8 @@ pub struct SnapshotHost {
     applied: AppliedState,
     freeze: FreezeController,
     create_gen: u64,
+    /// 加载期主题底色（应用画布色）。
+    backdrop: (u8, u8, u8),
     idle_since: Option<Instant>,
     sheltered: bool,
     focus_return_pending: bool,
@@ -193,6 +199,7 @@ impl SnapshotHost {
             applied: AppliedState::default(),
             freeze: FreezeController::default(),
             create_gen: 0,
+            backdrop: (255, 255, 255),
             idle_since: None,
             sheltered: false,
             focus_return_pending: false,
@@ -328,6 +335,7 @@ impl SnapshotHost {
                 origin: (rect.0, rect.1),
                 size: (rect.2, rect.3),
                 scale,
+                bg: self.backdrop,
                 links: self.links_tx.clone(),
                 ipc: self.ipc_tx.clone(),
             });
@@ -409,6 +417,33 @@ impl SnapshotHost {
             && self.mounted_item.as_deref() == Some(item_id)
             && !self.sheltered
             && self.live.is_none()
+    }
+
+    /// 设置加载期主题底色（应用画布色）：只影响空文档期的原生/页面底色，
+    /// 存档页内容渲染后即还原页面自身配色，不改变快照保真度。
+    pub fn set_backdrop_color(&mut self, bg: (u8, u8, u8)) {
+        self.backdrop = bg;
+    }
+
+    /// 把快照页滚到相对位置（0..1）；尚未创建/已释放时静默忽略。
+    /// 脚本只拼接了格式化后的浮点数，不含任何外部输入。
+    pub fn scroll_to_fraction(&self, fraction: f32) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let f = if fraction.is_finite() {
+            fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let js = format!(
+            "(() => {{
+  const doc = document.documentElement;
+  const max = doc ? doc.scrollHeight - window.innerHeight : 0;
+  window.scrollTo(0, {f:.4} * Math.max(0, max));
+}})();"
+        );
+        let _ = live.eval(&js);
     }
 
     pub(crate) fn install(&mut self, generation: u64, live: active::Live, item_id: &str) {
@@ -504,6 +539,7 @@ pub(crate) fn create(
         job.size,
         job.scale,
         false,
+        job.bg,
         job.links.clone(),
         job.ipc.clone(),
     )
@@ -561,6 +597,7 @@ mod tests {
             origin: (0.0, 0.0),
             size: (640.0, 480.0),
             scale: 1.0,
+            bg: (255, 255, 255),
             links,
             ipc,
         };

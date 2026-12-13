@@ -846,6 +846,7 @@ fn import_markdown(
         })
         .unwrap_or_else(|| "未命名文章".to_string());
     let payload = CapturePayload {
+        refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
             title: title.clone(),

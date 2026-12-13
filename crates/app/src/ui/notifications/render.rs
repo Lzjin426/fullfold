@@ -149,6 +149,9 @@ impl AppView {
                     Some(NoticeAction::OpenConnections) => Some("连接设置"),
                     Some(NoticeAction::OpenExtension) => Some("插件设置"),
                     Some(NoticeAction::OpenVideoSettings) => Some("一键去安装"),
+                    Some(NoticeAction::OpenUpdates) => Some("更新设置"),
+                    Some(NoticeAction::OpenLogFolder) => Some("打开日志文件夹"),
+                    Some(NoticeAction::CancelImport) => Some("取消导入"),
                     None => None,
                 };
                 let card_id = card.id;
@@ -250,6 +253,11 @@ impl AppView {
                                 }
                             }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                // 取消导入是「进行中」的原地动作：卡片要留到后台确认完成。
+                                if matches!(action, Some(NoticeAction::CancelImport)) {
+                                    this.cancel_import(cx);
+                                    return;
+                                }
                                 this.notices.remove_card_id(card_id);
                                 #[cfg(feature = "devtools")]
                                 {
@@ -258,19 +266,25 @@ impl AppView {
                                 match action {
                                     Some(NoticeAction::RetryRescan) => {
                                         this.bg.send(Job::Rescan);
-                                        this.show_notice("正在重新扫描图库…".into());
+                                        this.show_notice("正在重新扫描储存库…".into());
                                     }
                                     Some(NoticeAction::OpenConnections) => {
-                                        this.open_settings(SettingsTab::Connections, cx);
+                                        this.open_settings(SettingsTab::Advanced, cx);
                                     }
                                     Some(NoticeAction::OpenExtension) => {
                                         this.open_settings(SettingsTab::Extension, cx);
                                     }
                                     Some(NoticeAction::OpenVideoSettings) => {
-                                        this.open_settings(SettingsTab::Connections, cx);
+                                        this.open_settings(SettingsTab::Advanced, cx);
                                         this.request_video_engines_status();
                                     }
-                                    None => {}
+                                    Some(NoticeAction::OpenUpdates) => {
+                                        this.open_settings(SettingsTab::General, cx);
+                                    }
+                                    Some(NoticeAction::OpenLogFolder) => {
+                                        this.open_log_folder(cx);
+                                    }
+                                    Some(NoticeAction::CancelImport) | None => {}
                                 }
                                 cx.notify();
                             }));
