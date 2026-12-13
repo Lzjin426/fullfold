@@ -977,24 +977,7 @@ fn download_inner(
 /// 打开安装包所在文件夹（Windows 资源管理器 / macOS Finder）。
 #[cfg(not(target_family = "wasm"))]
 pub fn reveal_installer(path: &Path) {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        // raw_arg 让 `/select,"含空格的完整路径"` 原样传给资源管理器，避免被再次加引号。
-        let _ = std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{}\"", path.display()))
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Some(dir) = path.parent() {
-            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
-        }
-    }
+    let _ = crate::platform::shell::reveal_in_file_manager(path);
 }
 
 /// 网页演示不连更新服务器。

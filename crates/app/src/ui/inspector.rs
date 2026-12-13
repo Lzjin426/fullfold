@@ -24,7 +24,6 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
-use std::process::Command;
 use std::rc::Rc;
 use web_time::Instant;
 
@@ -108,24 +107,9 @@ fn preview_image_radius(image_w: u32, image_h: u32, box_w: f32, box_h: f32) -> f
 }
 
 fn open_url_in_browser(url: &str) {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return;
+    if let Ok(normalized) = crate::platform::shell::normalize_user_http_url(url) {
+        let _ = crate::platform::shell::open_url(&normalized);
     }
-    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
-    } else {
-        format!("https://{trimmed}")
-    };
-    #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(&normalized).spawn();
-    #[cfg(target_os = "windows")]
-    let _ = Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(&normalized)
-        .spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = Command::new("xdg-open").arg(&normalized).spawn();
 }
 
 impl AppView {

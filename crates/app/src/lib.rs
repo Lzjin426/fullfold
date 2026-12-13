@@ -32,6 +32,7 @@ mod native_glass;
 mod overlay_pos;
 mod palette;
 mod pick;
+mod platform;
 mod quiet_cli;
 mod quicklook_blur;
 mod quicklook_glass;

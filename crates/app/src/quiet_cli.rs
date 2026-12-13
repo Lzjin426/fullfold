@@ -2,10 +2,7 @@
 //! 新建子文件夹，并通过 `quiet new --kind doc --md -` 直接导入为 Quiet 富文本文档（`.xml` + `.assets/`）。
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-#[cfg(not(target_family = "wasm"))]
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -1086,81 +1083,29 @@ fn run_quiet(bin: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Result<Str
     run_quiet_timeout(bin, args, stdin_data, std::time::Duration::from_secs(30))
 }
 
-fn read_pipe(mut pipe: impl std::io::Read) -> Vec<u8> {
-    let mut buf = Vec::new();
-    let _ = pipe.read_to_end(&mut buf);
-    buf
-}
-
-/// 带超时执行；边等边读 stdout/stderr，避免大输出把管道写满后互等。
+/// 带超时执行；经 `platform::process::run_capture` 并发排空 stdout/stderr，Windows 自动隐藏黑窗。
 fn run_quiet_timeout(
     bin: &Path,
     args: &[&str],
     stdin_data: Option<&[u8]>,
     timeout: std::time::Duration,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if stdin_data.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("无法启动 quiet CLI（{}）：{e}", bin.display()))?;
-    // 子进程可能提前退出（如参数非法），这时写 stdin 会 BrokenPipe：
-    // 不能把 stderr 里的 JSON 报错吞掉，先记下写入错误，等拿到输出再决定。
-    let mut write_err: Option<String> = None;
-    if let Some(data) = stdin_data {
-        if let Some(mut stdin) = child.stdin.take() {
-            if let Err(e) = stdin.write_all(data) {
-                if e.kind() != std::io::ErrorKind::BrokenPipe {
-                    write_err = Some(format!("向 quiet CLI 写入内容失败：{e}"));
-                }
+    let captured = crate::platform::process::run_capture(bin, args, stdin_data, timeout).map_err(
+        |err| match err {
+            crate::platform::process::CaptureError::Spawn(e) => {
+                format!("无法启动 quiet CLI（{}）：{e}", bin.display())
             }
-        }
-    }
-    let out_thread = child
-        .stdout
-        .take()
-        .map(|pipe| std::thread::spawn(move || read_pipe(pipe)));
-    let err_thread = child
-        .stderr
-        .take()
-        .map(|pipe| std::thread::spawn(move || read_pipe(pipe)));
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("Quiet CLI 超时（{}s 未返回）", timeout.as_secs()));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            crate::platform::process::CaptureError::Timeout(t) => {
+                format!("Quiet CLI 超时（{}s 未返回）", t.as_secs())
             }
-            Err(e) => return Err(format!("等待 quiet CLI 结束失败：{e}")),
-        }
-    };
-    let stdout = String::from_utf8_lossy(
-        &out_thread
-            .map(|handle| handle.join().unwrap_or_default())
-            .unwrap_or_default(),
-    )
-    .trim()
-    .to_string();
-    let stderr = String::from_utf8_lossy(
-        &err_thread
-            .map(|handle| handle.join().unwrap_or_default())
-            .unwrap_or_default(),
-    )
-    .trim()
-    .to_string();
-    if !status.success() {
+            crate::platform::process::CaptureError::Wait(e) => {
+                format!("等待 quiet CLI 结束失败：{e}")
+            }
+        },
+    )?;
+    let stdout = String::from_utf8_lossy(&captured.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&captured.stderr).trim().to_string();
+    if !captured.status.success() {
         // Quiet 的 `--json` 报错写在 stderr：优先抽人类可读的 message。
         if let Some(msg) = quiet_error_message(&stderr).or_else(|| quiet_error_message(&stdout)) {
             return Err(format!("Quiet CLI 报错：{msg}"));
@@ -1168,8 +1113,8 @@ fn run_quiet_timeout(
         let detail = if !stderr.is_empty() { stderr } else { stdout };
         return Err(format!("Quiet CLI 执行失败：{detail}"));
     }
-    if let Some(err) = write_err {
-        return Err(err);
+    if let Some(e) = captured.stdin_write_error {
+        return Err(format!("向 quiet CLI 写入内容失败：{e}"));
     }
     Ok(stdout)
 }

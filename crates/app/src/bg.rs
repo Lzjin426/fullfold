@@ -1,8 +1,6 @@
 //! 后台线程：所有 backend 调用（含库打开、原图导出、Finder 定位、系统打开）都走这里，UI 只收发消息。
 
 use std::path::PathBuf;
-#[cfg(not(target_family = "wasm"))]
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::mpsc::Sender;
@@ -907,17 +905,7 @@ impl Worker {
             Job::RevealInFinder(id) => match &self.backend {
                 Some(b) => match b.original_path(&id) {
                     Ok(path) => {
-                        #[cfg(target_os = "macos")]
-                        let status = Command::new("open").arg("-R").arg(&path).status();
-                        #[cfg(target_os = "windows")]
-                        let status = Command::new("explorer")
-                            .arg(format!("/select,{}", path.display()))
-                            .status();
-                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                        let status = Command::new("xdg-open")
-                            .arg(path.parent().unwrap_or(&path))
-                            .status();
-                        if let Err(e) = status {
+                        if let Err(e) = crate::platform::shell::reveal_in_file_manager(&path) {
                             let _ = self.tx.send(Msg::Notice(format!("无法定位文件：{e}")));
                         }
                     }
@@ -931,16 +919,7 @@ impl Worker {
             Job::OpenExternal(id) => match &self.backend {
                 Some(b) => match b.original_path(&id) {
                     Ok(path) => {
-                        #[cfg(target_os = "macos")]
-                        let status = Command::new("open").arg(&path).status();
-                        #[cfg(target_os = "windows")]
-                        let status = Command::new("cmd")
-                            .args(["/C", "start", ""])
-                            .arg(&path)
-                            .status();
-                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                        let status = Command::new("xdg-open").arg(&path).status();
-                        if let Err(e) = status {
+                        if let Err(e) = crate::platform::shell::open_path(&path) {
                             let _ = self.tx.send(Msg::Notice(format!("无法外部打开：{e}")));
                         }
                     }
@@ -1103,7 +1082,7 @@ impl Worker {
             }
             Job::OpenUrl(url) => {
                 #[cfg(not(target_family = "wasm"))]
-                if let Err(e) = open_url_external(&url) {
+                if let Err(e) = crate::platform::shell::open_url(&url) {
                     let _ = self.tx.send(Msg::Notice(format!("无法打开链接：{e}")));
                 }
                 #[cfg(target_family = "wasm")]
@@ -1115,13 +1094,13 @@ impl Worker {
             }
             #[cfg(not(target_family = "wasm"))]
             Job::OpenPath(path) => {
-                if let Err(e) = open_path_external(&path) {
+                if let Err(e) = crate::platform::shell::open_path(&path) {
                     let _ = self.tx.send(Msg::Notice(format!("无法打开文件：{e}")));
                 }
             }
             #[cfg(not(target_family = "wasm"))]
             Job::RevealPath { path } => {
-                reveal_in_file_manager(&path);
+                let _ = crate::platform::shell::reveal_in_file_manager(&path);
             }
             #[cfg(not(target_family = "wasm"))]
             Job::CopyQuietImage { path } => {
@@ -2975,66 +2954,11 @@ impl Worker {
     }
 }
 
-/// 在系统文件管理器中定位文件（Windows `explorer /select`；macOS Finder 显示）。
-#[cfg(not(target_family = "wasm"))]
-fn reveal_in_file_manager(path: &std::path::Path) {
-    #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg("-R").arg(path).status();
-    #[cfg(target_os = "windows")]
-    let status = Command::new("explorer")
-        .arg(format!("/select,{}", path.display()))
-        .spawn()
-        .map(|_| ());
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let status = Command::new("xdg-open")
-        .arg(path.parent().unwrap_or(path))
-        .status();
-    let _ = status;
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn open_url_external(url: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open").arg(url).status().map(|_| ())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .status()
-            .map(|_| ())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        Command::new("xdg-open").arg(url).status().map(|_| ())
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn open_path_external(path: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open").arg(path).status().map(|_| ())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(path)
-            .status()
-            .map(|_| ())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        Command::new("xdg-open").arg(path).status().map(|_| ())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use fullfold_core::Fullfold;
+    use std::process::Command;
     use std::sync::Arc;
 
     #[test]
