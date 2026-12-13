@@ -147,6 +147,7 @@ impl AppView {
         self.quiet_repo_counts.remove(id);
         if self.quiet_loaded_repo.as_deref() == Some(id) {
             self.quiet_loaded_repo = None;
+            self.quiet_gallery_pending = false;
             self.quiet_gallery = QuietGalleryPhase::Hidden;
             self.quiet_gallery_root = None;
             self.quiet_flat = Rc::new(Vec::new());

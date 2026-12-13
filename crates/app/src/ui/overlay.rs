@@ -1699,6 +1699,21 @@ impl AppView {
                     }
                     menu.push(row, 40.0);
                 }
+                if !has_cli {
+                    // 禁用行之外再给一条可执行的解释，避免用户只看到灰行不知怎么办。
+                    menu.push(
+                        div()
+                            .px(px(menu_metrics::ROW_PAD_X))
+                            .pt(px(2.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(10.5))
+                            .text_color(p.text_tertiary)
+                            .child("安装 Quiet 桌面版后即可导入"),
+                        26.0,
+                    );
+                }
             }
             ContextMenuKind::QuietRepo { id, name, path } => {
                 // 仓库条目右键：只允许移除引用，绝不触碰 Quiet 文件。
@@ -2318,7 +2333,8 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
 /// Quiet 图库「导入到图库」菜单的文件夹清单：按父子树展开，层级用全角空格缩进。
 pub(crate) fn quiet_import_folder_choices(
     folders: &[crate::api::Folder],
-) -> Vec<(crate::api::FolderId, String)> {    fn walk(
+) -> Vec<(crate::api::FolderId, String)> {
+    fn walk(
         folders: &[crate::api::Folder],
         parent: Option<&str>,
         depth: usize,

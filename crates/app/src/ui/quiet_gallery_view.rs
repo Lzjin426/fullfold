@@ -1138,13 +1138,13 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn repo_id_strips_windows_verbatim_prefix() {
-        // `canonicalize` 在 Windows 上给出 `//?/C:/...`；id 必须剥掉前缀再小写。
+        // verbatim 前缀一律剥掉；Windows 再统一小写（canonicalize 本身按平台行为）。
         let id = quiet_repo_id(r"\\?\C:\tmp\NotExistingDir\Lib");
         assert!(!id.starts_with("//?/"), "不应保留 verbatim 前缀：{id}");
         if cfg!(windows) {
             assert_eq!(id, "c:/tmp/notexistingdir/lib");
         } else {
-            assert_eq!(id, "//?/C:/tmp/NotExistingDir/Lib");
+            assert_eq!(id, "C:/tmp/NotExistingDir/Lib");
         }
     }
 

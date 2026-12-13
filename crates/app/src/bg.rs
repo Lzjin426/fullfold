@@ -15,8 +15,6 @@ pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
 /// Quiet 图库一次成功扫描的结果。
 pub struct QuietGalleryOutcome {
-    /// 发起扫描的仓库 id（多仓库并存时用于归属结果）。
-    pub repo_id: String,
     /// 实际扫描的 Quiet 库根。
     pub root: PathBuf,
     /// 分组与未归类结果。
@@ -941,7 +939,6 @@ impl Worker {
                     fullfold_core::quiet_gallery::IMAGE_LIMIT,
                 )
                 .map(|scan| QuietGalleryOutcome {
-                    repo_id: repo_id.clone(),
                     root,
                     gallery: scan.gallery,
                     scan_ms: started.elapsed().as_millis() as u64,
