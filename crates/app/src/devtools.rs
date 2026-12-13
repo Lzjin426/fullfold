@@ -458,6 +458,9 @@ pub(crate) fn apply_after_list(
                     app.move_search_panel_selection(1, cx);
                 }
             }
+            if value(&spec, "panel_enter").as_deref().map(truthy) == Some(true) {
+                app.activate_search_panel(window, cx);
+            }
             cx.notify();
         }
     }
@@ -1123,6 +1126,8 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             .and_then(|c| c.item.as_ref())
             .map(|i| i.kind == crate::api::ItemKind::Article),
         "reader_ready": clip.and_then(|c| c.item.as_ref()).is_some(),
+        "reader_pending_find": clip.and_then(|c| c.pending_find.clone()),
+        "reader_scroll_top": clip.and_then(|c| c.last_scroll_top),
         "reader_has_snapshot": clip.map(|c| c.snapshot.is_some()).unwrap_or(false),
         "reader_view": clip.map(|c| match c.view_mode {
             crate::ui::reader_pane::ReaderViewMode::Clean => "clean",
@@ -1229,8 +1234,15 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "panel_hits": app
             .search_panel
             .as_ref()
-            .map(|p| p.images.len() + p.clips.len()),
-        "panel_total": app.search_panel.as_ref().map(|p| p.total),
+            .map(|p| p.title_hits.len() + p.body_hits.len()),
+        "panel_title_hits": app.search_panel.as_ref().map(|p| p.title_hits.len()),
+        "panel_title_total": app.search_panel.as_ref().map(|p| p.title_total),
+        "panel_body_hits": app.search_panel.as_ref().map(|p| p.body_hits.len()),
+        "panel_body_total": app.search_panel.as_ref().map(|p| p.body_total),
+        "panel_body_snippets": app
+            .search_panel
+            .as_ref()
+            .map(|p| p.body_hits.iter().map(|b| b.snippet.clone()).collect::<Vec<_>>()),
         "panel_recents": app.panel_recents.clone(),
         "welcome_open": app.welcome.is_some(),
         "welcome_can_cancel": app.welcome.as_ref().map(|w| w.can_cancel),

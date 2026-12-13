@@ -21,6 +21,7 @@
 - 条目 schema：图片/文章写 `schema_version = 1`；视频剪藏写 `schema_version = 2`（字段全部可选，旧库历史视频可直接读取）；更高版本必须拒读而不是误当低版本条目。
 - 视频剪藏：`kind = "video"` 归入剪藏空间（`ScopeFilter::Clips` 同时含文章与视频；`Gallery` 仍只含图片；`None` 三种都含）。秒存只写封面（`cover`）与元数据，绝不触发视频下载；手动下载完成后写 `video_file = "files/original.mp4"` 并原地升级为可播放。下载在 `crates/core/src/video/`：平台/探测/下载/引擎管理器，引擎固定版本与 SHA-256 内嵌在 `video/manifest.rs`。合规：手动单条、不追更、DRM/VIP 明确拒绝、失败退避重试。
 - Quiet 双向同步：文章条目可带可选字段 `quiet_doc`（`library` / `library_path` / `path` / `last_rev` / `last_synced_at` / `synced_note_ids` / `pending`），不提升条目 schema 版本，旧库无该字段直接兼容。版本快照写在条目目录 `versions/`（首行 HTML 注释存 rev/时间/doc，正文为 Quiet 当前 Markdown + 批注清单），每个条目最多保留 30 份且总量不超过 64 MB；待推队列最多 500 条。相关接口：`quiet_link` / `quiet_unlink` / `quiet_linked` / `quiet_note_result` / `quiet_save_version` / `quiet_versions` / `quiet_version_read`。
+- 正文搜索副表（P2）：`items_fts_body`（FTS5 trigram，只收文章正文）+ `body_rows`（item_id → FTS rowid 映射，按 id 删除走 rowid 避免全表扫描）。老 `items_fts` 不动、不提升 schema 版本；旧库打开后由 `backfill_body_step` 后台分批回填（每批 ≤limit，游标 `body_backfill_cursor` 落库，进程退出天然续跑，游标到尾写 `body_backfill_done`）。回填期间旧搜索照常可用，正文组逐步补齐；重建索引（rescan）清空副表并重置游标/完成标记。`search_groups(text, scope, per_group)` 仅供全局搜索面板：标题组=标题/备注/文件名/链接/作者/标签命中（文章的摘要属于正文，不算元数据；视频/图片的摘要仍算），正文组=3 字以上词在正文命中且元数据未全命中，`snippet` 用 `\u{1}`…`\u{2}` 标记命中词、按 bm25 排序；2 字正文命中不进正文组（保持 P1 就地查询语义）。
 
 ## 源码导航
 

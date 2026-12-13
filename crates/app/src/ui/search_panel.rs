@@ -1,10 +1,11 @@
-//! Ctrl+K 全局搜索面板（P1 前端先行版）。
+//! Ctrl+K 全局搜索面板。
 //!
-//! - 一个输入框、分组单流：图像 / 剪藏两组，不做 tab；
+//! - 一个输入框、分组单流：「标题命中」（图像与剪藏混合，时间倒序）、
+//!   「正文命中」（文章正文，摘要+高亮+相关度排序），不做 tab；
 //! - 前缀作用域：「图:」「集:」（兼容全角冒号），无前缀时搜两个空间；
 //! - 键盘流：↑↓ 选择、Enter 打开、Esc 关闭；末行为「查看全部」；
 //! - 「查看全部」把面板词落到就地过滤（条件芯片保留在同一空间时）；
-//! - 相关度排序 / 正文摘要 / 拼音联想属 P2，这里不造假控件。
+//! - 正文命中点击后打开剪藏并定位到匹配位置；拼音联想属 P3，这里不造假控件。
 //!
 //! 查询走 `shared_backend` 的同步小查询（LIMIT 小、走索引），结果不写入主列表。
 
@@ -18,7 +19,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState};
 use gpui_kit::*;
 
-use crate::api::{Filter, ItemKind, ItemSummary, ScopeFilter, Sort};
+use crate::api::{BodyHit, ItemKind, ItemSummary, ScopeFilter};
 use crate::motion::{overlay_frame, Spring};
 use crate::palette::{alpha_mul, RADIUS_DIALOG};
 use crate::ui::metrics;
@@ -27,7 +28,7 @@ use crate::{AppSpace, AppView};
 
 /// 面板输入去抖；芯片点击等显式动作不等去抖。
 pub const PANEL_DEBOUNCE_MS: u64 = 140;
-/// 面板一次性最多取回的结果数；更多靠「查看全部」回到就地过滤。
+/// 面板每组一次性最多取回的结果数；更多靠「查看全部」回到就地过滤。
 const PANEL_LIMIT: usize = 40;
 /// 每组最多展示的行数，保持面板安静紧凑。
 pub const PANEL_GROUP_CAP: usize = 6;
@@ -118,11 +119,13 @@ pub struct SearchPanel {
     pub scope: PanelScope,
     /// 去前缀后的搜索词快照，渲染高亮用。
     pub text: String,
-    pub images: Vec<ItemSummary>,
-    pub clips: Vec<ItemSummary>,
-    /// 后端命中总数（可能大于展示数）。
-    pub total: usize,
-    /// 平铺选择下标：先图像行，再剪藏行，末位为「查看全部」。
+    /// 标题/元数据命中，时间倒序（图像与剪藏混合，行内图标区分）。
+    pub title_hits: Vec<ItemSummary>,
+    pub title_total: usize,
+    /// 仅正文命中，相关度排序；`snippet` 内词用 `\u{1}`…`\u{2}` 标记。
+    pub body_hits: Vec<BodyHit>,
+    pub body_total: usize,
+    /// 平铺选择下标：先标题行，再正文行，末位为「查看全部」。
     pub selected: usize,
     pub debounce_at: Option<Instant>,
     /// 最近一次真正执行查询时的去前缀词；渲染期间与新输入不一致视为「搜索中」。
@@ -136,8 +139,8 @@ pub struct SearchPanel {
 }
 
 /// 平铺行数（不含组标题）：命中行 + 末尾「查看全部」；无命中时为空。
-pub fn flat_row_count(images: usize, clips: usize) -> usize {
-    let hits = images + clips;
+pub fn flat_row_count(title: usize, body: usize) -> usize {
+    let hits = title + body;
     if hits > 0 {
         hits + 1
     } else {
@@ -145,30 +148,38 @@ pub fn flat_row_count(images: usize, clips: usize) -> usize {
     }
 }
 
+/// 面板里命中的一行。
+pub enum PanelHit<'a> {
+    /// 标题命中。
+    Title(&'a ItemSummary),
+    /// 仅正文命中。
+    Body(&'a BodyHit),
+}
+
 impl SearchPanel {
-    pub fn images_shown(&self) -> usize {
-        self.images.len().min(PANEL_GROUP_CAP)
+    pub fn title_shown(&self) -> usize {
+        self.title_hits.len().min(PANEL_GROUP_CAP)
     }
 
-    pub fn clips_shown(&self) -> usize {
-        self.clips.len().min(PANEL_GROUP_CAP)
+    pub fn body_shown(&self) -> usize {
+        self.body_hits.len().min(PANEL_GROUP_CAP)
     }
 
     /// 平铺行数（不含组标题）：按展示行数计算，键盘选择不会落到不可见行上。
     pub fn flat_rows(&self) -> usize {
-        flat_row_count(self.images_shown(), self.clips_shown())
+        flat_row_count(self.title_shown(), self.body_shown())
     }
 
-    pub fn hit_at(&self, flat: usize) -> Option<&ItemSummary> {
-        if flat < self.images_shown() {
-            self.images.get(flat)
-        } else {
-            self.clips.get(flat - self.images_shown())
+    pub fn hit_at(&self, flat: usize) -> Option<PanelHit<'_>> {
+        let title = self.title_shown();
+        if flat < title {
+            return self.title_hits.get(flat).map(PanelHit::Title);
         }
+        self.body_hits.get(flat - title).map(PanelHit::Body)
     }
 
     pub fn is_view_all_row(&self, flat: usize) -> bool {
-        flat == self.images_shown() + self.clips_shown() && self.flat_rows() > 0
+        flat == self.title_shown() + self.body_shown() && self.flat_rows() > 0
     }
 }
 
@@ -212,9 +223,10 @@ impl AppView {
             query: String::new(),
             scope: PanelScope::All,
             text: String::new(),
-            images: Vec::new(),
-            clips: Vec::new(),
-            total: 0,
+            title_hits: Vec::new(),
+            title_total: 0,
+            body_hits: Vec::new(),
+            body_total: 0,
             selected: 0,
             debounce_at: None,
             queried_text: String::new(),
@@ -224,6 +236,9 @@ impl AppView {
             ime_key_consumed: Rc::new(Cell::new(false)),
             _sub: sub,
         });
+        // 新开面板总是从干净状态开始：清掉上次未消费的打开/定位意图。
+        self.pending_panel_open = None;
+        self.pending_panel_find = None;
         let fh = input.read(cx).focus_handle(cx);
         fh.focus(window, cx);
         cx.notify();
@@ -277,21 +292,17 @@ impl AppView {
         panel.selected = 0;
         panel.error = None;
         if text.is_empty() {
-            panel.images.clear();
-            panel.clips.clear();
-            panel.total = 0;
+            panel.title_hits.clear();
+            panel.title_total = 0;
+            panel.body_hits.clear();
+            panel.body_total = 0;
             cx.notify();
             return;
         }
-        let filter = Filter {
-            text,
-            scope: scope.scope_filter(),
-            ..Default::default()
-        };
         let backend = self.bg.shared_backend.lock().ok().and_then(|g| g.clone());
         let result: Result<_, String> = match backend {
             Some(b) => b
-                .query(&filter, Sort::AddedDesc, 0, PANEL_LIMIT)
+                .search_groups(&text, scope.scope_filter(), PANEL_LIMIT.min(PANEL_GROUP_CAP * 4))
                 .map_err(|e| e.to_string()),
             None => Err("尚未打开图库".to_string()),
         };
@@ -299,24 +310,18 @@ impl AppView {
             return;
         };
         match result {
-            Ok(page) => {
-                let mut images = Vec::new();
-                let mut clips = Vec::new();
-                for item in page.items {
-                    match item.kind {
-                        ItemKind::Image => images.push(item),
-                        _ => clips.push(item),
-                    }
-                }
-                panel.total = page.total;
-                panel.images = images;
-                panel.clips = clips;
+            Ok(groups) => {
+                panel.title_total = groups.title_total;
+                panel.title_hits = groups.title_hits;
+                panel.body_total = groups.body_total;
+                panel.body_hits = groups.body_hits;
             }
             Err(e) => {
                 panel.error = Some(e);
-                panel.images.clear();
-                panel.clips.clear();
-                panel.total = 0;
+                panel.title_hits.clear();
+                panel.title_total = 0;
+                panel.body_hits.clear();
+                panel.body_total = 0;
             }
         }
         if panel.selected >= panel.flat_rows() {
@@ -384,7 +389,11 @@ impl AppView {
     }
 
     /// Enter / 点击「查看全部」以外的行。
-    fn activate_search_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn activate_search_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(panel) = &self.search_panel else {
             return;
         };
@@ -399,47 +408,70 @@ impl AppView {
         }
     }
 
-    /// 打开一条命中：同空间优先直接开；不在当前列表时记挂起 id，查询落地后按 id 打开。
+    /// 打开一条命中：标题命中按原逻辑直接开/挂起；正文命中打开剪藏并定位。
     pub fn panel_open_hit(&mut self, flat: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &self.search_panel else {
             return;
         };
-        let Some(hit) = panel.hit_at(flat).cloned() else {
-            return;
-        };
         let text = panel.text.clone();
         let raw = panel.query.clone();
+        enum OwnedHit {
+            Title(ItemSummary),
+            Body(BodyHit),
+        }
+        let hit = match panel.hit_at(flat) {
+            Some(PanelHit::Title(item)) => OwnedHit::Title(item.clone()),
+            Some(PanelHit::Body(body)) => OwnedHit::Body(body.clone()),
+            None => return,
+        };
         self.push_panel_recent(raw);
         // 打开动作立即收起面板：避免收场动画期间键入漏进就地搜索框。
         self.search_panel = None;
-        let target = match hit.kind {
-            ItemKind::Image => AppSpace::Gallery,
-            _ => AppSpace::Clips,
-        };
-        if target == self.space {
-            if let Some(ix) = self.items.iter().position(|i| i.id == hit.id) {
-                self.selection = vec![self.items[ix].id.clone()];
-                self.anchor_ix = Some(ix);
-                self.load_selection();
-                self.open_any(ix, window, cx);
+        match hit {
+            OwnedHit::Title(item) => {
+                let target = match item.kind {
+                    ItemKind::Image => AppSpace::Gallery,
+                    _ => AppSpace::Clips,
+                };
+                if target == self.space {
+                    if let Some(ix) = self.items.iter().position(|i| i.id == item.id) {
+                        self.selection = vec![self.items[ix].id.clone()];
+                        self.anchor_ix = Some(ix);
+                        self.load_selection();
+                        self.open_any(ix, window, cx);
+                        cx.notify();
+                        return;
+                    }
+                    // 当前就地筛选里没有它：用面板词就地过滤一次，落地后按 id 打开。
+                    if !text.is_empty() {
+                        self.apply_inplace_search_text(&text, window, cx);
+                    }
+                    self.pending_panel_open = Some(item.id);
+                    self.request_query(true);
+                    cx.notify();
+                    return;
+                }
+                if !text.is_empty() {
+                    self.apply_inplace_search_text(&text, window, cx);
+                }
+                self.pending_panel_open = Some(item.id);
+                self.set_space(target, window, cx);
                 cx.notify();
-                return;
             }
-            // 当前就地筛选里没有它：用面板词就地过滤一次，落地后按 id 打开。
-            if !text.is_empty() {
-                self.apply_inplace_search_text(&text, window, cx);
+            OwnedHit::Body(body) => {
+                // 正文命中只可能来自剪藏：打开该文章并把查询词交给阅读器定位。
+                self.pending_panel_find = Some(text.clone());
+                if !text.is_empty() {
+                    self.apply_inplace_search_text(&text, window, cx);
+                }
+                self.pending_panel_open = Some(body.id);
+                if self.space != AppSpace::Clips {
+                    self.set_space(AppSpace::Clips, window, cx);
+                }
+                self.request_query(true);
+                cx.notify();
             }
-            self.pending_panel_open = Some(hit.id);
-            self.request_query(true);
-            cx.notify();
-            return;
         }
-        if !text.is_empty() {
-            self.apply_inplace_search_text(&text, window, cx);
-        }
-        self.pending_panel_open = Some(hit.id);
-        self.set_space(target, window, cx);
-        cx.notify();
     }
 
     /// 「查看全部」：把面板词落到就地过滤。
@@ -516,8 +548,14 @@ impl AppView {
         let has_text = !query_text.is_empty();
         let rows = panel.flat_rows();
         let selected = panel.selected.min(rows.saturating_sub(1));
-        let images_len = panel.images_shown();
-        let clips_len = panel.clips_shown();
+        let title_len = panel.title_shown();
+        let body_len = panel.body_shown();
+        let title_total = panel.title_total;
+        let body_total = panel.body_total;
+        // 全部词都短于 3 字时正文索引帮不上忙（trigram 下限），空态给出可读的原因。
+        let only_short_tokens = query_text
+            .split_whitespace()
+            .all(|token| token.chars().count() < 3);
         let error = panel.error.clone();
         let recents = self.panel_recents.clone();
         let input = panel.input.clone();
@@ -543,7 +581,7 @@ impl AppView {
                             .pt(px(10.))
                             .text_size(px(12.5))
                             .text_color(p.text_secondary)
-                            .child("输入关键词，搜索图像与剪藏。"),
+                            .child("输入关键词，搜索标题与正文。"),
                     )
                     .child(
                         div()
@@ -601,7 +639,7 @@ impl AppView {
                     .text_color(p.text_tertiary)
                     .child("搜索中…"),
             );
-        } else if error.is_none() && images_len + clips_len == 0 {
+        } else if error.is_none() && title_len + body_len == 0 {
             body = body
                 .child(
                     div()
@@ -618,7 +656,11 @@ impl AppView {
                         .pb(px(14.))
                         .text_size(px(11.5))
                         .text_color(p.text_tertiary)
-                        .child("换个关键词；已有条件条上的筛选也会影响就地结果。"),
+                        .child(if only_short_tokens {
+                            "正文搜索需要 3 个字以上；标题、标签与备注仍可搜。"
+                        } else {
+                            "换个关键词；已有条件条上的筛选也会影响就地结果。"
+                        }),
                 );
         } else if let Some(err) = &error {
             body = body.child(
@@ -631,13 +673,9 @@ impl AppView {
             );
         } else {
             let mut flat = 0usize;
-            if images_len > 0 && scope != PanelScope::Clips {
-                body = body.child(group_header(
-                    "图像",
-                    Some(images_len.min(PANEL_GROUP_CAP)),
-                    &p,
-                ));
-                for (ix, item) in panel.images.iter().take(PANEL_GROUP_CAP).enumerate() {
+            if title_len > 0 {
+                body = body.child(group_header("标题命中", Some(title_total), &p));
+                for (ix, item) in panel.title_hits.iter().take(title_len).enumerate() {
                     let row = panel_row(
                         &p,
                         &base_style,
@@ -663,26 +701,21 @@ impl AppView {
                     flat += 1;
                 }
             }
-            if clips_len > 0 && scope != PanelScope::Images {
-                body = body.child(group_header(
-                    "剪藏",
-                    Some(clips_len.min(PANEL_GROUP_CAP)),
-                    &p,
-                ));
-                for (ix, item) in panel.clips.iter().take(PANEL_GROUP_CAP).enumerate() {
-                    let flat_hit = images_len + ix;
-                    let row = panel_row(
+            if body_len > 0 {
+                body = body.child(group_header("正文命中", Some(body_total), &p));
+                for (ix, hit) in panel.body_hits.iter().take(body_len).enumerate() {
+                    let flat_hit = flat;
+                    let row = panel_body_row(
                         &p,
                         &base_style,
-                        &format!("sp:hit:c{ix}"),
-                        item,
-                        &query_text,
+                        &format!("sp:body:{ix}"),
+                        hit,
                         selected == flat_hit,
                         accent,
                         text_color,
                     );
                     let row = row.on_hover(cx.listener({
-                        let key = format!("sp:hit:c{ix}");
+                        let key = format!("sp:body:{ix}");
                         move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
                             cx.notify();
@@ -692,13 +725,14 @@ impl AppView {
                         this.panel_open_hit(flat_hit, window, cx);
                     }));
                     body = body.child(row);
+                    flat += 1;
                 }
             }
             // 末行「查看全部」：落到就地过滤。
             {
                 let key = "sp:view-all".to_string();
                 let hover = self.hover_value(&key);
-                let is_sel = selected == images_len + clips_len;
+                let is_sel = selected == title_len + body_len;
                 let dest = match scope {
                     PanelScope::All => "在当前位置筛选",
                     PanelScope::Images => "切到图像就地筛选",
@@ -982,10 +1016,110 @@ fn panel_row(
         )
 }
 
+/// 拆正文摘要：返回去掉标记的文本与命中词的字节区间。
+pub fn split_snippet(snippet: &str) -> (String, Vec<(usize, usize)>) {
+    let mut text = String::with_capacity(snippet.len());
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for piece in snippet.split('\u{1}') {
+        if let Some(end) = piece.find('\u{2}') {
+            let start = text.len();
+            text.push_str(&piece[..end]);
+            spans.push((start, text.len()));
+            text.push_str(&piece[end + '\u{2}'.len_utf8()..]);
+        } else {
+            text.push_str(piece);
+        }
+    }
+    (text, spans)
+}
+
+/// 正文命中行：标题 + 摘要（命中词描色打底），点击打开文章并定位。
+fn panel_body_row(
+    p: &crate::palette::Palette,
+    base_style: &TextStyle,
+    id: &str,
+    hit: &BodyHit,
+    selected: bool,
+    accent: Hsla,
+    text_color: Hsla,
+) -> Stateful<Div> {
+    let title_style = TextStyle {
+        color: text_color,
+        ..base_style.clone()
+    };
+    let title = StyledText::new(hit.title.clone()).with_default_highlights(&title_style, []);
+    let (snippet, spans) = split_snippet(&hit.snippet);
+    let mut snippet_style = TextStyle {
+        color: p.text_secondary,
+        ..base_style.clone()
+    };
+    snippet_style.font_size = px(11.5).into();
+    let highlights = spans.into_iter().map(|(b, e)| {
+        (
+            b..e,
+            HighlightStyle {
+                color: Some(p.text),
+                background_color: Some(alpha_mul(accent, 0.16)),
+                font_weight: Some(FontWeight::MEDIUM),
+                ..Default::default()
+            },
+        )
+    });
+    let snippet = StyledText::new(snippet).with_default_highlights(&snippet_style, highlights);
+    v_flex()
+        .id(id.to_string())
+        .mx(px(6.))
+        .px(px(10.))
+        .py(px(6.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .bg(if selected {
+            alpha_mul(p.hover, 1.0)
+        } else {
+            crate::palette::transparent()
+        })
+        .cursor_pointer()
+        .child(
+            h_flex()
+                .gap(px(10.))
+                .items_center()
+                .child(icon_el(
+                    IconName::BookOpen,
+                    13.,
+                    if selected { p.accent } else { p.text_tertiary },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .text_size(px(12.5))
+                        .text_color(text_color)
+                        .line_height(relative(metrics::LH_BODY))
+                        .text_ellipsis()
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .pl(px(23.))
+                .w_full()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .text_size(px(11.5))
+                .text_color(p.text_secondary)
+                .line_height(relative(1.45))
+                .line_clamp(2)
+                .child(snippet),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     // 不用 `use super::*`：会把 gpui_kit 的同名测试宏带进来，遮蔽标准 `#[test]`。
-    use super::{flat_row_count, parse_panel_query, title_highlight_spans, PanelScope};
+    use super::{
+        flat_row_count, parse_panel_query, split_snippet, title_highlight_spans, PanelScope,
+    };
     use crate::api::ScopeFilter;
 
     #[test]
@@ -1019,5 +1153,21 @@ mod tests {
         assert_eq!(flat_row_count(0, 0), 0);
         assert_eq!(flat_row_count(2, 0), 3);
         assert_eq!(flat_row_count(2, 3), 6);
+    }
+
+    #[test]
+    fn snippet_markers_split_into_clean_text_and_spans() {
+        // 多个命中词、同一段内多次命中、无命中三种形态（偏移按 UTF-8 字节）。
+        let (text, spans) = split_snippet("…前文 \u{1}海边落日\u{2} 中段 \u{1}海边\u{2} 后文…");
+        assert_eq!(text, "…前文 海边落日 中段 海边 后文…");
+        assert_eq!(spans, vec![(10, 22), (30, 36)]);
+        // 命中词在摘要开头（无前文）。
+        let (text, spans) = split_snippet("\u{1}设计\u{2}系统");
+        assert_eq!(text, "设计系统");
+        assert_eq!(spans, vec![(0, 6)]);
+        // 没有标记时原样返回。
+        let (text, spans) = split_snippet("普通摘要");
+        assert_eq!(text, "普通摘要");
+        assert!(spans.is_empty());
     }
 }

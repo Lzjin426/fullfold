@@ -201,6 +201,8 @@ pub enum Job {
     VideoDownload {
         id: ItemId,
     },
+    /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
+    BodyBackfill,
     Rescan,
 }
 
@@ -350,6 +352,11 @@ pub enum Msg {
     },
     Notice(String),
     Rescanned(std::result::Result<(), String>),
+    /// 正文副表回填结束：`indexed` 为本次回填条数，`ms` 为总耗时。
+    BodyBackfillDone {
+        indexed: usize,
+        ms: u64,
+    },
 }
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
@@ -1264,6 +1271,53 @@ impl Worker {
                 }
             },
 
+            Job::BodyBackfill => {
+                if let Some(b) = &self.backend {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    // 独立线程：与查询/列表并行，批间让出，不占后台查询队列。
+                    let _ = thread::Builder::new()
+                        .name("fullfold-body-backfill".into())
+                        .spawn(move || {
+                            let started = std::time::Instant::now();
+                            let mut indexed = 0usize;
+                            let mut batch = 0usize;
+                            loop {
+                                batch += 1;
+                                // 每批 64 条：单次持有索引锁约 0.1–0.3s，回填期间查询不被长批卡住；
+                                // 批间让出 20ms，可随时被进程退出打断（游标与内容落库即续跑）。
+                                match backend.backfill_body_step(64) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        indexed += n;
+                                        crate::logging::line(
+                                            "info",
+                                            &format!(
+                                                "body-backfill batch={batch} indexed={n} total={indexed} elapsed={}ms",
+                                                started.elapsed().as_millis()
+                                            ),
+                                        );
+                                        // 批间让出磁盘与索引锁，回填期间界面查询不受挤占。
+                                        std::thread::sleep(std::time::Duration::from_millis(20));
+                                    }
+                                    Err(e) => {
+                                        crate::logging::line(
+                                            "warn",
+                                            &format!("body-backfill failed at batch={batch}: {e}"),
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                            let _ = tx.send(Msg::BodyBackfillDone {
+                                indexed,
+                                ms: started.elapsed().as_millis() as u64,
+                            });
+                        });
+                } else {
+                    let _ = self.tx.send(Msg::BodyBackfillDone { indexed: 0, ms: 0 });
+                }
+            }
             Job::Rescan => {
                 let result = match &self.backend {
                     Some(b) => {

@@ -1146,6 +1146,8 @@ pub(crate) struct AppView {
     pub search_panel: Option<ui::search_panel::SearchPanel>,
     /// 面板打开条目后等待列表查询落地，按 id 打开。
     pub pending_panel_open: Option<ItemId>,
+    /// 面板正文命中点击后要定位的词；打开剪藏阅读器时消费。
+    pub pending_panel_find: Option<String>,
     /// 会话内最近搜索（不持久化）。
     pub panel_recents: Vec<String>,
 
@@ -1555,6 +1557,7 @@ impl AppView {
             collapsed_folders: HashSet::new(),
             search_panel: None,
             pending_panel_open: None,
+            pending_panel_find: None,
             panel_recents: Vec::new(),
             items: Rc::new(Vec::new()),
             rows: Rc::new(Vec::new()),
@@ -2359,6 +2362,10 @@ impl AppView {
             repo.available = ui::quiet_gallery_view::quiet_repo_available(&repo.path);
         }
         self.start_bridge(&info.root, &info.id);
+        // 正文副表：旧库升级后后台分批回填（可中断续跑），完成前正文组为空。
+        if !self.fake_backend {
+            self.bg.send(Job::BodyBackfill);
+        }
         if let Some(w) = &mut self.welcome {
             w.closing = true;
             w.anim.set(0.0);
@@ -2751,6 +2758,7 @@ impl AppView {
                                     self.open_any(ix, window, cx);
                                     cx.notify();
                                 } else {
+                                    self.pending_panel_find = None;
                                     self.show_notice("该条目被当前筛选排除".into());
                                 }
                             }
@@ -3353,6 +3361,12 @@ impl AppView {
                 }
                 self.request_query(false);
                 self.refresh_stats();
+            }
+            Msg::BodyBackfillDone { indexed, ms } => {
+                crate::logging::line(
+                    "info",
+                    &format!("body-backfill done indexed={indexed} elapsed={ms}ms"),
+                );
             }
         }
         #[cfg(feature = "devtools")]

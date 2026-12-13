@@ -289,6 +289,11 @@ pub(crate) struct ClipReaderState {
     pub toc_pinned: bool,
     /// Esc / 点卡片外临时压下；指针重新进入刻度条后复位。
     pub toc_dismissed: bool,
+    /// 打开后要定位并滚到的搜索词（来自 Ctrl+K 正文命中 / 就地搜索）；
+    /// 正文解析就绪后消费一次即清。
+    pub pending_find: Option<String>,
+    /// 最近一帧的逻辑滚动位置（块下标），E2E 取证与目录跟随共用。
+    pub last_scroll_top: Option<usize>,
 }
 
 impl ClipReaderState {
@@ -386,6 +391,8 @@ impl ClipReaderState {
             toc_hovered: false,
             toc_pinned: false,
             toc_dismissed: false,
+            pending_find: None,
+            last_scroll_top: None,
         }
     }
 
@@ -461,6 +468,33 @@ fn resolve_link_url(href: &str, base: Option<&str>) -> Option<String> {
 /// TextView 的 Markdown 解析提交判定：只有渲染源与正文一致时，源区间偏移才可用。
 fn highlight_resync_ready(pending: bool, rendered_source: &str, markdown: &str) -> bool {
     pending && !markdown.is_empty() && rendered_source == markdown
+}
+
+/// 在渲染文本里找查询词：整串优先，其次逐个分词；ASCII 大小写不敏感。
+/// 返回渲染串坐标系（reveal_range 用的坐标系）的字节区间。
+fn find_text_range(hay: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    let query = query.trim();
+    if query.is_empty() || hay.is_empty() {
+        return None;
+    }
+    let lower = hay.to_lowercase();
+    let lower_ok = lower.len() == hay.len();
+    let candidates = std::iter::once(query).chain(query.split_whitespace());
+    for cand in candidates {
+        if cand.is_empty() {
+            continue;
+        }
+        if let Some(pos) = hay.find(cand) {
+            return Some(pos..pos + cand.len());
+        }
+        let cand_lower = cand.to_lowercase();
+        if lower_ok && cand_lower.len() == cand.len() {
+            if let Some(pos) = lower.find(&cand_lower) {
+                return Some(pos..pos + cand.len());
+            }
+        }
+    }
+    None
 }
 
 fn resolve_highlight_source_range(markdown: &str, hl: &Highlight) -> Option<std::ops::Range<usize>> {
@@ -1011,16 +1045,35 @@ pub(crate) fn reader_seg_thumb_material(
 impl AppView {
     pub fn open_clip_in_pane(&mut self, id: ItemId, cx: &mut Context<Self>) {
         self.flush_highlight_note(cx);
-        self.open_clip_in_pane_unflushed(id);
+        self.open_clip_in_pane_unflushed(id, cx);
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
         }
     }
 
-    fn open_clip_in_pane_unflushed(&mut self, id: ItemId) {
+    /// 打开剪藏要定位的词：面板正文命中优先，其次当前就地搜索词。
+    fn take_clip_find(&mut self) -> Option<String> {
+        self.pending_panel_find.take().or_else(|| {
+            if self.search_open && !self.search_text.trim().is_empty() {
+                Some(self.search_text.trim().to_string())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn open_clip_in_pane_unflushed(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        let find = self.take_clip_find();
         if let Some(cur) = &self.clip_reader {
             if cur.id == id {
+                // 已在看的就是这篇：只补一次定位，不重载正文。
+                if let Some(query) = find {
+                    if let Some(clip) = &mut self.clip_reader {
+                        clip.pending_find = Some(query);
+                    }
+                    self.reveal_clip_find(cx);
+                }
                 return;
             }
         }
@@ -1046,6 +1099,11 @@ impl AppView {
             }
             None => {
                 self.clip_reader = Some(ClipReaderState::loading(id.clone()));
+            }
+        }
+        if let Some(query) = find {
+            if let Some(clip) = &mut self.clip_reader {
+                clip.pending_find = Some(query);
             }
         }
         self.bg.send(Job::ArticleFull(id.clone()));
@@ -1577,6 +1635,8 @@ impl AppView {
                     clip.hl_sync_pending = false;
                 }
                 this.sync_clip_highlights(cx);
+                // 解析就绪后补一次搜索定位（打开时正文文本还没出现）。
+                this.reveal_clip_find(cx);
             }
             cx.notify();
         });
@@ -1926,6 +1986,38 @@ impl AppView {
                 let _ = state.reveal_range(r_range, cx);
             }
         });
+    }
+
+    /// 搜索定位：把正文滚到查询词第一次出现的位置。正文尚未解析出文本时不消费，
+    /// 留给解析就绪回调重试；返回 true 表示已消费（找到与否都算）。
+    pub(crate) fn reveal_clip_find(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(clip) = &self.clip_reader else {
+            return false;
+        };
+        let Some(query) = clip.pending_find.clone() else {
+            return false;
+        };
+        let Some(tv) = clip.tv_state.clone() else {
+            return false;
+        };
+        let mut ready = false;
+        tv.update(cx, |state, cx| {
+            let rendered = state.rendered_text();
+            let hay = rendered.as_str();
+            if hay.is_empty() {
+                return;
+            }
+            ready = true;
+            if let Some(range) = find_text_range(hay, &query) {
+                let _ = state.reveal_range(range, cx);
+            }
+        });
+        if ready {
+            if let Some(clip) = &mut self.clip_reader {
+                clip.pending_find = None;
+            }
+        }
+        ready
     }
 
     pub fn copy_all_highlights_md(&mut self, cx: &mut Context<Self>) {
@@ -3239,6 +3331,7 @@ impl AppView {
             let top = tv.read(cx).list_state().logical_scroll_top().item_ix;
             let mut changed = false;
             if let Some(clip) = &mut self.clip_reader {
+                clip.last_scroll_top = Some(top);
                 let next = clip.toc.iter().rposition(|entry| entry.block_ix <= top);
                 if next != clip.toc_current {
                     clip.toc_current = next;
@@ -5823,5 +5916,26 @@ mod tests {
         assert!(!state.archive_confirm_open, "归档确认气泡默认关闭");
         assert!(state.indent_map.is_empty(), "首行缩进默认关闭（空映射表）");
         assert_eq!(state.display_markdown, None);
+        assert_eq!(state.pending_find, None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn find_text_range_prefers_whole_query_then_tokens() {
+        // 整串出现时用整串。
+        assert_eq!(
+            find_text_range("前文 设计系统 后文", "设计系统"),
+            Some("前文 ".len().."前文 ".len() + "设计系统".len())
+        );
+        // 整串不在时退回逐词；ASCII 大小写不敏感。
+        let hay = "Sunset over the sea";
+        let range = find_text_range(hay, "missing sunset").unwrap();
+        assert_eq!(&hay[range], "Sunset");
+        // 中文多词、跨空格输入。
+        let hay = "海边 日落 与潮汐";
+        let range = find_text_range(hay, "不存在 潮汐").unwrap();
+        assert_eq!(&hay[range], "潮汐");
+        // 找不到或空查询。
+        assert_eq!(find_text_range("正文", "ไม่มี"), None);
+        assert_eq!(find_text_range("正文", "   "), None);
     }
 }

@@ -1,0 +1,281 @@
+//! 正文副表（P2）：建表不破坏旧表、后台回填断点续跑、摘要高亮标记、
+//! 标题/正文分组与相关度排序、短词保持 P1 语义。
+
+use std::path::Path;
+
+use fullfold_core::{
+    Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Filter, Fullfold,
+    ScopeFilter, Sort,
+};
+
+fn capture_article(backend: &Fullfold, title: &str, url: &str, markdown: &str) -> String {
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: url.to_string(),
+            title: title.to_string(),
+            site: "example.com".to_string(),
+            author: Some("作者".to_string()),
+            published_at: None,
+            excerpt: None,
+        },
+        images: Vec::new(),
+        article: Some(CaptureArticle {
+            markdown: markdown.to_string(),
+            html: String::new(),
+            text: String::new(),
+            reading_min: 3,
+        }),
+        tags: Vec::new(),
+        folders: Vec::new(),
+        note: String::new(),
+        site_icon: None,
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1, "文章应入库成功");
+    report.items[0].clone()
+}
+
+/// 模拟 P1 旧库：删掉正文副表、rowid 映射与回填标记，再重新打开。
+fn strip_body_index(library: &Path) {
+    let conn = rusqlite::Connection::open(library.join(".fullfold").join("index.db")).unwrap();
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS items_fts_body;
+         DROP TABLE IF EXISTS body_rows;
+         DELETE FROM meta WHERE key IN ('body_backfill_done', 'body_backfill_cursor');",
+    )
+    .unwrap();
+}
+
+/// 从主搜索列里能搜到的条目 ID 集合（P1 语义，含正文）。
+fn query_ids(backend: &Fullfold, text: &str, scope: Option<ScopeFilter>) -> Vec<String> {
+    backend
+        .query(
+            &Filter {
+                text: text.to_string(),
+                scope,
+                ..Filter::default()
+            },
+            Sort::AddedDesc,
+            0,
+            100,
+        )
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|item| item.id)
+        .collect()
+}
+
+#[test]
+fn old_db_upgrade_keeps_old_search_and_backfill_fills_body_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let id_a = capture_article(
+        &backend,
+        "海边日落合集",
+        "https://example.com/a",
+        "# 海边日落合集\n\n这是第一篇关于海边日落的正文，提到潮汐与灯塔。",
+    );
+    let id_b = capture_article(
+        &backend,
+        "无关标题乙",
+        "https://example.com/b",
+        "# 无关标题乙\n\n这篇正文里也写到海边日落，还有沙滩和鸥鸟。",
+    );
+    drop(backend);
+
+    strip_body_index(&library);
+
+    // 旧库升级：旧搜索立刻可用，正文组为空（尚未回填）。
+    let backend = Fullfold::open(&library).unwrap();
+    let ids = query_ids(&backend, "海边日落", None);
+    assert!(ids.contains(&id_a), "旧表搜索必须照常命中标题篇");
+    assert!(ids.contains(&id_b), "旧表搜索必须照常命中正文篇");
+    let groups = backend.search_groups("海边日落", None, 10).unwrap();
+    assert_eq!(groups.body_total, 0, "未回填前正文组应为空");
+
+    // 回填完成后正文组补齐，且不重复计入标题组。
+    let mut guard = 0;
+    while backend.backfill_body_step(1).unwrap() > 0 {
+        guard += 1;
+        assert!(guard < 100, "回填应能在有限步内完成");
+    }
+    let groups = backend.search_groups("海边日落", None, 10).unwrap();
+    assert_eq!(groups.title_total, 1, "标题命中只收标题/元数据命中的一篇");
+    assert_eq!(groups.title_hits[0].id, id_a);
+    assert_eq!(groups.body_total, 1, "正文命中只收仅正文命中的一篇");
+    assert_eq!(groups.body_hits[0].id, id_b);
+}
+
+#[test]
+fn backfill_resumes_across_restarts_and_finishes_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    for (index, word) in ["潮汐", "灯塔", "鸥鸟"].iter().enumerate() {
+        capture_article(
+            &backend,
+            &format!("样本第 {index} 篇"),
+            &format!("https://example.com/r{index}"),
+            &format!("# 样本第 {index} 篇\n\n正文记录：{word} 与航行日志。"),
+        );
+    }
+    drop(backend);
+    strip_body_index(&library);
+
+    // 第一次运行只处理 1 条就「中断」。
+    let backend = Fullfold::open(&library).unwrap();
+    assert_eq!(backend.backfill_body_step(1).unwrap(), 1);
+    drop(backend);
+
+    // 重启后续跑：先 1 条，再 1 条，最后一步报告完成。
+    let backend = Fullfold::open(&library).unwrap();
+    assert_eq!(backend.backfill_body_step(1).unwrap(), 1);
+    assert_eq!(backend.backfill_body_step(1).unwrap(), 1);
+    assert_eq!(backend.backfill_body_step(10).unwrap(), 0, "0 表示已回填完成");
+    assert_eq!(
+        backend.backfill_body_step(10).unwrap(),
+        0,
+        "完成后再调用仍返回 0（幂等）"
+    );
+    let groups = backend.search_groups("航行日志", None, 10).unwrap();
+    assert_eq!(groups.body_total, 3, "三条正文都应回填后可命中");
+}
+
+#[test]
+fn snippet_carries_highlight_markers_and_bm25_orders_body_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let _title_hit = capture_article(
+        &backend,
+        "设计系统实践",
+        "https://example.com/t",
+        "# 设计系统实践\n\n标题已经命中，不应进入正文组。",
+    );
+    let dense = capture_article(
+        &backend,
+        "组件规范甲",
+        "https://example.com/d",
+        "# 组件规范甲\n\n设计系统 设计系统 设计系统 设计系统 设计系统。",
+    );
+    let sparse = capture_article(
+        &backend,
+        "组件规范乙",
+        "https://example.com/s",
+        "# 组件规范乙\n\n前言很长但只提一次设计系统，其余内容讲别的。",
+    );
+
+    let groups = backend.search_groups("设计系统", None, 10).unwrap();
+    assert_eq!(groups.title_total, 1, "标题命中独立成组");
+    assert_eq!(groups.body_total, 2, "两篇仅正文命中");
+    assert_eq!(groups.body_hits.len(), 2);
+    // bm25：词频高的文档排前。
+    assert_eq!(groups.body_hits[0].id, dense, "高频篇应排在前");
+    assert_eq!(groups.body_hits[1].id, sparse);
+    for hit in &groups.body_hits {
+        assert!(
+            hit.snippet.contains('\u{1}') && hit.snippet.contains('\u{2}'),
+            "摘要必须带命中标记：{}",
+            hit.snippet
+        );
+        assert!(hit.snippet.contains("设计系统"), "摘要应围绕命中词：{}", hit.snippet);
+    }
+}
+
+#[test]
+fn short_tokens_keep_p1_semantics_without_body_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let id = capture_article(
+        &backend,
+        "航行日志",
+        "https://example.com/short",
+        "# 航行日志\n\n清晨海风很稳，适合出航。",
+    );
+
+    // 就地查询（P1 语义）：2 字词仍能在正文列命中。
+    let ids = query_ids(&backend, "海风", Some(ScopeFilter::Clips));
+    assert_eq!(ids, vec![id.clone()], "2 字正文命中保持 P1 行为");
+
+    // 面板分组：正文组需要摘要，2 字词不进正文组；标题组也不应误收。
+    let groups = backend.search_groups("海风", None, 10).unwrap();
+    assert_eq!(groups.title_total, 0);
+    assert_eq!(groups.body_total, 0);
+
+    // 3 字以上进入正文组。
+    let groups = backend.search_groups("海风很稳", None, 10).unwrap();
+    assert_eq!(groups.body_total, 1);
+    assert_eq!(groups.body_hits[0].id, id);
+}
+
+#[test]
+fn trash_restore_and_purge_keep_body_index_consistent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let id = capture_article(
+        &backend,
+        "回收测试",
+        "https://example.com/trash",
+        "# 回收测试\n\n正文里写着灯塔与潮汐。",
+    );
+
+    backend.trash(&[id.clone()]).unwrap();
+    let groups = backend.search_groups("灯塔与潮汐", None, 10).unwrap();
+    assert_eq!(groups.body_total, 0, "回收站条目不应出现在正文组");
+
+    backend.restore(&[id.clone()]).unwrap();
+    let groups = backend.search_groups("灯塔与潮汐", None, 10).unwrap();
+    assert_eq!(groups.body_total, 1, "恢复后正文命中应重新可见");
+
+    backend.trash(&[id.clone()]).unwrap();
+    backend.purge(&[id.clone()]).unwrap();
+    let groups = backend.search_groups("灯塔与潮汐", None, 10).unwrap();
+    assert_eq!(groups.body_total, 0, "彻底删除后正文索引必须清掉");
+}
+
+#[test]
+fn full_rebuild_resets_body_index_then_backfill_restores_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let id = capture_article(
+        &backend,
+        "重建测试",
+        "https://example.com/rebuild",
+        "# 重建测试\n\n重建之后正文也应可搜：珊瑚礁与海流。",
+    );
+
+    backend.rescan(&mut |_| {}).unwrap();
+    let groups = backend.search_groups("珊瑚礁与海流", None, 10).unwrap();
+    assert_eq!(groups.body_total, 0, "重建后正文组先空着，等后台回填");
+    let ids = query_ids(&backend, "珊瑚礁与海流", None);
+    assert_eq!(ids, vec![id.clone()], "重建后旧搜索立即可用");
+
+    while backend.backfill_body_step(10).unwrap() > 0 {}
+    let groups = backend.search_groups("珊瑚礁与海流", None, 10).unwrap();
+    assert_eq!(groups.body_total, 1, "回填后正文组恢复");
+    assert_eq!(groups.body_hits[0].id, id);
+}
+
+#[test]
+fn empty_query_returns_no_groups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    capture_article(
+        &backend,
+        "任意",
+        "https://example.com/any",
+        "# 任意\n\n随便写点内容。",
+    );
+    let groups = backend.search_groups("   ", None, 10).unwrap();
+    assert!(groups.title_hits.is_empty());
+    assert!(groups.body_hits.is_empty());
+    assert_eq!(groups.title_total, 0);
+    assert_eq!(groups.body_total, 0);
+}

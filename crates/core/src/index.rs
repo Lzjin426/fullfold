@@ -8,8 +8,8 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::V
 use walkdir::WalkDir;
 
 use crate::api::{
-    CoreError, Counts, Filter, FolderId, ItemId, ItemKind, ItemSummary, Page, Result, ScopeFilter,
-    Sort, TagCount,
+    BodyHit, CoreError, Counts, Filter, FolderId, ItemId, ItemKind, ItemSummary, Page, Result,
+    ScopeFilter, SearchGroups, Sort, TagCount,
 };
 use crate::article;
 use crate::model::{ItemJson, LibraryJson, read_item_json};
@@ -132,6 +132,18 @@ impl Index {
                 search,
                 tokenize='trigram'
             );
+            -- 正文副表：只收文章纯文本，供全局搜索的摘要与相关度排序。
+            -- 与老表互不影响；旧库升级后由后台批回填，续跑进度靠游标 + 自身内容判定。
+            CREATE VIRTUAL TABLE IF NOT EXISTS items_fts_body USING fts5(
+                id UNINDEXED,
+                body,
+                tokenize='trigram'
+            );
+            -- 正文副表的 rowid 映射：按 id 删除/替换时避免 FTS5 全表扫描。
+            CREATE TABLE IF NOT EXISTS body_rows (
+                item_id TEXT PRIMARY KEY,
+                fts_rowid INTEGER NOT NULL
+            );
             "#,
         )?;
 
@@ -148,7 +160,9 @@ impl Index {
             Some(_version) => {
                 // 索引不是真相源，版本不符直接丢弃重建。
                 self.conn.execute_batch(
-                    "DROP TABLE IF EXISTS items_fts;
+                    "DROP TABLE IF EXISTS body_rows;
+                     DROP TABLE IF EXISTS items_fts_body;
+                     DROP TABLE IF EXISTS items_fts;
                      DROP TABLE IF EXISTS item_colors;
                      DROP TABLE IF EXISTS item_folders;
                      DROP TABLE IF EXISTS item_tags;
@@ -162,7 +176,9 @@ impl Index {
                 // meta 丢失但旧 items 表还在时，先丢掉旧表再建，避免缺 kind/article_text。
                 if !self.items_have_current_columns()? {
                     self.conn.execute_batch(
-                        "DROP TABLE IF EXISTS items_fts;
+                        "DROP TABLE IF EXISTS body_rows;
+                         DROP TABLE IF EXISTS items_fts_body;
+                         DROP TABLE IF EXISTS items_fts;
                          DROP TABLE IF EXISTS item_colors;
                          DROP TABLE IF EXISTS item_folders;
                          DROP TABLE IF EXISTS item_tags;
@@ -250,6 +266,9 @@ impl Index {
     }
 
     /// 全量重建；`progress` 每写入一条调用一次，返回写入失败的条数。
+    ///
+    /// 正文副表不随重建同步写入：清空并标记待回填，由后台分批补，
+    /// 避免万级库冷启动把 37s 的重建再拉长。
     pub(crate) fn rebuild(
         &mut self,
         items: &[ScannedItem],
@@ -258,7 +277,9 @@ impl Index {
         self.set_dirty(true)?;
         let tx = self.conn.transaction()?;
         tx.execute_batch(
-            "DELETE FROM items_fts;
+            "DELETE FROM body_rows;
+             DELETE FROM items_fts_body;
+             DELETE FROM items_fts;
              DELETE FROM item_colors;
              DELETE FROM item_folders;
              DELETE FROM item_tags;
@@ -273,6 +294,7 @@ impl Index {
                         &scanned.item,
                         scanned.trashed,
                         scanned.article_text.as_deref().unwrap_or(""),
+                        None,
                     )
                     .is_err()
                 {
@@ -286,6 +308,14 @@ impl Index {
         tx.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES('dirty', ?1)",
             params![if failed > 0 { "1" } else { "0" }],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_done', '0')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_cursor', '0')",
+            [],
         )?;
         tx.commit()?;
         Ok(failed)
@@ -358,6 +388,9 @@ impl Index {
     }
 
     /// 写入或替换一条索引。`article_text` 为 `None` 时沿用库里已有的正文。
+    ///
+    /// 凭正文提供的更新会同步正文副表；沿用旧正文时不重写副表（内容未变，
+    /// 缺失的副表行由后台回填补齐）。
     pub(crate) fn upsert(
         &self,
         item: &ItemJson,
@@ -371,7 +404,7 @@ impl Index {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut inserter = ItemInserter::new(&tx);
-            inserter.insert(item, trashed, &text)?;
+            inserter.insert(item, trashed, &text, article_text)?;
         }
         tx.commit()?;
         Ok(())
@@ -515,6 +548,10 @@ impl Index {
         tx.execute("DELETE FROM item_folders WHERE item_id=?1", params![id])?;
         tx.execute("DELETE FROM item_colors WHERE item_id=?1", params![id])?;
         tx.execute("DELETE FROM items_fts WHERE id=?1", params![id])?;
+        if let Some(rowid) = body_rowid(&tx, id)? {
+            tx.execute("DELETE FROM items_fts_body WHERE rowid=?1", params![rowid])?;
+            tx.execute("DELETE FROM body_rows WHERE item_id=?1", params![id])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -841,10 +878,7 @@ impl Index {
             Sort::SizeAsc => "i.bytes ASC, i.added_at DESC",
         };
         let page_sql = format!(
-            "SELECT i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
-                    i.favorite, i.palette, i.source_url, i.author, i.excerpt,
-                    i.reading_min, i.read, i.highlight_count, i.has_cover, i.duration_ms,
-                    i.site_icon, i.platform, i.video_file
+            "SELECT {SUMMARY_COLUMNS}
              FROM items i WHERE {where_sql} ORDER BY {order} LIMIT ? OFFSET ?"
         );
         let mut page_values = values.clone();
@@ -852,72 +886,302 @@ impl Index {
         page_values.push(Value::Integer(offset as i64));
 
         let mut stmt = self.conn.prepare(&page_sql)?;
-        let rows = stmt.query_map(params_from_iter(page_values.iter()), |row| {
-            let palette: String = row.get(9)?;
-            Ok(ItemSummary {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                kind: ItemKind::from_json(row.get::<_, Option<String>>(2)?.as_deref()),
-                ext: row.get(3)?,
-                width: row.get(4)?,
-                height: row.get(5)?,
-                bytes: row.get::<_, i64>(6)? as u64,
-                added_at: row.get(7)?,
-                favorite: row.get::<_, i64>(8)? != 0,
-                tags: Vec::new(),
-                palette: palette
-                    .split_whitespace()
-                    .map(|color| color.to_string())
-                    .collect(),
-                source_url: row.get(10)?,
-                author: row.get(11)?,
-                excerpt: row.get(12)?,
-                reading_min: row.get::<_, i64>(13)? as u32,
-                read: row.get::<_, i64>(14)? != 0,
-                highlight_count: row.get::<_, i64>(15)? as usize,
-                has_cover: row.get::<_, i64>(16)? != 0,
-                site_icon: row.get::<_, Option<String>>(18)?.map(PathBuf::from),
-                duration_ms: row.get::<_, i64>(17)?.max(0) as u64,
-                platform: row.get(19)?,
-                video_ready: row
-                    .get::<_, Option<String>>(20)?
-                    .map(|path| !path.trim().is_empty())
-                    .unwrap_or(false),
-            })
-        })?;
+        let rows = stmt.query_map(params_from_iter(page_values.iter()), summary_from_row)?;
         let mut items = rows.collect::<std::result::Result<Vec<_>, _>>()?;
         drop(stmt);
-
-        if !items.is_empty() {
-            let ids: Vec<Value> = items
-                .iter()
-                .map(|item| Value::Text(item.id.clone()))
-                .collect();
-            let sql = format!(
-                "SELECT item_id, tag FROM item_tags WHERE item_id IN ({}) ORDER BY tag ASC",
-                placeholders(ids.len())
-            );
-            let mut stmt = self.conn.prepare(&sql)?;
-            let tag_rows = stmt.query_map(params_from_iter(ids.iter()), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            let mut tags: HashMap<String, Vec<String>> = HashMap::new();
-            for row in tag_rows {
-                let (id, tag) = row?;
-                tags.entry(id).or_default().push(tag);
-            }
-            for item in &mut items {
-                if let Some(tags) = tags.remove(&item.id) {
-                    item.tags = tags;
-                }
-            }
-        }
+        self.load_tags_for(&mut items)?;
 
         Ok(Page {
             items,
             total: total as usize,
         })
     }
+
+    /// 全局搜索面板：标题/元数据命中（时间倒序）与「仅正文命中」（bm25 相关度）。
+    ///
+    /// 标题组把每个词都限定在元数据列（标题/备注/文件名/链接/作者/标签；
+    /// 文章的摘要视为正文、图片与视频的摘要仍算元数据）内，
+    /// 与旧 `search` 列（混入正文）不同；正文组只收 3 字以上词命中的条目，
+    /// 2 字以下沿用 P1 的 LIKE 语义限定，但无法给出摘要，不进正文组。
+    pub(crate) fn search_groups(
+        &self,
+        text: &str,
+        scope: Option<ScopeFilter>,
+        per_group: usize,
+    ) -> Result<SearchGroups> {
+        let per_group = per_group.max(1);
+        let tokens: Vec<String> = text
+            .trim()
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        if tokens.is_empty() {
+            return Ok(SearchGroups::default());
+        }
+        let base = format!(
+            "i.deleted_at IS NULL AND i.status IN ('inbox','filed') AND {}",
+            scope_clause(scope, "i")
+        );
+
+        // 每个词的「元数据命中」条件；标题组全都要满足，正文组用它做排除。
+        // 文章的摘要就是正文前缀，正文组已有摘要与高亮，摘要不按元数据算，
+        // 否则正文命中会被整批误分进标题组；视频/图片没有正文，摘要仍算元数据。
+        let mut meta_clauses: Vec<String> = Vec::new();
+        let mut meta_values: Vec<Value> = Vec::new();
+        for token in &tokens {
+            let like = Value::Text(format!("%{}%", escape_like(token)));
+            meta_clauses.push(
+                "(i.title LIKE ? ESCAPE '\\' OR i.note LIKE ? ESCAPE '\\'
+                  OR i.original_filename LIKE ? ESCAPE '\\'
+                  OR IFNULL(i.source_url,'') LIKE ? ESCAPE '\\'
+                  OR IFNULL(i.author,'') LIKE ? ESCAPE '\\'
+                  OR (i.kind != 'article' AND IFNULL(i.excerpt,'') LIKE ? ESCAPE '\\')
+                  OR EXISTS (SELECT 1 FROM item_tags t
+                             WHERE t.item_id = i.id AND t.tag LIKE ? ESCAPE '\\'))"
+                    .to_string(),
+            );
+            for _ in 0..7 {
+                meta_values.push(like.clone());
+            }
+        }
+        let meta_sql = meta_clauses.join(" AND ");
+
+        // ---- 标题组（时间倒序）----
+        let title_where = format!("{base} AND {meta_sql}");
+        let count_sql = format!("SELECT COUNT(*) FROM items i WHERE {title_where}");
+        let title_total: i64 =
+            self.conn
+                .query_row(&count_sql, params_from_iter(meta_values.iter()), |row| {
+                    row.get(0)
+                })?;
+        let page_sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM items i
+             WHERE {title_where}
+             ORDER BY i.added_at DESC, i.rowid DESC LIMIT ?"
+        );
+        let mut title_values = meta_values.clone();
+        title_values.push(Value::Integer(per_group as i64));
+        let mut stmt = self.conn.prepare(&page_sql)?;
+        let rows = stmt.query_map(params_from_iter(title_values.iter()), summary_from_row)?;
+        let mut title_hits = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        self.load_tags_for(&mut title_hits)?;
+
+        // ---- 正文组（相关度）----
+        let mut body_hits: Vec<BodyHit> = Vec::new();
+        let mut body_total = 0usize;
+        let fts_tokens: Vec<&String> = tokens.iter().filter(|t| t.chars().count() >= 3).collect();
+        if !fts_tokens.is_empty() {
+            let match_expr = fts_tokens
+                .iter()
+                .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            // 短词保持 P1 语义：每个词都必须出现在旧搜索列（元数据+正文）里。
+            let mut short_clauses: Vec<String> = Vec::new();
+            let mut short_values: Vec<Value> = Vec::new();
+            for token in tokens.iter().filter(|t| t.chars().count() < 3) {
+                short_clauses.push("i.search LIKE ? ESCAPE '\\'".to_string());
+                short_values.push(Value::Text(format!("%{}%", escape_like(token))));
+            }
+            let short_sql = if short_clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {}", short_clauses.join(" AND "))
+            };
+            let body_where = format!(
+                "items_fts_body MATCH ? AND {base}{short_sql} AND NOT ({meta_sql})"
+            );
+
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM items_fts_body
+                 JOIN items i ON i.id = items_fts_body.id
+                 WHERE {body_where}"
+            );
+            let mut count_values: Vec<Value> = vec![Value::Text(match_expr.clone())];
+            count_values.extend(short_values.iter().cloned());
+            count_values.extend(meta_values.iter().cloned());
+            let total: i64 =
+                self.conn
+                    .query_row(&count_sql, params_from_iter(count_values.iter()), |row| {
+                        row.get(0)
+                    })?;
+            body_total = total as usize;
+
+            let page_sql = format!(
+                "SELECT i.id, i.title,
+                        snippet(items_fts_body, 1, char(1), char(2), '…', 24),
+                        bm25(items_fts_body)
+                 FROM items_fts_body
+                 JOIN items i ON i.id = items_fts_body.id
+                 WHERE {body_where}
+                 ORDER BY bm25(items_fts_body), i.added_at DESC
+                 LIMIT ?"
+            );
+            let mut page_values = count_values;
+            page_values.push(Value::Integer(per_group as i64));
+            let mut stmt = self.conn.prepare(&page_sql)?;
+            let rows = stmt.query_map(params_from_iter(page_values.iter()), |row| {
+                Ok(BodyHit {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    snippet: row.get(2)?,
+                })
+            })?;
+            body_hits = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        }
+
+        Ok(SearchGroups {
+            title_hits,
+            title_total: title_total as usize,
+            body_hits,
+            body_total,
+        })
+    }
+
+    /// 正文副表后台回填一步：最多处理 `limit` 条；返回处理数，0 表示已完成并落盘标记。
+    ///
+    /// 进度即副表内容本身（`id NOT IN`），进程中断/重启后天然续跑；
+    /// 含回收站条目，恢复后无需补写。
+    pub(crate) fn backfill_body_step(&self, limit: usize) -> Result<usize> {
+        let limit = limit.max(1) as i64;
+        let done: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='body_backfill_done'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if done.as_deref() == Some("1") {
+            return Ok(0);
+        }
+        // 游标保证每批只顺序扫一段 items，不重复读整表；`body_rows` 探测让
+        // 回填期间新捕获（已自带正文行）的条目不重复写入。
+        let cursor: i64 = self
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='body_backfill_cursor'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let rows: Vec<(i64, String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT rowid, id, article_text FROM items
+                 WHERE rowid > ?1 AND article_text != ''
+                   AND NOT EXISTS (SELECT 1 FROM body_rows r WHERE r.item_id = items.id)
+                 ORDER BY rowid LIMIT ?2",
+            )?;
+            let mapped = stmt.query_map(params![cursor, limit], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        let mut next_cursor = cursor;
+        for (rowid, id, body) in &rows {
+            refresh_body_row(&tx, id, body)?;
+            next_cursor = next_cursor.max(*rowid);
+        }
+        let finished = (rows.len() as i64) < limit;
+        if finished {
+            // 走到表尾：把游标对齐到当前最大 rowid，并标记完成。
+            let max_rowid: i64 = tx
+                .query_row("SELECT COALESCE(MAX(rowid), 0) FROM items", [], |row| row.get(0))?;
+            next_cursor = next_cursor.max(max_rowid);
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_cursor', ?1)",
+            params![next_cursor.to_string()],
+        )?;
+        if finished {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_done', '1')",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        // 0 只表示「这次没有可处理的条目」，是调用方唯一的完成信号。
+        Ok(rows.len())
+    }
+
+    /// 给一页摘要补标签（面板/列表共用）。
+    fn load_tags_for(&self, items: &mut [ItemSummary]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<Value> = items
+            .iter()
+            .map(|item| Value::Text(item.id.clone()))
+            .collect();
+        let sql = format!(
+            "SELECT item_id, tag FROM item_tags WHERE item_id IN ({}) ORDER BY tag ASC",
+            placeholders(ids.len())
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let tag_rows = stmt.query_map(params_from_iter(ids.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+        for row in tag_rows {
+            let (id, tag) = row?;
+            tags.entry(id).or_default().push(tag);
+        }
+        for item in items.iter_mut() {
+            if let Some(tags) = tags.remove(&item.id) {
+                item.tags = tags;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 网格/面板摘要的统一取列顺序，与 `summary_from_row` 一一对应。
+const SUMMARY_COLUMNS: &str = "i.id, i.title, i.kind, i.ext, i.width, i.height, i.bytes, i.added_at,
+    i.favorite, i.palette, i.source_url, i.author, i.excerpt,
+    i.reading_min, i.read, i.highlight_count, i.has_cover, i.duration_ms,
+    i.site_icon, i.platform, i.video_file";
+
+fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
+    let palette: String = row.get(9)?;
+    Ok(ItemSummary {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        kind: ItemKind::from_json(row.get::<_, Option<String>>(2)?.as_deref()),
+        ext: row.get(3)?,
+        width: row.get(4)?,
+        height: row.get(5)?,
+        bytes: row.get::<_, i64>(6)? as u64,
+        added_at: row.get(7)?,
+        favorite: row.get::<_, i64>(8)? != 0,
+        tags: Vec::new(),
+        palette: palette
+            .split_whitespace()
+            .map(|color| color.to_string())
+            .collect(),
+        source_url: row.get(10)?,
+        author: row.get(11)?,
+        excerpt: row.get(12)?,
+        reading_min: row.get::<_, i64>(13)? as u32,
+        read: row.get::<_, i64>(14)? != 0,
+        highlight_count: row.get::<_, i64>(15)? as usize,
+        has_cover: row.get::<_, i64>(16)? != 0,
+        site_icon: row.get::<_, Option<String>>(18)?.map(PathBuf::from),
+        duration_ms: row.get::<_, i64>(17)?.max(0) as u64,
+        platform: row.get(19)?,
+        video_ready: row
+            .get::<_, Option<String>>(20)?
+            .map(|path| !path.trim().is_empty())
+            .unwrap_or(false),
+    })
 }
 
 fn insert_tag(conn: &Connection, id: &str, tag: &str) -> Result<()> {
@@ -944,6 +1208,40 @@ fn insert_fts(conn: &Connection, id: &str, search: &str) -> Result<()> {
     Ok(())
 }
 
+/// 正文副表里这条记录的 FTS rowid（没有则 None）。
+fn body_rowid(conn: &Connection, id: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT fts_rowid FROM body_rows WHERE item_id=?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// 重写一条正文副表行；空正文只清不插。
+///
+/// 走 `body_rows` 的 rowid 映射删除：FTS5 的 UNINDEXED 列没有索引，
+/// 按 id 删除会扫描整张内容表；按 rowid 删除是索引查找。
+fn refresh_body_row(conn: &Connection, id: &str, body: &str) -> Result<()> {
+    if let Some(rowid) = body_rowid(conn, id)? {
+        conn.execute("DELETE FROM items_fts_body WHERE rowid=?1", params![rowid])?;
+        conn.execute("DELETE FROM body_rows WHERE item_id=?1", params![id])?;
+    }
+    if !body.trim().is_empty() {
+        conn.execute(
+            "INSERT INTO items_fts_body(id, body) VALUES(?1, ?2)",
+            params![id, body],
+        )?;
+        let rowid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO body_rows(item_id, fts_rowid) VALUES(?1, ?2)",
+            params![id, rowid],
+        )?;
+    }
+    Ok(())
+}
+
 fn combined_search(item: &ItemJson, article_text: &str) -> String {
     let mut search = item.search_text();
     if !article_text.is_empty() {
@@ -967,7 +1265,15 @@ impl<'a> ItemInserter<'a> {
         Self { conn }
     }
 
-    fn insert(&mut self, item: &ItemJson, trashed: bool, article_text: &str) -> Result<()> {
+    /// `body` 为 `Some` 时同步重写正文副表的这一行（凭正文的更新/新捕获）；
+    /// 为 `None` 时不碰副表，缺失行由后台回填补齐。
+    fn insert(
+        &mut self,
+        item: &ItemJson,
+        trashed: bool,
+        article_text: &str,
+        body: Option<&str>,
+    ) -> Result<()> {
         let added_at = rfc3339_to_ms(&item.added_at)
             .ok_or_else(|| CoreError::Corrupt(format!("条目 {} 的 added_at 无效", item.id)))?;
         let deleted_at = match item.deleted_at.as_deref() {
@@ -1057,6 +1363,9 @@ impl<'a> ItemInserter<'a> {
         self.conn
             .execute("DELETE FROM items_fts WHERE id=?1", params![item.id])?;
         insert_fts(self.conn, &item.id, &search)?;
+        if let Some(body) = body {
+            refresh_body_row(self.conn, &item.id, body)?;
+        }
         Ok(())
     }
 }

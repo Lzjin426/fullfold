@@ -785,6 +785,24 @@ fn cmd_core(args: &[String]) {
         }));
     }
 
+    // 正文副表回填收尾：让后续 GUI 场景在完整索引上测，不把回填的 CPU/IO 混进滚动与内存。
+    let backfill_started = Instant::now();
+    let mut backfilled = 0usize;
+    loop {
+        let n = backend
+            .backfill_body_step(200)
+            .expect("正文副表回填失败");
+        if n == 0 {
+            break;
+        }
+        backfilled += n;
+        black_box(n);
+    }
+    let backfill_total_ms = backfill_started.elapsed().as_secs_f64() * 1000.0;
+    if backfilled > 0 {
+        println!("BODY_BACKFILL indexed={backfilled} total={backfill_total_ms:.1}ms");
+    }
+
     // 入库基准用独立临时库，避免影响主库计数与后续 GUI 场景。
     let ingest_dir = arg_value(args, "--ingest-dir")
         .map(PathBuf::from)
@@ -826,6 +844,10 @@ fn cmd_core(args: &[String]) {
             "warm_ms": warm_open_ms,
         },
         "queries": results,
+        "body_backfill": {
+            "indexed": backfilled,
+            "total_ms": backfill_total_ms,
+        },
         "ingest": ingest,
     });
     if let Some(path) = json_path {
@@ -867,15 +889,138 @@ fn cmd_warm_thumbs(args: &[String]) {
     }
 }
 
+fn cmd_body_backfill(args: &[String]) {
+    let root = PathBuf::from(args.get(1).expect("缺少库目录"));
+    let json_path = arg_value(args, "--json").map(PathBuf::from);
+    let reps = arg_usize(args, "--reps", 20);
+    let index_path = root.join(".fullfold").join("index.db");
+    let wal_path = root.join(".fullfold").join("index.db-wal");
+
+    // 模拟 P1 旧库：删掉正文副表、rowid 映射与回填标记，回填从零开始（不清则等同续跑到完成）。
+    if args.iter().any(|a| a == "--reset") {
+        let conn = rusqlite::Connection::open(&index_path).expect("打开索引失败");
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS items_fts_body;
+             DROP TABLE IF EXISTS body_rows;
+             DELETE FROM meta WHERE key IN ('body_backfill_done', 'body_backfill_cursor');",
+        )
+        .expect("重置正文副表失败");
+        drop(conn);
+    }
+    let file_bytes = |path: &Path| -> u64 { fs::metadata(path).map(|m| m.len()).unwrap_or(0) };
+    let index_before = file_bytes(&index_path);
+
+    let open_started = Instant::now();
+    let backend = Fullfold::open(&root).expect("打开库失败");
+    let open_ms = open_started.elapsed().as_secs_f64() * 1000.0;
+
+    let started = Instant::now();
+    let mut batches: Vec<f64> = Vec::new();
+    let mut indexed = 0usize;
+    let mut peak_wal = file_bytes(&wal_path);
+    loop {
+        let batch_started = Instant::now();
+        let n = backend.backfill_body_step(200).expect("回填失败");
+        if n == 0 {
+            break;
+        }
+        indexed += n;
+        batches.push(batch_started.elapsed().as_secs_f64() * 1000.0);
+        peak_wal = peak_wal.max(file_bytes(&wal_path));
+        black_box(n);
+    }
+    let backfill_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let mut sorted = batches.clone();
+    let (batch_p50, batch_p95, batch_max, batch_avg) = if sorted.is_empty() {
+        (0.0, 0.0, 0.0, 0.0)
+    } else {
+        stats(&mut sorted)
+    };
+    // 收尾 checkpoint 后再量体积，避免把 WAL 页重复计入。
+    drop(backend);
+    let index_after = file_bytes(&index_path);
+    let wal_after = file_bytes(&wal_path);
+
+    // 面板同款分组查询延迟：一个高频正文词（合成库里每篇都有）+ 一个低频词。
+    let backend = Fullfold::open(&root).expect("重新打开库失败");
+    let mut group_probes = Vec::new();
+    for (name, text) in [
+        ("body_hot", "用于性能基准"),
+        ("body_mid", "段落 3-1"),
+        ("miss", "珊瑚礁与海流"),
+        ("title", "网页剪藏样本"),
+    ] {
+        for _ in 0..2 {
+            black_box(
+                backend
+                    .search_groups(text, None, 24)
+                    .expect("分组查询预热失败"),
+            );
+        }
+        let mut samples = Vec::with_capacity(reps);
+        let mut body_total = 0;
+        let mut title_total = 0;
+        for _ in 0..reps {
+            let started = Instant::now();
+            let groups = backend
+                .search_groups(text, None, 24)
+                .expect("分组查询失败");
+            samples.push(started.elapsed().as_secs_f64() * 1000.0);
+            body_total = groups.body_total;
+            title_total = groups.title_total;
+            black_box(&groups);
+        }
+        let (p50, p95, max, avg) = stats(&mut samples);
+        println!(
+            "SEARCH_GROUPS {name:<10} p50={p50:6.2}ms p95={p95:6.2}ms max={max:6.2}ms title_total={title_total} body_total={body_total}"
+        );
+        group_probes.push(serde_json::json!({
+            "name": name,
+            "text": text,
+            "p50_ms": p50,
+            "p95_ms": p95,
+            "max_ms": max,
+            "avg_ms": avg,
+            "title_total": title_total,
+            "body_total": body_total,
+        }));
+    }
+    drop(backend);
+
+    println!(
+        "BODY_BACKFILL indexed={indexed} batches={} total={backfill_ms:.1}ms batch_p50={batch_p50:.1}ms batch_p95={batch_p95:.1}ms batch_max={batch_max:.1}ms index_before={index_before} index_after={index_after} peak_wal={peak_wal} wal_after={wal_after} open_ms={open_ms:.1}",
+        batches.len()
+    );
+    let out = serde_json::json!({
+        "indexed": indexed,
+        "batches": batches.len(),
+        "total_ms": backfill_ms,
+        "batch_p50_ms": batch_p50,
+        "batch_p95_ms": batch_p95,
+        "batch_max_ms": batch_max,
+        "batch_avg_ms": batch_avg,
+        "open_ms": open_ms,
+        "index_bytes_before": index_before,
+        "index_bytes_after": index_after,
+        "peak_wal_bytes": peak_wal,
+        "wal_bytes_after": wal_after,
+        "search_groups": group_probes,
+    });
+    if let Some(path) = json_path {
+        fs::write(path, serde_json::to_string_pretty(&out).unwrap()).expect("写 JSON 失败");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("gen") => cmd_gen(&args),
         Some("core") => cmd_core(&args),
         Some("warm-thumbs") => cmd_warm_thumbs(&args),
+        Some("body-backfill") => cmd_body_backfill(&args),
         _ => {
             eprintln!(
-                "用法：perf_bench <gen|core|warm-thumbs> <库目录> [--items N] [--reps N] [--ingest-images N] [--json out.json]"
+                "用法：perf_bench <gen|core|warm-thumbs|body-backfill> <库目录> [--items N] [--reps N] [--ingest-images N] [--reset] [--json out.json]"
             );
             std::process::exit(2);
         }

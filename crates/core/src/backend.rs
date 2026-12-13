@@ -15,7 +15,7 @@ use crate::api::{
     Counts, Exif, Filter, Folder, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietDoc, QuietExport,
     QuietLinkedItem, QuietMarkdownExport, QuietPendingComment, QuietVersion, Result, ScopeFilter,
-    Sort, TagCount, normalize_folder_color,
+    SearchGroups, Sort, TagCount, normalize_folder_color,
 };
 use crate::article;
 use crate::capture;
@@ -278,6 +278,33 @@ impl Backend for Fullfold {
             }
         }
         Ok(page)
+    }
+
+    fn search_groups(
+        &self,
+        text: &str,
+        scope: Option<ScopeFilter>,
+        per_group: usize,
+    ) -> Result<SearchGroups> {
+        let mut groups = self.db()?.search_groups(text, scope, per_group)?;
+        for item in &mut groups.title_hits {
+            if let Some(relative) = item.site_icon.take() {
+                let canonical = item_dir(&self.root, item.added_at, &item.id).join(&relative);
+                let trashed = self.meta_dir.join("trash").join(&item.id).join(&relative);
+                item.site_icon = if canonical.is_file() {
+                    Some(canonical)
+                } else if trashed.is_file() {
+                    Some(trashed)
+                } else {
+                    None
+                };
+            }
+        }
+        Ok(groups)
+    }
+
+    fn backfill_body_step(&self, limit: usize) -> Result<usize> {
+        self.db()?.backfill_body_step(limit)
     }
 
     fn item(&self, id: &ItemId) -> Result<Item> {

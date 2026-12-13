@@ -517,6 +517,30 @@ pub struct Page {
     pub total: usize,
 }
 
+/// 全局搜索面板的一条正文命中。
+#[derive(Debug, Clone)]
+pub struct BodyHit {
+    /// 条目 ID。
+    pub id: ItemId,
+    /// 标题。
+    pub title: String,
+    /// 正文摘要片段；命中的词用 `\u{1}` 与 `\u{2}` 包裹，供界面高亮。
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Default)]
+/// 全局搜索面板的分组结果。
+pub struct SearchGroups {
+    /// 标题与元数据命中的条目，按时间倒序。
+    pub title_hits: Vec<ItemSummary>,
+    /// 标题命中总数，可能大于返回条数。
+    pub title_total: usize,
+    /// 仅在正文命中的条目，按相关度排序；正文索引未就绪时为空。
+    pub body_hits: Vec<BodyHit>,
+    /// 正文命中总数，可能大于返回条数。
+    pub body_total: usize,
+}
+
 /// 导入来源。
 pub enum ImportSource {
     /// 本机文件或文件夹；文件夹递归导入。
@@ -747,6 +771,42 @@ pub trait Backend {
 
     /// 分页查询。
     fn query(&self, filter: &Filter, sort: Sort, offset: usize, limit: usize) -> Result<Page>;
+
+    /// 全局搜索面板：标题/元数据命中与正文命中两组。
+    ///
+    /// 只使用 `text` 与 `scope`；`per_group` 限制每组返回条数，
+    /// 总数由 `title_total` / `body_total` 单独给出。
+    /// 默认实现退回普通查询（正文组为空），供不支持正文索引的后端使用。
+    fn search_groups(
+        &self,
+        text: &str,
+        scope: Option<ScopeFilter>,
+        per_group: usize,
+    ) -> Result<SearchGroups> {
+        let page = self.query(
+            &Filter {
+                text: text.to_string(),
+                scope,
+                ..Filter::default()
+            },
+            Sort::AddedDesc,
+            0,
+            per_group,
+        )?;
+        Ok(SearchGroups {
+            title_hits: page.items,
+            title_total: page.total,
+            body_hits: Vec::new(),
+            body_total: 0,
+        })
+    }
+
+    /// 正文索引后台回填：最多处理 `limit` 条，返回实际处理数；0 表示已回填完成。
+    /// 未实现正文索引的后端恒返回 0。
+    fn backfill_body_step(&self, limit: usize) -> Result<usize> {
+        let _ = limit;
+        Ok(0)
+    }
     /// 读取单条完整信息。
     fn item(&self, id: &ItemId) -> Result<Item>;
     /// 读取 EXIF；读不到返回空字段。
