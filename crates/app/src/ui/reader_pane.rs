@@ -4425,6 +4425,7 @@ impl AppView {
                     .absolute()
                     .inset_0()
                     .size_full()
+                    .rounded(px(crate::palette::inner_border_radius(12.0, 1.0)))
                     .object_fit(ObjectFit::Cover),
             );
         } else {
