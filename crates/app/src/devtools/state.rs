@@ -11,6 +11,7 @@ fn context_menu_name(menu: &ContextMenu) -> &'static str {
         ContextMenuKind::FolderAdd => "folder-add",
         ContextMenuKind::QuietRepo { .. } => "quiet-repo",
         ContextMenuKind::QuietImage { .. } => "quiet-image",
+        ContextMenuKind::QuietBatch { .. } => "quiet-batch",
     }
 }
 
@@ -37,6 +38,10 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
     let mut value = match &app.quiet.phase {
         QuietGalleryPhase::Hidden => serde_json::json!({"phase": "hidden"}),
         QuietGalleryPhase::Loading => serde_json::json!({"phase": "loading"}),
+        QuietGalleryPhase::Paused => serde_json::json!({
+            "phase": "paused",
+            "loaded_repo": app.quiet.loaded_repo,
+        }),
         QuietGalleryPhase::Error(message) => serde_json::json!({
             "phase": "error",
             "error": message,

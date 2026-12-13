@@ -409,8 +409,9 @@ pub(in crate::bg) fn quiet_restore_version(
     let bin = quiet_cli::find_quiet_bin().ok_or_else(|| "未找到 Quiet 连接组件".to_string())?;
     let (library, path) = quiet_doc_cli_args(&doc);
     let rev = quiet_cli::restore_markdown(&bin, library.as_deref(), &path, &body)?;
+    // 恢复正文只更新 rev，不能丢掉尚未推送成功的批注队列。
     backend
-        .quiet_note_result(id, &[], Vec::new(), Some(rev.clone()))
+        .quiet_note_result(id, &[], doc.pending, Some(rev.clone()))
         .map_err(|e| e.to_string())?;
     Ok(rev)
 }

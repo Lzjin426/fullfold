@@ -42,19 +42,20 @@ impl AppView {
                     self.quiet.pending = false;
                     self.quiet.scan_progress = None;
                     self.quiet.scan_cancel = None;
-                    // 取消不落错误态：已有结果保留；从未成功过就回到隐藏态。
-                    if !matches!(
-                        self.quiet.phase,
-                        ui::quiet_gallery_view::QuietGalleryPhase::Ready(_)
-                    ) {
-                        self.quiet.phase = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
-                        // 离开视图触发的取消：用户很可能马上回来，回到视图后自动重扫，
-                        // 不停在「没有可用的 Quiet 仓库」等手动刷新。
-                        if auto && self.quiet_gallery_active() {
-                            if let crate::NavSel::QuietRepo(id) = &self.navigation.nav {
-                                let id = id.clone();
-                                self.request_quiet_repo_scan(&id);
-                            }
+                    // 取消不落错误态：已有结果与手动暂停保留；其余才回隐藏态。
+                    self.quiet.phase.settle_after_cancel();
+                    // 离开视图触发的取消：用户很可能马上回来，回到视图后自动重扫，
+                    // 但手动「暂停扫描」不能自动重扫，必须停在「已暂停」。
+                    if auto
+                        && self.quiet_gallery_active()
+                        && !matches!(
+                            self.quiet.phase,
+                            ui::quiet_gallery_view::QuietGalleryPhase::Paused
+                        )
+                    {
+                        if let crate::NavSel::QuietRepo(id) = &self.navigation.nav {
+                            let id = id.clone();
+                            self.request_quiet_repo_scan(&id);
                         }
                     }
                     cx.notify();

@@ -363,3 +363,15 @@ fn quiet_hippo_tilts_at_rest_and_faces_front_on_hover_or_selection() {
         crate::motion::quiet_hippo_angle(1.0).to_bits()
     );
 }
+
+#[::core::prelude::v1::test]
+fn paused_scan_stays_paused_after_canceled_message() {
+    // 手动「暂停扫描」先落 Paused；后台随后回 QuietGalleryCanceled 时不能误落空态。
+    let mut phase = QuietGalleryPhase::Paused;
+    phase.settle_after_cancel();
+    assert!(matches!(phase, QuietGalleryPhase::Paused));
+
+    let mut loading = QuietGalleryPhase::Loading;
+    loading.settle_after_cancel();
+    assert!(matches!(loading, QuietGalleryPhase::Hidden));
+}

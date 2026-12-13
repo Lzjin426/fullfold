@@ -145,6 +145,10 @@ impl AppView {
                                 if this.quiet_gallery_active() {
                                     this.quiet.epoch += 1;
                                 }
+                                #[cfg(feature = "devtools")]
+                                {
+                                    this.dev_dirty = true;
+                                }
                                 cx.notify();
                             }
                         })),
@@ -190,6 +194,10 @@ impl AppView {
                                 this.adjust_tile_scale(28.0);
                                 if this.quiet_gallery_active() {
                                     this.quiet.epoch += 1;
+                                }
+                                #[cfg(feature = "devtools")]
+                                {
+                                    this.dev_dirty = true;
                                 }
                                 cx.notify();
                             }

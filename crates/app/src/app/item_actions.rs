@@ -263,6 +263,10 @@ impl AppView {
                 // Quiet 的瀑布流行高按密度即时重排，必须推进世代才会重算排版。
                 self.quiet.epoch += 1;
             }
+            #[cfg(feature = "devtools")]
+            {
+                self.dev_dirty = true;
+            }
             self.save_preferences();
         }
     }

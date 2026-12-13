@@ -146,6 +146,13 @@ pub(crate) enum QuietGalleryPhase {
 }
 
 impl QuietGalleryPhase {
+    /// 取消扫描后收敛阶段：已有结果与「已暂停」必须保留，其余才回隐藏态。
+    pub(crate) fn settle_after_cancel(&mut self) {
+        if !matches!(self, QuietGalleryPhase::Ready(_) | QuietGalleryPhase::Paused) {
+            *self = QuietGalleryPhase::Hidden;
+        }
+    }
+
     pub(crate) fn total(&self) -> Option<usize> {
         match self {
             QuietGalleryPhase::Ready(g) => Some(g.total_images),
