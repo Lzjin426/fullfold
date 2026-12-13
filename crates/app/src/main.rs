@@ -1221,6 +1221,12 @@ pub(crate) struct AppView {
     pub quiet_motion_hold: crate::motion::QuietMotionHold,
     /// 阅读器「纯净阅读 | 网页快照」分段共享滑块相位：0 = 纯净，1 = 快照。
     pub reader_seg_slide: SegSlide,
+    /// 设置弹窗四处分段共享滑块相位（段单位：idx/(N-1)）：
+    /// 主题外观（3 段）、默认打开空间（2 段）、行距（3 段）、版心宽度（3 段）。
+    pub settings_theme_slide: SegSlide,
+    pub settings_space_slide: SegSlide,
+    pub settings_lh_slide: SegSlide,
+    pub settings_rw_slide: SegSlide,
     /// 017 防闪烁加载状态机（300ms 延时 / 500ms 最短展示）。
     pub loading: DelayedLoading,
     /// 014 卡片离场状态机（最多 3 张标准动画，超出快速淡出）。
@@ -1509,6 +1515,13 @@ impl AppView {
         #[cfg(not(feature = "devtools"))]
         let demo_update: Option<update::State> = None;
         let demo_update_active = demo_update.is_some();
+        // 设置弹窗四处分段滑块的初始相位与当前偏好一致（不播动画）。
+        let (seg_theme, seg_space, seg_lh, seg_rw) = ui::settings_modal::settings_seg_phases(
+            theme_pref,
+            space,
+            settings.reader_line_height,
+            &settings.reader_width,
+        );
         let mut app = Self {
             palette,
             theme_pref,
@@ -1611,6 +1624,10 @@ impl AppView {
             quiet_enter: None,
             quiet_motion_hold: crate::motion::QuietMotionHold::default(),
             reader_seg_slide: SegSlide::new(0.0),
+            settings_theme_slide: SegSlide::new(seg_theme),
+            settings_space_slide: SegSlide::new(seg_space),
+            settings_lh_slide: SegSlide::new(seg_lh),
+            settings_rw_slide: SegSlide::new(seg_rw),
             loading: DelayedLoading::new(),
             card_exit: CardExitTracker::new(),
             deferred_query: None,
@@ -2022,9 +2039,16 @@ impl AppView {
         let slide_target = if next == AppSpace::Clips { 0.0 } else { 1.0 };
         if cx.reduce_motion() {
             self.space_slide.jump(slide_target);
+            self.settings_space_slide.jump(slide_target);
         } else {
             self.space_slide
                 .retarget(slide_target, SEG_SLIDE_MS, Curve::EaseOut, Instant::now());
+            self.settings_space_slide
+                .set(slide_target, false, Instant::now());
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
         }
         // 切空间立刻释放网页快照 WebView，不等待空闲计时。
         self.snapshot_webview.destroy();
@@ -5700,6 +5724,18 @@ impl AppView {
         apply_theme(self.theme_pref, cx);
         self.palette = resolve_palette(self.theme_pref, cx);
         self.sync_clip_highlights(cx);
+        // 设置里「主题外观」滑块与偏好同源：从当前相位接力；减少动态效果时直接落位。
+        let theme_target = match self.theme_pref {
+            ThemePref::Light => 0.0,
+            ThemePref::Dark => 0.5,
+            ThemePref::System => 1.0,
+        };
+        self.settings_theme_slide
+            .set(theme_target, cx.reduce_motion(), Instant::now());
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
         self.save_preferences();
         cx.notify();
     }
@@ -6702,6 +6738,13 @@ impl AppView {
             active = true;
         }
         if !self.reader_seg_slide.done(now) {
+            active = true;
+        }
+        if !self.settings_theme_slide.done(now)
+            || !self.settings_space_slide.done(now)
+            || !self.settings_lh_slide.done(now)
+            || !self.settings_rw_slide.done(now)
+        {
             active = true;
         }
         if self.popup.is_some() {

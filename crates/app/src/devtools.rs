@@ -68,6 +68,11 @@ pub(crate) struct RectSlots {
     pub reader_pane: RectSlot,
     /// 阅读器「纯净 / 快照」分段槽（含内边距）；共享滑块逐帧取证用。
     pub reader_seg: RectSlot,
+    /// 设置弹窗四处分段槽（主题/默认空间/行距/版心宽度）；共享滑块取证用。
+    pub settings_theme_seg: RectSlot,
+    pub settings_space_seg: RectSlot,
+    pub settings_lh_seg: RectSlot,
+    pub settings_rw_seg: RectSlot,
     /// 信息栏内的封面预览块；文章无封面时不渲染，槽位保持 None。
     pub inspector_preview: RectSlot,
     /// 图库专属色板区块；剪藏文章不渲染，槽位保持 None。
@@ -1110,6 +1115,9 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "version": env!("CARGO_PKG_VERSION"),
         "space": app.space.as_str(),
         "theme": app.theme_pref.as_str(),
+        "settings_tab": app.settings_tab.map(settings_tab_name),
+        "reader_line_height": app.settings.reader_line_height,
+        "reader_width": app.settings.reader_width,
         "total": app.total,
         "nav": nav_name(&app.nav),
         "opened": opened,
@@ -1290,6 +1298,10 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             "reader_header": rect_json(&rects.reader_header),
             "reader_pane": rect_json(&rects.reader_pane),
             "reader_seg": rect_json(&rects.reader_seg),
+            "settings_theme_seg": rect_json(&rects.settings_theme_seg),
+            "settings_space_seg": rect_json(&rects.settings_space_seg),
+            "settings_lh_seg": rect_json(&rects.settings_lh_seg),
+            "settings_rw_seg": rect_json(&rects.settings_rw_seg),
             "inspector_preview": rect_json(&rects.inspector_preview),
             "inspector_palette": rect_json(&rects.inspector_palette),
 

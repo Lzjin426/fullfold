@@ -63,6 +63,36 @@ const SETTINGS_TABS: [SettingsTab; 4] = [
     SettingsTab::Connections,
 ];
 
+/// 设置弹窗四处分段共享滑块的相位（段单位 `idx/(N-1)`，0..=1）：
+/// 主题 浅色/深色/跟随系统 → 0/0.5/1；默认空间 剪藏/图像 → 0/1；
+/// 行距/版心按三段取值换算（行距取最近档）。构造与打开设置时据此无动画落位。
+pub(crate) fn settings_seg_phases(
+    theme: ThemePref,
+    space: AppSpace,
+    line_height: u32,
+    reader_width: &str,
+) -> (f32, f32, f32, f32) {
+    let theme = match theme {
+        ThemePref::Light => 0.0,
+        ThemePref::Dark => 0.5,
+        ThemePref::System => 1.0,
+    };
+    let space = if space == AppSpace::Clips { 0.0 } else { 1.0 };
+    let lh_val = line_height.clamp(145, 215) as i32;
+    let lh_ix = [155i32, 175, 195]
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, v)| (lh_val - **v).abs())
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let rw_ix = match reader_width {
+        "narrow" => 0,
+        "wide" => 2,
+        _ => 1,
+    };
+    (theme, space, lh_ix as f32 / 2.0, rw_ix as f32 / 2.0)
+}
+
 fn reveal_in_file_manager(path: &Path) {
     #[cfg(target_os = "macos")]
     {
@@ -196,9 +226,31 @@ fn reserved_target_card(
 }
 
 impl AppView {
+    /// 打开设置弹窗时把四处分段滑块无动画对齐到当前偏好（跨界面改动也能跟上）。
+    pub(crate) fn sync_settings_seg_slides(&mut self) {
+        let (theme, space, lh, rw) = settings_seg_phases(
+            self.theme_pref,
+            self.space,
+            self.settings.reader_line_height,
+            &self.settings.reader_width,
+        );
+        self.settings_theme_slide.jump(theme);
+        self.settings_space_slide.jump(space);
+        self.settings_lh_slide.jump(lh);
+        self.settings_rw_slide.jump(rw);
+    }
+
     pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.context_menu = None;
         self.popup = None;
+        if self.settings_tab.is_none() {
+            // 只从关闭态打开时复位：弹窗内切页签不打断正在进行的滑块动画。
+            self.sync_settings_seg_slides();
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
         let entering_ext = tab == SettingsTab::Extension && self.settings_tab != Some(SettingsTab::Extension);
         if tab == SettingsTab::Connections && self.settings_tab != Some(SettingsTab::Connections) {
             // 每次切入连接页只探测一次 CLI，不在渲染循环里扫 PATH。
@@ -961,48 +1013,70 @@ impl AppView {
         let sb_w = self.sidebar_w.round() as i32;
         let feed_w = self.clip_feed_w.round() as i32;
 
-        // 1. 主题模式
+        // 1. 主题模式（共享滑块，accent 实底，等宽三段）
+        let theme_slide = self.settings_theme_slide.value(Instant::now());
         let mut theme_seg = h_flex()
+            .relative()
             .p(px(2.))
             .rounded(px(10.))
             .bg(p.raised)
             .border_1()
             .border_color(p.divider)
             .gap(px(3.));
-
-        for (label, pref, id) in [
+        #[cfg(feature = "devtools")]
+        {
+            theme_seg = theme_seg.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.settings_theme_seg.clone(),
+            ));
+        }
+        for (ix, (label, pref, id)) in [
             ("浅色", ThemePref::Light, "set:theme:light"),
             ("深色", ThemePref::Dark, "set:theme:dark"),
             ("跟随系统", ThemePref::System, "set:theme:system"),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let active = current_theme == pref;
-            theme_seg = theme_seg.child(
-                div()
-                    .id(id)
-                    .px(px(12.))
-                    .h(px(26.))
-                    .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
-                    .bg(if active { p.accent } else { transparent() })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .font_weight(if active {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(if active {
-                        hsla(0., 0., 1., 1.)
-                    } else {
-                        p.text_secondary
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_theme_pref(pref, cx);
-                    })),
-            );
+            // 等宽分段：段宽取最长标签（跟随系统 4 字 48 + 两侧 12 内边距）。
+            // flex_1 在内容宽槽里不会均分（basis 0 只分配剩余空间），必须显式定宽。
+            let mut tab = div()
+                .id(id)
+                .relative()
+                .w(px(72.))
+                .h(px(26.))
+                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(seg_label_tint(
+                    hsla(0., 0., 1., 1.),
+                    p.text_secondary,
+                    ix,
+                    theme_slide,
+                    3,
+                ));
+            if ix == 0 {
+                tab = tab.child(seg_slide_thumb_styled(
+                    &p,
+                    SegThumbStyle::Accent,
+                    theme_slide,
+                    3,
+                    3.0,
+                    10.0,
+                ));
+            }
+            tab = tab.child(label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_theme_pref(pref, cx);
+            }));
+            theme_seg = theme_seg.child(tab);
         }
 
         let theme_card = v_flex()
@@ -1093,45 +1167,69 @@ impl AppView {
                             ),
                     )
                     .child({
+                        // 共享滑块（accent 实底，等宽两段）：与侧栏空间切换同源。
+                        let space_slide = self.settings_space_slide.value(Instant::now());
                         let mut seg = h_flex()
+                            .relative()
                             .p(px(2.))
                             .rounded(px(10.))
                             .bg(p.raised)
                             .border_1()
                             .border_color(p.divider)
                             .gap(px(3.));
-                        for (label, sp, id) in [
+                        #[cfg(feature = "devtools")]
+                        {
+                            seg = seg.child(crate::devtools::rect_probe(
+                                self.devtools_hub.rects.settings_space_seg.clone(),
+                            ));
+                        }
+                        for (ix, (label, sp, id)) in [
                             ("剪藏", AppSpace::Clips, "set:space:clips"),
                             ("图像", AppSpace::Gallery, "set:space:gallery"),
-                        ] {
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
                             let active = current_space == sp;
-                            seg = seg.child(
-                                div()
-                                    .id(id)
-                                    .px(px(14.))
-                                    .h(px(26.))
-                                    .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
-                                    .bg(if active { p.accent } else { transparent() })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .text_size(px(12.))
-                                    .font_weight(if active {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if active {
-                                        hsla(0., 0., 1., 1.)
-                                    } else {
-                                        p.text_secondary
-                                    })
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                                        this.set_space(sp, w, cx);
-                                    })),
-                            );
+                            let mut tab = div()
+                                .id(id)
+                                .relative()
+                                .w(px(52.))
+                                .h(px(26.))
+                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(seg_label_tint(
+                                    hsla(0., 0., 1., 1.),
+                                    p.text_secondary,
+                                    ix,
+                                    space_slide,
+                                    2,
+                                ));
+                            if ix == 0 {
+                                tab = tab.child(seg_slide_thumb_styled(
+                                    &p,
+                                    SegThumbStyle::Accent,
+                                    space_slide,
+                                    2,
+                                    3.0,
+                                    10.0,
+                                ));
+                            }
+                            tab = tab.child(label).on_click(cx.listener(
+                                move |this, _: &ClickEvent, w, cx| {
+                                    this.set_space(sp, w, cx);
+                                },
+                            ));
+                            seg = seg.child(tab);
                         }
                         let _ = window;
                         seg
@@ -1815,47 +1913,81 @@ impl AppView {
                             ),
                     )
                     .child({
+                        // 共享滑块（accent 实底，等宽三段）。
+                        let lh_slide = self.settings_lh_slide.value(Instant::now());
                         let mut seg = h_flex()
+                            .relative()
                             .p(px(2.))
                             .rounded(px(10.))
                             .bg(p.raised)
                             .border_1()
                             .border_color(p.divider)
                             .gap(px(3.));
-                        for (label, val, id) in [
+                        #[cfg(feature = "devtools")]
+                        {
+                            seg = seg.child(crate::devtools::rect_probe(
+                                self.devtools_hub.rects.settings_lh_seg.clone(),
+                            ));
+                        }
+                        for (ix, (label, val, id)) in [
                             ("紧凑", 155u32, "set:rd:lh-155"),
                             ("舒适", 175u32, "set:rd:lh-175"),
                             ("宽松", 195u32, "set:rd:lh-195"),
-                        ] {
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
                             let active = (lh as i32 - val as i32).abs() <= 10;
-                            seg = seg.child(
-                                div()
-                                    .id(id)
-                                    .px(px(12.))
-                                    .h(px(26.))
-                                    .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
-                                    .bg(if active { p.accent } else { transparent() })
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(12.))
-                                    .font_weight(if active {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if active {
-                                        hsla(0., 0., 1., 1.)
-                                    } else {
-                                        p.text_secondary
-                                    })
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.settings.reader_line_height = val;
-                                        this.save_preferences();
-                                        cx.notify();
-                                    })),
-                            );
+                            let mut tab = div()
+                                .id(id)
+                                .relative()
+                                .w(px(48.))
+                                .h(px(26.))
+                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(seg_label_tint(
+                                    hsla(0., 0., 1., 1.),
+                                    p.text_secondary,
+                                    ix,
+                                    lh_slide,
+                                    3,
+                                ));
+                            if ix == 0 {
+                                tab = tab.child(seg_slide_thumb_styled(
+                                    &p,
+                                    SegThumbStyle::Accent,
+                                    lh_slide,
+                                    3,
+                                    3.0,
+                                    10.0,
+                                ));
+                            }
+                            tab = tab.child(label).on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.settings.reader_line_height = val;
+                                    this.settings_lh_slide.set(
+                                        ix as f32 / 2.0,
+                                        cx.reduce_motion(),
+                                        Instant::now(),
+                                    );
+                                    this.save_preferences();
+                                    #[cfg(feature = "devtools")]
+                                    {
+                                        this.dev_dirty = true;
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                            seg = seg.child(tab);
                         }
                         seg
                     }),
@@ -1884,47 +2016,81 @@ impl AppView {
                             ),
                     )
                     .child({
+                        // 共享滑块（accent 实底，等宽三段）。
+                        let rw_slide = self.settings_rw_slide.value(Instant::now());
                         let mut seg = h_flex()
+                            .relative()
                             .p(px(2.))
                             .rounded(px(10.))
                             .bg(p.raised)
                             .border_1()
                             .border_color(p.divider)
                             .gap(px(3.));
-                        for (label, val, id) in [
+                        #[cfg(feature = "devtools")]
+                        {
+                            seg = seg.child(crate::devtools::rect_probe(
+                                self.devtools_hub.rects.settings_rw_seg.clone(),
+                            ));
+                        }
+                        for (ix, (label, val, id)) in [
                             ("窄", "narrow", "set:rd:w-narrow"),
                             ("适中", "medium", "set:rd:w-medium"),
                             ("宽", "wide", "set:rd:w-wide"),
-                        ] {
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
                             let active = rw == val;
-                            seg = seg.child(
-                                div()
-                                    .id(id)
-                                    .px(px(12.))
-                                    .h(px(26.))
-                                    .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
-                                    .bg(if active { p.accent } else { transparent() })
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(12.))
-                                    .font_weight(if active {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if active {
-                                        hsla(0., 0., 1., 1.)
-                                    } else {
-                                        p.text_secondary
-                                    })
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.settings.reader_width = val.to_string();
-                                        this.save_preferences();
-                                        cx.notify();
-                                    })),
-                            );
+                            let mut tab = div()
+                                .id(id)
+                                .relative()
+                                .w(px(48.))
+                                .h(px(26.))
+                                .rounded(px(crate::palette::concentric_radius(10.0, 2.0)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(seg_label_tint(
+                                    hsla(0., 0., 1., 1.),
+                                    p.text_secondary,
+                                    ix,
+                                    rw_slide,
+                                    3,
+                                ));
+                            if ix == 0 {
+                                tab = tab.child(seg_slide_thumb_styled(
+                                    &p,
+                                    SegThumbStyle::Accent,
+                                    rw_slide,
+                                    3,
+                                    3.0,
+                                    10.0,
+                                ));
+                            }
+                            tab = tab.child(label).on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.settings.reader_width = val.to_string();
+                                    this.settings_rw_slide.set(
+                                        ix as f32 / 2.0,
+                                        cx.reduce_motion(),
+                                        Instant::now(),
+                                    );
+                                    this.save_preferences();
+                                    #[cfg(feature = "devtools")]
+                                    {
+                                        this.dev_dirty = true;
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                            seg = seg.child(tab);
                         }
                         seg
                     }),
@@ -2473,5 +2639,40 @@ impl AppView {
             .child(lib_card)
             .child(section_label("AI 与命令行", &p))
             .child(cli_card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_seg_phases;
+    use crate::{AppSpace, ThemePref};
+
+    #[test]
+    fn settings_seg_phases_map_preferences() {
+        assert_eq!(
+            settings_seg_phases(ThemePref::Light, AppSpace::Clips, 155, "narrow"),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            settings_seg_phases(ThemePref::Dark, AppSpace::Gallery, 175, "medium"),
+            (0.5, 1.0, 0.5, 0.5)
+        );
+        assert_eq!(
+            settings_seg_phases(ThemePref::System, AppSpace::Clips, 195, "wide"),
+            (1.0, 0.0, 1.0, 1.0)
+        );
+        // 自定义行距取最近档（160→紧凑、190→宽松）；未知宽度按「适中」。
+        assert_eq!(
+            settings_seg_phases(ThemePref::Light, AppSpace::Clips, 160, "x").2,
+            0.0
+        );
+        assert_eq!(
+            settings_seg_phases(ThemePref::Light, AppSpace::Clips, 190, "x").2,
+            1.0
+        );
+        assert_eq!(
+            settings_seg_phases(ThemePref::Light, AppSpace::Clips, 175, "").3,
+            0.5
+        );
     }
 }

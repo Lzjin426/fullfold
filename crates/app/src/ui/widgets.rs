@@ -256,6 +256,45 @@ pub(crate) fn seg_thumb_offset(slide: f32, segments: usize, gap_px: f32) -> (f32
     (k, gap_px * k)
 }
 
+/// 共享滑块的材质形态。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SegThumbStyle {
+    /// 瓷片（侧栏空间切换、阅读器模式切换）：seg_thumb 底 + 细描边 + 投影。
+    Tile,
+    /// accent 实底（设置弹窗分段）：纯 accent 填充，白字压上。
+    Accent,
+}
+
+/// 分段槽共享滑块（材质 + 百分比定位）。调用方把它作为**第一个分段**的子层：
+/// 其父分段必须是等宽 `flex_1` 且 `relative`，滑块才按百分比精确覆盖当前选中段；
+/// 也必须先于标签挂载（绘制顺序=树序，排在文字后会把标签盖成水洗色）。
+pub(crate) fn seg_slide_thumb_styled(
+    p: &Palette,
+    style: SegThumbStyle,
+    slide: f32,
+    segments: usize,
+    gap_px: f32,
+    outer_radius: f32,
+) -> Div {
+    let (left, ml) = seg_thumb_offset(slide, segments, gap_px);
+    let base = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(relative(left))
+        .ml(px(ml))
+        .w_full()
+        .rounded(px(crate::palette::concentric_radius(outer_radius, 2.0)));
+    match style {
+        SegThumbStyle::Tile => base
+            .bg(crate::palette::seg_thumb(p))
+            .border_1()
+            .border_color(crate::palette::seg_thumb_border(p))
+            .shadow(seg_thumb_shadow(p.is_dark)),
+        SegThumbStyle::Accent => base.bg(p.accent),
+    }
+}
+
 /// 分段槽共享滑块（瓷片材质 + 百分比定位）。调用方把它作为**第一个分段**的子层：
 /// 其父分段必须是等宽 `flex_1` 且 `relative`，滑块才按百分比精确覆盖当前选中段。
 pub(crate) fn seg_slide_thumb(
@@ -265,19 +304,28 @@ pub(crate) fn seg_slide_thumb(
     gap_px: f32,
     outer_radius: f32,
 ) -> Div {
-    let (left, ml) = seg_thumb_offset(slide, segments, gap_px);
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left(relative(left))
-        .ml(px(ml))
-        .w_full()
-        .rounded(px(crate::palette::concentric_radius(outer_radius, 2.0)))
-        .bg(crate::palette::seg_thumb(p))
-        .border_1()
-        .border_color(crate::palette::seg_thumb_border(p))
-        .shadow(seg_thumb_shadow(p.is_dark))
+    seg_slide_thumb_styled(
+        p,
+        SegThumbStyle::Tile,
+        slide,
+        segments,
+        gap_px,
+        outer_radius,
+    )
+}
+
+/// 分段标签随滑块位置的颜色插值：t=0 完全激活色，t≥1 完全未激活色。
+/// 第 `ix` 段与滑块相位（段单位 `slide*(segments-1)`）的距离即插值权重，
+/// 相邻段距离恰为 1，越过滑块一侧的标签直接是未激活色。
+pub(crate) fn seg_label_tint(
+    active: Hsla,
+    inactive: Hsla,
+    ix: usize,
+    slide: f32,
+    segments: usize,
+) -> Hsla {
+    let k = slide.clamp(0., 1.) * segments.saturating_sub(1) as f32;
+    mix(active, inactive, (ix as f32 - k).abs().clamp(0., 1.))
 }
 
 /// 浮层 / 搜索框 / 对话框的大弥散阴影。
@@ -493,7 +541,7 @@ pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::{nat_cmp, seg_thumb_offset, text_button_style, TextButtonKind};
+    use super::{mix, nat_cmp, seg_label_tint, seg_thumb_offset, text_button_style, TextButtonKind};
     use crate::palette::Palette;
 
     #[test]
@@ -531,5 +579,27 @@ mod tests {
         assert_eq!(seg_thumb_offset(0.7, 1, 2.0), (0.0, 0.0));
         assert_eq!(seg_thumb_offset(5.0, 2, 2.0), (1.0, 2.0));
         assert_eq!(seg_thumb_offset(-4.0, 2, 2.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn seg_label_tint_tracks_thumb_in_segment_units() {
+        let p = Palette::light();
+        let (active, inactive) = (p.text, p.text_secondary);
+        // 三段：静止在首段时只有首段是激活色，其余两段都是未激活色。
+        assert_eq!(seg_label_tint(active, inactive, 0, 0.0, 3), active);
+        assert_eq!(seg_label_tint(active, inactive, 1, 0.0, 3), inactive);
+        assert_eq!(seg_label_tint(active, inactive, 2, 0.0, 3), inactive);
+        // 静止在末段：末段激活，前两段未激活。
+        assert_eq!(seg_label_tint(active, inactive, 2, 1.0, 3), active);
+        assert_eq!(seg_label_tint(active, inactive, 0, 1.0, 3), inactive);
+        // 滑块在中段：中段激活，左右未激活。
+        assert_eq!(seg_label_tint(active, inactive, 1, 0.5, 3), active);
+        assert_eq!(seg_label_tint(active, inactive, 0, 0.5, 3), inactive);
+        // 两段中点：两标签各取一半（与侧栏/阅读器既有 mix 行为一致）。
+        let mid = seg_label_tint(active, inactive, 0, 0.5, 2);
+        assert!((mid.l - mix(active, inactive, 0.5).l).abs() < 1e-6);
+        // 越界 slide 钳制。
+        assert_eq!(seg_label_tint(active, inactive, 0, 9.0, 3), inactive);
+        assert_eq!(seg_label_tint(active, inactive, 2, -3.0, 3), inactive);
     }
 }
