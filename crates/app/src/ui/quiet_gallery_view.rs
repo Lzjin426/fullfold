@@ -3,7 +3,6 @@
 //!
 //! 扫描与增量缓存都在 `fullfold_core::quiet_gallery` 与后台线程完成；
 //! 这里只负责排版、缩略图请求与交互。不做轮询：进入仓库与手动刷新触发扫描。
-//! 按文档归属的分组代码与测试保留（`build_quiet_rows` 等），当前入口不再使用。
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -29,8 +28,6 @@ use gpui_kit::*;
 const QUIET_CARD_GAP: f32 = GRID_GAP;
 /// 列表模式行高（与图库列表一致）。
 const QUIET_LIST_ROW_H: f32 = 48.0;
-/// 按文档分组暂不启用（组头行高），保留以备后续。
-const QUIET_GROUP_H: f32 = 58.0;
 
 use crate::GRID_GAP;
 
@@ -359,37 +356,6 @@ impl QuietThumbCache {
     }
 }
 
-/// 按文档分组暂不启用，保留以备后续（当前视图使用 [`QuietFlatRow`] 平铺）。
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QuietRow {
-    GroupHeader { group: usize },
-    Cards { group: usize, start: usize },
-}
-
-/// 按文档分组暂不启用，保留以备后续：按列数把分组展开成虚拟列表行。
-#[allow(dead_code)]
-pub(crate) fn build_quiet_rows(gallery: &QuietGallery, cols: usize) -> Vec<QuietRow> {
-    let cols = cols.max(1);
-    let mut rows = Vec::new();
-    let push_group = |group: usize, count: usize, rows: &mut Vec<QuietRow>| {
-        if count == 0 {
-            return;
-        }
-        rows.push(QuietRow::GroupHeader { group });
-        let mut start = 0;
-        while start < count {
-            rows.push(QuietRow::Cards { group, start });
-            start += cols;
-        }
-    };
-    for (ix, doc) in gallery.groups.iter().enumerate() {
-        push_group(ix, doc.images.len(), &mut rows);
-    }
-    push_group(gallery.groups.len(), gallery.uncategorized.len(), &mut rows);
-    rows
-}
-
 impl AppView {
     pub(crate) fn quiet_gallery_active(&self) -> bool {
         self.space == AppSpace::Gallery && matches!(self.nav, NavSel::QuietRepo(_))
@@ -557,28 +523,6 @@ impl AppView {
             self.dev_dirty = true;
         }
         cx.notify();
-    }
-
-    /// 按文档分组暂不启用，保留以备后续。
-    #[allow(dead_code)]
-    fn quiet_group_len(&self, group: usize) -> usize {
-        let QuietGalleryPhase::Ready(g) = &self.quiet_gallery else {
-            return 0;
-        };
-        if group < g.groups.len() {
-            g.groups[group].images.len()
-        } else {
-            g.uncategorized.len()
-        }
-    }
-
-    /// 按文档分组暂不启用，保留以备后续。
-    #[allow(dead_code)]
-    fn quiet_rows_for(&self, cols: usize) -> Vec<QuietRow> {
-        let QuietGalleryPhase::Ready(gallery) = &self.quiet_gallery else {
-            return Vec::new();
-        };
-        build_quiet_rows(gallery, cols)
     }
 
     fn sync_quiet_layout(&mut self) {
@@ -957,102 +901,6 @@ impl AppView {
                 self.quiet_thumbs
                     .request(&key, start + i, &self.bg, QuietThumbPriority::Prefetch);
             }
-        }
-    }
-
-    /// 按文档分组暂不启用，保留以备后续。
-    #[allow(dead_code)]
-    fn quiet_images_slice(&self, group: usize, start: usize, cols: usize) -> Vec<QuietImage> {
-        let QuietGalleryPhase::Ready(gallery) = &self.quiet_gallery else {
-            return Vec::new();
-        };
-        if group < gallery.groups.len() {
-            let images = &gallery.groups[group].images;
-            let end = (start + cols).min(images.len());
-            images.get(start..end).map(|s| s.to_vec()).unwrap_or_default()
-        } else {
-            let images = &gallery.uncategorized;
-            let end = (start + cols).min(images.len());
-            images.get(start..end).map(|s| s.to_vec()).unwrap_or_default()
-        }
-    }
-
-    /// 按文档分组暂不启用，保留以备后续：组头（文档标题 + 所在 Quiet 文件夹）。
-    #[allow(dead_code)]
-    fn render_quiet_group_header(&mut self, group: usize) -> Div {
-        let p = self.palette;
-        let (title, subtitle, count) = {
-            let QuietGalleryPhase::Ready(gallery) = &self.quiet_gallery else {
-                return v_flex();
-            };
-            if group < gallery.groups.len() {
-                let doc = &gallery.groups[group];
-                let folder = if doc.folder.is_empty() {
-                    "根目录".to_string()
-                } else {
-                    doc.folder.clone()
-                };
-                (doc.title.clone(), folder, doc.images.len())
-            } else {
-                (
-                    "未归类".to_string(),
-                    "未被文档引用或解析不到归属".to_string(),
-                    gallery.uncategorized.len(),
-                )
-            }
-        };
-        let first = group == 0;
-        v_flex()
-            .h(px(QUIET_GROUP_H))
-            .justify_end()
-            .gap(px(2.))
-            .pb(px(8.))
-            .when(!first, |d| d.pt(px(10.)))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(icon_el(
-                        if self.quiet_is_uncategorized_group(group) {
-                            IconName::FolderOpen
-                        } else {
-                            IconName::FileText
-                        },
-                        13.,
-                        p.text_tertiary,
-                    ))
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .text_size(px(metrics::TEXT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text)
-                            .text_ellipsis()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.text_tertiary)
-                            .child(format!("{count} 张")),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(metrics::TEXT_CAPTION))
-                    .text_color(p.text_tertiary)
-                    .text_ellipsis()
-                    .child(subtitle),
-            )
-    }
-
-    /// 按文档分组暂不启用，保留以备后续。
-    #[allow(dead_code)]
-    fn quiet_is_uncategorized_group(&self, group: usize) -> bool {
-        match &self.quiet_gallery {
-            QuietGalleryPhase::Ready(gallery) => group >= gallery.groups.len(),
-            _ => false,
         }
     }
 
@@ -1454,33 +1302,6 @@ mod tests {
                 .map(|i| image(&format!(".assets/{title}-{i}.png")))
                 .collect(),
         }
-    }
-
-    #[::core::prelude::v1::test]
-    fn rows_put_group_headers_before_column_chunks_and_uncategorized_last() {
-        let gallery = QuietGallery {
-            groups: vec![doc("a", 5), doc("b", 2)],
-            uncategorized: vec![image(".assets/u.png")],
-            total_images: 8,
-            docs_total: 2,
-        };
-        let rows = build_quiet_rows(&gallery, 3);
-        assert_eq!(
-            rows,
-            vec![
-                QuietRow::GroupHeader { group: 0 },
-                QuietRow::Cards { group: 0, start: 0 },
-                QuietRow::Cards { group: 0, start: 3 },
-                QuietRow::GroupHeader { group: 1 },
-                QuietRow::Cards { group: 1, start: 0 },
-                QuietRow::GroupHeader { group: 2 },
-                QuietRow::Cards { group: 2, start: 0 },
-            ],
-            "每组先组头再按列切卡片行，未归类桶紧随其后"
-        );
-        // 空库没有任何行；零列按 1 列兜底（每张卡片各占一行）。
-        assert!(build_quiet_rows(&QuietGallery::default(), 4).is_empty());
-        assert_eq!(build_quiet_rows(&gallery, 0).len(), 3 + 5 + 2 + 1);
     }
 
     #[::core::prelude::v1::test]

@@ -39,7 +39,7 @@ pub fn spawn(tx: async_channel::Sender<HotkeyEvent>) {
     }
 
     let _ = std::thread::Builder::new()
-        .name("tuxia-hotkey".into())
+        .name("fullfold-hotkey".into())
         .spawn(move || unsafe {
             let ok = RegisterHotKey(0, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_V) != 0;
             let _ = tx.send_blocking(HotkeyEvent::Registered(ok));
