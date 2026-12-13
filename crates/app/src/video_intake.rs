@@ -84,15 +84,16 @@ pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
         }
         E::Network(_) => "网络中断或站点无响应：检查网络后重试。".to_string(),
         E::Cancelled => "已取消下载".to_string(),
-        E::Other(message) if has_cjk(message) => message.clone(),
+        E::Other(message) if starts_with_cjk(message) => message.clone(),
         // 未识别的 yt-dlp 英文原始报错（snippet）只进日志，界面给通用人话。
         E::Other(_) => "下载失败：未识别的错误，可重试；若持续失败请查看日志。".to_string(),
     }
 }
 
-fn has_cjk(text: &str) -> bool {
+fn starts_with_cjk(text: &str) -> bool {
     text.chars()
-        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+        .next()
+        .is_some_and(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
 #[cfg(test)]
@@ -208,5 +209,10 @@ mod tests {
         let raw = download_error_text(&E::Other("ERROR: something odd".into()));
         assert!(raw.contains("可重试"), "{raw}");
         assert!(!raw.contains("something odd"), "{raw}");
+        // 英文报错里夹中文（如视频标题）也不能整句透出。
+        let mixed = download_error_text(&E::Other(
+            "ERROR: Unsupported URL: https://example.com/中文标题".into(),
+        ));
+        assert!(mixed.contains("未识别"), "{mixed}");
     }
 }

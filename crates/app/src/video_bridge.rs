@@ -41,7 +41,7 @@ impl VideoCaptureSink for AppVideoSink {
         // 小红书下载需要登录态：桥据此让扩展转交一次性会话。
         let need_session = matches!(request.platform, VideoPlatform::Xiaohongshu)
             .then(|| "xiaohongshu".to_string());
-        // 与 `Bg::forwarder` 相同的记账口径：入队即计数，后台处理完自减。
+        // 与 `Bg::forwarder` 相同的记账口径：入队即计数，转派给工作线程时自减。
         self.pending.fetch_add(1, Ordering::Relaxed);
         if self
             .jobs
