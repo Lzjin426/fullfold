@@ -139,10 +139,13 @@ fn toc_tick_layout(count: usize, max_rail_h: f32) -> (f32, f32) {
 
 /// 正文列左右内边距：滚动条由 TextView 内建、贴自身右缘绘制，滚动视口必须拉满
 /// 整个面板，滚动条才能贴住面板右缘；文字排版宽度用内边距还原成原先
-/// 「居中 `max_w` 列 + 左 `side_pad` + 右 28」的几何，换行位置不变。
+/// 「居中 `max_w` 列 + 两侧 `side_pad`」的几何，换行位置不变。
+///
+/// 两侧内边距必须等宽：折叠态目录只是左缘刻度条，不占布局宽度；目录卡展开时
+/// 绝对定位悬浮，绝不能再把正文整体推向右側（窄窗尤其明显）。
 fn reader_column_pads(pane_w: f32, content_max_w: f32, side_pad: f32) -> (f32, f32) {
     let gutter = ((pane_w - content_max_w) * 0.5).max(0.0);
-    (gutter + side_pad, gutter + 28.0)
+    (gutter + side_pad, gutter + side_pad)
 }
 
 /// 阅读区的两种呈现：打磨过的纯净正文，或原生内嵌的离线网页快照。
@@ -715,7 +718,9 @@ impl AppView {
             pane_w -= 276.0;
         }
         let compact = pane_w < 780.0;
-        let side_pad = if compact { 220.0 } else { 28.0 };
+        // 窄窗只留出刻度条所需的对称侧距（刻度条贴在左缘 28px 内），
+        // 目录卡展开时悬浮覆盖，不再长期挤占正文宽度。
+        let side_pad = if compact { 32.0 } else { 28.0 };
         // 阅读面板在窗口中的左缘（分栏分隔条净宽 0，与渲染同源）：留白点按守卫用。
         (pane_w, max_w, side_pad, compact, sidebar + feed)
     }
@@ -2363,7 +2368,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        // 目录刻度条贴阅读区左缘；窄窗为目录卡预留左槽，正文列右移。
+        // 目录刻度条贴阅读区左缘；目录卡展开时绝对定位悬浮，正文始终左右对称居中。
         let (pane_w, max_w, side_pad, compact, pane_x0) = self.reader_pane_geometry();
         let font_size = self.settings.reader_font_size.clamp(13, 22) as f32;
         let line_height = (self.settings.reader_line_height.clamp(145, 215) as f32) / 100.0;
@@ -4379,33 +4384,35 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn reader_column_pads_preserve_centered_text_geometry() {
+    fn reader_column_pads_keep_text_centered_and_symmetric() {
         // 标题区与正文共用这对内边距（同一 reader_column_pads 调用）；
-        // 下面按「内容盒宽度 + 左缘」两个不变量断言其与旧居中 max_w 列逐点一致。
-        // 面板宽于正文列：内边距吃掉两侧居中槽位后，排版宽度仍等于原先居中列。
-        // 覆盖紧凑档（side_pad=220）与居中槽位叠加的组合，防止两段逻辑脱钩。
+        // 两侧必须等宽，换行宽度仍等于原先居中 max_w 列减两侧侧距。
         for (pane, max_w, side_pad) in [
             (1400.0, 740.0, 28.0),
             (900.0, 620.0, 28.0),
             (1200.0, 880.0, 28.0),
             (781.0, 740.0, 28.0),
-            (760.0, 740.0, 220.0),
+            // 窄窗（compact）只留刻度条所需的对称侧距，不再为目录预留 220px 左槽。
+            (760.0, 740.0, 32.0),
+            (600.0, 740.0, 32.0),
         ] {
             let (l, r) = reader_column_pads(pane, max_w, side_pad);
+            assert!(
+                (l - r).abs() < 0.01,
+                "pane={pane} max_w={max_w} side_pad={side_pad} l={l} r={r}"
+            );
+            let gutter = ((pane - max_w) * 0.5).max(0.0);
+            assert!((l - (gutter + side_pad)).abs() < 0.01);
+            assert!((r - (gutter + side_pad)).abs() < 0.01);
             let text_w = pane - l - r;
             assert!(
-                (text_w - (max_w - side_pad - 28.0)).abs() < 0.01,
+                (text_w - ((max_w.min(pane)) - side_pad * 2.0)).abs() < 0.01,
                 "pane={pane} max_w={max_w} side_pad={side_pad} text_w={text_w}"
             );
-            // 文字块与居中列位置一致：左内边距 = 居中偏移 + side_pad。
-            assert!((l - ((pane - max_w) * 0.5 + side_pad)).abs() < 0.01);
-            // 两侧槽位等宽：标题与正文共用这对内边距后仍与原居中列对称。
-            assert!(((l - side_pad) - (r - 28.0)).abs() < 0.01);
         }
-        // 面板窄于正文列：不加槽位，回到原左右内边距，排版宽度随面板收缩。
-        let (l, r) = reader_column_pads(600.0, 740.0, 220.0);
-        assert_eq!((l, r), (220.0, 28.0));
-        assert!(((600.0 - l - r) - (600.0 - 220.0 - 28.0)).abs() < 0.01);
+        // 窄窗正文列居中：左右内边距完全相等，正文不再整体右移。
+        let (l, r) = reader_column_pads(600.0, 740.0, 32.0);
+        assert_eq!((l, r), (32.0, 32.0));
         // 面板恰好等于正文列宽：不产生负槽位。
         let (l, r) = reader_column_pads(740.0, 740.0, 28.0);
         assert_eq!((l, r), (28.0, 28.0));
