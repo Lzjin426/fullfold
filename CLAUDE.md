@@ -37,6 +37,7 @@ python scripts/check.py --fast     # cargo check 替代全量测试
 ```
 
 - 工具链固定 `rust-toolchain.toml` 的 1.100.1；所有 Cargo 命令带 `--locked`，不要随手改 `Cargo.lock`。
+- Rust 编译慢：默认复用现有 worktree 与隔离 `target` 顺序做多个需求（增量编译），不为每个需求新开工作树冷编译；并行车道、独立回滚或高风险改动才新开。细则见 `CONTRIBUTING.md` §7.1。
 - 平台相关代码必须用 `cfg(target_os = ...)` 收口：Windows WebView2、macOS WKWebView、Linux 安全空桩。
 - 新的核心逻辑在 `crates/core/tests/` 补集成测试；界面私有逻辑在模块内 `#[cfg(test)]` 单测。
 

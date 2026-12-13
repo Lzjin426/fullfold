@@ -125,7 +125,7 @@ python scripts/check.py
 ```
 
 - 第一次全量构建慢是正常的；后续增量只重编改动过的 crate。
-- 同一台机器上同时有多个 worktree 时，各自 `target/` 会重复编译依赖：把 `CARGO_TARGET_DIR` 指向同一个目录、并配置 sccache 作为 `rustc-wrapper`，就能共用编译产物（代价是同时编译会排队等锁，适合一次只跑一个构建的场合）。
+- 默认在同一条开发线内复用同一 worktree 与隔离 `CARGO_TARGET_DIR` 顺序做多个需求，避免每个需求一次冷编译；跨 worktree 的编译缓存复用用 sccache（见 §7）。
 
 ### 3.2 真窗口冒烟（`scripts/smoke_gui.py`）
 
@@ -176,7 +176,17 @@ python scripts/licences.py --check  # CI 校验是否最新
 
 新增依赖时：确认许可证与项目（GPLv3）兼容 → 更新锁文件并提交 → 重新生成 `THIRD_PARTY.md`（同一提交）。
 
-## 7. 共享编译与多 worktree（sccache）
+## 7. 共享编译与多 worktree
+
+Rust 冷编译慢（release 全量约 8–10 分钟），每个新 worktree 的隔离 `target/` 还要再付一份依赖编译成本。默认策略是先复用工作树与编译产物，再考虑跨 worktree 共享缓存。
+
+### 7.1 默认：一个工作树顺序做多个需求
+
+- 同一批或同一主题的多个需求（低风险小修、同类前端改动、可串行的后续修正）在**同一 worktree、同一分支、同一隔离 `CARGO_TARGET_DIR`** 内顺序完成；增量编译通常 1–3 分钟，提交按需求分开（一次提交只做一件事），复核按分支的累计范围做一次。
+- 线内构建纪律：不 `cargo clean`、不删隔离 target；构建失败先修再编，不靠重建 target 绕过。
+- 只有这些情况才新开 worktree：①需要并行推进的车道；②需要独立回滚或独立复核的高风险改动；③与在飞工作树会频繁冲突的共享文件；④跨模块大改。新工作树从最新基线拉分支，target 按既有规则隔离。
+
+### 7.2 跨 worktree 共享编译缓存（sccache）
 
 多 worktree / 多分支并行编译时推荐 sccache，所有 worktree 共用同一份 Rust 编译缓存：
 
