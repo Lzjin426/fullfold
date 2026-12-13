@@ -112,6 +112,9 @@ pub enum Job {
     },
     /// 文章卡临时元数据：读 item.json 并定位条目目录（封面绝对路径随结果返回）。
     ArticleMeta(ItemId),
+    /// 开发版测试样例：库挂载后后台补种（仅开发版构建编入）。
+    #[cfg(fullfold_dev_edition)]
+    SeedDevSamples { ffmpeg: Option<PathBuf> },
     /// 阅读页正文：`files/content.md` 的 Markdown 原文。
     ArticleDoc(ItemId),
     /// 三栏剪藏阅读器一次性加载完整条目、目录、正文与本地快照路径。
@@ -312,6 +315,9 @@ pub enum Msg {
         image_bytes: Option<(Vec<u8>, String)>,
         error: Option<String>,
     },
+    /// 开发版测试样例种子结果（仅开发版构建编入）。
+    #[cfg(fullfold_dev_edition)]
+    DevSamples(std::result::Result<fullfold_core::dev_samples::DevSeedOutcome, String>),
     /// (完整条目, 条目目录)
     ArticleMeta {
         id: ItemId,
@@ -540,6 +546,16 @@ impl Worker {
                     let _ = self.tx.send(Msg::Opened(Err(err(e))));
                 }
             },
+            #[cfg(fullfold_dev_edition)]
+            Job::SeedDevSamples { ffmpeg } => {
+                let result = match &self.backend {
+                    Some(backend) => backend
+                        .dev_samples_seed(ffmpeg.as_deref())
+                        .map_err(err),
+                    None => Err("尚未打开图库".into()),
+                };
+                let _ = self.tx.send(Msg::DevSamples(result));
+            }
             Job::SetFake => {
                 #[cfg(not(target_family = "wasm"))]
                 let fake: SharedBackend = Arc::new(FakeBackend::new_seeded(10_000));

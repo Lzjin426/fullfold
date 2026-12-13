@@ -1160,6 +1160,7 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
         "space": app.space.as_str(),
         "theme": app.theme_pref.as_str(),
         "settings_tab": app.settings_tab.map(settings_tab_name),
+        "dev_samples": app.dev_samples_state,
         "reader_line_height": app.settings.reader_line_height,
         "reader_width": app.settings.reader_width,
         "total": app.total,

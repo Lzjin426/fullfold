@@ -2,6 +2,8 @@
 
 mod args;
 mod commands;
+#[cfg(fullfold_dev_edition)]
+mod dev_samples_command;
 mod errors;
 mod guide;
 mod help;
@@ -38,11 +40,11 @@ fn run(argv: Vec<String>) -> Result<()> {
         return Ok(());
     }
     if globals.help {
-        println!("{}", help::MAIN);
+        println!("{}", help::main_text());
         return Ok(());
     }
     let Some(command) = rest.first().cloned() else {
-        println!("{}", help::MAIN);
+        println!("{}", help::main_text());
         return Ok(());
     };
     let command_args = rest[1..].to_vec();
@@ -65,6 +67,13 @@ fn run(argv: Vec<String>) -> Result<()> {
         return Ok(());
     }
 
+    // 开发版测试样例：仅开发版构建编入；正式版按未知命令报错。
+    #[cfg(fullfold_dev_edition)]
+    if command == "dev-samples" {
+        let settings = settings::load(globals.config.as_deref());
+        let library = commands::open_library(globals.library, &settings)?;
+        return dev_samples_command::run(command_args, &library, globals.json);
+    }
     let settings = settings::load(globals.config.as_deref());
     if !settings.cli_enabled {
         return Err(CliError::Disabled);

@@ -1429,6 +1429,9 @@ pub(crate) struct AppView {
     quicklook_glass: quicklook_glass::NativeQuicklookBlur,
     boot: Instant,
     ready_logged: bool,
+    /// 开发版测试样例自动播种状态（devtools 状态文件 / E2E 等待用）。
+    #[cfg(any(fullfold_dev_edition, feature = "devtools"))]
+    dev_samples_state: &'static str,
 }
 
 /// 下载线程 → 界面的事件：进度/校验事件与最终结果共用一条通道。
@@ -1805,6 +1808,8 @@ impl AppView {
             quicklook_glass: quicklook_glass::NativeQuicklookBlur::default(),
             boot: Instant::now(),
             ready_logged: false,
+            #[cfg(any(fullfold_dev_edition, feature = "devtools"))]
+            dev_samples_state: "",
         };
         // 窗口移动/缩放：只记最新矩形，2s 防抖落盘；拖完静止也能写回最终坐标。
         subs.push(cx.observe_window_bounds(window, |this, window, cx| {
@@ -2478,6 +2483,23 @@ impl AppView {
         if !self.fake_backend {
             self.bg.send(Job::BodyBackfill);
         }
+        // 开发版测试样例：空白开发库自动补种（后台线程，失败静默，完成可关闭通知）。
+        #[cfg(fullfold_dev_edition)]
+        {
+            self.dev_samples_state = "";
+            if !self.fake_backend && self.showcase_scene.is_none() {
+                if crate::edition::current().is_dev() {
+                    let ffmpeg =
+                        fullfold_core::dev_samples::find_ffmpeg(&crate::video_extras::engines_dir());
+                    self.dev_samples_state = "seeding";
+                    self.bg.send(bg::Job::SeedDevSamples { ffmpeg });
+                } else {
+                    self.dev_samples_state = "release-identity";
+                }
+            } else {
+                self.dev_samples_state = "disabled";
+            }
+        }
         if let Some(w) = &mut self.welcome {
             w.closing = true;
             w.anim.set(0.0);
@@ -2744,6 +2766,49 @@ impl AppView {
                 );
                 self.attach_library(info, window, cx);
             }
+            #[cfg(fullfold_dev_edition)]
+            Msg::DevSamples(result) => {
+                match result {
+                    Ok(outcome) => {
+                        self.dev_samples_state = match outcome.status {
+                            fullfold_core::dev_samples::DevSeedStatus::Seeded => "seeded",
+                            fullfold_core::dev_samples::DevSeedStatus::UpToDate => "up-to-date",
+                            fullfold_core::dev_samples::DevSeedStatus::SkippedNonEmpty => "skipped",
+                        };
+                        if outcome.status == fullfold_core::dev_samples::DevSeedStatus::Seeded {
+                            let mut body = format!(
+                                "已为开发库生成 {} 条样例（统一标签 dev-samples）。",
+                                outcome.seeded
+                            );
+                            if outcome.video == fullfold_core::dev_samples::DevVideoStatus::SkippedNoFfmpeg {
+                                body.push_str("视频样例因本机未安装 ffmpeg 已跳过。");
+                            }
+                            if let Some(skipped) = outcome.skipped.first() {
+                                body.push_str(skipped);
+                                body.push('。');
+                            }
+                            body.push_str("用 fullfold-cli dev-samples --reset 可随时重置。");
+                            self.notify_important(
+                                "dev-samples",
+                                "开发版测试样例已就绪",
+                                body,
+                                false,
+                                None,
+                            );
+                            self.refresh_stats();
+                            self.request_query(false);
+                        }
+                    }
+                    Err(error) => {
+                        self.dev_samples_state = "failed";
+                        eprintln!("DEV-SAMPLES seed failed: {error}");
+                    }
+                }
+                // 样例状态变化要立刻落到 devtools 状态文件（E2E 等待 seed 完成）。
+                #[cfg(feature = "devtools")]
+                crate::devtools::touch_state(self, cx);
+                cx.notify();
+            }
             Msg::Opened(Err(e)) => {
                 if self.welcome.is_none() {
                     self.open_welcome(self.lib.is_some());
@@ -2922,8 +2987,9 @@ impl AppView {
                             }
                             #[cfg(target_family = "wasm")]
                             crate::web_scene::apply_once(self, window, cx);
+                            // 列表首次就绪即初始化 devtools（空库也要写状态）；spec 只应用一次。
                             #[cfg(feature = "devtools")]
-                            if self.clip_reader.is_some() || self.space == AppSpace::Gallery {
+                            {
                                 devtools::apply_after_list(self, window, cx);
                             }
                             if !self.ready_logged {

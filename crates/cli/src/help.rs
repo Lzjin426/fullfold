@@ -158,3 +158,26 @@ install：按固定版本下载并校验 SHA-256（3 次退避重试、临时文
         _ => return None,
     })
 }
+
+
+/// 开发版专属命令段（正式版构建不编入）。
+#[cfg(fullfold_dev_edition)]
+const DEV_COMMANDS: &str = "  dev-samples [--seed|--reset|--status]  开发版测试样例：播种 / 重置 / 查看清单
+";
+
+/// 主帮助文本；开发版构建会列出 dev-samples，正式版与旧版完全一致。
+pub fn main_text() -> String {
+    #[cfg(fullfold_dev_edition)]
+    {
+        let mut text = MAIN.to_string();
+        match text.find("  guide ") {
+            Some(pos) => text.insert_str(pos, DEV_COMMANDS),
+            None => text.push_str(DEV_COMMANDS),
+        }
+        text
+    }
+    #[cfg(not(fullfold_dev_edition))]
+    {
+        MAIN.to_string()
+    }
+}

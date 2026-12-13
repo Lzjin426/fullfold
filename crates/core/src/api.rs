@@ -841,6 +841,25 @@ pub trait Backend {
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<ImportReport>;
 
+    /// 开发版测试样例：播种（清单齐全时零写入）。仅开发版构建存在。
+    #[cfg(fullfold_dev_edition)]
+    fn dev_samples_seed(
+        &self,
+        ffmpeg: Option<&std::path::Path>,
+    ) -> Result<crate::dev_samples::DevSeedOutcome> {
+        let _ = ffmpeg;
+        Err(CoreError::Unsupported("当前后端不支持开发样例种子".to_string()))
+    }
+    /// 开发版测试样例：按清单精确清理。仅开发版构建存在。
+    #[cfg(fullfold_dev_edition)]
+    fn dev_samples_reset(&self) -> Result<usize> {
+        Err(CoreError::Unsupported("当前后端不支持开发样例种子".to_string()))
+    }
+    /// 开发版测试样例：读取清单（状态展示用）。仅开发版构建存在。
+    #[cfg(fullfold_dev_edition)]
+    fn dev_samples_manifest(&self) -> Option<crate::dev_samples::DevSamplesManifest> {
+        None
+    }
     /// 保存浏览器捕获的图片或文章；逐图下载失败只记入报告，不中断整单。
     fn save_capture(
         &self,

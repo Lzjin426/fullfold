@@ -131,6 +131,20 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).to_string()
 }
 
+#[cfg(fullfold_dev_edition)]
+#[test]
+fn dev_samples_command_exists_in_dev_builds() {
+    let fixture = Fixture::new(true);
+    let help = fixture.run(&["dev-samples", "--help"]);
+    assert!(help.status.success(), "stderr={}", stderr(&help));
+    assert!(stdout(&help).contains("--seed"));
+    assert!(stdout(&help).contains("--reset"));
+    // 空库尚未播种：status 明确说明，不报错。
+    let status = fixture.run(&["dev-samples", "--status"]);
+    assert!(status.status.success(), "stderr={}", stderr(&status));
+    assert!(stdout(&status).contains("还没有样例清单"));
+}
+
 #[test]
 fn version_and_guide_work_while_cli_is_disabled() {
     let fixture = Fixture::new(false);

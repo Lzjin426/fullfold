@@ -561,6 +561,24 @@ impl Backend for Fullfold {
         })
     }
 
+    #[cfg(fullfold_dev_edition)]
+    fn dev_samples_seed(
+        &self,
+        ffmpeg: Option<&std::path::Path>,
+    ) -> Result<crate::dev_samples::DevSeedOutcome> {
+        crate::dev_samples::seed_if_needed(self, ffmpeg)
+    }
+
+    #[cfg(fullfold_dev_edition)]
+    fn dev_samples_reset(&self) -> Result<usize> {
+        crate::dev_samples::reset(self)
+    }
+
+    #[cfg(fullfold_dev_edition)]
+    fn dev_samples_manifest(&self) -> Option<crate::dev_samples::DevSamplesManifest> {
+        crate::dev_samples::read_manifest(&self.info().root)
+    }
+
     fn save_capture(
         &self,
         payload: &CapturePayload,

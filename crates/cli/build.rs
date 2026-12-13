@@ -6,11 +6,16 @@
 
 fn main() {
     println!("cargo:rerun-if-env-changed=FULLFOLD_DEV_EDITION");
+    println!("cargo:rustc-check-cfg=cfg(fullfold_dev_edition)");
     let dev = dev_edition();
     println!(
         "cargo:rustc-env=FULLFOLD_DEV_EDITION={}",
         if dev { "1" } else { "0" }
     );
+    if dev {
+        // 开发版编译期开关：`dev-samples` 子命令只在开发版 CLI 里存在。
+        println!("cargo:rustc-cfg=fullfold_dev_edition");
+    }
 }
 
 fn dev_edition() -> bool {

@@ -13,12 +13,17 @@ fn main() {
     println!("cargo:rerun-if-env-changed=FULLFOLD_DEV_EDITION");
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=app.dev.rc");
+    println!("cargo:rustc-check-cfg=cfg(fullfold_dev_edition)");
 
     let dev = dev_edition();
     println!(
         "cargo:rustc-env=FULLFOLD_DEV_EDITION={}",
         if dev { "1" } else { "0" }
     );
+    if dev {
+        // 开发版编译期开关：测试样例种子与 dev-samples 入口只存在于开发版构建。
+        println!("cargo:rustc-cfg=fullfold_dev_edition");
+    }
 
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         // 开发版任务栏/资源管理器图标带 DEV 角标，和正式版一眼分开。

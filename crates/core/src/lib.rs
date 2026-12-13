@@ -12,6 +12,10 @@ mod api;
 
 pub use api::*;
 
+/// 开发版测试样例播种（FULLFOLD_DEV_EDITION=1 编译期启用，正式版完全剔除）。
+#[cfg(fullfold_dev_edition)]
+pub mod dev_samples;
+
 // 本地批次 9–12 新增（文件系统/进程能力，浏览器演示不编译）：
 #[cfg(not(target_family = "wasm"))]
 pub mod quiet_gallery;
