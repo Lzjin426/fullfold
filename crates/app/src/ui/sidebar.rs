@@ -430,6 +430,7 @@ impl AppView {
             let repos = self.quiet_repos.clone();
             for (repo_ix, repo) in repos.iter().enumerate() {
                 let key = format!("nav:quiet-repo:{}", repo.id);
+                let quiet_motion = self.quiet_hover_progress(&key, &repo.name);
                 let selected = matches!(&nav, NavSel::QuietRepo(id) if id == &repo.id);
                 let hover = self.hover_value(&key);
                 let fg = if selected { p.text } else { row_text_default };
@@ -451,7 +452,12 @@ impl AppView {
                 let path_for_rclick = repo.path.clone();
                 let mut row = self
                     .row_shell(&key, 0., selected, hover, fullscreen)
-                    .child(quiet_icon_el(metrics::ICON_TOOLBAR, icon_fg))
+                    .child(quiet_row_icon_el(
+                        metrics::ICON_TOOLBAR,
+                        icon_fg,
+                        p.quiet_brand,
+                        quiet_motion,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -491,6 +497,7 @@ impl AppView {
                         let key = key.clone();
                         move |this, h: &bool, _, cx| {
                             this.set_hover_target(&key, if *h { 1. } else { 0. });
+                            this.set_quiet_row_hover(&key, *h, cx);
                             cx.notify();
                         }
                     }))
@@ -522,6 +529,20 @@ impl AppView {
                         self.devtools_hub.rects.sidebar_quiet_repo_first.clone(),
                     ));
                 }
+                // 首次导入的一次性入场：淡入 + 2px 轻位移；只改视觉，不占布局。
+                let row = match self.quiet_enter_progress(&repo.id, &repo.name) {
+                    Some(progress) => {
+                        let (dy, opacity) = crate::motion::quiet_enter_frame(progress);
+                        div()
+                            .relative()
+                            .top(px(dy))
+                            .opacity(opacity)
+                            .w_full()
+                            .child(row)
+                            .into_any_element()
+                    }
+                    None => row.into_any_element(),
+                };
                 scroll = scroll.child(row);
             }
         }

@@ -19,6 +19,9 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
 
 /// Quiet 图库线稿图标：仓库内嵌 SVG（`assets/icons/quiet.svg`），与 Lucide 线性图标同风格。
 pub(crate) const QUIET_ICON_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet.svg");
+/// 同一线稿的吻部叠层（`assets/icons/quiet-muzzle.svg`），悬停时以品牌色点亮。
+pub(crate) const QUIET_MUZZLE_SVG: &[u8] =
+    include_bytes!("../../../../assets/icons/quiet-muzzle.svg");
 
 pub(crate) fn quiet_icon_el(size: f32, color: Hsla) -> impl IntoElement {
     div()
@@ -33,6 +36,63 @@ pub(crate) fn quiet_icon_el(size: f32, color: Hsla) -> impl IntoElement {
                 .text_color(color)
                 .size(px(size)),
         )
+}
+
+/// Quiet 仓库行专用图标：河马线稿 + 品牌色吻部叠层。
+///
+/// `progress` 是 0..=1 的悬停进度，只改视觉（上浮 1px、叠层透明度、柔光），
+/// 不占布局、不改行高；进度为 0 时与普通线稿图标完全一致。
+pub(crate) fn quiet_row_icon_el(
+    size: f32,
+    color: Hsla,
+    brand: Hsla,
+    progress: f32,
+) -> impl IntoElement {
+    let (lift, brand_alpha) = crate::motion::quiet_hover_frame(progress);
+    let mut wrap = div()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .w(px(size))
+        .h(px(size))
+        .top(px(-lift))
+        .child(
+            gpui_kit::component::Icon::default()
+                .data(QUIET_ICON_SVG)
+                .text_color(color)
+                .size(px(size)),
+        );
+    if brand_alpha > 0.01 {
+        wrap = wrap
+            .shadow(vec![BoxShadow {
+                color: alpha_mul(brand, 0.30 * brand_alpha),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(5.),
+                spread_radius: px(1.),
+                inset: false,
+            }])
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .w(px(size))
+                    .h(px(size))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(brand_alpha)
+                    .child(
+                        gpui_kit::component::Icon::default()
+                            .data(QUIET_MUZZLE_SVG)
+                            .text_color(brand)
+                            .size(px(size)),
+                    ),
+            );
+    }
+    wrap
 }
 
 /// 页面/弹窗标题：17 / 600 / 1.3。调用点只补 `.text_color()` 与内容。

@@ -772,6 +772,34 @@ fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context
                 app.set_theme_pref(pref, cx);
                 acted = true;
             }
+            // Quiet 仓库行微动效取证：把悬停/入场补间冻结在指定进度逐帧截图。
+            // `quiet_hover=<仓库名>:0.5`；`quiet_enter=<仓库名>:0.5`（按最后一个 ':' 切分）。
+            "quiet_hover" => {
+                if let Some((name, p)) = value.rsplit_once(':') {
+                    if let Ok(p) = p.trim().parse::<f32>() {
+                        app.quiet_motion_hold.hover = Some((name.to_string(), p.clamp(0.0, 1.0)));
+                        cx.notify();
+                        acted = true;
+                    }
+                }
+            }
+            "quiet_enter" => {
+                if let Some((name, p)) = value.rsplit_once(':') {
+                    if let Ok(p) = p.trim().parse::<f32>() {
+                        let p = p.clamp(0.0, 1.0);
+                        app.quiet_motion_hold.enter = Some((name.to_string(), p));
+                        cx.notify();
+                        acted = true;
+                    }
+                }
+            }
+            "quiet_motion_clear" => {
+                app.quiet_motion_hold = crate::motion::QuietMotionHold::default();
+                app.quiet_hover_tweens.clear();
+                app.quiet_enter = None;
+                cx.notify();
+                acted = true;
+            }
             // 阅读器划词标注抽屉开合（与顶栏批注按钮同一状态路径）。
             "anno" => {
                 let Some(clip) = &mut app.clip_reader else {
@@ -1107,6 +1135,31 @@ fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str
             },
         })),
         "quiet_gallery": quiet_gallery_json(app),
+        "quiet_motion": {
+            "hover": app.quiet_motion_hold.hover.as_ref().map(|(_, p)| *p).unwrap_or_else(|| {
+                app.quiet_hover_tweens
+                    .values()
+                    .map(|tw| tw.value(std::time::Instant::now()))
+                    .fold(0.0f32, f32::max)
+            }),
+            "hover_rows": app
+                .quiet_hover_tweens
+                .iter()
+                .map(|(k, tw)| (k.clone(), serde_json::json!(tw.value(std::time::Instant::now()))))
+                .collect::<serde_json::Map<String, serde_json::Value>>(),
+            "enter": app.quiet_enter.as_ref().map(|(id, tw)| serde_json::json!({
+                "repo": id,
+                "value": tw.value(std::time::Instant::now()),
+            })),
+            "hold_hover": app.quiet_motion_hold.hover.as_ref().map(|(name, p)| serde_json::json!({
+                "repo": name,
+                "value": p,
+            })),
+            "hold_enter": app.quiet_motion_hold.enter.as_ref().map(|(name, p)| serde_json::json!({
+                "repo": name,
+                "value": p,
+            })),
+        },
         "quiet_repo_picker": app.quiet_repo_picker.as_ref().map(|picker| serde_json::json!({
             "loading": picker.loading,
             "has_cli": picker.bin.is_some(),

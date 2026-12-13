@@ -116,6 +116,10 @@ impl AppView {
         let id = self.quiet_repos[ix].id.clone();
         let label = self.quiet_repos[ix].name.clone();
         self.quiet_repo_picker = None;
+        if added {
+            // 首次导入：新仓库行做一次性的淡入 + 轻位移入场（减少动态效果时静置）。
+            self.start_quiet_row_entrance(&id, cx);
+        }
         if self.space != AppSpace::Gallery {
             self.set_space(AppSpace::Gallery, window, cx);
         }

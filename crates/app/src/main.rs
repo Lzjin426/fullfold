@@ -1207,6 +1207,13 @@ pub(crate) struct AppView {
     pub view_fade: Tween,
     /// 「剪藏 | 图像」分段共享滑块相位：0 = 剪藏，1 = 图像；切换空间时从当前位置重定向。
     pub space_slide: Tween,
+    /// Quiet 仓库行悬停微动效：逐行补间（键 = 侧栏行 key，值 0..=1，180ms ease-out）。
+    /// 只驱动图标上浮与品牌色叠层；行离开动画播完即回收。
+    pub quiet_hover_tweens: HashMap<String, Tween>,
+    /// 首次导入的仓库行入场：repo id + 0→1 进度；播完即清空，重开不再入场。
+    pub quiet_enter: Option<(String, Tween)>,
+    /// 仅 devtools：把微动效冻结在指定进度用于逐帧取证；正常运行为空。
+    pub quiet_motion_hold: crate::motion::QuietMotionHold,
     /// 017 防闪烁加载状态机（300ms 延时 / 500ms 最短展示）。
     pub loading: DelayedLoading,
     /// 014 卡片离场状态机（最多 3 张标准动画，超出快速淡出）。
@@ -1592,6 +1599,9 @@ impl AppView {
             roll_total: RollingNumber::new(0),
             view_fade: Tween::new(1.0),
             space_slide: Tween::new(if space == AppSpace::Clips { 0.0 } else { 1.0 }),
+            quiet_hover_tweens: HashMap::new(),
+            quiet_enter: None,
+            quiet_motion_hold: crate::motion::QuietMotionHold::default(),
             loading: DelayedLoading::new(),
             card_exit: CardExitTracker::new(),
             deferred_query: None,
@@ -5596,6 +5606,62 @@ impl AppView {
         self.hover.get(key).map(|(v, _)| *v).unwrap_or(0.0)
     }
 
+    /// Quiet 仓库行悬停进度：devtools 冻结值（按仓库名）优先，否则取该行 180ms ease-out 补间。
+    pub fn quiet_hover_progress(&self, key: &str, repo_name: &str) -> f32 {
+        if let Some((name, p)) = &self.quiet_motion_hold.hover {
+            if name == repo_name {
+                return p.clamp(0., 1.);
+            }
+        }
+        self.quiet_hover_tweens
+            .get(key)
+            .map(|tw| tw.value(Instant::now()))
+            .unwrap_or(0.0)
+    }
+
+    /// 该仓库行的一次性入场进度；不在入场中（或已播完）返回 None。
+    /// devtools 冻结按仓库名或 id 匹配（E2E 用名字，真实入场记 id）。
+    pub fn quiet_enter_progress(&self, repo_id: &str, repo_name: &str) -> Option<f32> {
+        if let Some((name, p)) = &self.quiet_motion_hold.enter {
+            if name == repo_name || name == repo_id {
+                return Some(p.clamp(0., 1.));
+            }
+        }
+        self.quiet_enter
+            .as_ref()
+            .filter(|(id, _)| id == repo_id)
+            .map(|(_, tw)| tw.value(Instant::now()))
+    }
+
+    /// 仓库行悬停进出：160–220ms ease-out 只动视觉；减少动态效果时直接落位。
+    pub fn set_quiet_row_hover(&mut self, key: &str, hovered: bool, cx: &Context<Self>) {
+        if self.quiet_motion_hold.hover.is_some() {
+            return;
+        }
+        let target = if hovered { 1.0 } else { 0.0 };
+        let now = Instant::now();
+        let tw = self
+            .quiet_hover_tweens
+            .entry(key.to_string())
+            .or_insert_with(|| Tween::new(0.0));
+        if cx.reduce_motion() {
+            tw.jump(target);
+        } else {
+            tw.retarget(target, QUIET_HOVER_MS, Curve::EaseOut, now);
+        }
+    }
+
+    /// 首次导入后的仓库行入场（淡入 + 2px 轻位移，一次即止）；减少动态效果时静置终态。
+    pub fn start_quiet_row_entrance(&mut self, repo_id: &str, cx: &Context<Self>) {
+        if cx.reduce_motion() {
+            self.quiet_enter = None;
+            return;
+        }
+        let mut tw = Tween::new(0.0);
+        tw.retarget(1.0, QUIET_ENTER_MS, Curve::EaseOut, Instant::now());
+        self.quiet_enter = Some((repo_id.to_string(), tw));
+    }
+
     pub fn set_theme_pref(&mut self, pref: ThemePref, cx: &mut Context<Self>) {
         if self.theme_pref == pref {
             return;
@@ -6553,6 +6619,35 @@ impl AppView {
         }
         for k in done {
             self.hover.remove(&k);
+        }
+
+        // Quiet 仓库行微动效：逐行悬停补间与一次性入场都以当前时间为唯一来源，
+        // 未播完持续要帧；悬停回落到 0 的行当场回收，入场播完即清。
+        if self.quiet_motion_hold.hover.is_none() && !self.quiet_hover_tweens.is_empty() {
+            let mut idle_keys = Vec::new();
+            for (k, tw) in self.quiet_hover_tweens.iter() {
+                if !tw.done(now) {
+                    active = true;
+                } else if tw.value(now) <= 0.001 {
+                    idle_keys.push(k.clone());
+                }
+            }
+            for k in idle_keys {
+                self.quiet_hover_tweens.remove(&k);
+            }
+        }
+        if self.quiet_motion_hold.enter.is_none() {
+            let mut enter_done = false;
+            if let Some((_, tw)) = &self.quiet_enter {
+                if tw.done(now) {
+                    enter_done = true;
+                } else {
+                    active = true;
+                }
+            }
+            if enter_done {
+                self.quiet_enter = None;
+            }
         }
 
         if !self.thumb_fade.is_empty() {

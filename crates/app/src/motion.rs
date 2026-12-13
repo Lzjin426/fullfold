@@ -21,6 +21,36 @@ pub const OVERLAY_SHIFT_PX: f32 = 4.0;
 pub const OVERLAY_SCALE_FROM: f32 = 0.98;
 /// 「剪藏 | 图像」共享滑块底座平移时长（cubic 缓出，规格 200–260ms）。
 pub const SEG_SLIDE_MS: f32 = 220.0;
+/// Quiet 仓库行悬停微动效（规格：160–220ms ease-out；只动 1px 上浮与品牌色透明度）。
+pub const QUIET_HOVER_MS: f32 = 180.0;
+/// Quiet 仓库首次导入的一次性入场（淡入 + 2px 轻位移，只播一次）。
+pub const QUIET_ENTER_MS: f32 = 220.0;
+/// 仓库行首次导入入场的位移量（px）。
+pub const QUIET_ENTER_SHIFT_PX: f32 = 2.0;
+
+/// 仅 devtools：把 Quiet 仓库行的微动效冻结在指定进度，便于逐帧截图取证。
+/// 正常运行时各字段为空，渲染与交互完全走真实补间。
+#[derive(Clone, Default, Debug)]
+pub struct QuietMotionHold {
+    /// 悬停进度：仓库名 + 0..=1（空 = 走真实逐行补间）。
+    pub hover: Option<(String, f32)>,
+    /// 入场进度：仓库名 + 0..=1（空 = 走真实入场 Tween）。
+    pub enter: Option<(String, f32)>,
+}
+
+/// 悬停微动效的帧映射：进度 → (图标上浮 px, 品牌色叠层透明度)。
+///
+/// 只修改视觉属性，不参与布局：行高、图标占位与滚动位置在任意进度下恒定。
+pub fn quiet_hover_frame(progress: f32) -> (f32, f32) {
+    let p = progress.clamp(0., 1.);
+    (p, p)
+}
+
+/// 首次导入入场的帧映射：进度 → (行下移 px, 整行透明度)。
+pub fn quiet_enter_frame(progress: f32) -> (f32, f32) {
+    let p = progress.clamp(0., 1.);
+    (QUIET_ENTER_SHIFT_PX * (1.0 - p), p)
+}
 
 pub fn ease_out_cubic(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
@@ -289,5 +319,22 @@ mod tests {
     #[test]
     fn seg_slide_duration_stays_in_spec_range() {
         assert!((200.0..=260.0).contains(&SEG_SLIDE_MS));
+    }
+
+    #[test]
+    fn quiet_motion_duration_and_frames_stay_in_spec() {
+        // 契约：悬停微动效 160–220ms ease-out，只动 1px 位移与透明度。
+        assert!((160.0..=220.0).contains(&QUIET_HOVER_MS));
+        assert!((200.0..=260.0).contains(&QUIET_ENTER_MS));
+        let (lift0, alpha0) = quiet_hover_frame(0.0);
+        assert_eq!((lift0, alpha0), (0.0, 0.0), "静置态不得有位移与品牌色");
+        let (lift1, alpha1) = quiet_hover_frame(1.0);
+        assert_eq!((lift1, alpha1), (1.0, 1.0), "终态上浮 1px、品牌色全显");
+        assert_eq!(quiet_hover_frame(2.0), (1.0, 1.0), "越界进度必须夹紧");
+        assert_eq!(quiet_hover_frame(-1.0), (0.0, 0.0));
+        let (dy0, op0) = quiet_enter_frame(0.0);
+        assert_eq!((dy0, op0), (QUIET_ENTER_SHIFT_PX, 0.0));
+        let (dy1, op1) = quiet_enter_frame(1.0);
+        assert_eq!((dy1, op1), (0.0, 1.0), "入场终态与静态行完全一致");
     }
 }

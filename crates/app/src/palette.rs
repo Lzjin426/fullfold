@@ -53,6 +53,8 @@ pub struct Palette {
     pub accent_soft: Hsla,
     /// 危险 / 删除色
     pub danger: Hsla,
+    /// Quiet 品牌点缀色（取自 quiet.md 站点天空蓝），只用于仓库行徽标微光
+    pub quiet_brand: Hsla,
     /// 三栏 1px 极细分隔线
     pub divider: Hsla,
     /// 悬浮胶囊 / 弹层细腻描边
@@ -401,6 +403,7 @@ impl Palette {
             accent: c(0x2F7CF6),
             accent_soft: with_alpha(0x2F7CF6, 0.13),
             danger: c(0xE5484D),
+            quiet_brand: c(0x4691E1),
             divider: with_alpha(0x000000, 0.075),
             border: with_alpha(0x000000, 0.095),
             card_border: with_alpha(0x000000, 0.055),
@@ -423,6 +426,7 @@ impl Palette {
             accent: c(0x409CFF),
             accent_soft: with_alpha(0x409CFF, 0.18),
             danger: c(0xFF5A5F),
+            quiet_brand: c(0x7FB2EC),
             divider: with_alpha(0xFFFFFF, 0.085),
             border: with_alpha(0xFFFFFF, 0.13),
             card_border: with_alpha(0xFFFFFF, 0.075),

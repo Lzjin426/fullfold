@@ -6,4 +6,7 @@
 
 Momento 使用的 Solar Icon Set 为 CC BY 4.0，本项目未使用其图标资源。
 
+Quiet 标识（侧栏「Quiet 仓库」行的河马线稿图标）依据 quiet.md 官方品牌素材重绘，
+仅用于标识所导入的 Quiet 仓库；quiet.md 名称与标识归其作者所有。
+
 运行时随应用分发的第三方组件、字体与许可证清单见根目录 [THIRD_PARTY.md](../THIRD_PARTY.md)。
