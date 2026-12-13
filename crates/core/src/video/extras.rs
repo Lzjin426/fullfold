@@ -228,7 +228,24 @@ fn install_once(
                 .map_err(|error| VideoError::Other(format!("引擎落盘失败：{error}")))?;
         }
     }
+    // 下载/解压出的文件默认没有执行位；macOS 上直接 spawn 会被拒（EACCES）。
+    make_executable(&binary)?;
     let _ = std::fs::write(marker_path(dir), artifact.sha256);
+    Ok(())
+}
+
+/// Unix 上补执行位（macOS 的 yt-dlp / ffmpeg 都依赖它才能启动）；Windows 空实现。
+fn make_executable(path: &Path) -> Result<(), VideoError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| VideoError::Other(format!("设置引擎可执行权限失败：{error}")))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
     Ok(())
 }
 
@@ -649,5 +666,20 @@ mod tests {
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         extract_zip_entry(&zip, "ffmpeg.exe", &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"fake-ffmpeg-binary");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_binaries_get_execute_permission_on_unix() {
+        // macOS 回归：下载/解压出的 yt-dlp、ffmpeg 默认没有执行位，
+        // 安装后必须 +x，否则 spawn 直接 EACCES。
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("ffmpeg");
+        std::fs::write(&bin, b"fake").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        make_executable(&bin).unwrap();
+        let mode = std::fs::metadata(&bin).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 }

@@ -67,17 +67,44 @@ const ARTIFACTS: &[EngineArtifact] = &[
     },
 ];
 
+/// macOS（Apple Silicon）固定产物。
+///
+/// 表本身始终编译（`allow(dead_code)` 只针对非 mac 目标），这样任何平台都能
+/// 用单测校验 mac 清单没有掉源、没有被改回“在线取最新版”。
+///
+/// ffmpeg 选 eugeneware/ffmpeg-static 的带 tag 发布资产（与 Windows 用
+/// BtbN 固定 autobuild 同一策略：固定 URL + SHA-256 + 体积，不做最新版跟踪）。
+/// 该构建为 GPL-3.0-or-later；本应用自身是 GPL-3.0-only，许可兼容。
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
+const MACOS_ARM64_ARTIFACTS: &[EngineArtifact] = &[
+    EngineArtifact {
+        tool: EngineTool::YtDlp,
+        version: "2026.12.06",
+        url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos",
+        sha256: "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417",
+        size: 0,
+        filename: "yt-dlp",
+        archive_entry: None,
+        license: "Unlicense",
+    },
+    EngineArtifact {
+        tool: EngineTool::Ffmpeg,
+        version: "6.1.1",
+        url: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64",
+        // GitHub Releases API 对该资产的 digest（sha256），与下载内容一致。
+        sha256: "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584",
+        size: 45_568_216,
+        filename: "ffmpeg",
+        archive_entry: None,
+        license: "GPL-3.0-or-later",
+    },
+];
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const ARTIFACTS: &[EngineArtifact] = &[EngineArtifact {
-    tool: EngineTool::YtDlp,
-    version: "2026.12.06",
-    url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos",
-    sha256: "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417",
-    size: 0,
-    filename: "yt-dlp",
-    archive_entry: None,
-    license: "Unlicense",
-}];
+const ARTIFACTS: &[EngineArtifact] = MACOS_ARM64_ARTIFACTS;
 
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
@@ -111,5 +138,38 @@ mod tests {
         let ff = artifact(EngineTool::Ffmpeg).expect("Windows 必须固定 ffmpeg");
         assert!(ff.is_archive());
         assert_eq!(ff.size, 178_508_676);
+    }
+
+    /// 回归：macOS 清单曾只固定 yt-dlp，ffmpeg 无处下载（二次转码/合流失败）。
+    /// 本测试在任意平台都跑，锁住“两个引擎都有带 tag 的固定源、且字段完整”。
+    #[test]
+    fn macos_manifest_pins_both_engines_from_fixed_sources() {
+        let table = MACOS_ARM64_ARTIFACTS;
+        let yt = table
+            .iter()
+            .find(|entry| entry.tool == EngineTool::YtDlp)
+            .expect("macOS 必须固定 yt-dlp");
+        assert_eq!(yt.filename, "yt-dlp");
+        assert!(!yt.is_archive());
+        assert!(yt.url.contains("/releases/download/2026.12.06/"));
+
+        let ff = table
+            .iter()
+            .find(|entry| entry.tool == EngineTool::Ffmpeg)
+            .expect("macOS 必须固定 ffmpeg 下载源（回归：曾缺失）");
+        assert_eq!(ff.filename, "ffmpeg");
+        assert!(
+            ff.url.starts_with(
+                "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/"
+            ),
+            "mac ffmpeg 必须是带 tag 的固定下载源：{}",
+            ff.url
+        );
+        assert_eq!(ff.sha256.len(), 64, "sha256 必须是 64 位小写十六进制");
+        assert!(ff.sha256.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(ff.size > 0, "mac ffmpeg 未记录体积，安装前的显式同意信息会缺失");
+        assert!(!ff.is_archive(), "mac ffmpeg 是单文件二进制，无需解压");
+        assert!(ff.license.contains("GPL"));
+        assert_eq!(ff.version, "6.1.1");
     }
 }
