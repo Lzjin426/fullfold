@@ -994,6 +994,7 @@ fn cmd_body_backfill(args: &[String]) {
     let out = serde_json::json!({
         "indexed": indexed,
         "batches": batches.len(),
+        "batch_ms": batches,
         "total_ms": backfill_ms,
         "batch_p50_ms": batch_p50,
         "batch_p95_ms": batch_p95,

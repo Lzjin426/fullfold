@@ -3361,6 +3361,10 @@ impl AppView {
                 }
                 self.request_query(false);
                 self.refresh_stats();
+                // 扫描会重建索引并清空正文副表：同会话内立即补一次后台回填。
+                if !self.fake_backend {
+                    self.bg.send(Job::BodyBackfill);
+                }
             }
             Msg::BodyBackfillDone { indexed, ms } => {
                 crate::logging::line(

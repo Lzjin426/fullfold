@@ -263,6 +263,36 @@ fn full_rebuild_resets_body_index_then_backfill_restores_it() {
 }
 
 #[test]
+fn new_capture_after_backfill_done_is_searchable_immediately() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    capture_article(
+        &backend,
+        "第一篇",
+        "https://example.com/first",
+        "# 第一篇\n\n先有的正文，讲潮汐。",
+    );
+    while backend.backfill_body_step(10).unwrap() > 0 {}
+
+    // 完成标记写下之后，新捕获的文章必须自带正文行、无需再等回填。
+    let id = capture_article(
+        &backend,
+        "第二篇",
+        "https://example.com/second",
+        "# 第二篇\n\n后写进来的正文，提到珊瑚礁的分布。",
+    );
+    assert_eq!(
+        backend.backfill_body_step(10).unwrap(),
+        0,
+        "已完成回填不应再处理旧条目"
+    );
+    let groups = backend.search_groups("珊瑚礁的分布", None, 10).unwrap();
+    assert_eq!(groups.body_total, 1);
+    assert_eq!(groups.body_hits[0].id, id);
+}
+
+#[test]
 fn empty_query_returns_no_groups() {
     let tmp = tempfile::tempdir().unwrap();
     let library = tmp.path().join("library");
