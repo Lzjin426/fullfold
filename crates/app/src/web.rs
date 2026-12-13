@@ -50,6 +50,22 @@ fn console_warn(message: &str) {
     web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(message));
 }
 
+/// 画布是真透明的：把应用当前深浅主题同步到页面（body 天光是侧栏背后的底色），
+/// 独立页在应用内切换主题时背景会跟着换，不会透出上一档的底色。
+pub(crate) fn sync_page_theme(dark: bool) {
+    let Some(html) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    else {
+        return;
+    };
+    if dark {
+        let _ = html.set_attribute("data-theme", "dark");
+    } else {
+        let _ = html.remove_attribute("data-theme");
+    }
+}
+
 /// 网页演示的完整启动流程。
 pub fn start() {
     gpui_kit::platform::web_init();
@@ -101,10 +117,12 @@ pub fn start() {
                 })),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Fullfold 在线演示".into()),
-                    appears_transparent: false,
+                    appears_transparent: true,
                     traffic_light_position: None,
                 }),
-                window_background: WindowBackgroundAppearance::Opaque,
+                // 画布整体允许透明：侧栏区域露出宿主页的毛玻璃背板，
+                // 主内容区与检查器仍由应用画满实色。
+                window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             };
             let opened = gpui_kit::open_window(options, cx, |window, cx| {

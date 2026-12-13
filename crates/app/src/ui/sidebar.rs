@@ -1077,19 +1077,10 @@ impl AppView {
             );
         }
 
-        // 玻璃叠层：左上冷光折射 + 顶部反光 + 右缘内高光；只做视觉叠加，不拦截交互。
+        // 玻璃叠层：顶部反光 + 右缘内高光；透明底由补丁后的画布直接合成。
         #[cfg(target_family = "wasm")]
         {
             outer = outer
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(460.))
-                        .bg(crate::palette::web_glass_glow(&p)),
-                )
                 .child(
                     div()
                         .absolute()

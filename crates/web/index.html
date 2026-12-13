@@ -34,6 +34,9 @@
       --badge-bg: rgba(255, 255, 255, 0.72);
       --badge-ink: #4e4e55;
       --badge-border: rgba(0, 0, 0, 0.06);
+      --page-backdrop:
+        radial-gradient(1200px 700px at 26% 14%, rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0) 62%),
+        linear-gradient(160deg, #f7faff 0%, #e8eff9 55%, #d9e6f5 100%);
     }
     :root[data-theme="dark"] {
       color-scheme: dark;
@@ -51,6 +54,9 @@
       --badge-bg: rgba(36, 39, 45, 0.72);
       --badge-ink: #c9c9cf;
       --badge-border: rgba(255, 255, 255, 0.08);
+      --page-backdrop:
+        radial-gradient(1200px 700px at 26% 14%, rgba(100, 130, 180, 0.22), rgba(0, 0, 0, 0) 62%),
+        linear-gradient(160deg, #1c1f25 0%, #131519 55%, #0c0e11 100%);
     }
     html, body {
       margin: 0;
@@ -58,7 +64,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: var(--bg);
+      background: var(--page-backdrop);
       font-family: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     }
     /* 嵌入官网首屏时页面本身保持透明，画布之外的圆角与缝隙不露底色。 */

@@ -214,50 +214,15 @@ pub fn glass_window(p: &Palette, fullscreen: bool) -> Hsla {
     }
 }
 
-/// 网页演示版（wasm）窗口背后的「柔和天光」底：侧栏玻璃面叠在它上面，
-/// 冷白蓝天光 / 深炭冷光透过半透明侧栏形成接近液态玻璃的层次。
-#[cfg(target_family = "wasm")]
-pub fn web_glass_backdrop(p: &Palette) -> gpui_kit::Background {
-    if p.is_dark {
-        gpui_kit::linear_gradient(
-            150.0,
-            gpui_kit::linear_color_stop(c(0x262B34), 0.0),
-            gpui_kit::linear_color_stop(c(0x08090C), 1.0),
-        )
-    } else {
-        gpui_kit::linear_gradient(
-            180.0,
-            gpui_kit::linear_color_stop(c(0xF4F9FF), 0.0),
-            gpui_kit::linear_color_stop(c(0xC2D8F1), 1.0),
-        )
-    }
-}
-
-/// 网页演示版侧栏的玻璃雾面色（半透明）：浅色冷白雾、深色深炭雾。
+/// 网页演示版侧栏的真半透明玻璃雾面色：浅色冷白雾、深色深炭雾。
+/// 画布本身透明（见 patches/gpui-pre-web），这里的 alpha 直接决定
+/// 宿主页毛玻璃背板透出的比例。
 #[cfg(target_family = "wasm")]
 pub fn web_glass_panel(p: &Palette) -> Hsla {
     if p.is_dark {
-        with_alpha(0x20242B, 0.52)
+        with_alpha(0x181A20, 0.58)
     } else {
-        with_alpha(0xF4F9FF, 0.44)
-    }
-}
-
-/// 网页演示版侧栏左上角的冷色天光折射（斜向淡出）。
-#[cfg(target_family = "wasm")]
-pub fn web_glass_glow(p: &Palette) -> gpui_kit::Background {
-    if p.is_dark {
-        gpui_kit::linear_gradient(
-            135.0,
-            gpui_kit::linear_color_stop(with_alpha(0x7EA4E8, 0.16), 0.0),
-            gpui_kit::linear_color_stop(with_alpha(0x7EA4E8, 0.0), 1.0),
-        )
-    } else {
-        gpui_kit::linear_gradient(
-            135.0,
-            gpui_kit::linear_color_stop(with_alpha(0xB8D6FF, 0.28), 0.0),
-            gpui_kit::linear_color_stop(with_alpha(0xB8D6FF, 0.0), 1.0),
-        )
+        with_alpha(0xF8FAFD, 0.56)
     }
 }
 
@@ -285,13 +250,13 @@ pub fn web_glass_sheen(p: &Palette) -> gpui_kit::Background {
     if p.is_dark {
         gpui_kit::linear_gradient(
             180.0,
-            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.10), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.08), 0.0),
             gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
         )
     } else {
         gpui_kit::linear_gradient(
             180.0,
-            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.32), 0.0),
+            gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.24), 0.0),
             gpui_kit::linear_color_stop(with_alpha(0xFFFFFF, 0.0), 1.0),
         )
     }

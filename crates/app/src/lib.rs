@@ -6382,10 +6382,10 @@ impl Render for AppView {
         self.native_glass
             .sync(glass_w, self.palette.is_dark, is_fullscreen, window);
         self.sync_quicklook_glass(window);
-        // 网页演示版在窗口背后铺一层柔和天光，透过半透明侧栏形成玻璃层次；
+        // 网页演示版画布真透明：侧栏区域直接露出 iframe 外的毛玻璃背板；
         // 桌面端继续走系统原生毛玻璃 / 实色回退。
         #[cfg(target_family = "wasm")]
-        let root_bg = crate::palette::web_glass_backdrop(&self.palette);
+        let root_bg = crate::palette::transparent();
         #[cfg(not(target_family = "wasm"))]
         let root_bg = crate::palette::glass_window(&self.palette, is_fullscreen);
         let mut root = h_flex()
@@ -6594,16 +6594,20 @@ fn apply_theme(pref: ThemePref, cx: &mut App) {
         ThemePref::System => Theme::sync_system_appearance(None, cx),
     }
     let p = resolve_palette(pref, cx);
+    #[cfg(target_family = "wasm")]
+    crate::web::sync_page_theme(p.is_dark);
     Theme::update(cx, |t| {
         t.font_family = platform_font_family().into();
         t.font_size = px(13.);
-        // macOS 原生液态玻璃模式下，gpui-component 的 RootPlugin 会用 `t.colors.background` 铺满整窗；
-        // 这里设为透明才能让底层的原生 `NSGlassEffectView` 真正透出来（右侧内容/阅读区各自显式绘制实色底）。
-        t.colors.background = if crate::palette::glass_enabled() {
-            crate::palette::transparent()
-        } else {
-            p.canvas
-        };
+        // macOS 原生液态玻璃与网页真透明演示下，gpui-component 的 RootPlugin 用
+        // `t.colors.background` 铺满整窗；必须设为透明才能让底层系统玻璃 /
+        // iframe 毛玻璃背板真正透出（各内容区仍各自显式绘制实色底）。
+        t.colors.background =
+            if crate::palette::glass_enabled() || cfg!(target_family = "wasm") {
+                crate::palette::transparent()
+            } else {
+                p.canvas
+            };
         t.colors.foreground = p.text;
         t.colors.border = p.border;
         t.colors.muted_foreground = p.text_secondary;
