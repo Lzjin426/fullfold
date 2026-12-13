@@ -1,8 +1,8 @@
-//! 「?」键盘快捷键速查浮层：数据、搜索过滤与渲染。
+//! 「?」键盘快捷键速查浮层：声明式 `CommandSpec` 表、搜索过滤与渲染。
 //!
 //! 视觉沿用设置弹窗的容器语言（同款圆角 / 阴影 / 边框 / 遮罩），
 //! 双列分组 + 键帽；搜索按「操作名 + 按键」实时过滤，无匹配时显示空态。
-//! 纯数据与过滤逻辑集中在本文件顶部，便于单测；渲染在文件后半段。
+//! 跨平台键帽文案经 `platform::caps()` 统一渲染，不在此文件内写 `target_os` 分支。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -11,6 +11,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::palette::{alpha_mul, inner_border_radius};
+use crate::platform::{caps, PlatformCaps};
 use crate::ui::widgets::icon_el;
 use crate::ui::widgets::popup_shadow;
 use crate::{AppSpace, AppView};
@@ -35,216 +36,147 @@ pub(crate) enum SpaceTag {
     Gallery,
 }
 
-pub(crate) struct ShortcutItem {
+/// 快捷键分组标识。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutGroupId {
+    Workflow,
+    View,
+    Reader,
+    Gallery,
+}
+
+impl ShortcutGroupId {
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Workflow,
+        Self::View,
+        Self::Reader,
+        Self::Gallery,
+    ];
+
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::Workflow => "高频整理流",
+            Self::View => "视图与面板",
+            Self::Reader => "剪藏阅读区",
+            Self::Gallery => "图像与预览",
+        }
+    }
+
+    pub(crate) const fn space(self) -> SpaceTag {
+        match self {
+            Self::Workflow | Self::View => SpaceTag::All,
+            Self::Reader => SpaceTag::Clips,
+            Self::Gallery => SpaceTag::Gallery,
+        }
+    }
+}
+
+/// 声明式命令规格：单表定义全部快捷键命令的稳定 ID、分组、展示名与主/备键序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CommandSpec {
+    pub id: &'static str,
+    pub group: ShortcutGroupId,
     pub label: &'static str,
     pub keys: &'static [Key],
     pub alt: &'static [Key],
-}
-
-pub(crate) struct ShortcutGroup {
-    pub title: &'static str,
-    pub space: SpaceTag,
-    pub items: &'static [ShortcutItem],
 }
 
 const fn k(c: &'static str) -> Key {
     Key::Char(c)
 }
 
-/// 全部快捷键（与 `handle_key` 的实际绑定保持一致）。
-pub(crate) const GROUPS: &[ShortcutGroup] = &[
-    ShortcutGroup {
-        title: "高频整理流",
-        space: SpaceTag::All,
-        items: &[
-            ShortcutItem {
-                label: "上下 / 左右切换条目",
-                keys: &[k("↑"), k("↓"), k("J"), k("K")],
-                alt: &[k("←"), k("→")],
-            },
-            ShortcutItem {
-                label: "快速打标签",
-                keys: &[k("T")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "归入文件夹",
-                keys: &[k("M")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "归档 / 取消归档",
-                keys: &[k("E")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "移入回收站",
-                keys: &[Key::Delete],
-                alt: &[],
-            },
-        ],
-    },
-    ShortcutGroup {
-        title: "视图与面板",
-        space: SpaceTag::All,
-        items: &[
-            ShortcutItem {
-                label: "切到剪藏 / 图像",
-                keys: &[Key::Mod, k("1")],
-                alt: &[Key::Mod, k("2")],
-            },
-            ShortcutItem {
-                label: "收起 / 展开侧栏",
-                keys: &[Key::Mod, k("\\")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "开关右侧检查器",
-                keys: &[Key::Mod, k("I")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "聚焦顶部搜索",
-                keys: &[Key::Mod, k("F")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "打开设置",
-                keys: &[Key::Mod, k(",")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "打开本快捷键速查",
-                keys: &[k("?")],
-                alt: &[],
-            },
-        ],
-    },
-    ShortcutGroup {
-        title: "剪藏阅读区",
-        space: SpaceTag::Clips,
-        items: &[
-            ShortcutItem {
-                label: "专注全宽阅读",
-                keys: &[Key::Mod, Key::Shift, k("F")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "展开 / 收起划词批注栏",
-                keys: &[Key::Mod, Key::Shift, k("H")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "分享 / 导出到 Quiet",
-                keys: &[Key::Shift, k("E")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "打开原网页",
-                keys: &[k("O")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "调整正文字号 / 重置",
-                keys: &[Key::Mod, k("+")],
-                alt: &[Key::Mod, k("0")],
-            },
-            ShortcutItem {
-                label: "撤销 / 重做划词标注",
-                keys: &[Key::Mod, k("Z")],
-                alt: &[Key::Mod, Key::Shift, k("Z")],
-            },
-        ],
-    },
-    ShortcutGroup {
-        title: "图像与预览",
-        space: SpaceTag::Gallery,
-        items: &[
-            ShortcutItem {
-                label: "空格快看（短按定住 / 长按松手关闭）",
-                keys: &[k("Space")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "进入详情（也可双击卡片）",
-                keys: &[k("Enter")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "详情内返回图库",
-                keys: &[k("Esc")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "详情内切换上一张 / 下一张",
-                keys: &[k("←"), k("→")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "详情内适应窗口 / 实际大小",
-                keys: &[Key::Mod, k("0")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "详情内开关右侧检查器",
-                keys: &[Key::Mod, k("I")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "图像卡片缩放 / 重置",
-                keys: &[Key::Mod, k("+")],
-                alt: &[Key::Mod, k("0")],
-            },
-            ShortcutItem {
-                label: "粘贴剪贴板图片或链接",
-                keys: &[Key::Mod, k("V")],
-                alt: &[],
-            },
-            ShortcutItem {
-                label: "历史后退 / 前进",
-                keys: &[Key::Mod, k("[")],
-                alt: &[Key::Mod, k("]")],
-            },
-        ],
-    },
+const fn cmd(
+    id: &'static str,
+    group: ShortcutGroupId,
+    label: &'static str,
+    keys: &'static [Key],
+    alt: &'static [Key],
+) -> CommandSpec {
+    CommandSpec {
+        id,
+        group,
+        label,
+        keys,
+        alt,
+    }
+}
+
+/// 全部声明式快捷键命令（与 `handle_key` 的实际绑定保持一致）。
+pub(crate) const COMMANDS: &[CommandSpec] = &[
+    // 高频整理流
+    cmd("nav.step", ShortcutGroupId::Workflow, "上下 / 左右切换条目", &[k("↑"), k("↓"), k("J"), k("K")], &[k("←"), k("→")]),
+    cmd("item.tag", ShortcutGroupId::Workflow, "快速打标签", &[k("T")], &[]),
+    cmd("item.folder", ShortcutGroupId::Workflow, "归入文件夹", &[k("M")], &[]),
+    cmd("item.archive", ShortcutGroupId::Workflow, "归档 / 取消归档", &[k("E")], &[]),
+    cmd("item.trash", ShortcutGroupId::Workflow, "移入回收站", &[Key::Delete], &[]),
+    // 视图与面板
+    cmd("space.switch", ShortcutGroupId::View, "切到剪藏 / 图像", &[Key::Mod, k("1")], &[Key::Mod, k("2")]),
+    cmd("panel.sidebar", ShortcutGroupId::View, "收起 / 展开侧栏", &[Key::Mod, k("\\")], &[]),
+    cmd("panel.inspector", ShortcutGroupId::View, "开关右侧检查器", &[Key::Mod, k("I")], &[]),
+    cmd("search.focus", ShortcutGroupId::View, "聚焦顶部搜索", &[Key::Mod, k("F")], &[]),
+    cmd("settings.open", ShortcutGroupId::View, "打开设置", &[Key::Mod, k(",")], &[]),
+    cmd("shortcuts.open", ShortcutGroupId::View, "打开本快捷键速查", &[k("?")], &[]),
+    // 剪藏阅读区
+    cmd("reader.focus", ShortcutGroupId::Reader, "专注全宽阅读", &[Key::Mod, Key::Shift, k("F")], &[]),
+    cmd("reader.annotations", ShortcutGroupId::Reader, "展开 / 收起划词批注栏", &[Key::Mod, Key::Shift, k("H")], &[]),
+    cmd("reader.share", ShortcutGroupId::Reader, "分享 / 导出到 Quiet", &[Key::Shift, k("E")], &[]),
+    cmd("reader.open_source", ShortcutGroupId::Reader, "打开原网页", &[k("O")], &[]),
+    cmd("reader.font_size", ShortcutGroupId::Reader, "调整正文字号 / 重置", &[Key::Mod, k("+")], &[Key::Mod, k("0")]),
+    cmd("reader.undo_highlight", ShortcutGroupId::Reader, "撤销 / 重做划词标注", &[Key::Mod, k("Z")], &[Key::Mod, Key::Shift, k("Z")]),
+    // 图像与预览
+    cmd("gallery.quicklook", ShortcutGroupId::Gallery, "空格快看（短按定住 / 长按松手关闭）", &[k("Space")], &[]),
+    cmd("gallery.open_detail", ShortcutGroupId::Gallery, "进入详情（也可双击卡片）", &[k("Enter")], &[]),
+    cmd("detail.back", ShortcutGroupId::Gallery, "详情内返回图库", &[k("Esc")], &[]),
+    cmd("detail.step", ShortcutGroupId::Gallery, "详情内切换上一张 / 下一张", &[k("←"), k("→")], &[]),
+    cmd("detail.fit", ShortcutGroupId::Gallery, "详情内适应窗口 / 实际大小", &[Key::Mod, k("0")], &[]),
+    cmd("detail.inspector", ShortcutGroupId::Gallery, "详情内开关右侧检查器", &[Key::Mod, k("I")], &[]),
+    cmd("gallery.zoom", ShortcutGroupId::Gallery, "图像卡片缩放 / 重置", &[Key::Mod, k("+")], &[Key::Mod, k("0")]),
+    cmd("gallery.paste", ShortcutGroupId::Gallery, "粘贴剪贴板图片或链接", &[Key::Mod, k("V")], &[]),
+    cmd("nav.history", ShortcutGroupId::Gallery, "历史后退 / 前进", &[Key::Mod, k("[")], &[Key::Mod, k("]")]),
 ];
 
-/// 键帽文字：平台主修饰键按平台显示。
-pub(crate) fn key_label(key: Key, mac: bool) -> &'static str {
+/// 按平台能力快照渲染单个键帽文字。
+pub(crate) fn key_label_for_caps(key: Key, platform: PlatformCaps) -> &'static str {
     match key {
-        Key::Mod => {
-            if mac {
-                "⌘"
-            } else {
-                "Ctrl"
-            }
-        }
+        Key::Mod => platform.mod_key_cap,
         Key::Shift => "Shift",
-        Key::Delete => delete_label(mac),
+        Key::Delete => platform.delete_key_cap,
         Key::Char(c) => c,
     }
 }
 
+/// 键帽文字：平台主修饰键按平台显示。
+pub(crate) fn key_label(key: Key, mac: bool) -> &'static str {
+    key_label_for_caps(key, PlatformCaps::for_platform(mac, !mac))
+}
+
+/// 组合键提示文案（按显式平台能力渲染）：macOS「⌘C」/ 其他「Ctrl+C」。
+pub(crate) fn combo_label_for_caps(key: &str, platform: PlatformCaps) -> String {
+    format!("{}{key}", platform.mod_key_prefix)
+}
+
 /// 组合键提示文案（菜单行、弹窗角标等）：macOS「⌘C」/ 其他「Ctrl+C」。
 pub(crate) fn combo_label(key: &str, mac: bool) -> String {
-    if mac {
-        format!("⌘{key}")
-    } else {
-        format!("Ctrl+{key}")
-    }
+    combo_label_for_caps(key, PlatformCaps::for_platform(mac, !mac))
+}
+
+/// 当前平台的组合键提示文案。
+pub(crate) fn current_combo_label(key: &str) -> String {
+    combo_label_for_caps(key, caps())
 }
 
 /// 删除键提示文案：macOS「⌫」/ 其他「Del」。
 pub(crate) fn delete_label(mac: bool) -> &'static str {
-    if mac {
-        "⌫"
-    } else {
-        "Del"
-    }
+    PlatformCaps::for_platform(mac, !mac).delete_key_cap
+}
+
+/// 当前平台的删除键提示文案。
+pub(crate) fn current_delete_label() -> &'static str {
+    caps().delete_key_cap
 }
 
 /// 行是否命中搜索词：操作名与按键（含备用键）都不区分大小写地包含即可。
-pub(crate) fn item_matches(item: &ShortcutItem, query: &str) -> bool {
+pub(crate) fn item_matches(item: &CommandSpec, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return true;
@@ -269,14 +201,14 @@ pub(crate) fn item_matches(item: &ShortcutItem, query: &str) -> bool {
 /// 过滤后的分组（只保留有命中的分组与行）；空查询返回全部。
 pub(crate) fn filtered_groups(
     query: &str,
-) -> Vec<(&'static ShortcutGroup, Vec<&'static ShortcutItem>)> {
-    GROUPS
+) -> Vec<(ShortcutGroupId, Vec<&'static CommandSpec>)> {
+    ShortcutGroupId::ALL
         .iter()
+        .copied()
         .filter_map(|group| {
-            let items: Vec<&'static ShortcutItem> = group
-                .items
+            let items: Vec<&'static CommandSpec> = COMMANDS
                 .iter()
-                .filter(|item| item_matches(item, query))
+                .filter(|item| item.group == group && item_matches(item, query))
                 .collect();
             if items.is_empty() {
                 None
@@ -295,6 +227,7 @@ pub(crate) fn is_current_space(tag: SpaceTag, space: AppSpace) -> bool {
         SpaceTag::Gallery => space == AppSpace::Gallery,
     }
 }
+
 impl AppView {
     pub(crate) fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shortcuts_open = true;
@@ -339,10 +272,10 @@ impl AppView {
             .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.text)
-            .child(key_label(key, cfg!(target_os = "macos")))
+            .child(key_label_for_caps(key, caps()))
     }
 
-    fn sc_keys_row(&self, item: &ShortcutItem) -> Div {
+    fn sc_keys_row(&self, item: &CommandSpec) -> Div {
         let p = self.palette;
         let mut row = h_flex().items_center().gap(px(4.)).flex_shrink_0();
         for key in item.keys {
@@ -362,7 +295,7 @@ impl AppView {
         row
     }
 
-    fn sc_row(&self, item: &'static ShortcutItem) -> Div {
+    fn sc_row(&self, item: &'static CommandSpec) -> Div {
         let p = self.palette;
         let label = h_flex().items_center().child(
             div()
@@ -383,8 +316,8 @@ impl AppView {
 
     fn sc_group_cell(
         &self,
-        group: &'static ShortcutGroup,
-        items: &[&'static ShortcutItem],
+        group: ShortcutGroupId,
+        items: &[&'static CommandSpec],
     ) -> Div {
         let p = self.palette;
         let mut title = h_flex()
@@ -397,9 +330,9 @@ impl AppView {
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_tertiary)
-                    .child(group.title),
+                    .child(group.title()),
             );
-        if is_current_space(group.space, self.space) {
+        if is_current_space(group.space(), self.space) {
             title = title.child(
                 div()
                     .px(px(6.))
@@ -421,7 +354,7 @@ impl AppView {
 
     fn sc_body(
         &self,
-        groups: Vec<(&'static ShortcutGroup, Vec<&'static ShortcutItem>)>,
+        groups: Vec<(ShortcutGroupId, Vec<&'static CommandSpec>)>,
     ) -> AnyElement {
         let p = self.palette;
         if groups.is_empty() {
@@ -622,29 +555,42 @@ impl AppView {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     // 注意：这里不能 `use super::*`，否则会把 `gpui_kit::*` 里的 GPUI 测试宏
     // 带进来遮住 Rust 自带的 `#[test]`（展开会无限递归）。只导入纯数据部分。
+    use std::collections::HashSet;
+
     use super::{
-        combo_label, delete_label, filtered_groups, is_current_space, key_label, Key, ShortcutItem,
-        SpaceTag, GROUPS,
+        combo_label, delete_label, filtered_groups, is_current_space, key_label,
+        key_label_for_caps, CommandSpec, Key, ShortcutGroupId, SpaceTag, COMMANDS,
     };
+    use crate::platform::PlatformCaps;
     use crate::AppSpace;
+
+    #[test]
+    fn command_table_has_unique_ids_and_covers_all_groups() {
+        let mut ids = HashSet::new();
+        for cmd in COMMANDS {
+            assert!(!cmd.id.is_empty());
+            assert!(ids.insert(cmd.id), "重复命令 id: {}", cmd.id);
+        }
+        for &group in ShortcutGroupId::ALL {
+            assert!(COMMANDS.iter().any(|cmd| cmd.group == group));
+        }
+    }
 
     #[test]
     fn empty_query_returns_every_group_and_item() {
         let groups = filtered_groups("");
-        assert_eq!(groups.len(), GROUPS.len());
+        assert_eq!(groups.len(), ShortcutGroupId::ALL.len());
         let total: usize = groups.iter().map(|(_, items)| items.len()).sum();
-        let expected: usize = GROUPS.iter().map(|g| g.items.len()).sum();
-        assert_eq!(total, expected);
+        assert_eq!(total, COMMANDS.len());
     }
 
     #[test]
     fn whitespace_query_behaves_like_empty() {
-        assert_eq!(filtered_groups("   ").len(), GROUPS.len());
+        assert_eq!(filtered_groups("   ").len(), ShortcutGroupId::ALL.len());
     }
 
     #[test]
@@ -686,14 +632,20 @@ mod tests {
         assert_eq!(key_label(Key::Delete, false), "Del");
         assert_eq!(key_label(Key::Delete, true), "⌫");
         assert_eq!(key_label(Key::Char("E"), true), "E");
+        assert_eq!(
+            key_label_for_caps(Key::Mod, PlatformCaps::for_platform(true, false)),
+            "⌘"
+        );
+        assert_eq!(
+            key_label_for_caps(Key::Mod, PlatformCaps::for_platform(false, true)),
+            "Ctrl"
+        );
     }
 
     #[test]
     fn trash_shortcut_row_uses_platform_delete_label() {
-        // 速查表「移入回收站」不能写死 Char("Del")：macOS 键帽应显示 ⌫。
-        let item = GROUPS
+        let item = COMMANDS
             .iter()
-            .flat_map(|g| g.items)
             .find(|i| i.label == "移入回收站")
             .expect("移入回收站行");
         assert_eq!(item.keys, &[Key::Delete]);
@@ -703,7 +655,6 @@ mod tests {
 
     #[test]
     fn combo_and_delete_hints_follow_platform() {
-        // 菜单与弹窗里的组合键提示不能把 macOS 符号写死给 Windows 用户。
         assert_eq!(combo_label("C", true), "⌘C");
         assert_eq!(combo_label("C", false), "Ctrl+C");
         assert_eq!(combo_label(",", true), "⌘,");
@@ -722,45 +673,22 @@ mod tests {
 
     #[test]
     fn unified_archive_and_share_keys_are_documented() {
-        let mut archive: Option<&ShortcutItem> = None;
-        let mut share: Option<&ShortcutItem> = None;
-        let mut tag: Option<&ShortcutItem> = None;
-        let mut folder: Option<&ShortcutItem> = None;
-        for group in GROUPS {
-            for item in group.items {
-                match item.label {
-                    "归档 / 取消归档" => archive = Some(item),
-                    "分享 / 导出到 Quiet" => share = Some(item),
-                    "快速打标签" => tag = Some(item),
-                    "归入文件夹" => folder = Some(item),
-                    _ => {}
-                }
-            }
-        }
-        assert_eq!(archive.expect("归档行").keys, &[Key::Char("E")]);
-        assert_eq!(
-            share.expect("分享行").keys,
-            &[Key::Shift, Key::Char("E")]
-        );
-        assert_eq!(tag.expect("标签行").keys, &[Key::Char("T")]);
-        assert_eq!(folder.expect("文件夹行").keys, &[Key::Char("M")]);
+        let find = |id: &str| -> &'static CommandSpec {
+            COMMANDS.iter().find(|c| c.id == id).expect(id)
+        };
+        assert_eq!(find("item.archive").keys, &[Key::Char("E")]);
+        assert_eq!(find("reader.share").keys, &[Key::Shift, Key::Char("E")]);
+        assert_eq!(find("item.tag").keys, &[Key::Char("T")]);
+        assert_eq!(find("item.folder").keys, &[Key::Char("M")]);
     }
 
     #[test]
     fn open_source_is_described_as_web_page_under_clips_reader() {
-        // `O` 只打开 source_url（原网页），不打开本地原文件：文案与分组都要如实。
-        let group = GROUPS
+        let item = COMMANDS
             .iter()
-            .find(|g| g.title == "剪藏阅读区")
-            .expect("剪藏阅读区分组");
-        let item = group
-            .items
-            .iter()
-            .find(|i| i.keys == [Key::Char("O")])
+            .find(|i| i.group == ShortcutGroupId::Reader && i.keys == [Key::Char("O")])
             .expect("打开原网页行");
         assert_eq!(item.label, "打开原网页");
-        for group in GROUPS {
-            assert!(group.items.iter().all(|i| i.label != "打开原文件或原网页"));
-        }
+        assert!(COMMANDS.iter().all(|i| i.label != "打开原文件或原网页"));
     }
 }

@@ -49,7 +49,6 @@
       "crates/app/src/ui/quiet_repo_picker.rs": 2,
       "crates/app/src/ui/reader_pane.rs": 4,
       "crates/app/src/ui/settings_modal.rs": 3,
-      "crates/app/src/ui/shortcuts.rs": 1,
       "crates/app/src/ui/sidebar.rs": 1,
       "crates/app/src/ui/toolbar.rs": 2
     }
