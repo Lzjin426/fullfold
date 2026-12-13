@@ -57,9 +57,11 @@ python scripts/check.py --fast     # cargo check 替代全量测试
 - 涉及界面视觉与交互设计的任务（新页面/新组件、视觉或动效调整、布局与信息层级、UI 评审）必须先加载并使用 `oil-ui-pro` skill 的规则与流程：先分清范围与页面领域，按该 skill 的确认点执行（方向先经用户确认再实现），用真窗口截图验收，并按该 skill 的评审协议组织评审；字体、色彩、间距、圆角与动效取值遵循其领域规则，再落到本仓库 token（`palette.rs` / `metrics.rs` / `motion.rs`）。
 - 用户点名的小改动（改文案、删指定元素、复用现有样式调间距等）按用户指示直接做，不因本节触发完整设计流程。
 - 每个涉及前端/界面修改的功能完成后，必须产出「前后对比图」：同窗口、同视口、同主题（明/暗分别出）的修改前与修改后截图成对保存，随交付报告给出绝对路径；修复类先以修复前代码建基线再改，新增界面用「改动前无此界面」的旧版截图作前图。
+- 例外档：纯文案、纯内部逻辑、无可见变化的修改，交付 1 张关键截图或一句话说明无需对比。
 
 ## 开发验收与真实样本 E2E 红线
 
+- 验证分工：开发会话只做功能自测（编译 + 相关单测 + 核心场景）；独立复核按风险另派；全量 `check.py` 只在合并后的最终 main / 发版前跑一次，日常按改动范围验证（§3.1）。
 - 涉及网页抓取/快照、阅读器渲染、图库或核心 UI 交互的改动，禁止只以「单测全绿 / 文件落盘」充当验收：必须用真实样本进真窗口 E2E，并审阅截图确认无缺图、错位、遮挡。
 - 每个在真机或真实网页上踩到的缺陷修复时，必须把最小复现样本与硬断言沉淀进回归测试。
 - 新增或宣称支持的能力（新平台适配等）上线前，至少有一条从真实入口到桌面渲染/播放的完整端到端验证，禁止用模拟单测替代。
@@ -90,10 +92,16 @@ python tools/perf/run.py --mode full    # 10,000 条完整基准，约 4 分钟
 - 双设备协同、风险分层（T0/T1/T2）与发版总闸以 `CONTRIBUTING.md` §8 与 `scripts/release_checklist.py` 输出为准。
 - 发版前跑 `python scripts/check.py` 与 `python scripts/hygiene.py --tag v<版本>`；修改 `AGENTS.md` 必须同步 `CLAUDE.md`。
 
-## 参考
+## 文档地图
 
+按需读，不必通读：
+
+- 开工前：本文件 + `CONTRIBUTING.md` §3.1（日常验证只按改动范围）
 - 环境、构建、测试、双端打包、sccache 与发版：`CONTRIBUTING.md`
-- 第三方组件与字体许可：`THIRD_PARTY.md`（由 `python scripts/licences.py` 生成）
-- 性能基线与证据口径：`docs/PERFORMANCE-BENCH.md`
+- 界面视觉与组件：`docs/design/DESIGN_SYSTEM.md`、`docs/design/COMPONENTS.md`
 - 核心契约：`docs/CORE-API.md` 与 `crates/core/src/api.rs`
+- 性能基线与证据口径：`docs/PERFORMANCE-BENCH.md`
+- 发版资产（仓库外）：`docs/RELEASE-ASSETS.md`
+- 开发排障与验证技巧：`docs/QA-NOTES.md`
+- 第三方组件与字体许可：`THIRD_PARTY.md`（由 `python scripts/licences.py` 生成）
 - 素材与参考说明：`docs/ATTRIBUTION.md`
