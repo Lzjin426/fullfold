@@ -4,9 +4,6 @@
     "default_max": 800,
     "overrides": {
       "crates/app/src/bg/mod.rs": 1935,
-      "crates/app/src/bg/quiet_sync.rs": 1081,
-      "crates/app/src/devtools.rs": 1458,
-      "crates/app/src/fake.rs": 918,
       "crates/app/src/lib.rs": 9477,
       "crates/app/src/math.rs": 1824,
       "crates/app/src/ui/content.rs": 2882,

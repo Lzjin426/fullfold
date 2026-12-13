@@ -1,0 +1,471 @@
+//! Development state snapshot serialization.
+
+use super::*;
+
+fn context_menu_name(menu: &ContextMenu) -> &'static str {
+    match &menu.kind {
+        ContextMenuKind::Item(_) => "item",
+        ContextMenuKind::Folder { .. } => "folder",
+        ContextMenuKind::Tag(_) => "tag",
+        ContextMenuKind::TrashNav => "trash",
+        ContextMenuKind::FolderAdd => "folder-add",
+        ContextMenuKind::QuietRepo { .. } => "quiet-repo",
+        ContextMenuKind::QuietImage { .. } => "quiet-image",
+        ContextMenuKind::QuietPreview { .. } => "quiet-preview",
+    }
+}
+
+/// Quiet 图库状态：阶段、分组映射与总量，供 E2E 断言入口、分组与计数。
+fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
+    use crate::ui::quiet_gallery_view::QuietGalleryPhase;
+    let active_repo = match &app.nav {
+        crate::NavSel::QuietRepo(id) => Some(id.clone()),
+        _ => None,
+    };
+    let repos = app
+        .quiet_repos
+        .iter()
+        .map(|repo| {
+            serde_json::json!({
+                "id": repo.id,
+                "name": repo.name,
+                "path": repo.path,
+                "available": repo.available,
+                "count": app.quiet_repo_counts.get(&repo.id),
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut value = match &app.quiet_gallery {
+        QuietGalleryPhase::Hidden => serde_json::json!({"phase": "hidden"}),
+        QuietGalleryPhase::Loading => serde_json::json!({"phase": "loading"}),
+        QuietGalleryPhase::Error(message) => serde_json::json!({
+            "phase": "error",
+            "error": message,
+        }),
+        QuietGalleryPhase::Ready(gallery) => serde_json::json!({
+            "phase": "ready",
+            "total": gallery.total_images,
+            "root": app.quiet_gallery_root.as_ref().map(|r| r.display().to_string()),
+            "scan_ms": app.quiet_scan_ms,
+            "cache_used": app.quiet_cache_used,
+            // 平铺视图（当前形态）：去重排序后的前 40 条，供 E2E 断言顺序与去重。
+            "flat_total": app.quiet_flat.len(),
+            "flat": app.quiet_flat.iter().take(40).map(|i| i.rel.clone()).collect::<Vec<_>>(),
+            // 按文档分组（保留的旧模型）：入口不再展示，仅供回归对照。
+            "groups": gallery.groups.iter().map(|doc| serde_json::json!({
+                "title": doc.title,
+                "folder": doc.folder,
+                "images": doc.images.len(),
+                "rels": doc.images.iter().map(|i| i.rel.clone()).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "uncategorized": gallery.uncategorized.len(),
+            "pending": app.quiet_gallery_pending,
+            // 布局映射（与图库同一套计算）：模式/列数/瓦片宽/行数，供 E2E 断言滑块与模式生效。
+            "layout": {
+                "mode": app.quiet_layout_key.0,
+                "cols": app.quiet_layout_key.1,
+                "tile_w": app.quiet_layout_key.3 as f32 / 2.0,
+                "rows": app.quiet_rows.len(),
+            },
+            "progress": app.quiet_scan_progress.map(|p| serde_json::json!({
+                "phase": match p.phase {
+                    fullfold_core::quiet_gallery::ScanPhase::Walking => "walking",
+                    fullfold_core::quiet_gallery::ScanPhase::ParsingDocs => "parsing",
+                    fullfold_core::quiet_gallery::ScanPhase::Assembling => "assembling",
+                },
+                "images": p.images,
+                "docs_done": p.docs_done,
+                "docs_total": p.docs_total,
+            })),
+            "scan_cancel": app.quiet_scan_cancel.is_some(),
+        }),
+    };
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("active_repo".into(), serde_json::json!(active_repo));
+        obj.insert("loaded_repo".into(), serde_json::json!(app.quiet_loaded_repo));
+        obj.insert("repos".into(), serde_json::json!(repos));
+        obj.insert(
+            "picker_open".into(),
+            serde_json::json!(app.quiet_repo_picker.is_some()),
+        );
+        obj.insert(
+            "preview".into(),
+            match &app.image_preview {
+                Some(st) if matches!(st.anchor, crate::ImagePreviewAnchor::QuietGallery) => {
+                    serde_json::json!({
+                        "open": true,
+                        "index": st.quiet_index,
+                        "total": app.quiet_flat.len(),
+                        "info_open": st.info_open,
+                        "path": st.path.display().to_string(),
+                    })
+                }
+                _ => serde_json::json!({"open": false}),
+            },
+        );
+    }
+    value
+}
+
+/// 第一张 Quiet 图片（平铺顺序）；E2E 命令用。
+pub(super) fn first_quiet_image(app: &crate::AppView) -> Option<fullfold_core::quiet_gallery::QuietImage> {
+    app.quiet_flat.first().cloned()
+}
+
+fn nav_name(nav: &crate::NavSel) -> &'static str {
+    match nav {
+        crate::NavSel::All => "all",
+        crate::NavSel::Unread => "unread",
+        crate::NavSel::Inbox => "inbox",
+        crate::NavSel::Archived => "archived",
+        crate::NavSel::Highlighted => "highlighted",
+        crate::NavSel::Uncategorized => "uncategorized",
+        crate::NavSel::Untagged => "untagged",
+        crate::NavSel::Tag(_) => "tag",
+        crate::NavSel::Folder(_) => "folder",
+        crate::NavSel::Trash => "trash",
+        crate::NavSel::QuietRepo(_) => "quiet-repo",
+    }
+}
+
+fn snapshot_state_name(state: &crate::snapshot_webview::SnapshotState) -> String {
+    use crate::snapshot_webview::SnapshotState;
+    match state {
+        SnapshotState::Idle => "Idle".to_string(),
+        SnapshotState::Creating => "Creating".to_string(),
+        SnapshotState::Ready => "Ready".to_string(),
+        SnapshotState::Failed(reason) => format!("Failed: {reason}"),
+    }
+}
+
+pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str) {
+    let overlay = app.overlay.as_ref();
+    let clip = app.clip_reader.as_ref();
+    let displayed = clip.and_then(|c| c.item.as_ref()).map(|i| i.id.clone());
+    let opened = clip
+        .map(|c| c.id.clone())
+        .or_else(|| app.sel_item.as_ref().map(|(id, _, _)| id.clone()))
+        .or_else(|| overlay.and_then(|o| o.item_id.clone()))
+        .unwrap_or_else(|| opened_fallback.to_string());
+    let counts = &app.counts;
+    let folders: Vec<serde_json::Value> = app
+        .folders
+        .iter()
+        .map(|folder| {
+            serde_json::json!({
+                "id": folder.id,
+                "name": folder.name,
+                "parent": folder.parent,
+                "item_count": folder.item_count,
+            })
+        })
+        .collect();
+    let rects = &app.devtools_hub.rects;
+    // 浏览器插件版本（设置页与启动提示的证据）：实时桥优先，桥未启动时用启动时读到的记录。
+    let extension_reports: Vec<fullfold_bridge::ExtensionBrowserReport> = match &app.bridge {
+        Some(handle) => handle.extension_info().browsers.into_values().collect(),
+        None => app.extension_reports.clone(),
+    };
+    let bundled_extension = crate::extension_version::bundled_version();
+    let outdated_extensions =
+        crate::extension_version::outdated_browsers(&extension_reports, bundled_extension);
+    let extension_json = serde_json::json!({
+        "bundled": bundled_extension,
+        "prompted": app.settings.extension_prompted,
+        "browsers": extension_reports
+            .iter()
+            .map(|report| serde_json::json!({
+                "browser": report.browser.clone(),
+                "version": report.version.clone(),
+                "seen_at": report
+                    .seen_at
+                    .duration_since(web_time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+            }))
+            .collect::<Vec<_>>(),
+        "outdated": outdated_extensions
+            .iter()
+            .map(|browser| serde_json::json!({
+                "browser": browser.browser.clone(),
+                "version": browser.version.clone(),
+            }))
+            .collect::<Vec<_>>(),
+    });
+    let body = serde_json::json!({
+        "phase": phase,
+        "pid": std::process::id(),
+        "version": crate::version::display(),
+        "space": app.space.as_str(),
+        "theme": app.theme_pref.as_str(),
+        "settings_tab": app.settings_tab.map(settings_tab_name),
+        "dev_samples": app.dev_samples_state,
+        "reader_line_height": app.settings.reader_line_height,
+        "reader_width": app.settings.reader_width,
+        "total": app.total,
+        "nav": nav_name(&app.nav),
+        "opened": opened,
+        "settings_open": app.settings_tab.is_some(),
+        "notices": app
+            .notices
+            .cards
+            .iter()
+            .map(|card| card.key.clone())
+            .collect::<Vec<_>>(),
+        "extension": extension_json,
+        "clip_reader": clip.map(|c| c.id.clone()),
+        "reader_item": displayed,
+        "reader_article": clip
+            .and_then(|c| c.item.as_ref())
+            .map(|i| i.kind == crate::api::ItemKind::Article),
+        "reader_ready": clip.and_then(|c| c.item.as_ref()).is_some(),
+        "reader_pending_find": clip.and_then(|c| c.pending_find.clone()),
+        "reader_scroll_top": clip.and_then(|c| c.last_scroll_top),
+        "reader_has_snapshot": clip.map(|c| c.snapshot.is_some()).unwrap_or(false),
+        "reader_view": clip.map(|c| match c.view_mode {
+            crate::ui::reader_pane::ReaderViewMode::Clean => "clean",
+            crate::ui::reader_pane::ReaderViewMode::Snapshot => "snapshot",
+        }),
+        "snapshot_state": snapshot_state_name(&app.snapshot_webview.state()),
+        "scale_factor": app.dev_scale,
+        "viewport": { "w": app.viewport_w, "h": app.viewport_h },
+        "selection": app.selection.len(),
+        "image_preview": app.image_preview.as_ref().map(|p| serde_json::json!({
+            "open": true,
+            "path": p.path.display().to_string(),
+            "anchor": match &p.anchor {
+                crate::ImagePreviewAnchor::Reader { .. } => "reader",
+                crate::ImagePreviewAnchor::QuietGallery => "quiet-gallery",
+            },
+        })),
+        "quiet_gallery": quiet_gallery_json(app),
+        "quiet_motion": {
+            "hover": app.quiet_motion_hold.hover.as_ref().map(|(_, p)| *p).unwrap_or_else(|| {
+                app.quiet_hover_tweens
+                    .values()
+                    .map(|tw| tw.value(std::time::Instant::now()))
+                    .fold(0.0f32, f32::max)
+            }),
+            "hover_rows": app
+                .quiet_hover_tweens
+                .iter()
+                .map(|(k, tw)| (k.clone(), serde_json::json!(tw.value(std::time::Instant::now()))))
+                .collect::<serde_json::Map<String, serde_json::Value>>(),
+            "enter": app.quiet_enter.as_ref().map(|(id, tw)| serde_json::json!({
+                "repo": id,
+                "value": tw.value(std::time::Instant::now()),
+            })),
+            "hold_hover": app.quiet_motion_hold.hover.as_ref().map(|(name, p)| serde_json::json!({
+                "repo": name,
+                "value": p,
+            })),
+            "hold_enter": app.quiet_motion_hold.enter.as_ref().map(|(name, p)| serde_json::json!({
+                "repo": name,
+                "value": p,
+            })),
+        },
+        "quiet_repo_picker": app.quiet_repo_picker.as_ref().map(|picker| serde_json::json!({
+            "loading": picker.loading,
+            "has_cli": picker.bin.is_some(),
+            "error": picker.error,
+            "libraries": picker.libraries.iter().map(|lib| serde_json::json!({
+                "name": lib.name,
+                "path": lib.path,
+                "available": lib.available,
+                "default": lib.is_default,
+            })).collect::<Vec<_>>(),
+        })),
+        "marquee_active": app.marquee.as_ref().map(|m| m.active).unwrap_or(false),
+        "toc_len": clip.map(|c| c.toc.len()).unwrap_or(0),
+        "anno_open": clip.map(|c| c.annotations_open).unwrap_or(false),
+        "anno_mode": clip.and_then(|c| c.anno_mode).map(|m| match m {
+            crate::ui::reader_pane::AnnoDrawerMode::SideBySide => "side",
+            crate::ui::reader_pane::AnnoDrawerMode::Overlay => "overlay",
+        }),
+        "toc_current": clip.and_then(|c| c.toc_current),
+        "toc_open": clip.map(|c| c.toc_open()).unwrap_or(false),
+        "toc_pinned": clip.map(|c| c.toc_pinned).unwrap_or(false),
+        "toc_hovered": clip.map(|c| c.toc_hovered).unwrap_or(false),
+        "toc_dismissed": clip.map(|c| c.toc_dismissed).unwrap_or(false),
+        "toc_scroll_start": app.dev_toc_scroll_start,
+        "toc_blocks": clip.map(|c| c.toc.iter().map(|e| e.block_ix).collect::<Vec<_>>()),
+        "overlay": overlay.map(|o| match o.mode {
+            PreviewMode::QuickLook => "quicklook",
+            PreviewMode::Detail => "detail",
+        }),
+        "overlay_item": overlay.and_then(|o| o.item_id.clone()),
+        "popup": app.popup.map(popup_name),
+        "context_menu": app.context_menu.as_ref().map(context_menu_name),
+        "inspector_open": !app.inspector_state.collapsed(),
+        "exif_open": app.exif_open,
+        "view_mode": app.view_mode.as_str(),
+        "search": (!app.search_text.trim().is_empty()).then(|| app.search_text.trim()),
+        "search_open": app.search_open,
+        "conditions": {
+            "tags": app.conds.tags.clone(),
+            "folders": app.conds.folders.clone(),
+            "kinds": app
+                .conds
+                .kinds
+                .iter()
+                .map(|k| match k {
+                    crate::api::ItemKind::Image => "image",
+                    crate::api::ItemKind::Article => "article",
+                    crate::api::ItemKind::Video => "video",
+                })
+                .collect::<Vec<_>>(),
+            "colors": app.conds.colors.clone(),
+            "exts": app.conds.exts.clone(),
+            "uncategorized": app.conds.uncategorized,
+            "untagged": app.conds.untagged,
+            "count": app.conds.count(),
+        },
+        "panel_open": app.search_panel.is_some(),
+        "panel_query": app.search_panel.as_ref().map(|p| p.query.clone()),
+        "panel_scope": app.search_panel.as_ref().map(|p| format!("{:?}", p.scope)),
+        "panel_selected": app.search_panel.as_ref().map(|p| p.selected),
+        "panel_hits": app
+            .search_panel
+            .as_ref()
+            .map(|p| p.title_hits.len() + p.body_hits.len()),
+        "panel_title_hits": app.search_panel.as_ref().map(|p| p.title_hits.len()),
+        "panel_title_total": app.search_panel.as_ref().map(|p| p.title_total),
+        "panel_body_hits": app.search_panel.as_ref().map(|p| p.body_hits.len()),
+        "panel_body_total": app.search_panel.as_ref().map(|p| p.body_total),
+        "panel_body_snippets": app
+            .search_panel
+            .as_ref()
+            .map(|p| p.body_hits.iter().map(|b| b.snippet.clone()).collect::<Vec<_>>()),
+        "panel_recents": app.panel_recents.clone(),
+        "welcome_open": app.welcome.is_some(),
+        "welcome_can_cancel": app.welcome.as_ref().map(|w| w.can_cancel),
+        "quiet_open": app.quiet_dialog.is_some(),
+        "quiet_exporting": app.quiet_dialog.as_ref().map(|q| q.exporting),
+        "quiet_library": app.quiet_dialog.as_ref().map(|q| q.selected_lib.clone()),
+        "quiet_folder": app.quiet_dialog.as_ref().map(|q| q.selected_folder.clone()),
+        "quiet_search": app.quiet_dialog.as_ref().map(|q| q.search_text.clone()),
+        "quiet_highlight": app.quiet_dialog.as_ref().map(|q| q.include_highlights),
+        "quiet_open_after": app.quiet_dialog.as_ref().map(|q| q.open_after),
+        "quiet_lib_menu": app.quiet_dialog.as_ref().map(|q| q.lib_menu_open),
+        "quiet_folder_count": app.quiet_dialog.as_ref().map(|q| q.folders.len()),
+        "quiet_libraries": app
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.libraries.iter().map(|l| l.name.clone()).collect::<Vec<_>>())
+            .unwrap_or_default(),
+        "quiet_error": app
+            .quiet_dialog
+            .as_ref()
+            .and_then(|q| q.error.clone()),
+        "counts": {
+            "all": counts.all,
+            "inbox": counts.inbox,
+            "archived": counts.archived,
+            "favorite": counts.favorite,
+            "uncategorized": counts.uncategorized,
+            "untagged": counts.untagged,
+            "unread": counts.unread,
+            "highlighted": counts.highlighted,
+            "trashed": counts.trashed,
+        },
+        "folders": folders,
+        "rects": {
+            "inspector_toggle": rect_json(&rects.inspector_toggle),
+            "inspector_panel": rect_json(&rects.inspector_panel),
+            "sidebar_inbox_row": rect_json(&rects.sidebar_inbox_row),
+            "sidebar_folder_first": rect_json(&rects.sidebar_folder_first),
+            "sidebar_tag_first": rect_json(&rects.sidebar_tag_first),
+            "chip_clear_all": rect_json(&rects.chip_clear_all),
+            "sidebar_title": rect_json(&rects.sidebar_title),
+            "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),
+            "reader_header": rect_json(&rects.reader_header),
+            "reader_pane": rect_json(&rects.reader_pane),
+            "reader_seg": rect_json(&rects.reader_seg),
+            "settings_theme_seg": rect_json(&rects.settings_theme_seg),
+            "settings_space_seg": rect_json(&rects.settings_space_seg),
+            "settings_lh_seg": rect_json(&rects.settings_lh_seg),
+            "settings_rw_seg": rect_json(&rects.settings_rw_seg),
+            "inspector_preview": rect_json(&rects.inspector_preview),
+            "inspector_palette": rect_json(&rects.inspector_palette),
+
+            "toc_panel": rect_json(&rects.toc_panel),
+            "toc_rail": rect_json(&rects.toc_rail),
+            "toc_first_item": rect_json(&rects.toc_first_item),
+            "reader_article_col": rect_json(&rects.reader_article_col),
+            "reader_anno_drawer": rect_json(&rects.reader_anno_drawer),
+            "gallery_tile_first": rect_json(&rects.gallery_tile_first),
+            "quiet_card_first": rect_json(&rects.quiet_card_first),
+            "quiet_import_inbox_row": rect_json(&rects.quiet_import_inbox_row),
+            "quiet_import_folder_first": rect_json(&rects.quiet_import_folder_first),
+            "sidebar_folder_add": rect_json(&rects.sidebar_folder_add),
+            "folder_add_new": rect_json(&rects.folder_add_new),
+            "folder_add_quiet": rect_json(&rects.folder_add_quiet),
+            "quiet_repo_picker": rect_json(&rects.quiet_repo_picker),
+            "quiet_repo_picker_first": rect_json(&rects.quiet_repo_picker_first),
+            "sidebar_quiet_repo_first": rect_json(&rects.sidebar_quiet_repo_first),
+            "quiet_repo_remove_item": rect_json(&rects.quiet_repo_remove_item),
+            "dock_view_waterfall": rect_json(&rects.dock_view_waterfall),
+            "dock_view_rows": rect_json(&rects.dock_view_rows),
+            "dock_view_list": rect_json(&rects.dock_view_list),
+            "dock_zoom_out": rect_json(&rects.dock_zoom_out),
+            "dock_zoom_in": rect_json(&rects.dock_zoom_in),
+            "quiet_prev": rect_json(&rects.quiet_prev),
+            "quiet_next": rect_json(&rects.quiet_next),
+            "quiet_info": rect_json(&rects.quiet_info),
+            "clip_card_first": rect_json(&rects.clip_card_first),
+            "drag_ghost": rect_json(&drag_ghost_slot()),
+
+            "quiet_dialog": rect_json(&rects.quiet_dialog),
+            "quiet_lib_select": rect_json(&rects.quiet_lib_select),
+            "quiet_search": rect_json(&rects.quiet_search),
+            "quiet_new_folder": rect_json(&rects.quiet_new_folder),
+            "quiet_folder_list": rect_json(&rects.quiet_folder_list),
+            "quiet_opt_hl": rect_json(&rects.quiet_opt_hl),
+            "quiet_opt_open": rect_json(&rects.quiet_opt_open),
+            "quiet_submit": rect_json(&rects.quiet_submit),
+            "quiet_cancel": rect_json(&rects.quiet_cancel),
+            "quiet_xml": rect_json(&rects.quiet_xml),
+            "quiet_close": rect_json(&rects.quiet_close),
+            "notice_action": rect_json(&rects.notice_action),
+            "notice_close": rect_json(&rects.notice_close),
+
+        },
+        "dev_action_error": app.devtools_hub.action_error,
+        "dev_last_seq": app.devtools_hub.last_seq,
+        "dev_cmd_path": app
+            .devtools_hub
+            .cmd_path
+            .as_ref()
+            .map(|p| p.display().to_string()),
+    });
+    let bytes = serde_json::to_vec_pretty(&body).unwrap_or_default();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // 先写临时文件再替换：截图脚本轮询读取时不会读到半截 JSON。
+    let tmp = path.with_extension("json.tmp");
+    let _ = std::fs::write(&tmp, &bytes);
+    #[cfg(target_os = "windows")]
+    let _ = std::fs::remove_file(path);
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::write(path, &bytes);
+    }
+}
+
+/// 把启动阶段解析出的空间 / 主题字符串转成枚举；无效值忽略。
+pub(crate) fn startup_space() -> Option<AppSpace> {
+    match startup_value("space")?.to_ascii_lowercase().as_str() {
+        "clips" | "clip" => Some(AppSpace::Clips),
+        "gallery" => Some(AppSpace::Gallery),
+        _ => None,
+    }
+}
+
+pub(crate) fn startup_theme() -> Option<ThemePref> {
+    match startup_value("theme")?.to_ascii_lowercase().as_str() {
+        "light" => Some(ThemePref::Light),
+        "dark" => Some(ThemePref::Dark),
+        "system" => Some(ThemePref::System),
+        _ => None,
+    }
+}
