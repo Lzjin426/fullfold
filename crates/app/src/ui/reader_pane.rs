@@ -4407,7 +4407,7 @@ impl AppView {
             .max_w(px(900.))
             .h(px(player_h))
             .relative()
-            .rounded(px(12.))
+            .rounded(px(crate::snapshot_webview::PLAYER_CORNER_RADIUS))
             .bg(hsla(0., 0., 0.03, 1.))
             .border_1()
             .border_color(p.card_border)
@@ -4420,7 +4420,10 @@ impl AppView {
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .rounded(px(crate::palette::inner_border_radius(12.0, 1.0)))
+                    .rounded(px(crate::palette::inner_border_radius(
+                        crate::snapshot_webview::PLAYER_CORNER_RADIUS,
+                        1.0,
+                    )))
                     .object_fit(ObjectFit::Cover),
             );
         } else {

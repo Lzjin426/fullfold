@@ -702,6 +702,9 @@ mod platform {
         webview: wry::WebView,
         /// wry 文档要求：`WebContext` 一旦被 drop，macOS 上的自定义协议会失效。
         _context: wry::WebContext,
+        /// wry 创建的 `WRY_WEBVIEW` 子窗口 HWND（Windows）；0 = 未找到，圆角跳过。
+        #[cfg(target_os = "windows")]
+        child_hwnd: isize,
     }
 
     impl Live {
@@ -714,6 +717,20 @@ mod platform {
             self.webview
                 .set_bounds(wry_rect(origin, size, scale))
                 .map_err(|e| e.to_string())
+        }
+
+        /// 给原生子窗口裁圆角（物理像素半径；`None` 还原方角）。
+        ///
+        /// WebView2 子窗口是方的，会盖住 GPUI 播放框的圆角与描边弧；
+        /// 视频模式下用窗口区域把子窗口剪成同半径圆角，切回快照模式时清除区域。
+        #[cfg(target_os = "windows")]
+        pub(crate) fn set_corner_radius(&self, radius: Option<u32>) -> Result<(), String> {
+            set_child_round_region(self.child_hwnd, radius)
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        pub(crate) fn set_corner_radius(&self, _radius: Option<u32>) -> Result<(), String> {
+            Ok(())
         }
 
         pub(crate) fn set_visible(&self, visible: bool) -> Result<(), String> {
@@ -937,6 +954,62 @@ mod platform {
         Some(dir)
     }
 
+    /// 在父窗口里找到 wry 创建的 `WRY_WEBVIEW` 子窗口（圆角区域的对象）。
+    #[cfg(target_os = "windows")]
+    fn find_webview_child(parent_hwnd: isize) -> isize {
+        use windows::core::w;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
+        if parent_hwnd == 0 {
+            return 0;
+        }
+        let parent = HWND(parent_hwnd as *mut core::ffi::c_void);
+        match unsafe { FindWindowExW(Some(parent), None, w!("WRY_WEBVIEW"), None) } {
+            Ok(child) => child.0 as isize,
+            Err(_) => 0,
+        }
+    }
+
+    /// 用窗口区域把原生子窗口剪成圆角（物理像素），`None` 时清除区域恢复方角。
+    ///
+    /// `SetWindowRgn` 的区域坐标按子窗口自身客户区计算，成功后系统接管区域句柄。
+    #[cfg(target_os = "windows")]
+    fn set_child_round_region(hwnd: isize, radius: Option<u32>) -> Result<(), String> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{
+            CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+        if hwnd == 0 {
+            return Ok(());
+        }
+        let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+        unsafe {
+            if let Some(radius) = radius.filter(|value| *value > 0) {
+                let mut client = windows::Win32::Foundation::RECT::default();
+                GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
+                if client.right <= 0 || client.bottom <= 0 {
+                    return Ok(());
+                }
+                // 右下角端点不含在区域内，+1 才能盖住整窗；椭圆直径 = 半径×2。
+                let diameter = (radius as i32).saturating_mul(2);
+                let region =
+                    CreateRoundRectRgn(0, 0, client.right + 1, client.bottom + 1, diameter, diameter);
+                if region.is_invalid() {
+                    return Err("CreateRoundRectRgn 失败".to_string());
+                }
+                if SetWindowRgn(hwnd, Some(region), true) == 0 {
+                    let _ = DeleteObject(HGDIOBJ(region.0));
+                    return Err("SetWindowRgn 失败".to_string());
+                }
+            } else {
+                // 空区域 = 还原方角。
+                let _ = SetWindowRgn(hwnd, None, true);
+            }
+        }
+        Ok(())
+    }
+
     /// 在**未持有 GPUI App 借用**的上下文里创建 WebView（Windows 关键避坑）。
     pub(crate) fn create(
         raw: raw_window_handle::RawWindowHandle,
@@ -1005,6 +1078,11 @@ mod platform {
         //
         // SAFETY: `raw` 由调用方取自当前仍然存活的 GPUI 窗口，且 `window` 只在本函数
         // 内使用、`build_as_child` 同步返回，窗口不会在此期间被销毁。
+        #[cfg(target_os = "windows")]
+        let parent_hwnd = match raw {
+            raw_window_handle::RawWindowHandle::Win32(handle) => handle.hwnd.get(),
+            _ => 0,
+        };
         let window = unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) };
         let webview = builder
             .build_as_child(&window)
@@ -1014,6 +1092,8 @@ mod platform {
         Ok(Live {
             webview,
             _context: context,
+            #[cfg(target_os = "windows")]
+            child_hwnd: find_webview_child(parent_hwnd),
         })
     }
 
@@ -1187,6 +1267,9 @@ pub(crate) fn video_webview_supported() -> bool {
     cfg!(target_os = "windows")
 }
 
+/// 视频播放框的圆角（逻辑像素，与阅读区播放容器的 `.rounded()` 同源）。
+pub(crate) const PLAYER_CORNER_RADIUS: f32 = 12.0;
+
 /// 由条目封面与可播放文件推导播放页规格；文件必须真实落在 `files/` 内。
 pub(crate) fn video_page_for(
     title: &str,
@@ -1267,6 +1350,8 @@ pub(crate) fn install_verdict(
 pub(crate) struct AppliedState {
     rect: Option<(i32, i32, u32, u32)>,
     visible: Option<bool>,
+    /// 已下发的原生子窗口圆角（物理像素）：外层 `None` = 尚未下发，内层 `None` = 方角。
+    radius: Option<Option<u32>>,
 }
 
 impl AppliedState {
@@ -1275,16 +1360,22 @@ impl AppliedState {
         &mut self,
         physical: (i32, i32, u32, u32),
         visible: bool,
-    ) -> (bool, bool) {
+        radius: Option<u32>,
+    ) -> (bool, bool, bool) {
         let set_rect = self.rect != Some(physical);
         let set_visible = self.visible != Some(visible);
+        // 圆角窗口区域绑定子窗口尺寸：尺寸变了即使半径不变也要重建区域。
+        let set_radius = self.radius != Some(radius) || (radius.is_some() && set_rect);
         if set_rect {
             self.rect = Some(physical);
         }
         if set_visible {
             self.visible = Some(visible);
         }
-        (set_rect, set_visible)
+        if set_radius {
+            self.radius = Some(radius);
+        }
+        (set_rect, set_visible, set_radius)
     }
 
     /// 状态未知：下一次必须把尺寸与可见性全部重新下发。
@@ -1769,9 +1860,17 @@ impl SnapshotHost {
             }
 
             let physical = physical_rect(rect, scale);
-            let (set_rect, set_visible) = self.applied.plan(physical, effective_visible);
+            // 视频播放框在 GPUI 里是圆角，原生子窗口是方的：视频模式给子窗口
+            // 裁同半径圆角区域，快照/阅读模式恢复方角（阅读区是贴边内容）。
+            let radius = video_mode
+                .then(|| (PLAYER_CORNER_RADIUS * scale).round().max(0.0) as u32);
+            let (set_rect, set_visible, set_radius) =
+                self.applied.plan(physical, effective_visible, radius);
             if set_rect {
                 let _ = live.set_rect((rect.0, rect.1), (rect.2, rect.3), scale);
+            }
+            if set_radius {
+                let _ = live.set_corner_radius(radius);
             }
             if set_visible {
                 trace(format!(
@@ -2396,14 +2495,30 @@ mod tests {
         // 回归：挂起后 30 秒内切回，若 `applied` 仍记着 visible=true，
         // 就会跳过 set_visible(true) → 永久白屏。
         let mut applied = AppliedState::default();
-        assert_eq!(applied.plan((0, 0, 1120, 840), true), (true, true));
-        assert_eq!(applied.plan((0, 0, 1120, 840), true), (false, false));
+        assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (true, true, true));
+        assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (false, false, false));
         // 真正隐藏（挂起）时先下发 false，再清空记录
-        assert_eq!(applied.plan((0, 0, 1120, 840), false), (false, true));
+        assert_eq!(applied.plan((0, 0, 1120, 840), false, None), (false, true, false));
         applied.reset();
         assert_eq!(applied.visible(), None);
         // 恢复：必须重新下发尺寸与可见性
-        assert_eq!(applied.plan((0, 0, 1120, 840), true), (true, true));
+        assert_eq!(applied.plan((0, 0, 1120, 840), true, None), (true, true, true));
+    }
+
+    #[test]
+    fn applied_state_rounds_player_child_and_tracks_size() {
+        let mut applied = AppliedState::default();
+        // 视频模式首帧：尺寸、可见、圆角一起下发。
+        assert_eq!(applied.plan((0, 0, 1120, 840), true, Some(18)), (true, true, true));
+        // 状态稳定：什么都不发。
+        assert_eq!(applied.plan((0, 0, 1120, 840), true, Some(18)), (false, false, false));
+        // 视频模式尺寸变化：圆角区域绑定窗口尺寸，必须随尺寸重建。
+        assert_eq!(applied.plan((0, 0, 1120, 700), true, Some(18)), (true, false, true));
+        // 切回快照模式：清除圆角区域，之后不再下发。
+        assert_eq!(applied.plan((0, 0, 1120, 700), true, None), (false, false, true));
+        assert_eq!(applied.plan((0, 0, 1120, 700), true, None), (false, false, false));
+        // 再切回视频模式：重新下发圆角。
+        assert_eq!(applied.plan((0, 0, 1120, 700), true, Some(18)), (false, false, true));
     }
 
     #[test]
@@ -2412,7 +2527,7 @@ mod tests {
         let frame = frame_snapshot("cap_1");
         let job = host.sync(&frame).create.expect("应请求创建");
         // 模拟「此前已经显示过」
-        host.applied.plan((0, 0, 1120, 840), true);
+        host.applied.plan((0, 0, 1120, 840), true, None);
         assert_eq!(host.applied.visible(), Some(true));
 
         let clean = SnapshotFrame {
@@ -2430,7 +2545,7 @@ mod tests {
         assert!(host.create_is_current(job2.generation, "cap_1"));
         assert!(!host.create_is_current(job.generation, "cap_1"));
         // 恢复可见：plan 必须要求重新下发 set_visible
-        let (_, set_visible) = host.applied.plan((0, 0, 1120, 840), true);
+        let (_, set_visible, _) = host.applied.plan((0, 0, 1120, 840), true, None);
         assert!(set_visible);
     }
 
