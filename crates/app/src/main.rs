@@ -1,4 +1,7 @@
 #![recursion_limit = "2048"]
+// Windows release（含开发版 release 构建）必须用 GUI 子系统：否则双击会附带控制台黑窗。
+// debug/cargo run 保留控制台，方便本地看日志；CLI 不受影响。
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 //! Fullfold（tuxia）桌面界面。
 //!
