@@ -26,9 +26,7 @@ function unreachable(): never {
 
 function timedOut(): never {
   throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
-}
-
-function fetchMock(input: unknown): Promise<Response> {
+}function fetchMock(input: unknown): Promise<Response> {
   const url = String(input);
   const port = Number(new URL(url).port);
   const script = scripts.get(port);
@@ -50,21 +48,14 @@ afterEach(() => {
 
 describe('probeBridge 端口选择', () => {
   it('乱序应答：后端口先回也按入参优先级选端口', async () => {
-    let releaseSlow: (() => void) | null = null;
-    const slow = new Promise<void>((resolve) => {
-      releaseSlow = resolve;
-    });
-    // 47801 立即应答；47800 拖后应答。旧实现/朴素的“先到先得”会选 47801。
-    scripts.set(47800, async () => {
-      await slow;
-      return health(4);
-    });
+    // 47801 立即应答；47800 拖后应答。朴素的“先到先得”会选 47801。
+    scripts.set(
+      47800,
+      () => new Promise<Response>((resolve) => setTimeout(() => resolve(health(4)), 30)),
+    );
     scripts.set(47801, () => health(4));
 
-    const pending = probeBridge([47800, 47801]);
-    await Promise.resolve();
-    releaseSlow?.();
-    const result = await pending;
+    const result = await probeBridge([47800, 47801]);
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -75,7 +66,7 @@ describe('probeBridge 端口选择', () => {
     // 47810 只在第一次请求应答（模拟实例恰好退出），确认请求全部失败。
     scripts.set(47810, (call) => {
       if (call === 1) return health(4);
-      return Promise.reject(Object.assign(new Error('fetch failed'), { name: 'TypeError' }));
+      return unreachable();
     });
     scripts.set(47811, () => health(4));
 
@@ -93,7 +84,7 @@ describe('probeBridge 端口选择', () => {
       if (call === 1) return health(1);
       if (call === 2) {
         second = false;
-        return Promise.reject(Object.assign(new Error('fetch failed'), { name: 'TypeError' }));
+        return unreachable();
       }
       return health(4);
     });
@@ -111,10 +102,10 @@ describe('probeBridge 端口选择', () => {
 
 describe('probeBridge 失败明细', () => {
   it('全部失败时返回逐端口明细与可读原因', async () => {
-    scripts.set(49100, () => Promise.reject(Object.assign(new Error('fetch failed'), { name: 'TypeError' })));
+    scripts.set(49100, unreachable);
     scripts.set(49101, () => new Response(JSON.stringify({ hello: 'x' }), { status: 200 }));
     scripts.set(49102, () => new Response('', { status: 503 }));
-    scripts.set(49103, () => timedOut());
+    scripts.set(49103, timedOut);
 
     const result = await probeBridge([49100, 49101, 49102, 49103]);
 
