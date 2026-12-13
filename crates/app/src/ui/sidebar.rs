@@ -46,6 +46,31 @@ fn sidebar_section_label(text: &str, p: &crate::palette::Palette) -> Div {
         .child(text.to_string())
 }
 
+/// 网页演示版：macOS 桌面窗口左上角的红黄绿交通灯。
+/// 仅装饰、无关闭/最小化行为；实色 + 细描边对齐 macOS 原生观感。
+#[cfg(target_family = "wasm")]
+fn web_traffic_lights() -> Div {
+    let dot = |fill: u32, edge: Hsla| {
+        div()
+            .w(px(13.))
+            .h(px(13.))
+            .rounded(px(6.5))
+            .bg(rgb(fill))
+            .border_1()
+            .border_color(edge)
+    };
+    h_flex()
+        // header 已有 px(12.)，再补 4px 让红灯左缘落在 x=16；
+        // 13px 圆点在 52px header 内垂直居中（y≈19.5）。
+        .pl(px(4.))
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(8.))
+        .child(dot(0xFF5F57, crate::palette::with_alpha(0xE0443E, 0.85)))
+        .child(dot(0xFEBC2E, crate::palette::with_alpha(0xDEA123, 0.85)))
+        .child(dot(0x28C840, crate::palette::with_alpha(0x1AAB29, 0.85)))
+}
+
 impl AppView {
     fn row_shell(
         &self,
@@ -140,6 +165,7 @@ impl AppView {
 
         // —— 顶部标题栏区 ——
         {
+            #[cfg(not(target_family = "wasm"))]
             let lib_name = self
                 .lib
                 .as_ref()
@@ -204,38 +230,48 @@ impl AppView {
                 .items_center()
                 .justify_between();
 
-            if cfg!(target_os = "macos") {
-                header = header.child(
-                    div()
+            // 网页演示版统一 macOS 外观：左上角装饰性交通灯，右上角不放任何
+            // Windows 最小化/最大化/关闭按钮；桌面端分支保持原样。
+            #[cfg(target_family = "wasm")]
+            {
+                header = header.child(web_traffic_lights());
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if cfg!(target_os = "macos") {
+                    header = header.child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w(px(72.))
+                            .window_control_area(WindowControlArea::Drag),
+                    );
+                } else {
+                    #[allow(unused_mut)]
+                    let mut title = div()
+                        .relative()
                         .flex_1()
                         .h_full()
-                        .min_w(px(72.))
-                        .window_control_area(WindowControlArea::Drag),
-                );
-            } else {
-                #[allow(unused_mut)]
-                let mut title = div()
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .pl(px(4.))
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .text_ellipsis()
-                    .window_control_area(WindowControlArea::Drag);
-                #[cfg(feature = "devtools")]
-                {
-                    title = title.child(crate::devtools::rect_probe(
-                        self.devtools_hub.rects.sidebar_title.clone(),
-                    ));
+                        .flex()
+                        .items_center()
+                        .pl(px(4.))
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .text_ellipsis()
+                        .window_control_area(WindowControlArea::Drag);
+                    #[cfg(feature = "devtools")]
+                    {
+                        title = title.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.sidebar_title.clone(),
+                        ));
+                    }
+                    header = header.child(title.child(lib_name));
                 }
-                header = header.child(title.child(lib_name));
             }
 
             inner = inner.child(header.child(header_pill));
