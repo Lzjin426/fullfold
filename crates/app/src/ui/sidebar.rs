@@ -47,25 +47,28 @@ fn sidebar_section_label(text: &str, p: &crate::palette::Palette) -> Div {
 }
 
 /// 网页演示版：macOS 桌面窗口左上角的红黄绿交通灯。
-/// 仅装饰、无关闭/最小化行为，作为网页试玩统一 macOS 视觉的一部分。
+/// 仅装饰、无关闭/最小化行为；实色 + 细描边对齐 macOS 原生观感。
 #[cfg(target_family = "wasm")]
 fn web_traffic_lights() -> Div {
-    let dot = |color: Hsla| {
+    let dot = |fill: u32, edge: Hsla| {
         div()
-            .w(px(12.))
-            .h(px(12.))
-            .rounded(px(6.))
-            .bg(color)
+            .w(px(13.))
+            .h(px(13.))
+            .rounded(px(6.5))
+            .bg(rgb(fill))
             .border_1()
-            .border_color(crate::palette::with_alpha(0x000000, 0.05))
+            .border_color(edge)
     };
     h_flex()
+        // header 已有 px(12.)，再补 4px 让红灯左缘落在 x=16；
+        // 13px 圆点在 52px header 内垂直居中（y≈19.5）。
+        .pl(px(4.))
         .flex_shrink_0()
         .items_center()
         .gap(px(8.))
-        .child(dot(crate::palette::with_alpha(0xF2635B, 0.86)))
-        .child(dot(crate::palette::with_alpha(0xF3BD4A, 0.86)))
-        .child(dot(crate::palette::with_alpha(0x53BE69, 0.82)))
+        .child(dot(0xFF5F57, crate::palette::with_alpha(0xE0443E, 0.85)))
+        .child(dot(0xFEBC2E, crate::palette::with_alpha(0xDEA123, 0.85)))
+        .child(dot(0x28C840, crate::palette::with_alpha(0x1AAB29, 0.85)))
 }
 
 impl AppView {
