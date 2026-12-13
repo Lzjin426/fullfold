@@ -142,12 +142,12 @@ fn install_outcome_state_roundtrips_and_blocks_versions() {
     let ready = InstallOutcomeState {
         failed: None,
         ready: Some(ReadyInstall {
-            version: "0.0.5".to_string(),
-            installer: PathBuf::from("C:/Users/alice/AppData/Local/Temp/fullfold-updates/Fullfold-v0.0.5-windows-x64.zip"),
+            version: "9.9.5".to_string(),
+            installer: PathBuf::from("C:/Users/alice/AppData/Local/Temp/fullfold-updates/Fullfold-v9.9.5-windows-x64.zip"),
         }),
     };
     assert_eq!(InstallOutcomeState::from_json(&ready.to_json()), ready);
-    assert_eq!(ready.ready.as_ref().map(|r| r.version.as_str()), Some("0.0.5"));
+    assert_eq!(ready.ready.as_ref().map(|r| r.version.as_str()), Some("9.9.5"));
     // 缺字段 / 空版本视为无效记录。
     assert_eq!(
         InstallOutcomeState::from_json(r#"{"failed":{"version":"  ","installer":"x"}}"#),

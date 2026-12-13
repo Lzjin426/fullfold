@@ -1607,7 +1607,7 @@ box_el = box_el.children(img(p));
     real_reverts = [
         (
             "settings right_pane",
-            "crates/app/src/ui/settings_modal.rs",
+            "crates/app/src/ui/settings/shell.rs",
             """        let right_pane = v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -1623,7 +1623,7 @@ box_el = box_el.children(img(p));
         ),
         (
             "overlay QuickLook header",
-            "crates/app/src/ui/overlay.rs",
+            "crates/app/src/ui/overlay/preview.rs",
             """            .gap(px(6.))
             .items_center()
             .border_b_1()""",
@@ -1642,7 +1642,7 @@ box_el = box_el.children(img(p));
         ),
         (
             "content cover",
-            "crates/app/src/ui/content.rs",
+            "crates/app/src/ui/content/rows.rs",
             """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded_t(px(inner_border_radius(10.0, 1.0)))
@@ -1666,7 +1666,7 @@ box_el = box_el.children(img(p));
         ),
         (
             "drag ghost",
-            "crates/app/src/lib.rs",
+            "crates/app/src/ui/shared/drag_ghost.rs",
             """                    crate::ui::widgets::asset_img(p.as_path())
                         .size_full()
                         .rounded(px(crate::palette::inner_border_radius(self.radius, 1.0)))
@@ -1717,7 +1717,7 @@ box_el = box_el.children(img(p));
     )
 
     # 同一行同语句/跨语句双命中只保留一条。
-    content_source = (ROOT / "crates/app/src/ui/content.rs").read_text(encoding="utf-8")
+    content_source = (ROOT / "crates/app/src/ui/content/rows.rs").read_text(encoding="utf-8")
     content_fallback = content_source.replace(
         """                    crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
