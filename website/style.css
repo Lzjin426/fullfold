@@ -1813,6 +1813,7 @@ dialog.modal.is-open::backdrop {
   .container { padding: 0 18px; }
   .hero { padding: 36px 18px 0; }
   .hero h1 { font-size: 32px; line-height: 1.22; }
+  .window-frame { border-radius: 9px; }
   .platform-dock { width: 100%; }
   .dl-btn { flex: 1 1 104px; min-width: 104px; padding: 0 14px; height: 42px; }
   .stage-bar { justify-content: center; margin-top: 16px; }
