@@ -7,6 +7,7 @@
     "fullfold-core"
   ],
   "installer": "packaging/windows/fullfold.iss",
+  "release_workflow": ".github/workflows/release.yml",
   "changelogs": ["README.md", "README.zh-CN.md"],
   "whats_new": "crates/app/src/whats_new.rs",
   "independent": [

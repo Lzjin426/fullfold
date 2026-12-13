@@ -8,10 +8,11 @@
 核对范围：
   1. `Cargo.toml` 的 `workspace.package.version`（唯一版本来源）；
   2. `Cargo.lock` 里四个工作区包与来源一致（`--set` 会重新生成 lock）；
-  3. Windows 安装器 `packaging/windows/fullfold.iss` 的 AppVersion / AppTag 默认值；
+  3. Windows 安装器 `packaging/windows/fullfold.iss` 的 AppVersion / AppTag 默认值，
+     以及 `.github/workflows/release.yml` 手动触发的默认 tag；
   4. `README.md` / `README.zh-CN.md` 滚动式更新记录：最新一节与版本一致，
-     旧版本每节最多 3 行，版本严格降序，两份文件版本清单一致，最新一节不得
-     留「发布前补写」占位；
+     旧版本每节最多 3 行，版本严格降序，两份文件版本清单一致，不得留
+     「发布前补写」占位；
   5. `crates/app/src/whats_new.rs` 内置版本亮点的最新条目与版本一致且无占位；
   6. 独立编号的扩展（manifest.json 与 package.json 两处一致）与技能包
      （skills/fullfold/version.json）只做自身一致性登记，不随应用版本联动；
@@ -23,11 +24,14 @@
   python3 scripts/version_assets.py --set 0.0.6   # 一条命令同步所有联动位置
   python3 scripts/version_assets.py --self-test   # 只跑规则自测（不读仓库数据）
 
-`--set` 会修改文件并重新生成 `Cargo.lock`；执行后仍会跑一遍 `--check`，
-README / whats_new 的占位与旧版本超行数会保持红色，提醒发版前补写正文。
+`--set` 先对所有目标做预检，再快照写入并重新生成 `Cargo.lock`（含 `--locked`
+复验）；任一步失败会整体回滚到修改前，修复后可直接重跑。同步成功后仍会跑一遍
+`--check`：README / whats_new 的「发布前补写」占位与旧版本超行数属于发版前待办，
+会让 `--check` 保持红色，但不影响本次同步结果（`--set` 仍退出 0）。
 扩展与技能包是独立编号，`--set` 不会改动它们，需要时按各自流程单独升级。
 
-退出码：0 通过，1 有漂移，2 用法或环境错误（如缺少 cargo / 登记表损坏）。
+退出码：0 通过（含 --set 同步完成），1 有漂移，2 用法或环境错误
+（如缺少 cargo / 登记表损坏 / --set 失败已回滚）。
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -51,6 +56,7 @@ CARGO_SECTION_RE = re.compile(
 VERSION_ITEM_RE = re.compile(r"^- \*\*(\d+\.\d+\.\d+)\*\*")
 ISS_APPVERSION_RE = re.compile(r'(#define\s+AppVersion\s+)"[^"]*"')
 ISS_APPTAG_RE = re.compile(r'(#define\s+AppTag\s+)"[^"]*"')
+RELEASE_WORKFLOW_DEFAULT_RE = re.compile(r"default:\s*'v(\d+\.\d+\.\d+)'")
 PLACEHOLDER_MARKERS = ("（发布前补写", "TODO(release-notes)")
 MAX_OLD_BLOCK_LINES = 3
 # 英文 README 的日期写法：Dec 12, 2026。
@@ -201,6 +207,26 @@ def set_installer(text: str, expected: str) -> str:
     return text
 
 
+# ---------------------------------------------------------------- release ci
+
+
+def check_release_workflow(text: str, expected: str) -> list[str]:
+    match = RELEASE_WORKFLOW_DEFAULT_RE.search(text)
+    if not match:
+        return ["release.yml：找不到 workflow_dispatch 的 tag 默认值 default: 'v…'"]
+    if match.group(1) != expected:
+        return [
+            f"release.yml：dispatch 默认 tag v{match.group(1)} ≠ v{expected}"
+        ]
+    return []
+
+
+def set_release_workflow(text: str, expected: str) -> str:
+    return RELEASE_WORKFLOW_DEFAULT_RE.sub(
+        lambda m: f"default: 'v{expected}'", text, count=1
+    )
+
+
 # ---------------------------------------------------------------- lockfile
 
 
@@ -331,6 +357,15 @@ def run_check(root: Path) -> int:
         return 2
     problems.extend(check_installer(installer_text, expected))
 
+    workflow = registry.get("release_workflow")
+    if workflow:
+        try:
+            workflow_text = read_text(root / workflow)
+        except OSError as error:
+            print(f"✗ 读取 {workflow} 失败（{error}）", file=sys.stderr)
+            return 2
+        problems.extend(check_release_workflow(workflow_text, expected))
+
     changelog_lists: dict[str, list[str]] = {}
     for rel in registry["changelogs"]:
         try:
@@ -365,6 +400,7 @@ def run_check(root: Path) -> int:
         *registry.get("scan_ignore", []),
         REGISTRY_PATH,
         *(entry["path"] for entry in registry["independent"]),
+        *([registry["release_workflow"]] if registry.get("release_workflow") else []),
     }
     for entry in registry["independent"]:
         path = root / entry["path"]
@@ -419,78 +455,140 @@ def run_set(root: Path, version: str) -> int:
     if version == current:
         print(f"✗ 版本已经是 {version}，无需修改", file=sys.stderr)
         return 2
-
-    cargo_path = root / "Cargo.toml"
-    cargo_text = read_text(cargo_path)
-    cargo_text = CARGO_SECTION_RE.sub(
-        lambda m: m.group(0).replace(f'version = "{current}"', f'version = "{version}"', 1),
-        cargo_text,
-        count=1,
-    )
-    cargo_path.write_text(cargo_text, encoding="utf-8")
-
-    installer_path = root / registry["installer"]
-    installer_path.write_text(
-        set_installer(read_text(installer_path), version), encoding="utf-8"
-    )
-
-    whats_new_path = root / registry["whats_new"]
-    whats_new_path.write_text(
-        whats_new_insert_stub(read_text(whats_new_path), version), encoding="utf-8"
-    )
-
-    now = datetime.now(timezone.utc)
-    zh_date = now.strftime("%Y-%m-%d")
-    en_date = f"{EN_MONTHS[now.month - 1]} {now.day}, {now.year}"
-    for rel in registry["changelogs"]:
-        path = root / rel
-        text = read_text(path)
-        heading = "## 最近更新" if rel.endswith("zh-CN.md") else "## Recent updates"
-        if rel.endswith("zh-CN.md"):
-            entry = f"- **{version}**（{zh_date}）：（发布前补写本版更新说明）"
-        else:
-            entry = f"- **{version}** ({en_date}): TODO(release-notes): summarize this release"
-        if heading not in text:
-            print(f"✗ {rel}：找不到标题 {heading}", file=sys.stderr)
-            return 2
-        text = text.replace(heading, f"{heading}\n\n{entry}", 1)
-        path.write_text(text, encoding="utf-8")
-
-    print(f"▶ 重新生成 Cargo.lock（{current} → {version}）")
-    # 完整 metadata 才会重写 lock（--no-deps 不落锁）；已有 lock 时无需联网。
-    sync = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if sync.returncode != 0:
-        print(sync.stderr.strip(), file=sys.stderr)
-        print("✗ cargo metadata 失败，Cargo.lock 未同步", file=sys.stderr)
-        return 2
-    if not (root / "Cargo.lock").exists():
-        print("✗ cargo metadata 未生成 Cargo.lock", file=sys.stderr)
-        return 2
-    verify = subprocess.run(
-        ["cargo", "metadata", "--locked", "--format-version", "1"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if verify.returncode != 0:
-        print(verify.stderr.strip(), file=sys.stderr)
-        print("✗ --locked 校验失败，Cargo.lock 与 Cargo.toml 不一致", file=sys.stderr)
+    if shutil.which("cargo") is None:
+        print("✗ 找不到 cargo，无法同步 Cargo.lock", file=sys.stderr)
         return 2
 
-    print(f"✓ 已同步到 {version}：Cargo.toml、Cargo.lock、fullfold.iss、两份 README、whats_new")
+    # ---- 预检：全部通过之前不写任何文件，保证失败时不留下半截状态 ----
+    planned: dict[Path, str] = {}
+    try:
+        cargo_path = root / "Cargo.toml"
+        cargo_text = read_text(cargo_path)
+        if not CARGO_SECTION_RE.search(cargo_text):
+            raise RegistryError("Cargo.toml 找不到 [workspace.package] version")
+        planned[cargo_path] = CARGO_SECTION_RE.sub(
+            lambda m: m.group(0).replace(
+                f'version = "{current}"', f'version = "{version}"', 1
+            ),
+            cargo_text,
+            count=1,
+        )
+
+        installer_path = root / registry["installer"]
+        installer_text = read_text(installer_path)
+        if not (
+            ISS_APPVERSION_RE.search(installer_text)
+            and ISS_APPTAG_RE.search(installer_text)
+        ):
+            raise RegistryError(
+                f"{registry['installer']} 找不到 AppVersion/AppTag 默认值"
+            )
+        planned[installer_path] = set_installer(installer_text, version)
+
+        whats_new_path = root / registry["whats_new"]
+        planned[whats_new_path] = whats_new_insert_stub(
+            read_text(whats_new_path), version
+        )
+
+        workflow = registry.get("release_workflow")
+        if workflow:
+            workflow_path = root / workflow
+            workflow_text = read_text(workflow_path)
+            if not RELEASE_WORKFLOW_DEFAULT_RE.search(workflow_text):
+                raise RegistryError(
+                    f"{workflow} 找不到 workflow_dispatch 的 tag 默认值"
+                )
+            planned[workflow_path] = set_release_workflow(workflow_text, version)
+
+        now = datetime.now(timezone.utc)
+        zh_date = now.strftime("%Y-%m-%d")
+        en_date = f"{EN_MONTHS[now.month - 1]} {now.day}, {now.year}"
+        for rel in registry["changelogs"]:
+            path = root / rel
+            text = read_text(path)
+            heading = "## 最近更新" if rel.endswith("zh-CN.md") else "## Recent updates"
+            if heading not in text:
+                raise RegistryError(f"{rel}：找不到标题 {heading}")
+            if rel.endswith("zh-CN.md"):
+                entry = f"- **{version}**（{zh_date}）：（发布前补写本版更新说明）"
+            else:
+                entry = (
+                    f"- **{version}** ({en_date}): "
+                    "TODO(release-notes): summarize this release"
+                )
+            planned[path] = text.replace(heading, f"{heading}\n\n{entry}", 1)
+    except (RegistryError, OSError) as error:
+        print(f"✗ 预检失败，未写入任何文件：{error}", file=sys.stderr)
+        return 2
+
+    # ---- 快照 → 写入 → 同步 lock；任一步失败整体回滚，可直接重跑 ----
+    lock_path = root / "Cargo.lock"
+    snapshot: dict[Path, str | None] = {}
+    for path in [*planned, lock_path]:
+        snapshot[path] = read_text(path) if path.exists() else None
+
+    def rollback() -> None:
+        for path, text in snapshot.items():
+            try:
+                if text is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(text, encoding="utf-8")
+            except OSError:
+                pass
+
+    try:
+        for path, text in planned.items():
+            path.write_text(text, encoding="utf-8")
+        print(f"▶ 重新生成 Cargo.lock（{current} → {version}）")
+        # 完整 metadata 才会重写 lock（--no-deps 不落锁）；已有 lock 时无需联网。
+        sync = subprocess.run(
+            ["cargo", "metadata", "--format-version", "1"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if sync.returncode != 0:
+            print(sync.stderr.strip(), file=sys.stderr)
+            raise RegistryError("cargo metadata 失败，Cargo.lock 未同步")
+        if not lock_path.exists():
+            raise RegistryError("cargo metadata 未生成 Cargo.lock")
+        verify = subprocess.run(
+            ["cargo", "metadata", "--locked", "--format-version", "1"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if verify.returncode != 0:
+            print(verify.stderr.strip(), file=sys.stderr)
+            raise RegistryError("--locked 校验失败，Cargo.lock 与 Cargo.toml 不一致")
+    except (RegistryError, OSError) as error:
+        rollback()
+        print(f"✗ {error}", file=sys.stderr)
+        print("✗ 已回滚到修改前状态；修复问题后可直接重跑 --set", file=sys.stderr)
+        return 2
+
+    targets = "Cargo.toml、Cargo.lock、fullfold.iss、两份 README、whats_new"
+    if registry.get("release_workflow"):
+        targets += "、release.yml dispatch 默认 tag"
+    print(f"✓ 已同步到 {version}：{targets}")
     print("ℹ 扩展与技能包为独立编号，未改动；扩展有变更时单独 bump 并重建 zip")
-    print(f"ℹ 仓库外资产（商店 listing/截图等）按 {registry.get('off_repo', 'docs/RELEASE-ASSETS.md')} 人工核对")
-    print("▶ 复跑 --check")
-    return run_check(root)
+    print(
+        f"ℹ 仓库外资产（商店 listing/截图等）按 "
+        f"{registry.get('off_repo', 'docs/RELEASE-ASSETS.md')} 人工核对"
+    )
+    print("▶ 复跑 --check（正文占位与旧版本裁剪是发版前待办，不影响本次同步结果）")
+    if run_check(root) != 0:
+        print(
+            "ℹ --check 当前为红：补写最新一节正文、把旧版本压到 3 行内后，"
+            "python scripts/check.py 才会转绿。",
+            file=sys.stderr,
+        )
+    return 0
 
 
 # ---------------------------------------------------------------- self-test
@@ -548,6 +646,17 @@ def self_test() -> int:
     updated = set_installer(iss, "0.0.3")
     expect("iss 同步后通过", check_installer(updated, "0.0.3") == [])
     expect("iss 同步保留结构", '#ifndef AppVersion' in updated and '#define AppTag "v0.0.3"' in updated)
+
+    workflow = (
+        "on:\n  workflow_dispatch:\n    inputs:\n      tag:\n"
+        "        default: 'v0.0.2'\n"
+    )
+    expect("release.yml 旧默认 tag 报红", check_release_workflow(workflow, "0.0.3") != [])
+    expect(
+        "release.yml 同步后通过",
+        check_release_workflow(set_release_workflow(workflow, "0.0.3"), "0.0.3") == [],
+    )
+    expect("release.yml 缺默认值报红", check_release_workflow("inputs: []\n", "0.0.3") != [])
 
     lock = (
         '[[package]]\nname = "fullfold-app"\nversion = "0.0.5"\n\n'

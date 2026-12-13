@@ -26,12 +26,12 @@ const WATCH_DIRS: &[&str] = &[
 fn main() {
     println!("cargo:rerun-if-env-changed=FULLFOLD_DEV_EDITION");
     let root = repo_root();
-    watch_worktree(&root);
     if !dev_edition() {
-        // 正式版：不碰 git，注入确定值。
+        // 正式版：不碰 git、不监听工作区，注入确定值，产物可复现。
         print_stamp("", false);
         return;
     }
+    watch_worktree(&root);
     match git_stamp(&root) {
         Some((sha, dirty)) => print_stamp(&sha, dirty),
         None => {
