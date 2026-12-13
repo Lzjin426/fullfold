@@ -171,8 +171,8 @@ impl AppView {
                 h_flex()
                     .h(px(52.))
                     .px(px(16.))
-                    .when(!cfg!(target_os = "macos"), |d| {
-                        d.pr(px(16. + crate::WINDOW_CONTROLS_W))
+                    .when(crate::platform::caps().window_controls_on_right, |d| {
+                        d.pr(px(crate::platform::caps::topbar_right_inset(16.)))
                     })
                     .flex_shrink_0()
                     .items_center()

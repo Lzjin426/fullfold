@@ -18,7 +18,7 @@ use crate::ui::menu::{
     open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry, MenuPanel, SelectionSummary,
 };
 use crate::ui::metrics::{self, menu as menu_metrics};
-use crate::ui::shortcuts::{combo_label, delete_label};
+use crate::ui::shortcuts::{current_combo_label, current_delete_label};
 use crate::ui::widgets::*;
 use crate::{AppView, ContextMenuKind, NavSel};
 use gpui_kit::assets::IconName;
@@ -129,11 +129,10 @@ impl AppView {
         let body_h = (card_h - header_h).max(120.0);
 
         let asset = self.preview_asset_state(index);
-        let mac = cfg!(target_os = "macos");
         let fit_label = format!(
             "{} ({})",
             if actual { "适应窗口" } else { "实际大小" },
-            combo_label("0", mac)
+            current_combo_label("0")
         );
         // 「适应」模式的倍率是相对适配比例，不是真实像素百分比：
         // 药丸在适应态显示「适应」（或真实像素比），1:1 才显示 100%。
@@ -999,7 +998,7 @@ impl AppView {
                         let ids = sel_ids.clone();
                         let copy_article = primary_kind == Some(ItemKind::Article) && n == 1;
                         let key = "ctx:copy";
-                        let copy_hint = combo_label("C", cfg!(target_os = "macos"));
+                        let copy_hint = current_combo_label("C");
                         let item = menu_item(
                             key,
                             IconName::Copy,
@@ -1050,11 +1049,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::FolderOpen,
-                            if cfg!(target_os = "macos") {
-                                "在访达中显示"
-                            } else {
-                                "在资源管理器中显示"
-                            },
+                            crate::platform::caps().reveal_in_file_manager_label,
                             None,
                             false,
                             &p,
@@ -1176,7 +1171,7 @@ impl AppView {
                             key,
                             IconName::Trash,
                             label,
-                            Some(delete_label(cfg!(target_os = "macos"))),
+                            Some(current_delete_label()),
                             true,
                             &p,
                             self.hover_value(key),
@@ -1195,7 +1190,7 @@ impl AppView {
                             key,
                             IconName::Trash,
                             "彻底删除…",
-                            Some(delete_label(cfg!(target_os = "macos"))),
+                            Some(current_delete_label()),
                             true,
                             &p,
                             self.hover_value(key),

@@ -307,21 +307,16 @@ fn duration_label(ms: u64) -> String {
     }
 }
 
-/// 视频平台展示名：已知平台给中文名，其余按来源站点。
+/// 视频平台展示名：已知平台走 `fullfold_core::sites` 统一映射，其余按来源站点。
 fn video_platform_label(item: &Item) -> Option<String> {
     let platform = item
         .source_url
         .as_deref()
-        .and_then(fullfold_core::video::detect_platform);
-    match platform.as_deref() {
-        Some("x") => Some("X".to_string()),
-        Some("weibo") => Some("微博".to_string()),
-        Some("xiaohongshu") => Some("小红书".to_string()),
-        _ => item
-            .source_url
-            .as_deref()
-            .and_then(|url| site_name(Some(url))),
-    }
+        .and_then(fullfold_core::sites::detect_video_platform);
+    platform
+        .and_then(fullfold_core::sites::video_platform_display_name)
+        .map(str::to_string)
+        .or_else(|| item.source_url.as_deref().and_then(|url| site_name(Some(url))))
 }
 
 /// 播放区中央的半透明提示（加载 / 下载中 / 降级说明）。
@@ -581,24 +576,7 @@ pub(crate) const READER_FONT_PRESETS: [(&str, &str); 4] = [
 /// Windows 中文环境的字体族名会被 DirectWrite 本地化（“宋体/楷体/幼圆”），
 /// 因此英文族名与本地化族名都要列上。
 fn font_candidates(preset: &str) -> &'static [&'static str] {
-    #[cfg(target_os = "macos")]
-    {
-        match preset {
-            "serif" => &["Songti SC", "STSong", "SimSun", "宋体"],
-            "kai" => &["Kaiti SC", "STKaiti", "KaiTi", "楷体"],
-            "round" => &["Yuanti SC", "STYuanti", "YouYuan", "幼圆"],
-            _ => &[],
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        match preset {
-            "serif" => &["SimSun", "宋体", "NSimSun", "新宋体", "Songti SC"],
-            "kai" => &["KaiTi", "楷体", "STKaiti", "Kaiti SC"],
-            "round" => &["YouYuan", "幼圆", "Yuanti SC", "STYuanti"],
-            _ => &[],
-        }
-    }
+    crate::platform::caps::reader_font_candidates(preset)
 }
 
 static AVAILABLE_FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -2490,8 +2468,9 @@ impl AppView {
             .unwrap_or(false);
         let more_open = self.popup == Some(crate::PopupKind::ReaderMore);
         let share_open = self.popup == Some(crate::PopupKind::ReaderShare);
-        let mac = cfg!(target_os = "macos");
-        let k = if mac { "⌘" } else { "Ctrl+" };
+        let platform = crate::platform::caps();
+        let mac = platform.is_macos;
+        let k = platform.mod_key_prefix;
         let focus_tip = format!("专注阅读（{k}⇧F）");
         let origin_tip = format!("打开原文（{k}O）");
         let typo_tip = format!("排版与字号（{k}= / {k}-）");
@@ -3404,8 +3383,8 @@ impl AppView {
         let p = self.palette;
         // 目录刻度条贴阅读区左缘；目录卡展开时绝对定位悬浮，正文始终左右对称居中。
         let (pane_w, max_w, side_pad, compact, pane_x0) = self.reader_pane_geometry();
-        let font_size = self.settings.reader_font_size.clamp(13, 22) as f32;
-        let line_height = (self.settings.reader_line_height.clamp(145, 215) as f32) / 100.0;
+        let font_size = fullfold_core::config::typography::clamp_reader_font_size(self.settings.reader_font_size) as f32;
+        let line_height = (fullfold_core::config::typography::clamp_reader_line_height(self.settings.reader_line_height) as f32) / 100.0;
 
         // 标题区与正文共用同一对内边距：正文列拉满面板（滚动条贴右缘），
         // 两者内容盒都靠这对内边距还原成原居中 max_w 列的几何。
@@ -5304,11 +5283,7 @@ impl AppView {
             feed,
             inspector,
         );
-        let controls = if cfg!(target_os = "macos") {
-            14.0
-        } else {
-            14.0 + crate::WINDOW_CONTROLS_W
-        };
+        let controls = crate::platform::caps::topbar_right_inset(14.0);
         let desired_x = (pane_w - controls - 90.0 - 236.0).max(16.0);
         let view = crate::overlay_pos::Rect::new(
             0.0,
@@ -5352,7 +5327,7 @@ impl AppView {
                                     .child("A-")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.settings.reader_font_size =
-                                            this.settings.reader_font_size.saturating_sub(1).max(13);
+                                            this.settings.reader_font_size.saturating_sub(1).max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
                                         this.save_preferences();
                                         cx.notify();
                                     })),
@@ -5371,7 +5346,7 @@ impl AppView {
                                     .child("A+")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.settings.reader_font_size =
-                                            (this.settings.reader_font_size + 1).min(22);
+                                            (this.settings.reader_font_size + 1).min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
                                         this.save_preferences();
                                         cx.notify();
                                     })),
@@ -5390,7 +5365,7 @@ impl AppView {
                     )
                     .child(
                         h_flex().gap(px(4.)).children(
-                            [(155u32, "紧凑"), (175, "舒适"), (200, "宽松")].into_iter().map(
+                            fullfold_core::config::typography::READER_LINE_HEIGHT_PRESETS.into_iter().map(
                                 |(v, lbl)| {
                                     let active = lh == v;
                                     div()

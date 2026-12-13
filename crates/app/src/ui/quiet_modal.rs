@@ -33,13 +33,7 @@ const FOLDER_ROW_H: f32 = 30.0;
 /// 库下拉菜单相对「目标位置」分区的顶部偏移（11px 标签 + 8px 间距 + 32px 选择行 + 4px）。
 const LIB_MENU_TOP: f32 = 59.0;
 
-const CLI_MISSING_HELP: &str = if cfg!(target_os = "windows") {
-    "未检测到 quiet 命令。请确认已安装 Quiet 桌面版，且命令行已加入系统 PATH，然后重新检测。"
-} else if cfg!(target_os = "macos") {
-    "未检测到 quiet 命令。请在 Quiet「设置 → Agent」中安装命令行工具，然后重新检测。"
-} else {
-    "未检测到 quiet 命令。请安装 Quiet CLI 并确保它在 PATH 中，然后重新检测。"
-};
+const CLI_MISSING_HELP: &str = crate::platform::caps().quiet_cli_missing_help;
 
 pub(crate) struct QuietExportDialog {
     pub ids: Vec<ItemId>,

@@ -2535,11 +2535,7 @@ impl AppView {
             12.0
         } else if is_reader_menu {
             // 与触发按钮右缘对齐：分享按钮比「···」向左多让 2 个 34px 槽位。
-            let controls = if cfg!(target_os = "macos") {
-                14.0
-            } else {
-                14.0 + crate::WINDOW_CONTROLS_W
-            };
+            let controls = crate::platform::caps::topbar_right_inset(14.0);
             let share_offset = if matches!(kind, PopupKind::ReaderShare) {
                 68.0
             } else {

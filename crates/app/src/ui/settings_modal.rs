@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::palette::{alpha_mul, inner_border_radius, transparent, Palette};
-use crate::ui::shortcuts::combo_label;
+use crate::ui::shortcuts::current_combo_label;
 use crate::ui::widgets::*;
 use crate::update::{self, State as UpdateState};
 use crate::{AppSpace, AppView, ThemePref};
@@ -78,11 +78,11 @@ pub(crate) fn settings_seg_phases(
         ThemePref::System => 1.0,
     };
     let space = if space == AppSpace::Clips { 0.0 } else { 1.0 };
-    let lh_val = line_height.clamp(145, 215) as i32;
-    let lh_ix = [155i32, 175, 195]
+    let lh_val = fullfold_core::config::typography::clamp_reader_line_height(line_height) as i32;
+    let lh_ix = fullfold_core::config::typography::SETTINGS_LINE_HEIGHT_PRESETS
         .iter()
         .enumerate()
-        .min_by_key(|(_, v)| (lh_val - **v).abs())
+        .min_by_key(|(_, v)| (lh_val - **v as i32).abs())
         .map(|(i, _)| i)
         .unwrap_or(0);
     let rw_ix = match reader_width {
@@ -124,26 +124,7 @@ fn find_extension_dist_dir() -> Option<PathBuf> {
 
 /// 探测随应用分发的 `fullfold-cli`（安装包同级目录或 PATH）。
 fn find_fullfold_cli() -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) {
-        "fullfold-cli.exe"
-    } else {
-        "fullfold-cli"
-    };
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(path_var) = std::env::var("PATH") {
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        for dir in path_var.split(sep) {
-            if !dir.is_empty() {
-                candidates.push(PathBuf::from(dir).join(exe_name));
-            }
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(exe_name));
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
+    crate::platform::caps::find_fullfold_cli()
 }
 
 /// 预留扩展位卡片（Notion / Obsidian）：状态「即将支持」，不可配置。
@@ -328,7 +309,7 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
-                            .child(combo_label(",", cfg!(target_os = "macos"))),
+                            .child(current_combo_label(",")),
                     ),
             );
 
@@ -1803,8 +1784,8 @@ impl AppView {
 
     fn render_settings_reader(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let fs = self.settings.reader_font_size.clamp(13, 22);
-        let lh = self.settings.reader_line_height.clamp(145, 215);
+        let fs = fullfold_core::config::typography::clamp_reader_font_size(self.settings.reader_font_size);
+        let lh = fullfold_core::config::typography::clamp_reader_line_height(self.settings.reader_line_height);
         let rw = self.settings.reader_width.clone();
 
         let controls = v_flex()
@@ -1858,7 +1839,7 @@ impl AppView {
                                     .child("−")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.settings.reader_font_size =
-                                            this.settings.reader_font_size.saturating_sub(1).max(13);
+                                            this.settings.reader_font_size.saturating_sub(1).max(fullfold_core::config::typography::READER_FONT_SIZE_MIN);
                                         this.save_preferences();
                                         cx.notify();
                                     })),
@@ -1891,7 +1872,7 @@ impl AppView {
                                     .child("+")
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.settings.reader_font_size =
-                                            (this.settings.reader_font_size + 1).min(22);
+                                            (this.settings.reader_font_size + 1).min(fullfold_core::config::typography::READER_FONT_SIZE_MAX);
                                         this.save_preferences();
                                         cx.notify();
                                     })),

@@ -1,0 +1,536 @@
+//! 应用持久化设置模型与标准 `serde` JSON 读写。
+//!
+//! 保持与既有 `settings.json` 100% 字段名、默认值与旧字段迁移兼容
+//! （包括旧版 `quiet_gallery_path` → `quiet_repos` 与正式版 `tuxia` 目录一次性迁移）。
+
+use serde::{Deserialize, Serialize};
+
+use super::typography::{
+    clamp_clip_feed_width, clamp_reader_font_size, clamp_reader_line_height, clamp_sidebar_width,
+    clamp_tile_scale, is_valid_reader_font, is_valid_reader_width, CLIP_FEED_WIDTH_DEFAULT,
+    READER_FONT_DEFAULT, READER_FONT_SIZE_DEFAULT, READER_LINE_HEIGHT_DEFAULT,
+    READER_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, TILE_SCALE_DEFAULT,
+};
+use crate::api::Sort;
+
+/// 已导入的 Quiet 仓库（只读图库来源）：quiet 库名 + 库根路径，顺序即侧栏顺序。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuietRepoSettings {
+    /// Quiet 库名称。
+    pub name: String,
+    /// Quiet 库根绝对路径。
+    pub path: String,
+}
+
+/// Fullfold 应用全局持久化设置（桌面端与 CLI 共用）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    /// 最近打开过的图库路径列表（最多保留 8 条）。
+    pub recent: Vec<String>,
+    /// 上次打开的图库路径。
+    pub last: Option<String>,
+    /// 界面主题：`light` / `dark` / `system`。
+    pub theme: String,
+    /// 当前顶层空间：`clips` / `gallery`。
+    pub space: String,
+    /// 图库视图模式：`waterfall` / `rows` / `list`。
+    pub view_mode: String,
+    /// 图库缩略图密度（140..=360）。
+    pub tile_scale: u32,
+    /// 阅读区正文字号（13..=22）。
+    pub reader_font_size: u32,
+    /// 阅读区行距百分比（145..=215）。
+    pub reader_line_height: u32,
+    /// 阅读区版宽：`narrow` / `medium` / `wide`。
+    pub reader_width: String,
+    /// 纯净阅读字体预设：`system` / `serif` / `kai` / `round`。
+    pub reader_font: String,
+    /// 正文首行缩进两字（默认关闭）。
+    pub reader_indent: bool,
+    /// 左侧栏宽度（180..=360）。
+    pub sidebar_width: u32,
+    /// 剪藏中栏宽度（240..=520）。
+    pub clip_feed_width: u32,
+    /// 默认导出目标 Quiet 库名。
+    pub quiet_library: Option<String>,
+    /// 默认导出目标 Quiet 文件夹路径。
+    pub quiet_folder: Option<String>,
+    /// 导出到 Quiet 时是否包含高亮与批注。
+    pub quiet_include_highlights: bool,
+    /// Quiet 只读图库列表。
+    pub quiet_repos: Vec<QuietRepoSettings>,
+    /// 透明玻璃效果开关（默认开启）。
+    pub translucent_glass: bool,
+    /// 命令行总开关（与 `fullfold-cli` 共用，默认关闭）。
+    pub cli_enabled: bool,
+    /// 启动时自动检查更新（默认开启；开发版运行期禁用）。
+    pub auto_check_updates: bool,
+    /// 图库空间默认展开右侧检查器（默认开启）。
+    pub gallery_inspector_open: bool,
+    /// 剪藏空间展开右侧信息栏（默认关闭）。
+    pub clips_inspector_open: bool,
+    /// 列表排序方式（`Sort::as_str` 稳定名称，默认 `added-desc`）。
+    pub sort: String,
+    /// 左侧栏是否收起（默认关闭）。
+    pub sidebar_collapsed: bool,
+    /// 上次窗口左上角 X（逻辑像素）。
+    pub window_x: Option<i32>,
+    /// 上次窗口左上角 Y（逻辑像素）。
+    pub window_y: Option<i32>,
+    /// 上次窗口宽（逻辑像素）。
+    pub window_w: Option<u32>,
+    /// 上次窗口高（逻辑像素）。
+    pub window_h: Option<u32>,
+    /// 上次检查更新的 Unix 时间戳（秒）。
+    pub update_checked_at: Option<u64>,
+    /// 上次已读过「新版本亮点」的版本号。
+    pub last_seen_version: Option<String>,
+    /// 已提示过的旧插件批次签名。
+    pub extension_prompted: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            recent: Vec::new(),
+            last: None,
+            theme: "light".to_string(),
+            space: "clips".to_string(),
+            view_mode: "waterfall".to_string(),
+            tile_scale: TILE_SCALE_DEFAULT,
+            reader_font_size: READER_FONT_SIZE_DEFAULT,
+            reader_line_height: READER_LINE_HEIGHT_DEFAULT,
+            reader_width: READER_WIDTH_DEFAULT.to_string(),
+            reader_font: READER_FONT_DEFAULT.to_string(),
+            reader_indent: false,
+            sidebar_width: SIDEBAR_WIDTH_DEFAULT,
+            clip_feed_width: CLIP_FEED_WIDTH_DEFAULT,
+            quiet_library: None,
+            quiet_folder: None,
+            quiet_include_highlights: true,
+            quiet_repos: Vec::new(),
+            translucent_glass: true,
+            cli_enabled: false,
+            auto_check_updates: true,
+            gallery_inspector_open: true,
+            clips_inspector_open: false,
+            sort: Sort::AddedDesc.as_str().to_string(),
+            sidebar_collapsed: false,
+            window_x: None,
+            window_y: None,
+            window_w: None,
+            window_h: None,
+            update_checked_at: None,
+            last_seen_version: None,
+            extension_prompted: None,
+        }
+    }
+}
+
+impl AppSettings {
+    /// 记住最近打开的图库（去重、置顶、最多 8 条）并设为 `last`。
+    pub fn remember(&mut self, root: &str) {
+        self.recent.retain(|r| r != root);
+        self.recent.insert(0, root.to_string());
+        self.recent.truncate(8);
+        self.last = Some(root.to_string());
+    }
+
+    /// 持久化的排序方式；未知/损坏值回退「最近添加」。
+    pub fn sort_value(&self) -> Sort {
+        Sort::from_str(&self.sort).unwrap_or(Sort::AddedDesc)
+    }
+
+    /// 写入排序方式。
+    pub fn set_sort(&mut self, sort: Sort) {
+        self.sort = sort.as_str().to_string();
+    }
+
+    /// 规范化所有字段：钳制数值边界、过滤非法枚举与空白字符串。
+    pub fn normalize(&mut self) {
+        self.last = self.last.take().filter(|v| !v.trim().is_empty());
+        if !matches!(self.theme.as_str(), "light" | "dark" | "system") {
+            self.theme = "light".to_string();
+        }
+        if !matches!(self.space.as_str(), "clips" | "gallery") {
+            self.space = "clips".to_string();
+        }
+        if !matches!(self.view_mode.as_str(), "waterfall" | "rows" | "list") {
+            self.view_mode = "waterfall".to_string();
+        }
+        self.tile_scale = clamp_tile_scale(self.tile_scale);
+        self.reader_font_size = clamp_reader_font_size(self.reader_font_size);
+        self.reader_line_height = clamp_reader_line_height(self.reader_line_height);
+        if !is_valid_reader_width(&self.reader_width) {
+            self.reader_width = READER_WIDTH_DEFAULT.to_string();
+        }
+        if !is_valid_reader_font(&self.reader_font) {
+            self.reader_font = READER_FONT_DEFAULT.to_string();
+        }
+        self.sidebar_width = clamp_sidebar_width(self.sidebar_width);
+        self.clip_feed_width = clamp_clip_feed_width(self.clip_feed_width);
+        self.quiet_library = self.quiet_library.take().filter(|v| !v.trim().is_empty());
+        self.quiet_folder = self.quiet_folder.take().filter(|v| !v.trim().is_empty());
+        self.quiet_repos.retain_mut(|repo| {
+            repo.name = repo.name.trim().to_string();
+            repo.path = repo.path.trim().to_string();
+            !repo.name.is_empty() && !repo.path.is_empty()
+        });
+        if Sort::from_str(&self.sort).is_none() {
+            self.sort = Sort::AddedDesc.as_str().to_string();
+        }
+        self.last_seen_version = self
+            .last_seen_version
+            .take()
+            .filter(|v| !v.trim().is_empty());
+        self.extension_prompted = self
+            .extension_prompted
+            .take()
+            .filter(|v| !v.trim().is_empty());
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod io_impl {
+    use std::fs;
+    use std::io::Write;
+    use std::path::Path;
+
+    use serde::Deserialize;
+    use serde_json::Value;
+
+    use super::{AppSettings, QuietRepoSettings};
+    use crate::config::edition::Edition;
+    use crate::config::paths::{legacy_settings_path, settings_path_for};
+
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct RawQuietRepo {
+        name: Option<String>,
+        path: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(default)]
+    struct RawAppSettings {
+        recent: Vec<String>,
+        last: Option<String>,
+        theme: String,
+        space: String,
+        view_mode: String,
+        tile_scale: u32,
+        reader_font_size: u32,
+        reader_line_height: u32,
+        reader_width: String,
+        reader_font: String,
+        reader_indent: bool,
+        sidebar_width: u32,
+        clip_feed_width: u32,
+        quiet_library: Option<String>,
+        quiet_folder: Option<String>,
+        quiet_include_highlights: bool,
+        quiet_repos: Vec<RawQuietRepo>,
+        /// 旧版单路径配置：仅用于一次性向 `quiet_repos` 迁移，写回时不再序列化。
+        quiet_gallery_path: Option<String>,
+        translucent_glass: bool,
+        cli_enabled: bool,
+        auto_check_updates: bool,
+        gallery_inspector_open: bool,
+        clips_inspector_open: bool,
+        sort: String,
+        sidebar_collapsed: bool,
+        window_x: Option<i32>,
+        window_y: Option<i32>,
+        window_w: Option<u32>,
+        window_h: Option<u32>,
+        update_checked_at: Option<u64>,
+        last_seen_version: Option<String>,
+        extension_prompted: Option<String>,
+    }
+
+    impl Default for RawAppSettings {
+        fn default() -> Self {
+            let d = AppSettings::default();
+            Self {
+                recent: d.recent,
+                last: d.last,
+                theme: d.theme,
+                space: d.space,
+                view_mode: d.view_mode,
+                tile_scale: d.tile_scale,
+                reader_font_size: d.reader_font_size,
+                reader_line_height: d.reader_line_height,
+                reader_width: d.reader_width,
+                reader_font: d.reader_font,
+                reader_indent: d.reader_indent,
+                sidebar_width: d.sidebar_width,
+                clip_feed_width: d.clip_feed_width,
+                quiet_library: d.quiet_library,
+                quiet_folder: d.quiet_folder,
+                quiet_include_highlights: d.quiet_include_highlights,
+                quiet_repos: Vec::new(),
+                quiet_gallery_path: None,
+                translucent_glass: d.translucent_glass,
+                cli_enabled: d.cli_enabled,
+                auto_check_updates: d.auto_check_updates,
+                gallery_inspector_open: d.gallery_inspector_open,
+                clips_inspector_open: d.clips_inspector_open,
+                sort: d.sort,
+                sidebar_collapsed: d.sidebar_collapsed,
+                window_x: d.window_x,
+                window_y: d.window_y,
+                window_w: d.window_w,
+                window_h: d.window_h,
+                update_checked_at: d.update_checked_at,
+                last_seen_version: d.last_seen_version,
+                extension_prompted: d.extension_prompted,
+            }
+        }
+    }
+
+    fn migrate_legacy_quiet_path(repos: &mut Vec<QuietRepoSettings>, legacy_path: Option<String>) {
+        if !repos.is_empty() {
+            return;
+        }
+        if let Some(path) = legacy_path
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            let name = Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "Quiet".to_string());
+            repos.push(QuietRepoSettings { name, path });
+        }
+    }
+
+    /// 宽容字段级解析：当单个字段类型损坏时仍保留其余合法字段，不整份丢弃配置。
+    fn parse_lenient_value(v: &Value) -> AppSettings {
+        let mut s = AppSettings::default();
+        let Some(obj) = v.as_object() else {
+            return s;
+        };
+        if let Some(arr) = obj.get("recent").and_then(Value::as_array) {
+            s.recent = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect();
+        }
+        let get_str = |k: &str| obj.get(k).and_then(Value::as_str).map(ToOwned::to_owned);
+        let get_u32 = |k: &str| obj.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+        let get_i32 = |k: &str| obj.get(k).and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok());
+        let get_bool = |k: &str| obj.get(k).and_then(Value::as_bool);
+
+        s.last = get_str("last");
+        if let Some(v) = get_str("theme") { s.theme = v; }
+        if let Some(v) = get_str("space") { s.space = v; }
+        if let Some(v) = get_str("view_mode") { s.view_mode = v; }
+        if let Some(v) = get_u32("tile_scale") { s.tile_scale = v; }
+        if let Some(v) = get_u32("reader_font_size") { s.reader_font_size = v; }
+        if let Some(v) = get_u32("reader_line_height") { s.reader_line_height = v; }
+        if let Some(v) = get_str("reader_width") { s.reader_width = v; }
+        if let Some(v) = get_str("reader_font") { s.reader_font = v; }
+        if let Some(v) = get_bool("reader_indent") { s.reader_indent = v; }
+        if let Some(v) = get_u32("sidebar_width") { s.sidebar_width = v; }
+        if let Some(v) = get_u32("clip_feed_width") { s.clip_feed_width = v; }
+        s.quiet_library = get_str("quiet_library");
+        s.quiet_folder = get_str("quiet_folder");
+        if let Some(items) = obj.get("quiet_repos").and_then(Value::as_array) {
+            for item in items {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                let path = item.get("path").and_then(Value::as_str).unwrap_or("").trim();
+                if !name.is_empty() && !path.is_empty() {
+                    s.quiet_repos.push(QuietRepoSettings {
+                        name: name.to_string(),
+                        path: path.to_string(),
+                    });
+                }
+            }
+        }
+        migrate_legacy_quiet_path(&mut s.quiet_repos, get_str("quiet_gallery_path"));
+        if let Some(v) = get_bool("quiet_include_highlights") { s.quiet_include_highlights = v; }
+        if let Some(v) = get_bool("translucent_glass") { s.translucent_glass = v; }
+        if let Some(v) = get_bool("cli_enabled") { s.cli_enabled = v; }
+        if let Some(v) = get_bool("auto_check_updates") { s.auto_check_updates = v; }
+        if let Some(v) = get_bool("gallery_inspector_open") { s.gallery_inspector_open = v; }
+        if let Some(v) = get_bool("clips_inspector_open") { s.clips_inspector_open = v; }
+        if let Some(v) = get_str("sort") { s.sort = v; }
+        if let Some(v) = get_bool("sidebar_collapsed") { s.sidebar_collapsed = v; }
+        s.window_x = get_i32("window_x");
+        s.window_y = get_i32("window_y");
+        s.window_w = get_u32("window_w");
+        s.window_h = get_u32("window_h");
+        s.update_checked_at = obj.get("update_checked_at").and_then(Value::as_u64);
+        s.last_seen_version = get_str("last_seen_version");
+        s.extension_prompted = get_str("extension_prompted");
+        s.normalize();
+        s
+    }
+
+    /// 用标准 `serde_json` 解析设置文本，自动迁移旧字段并规范化边界。
+    pub fn parse_settings_json(text: &str) -> AppSettings {
+        if let Ok(raw) = serde_json::from_str::<RawAppSettings>(text) {
+            let mut repos: Vec<QuietRepoSettings> = raw
+                .quiet_repos
+                .into_iter()
+                .filter_map(|r| {
+                    let name = r.name?.trim().to_string();
+                    let path = r.path?.trim().to_string();
+                    (!name.is_empty() && !path.is_empty()).then_some(QuietRepoSettings { name, path })
+                })
+                .collect();
+            migrate_legacy_quiet_path(&mut repos, raw.quiet_gallery_path);
+            let mut s = AppSettings {
+                recent: raw.recent,
+                last: raw.last,
+                theme: raw.theme,
+                space: raw.space,
+                view_mode: raw.view_mode,
+                tile_scale: raw.tile_scale,
+                reader_font_size: raw.reader_font_size,
+                reader_line_height: raw.reader_line_height,
+                reader_width: raw.reader_width,
+                reader_font: raw.reader_font,
+                reader_indent: raw.reader_indent,
+                sidebar_width: raw.sidebar_width,
+                clip_feed_width: raw.clip_feed_width,
+                quiet_library: raw.quiet_library,
+                quiet_folder: raw.quiet_folder,
+                quiet_include_highlights: raw.quiet_include_highlights,
+                quiet_repos: repos,
+                translucent_glass: raw.translucent_glass,
+                cli_enabled: raw.cli_enabled,
+                auto_check_updates: raw.auto_check_updates,
+                gallery_inspector_open: raw.gallery_inspector_open,
+                clips_inspector_open: raw.clips_inspector_open,
+                sort: raw.sort,
+                sidebar_collapsed: raw.sidebar_collapsed,
+                window_x: raw.window_x,
+                window_y: raw.window_y,
+                window_w: raw.window_w,
+                window_h: raw.window_h,
+                update_checked_at: raw.update_checked_at,
+                last_seen_version: raw.last_seen_version,
+                extension_prompted: raw.extension_prompted,
+            };
+            s.normalize();
+            return s;
+        }
+        // 单个字段类型异常时回退字段级宽容解析，保证不丢配置、不崩。
+        serde_json::from_str::<Value>(text)
+            .map(|v| parse_lenient_value(&v))
+            .unwrap_or_default()
+    }
+
+    /// 从指定文件路径加载设置；文件不可读时返回默认值。
+    pub fn load_from(path: &Path) -> AppSettings {
+        let Ok(text) = fs::read_to_string(path) else {
+            return AppSettings::default();
+        };
+        parse_settings_json(&text)
+    }
+
+    /// 按运行身份加载设置（正式版支持旧 `tuxia` 目录一次性迁移，开发版绝不回退）。
+    pub fn load_for_edition(edition: Edition) -> AppSettings {
+        if let Some(p) = settings_path_for(edition.app_dir()) {
+            if p.is_file() {
+                return load_from(&p);
+            }
+        }
+        if let Some(legacy) = legacy_settings_path(edition) {
+            if legacy.is_file() {
+                return load_from(&legacy);
+            }
+        }
+        AppSettings::default()
+    }
+
+    /// 将设置原子写入指定文件路径（临时文件 + `sync_all` + `rename`）。
+    pub fn save_to(path: &Path, settings: &AppSettings) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut normalized = settings.clone();
+        normalized.normalize();
+        let body = serde_json::to_string(&normalized)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = path.with_extension("json.tmp");
+        let res = (|| -> std::io::Result<()> {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(body.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&tmp, path)
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        res
+    }
+
+    /// 按运行身份保存设置到对应目录的 `settings.json`。
+    pub fn save_for_edition(edition: Edition, settings: &AppSettings) {
+        let Some(p) = settings_path_for(edition.app_dir()) else {
+            return;
+        };
+        let _ = save_to(&p, settings);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub use io_impl::{load_for_edition, load_from, parse_settings_json, save_for_edition, save_to};
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn serde_roundtrip_and_legacy_defaults_compatible() {
+        let old = r#"{"recent":["/tmp/a"],"last":"/tmp/lib","theme":"light","space":"clips","view_mode":"waterfall","tile_scale":215,"reader_font_size":15,"reader_line_height":175,"reader_width":"medium","sidebar_width":224,"clip_feed_width":336,"quiet_library":null,"quiet_folder":null,"quiet_include_highlights":true}"#;
+        let s = parse_settings_json(old);
+        assert!(s.translucent_glass);
+        assert!(!s.cli_enabled);
+        assert!(s.auto_check_updates);
+        assert!(s.gallery_inspector_open);
+        assert!(!s.clips_inspector_open);
+        assert_eq!(s.reader_font, "system");
+        assert!(!s.reader_indent);
+        assert_eq!(s.last.as_deref(), Some("/tmp/lib"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut custom = AppSettings::default();
+        custom.remember("/Users/alice/Pictures/灵感");
+        custom.reader_font = "kai".into();
+        custom.reader_indent = true;
+        custom.cli_enabled = true;
+        custom.window_x = Some(-1920);
+        custom.window_y = Some(-40);
+        custom.window_w = Some(1360);
+        custom.window_h = Some(860);
+        save_to(&file, &custom).unwrap();
+        let raw = fs::read_to_string(&file).unwrap();
+        assert!(!raw.contains("quiet_gallery_path"));
+        assert!(raw.contains("\"cli_enabled\":true"));
+        assert_eq!(load_from(&file), custom);
+    }
+
+    #[test]
+    fn legacy_quiet_gallery_path_and_bad_field_types_are_handled_safely() {
+        let legacy = r#"{"quiet_gallery_path":"/Users/alice/Documents/Quiet.md"}"#;
+        let s = parse_settings_json(legacy);
+        assert_eq!(s.quiet_repos.len(), 1);
+        assert_eq!(s.quiet_repos[0].name, "Quiet.md");
+
+        // 单个字段类型错误时回退默认值且不影响其它合法字段。
+        let mistyped = r#"{"cli_enabled":"true","last":"/tmp/ok","reader_font":"bogus","reader_font_size":999}"#;
+        let s = parse_settings_json(mistyped);
+        assert!(!s.cli_enabled);
+        assert_eq!(s.last.as_deref(), Some("/tmp/ok"));
+        assert_eq!(s.reader_font, "system");
+        assert_eq!(s.reader_font_size, 22);
+    }
+}

@@ -124,28 +124,5 @@ pub fn run(args: Vec<String>, library: &Fullfold, json: bool) -> Result<()> {
 
 /// 默认引擎目录：开发版优先 `fullfold-dev`，其次正式版目录，最后仓库相对路径。
 fn default_engines_dir() -> PathBuf {
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let base = PathBuf::from(local);
-        let dev = base.join("fullfold-dev").join("engines");
-        if dev.exists() {
-            return dev;
-        }
-        return base.join("fullfold").join("engines");
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        let dev = PathBuf::from(&home)
-            .join("Library")
-            .join("Application Support")
-            .join("fullfold-dev")
-            .join("engines");
-        if dev.exists() {
-            return dev;
-        }
-        return PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("fullfold")
-            .join("engines");
-    }
-    PathBuf::from("engines")
+    fullfold_core::config::paths::cli_default_engines_dir(true)
 }

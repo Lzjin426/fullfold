@@ -9,6 +9,8 @@
 #![deny(missing_docs)]
 
 mod api;
+pub mod config;
+pub mod sites;
 
 pub use api::*;
 

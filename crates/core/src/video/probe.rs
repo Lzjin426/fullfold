@@ -237,18 +237,9 @@ fn top_u32_of(info: &Value, key: &str) -> Option<u32> {
         .map(|value| value.min(u32::MAX as u64) as u32)
 }
 
-/// 把 yt-dlp 的提取器名归一到平台标识。
+/// 把 yt-dlp 的提取器名归一到平台标识（委托 `crate::sites` 唯一真相源）。
 fn platform_from_extractor(key: &str) -> String {
-    let lower = key.to_ascii_lowercase();
-    if lower.contains("twitter") || lower == "x" {
-        "x".to_string()
-    } else if lower.contains("weibo") {
-        "weibo".to_string()
-    } else if lower.contains("xiaohongshu") || lower.contains("redbook") {
-        "xiaohongshu".to_string()
-    } else {
-        lower
-    }
+    crate::sites::normalize_video_extractor(key)
 }
 
 /// 把 yt-dlp 的报错归入可重试 / 不可重试类别。

@@ -472,8 +472,7 @@ impl AppView {
             .right_0()
             .h(px(52.))
             .window_control_area(WindowControlArea::Drag);
-        #[cfg(not(target_os = "macos"))]
-        {
+        if crate::platform::caps().window_controls_on_right {
             drag = drag.right(px(crate::WINDOW_CONTROLS_W));
         }
 

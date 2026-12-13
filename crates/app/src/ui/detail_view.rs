@@ -410,7 +410,7 @@ impl AppView {
             .child(delete_btn);
 
         let (left_pad, right_pad) = detail_toolbar_pads(
-            cfg!(target_os = "macos"),
+            crate::platform::caps().is_macos,
             self.sidebar_spring.value.max(0.0),
             inspector_open,
         );

@@ -1,0 +1,451 @@
+//! 遮挡矩阵、冻结帧状态机、代际裁决与原生属性差分计划（纯平台无关逻辑）。
+
+use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
+
+use super::protocol::trace;
+use super::CreateJob;
+
+/// 切回「纯净阅读」后，空闲多久彻底释放 WebView 子进程。
+pub(crate) const IDLE_REAP_AFTER: Duration = Duration::from_secs(30);
+
+/// 遮挡前异步抓取 WKWebView 冻结帧的超时兜底：超时后必须立刻隐藏 WebView，
+/// 绝不能让 GPUI 弹窗或菜单永久被原生子窗口挡住。
+pub(crate) const FREEZE_CAPTURE_TIMEOUT: Duration = Duration::from_millis(120);
+
+/// 遮挡矩阵：只有全部「无遮挡」条件成立，才允许显示内嵌 WebView。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct OcclusionInput {
+    pub space_clips: bool,
+    pub mode_snapshot: bool,
+    /// 阅读区当前是视频播放模式（已下载的可播放视频条目）。
+    pub mode_video: bool,
+    pub loading: bool,
+    pub has_error: bool,
+    pub has_snapshot: bool,
+    pub is_article: bool,
+    /// 当前阅读条目是视频。
+    pub is_video: bool,
+    pub welcome: bool,
+    pub settings: bool,
+    /// 「?」键盘快捷键速查浮层。
+    pub shortcuts: bool,
+    pub quiet_dialog: bool,
+    pub dialog: bool,
+    pub overlay: bool,
+    pub reader: bool,
+    pub drag: bool,
+    pub context_menu: bool,
+    pub popup: bool,
+    pub typography: bool,
+    pub bottom_folder: bool,
+    pub notices: bool,
+    pub hover_tip: bool,
+    /// 划词浮层（高亮/批注气泡）可见时必须隐藏，否则会被原生子窗口盖住。
+    pub selection_popover: bool,
+    /// 快照正文图片灯箱（点图打开的 GPUI 浮层）。
+    pub image_preview: bool,
+}
+
+/// 纯函数版本的「是否显示内嵌快照」：任一遮挡成立立即 false。
+#[doc(hidden)]
+pub fn should_show_webview(input: &OcclusionInput) -> bool {
+    if !input.space_clips || input.loading || input.has_error {
+        return false;
+    }
+    let content_ok = if input.mode_video {
+        input.is_video
+    } else {
+        input.mode_snapshot && input.has_snapshot && input.is_article
+    };
+    if !content_ok {
+        return false;
+    }
+    !(input.welcome
+        || input.settings
+        || input.shortcuts
+        || input.quiet_dialog
+        || input.dialog
+        || input.overlay
+        || input.reader
+        || input.drag
+        || input.context_menu
+        || input.popup
+        || input.typography
+        || input.bottom_folder
+        || input.notices
+        || input.hover_tip
+        || input.selection_popover
+        || input.image_preview)
+}
+
+/// 顶栏纯图标按钮的向下悬停气泡是否应当渲染（单一真相源，同时供 `reader_pane` 与遮挡判定复用）。
+#[doc(hidden)]
+pub fn should_render_reader_hover_tip(
+    mode_snapshot: bool,
+    typography_open: bool,
+    popup_open: bool,
+) -> bool {
+    !mode_snapshot && !typography_open && !popup_open
+}
+
+/// 空闲回收：隐藏满 `IDLE_REAP_AFTER` 就释放。
+#[doc(hidden)]
+pub fn idle_expired(idle_since: Instant, now: Instant) -> bool {
+    now.duration_since(idle_since) >= IDLE_REAP_AFTER
+}
+
+/// 遮挡期间冻结帧的展示载荷（供阅读区在底层铺图，消除打开浮层时的白屏）。
+#[derive(Clone)]
+#[doc(hidden)]
+pub enum FrozenBackdrop {
+    /// 无需垫底（未遮挡或尚未进入冻结绘制阶段）。
+    None,
+    /// 已截取的当前 WebView 可见画面（straight BGRA8 `RenderImage`）及抓取时的逻辑宽高。
+    Image {
+        image: Arc<gpui_kit::RenderImage>,
+        size: (f32, f32),
+    },
+    /// 截图失败/超时或当前平台未支持截图时的温和降级占位。
+    Fallback,
+}
+
+/// 异步冻结帧抓取结果。
+#[doc(hidden)]
+pub enum FreezeOutcome {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Ready(Arc<gpui_kit::RenderImage>),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Failed(String),
+    TimedOut,
+}
+
+/// 发起一次异步冻结帧抓取后的句柄（交由 `AppView` 等待回调或超时兜底）。
+#[doc(hidden)]
+pub struct FreezeJob {
+    pub generation: u64,
+    pub item_id: String,
+    pub timeout_tx: async_channel::Sender<FreezeOutcome>,
+    pub rx: async_channel::Receiver<FreezeOutcome>,
+}
+
+/// `SnapshotHost::sync` 返回给 `AppView` 的同步动作。
+#[derive(Default)]
+#[doc(hidden)]
+pub struct SyncActions {
+    /// 需要异步创建 WebView。
+    pub create: Option<CreateJob>,
+    /// 需要异步等待冻结帧回调（带超时兜底）。
+    pub freeze: Option<FreezeJob>,
+    /// 冻结帧刚进入绘制帧，需要请求紧接着的下一帧把原生 WebView 隐藏。
+    pub request_next_frame: bool,
+}
+
+/// `install` 的代际裁决结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum InstallVerdict {
+    /// 代际一致、文章一致：可以挂回。
+    Accept,
+    /// 旧任务晚到（期间已挂起/换文章/销毁）：丢弃，不改当前状态。
+    Stale,
+    /// 当前代际但这篇文章已经不在：丢弃并把状态复位。
+    Abandoned,
+}
+
+/// 纯函数裁决：避免为过期任务破坏更新一轮的状态。
+#[doc(hidden)]
+pub fn install_verdict(
+    generation: u64,
+    current: u64,
+    mounted_item: Option<&str>,
+    item_id: &str,
+) -> InstallVerdict {
+    if generation != current {
+        InstallVerdict::Stale
+    } else if mounted_item != Some(item_id) {
+        InstallVerdict::Abandoned
+    } else {
+        InstallVerdict::Accept
+    }
+}
+
+/// 已经下发给原生 WebView 的状态：避免每帧重复 `set_bounds`/`set_visible`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct AppliedState {
+    rect: Option<(i32, i32, u32, u32)>,
+    visible: Option<bool>,
+    /// 已下发的原生子窗口圆角（物理像素）：外层 `None` = 尚未下发，内层 `None` = 方角。
+    radius: Option<Option<u32>>,
+}
+
+impl AppliedState {
+    /// 算出本帧真正需要下发的动作，并把记录推进到目标值。
+    #[doc(hidden)]
+    pub fn plan(
+        &mut self,
+        physical: (i32, i32, u32, u32),
+        visible: bool,
+        radius: Option<u32>,
+    ) -> (bool, bool, bool) {
+        let set_rect = self.rect != Some(physical);
+        let set_visible = self.visible != Some(visible);
+        let set_radius = self.radius != Some(radius) || (radius.is_some() && set_rect);
+        if set_rect {
+            self.rect = Some(physical);
+        }
+        if set_visible {
+            self.visible = Some(visible);
+        }
+        if set_radius {
+            self.radius = Some(radius);
+        }
+        (set_rect, set_visible, set_radius)
+    }
+
+    /// 状态未知：下一次必须把尺寸与可见性全部重新下发。
+    #[doc(hidden)]
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[doc(hidden)]
+    pub fn visible(&self) -> Option<bool> {
+        self.visible
+    }
+}
+
+struct FrozenFrame {
+    image: Arc<gpui_kit::RenderImage>,
+    size: (f32, f32),
+}
+
+enum FreezeState {
+    None,
+    Capturing {
+        generation: u64,
+        item_id: String,
+        size: (f32, f32),
+    },
+    ReadyToPaint { frame: Option<FrozenFrame> },
+    PaintedPendingHide { frame: Option<FrozenFrame> },
+    Frozen { frame: Option<FrozenFrame> },
+}
+
+impl Default for FreezeState {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+/// `FreezeController::step` 返回的单步决策。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct FreezeStep {
+    /// 本帧应下发给原生 WebView 的可见性。
+    pub effective_visible: bool,
+    /// 需要立刻发起异步抓取的代际号。
+    pub start_capture: Option<u64>,
+    /// 需要请求紧接着的下一帧以完成隐藏切换。
+    pub request_next_frame: bool,
+}
+
+/// 与平台无关的冻结帧状态机（可完全脱离真实 WebView 单测）。
+#[derive(Default)]
+#[doc(hidden)]
+pub struct FreezeController {
+    state: FreezeState,
+    generation: u64,
+    retired_images: Vec<Arc<gpui_kit::RenderImage>>,
+}
+
+impl FreezeController {
+    /// 按当前遮挡状态推进一帧。
+    #[doc(hidden)]
+    pub fn step(
+        &mut self,
+        occluded: bool,
+        can_capture_live: bool,
+        item_id: &str,
+        logical_size: (f32, f32),
+    ) -> FreezeStep {
+        if !occluded {
+            self.clear();
+            return FreezeStep {
+                effective_visible: true,
+                start_capture: None,
+                request_next_frame: false,
+            };
+        }
+
+        match std::mem::replace(&mut self.state, FreezeState::None) {
+            FreezeState::None => {
+                if can_capture_live {
+                    self.generation += 1;
+                    let generation = self.generation;
+                    self.state = FreezeState::Capturing {
+                        generation,
+                        item_id: item_id.to_string(),
+                        size: logical_size,
+                    };
+                    FreezeStep {
+                        effective_visible: true,
+                        start_capture: Some(generation),
+                        request_next_frame: false,
+                    }
+                } else {
+                    self.state = FreezeState::Frozen { frame: None };
+                    FreezeStep {
+                        effective_visible: false,
+                        start_capture: None,
+                        request_next_frame: false,
+                    }
+                }
+            }
+            FreezeState::Capturing {
+                generation,
+                item_id,
+                size,
+            } => {
+                self.state = FreezeState::Capturing {
+                    generation,
+                    item_id,
+                    size,
+                };
+                FreezeStep {
+                    effective_visible: true,
+                    start_capture: None,
+                    request_next_frame: false,
+                }
+            }
+            FreezeState::ReadyToPaint { frame } => {
+                self.state = FreezeState::PaintedPendingHide { frame };
+                FreezeStep {
+                    effective_visible: true,
+                    start_capture: None,
+                    request_next_frame: true,
+                }
+            }
+            FreezeState::PaintedPendingHide { frame } => {
+                self.state = FreezeState::Frozen { frame };
+                FreezeStep {
+                    effective_visible: false,
+                    start_capture: None,
+                    request_next_frame: false,
+                }
+            }
+            FreezeState::Frozen { frame } => {
+                self.state = FreezeState::Frozen { frame };
+                FreezeStep {
+                    effective_visible: false,
+                    start_capture: None,
+                    request_next_frame: false,
+                }
+            }
+        }
+    }
+
+    /// 发起平台截图失败时立刻降级，避免弹窗被原生 WebView 挡住。
+    pub(crate) fn abort_capture_to_fallback(&mut self, generation: u64) {
+        if matches!(self.state, FreezeState::Capturing { generation: cur, .. } if cur == generation)
+        {
+            self.generation += 1;
+            self.state = FreezeState::Frozen { frame: None };
+        }
+    }
+
+    /// 异步截图回调（或超时兜底）到达；过期代际安全丢弃，返回是否触发了有效状态推进。
+    #[doc(hidden)]
+    pub fn finish(
+        &mut self,
+        generation: u64,
+        item_id: &str,
+        outcome: FreezeOutcome,
+    ) -> bool {
+        let captured_size = match &self.state {
+            FreezeState::Capturing {
+                generation: cur_gen,
+                item_id: cur_item,
+                size,
+            } if *cur_gen == generation && cur_item == item_id => *size,
+            _ => {
+                drop(outcome);
+                return false;
+            }
+        };
+        let frame = match outcome {
+            FreezeOutcome::Ready(image) => Some(FrozenFrame {
+                image,
+                size: captured_size,
+            }),
+            FreezeOutcome::Failed(err) => {
+                trace(format!("freeze capture failed: {err}"));
+                None
+            }
+            FreezeOutcome::TimedOut => {
+                trace("freeze capture timed out; falling back to hide");
+                None
+            }
+        };
+        self.state = FreezeState::ReadyToPaint { frame };
+        true
+    }
+
+    /// 供阅读区底层 `render_snapshot_body` 读取当前冻结帧垫图。
+    #[doc(hidden)]
+    pub fn backdrop(&self) -> FrozenBackdrop {
+        match &self.state {
+            FreezeState::None | FreezeState::Capturing { .. } => FrozenBackdrop::None,
+            FreezeState::ReadyToPaint { frame }
+            | FreezeState::PaintedPendingHide { frame }
+            | FreezeState::Frozen { frame } => match frame {
+                Some(frozen) => FrozenBackdrop::Image {
+                    image: frozen.image.clone(),
+                    size: frozen.size,
+                },
+                None => FrozenBackdrop::Fallback,
+            },
+        }
+    }
+
+    /// 清理冻结帧并推进代际：任何曾持有过的纹理全部转入 `retired_images` 供 `drop_image` 释放。
+    #[doc(hidden)]
+    pub fn clear(&mut self) {
+        let had_state = !matches!(self.state, FreezeState::None);
+        if had_state {
+            self.generation += 1;
+        }
+        let prev = std::mem::replace(&mut self.state, FreezeState::None);
+        match prev {
+            FreezeState::ReadyToPaint { frame: Some(f) }
+            | FreezeState::PaintedPendingHide { frame: Some(f) }
+            | FreezeState::Frozen { frame: Some(f) } => {
+                self.retired_images.push(f.image);
+            }
+            _ => {}
+        }
+    }
+
+    /// 取出全部待释放的旧冻结帧纹理。
+    #[doc(hidden)]
+    pub fn drain_retired(&mut self) -> Vec<Arc<gpui_kit::RenderImage>> {
+        std::mem::take(&mut self.retired_images)
+    }
+}
+
+pub(super) fn physical_rect(rect: (f64, f64, f64, f64), scale: f32) -> (i32, i32, u32, u32) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale as f64
+    } else {
+        1.0
+    };
+    (
+        (rect.0 * scale).round() as i32,
+        (rect.1 * scale).round() as i32,
+        (rect.2 * scale).round().max(0.0) as u32,
+        (rect.3 * scale).round().max(0.0) as u32,
+    )
+}
