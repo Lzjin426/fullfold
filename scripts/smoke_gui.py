@@ -28,6 +28,16 @@
 演示库/真实库副本与隔离配置放在独立临时工作目录，跑完自动清理（`--keep-work` 可保留）。
 脚本绝不读写用户真实图库与正式设置目录，截图与日志也不进 git。
 
+真窗口冒烟技术注意点（DPI / 锁 / devtools / 端口）：
+  - DPI：每台机器以 `state.scale_factor` 实测为准；DPI-aware 截图 PNG 为物理像素，
+    点击坐标走逻辑原点且不做目测，操作前重取窗口几何并用像素/探针标定；捕获后自检尺寸。
+  - 锁与前台：遵循单控制权（90s TTL / 30s 心跳续期），锁内 pid 以实活进程为准，
+    收尾在 finally 仅释放自身实例；发现用户接管前台立即让位并停手。
+  - devtools：本脚本与前后对比基线均依赖 `--features devtools` 输出状态与矩形探针；
+    中文输入与标点快捷键（如 Windows `Ctrl+.`）优先经脚本/剪贴板或真键盘复核。
+  - 端口与隔离：Fullfold Dev 桥固定使用 47810–47819 端口段与独立 `fullfold-dev` 目录，
+    不与正式版（47800–47809）冲突；所有运行必须隔离 `APPDATA` / `LOCALAPPDATA` / `HOME`。
+
 用法：
   python3 scripts/smoke_gui.py
   python3 scripts/smoke_gui.py --out-dir /tmp/fullfold-gui-smoke --skip-build

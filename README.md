@@ -152,7 +152,11 @@ crates/
   bridge/     # fullfold-bridge: 127.0.0.1 local HTTP bridge with 6-digit pairing & token auth
   app/        # fullfold-app: native Rust + GPUI desktop UI (binary: fullfold)
   cli/        # fullfold-cli: bundled command-line tool for scripts and AI agents
+  web/        # fullfold-web: wasm32 browser demo sharing the fullfold-app UI
 extension/    # Chrome / Edge / Arc MV3 extension (live-DOM defuddle/full + anti-hotlink fetch)
+website/      # Landing page and hosted wasm demo assets
+patches/      # Minimal local patches for wasm build (gpui-pre-web)
+release/      # Release version-asset registry (version-assets.json)
 tools/perf/   # Reproducible 10k-library benchmark suite (macOS & Windows)
 scripts/      # Self-check gates, real-window smoke, dual-platform packaging (see CONTRIBUTING.md)
 ```

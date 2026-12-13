@@ -226,9 +226,3 @@ cargo build --release --locked -p fullfold-app
 - **归档条目不参与**：可见 9,767/10,000，与产品「全部」语义一致；如需全量口径需另测。
 - **本地桥 HTTP 传输/配对未单独计时**：指标 4 覆盖桥收到载荷后的核心入库管线，局域网与协议开销（毫秒级）未计入。
 - 未验证：Linux、其它刷新率与缩放档位、真实用户万级库、GPU 侧掉帧归因（macOS 基线见上）。
-
-## 改动范围
-
-- `crates/app/src/boot_perf.rs` + `main.rs` + `ui/reader_pane.rs`：仅在 `FULLFOLD_PERF` 下输出的启动/逐帧/长文就绪/列表总数打点；帧间隔取未夹紧真实值；基准模式跳过收件箱首屏跳转。正常用户零开销、行为不变。
-- `crates/core/examples/perf_bench.rs`：合成库生成器、核心指标、缩略图预热；深分页按实际条数取偏移并校验返回行数；入库使用独立临时库。
-- `tools/perf/run.py`：一键复现（支持 Windows / macOS）、GUI 场景驱动、目标对象硬校验、内存/帧采集、环境隔离与核验；失败场景非零退出。
