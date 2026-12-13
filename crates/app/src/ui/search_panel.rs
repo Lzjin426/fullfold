@@ -460,7 +460,19 @@ impl AppView {
             }
             OwnedHit::Body(body) => {
                 // 正文命中只可能来自剪藏：打开该文章并把查询词交给阅读器定位。
+                // 已在当前列表里就直接打开（对齐标题命中语义：不改变就地筛选）；
+                // 不在（跨空间或被就地筛选排除）才落面板词再定位打开。
                 self.pending_panel_find = Some(text.clone());
+                if self.space == AppSpace::Clips {
+                    if let Some(ix) = self.items.iter().position(|i| i.id == body.id) {
+                        self.selection = vec![self.items[ix].id.clone()];
+                        self.anchor_ix = Some(ix);
+                        self.load_selection();
+                        self.open_any(ix, window, cx);
+                        cx.notify();
+                        return;
+                    }
+                }
                 if !text.is_empty() {
                     self.apply_inplace_search_text(&text, window, cx);
                 }
