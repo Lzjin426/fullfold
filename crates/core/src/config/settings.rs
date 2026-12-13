@@ -66,6 +66,8 @@ pub struct AppSettings {
     pub cli_enabled: bool,
     /// 启动时自动检查更新（默认开启；开发版运行期禁用）。
     pub auto_check_updates: bool,
+    /// 全局捕获热键（Ctrl+Alt+V / ⌥⌘V）开关（默认开启；下次启动生效）。
+    pub global_capture_hotkey: bool,
     /// 图库空间默认展开右侧检查器（默认开启）。
     pub gallery_inspector_open: bool,
     /// 剪藏空间展开右侧信息栏（默认关闭）。
@@ -113,6 +115,7 @@ impl Default for AppSettings {
             translucent_glass: true,
             cli_enabled: false,
             auto_check_updates: true,
+            global_capture_hotkey: true,
             gallery_inspector_open: true,
             clips_inspector_open: false,
             sort: Sort::AddedDesc.as_str().to_string(),
@@ -236,6 +239,7 @@ mod io_impl {
         translucent_glass: bool,
         cli_enabled: bool,
         auto_check_updates: bool,
+        global_capture_hotkey: bool,
         gallery_inspector_open: bool,
         clips_inspector_open: bool,
         sort: String,
@@ -274,6 +278,7 @@ mod io_impl {
                 translucent_glass: d.translucent_glass,
                 cli_enabled: d.cli_enabled,
                 auto_check_updates: d.auto_check_updates,
+                global_capture_hotkey: d.global_capture_hotkey,
                 gallery_inspector_open: d.gallery_inspector_open,
                 clips_inspector_open: d.clips_inspector_open,
                 sort: d.sort,
@@ -355,6 +360,7 @@ mod io_impl {
         if let Some(v) = get_bool("translucent_glass") { s.translucent_glass = v; }
         if let Some(v) = get_bool("cli_enabled") { s.cli_enabled = v; }
         if let Some(v) = get_bool("auto_check_updates") { s.auto_check_updates = v; }
+        if let Some(v) = get_bool("global_capture_hotkey") { s.global_capture_hotkey = v; }
         if let Some(v) = get_bool("gallery_inspector_open") { s.gallery_inspector_open = v; }
         if let Some(v) = get_bool("clips_inspector_open") { s.clips_inspector_open = v; }
         if let Some(v) = get_str("sort") { s.sort = v; }
@@ -404,6 +410,7 @@ mod io_impl {
                 translucent_glass: raw.translucent_glass,
                 cli_enabled: raw.cli_enabled,
                 auto_check_updates: raw.auto_check_updates,
+                global_capture_hotkey: raw.global_capture_hotkey,
                 gallery_inspector_open: raw.gallery_inspector_open,
                 clips_inspector_open: raw.clips_inspector_open,
                 sort: raw.sort,

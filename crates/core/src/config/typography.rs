@@ -37,7 +37,7 @@ pub const READER_LINE_HEIGHT_DEFAULT: u32 = 175;
 /// 设置页三档行距预设（紧凑 / 舒适 / 宽松）。
 pub const SETTINGS_LINE_HEIGHT_PRESETS: [u32; 3] = [155, 175, 195];
 /// 阅读器排版弹层三档行距预设。
-pub const READER_LINE_HEIGHT_PRESETS: [(u32, &str); 3] = [(155, "紧凑"), (175, "舒适"), (200, "宽松")];
+pub const READER_LINE_HEIGHT_PRESETS: [(u32, &str); 3] = [(155, "紧凑"), (175, "舒适"), (195, "宽松")];
 
 /// 阅读区默认版宽档位。
 pub const READER_WIDTH_DEFAULT: &str = "medium";
