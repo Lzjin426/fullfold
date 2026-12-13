@@ -75,11 +75,24 @@ impl TokenStore {
         Ok(())
     }
 
+    /// 清空全部已配对浏览器（撤销所有 token），并立即落盘。
+    pub(crate) fn revoke_all(&self) -> Result<(), BridgeError> {
+        let mut tokens = self
+            .tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::mem::take(&mut *tokens);
+        if let Err(error) = self.persist(&tokens) {
+            *tokens = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn persist(&self, tokens: &[String]) -> Result<(), BridgeError> {
         let Some(path) = &self.path else {
             return Ok(());
-        };
-        let parent = path
+        };        let parent = path
             .parent()
             .ok_or_else(|| BridgeError::TokenStore(format!("{} 没有父目录", path.display())))?;
         fs::create_dir_all(parent)?;

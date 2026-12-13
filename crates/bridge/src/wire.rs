@@ -22,6 +22,8 @@ pub(crate) struct CaptureBody {
     note: String,
     #[serde(default)]
     site_icon: Option<String>,
+    #[serde(default)]
+    refresh: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -186,6 +188,7 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
         folders: body.folders,
         note: body.note,
         site_icon: body.site_icon,
+        refresh: body.refresh,
     })
 }
 

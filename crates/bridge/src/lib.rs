@@ -124,6 +124,21 @@ where
     }
 }
 
+/// `POST /open-item` 的桌面端处理器：把「在 Fullfold 中打开」落到主窗口。
+pub trait OpenItemHandler: Send + Sync {
+    /// 打开指定条目；条目不存在或窗口不可用时返回错误文本。
+    fn open(&self, id: &str) -> Result<(), String>;
+}
+
+impl<F> OpenItemHandler for F
+where
+    F: Fn(&str) -> Result<(), String> + Send + Sync,
+{
+    fn open(&self, id: &str) -> Result<(), String> {
+        self(id)
+    }
+}
+
 /// 转交给 app 线程的一条捕获请求。
 #[derive(Debug)]
 pub struct CaptureRequest {
@@ -158,6 +173,8 @@ pub struct BridgeConfig {
     pub bind_addr: Option<SocketAddr>,
     /// 视频捕获请求的消费者；`None` 时使用内置回执桩（M1 语义）。
     pub video_sink: Option<Arc<dyn VideoCaptureSink>>,
+    /// 「在 Fullfold 中打开」处理器；`None` 时该端点返回 503。
+    pub open_item: Option<Arc<dyn OpenItemHandler>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -180,6 +197,7 @@ impl BridgeConfig {
             port_range: (PORT_RANGE_START, PORT_RANGE_END),
             bind_addr: None,
             video_sink: None,
+            open_item: None,
         }
     }
 
@@ -233,6 +251,12 @@ impl BridgeConfig {
         self.video_sink = Some(sink);
         self
     }
+
+    /// 注入「在 Fullfold 中打开」处理器（扩展保存成功后一键跳转桌面端条目）。
+    pub fn with_open_item(mut self, handler: Arc<dyn OpenItemHandler>) -> Self {
+        self.open_item = Some(handler);
+        self
+    }
 }
 
 /// 网页演示的桥句柄空桩：浏览器里没有本地桥，应用从不构造它。
@@ -267,6 +291,24 @@ impl BridgeHandle {
     pub fn extension_info(&self) -> ExtensionInfo {
         ExtensionInfo::default()
     }
+
+    /// 网页演示没有视频登录态会话。
+    pub fn video_session_for(&self, _platform: &str) -> Option<VideoSessionCookies> {
+        None
+    }
+
+    /// 网页演示没有视频登录态会话。
+    pub fn clear_video_session(&self, _platform: &str) {}
+
+    /// 网页演示没有视频登录态会话。
+    pub fn has_video_session(&self, _platform: &str) -> bool {
+        false
+    }
+
+    /// 网页演示没有已配对浏览器。
+    pub fn revoke_all_tokens(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// 桥启动后的控制句柄。drop 时停止 accept 线程。
@@ -278,6 +320,7 @@ pub struct BridgeHandle {
     status: Arc<dyn StatusProvider>,
     extension: Arc<Mutex<extension_reports::ExtensionRegistry>>,
     video_session: Arc<video::VideoSessionSlot>,
+    tokens: Arc<TokenStore>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
 }
@@ -330,14 +373,25 @@ impl BridgeHandle {
             .info()
     }
 
-    /// 取走一次性登录态会话；取走后再调用返回 `None`。桥不落盘、不回显。
-    pub fn take_video_session(&self) -> Option<VideoSessionCookies> {
-        self.video_session.take()
+    /// 取指定平台未过期的登录态会话（克隆，不消费；TTL 10 分钟，可重试复用）。
+    /// 过期会话自动清空；桥不落盘、不回显。
+    pub fn video_session_for(&self, platform: &str) -> Option<VideoSessionCookies> {
+        self.video_session.get(platform)
     }
 
-    /// 是否已收到待用的一次性登录态（不取走）；供界面显示就绪状态。
-    pub fn has_video_session(&self) -> bool {
-        self.video_session.has()
+    /// 下载用完或用户主动清空时移除该平台会话。
+    pub fn clear_video_session(&self, platform: &str) {
+        self.video_session.clear(platform);
+    }
+
+    /// 是否已收到指定平台待用的登录态（不取走）；供界面显示就绪状态。
+    pub fn has_video_session(&self, platform: &str) -> bool {
+        self.video_session.has(platform)
+    }
+
+    /// 清除全部已配对浏览器（撤销所有 token 并落盘）。
+    pub fn revoke_all_tokens(&self) -> Result<(), String> {
+        self.tokens.revoke_all().map_err(|error| error.to_string())
     }
 
     /// 停止 accept 循环；可重复调用。
@@ -379,7 +433,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         .unwrap_or_else(|| Arc::new(video::ReceiptVideoSink::new()));
     let state = http::ServerState {
         pair: pair.clone(),
-        tokens: token_store,
+        tokens: token_store.clone(),
         status: config.status.clone(),
         capture_tx: config.capture_tx,
         edition: config.edition,
@@ -387,6 +441,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         extension: extension.clone(),
         video_sink,
         video_session: video_session.clone(),
+        open_item: config.open_item.clone(),
     };
     let stop_thread = stop.clone();
     let join = thread::Builder::new()
@@ -400,6 +455,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         status: config.status,
         extension,
         video_session,
+        tokens: token_store,
         stop,
         join: Some(join),
     })
@@ -784,7 +840,7 @@ mod tests {
     }
 
     #[test]
-    fn video_session_is_memory_only_one_shot_and_never_echoed() {
+    fn video_session_is_memory_only_reusable_within_ttl_and_never_echoed() {
         let (tx, _rx) = channel();
         let handle = start(
             BridgeConfig::new("123456", tx, status_with_library())
@@ -793,16 +849,16 @@ mod tests {
         .expect("启动桥失败");
         let token = pair_for_token(handle.addr());
 
-        let wrong_platform = r#"{"platform":"weibo","cookie_header":"a=1","expires_at":"2026-12-12T20:10:00Z"}"#;
+        let wrong_platform = r#"{"platform":"tiktok","cookie_header":"a=1","expires_at":"2026-12-12T20:10:00Z"}"#;
         let rejected = json_post(
             handle.addr(),
             "/v1/video/session-cookies",
             Some(&token),
             wrong_platform,
         );
-        assert!(rejected.starts_with("HTTP/1.1 400"), "非小红书平台必须拒绝：{rejected}");
+        assert!(rejected.starts_with("HTTP/1.1 400"), "未登记平台必须拒绝：{rejected}");
         assert_eq!(response_json(&rejected)["error"], "unsupported_platform");
-        assert_eq!(handle.take_video_session(), None, "被拒绝的会话不能进内存槽");
+        assert_eq!(handle.video_session_for("tiktok"), None, "被拒绝的会话不能进内存槽");
 
         let body = r#"{"platform":"xiaohongshu","cookie_header":"web_session=SECRET123; a1=SECRET456","expires_at":"2026-12-12T20:10:00Z"}"#;
         let accepted = json_post(
@@ -817,10 +873,23 @@ mod tests {
             "响应绝不能回显 Cookie 内容：{accepted}"
         );
 
-        let session = handle.take_video_session().expect("会话必须进入内存槽");
+        let session = handle
+            .video_session_for("xiaohongshu")
+            .expect("会话必须进入内存槽");
         assert_eq!(session.platform, "xiaohongshu");
         assert_eq!(session.cookie_header, "web_session=SECRET123; a1=SECRET456");
-        assert_eq!(handle.take_video_session(), None, "会话是一次性的");
+        // TTL 内可重试复用：读取不消费，第二次仍能拿到同样的会话。
+        assert_eq!(
+            handle
+                .video_session_for("xiaohongshu")
+                .map(|s| s.cookie_header),
+            Some("web_session=SECRET123; a1=SECRET456".to_string())
+        );
+        assert!(handle.has_video_session("xiaohongshu"));
+        // 不同平台互不串用。
+        assert!(!handle.has_video_session("weibo"));
+        handle.clear_video_session("xiaohongshu");
+        assert!(!handle.has_video_session("xiaohongshu"), "清空后必须失效");
 
         let injected = r#"{"platform":"xiaohongshu","cookie_header":"a=1\r\nSet-Cookie: evil=1","expires_at":"2026-12-12T20:10:00Z"}"#;
         let rejected = json_post(
@@ -831,6 +900,24 @@ mod tests {
         );
         assert!(rejected.starts_with("HTTP/1.1 400"), "Cookie header 注入必须拒绝：{rejected}");
         assert_eq!(response_json(&rejected)["error"], "bad_cookie_header");
+
+        // X / 微博 / B 站同样可以转交（回归：曾只允许小红书）。
+        for platform in ["x", "weibo", "bilibili"] {
+            let body = format!(
+                r#"{{"platform":"{platform}","cookie_header":"sid=1","expires_at":"2026-12-12T20:10:00Z"}}"#
+            );
+            let accepted = json_post(
+                handle.addr(),
+                "/v1/video/session-cookies",
+                Some(&token),
+                &body,
+            );
+            assert!(
+                accepted.starts_with("HTTP/1.1 204"),
+                "{platform} 会话必须接受：{accepted}"
+            );
+            assert!(handle.has_video_session(platform));
+        }
     }
 
     #[test]
@@ -841,12 +928,74 @@ mod tests {
                 .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0))),
         )
         .expect("启动桥失败");
-        for path in ["/v1/capture/video", "/v1/video/session-cookies"] {
+        for path in ["/v1/capture/video", "/v1/video/session-cookies", "/open-item"] {
             let response = http_request(
                 handle.addr(),
                 &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
             );
             assert!(response.starts_with("HTTP/1.1 405"), "{path} 必须 405：{response}");
         }
+    }
+
+    #[test]
+    fn open_item_requires_token_library_and_handler() {
+        // 未注入处理器：带库也必须 503（扩展据此显示「请更新桌面端」而不是静默失败）。
+        let (tx, _rx) = channel();
+        let bare = start(
+            BridgeConfig::new("123456", tx, status_with_library())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .expect("启动桥失败");
+        let token = pair_for_token(bare.addr());
+        let unauth = json_post(bare.addr(), "/open-item", None, r#"{"id":"cap_1"}"#);
+        assert!(unauth.starts_with("HTTP/1.1 401"), "无令牌必须 401：{unauth}");
+        let unavailable = json_post(bare.addr(), "/open-item", Some(&token), r#"{"id":"cap_1"}"#);
+        assert!(
+            unavailable.starts_with("HTTP/1.1 503"),
+            "未注入处理器必须 503：{unavailable}"
+        );
+
+        // 注入处理器：合法请求 204 并收到条目 ID。
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_for_handler = seen.clone();
+        let handler: Arc<dyn OpenItemHandler> = Arc::new(move |id: &str| {
+            seen_for_handler.lock().unwrap().push(id.to_string());
+            Ok(())
+        });
+        let (tx, _rx) = channel();
+        let with_handler = start(
+            BridgeConfig::new("123456", tx, status_with_library())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .with_open_item(handler),
+        )
+        .expect("启动桥失败");
+        let token = pair_for_token(with_handler.addr());
+        let ok = json_post(
+            with_handler.addr(),
+            "/open-item",
+            Some(&token),
+            r#"{"id":"  cap_demo  "}"#,
+        );
+        assert!(ok.starts_with("HTTP/1.1 204"), "必须 204：{ok}");
+        assert_eq!(seen.lock().unwrap().as_slice(), ["cap_demo"]);
+
+        // 非法 ID 与超长体全部拒绝。
+        let bad = json_post(with_handler.addr(), "/open-item", Some(&token), r#"{"id":"  "}"#);
+        assert!(bad.starts_with("HTTP/1.1 400"), "空 ID 必须 400：{bad}");
+        let mut huge = r#"{"id":"x"}"#.to_string();
+        huge.push_str(&" ".repeat(2 * 1024));
+        let too_large = json_post(with_handler.addr(), "/open-item", Some(&token), &huge);
+        assert!(too_large.starts_with("HTTP/1.1 413"), "超长体必须 413：{too_large}");
+
+        // 未开库：409，扩展保留「在 Fullfold 中打开」按钮但提示先选库。
+        let (tx, _rx) = channel();
+        let no_library = start(
+            BridgeConfig::new("123456", tx, status())
+                .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .expect("启动桥失败");
+        let token = pair_for_token(no_library.addr());
+        let response = json_post(no_library.addr(), "/open-item", Some(&token), r#"{"id":"cap_1"}"#);
+        assert!(response.starts_with("HTTP/1.1 409"), "未开库必须 409：{response}");
     }
 }

@@ -1,8 +1,9 @@
 //! 视频捕获与登录态会话的桥侧协议（M1：只做收发与校验，下载队列由 video-core 接管）。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,8 +29,28 @@ pub enum VideoPlatform {
     Weibo,
     /// 小红书。
     Xiaohongshu,
+    /// 哔哩哔哩（bilibili.com / b23.tv）。
+    Bilibili,
     /// 其余普通网页。
     Generic,
+}
+
+impl VideoPlatform {
+    /// 与 `fullfold_core::sites` 平台标识一致的字符串。
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Weibo => "weibo",
+            Self::Xiaohongshu => "xiaohongshu",
+            Self::Bilibili => "bilibili",
+            Self::Generic => "generic",
+        }
+    }
+
+    /// 该平台下载前是否需要一次性登录态。
+    pub fn needs_session(self) -> bool {
+        fullfold_core::sites::video_platform_needs_session(self.tag())
+    }
 }
 
 /// 桥侧校验通过的视频捕获请求（只含元数据）。
@@ -49,6 +70,12 @@ pub struct VideoCaptureRequest {
     pub platform: VideoPlatform,
     /// 剪藏时刻（ISO-8601，由扩展生成）。
     pub captured_at: String,
+    /// 剪藏时顺手归入的文件夹 ID（扩展弹窗选择）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// 剪藏时顺手打上的标签。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// 桌面端视频队列的受理结果。
@@ -68,10 +95,11 @@ pub trait VideoCaptureSink: Send + Sync {
     fn submit(&self, request: VideoCaptureRequest) -> Result<VideoSubmitOutcome, String>;
 }
 
-/// 一次性转交的登录态。只在内存里停留：`take` 之后即空，桥不落盘、不回显。
+/// 一次性转交的登录态。只在内存里停留：按平台暂存 10 分钟（可重试复用），
+/// 过期、下载用完或进程退出即清空，桥不落盘、不回显。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoSessionCookies {
-    /// 平台名；当前只有 `"xiaohongshu"`。
+    /// 平台名（`x` / `weibo` / `xiaohongshu` / `bilibili`）。
     pub platform: String,
     /// 组装好的 Cookie header（`name=value; name=value`），绝不打印。
     pub cookie_header: String,
@@ -79,35 +107,74 @@ pub struct VideoSessionCookies {
     pub expires_at: String,
 }
 
-/// 一次性会话槽：写入覆盖旧值，取走即清空。
-#[derive(Default)]
+/// 会话槽默认 TTL：扩展生成会话时给的也是 10 分钟。
+pub(crate) const SESSION_TTL: Duration = Duration::from_secs(10 * 60);
+
+struct StoredSession {
+    cookies: VideoSessionCookies,
+    stored_at: Instant,
+}
+
+/// 按平台存储的会话槽：同平台再次转交覆盖旧值；读取不消费，TTL 内可重试复用。
 pub(crate) struct VideoSessionSlot {
-    inner: Mutex<Option<VideoSessionCookies>>,
+    ttl: Duration,
+    inner: Mutex<HashMap<String, StoredSession>>,
+}
+
+impl Default for VideoSessionSlot {
+    fn default() -> Self {
+        Self::with_ttl(SESSION_TTL)
+    }
 }
 
 impl VideoSessionSlot {
-    /// 覆盖写入；旧值直接丢弃。
+    pub(crate) fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            inner: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, StoredSession>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 覆盖写入同平台会话；旧值直接丢弃。过期的其它平台顺手清理。
     pub(crate) fn store(&self, cookies: VideoSessionCookies) {
-        *self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cookies);
+        let mut guard = self.lock();
+        guard.retain(|_, session| session.stored_at.elapsed() < self.ttl);
+        guard.insert(
+            cookies.platform.clone(),
+            StoredSession {
+                cookies,
+                stored_at: Instant::now(),
+            },
+        );
     }
 
-    /// 取走会话；第二次调用返回 `None`（一次性）。
-    pub(crate) fn take(&self) -> Option<VideoSessionCookies> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+    /// 取指定平台未过期的会话（克隆，不消费，便于下载失败后重试）；过期即清空。
+    pub(crate) fn get(&self, platform: &str) -> Option<VideoSessionCookies> {
+        let mut guard = self.lock();
+        let expired = guard
+            .get(platform)
+            .is_some_and(|session| session.stored_at.elapsed() >= self.ttl);
+        if expired {
+            guard.remove(platform);
+            return None;
+        }
+        guard.get(platform).map(|session| session.cookies.clone())
     }
 
-    /// 只探测是否已有会话（不取走）；供界面显示「登录态已就绪」。
-    pub(crate) fn has(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
+    /// 下载用完或用户主动清空时移除该平台会话。
+    pub(crate) fn clear(&self, platform: &str) {
+        self.lock().remove(platform);
+    }
+
+    /// 只探测指定平台是否有未过期会话；供界面显示「登录态已就绪」。
+    pub(crate) fn has(&self, platform: &str) -> bool {
+        self.get(platform).is_some()
     }
 }
 
@@ -136,8 +203,10 @@ impl VideoCaptureSink for ReceiptVideoSink {
         let seq = self.counter.fetch_add(1, Ordering::Relaxed);
         Ok(VideoSubmitOutcome {
             job_id: format!("vjob-{millis}-{seq}"),
-            need_session: (request.platform == VideoPlatform::Xiaohongshu)
-                .then(|| fullfold_core::sites::VIDEO_SESSION_PLATFORM.to_string()),
+            need_session: request
+                .platform
+                .needs_session()
+                .then(|| request.platform.tag().to_string()),
         })
     }
 }
@@ -163,7 +232,30 @@ pub(crate) fn parse_video_capture(bytes: &[u8]) -> Result<VideoCaptureRequest, V
         return Err(VideoWireError::BadRequest("bad_title"));
     }
     body.captured_at = normalize_timestamp("bad_captured_at", body.captured_at)?;
+    body.folders = normalize_meta_list(body.folders, 20, 128);
+    body.tags = normalize_meta_list(body.tags, 50, 64);
     Ok(body)
+}
+
+/// 标签/文件夹列表：去空白、去空项、去重并加上限；超限项静默丢弃（不因脏数据拒绝整次剪藏）。
+fn normalize_meta_list(items: Vec<String>, max_items: usize, max_chars: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let value = item.trim();
+        if value.is_empty() || value.chars().count() > max_chars {
+            continue;
+        }
+        if value.chars().any(char::is_control) {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == value) {
+            out.push(value.to_string());
+        }
+        if out.len() >= max_items {
+            break;
+        }
+    }
+    out
 }
 
 /// 解析并校验 `POST /v1/video/session-cookies` 的请求体。
@@ -331,11 +423,21 @@ mod tests {
         );
 
         let mut other = base.clone();
-        other["platform"] = serde_json::json!("weibo");
+        other["platform"] = serde_json::json!("tiktok");
         assert_eq!(
             parse_video_session(&serde_json::to_vec(&other).unwrap()),
             Err(VideoWireError::BadRequest("unsupported_platform"))
         );
+
+        // X / 微博 / B 站允许会话转交（回归：曾只允许小红书）。
+        for platform in ["x", "weibo", "bilibili"] {
+            let mut allowed = base.clone();
+            allowed["platform"] = serde_json::json!(platform);
+            assert!(
+                parse_video_session(&serde_json::to_vec(&allowed).unwrap()).is_ok(),
+                "{platform} 必须允许"
+            );
+        }
 
         let mut empty = base.clone();
         empty["cookie_header"] = serde_json::json!("");
@@ -346,14 +448,35 @@ mod tests {
     }
 
     #[test]
-    fn session_slot_is_one_shot() {
+    fn session_slot_is_per_platform_reusable_and_expires() {
         let slot = VideoSessionSlot::default();
         slot.store(VideoSessionCookies {
             platform: "xiaohongshu".to_string(),
             cookie_header: "a=1".to_string(),
             expires_at: "2026-12-12T20:10:00.000Z".to_string(),
         });
-        assert!(slot.take().is_some());
-        assert_eq!(slot.take(), None, "一次性会话取走后必须清空");
+        slot.store(VideoSessionCookies {
+            platform: "weibo".to_string(),
+            cookie_header: "b=2".to_string(),
+            expires_at: "2026-12-12T20:10:00.000Z".to_string(),
+        });
+        // 按平台隔离，读取不消费（10 分钟内可重试复用）。
+        assert_eq!(slot.get("xiaohongshu").map(|s| s.cookie_header), Some("a=1".into()));
+        assert_eq!(slot.get("xiaohongshu").map(|s| s.cookie_header), Some("a=1".into()));
+        assert_eq!(slot.get("weibo").map(|s| s.cookie_header), Some("b=2".into()));
+        assert!(slot.get("bilibili").is_none());
+        slot.clear("xiaohongshu");
+        assert!(!slot.has("xiaohongshu"));
+        assert!(slot.has("weibo"));
+
+        // TTL 到期自动清空：0 TTL 的槽第一次读就过期。
+        let expired = VideoSessionSlot::with_ttl(Duration::ZERO);
+        expired.store(VideoSessionCookies {
+            platform: "x".to_string(),
+            cookie_header: "c=3".to_string(),
+            expires_at: "2026-12-12T20:10:00.000Z".to_string(),
+        });
+        assert!(!expired.has("x"), "过期会话必须自动清空");
+        assert!(expired.get("x").is_none());
     }
 }

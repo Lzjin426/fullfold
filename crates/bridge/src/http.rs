@@ -17,7 +17,8 @@ use crate::token::{TokenStore, generate_token};
 use crate::video::{self, VideoCaptureSink, VideoSessionSlot, VideoWireError};
 use crate::wire::{self, WireError};
 use crate::{
-    CaptureReport, CaptureRequest, MAX_BODY_BYTES, PROTOCOL_VERSION, StatusProvider,
+    CaptureReport, CaptureRequest, MAX_BODY_BYTES, OpenItemHandler, PROTOCOL_VERSION,
+    StatusProvider,
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -39,8 +40,10 @@ pub(crate) struct ServerState {
     pub extension: Arc<Mutex<ExtensionRegistry>>,
     /// 视频捕获请求的消费者（未注入时为内置回执桩）。
     pub video_sink: Arc<dyn VideoCaptureSink>,
-    /// 一次性登录态会话槽；只有内存、取走即空。
+    /// 按平台暂存的登录态会话槽；只有内存、TTL 到期自动清空。
     pub video_session: Arc<VideoSessionSlot>,
+    /// `POST /open-item` 的桌面端处理器（未注入时该端点 503）。
+    pub open_item: Option<Arc<dyn OpenItemHandler>>,
 }
 
 pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicBool>) {
@@ -163,13 +166,21 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
             record_extension(&request.headers, &state);
             handle_video_session(&mut stream, &state, &request.body)
         }
+        ("POST", "/open-item") => {
+            if !authorized(&request.headers, &state.tokens) {
+                return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
+            }
+            record_extension(&request.headers, &state);
+            handle_open_item(&mut stream, &state, &request.body)
+        }
         (_, "/v1/health")
         | (_, "/v1/pair")
         | (_, "/v1/status")
         | (_, "/v1/check")
         | (_, "/v1/capture")
         | (_, "/v1/capture/video")
-        | (_, "/v1/video/session-cookies") => {
+        | (_, "/v1/video/session-cookies")
+        | (_, "/open-item") => {
             write_json(&mut stream, 405, &json!({"error": "method_not_allowed"}))
         }
         _ => write_json(&mut stream, 404, &json!({"error": "not_found"})),
@@ -385,6 +396,40 @@ fn handle_video_session(
     );
     state.video_session.store(session);
     write_no_content(stream)
+}
+
+/// `POST /open-item`：扩展一键「在 Fullfold 中打开」某个刚保存的条目。
+fn handle_open_item(
+    stream: &mut TcpStream,
+    state: &ServerState,
+    body: &[u8],
+) -> std::io::Result<()> {
+    /// 请求体只有条目 ID；1KB 足够防御异常载荷。
+    const MAX_OPEN_ITEM_BYTES: usize = 1024;
+    if body.len() > MAX_OPEN_ITEM_BYTES {
+        return write_json(stream, 413, &json!({"error": "too_large"}));
+    }
+    #[derive(Deserialize)]
+    struct OpenItemBody {
+        id: String,
+    }
+    let Ok(parsed) = serde_json::from_slice::<OpenItemBody>(body) else {
+        return write_json(stream, 400, &json!({"error": "bad_request"}));
+    };
+    let id = parsed.id.trim();
+    if id.is_empty() || id.chars().count() > 128 || id.chars().any(char::is_control) {
+        return write_json(stream, 400, &json!({"error": "bad_request"}));
+    }
+    if state.status.status().library.is_none() {
+        return write_json(stream, 409, &json!({"error": "no_library"}));
+    }
+    let Some(handler) = &state.open_item else {
+        return write_json(stream, 503, &json!({"error": "unavailable"}));
+    };
+    match handler.open(id) {
+        Ok(()) => write_no_content(stream),
+        Err(_) => write_json(stream, 500, &json!({"error": "open_failed"})),
+    }
 }
 
 /// `CaptureReport` 的 JSON 形态；`/v1/capture` 专用。
