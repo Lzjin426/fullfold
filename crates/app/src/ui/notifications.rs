@@ -490,6 +490,9 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    // 探针是绝对定位画布：按钮自身必须是定位祖先，否则量到的是
+                    // 整摞通知卡而不是这个 24×24 按钮（E2E 点击会点偏）。
+                    .relative()
                     .hover(|s| s.bg(p.hover))
                     .child(icon_el(IconName::X, 12., p.text_tertiary))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -564,6 +567,8 @@ impl AppView {
                             .h(px(26.))
                             .px(px(10.))
                             .cursor_pointer()
+                            // 同关闭按钮：动作探针按按钮自身矩形回填，E2E 才能点准。
+                            .relative()
                             .child(label)
                             .on_hover(cx.listener({
                                 let key = action_key.clone();
