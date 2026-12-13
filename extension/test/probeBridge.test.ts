@@ -26,7 +26,9 @@ function unreachable(): never {
 
 function timedOut(): never {
   throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
-}function fetchMock(input: unknown): Promise<Response> {
+}
+
+function fetchMock(input: unknown): Promise<Response> {
   const url = String(input);
   const port = Number(new URL(url).port);
   const script = scripts.get(port);
@@ -60,6 +62,8 @@ describe('probeBridge 端口选择', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.port).toBe(47800);
+    // 旧实现串行首答即绑（每端口只请求 1 次）：无确认请求，此断言必红。
+    expect(calls.get(47800)).toBe(2);
   });
 
   it('首探成功但二次确认失败：回退到下一个健康端口', async () => {
