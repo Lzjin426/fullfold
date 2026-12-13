@@ -150,32 +150,9 @@ impl From<crate::api::CoreError> for VideoError {
     }
 }
 
-/// 按 URL 推断来源平台标识。
+/// 按 URL 推断来源平台标识（委托 `crate::sites` 唯一真相源）。
 pub fn detect_platform(url: &str) -> Option<String> {
-    let host = url::Url::parse(url.trim()).ok()?.host_str()?.to_ascii_lowercase();
-    let platform = if host == "x.com"
-        || host.ends_with(".x.com")
-        || host == "twitter.com"
-        || host.ends_with(".twitter.com")
-        || host == "t.co"
-    {
-        "x"
-    } else if host == "weibo.com"
-        || host.ends_with(".weibo.com")
-        || host == "weibo.cn"
-        || host.ends_with(".weibo.cn")
-    {
-        "weibo"
-    } else if host == "xiaohongshu.com"
-        || host.ends_with(".xiaohongshu.com")
-        || host == "xhslink.com"
-        || host.ends_with(".xhslink.com")
-    {
-        "xiaohongshu"
-    } else {
-        return None;
-    };
-    Some(platform.to_string())
+    crate::sites::detect_video_platform(url).map(str::to_string)
 }
 
 impl Fullfold {

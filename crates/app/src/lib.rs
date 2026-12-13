@@ -8728,44 +8728,9 @@ fn resolve_palette(pref: ThemePref, cx: &mut App) -> Palette {
     }
 }
 
-/// URL → 站点名（host 去 www.）；解析不出时返回 None。
+/// URL → 站点名（委托 `fullfold_core::sites::display_site_name` 唯一真相源）。
 pub(crate) fn site_name(url: Option<&str>) -> Option<String> {
-    let url = url?.trim();
-    if url.is_empty() {
-        return None;
-    }
-    let rest = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url);
-    let host = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .rsplit('@')
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("");
-    let host = host.to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host);
-    if host.is_empty() {
-        return None;
-    }
-    // 全软件统一来源标：列表卡、瀑布流、图片详情与阅读区共用这一份白名单。
-    // 只认正文主域，developer.x.com / help.x.com / live.bilibili.com 等保持原主机名。
-    let brand = match host {
-        "x.com" | "mobile.x.com" | "pro.x.com" | "twitter.com" | "mobile.twitter.com" => "X",
-        "unsplash.com" | "images.unsplash.com" | "plus.unsplash.com" => "Unsplash",
-        "xiaohongshu.com" | "xhslink.com" => "小红书",
-        // 只认公众号内容域；open./developers.weixin.qq.com 保持原主机名。
-        "mp.weixin.qq.com" => "微信公众号",
-        "bilibili.com" | "m.bilibili.com" | "t.bilibili.com" | "space.bilibili.com"
-        | "b23.tv" => "哔哩哔哩",
-        _ => return Some(host.to_string()),
-    };
-    Some(brand.to_string())
+    fullfold_core::sites::display_site_name(url)
 }
 
 /// 把正文 Markdown 中的本地图片目的地（`files/...`）改成绝对 `file:///` 路径。

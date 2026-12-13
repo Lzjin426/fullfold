@@ -137,7 +137,7 @@ impl VideoCaptureSink for ReceiptVideoSink {
         Ok(VideoSubmitOutcome {
             job_id: format!("vjob-{millis}-{seq}"),
             need_session: (request.platform == VideoPlatform::Xiaohongshu)
-                .then(|| "xiaohongshu".to_string()),
+                .then(|| fullfold_core::sites::VIDEO_SESSION_PLATFORM.to_string()),
         })
     }
 }
@@ -180,7 +180,7 @@ pub(crate) fn parse_video_session(bytes: &[u8]) -> Result<VideoSessionCookies, V
     let body: SessionBody =
         serde_json::from_slice(bytes).map_err(|_| VideoWireError::BadRequest("bad_request"))?;
     // 只有小红书需要登录态；其它平台一律拒绝，避免通道被当成通用 Cookie 转发器。
-    if body.platform != "xiaohongshu" {
+    if !fullfold_core::sites::video_platform_needs_session(&body.platform) {
         return Err(VideoWireError::BadRequest("unsupported_platform"));
     }
     if body.cookie_header.is_empty() {

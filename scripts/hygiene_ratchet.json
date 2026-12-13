@@ -87,9 +87,7 @@
     },
     "platform_domain_table": {
       "min_distinct_domains": 3,
-      "overrides": {
-        "crates/app/src/lib.rs": 1
-      }
+      "overrides": {}
     }
   }
 }

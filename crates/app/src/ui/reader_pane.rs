@@ -307,21 +307,16 @@ fn duration_label(ms: u64) -> String {
     }
 }
 
-/// 视频平台展示名：已知平台给中文名，其余按来源站点。
+/// 视频平台展示名：已知平台走 `fullfold_core::sites` 统一映射，其余按来源站点。
 fn video_platform_label(item: &Item) -> Option<String> {
     let platform = item
         .source_url
         .as_deref()
-        .and_then(fullfold_core::video::detect_platform);
-    match platform.as_deref() {
-        Some("x") => Some("X".to_string()),
-        Some("weibo") => Some("微博".to_string()),
-        Some("xiaohongshu") => Some("小红书".to_string()),
-        _ => item
-            .source_url
-            .as_deref()
-            .and_then(|url| site_name(Some(url))),
-    }
+        .and_then(fullfold_core::sites::detect_video_platform);
+    platform
+        .and_then(fullfold_core::sites::video_platform_display_name)
+        .map(str::to_string)
+        .or_else(|| item.source_url.as_deref().and_then(|url| site_name(Some(url))))
 }
 
 /// 播放区中央的半透明提示（加载 / 下载中 / 降级说明）。

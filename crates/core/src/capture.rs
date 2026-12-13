@@ -112,53 +112,15 @@ pub(crate) fn resolve_image(
     download_image(&image.url, referer.as_deref())
 }
 
-/// 域名后缀必须落在点边界上，`evil-hdslb.com` 不能被当成 B 站图床。
-fn host_matches(host: &str, domain: &str) -> bool {
-    host == domain || host.ends_with(&format!(".{domain}"))
-}
-
-/// 微信图床/头像白名单：只认明确子域，`evil-mmbiz.qpic.cn` 之类冒名域名不借公众号 Referer。
-const WECHAT_IMAGE_HOSTS: &[&str] = &[
-    "mmbiz.qpic.cn",
-    "mmecoa.qpic.cn",
-    "mmsns.qpic.cn",
-    "mmbiz.qlogo.cn",
-    "wx.qlogo.cn",
-    "res.wx.qq.com",
-];
-
-fn is_wechat_image_host(host: &str) -> bool {
-    WECHAT_IMAGE_HOSTS.iter().any(|domain| host == *domain)
-}
-
 /// 防盗链图床的 Referer 兜底：来源页是 b23.tv / t.bilibili.com / 空值时，
 /// 仍给图床一个可用的主站 Referer，避免回退下载 403。
 pub(crate) fn effective_referer(image_url: &str, page_referer: Option<&str>) -> Option<String> {
-    let host = Url::parse(image_url)
+    if let Some(referer) = Url::parse(image_url)
         .ok()
-        .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()));
-    if let Some(host) = host {
-        let fixed = if host_matches(&host, "hdslb.com")
-            || host_matches(&host, "biliimg.com")
-            || host_matches(&host, "bilivideo.com")
-        {
-            Some("https://www.bilibili.com/")
-        } else if host_matches(&host, "xhscdn.com") || host_matches(&host, "xiaohongshu.com") {
-            Some("https://www.xiaohongshu.com/")
-        } else if is_wechat_image_host(&host) {
-            Some("https://mp.weixin.qq.com/")
-        } else if host_matches(&host, "zhimg.com") {
-            Some("https://www.zhihu.com/")
-        } else if host_matches(&host, "twimg.com") {
-            Some("https://x.com/")
-        } else if host_matches(&host, "unsplash.com") {
-            Some("https://unsplash.com/")
-        } else {
-            None
-        };
-        if let Some(referer) = fixed {
-            return Some(referer.to_string());
-        }
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .and_then(|host| crate::sites::anti_hotlink_referer_for_host(&host))
+    {
+        return Some(referer.to_string());
     }
     page_referer
         .map(str::trim)
