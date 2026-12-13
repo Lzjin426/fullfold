@@ -169,20 +169,11 @@ scripts/      # Self-check gates, real-window smoke, dual-platform packaging (se
   - **Inspector & lightbox**: portrait covers display in full, and previews no longer flicker while opening the lightbox or switching items.
   - **Typography**: a unified type scale across the gallery, inspector and sidebar, with better contrast for secondary text.
 - **0.0.4** (Dec 11, 2026): auto-update with a sidebar capsule, an in-reader outline rail, card drag ghosts, redesigned Quiet export and extension popups, plus gallery box-selection.
-  - **Updates**: the update entry becomes a capsule at the bottom of the sidebar; downloads verify, install silently and restart automatically, and failures persist instead of retrying forever.
-  - **Reading**: a Notion-style outline rail follows your position in long articles and adapts its tick spacing.
-  - **Gallery**: drag a selection box across empty space to multi-select cards; Unsplash pages store camera / aperture / shutter / ISO metadata.
-  - **Extension**: the desktop app now points out outdated extensions per browser, and the popup gets a calmer neutral-gray redesign.
-  - **Quiet export**: a redesigned export dialog with folder search and highlight inclusion.
+  - The update entry becomes a sidebar capsule: downloads verify, install silently and restart, and failures persist; a Notion-style outline rail tracks your place in long articles.
+  - Drag a box to multi-select gallery cards, Unsplash pages store camera metadata, and the extension popup gets a calmer neutral-gray redesign alongside the new Quiet export dialog.
 - **0.0.3** (Dec 11, 2026): multi-platform clipping, four-colour Quiet highlights, a quick-look and detail gallery, and a clean split between the release and dev editions, plus a polish pass.
-  - **More sites**: X long posts and threads, Xiaohongshu notes, Bilibili columns/dynamics, and WeChat articles/picture posts now bring back full text and original images.
-  - **Offline snapshots**: X, Xiaohongshu, Bilibili and WeChat pages are saved as full offline snapshots that keep images and layout.
-  - **Gallery**: press Space for a quick look and double-click for the detail view; huge originals show a low-res first frame and then sharpen, with no blanks, flicker or system beep.
-  - **Quiet highlights**: four-colour in-place highlights and text annotations land on the right blocks when exporting to Quiet.
-  - **Sidebar**: inbox / all / archive up top, trash at the bottom, plus uncategorized and untagged filters.
-  - **Dev edition**: Fullfold Dev keeps its own settings, logs and bridge ports, never auto-updates, and never opens the release library by accident.
-  - **Extension & pairing**: the settings page shows the extension version and suggests upgrades, a wrong pairing code no longer locks you out, and the popup says whether it is connected to the release or dev build.
-  - **Windows**: a one-click installer (per-user, uninstall keeps your library) joins the portable zip.
+  - X / Xiaohongshu / Bilibili / WeChat clip full text, original images and offline snapshots; Space opens a quick look, double-click the detail view.
+  - Four-colour Quiet highlights and annotations land on the right blocks; the sidebar is simplified and a per-user Windows installer joins the portable zip.
 - **0.0.2** (Dec 8, 2026): web snapshots in the reader, a translucent Windows sidebar, math typesetting, a bundled CLI with an AI skill, plus a broad polish pass across the UI and update experience.
 - **0.0.1** (Dec 4, 2026): the first public release: native three-pane web clipping and a visual gallery, a browser capture extension, Quiet export, and macOS / Windows / Linux builds.
 

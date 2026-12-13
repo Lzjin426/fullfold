@@ -12,7 +12,7 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,6 +36,15 @@ import type {
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '..', '..');
+
+/** workspace 唯一版本源：Cargo.toml 的 [workspace.package] version。 */
+function workspaceVersion(): string {
+  const cargo = readFileSync(path.join(REPO_ROOT, 'Cargo.toml'), 'utf8');
+  const section = cargo.split('[workspace.package]')[1];
+  const match = section?.match(/^\s*version\s*=\s*"([^"]+)"/m);
+  if (!match) throw new Error('无法从 Cargo.toml 读取 [workspace.package] version');
+  return match[1];
+}
 
 interface Harness {
   child: ChildProcessWithoutNullStreams;
@@ -322,7 +331,8 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     if (!status.ok) return;
     expect(status.status.library).toBe(bridge.library);
     expect(status.status.inbox).toBe(0);
-    expect(status.status.version).toBe('0.0.5');
+    // 期望值从 workspace 单一版本源读取：升版不用改测试，也不会放过错误版本串。
+    expect(status.status.version).toBe(workspaceVersion());
     expect(status.status.folders).toEqual([
       { id: bridge.folderId, name: '联调文件夹', parent: null },
     ]);

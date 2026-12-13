@@ -7,12 +7,14 @@
   3. `skills/fullfold/scripts/test_check_update.py` 技能更新脚本单元测试
   4. `scripts/payload_limits.py`     共享载荷限额防漂移（真桥 / 核心库 / 扩展 / 假桥）
   5. `scripts/extension_version.py`  插件版本一致性（manifest.json 与 package.json）
-  6. `scripts/licences.py --check`   第三方许可清单是否与锁文件一致
-  7. `scripts/release_checklist.py --self-test`  发版清单风险规则自测
-  8. `cargo test --workspace --locked`
-  9. 浏览器扩展 `npm test` + `npm run build` + 扩展 ↔ 真桌面桥联调
+  6. `scripts/version_assets.py --check` 版本资产登记表（Cargo/安装器/README/内置亮点）
+  7. `scripts/version_assets.py --self-test` 版本资产规则自测
+  8. `scripts/licences.py --check`   第三方许可清单是否与锁文件一致
+  9. `scripts/release_checklist.py --self-test`  发版清单风险规则自测
+ 10. `cargo test --workspace --locked`
+ 11. 浏览器扩展 `npm test` + `npm run build` + 扩展 ↔ 真桌面桥联调
 
-`--fast` 把第 8 步换成 `cargo check --workspace --locked`，适合提交前快速过一遍；
+`--fast` 把第 10 步换成 `cargo check --workspace --locked`，适合提交前快速过一遍；
 `--install` 会先跑 `npm ci` 补齐 `extension/node_modules`。
 
 Windows 上若 `%TEMP%` 含空格，脚本会自动为子进程挑一个无空格的临时目录
@@ -132,6 +134,11 @@ def main(argv: list[str]) -> int:
         )
         runner.run("共享载荷限额一致性", python_cmd() + ["scripts/payload_limits.py"])
         runner.run("插件版本一致性", python_cmd() + ["scripts/extension_version.py"])
+        runner.run("版本资产一致性", python_cmd() + ["scripts/version_assets.py", "--check"])
+        runner.run(
+            "版本资产规则自测",
+            python_cmd() + ["scripts/version_assets.py", "--self-test"],
+        )
         runner.run("第三方许可检查", python_cmd() + ["scripts/licences.py", "--check"])
         runner.run(
             "发版清单规则自测",

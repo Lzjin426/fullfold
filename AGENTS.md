@@ -32,7 +32,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」桌面应用：Rust/
 ```sh
 cargo test --workspace --locked
 cargo build --release --locked -p fullfold-app -p fullfold-cli
-python scripts/check.py            # 8 步门禁：卫生/卫生自测/技能脚本/限额/许可/发版规则/Rust/扩展(含真桥联调)
+python scripts/check.py            # 10 步门禁：卫生/卫生自测/技能脚本/限额/插件版本/版本资产/许可/发版规则/Rust/扩展(含真桥联调)
 python scripts/check.py --fast     # cargo check 替代全量测试
 ```
 

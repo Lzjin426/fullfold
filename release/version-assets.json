@@ -1,0 +1,34 @@
+{
+  "app_version_source": "Cargo.toml",
+  "workspace_crates": [
+    "fullfold-app",
+    "fullfold-bridge",
+    "fullfold-cli",
+    "fullfold-core"
+  ],
+  "installer": "packaging/windows/fullfold.iss",
+  "changelogs": ["README.md", "README.zh-CN.md"],
+  "whats_new": "crates/app/src/whats_new.rs",
+  "independent": [
+    {
+      "path": "extension/public/manifest.json",
+      "why": "扩展独立编号：浏览器读取的清单版本；只有扩展真的改了才升版（桌面端设置页据此提醒旧版插件），不随应用版本联动"
+    },
+    {
+      "path": "extension/package.json",
+      "why": "扩展独立编号：构建与 npm 元数据版本，必须与 manifest.json 一致（scripts/extension_version.py 同门禁）"
+    },
+    {
+      "path": "skills/fullfold/version.json",
+      "why": "AI 技能包独立编号：技能内容变更时单独升级，不随应用版本联动"
+    }
+  ],
+  "scan_ignore": [
+    "crates/app/src/update_install.rs",
+    "crates/core/src/version.rs",
+    "scripts/version_assets.py"
+  ],
+  "scan_note": "update_install.rs 的 0.0.x 是落盘状态单测夹具；version.rs 与 version_assets.py 里的版本字面量是规则自测夹具——都不是版本资产",
+  "off_repo": "docs/RELEASE-ASSETS.md",
+  "usage": "python scripts/version_assets.py --check 门禁检查；--set x.y.z 一条命令同步 Cargo.toml/Cargo.lock/fullfold.iss/README 双份/whats_new；扩展与技能包不联动"
+}

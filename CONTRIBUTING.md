@@ -84,7 +84,7 @@ pwsh -File scripts/test_windows_installer.ps1 `
 ## 3. 一键自检、真窗口冒烟与提交钩子
 
 ```sh
-python scripts/check.py            # 8 步：卫生/卫生自测/技能脚本/限额/许可/发版规则/Rust/扩展(含真桥联调)
+python scripts/check.py            # 10 步：卫生/卫生自测/技能脚本/限额/插件版本/版本资产/许可/发版规则/Rust/扩展(含真桥联调)
 python scripts/check.py --fast     # cargo check 替代全量测试，扩展测试仍会跑
 python scripts/check.py --install  # 缺 node_modules 时先 npm ci
 python scripts/check.py --skip-extension  # 纯 Rust 改动，跳过扩展测试与构建
@@ -94,6 +94,7 @@ python scripts/check.py --skip-extension  # 纯 Rust 改动，跳过扩展测试
 |---|---|
 | `scripts/hygiene.py` | 扫描全部 git 跟踪文件：本机路径/用户名、密钥与私钥、私人协作链接、禁入目录（含任意层级 `node_modules/`、`.env*`）、>1 MB 大文件、`AGENTS.md` 与 `CLAUDE.md` 是否存在且逐字节一致、版本号是否合法 semver 与 tag 匹配；`--staged` 扫描暂存区 |
 | `scripts/payload_limits.py` | 真桥 / 核心库 / 扩展 / 测试假桥的 6 组载荷限额防漂移 |
+| `scripts/version_assets.py` | 版本资产登记表：`Cargo.toml`/`Cargo.lock`、Windows 安装器、两份 README 滚动更新记录、内置版本亮点逐项一致；`--set x.y.z` 一条命令同步（含重新生成 lock）；仓库外资产见 `docs/RELEASE-ASSETS.md` |
 | `scripts/licences.py` | 依据 `Cargo.lock` 与 `extension/package-lock.json` 生成或校验 `THIRD_PARTY.md` |
 | `scripts/check.py` | 顺序执行上述门禁 + Rust 测试 + 扩展测试/构建 + 扩展 ↔ 真桌面桥联调 |
 | `scripts/release_checklist.py` | 按两个引用之间的改动自动算跨平台必测项（T0/T1/T2）、是否需重编扩展，输出可粘进 GitHub 发版检查单的 Markdown |
@@ -246,6 +247,7 @@ rustc-wrapper = "sccache"
 ### 8.4 产物与版本
 
 - `Cargo.toml` 的 `workspace.package.version` 必须与 tag 一致（`hygiene.py --tag` 强校验）；扩展与技能包按自身变更 bump，门禁只校验 semver。
+- 版本号联动位置全部登记在 `release/version-assets.json`：改版本用 `python scripts/version_assets.py --set x.y.z` 一条命令同步 `Cargo.toml`/`Cargo.lock`/`fullfold.iss`/两份 README/内置版本亮点，`python scripts/check.py` 会拦截任何漏改；扩展与技能包独立编号不联动。仓库外资产（商店 listing、截图重拍、隐私页日期、Release notes、安装包人工验证、CI 告警）按 `docs/RELEASE-ASSETS.md` 核对。
 - 产物：macOS `arm64` + `x86_64` 两个 dmg（内含 `fullfold-cli`）、Windows x64 安装器 (`.exe`) + 便携 zip、Linux x86_64 tar.gz、扩展 zip，以及 `SHA256SUMS.txt`。
 - 发布由 `.github/workflows/release.yml` 驱动，卫生检查与三端构建全部成功才发布 Release；打 tag 由维护者执行。
 - **tag 必须打在专门的发版提交上**（`chore(release): v<版本>`），不要在功能提交上直接打 tag——GitHub Actions 默认拿提交信息当运行标题与 Release 摘要，功能提交会让发版记录看起来像零散改动（workflow 已用 `run-name` 固定显示 `Release v<版本>`，但提交本身仍应是发版提交）。

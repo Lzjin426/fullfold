@@ -50,6 +50,8 @@ T0_PATTERNS = (
     "scripts/hygiene.py",
     "scripts/licences.py",
     "scripts/release_checklist.py",
+    "scripts/version_assets.py",
+    "release/**",
     ".github/ISSUE_TEMPLATE/**",
     "crates/*/tests/**",
     "extension/test/**",
@@ -576,6 +578,8 @@ def self_test() -> int:
     expect("T0 文档", tier_of("docs/CORE-API.md") == "T0")
     expect("T0 根 README", tier_of("README.zh-CN.md") == "T0")
     expect("T0 门禁脚本", tier_of("scripts/hygiene.py") == "T0")
+    expect("T0 版本资产脚本", tier_of("scripts/version_assets.py") == "T0")
+    expect("T0 版本资产登记表", tier_of("release/version-assets.json") == "T0")
     expect("T0 issue 模板", tier_of(".github/ISSUE_TEMPLATE/release-checklist.md") == "T0")
     expect("T0 core 测试", tier_of("crates/core/tests/backend.rs") == "T0")
     expect("T0 扩展测试优先于扩展高危", tier_of("extension/test/mock-bridge.mjs") == "T0")

@@ -1,0 +1,597 @@
+#!/usr/bin/env python3
+"""版本资产登记表检查与一键同步（纯 Python 3 标准库，三端通用）。
+
+发版时最容易漏改的几处版本号集中登记在 `release/version-assets.json`，本脚本
+按登记表逐项核对；`--set` 一条命令改完所有联动位置（Cargo.lock 顺带同步，
+构建仍可用 `--locked`）。
+
+核对范围：
+  1. `Cargo.toml` 的 `workspace.package.version`（唯一版本来源）；
+  2. `Cargo.lock` 里四个工作区包与来源一致（`--set` 会重新生成 lock）；
+  3. Windows 安装器 `packaging/windows/fullfold.iss` 的 AppVersion / AppTag 默认值；
+  4. `README.md` / `README.zh-CN.md` 滚动式更新记录：最新一节与版本一致，
+     旧版本每节最多 3 行，版本严格降序，两份文件版本清单一致，最新一节不得
+     留「发布前补写」占位；
+  5. `crates/app/src/whats_new.rs` 内置版本亮点的最新条目与版本一致且无占位；
+  6. 独立编号的扩展（manifest.json 与 package.json 两处一致）与技能包
+     （skills/fullfold/version.json）只做自身一致性登记，不随应用版本联动；
+  7. 覆盖兜底：扫描全部 git 跟踪文件，出现当前版本字面量却未登记的位置报红
+     （测试夹具等已登记豁免）。
+
+用法：
+  python3 scripts/version_assets.py --check       # 门禁：任何不一致即退出 1
+  python3 scripts/version_assets.py --set 0.0.6   # 一条命令同步所有联动位置
+  python3 scripts/version_assets.py --self-test   # 只跑规则自测（不读仓库数据）
+
+`--set` 会修改文件并重新生成 `Cargo.lock`；执行后仍会跑一遍 `--check`，
+README / whats_new 的占位与旧版本超行数会保持红色，提醒发版前补写正文。
+扩展与技能包是独立编号，`--set` 不会改动它们，需要时按各自流程单独升级。
+
+退出码：0 通过，1 有漂移，2 用法或环境错误（如缺少 cargo / 登记表损坏）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REGISTRY_PATH = "release/version-assets.json"
+
+SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+CARGO_SECTION_RE = re.compile(
+    r"^\[workspace\.package\][^\[]*?^version\s*=\s*\"([^\"]+)\"",
+    re.MULTILINE | re.DOTALL,
+)
+VERSION_ITEM_RE = re.compile(r"^- \*\*(\d+\.\d+\.\d+)\*\*")
+ISS_APPVERSION_RE = re.compile(r'(#define\s+AppVersion\s+)"[^"]*"')
+ISS_APPTAG_RE = re.compile(r'(#define\s+AppTag\s+)"[^"]*"')
+PLACEHOLDER_MARKERS = ("（发布前补写", "TODO(release-notes)")
+MAX_OLD_BLOCK_LINES = 3
+# 英文 README 的日期写法：Dec 12, 2026。
+EN_MONTHS = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+
+class RegistryError(Exception):
+    """登记表损坏或缺失。"""
+
+
+def load_registry(root: Path = ROOT) -> dict:
+    path = root / REGISTRY_PATH
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise RegistryError(f"无法读取 {REGISTRY_PATH}：{error}") from error
+    except json.JSONDecodeError as error:
+        raise RegistryError(f"{REGISTRY_PATH} 不是合法 JSON：{error}") from error
+    for key in ("workspace_crates", "installer", "changelogs", "whats_new", "independent"):
+        if key not in data:
+            raise RegistryError(f"{REGISTRY_PATH} 缺少字段 {key}")
+    return data
+
+
+def read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def app_version(text: str) -> str:
+    match = CARGO_SECTION_RE.search(text)
+    if not match:
+        raise RegistryError("Cargo.toml 找不到 [workspace.package] version")
+    return match.group(1)
+
+
+def version_tuple(text: str) -> tuple[int, int, int]:
+    major, minor, patch = text.split(".")
+    return int(major), int(minor), int(patch)
+
+
+# ---------------------------------------------------------------- changelog
+
+
+def parse_changelog(text: str, heading: str) -> list[dict] | None:
+    """把「Recent updates / 最近更新」解析成版本块；找不到标题返回 None。
+
+    一个版本块 = `- **x.y.z**` 行 + 紧随其后的非空行（子条目），直到下一个版本
+    条目或下一个二级标题。空行不计入行数。
+    """
+    lines = text.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if line.strip() == heading:
+            start = index + 1
+            break
+    if start is None:
+        return None
+    blocks: list[dict] = []
+    current: dict | None = None
+    for line in lines[start:]:
+        if line.startswith("## "):
+            break
+        match = VERSION_ITEM_RE.match(line)
+        if match:
+            current = {"version": match.group(1), "lines": [line]}
+            blocks.append(current)
+        elif current is not None and line.strip():
+            current["lines"].append(line)
+    return blocks
+
+
+def changelog_problems(
+    blocks: list[dict] | None,
+    expected: str,
+    label: str,
+) -> list[str]:
+    """滚动式更新记录的规则检查；返回问题清单（空 = 通过）。"""
+    if blocks is None:
+        return [f"{label}：找不到更新记录标题"]
+    problems: list[str] = []
+    if not blocks:
+        return [f"{label}：更新记录为空"]
+    newest = blocks[0]["version"]
+    if newest != expected:
+        problems.append(
+            f"{label}：最新一节是 {newest}，应等于 workspace 版本 {expected}"
+        )
+    for previous, current in zip(blocks, blocks[1:]):
+        if version_tuple(previous["version"]) <= version_tuple(current["version"]):
+            problems.append(
+                f"{label}：版本没有严格降序（{previous['version']} 之后是 {current['version']}）"
+            )
+    for block in blocks[1:]:
+        count = len(block["lines"])
+        if count > MAX_OLD_BLOCK_LINES:
+            problems.append(
+                f"{label}：旧版本 {block['version']} 有 {count} 行，"
+                f"只允许 {MAX_OLD_BLOCK_LINES} 行以内（最新一节才可详细写）"
+            )
+    if any(
+        marker in line
+        for block in blocks
+        for line in block["lines"]
+        for marker in PLACEHOLDER_MARKERS
+    ):
+        problems.append(f"{label}：更新记录仍有「发布前补写」占位（含旧版本）")
+    return problems
+
+
+def changelog_versions(blocks: list[dict] | None) -> list[str]:
+    return [block["version"] for block in blocks] if blocks else []
+
+
+# ---------------------------------------------------------------- installer
+
+
+def check_installer(text: str, expected: str) -> list[str]:
+    problems: list[str] = []
+    appversion = ISS_APPVERSION_RE.search(text)
+    apptag = ISS_APPTAG_RE.search(text)
+    if not appversion:
+        problems.append("fullfold.iss：找不到 #define AppVersion")
+    elif appversion.group(0).split('"')[1] != expected:
+        problems.append(
+            f"fullfold.iss：AppVersion 默认值 {appversion.group(0).split(chr(34))[1]}"
+            f" ≠ {expected}"
+        )
+    if not apptag:
+        problems.append("fullfold.iss：找不到 #define AppTag")
+    elif apptag.group(0).split('"')[1] != f"v{expected}":
+        problems.append(
+            f"fullfold.iss：AppTag 默认值 {apptag.group(0).split(chr(34))[1]}"
+            f" ≠ v{expected}"
+        )
+    return problems
+
+
+def set_installer(text: str, expected: str) -> str:
+    text = ISS_APPVERSION_RE.sub(
+        lambda m: f'{m.group(1)}"{expected}"', text, count=1
+    )
+    text = ISS_APPTAG_RE.sub(
+        lambda m: f'{m.group(1)}"v{expected}"', text, count=1
+    )
+    return text
+
+
+# ---------------------------------------------------------------- lockfile
+
+
+def lock_block_problem(text: str, crate: str, expected: str) -> str | None:
+    pattern = re.compile(
+        r'^name = "' + re.escape(crate) + r'"\nversion = "([^"]+)"',
+        re.MULTILINE,
+    )
+    match = pattern.search(text)
+    if not match:
+        return f"Cargo.lock：找不到 {crate} 条目"
+    if match.group(1) != expected:
+        return f"Cargo.lock：{crate} 是 {match.group(1)} ≠ {expected}"
+    return None
+
+
+# ---------------------------------------------------------------- whats_new
+
+
+def whats_new_problems(text: str, expected: str) -> list[str]:
+    problems: list[str] = []
+    anchor = text.find("RELEASES: &[Release]")
+    if anchor < 0:
+        problems.append("whats_new.rs：找不到 RELEASES 常量")
+        return problems
+    match = re.search(r'version:\s*"([^"]+)"', text[anchor:])
+    if not match:
+        problems.append("whats_new.rs：RELEASES 里没有任何版本条目")
+        return problems
+    if match.group(1) != expected:
+        problems.append(
+            f"whats_new.rs：最新内置版本 {match.group(1)} ≠ {expected}"
+            "（发版前要为当前版本补一条亮点）"
+        )
+    if any(marker in text for marker in PLACEHOLDER_MARKERS):
+        problems.append("whats_new.rs：仍有「发布前补写」占位")
+    return problems
+
+
+def whats_new_insert_stub(text: str, expected: str) -> str:
+    anchor = "RELEASES: &[Release] = &[\n"
+    index = text.find(anchor)
+    if index < 0:
+        raise RegistryError("whats_new.rs：找不到 RELEASES 常量插入点")
+    stub = (
+        "    Release {\n"
+        f'        version: "{expected}",\n'
+        "        highlights: &[\n"
+        "            Highlight {\n"
+        '                title: "发布前补写本版亮点",\n'
+        '                detail: "（发布前补写本版更新说明）",\n'
+        "            },\n"
+        "        ],\n"
+        "    },\n"
+    )
+    point = index + len(anchor)
+    return text[:point] + stub + text[point:]
+
+
+# ---------------------------------------------------------------- coverage scan
+
+
+def version_literal_re(version: str) -> re.Pattern[str]:
+    return re.compile(r"(?<![\d.])" + re.escape(version) + r"(?![\d.])")
+
+
+def scan_untracked_mentions(root: Path, expected: str, allowed: set[str]) -> list[str]:
+    """git 跟踪文件中出现当前版本字面量、却未登记也未豁免的位置。"""
+    result = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z"],
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise RegistryError("git ls-files 失败：请在 git 仓库内运行")
+    pattern = version_literal_re(expected)
+    problems: list[str] = []
+    for raw in result.stdout.decode("utf-8", "replace").split("\0"):
+        if not raw:
+            continue
+        if raw in allowed:
+            continue
+        path = root / raw
+        try:
+            if path.stat().st_size > 1024 * 1024:
+                continue
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if pattern.search(text):
+            problems.append(
+                f"{raw}：出现当前版本 {expected} 却未登记"
+                f"（如属测试夹具，请加入 {REGISTRY_PATH} 的 scan_ignore）"
+            )
+    return problems
+
+
+# ---------------------------------------------------------------- commands
+
+
+def run_check(root: Path) -> int:
+    print(f"▶ 版本资产登记表：{REGISTRY_PATH}")
+    try:
+        registry = load_registry(root)
+        expected = app_version(read_text(root / "Cargo.toml"))
+    except (RegistryError, OSError) as error:
+        print(f"✗ {error}", file=sys.stderr)
+        return 2
+    if not SEMVER_RE.match(expected):
+        print(f"✗ Cargo.toml 版本不是三段式 semver：{expected}", file=sys.stderr)
+        return 1
+
+    problems: list[str] = []
+
+    try:
+        lock_text = read_text(root / "Cargo.lock")
+    except OSError as error:
+        print(f"✗ 读取 Cargo.lock 失败（{error}）", file=sys.stderr)
+        return 2
+    for crate in registry["workspace_crates"]:
+        problem = lock_block_problem(lock_text, crate, expected)
+        if problem:
+            problems.append(problem)
+
+    try:
+        installer_text = read_text(root / registry["installer"])
+    except OSError as error:
+        print(f"✗ 读取 {registry['installer']} 失败（{error}）", file=sys.stderr)
+        return 2
+    problems.extend(check_installer(installer_text, expected))
+
+    changelog_lists: dict[str, list[str]] = {}
+    for rel in registry["changelogs"]:
+        try:
+            text = read_text(root / rel)
+        except OSError as error:
+            print(f"✗ 读取 {rel} 失败（{error}）", file=sys.stderr)
+            return 2
+        heading = "## 最近更新" if rel.endswith("zh-CN.md") else "## Recent updates"
+        blocks = parse_changelog(text, heading)
+        problems.extend(changelog_problems(blocks, expected, rel))
+        changelog_lists[rel] = changelog_versions(blocks)
+    lists = list(changelog_lists.values())
+    if len(lists) == 2 and lists[0] != lists[1]:
+        problems.append(
+            "README.md 与 README.zh-CN.md 的版本清单不一致："
+            f"{lists[0]} vs {lists[1]}"
+        )
+
+    try:
+        whats_new_text = read_text(root / registry["whats_new"])
+    except OSError as error:
+        print(f"✗ 读取 {registry['whats_new']} 失败（{error}）", file=sys.stderr)
+        return 2
+    problems.extend(whats_new_problems(whats_new_text, expected))
+
+    allowed = {
+        "Cargo.toml",
+        "Cargo.lock",
+        registry["installer"],
+        registry["whats_new"],
+        *registry["changelogs"],
+        *registry.get("scan_ignore", []),
+        REGISTRY_PATH,
+        *(entry["path"] for entry in registry["independent"]),
+    }
+    for entry in registry["independent"]:
+        path = root / entry["path"]
+        try:
+            data = json.loads(read_text(path))
+        except (OSError, json.JSONDecodeError) as error:
+            problems.append(f"{entry['path']}：读取失败（{error}）")
+            continue
+        value = data.get("version")
+        if not isinstance(value, str) or not SEMVER_RE.match(value):
+            problems.append(f"{entry['path']}：版本不是三段式 semver：{value!r}")
+
+    manifest = root / "extension/public/manifest.json"
+    package = root / "extension/package.json"
+    try:
+        manifest_version = json.loads(read_text(manifest)).get("version")
+        package_version = json.loads(read_text(package)).get("version")
+        if manifest_version != package_version:
+            problems.append(
+                f"扩展两处版本不一致：manifest {manifest_version} vs package {package_version}"
+            )
+    except (OSError, json.JSONDecodeError) as error:
+        problems.append(f"扩展版本文件读取失败（{error}）")
+
+    problems.extend(scan_untracked_mentions(root, expected, allowed))
+
+    if problems:
+        for problem in problems:
+            print(f"✗ {problem}", file=sys.stderr)
+        return 1
+    print(f"✓ 当前版本 {expected}：Cargo.toml/lock、安装器、两份 README、whats_new 一致")
+    print(
+        "✓ 独立编号：扩展 "
+        f"{manifest_version}（仅登记不联动）、技能包 "
+        f"{json.loads(read_text(root / 'skills/fullfold/version.json')).get('version')}"
+    )
+    print("✓ 覆盖扫描：没有未登记的版本字面量")
+    print(f"ℹ 仓库外资产清单见 {registry.get('off_repo', 'docs/RELEASE-ASSETS.md')}")
+    return 0
+
+
+def run_set(root: Path, version: str) -> int:
+    if not SEMVER_RE.match(version):
+        print(f"✗ 版本号必须是三段式 semver：{version}", file=sys.stderr)
+        return 2
+    try:
+        registry = load_registry(root)
+        current = app_version(read_text(root / "Cargo.toml"))
+    except (RegistryError, OSError) as error:
+        print(f"✗ {error}", file=sys.stderr)
+        return 2
+    if version == current:
+        print(f"✗ 版本已经是 {version}，无需修改", file=sys.stderr)
+        return 2
+
+    cargo_path = root / "Cargo.toml"
+    cargo_text = read_text(cargo_path)
+    cargo_text = CARGO_SECTION_RE.sub(
+        lambda m: m.group(0).replace(f'version = "{current}"', f'version = "{version}"', 1),
+        cargo_text,
+        count=1,
+    )
+    cargo_path.write_text(cargo_text, encoding="utf-8")
+
+    installer_path = root / registry["installer"]
+    installer_path.write_text(
+        set_installer(read_text(installer_path), version), encoding="utf-8"
+    )
+
+    whats_new_path = root / registry["whats_new"]
+    whats_new_path.write_text(
+        whats_new_insert_stub(read_text(whats_new_path), version), encoding="utf-8"
+    )
+
+    now = datetime.now(timezone.utc)
+    zh_date = now.strftime("%Y-%m-%d")
+    en_date = f"{EN_MONTHS[now.month - 1]} {now.day}, {now.year}"
+    for rel in registry["changelogs"]:
+        path = root / rel
+        text = read_text(path)
+        heading = "## 最近更新" if rel.endswith("zh-CN.md") else "## Recent updates"
+        if rel.endswith("zh-CN.md"):
+            entry = f"- **{version}**（{zh_date}）：（发布前补写本版更新说明）"
+        else:
+            entry = f"- **{version}** ({en_date}): TODO(release-notes): summarize this release"
+        if heading not in text:
+            print(f"✗ {rel}：找不到标题 {heading}", file=sys.stderr)
+            return 2
+        text = text.replace(heading, f"{heading}\n\n{entry}", 1)
+        path.write_text(text, encoding="utf-8")
+
+    print(f"▶ 重新生成 Cargo.lock（{current} → {version}）")
+    # 完整 metadata 才会重写 lock（--no-deps 不落锁）；已有 lock 时无需联网。
+    sync = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if sync.returncode != 0:
+        print(sync.stderr.strip(), file=sys.stderr)
+        print("✗ cargo metadata 失败，Cargo.lock 未同步", file=sys.stderr)
+        return 2
+    if not (root / "Cargo.lock").exists():
+        print("✗ cargo metadata 未生成 Cargo.lock", file=sys.stderr)
+        return 2
+    verify = subprocess.run(
+        ["cargo", "metadata", "--locked", "--format-version", "1"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if verify.returncode != 0:
+        print(verify.stderr.strip(), file=sys.stderr)
+        print("✗ --locked 校验失败，Cargo.lock 与 Cargo.toml 不一致", file=sys.stderr)
+        return 2
+
+    print(f"✓ 已同步到 {version}：Cargo.toml、Cargo.lock、fullfold.iss、两份 README、whats_new")
+    print("ℹ 扩展与技能包为独立编号，未改动；扩展有变更时单独 bump 并重建 zip")
+    print(f"ℹ 仓库外资产（商店 listing/截图等）按 {registry.get('off_repo', 'docs/RELEASE-ASSETS.md')} 人工核对")
+    print("▶ 复跑 --check")
+    return run_check(root)
+
+
+# ---------------------------------------------------------------- self-test
+
+
+def self_test() -> int:
+    cases: list[tuple[str, bool, str]] = []
+
+    def expect(name: str, ok: bool, detail: str = "") -> None:
+        cases.append((name, ok, detail))
+
+    good = (
+        "## Recent updates\n\n"
+        "- **0.1.0** (Dec 1, 2026): summary.\n"
+        "  - detail one.\n"
+        "  - detail two.\n"
+        "  - detail three.\n"
+        "  - detail four.\n"
+        "- **0.0.9** (Nov 1, 2026): old summary.\n"
+        "  - one.\n"
+        "  - two.\n"
+        "- **0.0.8** (Oct 1, 2026): older summary.\n"
+    )
+    blocks = parse_changelog(good, "## Recent updates")
+    expect("最新一节可超过 3 行", changelog_problems(blocks, "0.1.0", "R") == [])
+    old_four = good.replace("- **0.0.8** (Oct 1, 2026): older summary.\n",
+                            "- **0.0.8** (Oct 1, 2026): older summary.\n  - a.\n  - b.\n  - c.\n")
+    expect(
+        "旧版本 4 行必须报红",
+        any("0.0.8" in p and "只允许 3 行" in p for p in changelog_problems(parse_changelog(old_four, "## Recent updates"), "0.1.0", "R")),
+    )
+    unordered = good.replace("0.0.9", "0.1.1", 1)
+    expect(
+        "非降序报红",
+        any("严格降序" in p for p in changelog_problems(parse_changelog(unordered, "## Recent updates"), "0.1.0", "R")),
+    )
+    placeholder = good.replace("summary.", PLACEHOLDER_MARKERS[0] + "说明）", 1)
+    expect(
+        "最新一节占位报红",
+        any("占位" in p for p in changelog_problems(parse_changelog(placeholder, "## Recent updates"), "0.1.0", "R")),
+    )
+    stale_placeholder = good.replace(
+        "- one.\n", "- " + PLACEHOLDER_MARKERS[0] + "旧占位）\n", 1
+    )
+    expect(
+        "旧版本残留占位也报红",
+        any("占位" in p for p in changelog_problems(parse_changelog(stale_placeholder, "## Recent updates"), "0.1.0", "R")),
+    )
+    expect("缺少标题返回 None", parse_changelog("- **0.1.0** x", "## Recent updates") is None)
+    wrong_latest = changelog_problems(blocks, "0.2.0", "R")
+    expect("最新版本不一致报红", any("0.1.0" in p for p in wrong_latest))
+
+    iss = '#ifndef AppVersion\n  #define AppVersion "0.0.2"\n#endif\n#ifndef AppTag\n  #define AppTag "v0.0.2"\n#endif\n'
+    expect("iss 旧版本报红", check_installer(iss, "0.0.3") != [])
+    updated = set_installer(iss, "0.0.3")
+    expect("iss 同步后通过", check_installer(updated, "0.0.3") == [])
+    expect("iss 同步保留结构", '#ifndef AppVersion' in updated and '#define AppTag "v0.0.3"' in updated)
+
+    lock = (
+        '[[package]]\nname = "fullfold-app"\nversion = "0.0.5"\n\n'
+        '[[package]]\nname = "fullfold-core"\nversion = "0.0.5"\n'
+    )
+    expect("lock 命中版本", lock_block_problem(lock, "fullfold-app", "0.0.5") is None)
+    expect("lock 版本漂移报红", lock_block_problem(lock, "fullfold-core", "0.0.6") is not None)
+    expect("lock 缺条目报红", lock_block_problem(lock, "fullfold-cli", "0.0.5") is not None)
+
+    pattern = version_literal_re("0.0.5")
+    expect("字面量扫描命中 v0.0.5", pattern.search("Fullfold-v0.0.5-windows.zip") is not None)
+    expect("字面量扫描放过 10.0.5", pattern.search("10.0.5") is None)
+    expect("字面量扫描放过 0.0.50", pattern.search("0.0.50") is None)
+
+    whats = 'pub const RELEASES: &[Release] = &[\n    Release {\n        version: "0.0.5",\n    },\n];\n'
+    expect("whats_new 版本一致", whats_new_problems(whats, "0.0.5") == [])
+    expect("whats_new 版本漂移报红", whats_new_problems(whats, "0.0.6") != [])
+    stub = whats_new_insert_stub(whats, "0.0.6")
+    expect("whats_new 插入占位后报红", any("占位" in p for p in whats_new_problems(stub, "0.0.6")))
+    expect("whats_new 插入后最新版本命中", 'version: "0.0.6"' in stub)
+
+    failed = [case for case in cases if not case[1]]
+    for name, ok, detail in cases:
+        print(("✓ " if ok else "✗ ") + name + ("" if ok else f"（{detail}）"))
+    if failed:
+        print(f"\n✗ 版本资产规则自测失败：{len(failed)} 项", file=sys.stderr)
+        return 1
+    print(f"\n✓ 版本资产规则自测全部通过（{len(cases)} 项）")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Fullfold 版本资产登记表检查 / 同步")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--check", action="store_true", help="核对全部登记位置（默认）")
+    group.add_argument("--set", metavar="X.Y.Z", help="一条命令同步所有联动位置")
+    group.add_argument("--self-test", action="store_true", help="只跑规则自测")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if args.set is not None:
+        return run_set(ROOT, args.set.strip())
+    return run_check(ROOT)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
