@@ -1160,7 +1160,7 @@ def check_duplicated_patterns(rel_path: str, text: str, ratchet: dict) -> list[s
     backdrop_limit = int(backdrop_cfg.get("overrides", {}).get(rel_path, 0))
     masked = _mask_rust_literals(text)
     backdrop_hits = list(MODAL_BACKDROP_RE.finditer(masked))
-    if len(backdrop_hits) > backdrop_limit:
+    if rel_path != "crates/app/src/ui/shared/modal_shell.rs" and len(backdrop_hits) > backdrop_limit:
         problems.append(
             f"[R5] 禁止新增重复全屏弹窗遮罩 .absolute().inset_0().bg(...)（当前 {len(backdrop_hits)} 处 > 上限 {backdrop_limit} 处）"
         )
@@ -1941,6 +1941,11 @@ box_el = box_el.children(img(p));
     expect(
         "R5a 新文件重复全屏遮罩拦截",
         bool(check_duplicated_patterns("crates/app/src/ui/new_modal.rs", backdrop_src, mock_ratchet)),
+    )
+    expect(
+        "R5a 仅共享遮罩壳放行",
+        not check_duplicated_patterns("crates/app/src/ui/shared/modal_shell.rs", backdrop_src, mock_ratchet)
+        and bool(check_duplicated_patterns("crates/app/src/ui/shared/other.rs", backdrop_src, mock_ratchet)),
     )
     expect(
         "R5a 注释与字符串里的遮罩不误报",

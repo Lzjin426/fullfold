@@ -468,7 +468,7 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().inset_0().bg(hsla(0., 0., 0.04, 0.48)))
+                .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
                 .child(
                     v_flex()
                         .relative()

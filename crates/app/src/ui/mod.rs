@@ -18,6 +18,7 @@ pub mod reader_blocks;
 pub mod reader_inline_html;
 pub mod reader_pane;
 pub mod search_panel;
+pub mod shared;
 pub mod settings_modal;
 pub mod shortcuts;
 pub mod sidebar;

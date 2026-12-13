@@ -5582,11 +5582,8 @@ impl AppView {
 
         let alpha = frame.alpha;
         let scrim_bg = hsla(0., 0., 0.02, (if p.is_dark { 0.50 } else { 0.16 }) * alpha);
-        let mut scrim = div()
+        let mut scrim = crate::ui::shared::modal_shell::backdrop(scrim_bg)
             .id("sp:scrim")
-            .absolute()
-            .inset_0()
-            .bg(scrim_bg)
             .flex()
             .items_center()
             .justify_center()

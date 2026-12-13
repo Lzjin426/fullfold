@@ -55,15 +55,7 @@
   },
   "duplicated_patterns": {
     "modal_backdrop": {
-      "overrides": {
-        "crates/app/src/lib.rs": 1,
-        "crates/app/src/ui/overlay.rs": 3,
-        "crates/app/src/ui/quiet_modal.rs": 2,
-        "crates/app/src/ui/quiet_repo_picker.rs": 1,
-        "crates/app/src/ui/quiet_versions_modal.rs": 1,
-        "crates/app/src/ui/settings_modal.rs": 1,
-        "crates/app/src/ui/shortcuts.rs": 1
-      }
+      "overrides": {}
     },
     "platform_domain_table": {
       "min_distinct_domains": 3,

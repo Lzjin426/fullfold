@@ -442,11 +442,8 @@ impl AppView {
         let (scrim_alpha, tint_alpha) = scrim_alphas(has_backdrop, p.is_dark, alpha);
         let scrim_bg = hsla(0., 0., 0.02, scrim_alpha);
         let tint = hsla(0., 0., 0.02, tint_alpha);
-        let mut scrim = div()
+        let mut scrim = crate::ui::shared::modal_shell::backdrop(scrim_bg)
             .id("ql:scrim")
-            .absolute()
-            .inset_0()
-            .bg(scrim_bg)
             .flex()
             .items_center()
             .justify_center()
@@ -485,7 +482,7 @@ impl AppView {
                     .opacity(alpha),
             );
         }
-        scrim = scrim.child(div().absolute().inset_0().bg(tint)).child(card);
+        scrim = scrim.child(crate::ui::shared::modal_shell::backdrop(tint)).child(card);
         Some(
             div()
                 .absolute()
@@ -693,10 +690,7 @@ impl AppView {
                     }),
                 )
                 .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(hsla(0., 0., 0.04, 0.92 * frame.alpha)),
+                    crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.92 * frame.alpha)),
                 )
                 .child(
                     v_flex()
