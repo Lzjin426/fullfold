@@ -17,82 +17,80 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
         .child(name)
 }
 
-/// Quiet 图库线稿图标：仓库内嵌 SVG（`assets/icons/quiet.svg`），与 Lucide 线性图标同风格。
-pub(crate) const QUIET_ICON_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet.svg");
-/// 同一线稿的吻部叠层（`assets/icons/quiet-muzzle.svg`），悬停时以品牌色点亮。
-pub(crate) const QUIET_MUZZLE_SVG: &[u8] =
-    include_bytes!("../../../../assets/icons/quiet-muzzle.svg");
+/// Quiet 仓库图标（b 变体）：Lucide 文件夹外框 + 河马线稿；悬停时整张脸从袋口冒出。
+/// 三个层各自是独立 SVG（`assets/icons/quiet*.svg`），由 [`quiet_icon_stack`] 按进度叠合。
+pub(crate) const QUIET_FOLDER_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet.svg");
+pub(crate) const QUIET_FACE_SVG: &[u8] =
+    include_bytes!("../../../../assets/icons/quiet-face.svg");
+pub(crate) const QUIET_SEAM_SVG: &[u8] =
+    include_bytes!("../../../../assets/icons/quiet-seam.svg");
 
-pub(crate) fn quiet_icon_el(size: f32, color: Hsla) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(size))
-        .h(px(size))
-        .child(
-            gpui_kit::component::Icon::default()
-                .data(QUIET_ICON_SVG)
-                .text_color(color)
-                .size(px(size)),
-        )
-}
-
-/// Quiet 仓库行专用图标：河马线稿 + 品牌色吻部叠层。
+/// Quiet 图标叠层：文件夹（底）+ 河马脸（随进度抬起）+ 袋口线与纸角（顶，随进度淡入下沉）。
 ///
-/// `progress` 是 0..=1 的悬停进度，只改视觉（上浮 1px、叠层透明度、柔光），
-/// 不占布局、不改行高；进度为 0 时与普通线稿图标完全一致。
-pub(crate) fn quiet_row_icon_el(
-    size: f32,
-    color: Hsla,
-    brand: Hsla,
-    progress: f32,
-) -> impl IntoElement {
-    let (lift, brand_alpha) = crate::motion::quiet_hover_frame(progress);
-    let mut wrap = div()
+/// `progress` 为 0..=1 的悬停进度：只改层内偏移与叠层透明度，不改图标占位与行布局；
+/// 进度为 0 时就是一只普通文件夹 + 画在上面的河马脸（无袋口线）。
+pub(crate) fn quiet_icon_stack(size: f32, color: Hsla, progress: f32) -> impl IntoElement {
+    let frame = crate::motion::quiet_face_frame(progress);
+    let scale = size / 24.0;
+    let seam_offset = (frame.seam_y - crate::motion::QUIET_SEAM_REST) * scale;
+    div()
         .relative()
-        .flex()
-        .items_center()
-        .justify_center()
         .flex_shrink_0()
         .w(px(size))
         .h(px(size))
-        .top(px(-lift))
         .child(
-            gpui_kit::component::Icon::default()
-                .data(QUIET_ICON_SVG)
-                .text_color(color)
-                .size(px(size)),
-        );
-    if brand_alpha > 0.01 {
-        wrap = wrap
-            .shadow(vec![BoxShadow {
-                color: alpha_mul(brand, 0.30 * brand_alpha),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(5.),
-                spread_radius: px(1.),
-                inset: false,
-            }])
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(px(size))
-                    .h(px(size))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity(brand_alpha)
-                    .child(
-                        gpui_kit::component::Icon::default()
-                            .data(QUIET_MUZZLE_SVG)
-                            .text_color(brand)
-                            .size(px(size)),
-                    ),
-            );
-    }
-    wrap
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(size))
+                .h(px(size))
+                .child(
+                    gpui_kit::component::Icon::default()
+                        .data(QUIET_FOLDER_SVG)
+                        .text_color(color)
+                        .size(px(size)),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(frame.face_dy * scale))
+                .w(px(size))
+                .h(px(size))
+                .child(
+                    gpui_kit::component::Icon::default()
+                        .data(QUIET_FACE_SVG)
+                        .text_color(color)
+                        .size(px(size)),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(seam_offset))
+                .w(px(size))
+                .h(px(size))
+                .opacity(frame.seam_alpha)
+                .child(
+                    gpui_kit::component::Icon::default()
+                        .data(QUIET_SEAM_SVG)
+                        .text_color(color)
+                        .size(px(size)),
+                ),
+        )
+}
+
+/// 静态场景（菜单/选择器/图库头部）的 Quiet 图标：b 变体静置姿态。
+pub(crate) fn quiet_icon_el(size: f32, color: Hsla) -> impl IntoElement {
+    quiet_icon_stack(size, color, 0.0)
+}
+
+/// Quiet 仓库行图标：随悬停进度冒头（逐行补间由调用方传入）。
+pub(crate) fn quiet_row_icon_el(size: f32, color: Hsla, progress: f32) -> impl IntoElement {
+    quiet_icon_stack(size, color, progress)
 }
 
 /// 页面/弹窗标题：17 / 600 / 1.3。调用点只补 `.text_color()` 与内容。

@@ -21,12 +21,19 @@ pub const OVERLAY_SHIFT_PX: f32 = 4.0;
 pub const OVERLAY_SCALE_FROM: f32 = 0.98;
 /// 「剪藏 | 图像」共享滑块底座平移时长（cubic 缓出，规格 200–260ms）。
 pub const SEG_SLIDE_MS: f32 = 220.0;
-/// Quiet 仓库行悬停微动效（规格：160–220ms ease-out；只动 1px 上浮与品牌色透明度）。
+/// Quiet 仓库行悬停微动效（规格：160–220ms ease-out；只动图标姿态，不改行高）。
 pub const QUIET_HOVER_MS: f32 = 180.0;
 /// Quiet 仓库首次导入的一次性入场（淡入 + 2px 轻位移，只播一次）。
 pub const QUIET_ENTER_MS: f32 = 220.0;
 /// 仓库行首次导入入场的位移量（px）。
 pub const QUIET_ENTER_SHIFT_PX: f32 = 2.0;
+
+/// Quiet 图标静态姿态：24 网格坐标。
+/// 静置=普通关闭文件夹 + 河马脸（无袋口线）；悬停=袋口线淡入下沉、整脸连同纸角冒出。
+pub const QUIET_FACE_REST_DY: f32 = 0.0;
+pub const QUIET_FACE_END_DY: f32 = -6.0;
+pub const QUIET_SEAM_REST: f32 = 17.8;
+pub const QUIET_SEAM_END: f32 = 19.2;
 
 /// 仅 devtools：把 Quiet 仓库行的微动效冻结在指定进度，便于逐帧截图取证。
 /// 正常运行时各字段为空，渲染与交互完全走真实补间。
@@ -38,12 +45,24 @@ pub struct QuietMotionHold {
     pub enter: Option<(String, f32)>,
 }
 
-/// 悬停微动效的帧映射：进度 → (图标上浮 px, 品牌色叠层透明度)。
+/// Quiet 图标逐帧姿态：进度 → 脸部位移 / 袋口线高度与透明度（24 网格）。
 ///
-/// 只修改视觉属性，不参与布局：行高、图标占位与滚动位置在任意进度下恒定。
-pub fn quiet_hover_frame(progress: f32) -> (f32, f32) {
+/// 只影响图标的层内偏移与叠层透明度，不参与行布局：
+/// 行高、图标占位与滚动位置在任意进度下恒定。
+pub struct QuietFaceFrame {
+    pub face_dy: f32,
+    pub seam_y: f32,
+    pub seam_alpha: f32,
+}
+
+pub fn quiet_face_frame(progress: f32) -> QuietFaceFrame {
     let p = progress.clamp(0., 1.);
-    (p, p)
+    QuietFaceFrame {
+        face_dy: QUIET_FACE_REST_DY + (QUIET_FACE_END_DY - QUIET_FACE_REST_DY) * p,
+        seam_y: QUIET_SEAM_REST + (QUIET_SEAM_END - QUIET_SEAM_REST) * p,
+        // 静置不画袋口线（普通文件夹外观）；打开过程才淡入。
+        seam_alpha: p,
+    }
 }
 
 /// 首次导入入场的帧映射：进度 → (行下移 px, 整行透明度)。
@@ -323,15 +342,28 @@ mod tests {
 
     #[test]
     fn quiet_motion_duration_and_frames_stay_in_spec() {
-        // 契约：悬停微动效 160–220ms ease-out，只动 1px 位移与透明度。
+        // 契约：悬停微动效 160–220ms ease-out；冒头幅度约图标高的 25–30%。
         assert!((160.0..=220.0).contains(&QUIET_HOVER_MS));
         assert!((200.0..=260.0).contains(&QUIET_ENTER_MS));
-        let (lift0, alpha0) = quiet_hover_frame(0.0);
-        assert_eq!((lift0, alpha0), (0.0, 0.0), "静置态不得有位移与品牌色");
-        let (lift1, alpha1) = quiet_hover_frame(1.0);
-        assert_eq!((lift1, alpha1), (1.0, 1.0), "终态上浮 1px、品牌色全显");
-        assert_eq!(quiet_hover_frame(2.0), (1.0, 1.0), "越界进度必须夹紧");
-        assert_eq!(quiet_hover_frame(-1.0), (0.0, 0.0));
+        let rest = quiet_face_frame(0.0);
+        assert!((rest.face_dy - QUIET_FACE_REST_DY).abs() < 1e-4);
+        assert!((rest.seam_y - QUIET_SEAM_REST).abs() < 1e-4);
+        // 静置=普通文件夹外观：袋口线完全不可见。
+        assert_eq!(rest.seam_alpha, 0.0);
+        let end = quiet_face_frame(1.0);
+        assert!((end.face_dy - QUIET_FACE_END_DY).abs() < 1e-4);
+        assert!((end.seam_y - QUIET_SEAM_END).abs() < 1e-4);
+        assert_eq!(end.seam_alpha, 1.0);
+        // 静置→悬停总位移 6 网格（≈25% 图标高，24px 下 ≈6px）。
+        let travel = QUIET_FACE_REST_DY - QUIET_FACE_END_DY;
+        assert!((travel - 6.0).abs() < 1e-4, "travel={travel}");
+        // 悬停终态：整张脸（颏约 17）明显高出袋口线。
+        assert!(17.0 + QUIET_FACE_END_DY < QUIET_SEAM_END - 2.0);
+        // 越界进度必须夹紧。
+        let clamp_hi = quiet_face_frame(2.0);
+        assert!((clamp_hi.face_dy - QUIET_FACE_END_DY).abs() < 1e-4);
+        let clamp_lo = quiet_face_frame(-1.0);
+        assert!((clamp_lo.face_dy - QUIET_FACE_REST_DY).abs() < 1e-4);
         let (dy0, op0) = quiet_enter_frame(0.0);
         assert_eq!((dy0, op0), (QUIET_ENTER_SHIFT_PX, 0.0));
         let (dy1, op1) = quiet_enter_frame(1.0);

@@ -455,7 +455,6 @@ impl AppView {
                     .child(quiet_row_icon_el(
                         metrics::ICON_TOOLBAR,
                         icon_fg,
-                        p.quiet_brand,
                         quiet_motion,
                     ))
                     .child(

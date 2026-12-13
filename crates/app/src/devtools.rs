@@ -777,19 +777,24 @@ fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context
             "quiet_hover" => {
                 if let Some((name, p)) = value.rsplit_once(':') {
                     if let Ok(p) = p.trim().parse::<f32>() {
-                        app.quiet_motion_hold.hover = Some((name.to_string(), p.clamp(0.0, 1.0)));
-                        cx.notify();
-                        acted = true;
+                        if p.is_finite() {
+                            app.quiet_motion_hold.hover =
+                                Some((name.to_string(), p.clamp(0.0, 1.0)));
+                            cx.notify();
+                            acted = true;
+                        }
                     }
                 }
             }
             "quiet_enter" => {
                 if let Some((name, p)) = value.rsplit_once(':') {
                     if let Ok(p) = p.trim().parse::<f32>() {
-                        let p = p.clamp(0.0, 1.0);
-                        app.quiet_motion_hold.enter = Some((name.to_string(), p));
-                        cx.notify();
-                        acted = true;
+                        if p.is_finite() {
+                            app.quiet_motion_hold.enter =
+                                Some((name.to_string(), p.clamp(0.0, 1.0)));
+                            cx.notify();
+                            acted = true;
+                        }
                     }
                 }
             }
