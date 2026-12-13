@@ -9,7 +9,6 @@
       "crates/app/src/fake.rs": 918,
       "crates/app/src/lib.rs": 9477,
       "crates/app/src/math.rs": 1824,
-      "crates/app/src/quiet_cli.rs": 1326,
       "crates/app/src/ui/content.rs": 2882,
       "crates/app/src/ui/detail_view.rs": 872,
       "crates/app/src/ui/inspector.rs": 2067,
