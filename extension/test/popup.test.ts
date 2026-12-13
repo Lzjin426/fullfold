@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRIDGE_PORTS } from '../src/lib/bridge';
 
 const popupPath = ['popup.html', 'extension/popup.html']
   .map((p) => resolve(process.cwd(), p))
@@ -458,7 +459,9 @@ describe('弹窗：重新检测竞态', () => {
     expect(recheck.disabled).toBe(true);
 
     await vi.waitFor(() => expect(recheck.disabled).toBe(false), { timeout: 4000 });
-    expect(control.healthCalls).toBe(1);
+    // 一轮探测 = 并行探活全部候选 + 选中端口的二次确认；若重复点击真的并发探测，
+    // 这里会是两轮（2 倍），因此断言恰好一轮仍能抓住竞态回归。
+    expect(control.healthCalls).toBe(BRIDGE_PORTS.length + 1);
     expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接');
   });
 });

@@ -38,6 +38,23 @@ export type BridgeErrorCode =
   | 'unavailable'
   | 'server_error';
 
+/** 单个候选端口的探活结论。 */
+export type BridgePortState =
+  | 'healthy'
+  | 'timeout'
+  | 'unreachable'
+  | 'bad_payload'
+  | 'http_error'
+  /** 首次探活成功、二次确认失败（实例恰好在退出 / 换线）。 */
+  | 'unstable';
+
+export interface BridgePortReport {
+  port: number;
+  state: BridgePortState;
+  /** `http_error` 时的 HTTP 状态码。 */
+  status?: number;
+}
+
 export interface BridgeFailure {
   ok: false;
   code: BridgeErrorCode;
@@ -45,6 +62,8 @@ export interface BridgeFailure {
   httpStatus?: number;
   /** 桥返回的 JSON `error` 字段（如 too_large） */
   bridgeError?: string;
+  /** `not_running` 时逐端口明细，便于区分「没开」与「开在别的线」。 */
+  ports?: BridgePortReport[];
 }
 
 export type BridgeResult<T> = ({ ok: true } & T) | BridgeFailure;
@@ -142,20 +161,89 @@ export interface BridgeProbe {
   health: BridgeHealth;
 }
 
-export async function probeBridge(ports: readonly number[] = BRIDGE_PORTS): Promise<BridgeResult<BridgeProbe>> {
-  for (const port of ports) {
-    try {
-      const res = await fetchWithTimeout(urlFor(port, '/v1/health'), { method: 'GET' }, PROBE_TIMEOUT_MS);
-      if (!res.ok) continue;
-      const data: unknown = await res.json().catch(() => null);
-      if (isHealth(data)) {
-        return { ok: true, port, health: data };
-      }
-    } catch {
-      // 端口无人监听或超时，继续探测下一个
-    }
+interface PortProbeOutcome {
+  state: BridgePortState;
+  health?: BridgeHealth;
+  status?: number;
+}
+
+/** 单次探活：只区分可达性、载荷是否为 Fullfold、以及 HTTP 失败。 */
+async function probePort(port: number): Promise<PortProbeOutcome> {
+  try {
+    const res = await fetchWithTimeout(urlFor(port, '/v1/health'), { method: 'GET' }, PROBE_TIMEOUT_MS);
+    if (!res.ok) return { state: 'http_error', status: res.status };
+    const data: unknown = await res.json().catch(() => null);
+    if (!isHealth(data)) return { state: 'bad_payload' };
+    return { state: 'healthy', health: data };
+  } catch (error) {
+    const name = (error as { name?: string } | null)?.name;
+    return { state: name === 'AbortError' ? 'timeout' : 'unreachable' };
   }
-  return bridgeFailure('not_running');
+}
+
+/** 二次确认：首次失败再补一次探活，挡住实例启动/退出瞬间的半可用应答。 */
+async function confirmPort(port: number): Promise<PortProbeOutcome> {
+  let outcome = await probePort(port);
+  if (outcome.state !== 'healthy') {
+    outcome = await probePort(port);
+  }
+  return outcome;
+}
+
+function describePortState(state: BridgePortState, status?: number): string {
+  switch (state) {
+    case 'healthy':
+      return '正常';
+    case 'timeout':
+      return '超时';
+    case 'unreachable':
+      return '无响应';
+    case 'bad_payload':
+      return '非 Fullfold 服务';
+    case 'http_error':
+      return `HTTP ${status ?? '错误'}`;
+    case 'unstable':
+      return '确认失败';
+  }
+}
+
+/**
+ * 多端口探测：先并行探活全部候选，再按固定优先级（入参顺序：正式版段在前、
+ * 段内升序）绑定第一个健康端口，并对其二次确认后才返回。
+ *
+ * 绝不按「谁先应答」选端口：多个 Fullfold 实例并行时，先应答的是哪条线并不
+ * 等价于应该连接的那条线。二次确认失败的候选（如实例恰好退出）自动回退到
+ * 下一个健康候选；全部失败返回带逐端口明细的 `not_running`。
+ */
+export async function probeBridge(ports: readonly number[] = BRIDGE_PORTS): Promise<BridgeResult<BridgeProbe>> {
+  const outcomes = await Promise.all(
+    ports.map(async (port) => ({ port, ...(await probePort(port)) })),
+  );
+
+  for (const candidate of outcomes) {
+    if (candidate.state !== 'healthy') continue;
+    const confirmed = await confirmPort(candidate.port);
+    if (confirmed.state === 'healthy' && confirmed.health) {
+      return { ok: true, port: candidate.port, health: confirmed.health };
+    }
+    // 二次确认失败：该端口在两次请求之间消失或异常，回退尝试下一候选。
+    candidate.state = 'unstable';
+    delete candidate.health;
+  }
+
+  const detail = outcomes
+    .map((outcome) => `${outcome.port} ${describePortState(outcome.state, outcome.status)}`)
+    .join('，');
+  return {
+    ok: false,
+    code: 'not_running',
+    message: detail
+      ? `${MESSAGES.not_running}（端口探测：${detail}）`
+      : MESSAGES.not_running,
+    ports: outcomes.map(({ port, state, status }) =>
+      status === undefined ? { port, state } : { port, state, status },
+    ),
+  };
 }
 
 export async function pairBridge(port: number, code: string): Promise<BridgeResult<{ token: string }>> {
