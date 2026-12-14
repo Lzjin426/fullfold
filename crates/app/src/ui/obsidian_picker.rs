@@ -8,14 +8,13 @@ use fullfold_core::external_source::ObsidianVault;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::AppView;
 use crate::bg::Job;
 use crate::palette::{RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG, alpha_mul};
 use crate::ui::metrics;
-use crate::ui::quiet_gallery_view::{quiet_repo_available, quiet_repo_id};
+use crate::ui::quiet_gallery_view::quiet_repo_id;
 use crate::ui::widgets::*;
 
 const PICKER_W: f32 = 520.0;
@@ -161,10 +160,10 @@ impl AppView {
                     ),
             );
         } else {
-            for (_ix, vault) in vaults.iter().enumerate() {
+            for (ix, vault) in vaults.iter().enumerate() {
                 let name = vault.name.clone();
                 let root = vault.root.display().to_string();
-                let available = vault.root.is_dir() && quiet_repo_available(&root);
+                // 自动发现阶段已过滤掉不存在的目录；render 每帧不再同步 is_dir()/读 app.json。
                 let imported = self.obsidian_vault_imported(vault);
                 let attachment = if vault.attachment_missing {
                     vault
@@ -177,7 +176,8 @@ impl AppView {
                 } else {
                     "未配置附件目录 · 扫描整个库".to_string()
                 };
-                let key = format!("obp:vault:{name}");
+                // 同名库（不同路径）必须各自有独立元素 ID，避免 hover/点击串行。
+                let key = format!("obp:vault:{ix}");
                 let hover = self.hover_value(&key);
                 let mut row = h_flex()
                     .id(key.clone())
@@ -187,7 +187,6 @@ impl AppView {
                     .rounded(px(RADIUS_CARD))
                     .bg(alpha_mul(p.hover, hover))
                     .items_center()
-                    .when(!available, |d| d.opacity(0.55))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -224,14 +223,6 @@ impl AppView {
                                             .text_color(p.text)
                                             .child(name.clone()),
                                     )
-                                    .when(!available, |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(metrics::TEXT_BADGE))
-                                                .text_color(p.danger)
-                                                .child("目录不可用"),
-                                        )
-                                    }),
                             )
                             .child(
                                 div()
@@ -259,22 +250,20 @@ impl AppView {
                             .text_color(p.accent)
                             .child("已在侧栏")
                     }));
-                if available {
-                    row = row
-                        .cursor_pointer()
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener({
-                            let vault = vault.clone();
-                            move |this, _: &ClickEvent, window, cx| {
-                                this.import_obsidian_vault(vault.clone(), window, cx);
-                            }
-                        }));
-                }
+                row = row
+                    .cursor_pointer()
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(&key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener({
+                        let vault = vault.clone();
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.import_obsidian_vault(vault.clone(), window, cx);
+                        }
+                    }));
                 #[cfg(feature = "devtools")]
-                if _ix == 0 {
+                if ix == 0 {
                     row = row.child(crate::devtools::rect_probe(
                         self.devtools_hub.rects.obsidian_picker_first.clone(),
                     ));

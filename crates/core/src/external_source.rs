@@ -71,6 +71,10 @@ pub fn attachment_target(raw: Option<&str>) -> AttachmentTarget {
     if trimmed.is_empty() || trimmed == "." || trimmed == "./" || trimmed == "/" {
         return AttachmentTarget::VaultRoot;
     }
+    // UNC 共享（`\\server\share` 形式）：绝不对网络共享做相对收窄，直接回退整库。
+    if trimmed.starts_with("//") {
+        return AttachmentTarget::VaultRoot;
+    }
     // 相对笔记的写法（Obsidian 允许 `./` 前缀表示「当前笔记所在目录」）。
     if trimmed.starts_with("./") || trimmed.starts_with("../") {
         return AttachmentTarget::VaultRoot;
@@ -108,13 +112,23 @@ pub fn attachment_folder_from_app_json(text: &str) -> Option<String> {
 }
 
 /// 库内明确子目录存在时返回其绝对路径；其余情况返回 `None`（调用方回退库根）。
+///
+/// 安全边界：同时 canonicalize 库根与候选目录，要求真实路径仍在库根内；
+/// 这样 `assets -> ../../outside` 之类符号链接/junction 不会被当作可扫描子目录，
+/// 避免只读扫描意外越界到库外。
 #[cfg(not(target_family = "wasm"))]
 pub fn resolve_attachment_root(vault_root: &Path, raw: Option<&str>) -> Option<PathBuf> {
+    use crate::quiet_gallery::strip_verbatim_path;
     let AttachmentTarget::Subdir(rel) = attachment_target(raw) else {
         return None;
     };
-    let dir = vault_root.join(rel);
-    dir.is_dir().then_some(dir)
+    let canonical_root = strip_verbatim_path(&std::fs::canonicalize(vault_root).ok()?);
+    let candidate = vault_root.join(rel);
+    let canonical_dir = strip_verbatim_path(&std::fs::canonicalize(&candidate).ok()?);
+    if !canonical_dir.is_dir() || !canonical_dir.starts_with(&canonical_root) {
+        return None;
+    }
+    Some(candidate)
 }
 
 /// 由库根构造挂载信息（读一次 `.obsidian/app.json`；读不到就整库扫描）。
@@ -310,6 +324,12 @@ pub fn discover_vaults() -> Vec<ObsidianVault> {
     Vec::new()
 }
 
+/// 扫描深度与条目安全上限：超大目录/深目录不把 UI 卡死，仍未入册的图片留在下次。
+#[cfg(not(target_family = "wasm"))]
+const MAX_SCAN_DEPTH: usize = 32;
+#[cfg(not(target_family = "wasm"))]
+const MAX_SCAN_ENTRIES: usize = 200_000;
+
 /// 扫描层级：跳过隐藏目录、系统目录与常见生成目录（根目录本身不跳过）。
 #[cfg(not(target_family = "wasm"))]
 fn keep_entry(entry: &walkdir::DirEntry) -> bool {
@@ -376,11 +396,15 @@ pub fn scan_images_with_progress(
     let mut seen = 0usize;
     for entry in walkdir::WalkDir::new(&root)
         .follow_links(false)
+        .max_depth(MAX_SCAN_DEPTH)
         .into_iter()
         .filter_entry(keep_entry)
         .flatten()
     {
         seen += 1;
+        if seen > MAX_SCAN_ENTRIES {
+            break;
+        }
         if seen % 256 == 0 && !report(&walking(images.len())) {
             return Err(CoreError::Canceled);
         }
@@ -388,6 +412,14 @@ pub fn scan_images_with_progress(
             continue;
         }
         let path = entry.path();
+        // macOS AppleDouble（`._photo.png`）与其它隐藏文件一律不入册。
+        if path
+            .file_name()
+            .map(|name| name.to_string_lossy().starts_with('.'))
+            .unwrap_or(false)
+        {
+            continue;
+        }
         let ext = path
             .extension()
             .and_then(|value| value.to_str())
@@ -505,9 +537,10 @@ mod tests {
             attachment_target(Some("assets\\photos\\")),
             Subdir(PathBuf::from("assets").join("photos"))
         );
-        // 逃逸与盘符写法不允许收窄扫描根。
+        // 逃逸、盘符与 UNC 共享都不允许收窄扫描根。
         assert_eq!(attachment_target(Some("a/../../outside")), VaultRoot);
         assert_eq!(attachment_target(Some("C:\\photos")), VaultRoot);
+        assert_eq!(attachment_target(Some("\\\\server\\share\\photos")), VaultRoot);
     }
 
     #[test]
@@ -558,6 +591,21 @@ mod tests {
         assert!(!per_note.attachment_missing);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn attachment_dir_symlink_outside_vault_is_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Vault");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join("assets")).unwrap();
+
+        assert_eq!(resolve_attachment_root(&root, Some("assets")), None);
+    }
+
     #[test]
     fn discovery_reads_config_and_skips_missing_vaults() {
         let dir = tempfile::tempdir().unwrap();
@@ -595,6 +643,8 @@ mod tests {
             ".hidden/three.png",
             "node_modules/four.png",
             "keep/notes.txt",
+            "keep/._one.png",
+            "keep/.hidden.png",
         ] {
             let path = root.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -606,6 +656,26 @@ mod tests {
         assert!(gallery.groups.is_empty());
         assert_eq!(gallery.uncategorized[0].rel, "keep/one.png");
         assert!(gallery.uncategorized[0].width > 0);
+    }
+
+    #[test]
+    fn folder_scan_stops_at_depth_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("pics");
+        let png = tiny_png();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("shallow.png"), &png).unwrap();
+
+        let mut deep = root.clone();
+        for level in 0..(MAX_SCAN_DEPTH + 4) {
+            deep.push(format!("d{level}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("too-deep.png"), &png).unwrap();
+
+        let gallery = scan_images_with_progress(&root, |_| true).unwrap();
+        assert_eq!(gallery.total_images, 1);
+        assert_eq!(gallery.uncategorized[0].rel, "shallow.png");
     }
 
     #[test]

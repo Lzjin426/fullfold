@@ -173,11 +173,6 @@ impl AppView {
         cx.notify();
     }
 
-    /// 无点击坐标时的兜底入口。
-    pub fn open_external_add_menu(&mut self, cx: &mut Context<Self>) {
-        self.open_external_add_menu_at(None, cx);
-    }
-
     /// 「本机文件夹」：系统目录对话框 → 挂载为只读外部仓库。
     pub fn pick_local_folder_and_mount(&mut self, cx: &mut Context<Self>) {
         self.close_popup();

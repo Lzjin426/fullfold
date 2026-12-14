@@ -78,6 +78,19 @@ pub(super) fn apply_command(
                 cx.notify();
                 acted = true;
             }
+            // 视觉巡检：打开/关闭「接入 Obsidian 仓库」弹窗（自动发现走后台）。
+            "obsidian_picker" => {
+                if matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "open" | "1" | "true" | "show"
+                ) {
+                    app.open_obsidian_picker(cx);
+                } else {
+                    app.close_obsidian_picker();
+                }
+                cx.notify();
+                acted = true;
+            }
             // 视觉巡检：切空间（`space=gallery|clips`），与侧栏分段同一路径。
             "space" => {
                 let next = match value.to_ascii_lowercase().as_str() {
