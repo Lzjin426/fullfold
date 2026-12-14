@@ -63,6 +63,8 @@ pub(crate) struct RectSlots {
     pub sidebar_tag_first: RectSlot,
     /// 条件条上唯一的「清除筛选」。
     pub chip_clear_all: RectSlot,
+    /// 顶栏全局搜索入口；悬停气泡层级截图与真机悬停证据用。
+    pub toolbar_search: RectSlot,
     /// 侧栏左上角图库名称文字节点；长库名应在此节点内省略截断。
     pub sidebar_title: RectSlot,
     /// 侧栏左上角 `+` 导入按钮；与标题之间必须保持间距、绝不重叠。

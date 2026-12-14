@@ -371,6 +371,9 @@ pub(crate) fn pill_group(p: &Palette) -> Div {
 
 /// 纯图标按钮的向下悬停提示气泡（图标按钮自身必须 `relative`）。
 /// 只做「是什么 + 快捷键」，不承载动作；`shortcut` 为平台化组合键文案。
+///
+/// 气泡从按钮内部向下伸出顶栏带（顶栏 52px 高，气泡从 44px 起），会落进顶栏下方
+/// 横幅区域，因此调用方必须保证顶栏晚于横幅绘制（中栏见 `content_layer_order`）。
 pub(crate) fn icon_hover_tip(p: &Palette, label: &str, shortcut: Option<&str>) -> Div {
     icon_hover_tip_aligned(p, label, shortcut, false)
 }

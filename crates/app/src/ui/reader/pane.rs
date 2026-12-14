@@ -598,6 +598,8 @@ impl AppView {
         if let Some((text, offset, left_side)) = hover_tip {
             // 快照 / 视频模式气泡收在顶栏带内：原生 WebView 从 52px 起盖住正文区，
             // 向下伸出的气泡会被遮住，上移到顶栏带里仍然可见。
+            // 层级：气泡晚于正文（含顶部 Quiet 提示条）与查找条挂载，向下伸出时
+            // 不会被它们压住；新增顶栏下方的内容块必须挂在气泡之前。
             let tip_top = if snapshot_mode || video_mode { 12.0 } else { 54.0 };
             let est_w = reader_hover_tip_est_width(&text);
             let mut bubble = div()

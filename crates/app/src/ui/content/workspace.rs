@@ -416,37 +416,30 @@ impl AppView {
             body = body.child(self.render_empty_state(cx));
         }
 
-        area = area.child(body).child(toolbar);
-
-        // 顶部上下文横幅（回收站常驻操作栏 或 已选筛选条件条）
-        if let Some(banner) = self.render_top_banner(cx) {
-            area = area.child(banner);
-        }
-
-        // 顶部导入进度细线
-        if let Some(im) = &self.interaction.import {
+        // 中栏叠加层按 `content_layer_order` 的绘制顺序拼装：顶栏必须晚于回收站
+        // 横幅 / 已选条件条绘制，长在按钮内部、向下伸出顶栏带的悬停气泡才不会被
+        // 下方横幅压住下半截。
+        let mut body = Some(body);
+        let mut top_banner = self.render_top_banner(cx);
+        let mut toolbar = Some(toolbar);
+        let mut import_line = self.interaction.import.as_ref().map(|im| {
             let frac = im.progress.clamp(0.0, 1.0);
             let width = (self.collection.content_w.max(60.0)) * frac;
-            area = area.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(2.5))
-                    .bg(p.subtle)
-                    .child(div().h_full().bg(p.accent).w(px(width))),
-            );
-        }
-
-        if !is_clips {
-            area = area.child(self.render_view_dock(cx));
-        }
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(2.5))
+                .bg(p.subtle)
+                .child(div().h_full().bg(p.accent).w(px(width)))
+        });
+        let mut view_dock = (!is_clips).then(|| self.render_view_dock(cx));
 
         // 搜索输入栏：
         // - 剪藏窄栏模式：整齐停靠在顶栏下方，单层无套娃，绝不挡顶栏按钮；
         // - 图库宽画廊模式：顶部居中悬浮轻胶囊，边看结果边直接点图。
-        if self.navigation.search_open {
+        let mut search_bar = if self.navigation.search_open {
             let close_hover = self.hover_value("search:close");
             let has_text = !self.navigation.search_text.trim().is_empty();
             let search_inner = h_flex()
@@ -479,52 +472,61 @@ impl AppView {
                     }
                 }));
 
-            if is_clips {
-                area = area.child(
-                    h_flex()
-                        .absolute()
-                        .top(px(52.))
-                        .left(px(CLIP_PAD_X))
-                        .right(px(CLIP_PAD_X))
-                        .h(px(34.))
-                        .px(px(10.))
-                        .gap(px(6.))
-                        .rounded(px(9.))
-                        .bg(p.raised)
-                        .border_1()
-                        .border_color(p.accent)
-                        .items_center()
-                        .shadow(pill_shadow(p.is_dark))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(icon_el(IconName::Search, 14., p.accent))
-                        .child(search_inner)
-                        .child(close_btn),
-                );
+            Some(if is_clips {
+                h_flex()
+                    .absolute()
+                    .top(px(52.))
+                    .left(px(CLIP_PAD_X))
+                    .right(px(CLIP_PAD_X))
+                    .h(px(34.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .rounded(px(9.))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.accent)
+                    .items_center()
+                    .shadow(pill_shadow(p.is_dark))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(icon_el(IconName::Search, 14., p.accent))
+                    .child(search_inner)
+                    .child(close_btn)
             } else {
                 let search_w = 420.0f32.min((self.collection.content_w - 32.0).max(240.0));
                 let search_left = ((self.collection.content_w - search_w) * 0.5).max(16.0);
-                area = area.child(
-                    h_flex()
-                        .absolute()
-                        .top(px(10.))
-                        .left(px(search_left))
-                        .w(px(search_w))
-                        .h(px(36.))
-                        .px(px(12.))
-                        .gap(px(8.))
-                        .rounded(px(18.))
-                        .bg(p.raised)
-                        .border_1()
-                        .border_color(p.accent)
-                        .items_center()
-                        .shadow(popup_shadow(p.is_dark))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(icon_el(IconName::Search, 15., p.accent))
-                        .child(search_inner)
-                        .child(close_btn),
-                );
+                h_flex()
+                    .absolute()
+                    .top(px(10.))
+                    .left(px(search_left))
+                    .w(px(search_w))
+                    .h(px(36.))
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .rounded(px(18.))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.accent)
+                    .items_center()
+                    .shadow(popup_shadow(p.is_dark))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(icon_el(IconName::Search, 15., p.accent))
+                    .child(search_inner)
+                    .child(close_btn)
+            })
+        } else {
+            None
+        };
+
+        for layer in content_layer_order(is_clips, self.navigation.search_open) {
+            match layer {
+                ContentLayer::Body => area = area.children(body.take()),
+                ContentLayer::TopBanner => area = area.children(top_banner.take()),
+                ContentLayer::SearchBar => area = area.children(search_bar.take()),
+                ContentLayer::Toolbar => area = area.children(toolbar.take()),
+                ContentLayer::ImportProgress => area = area.children(import_line.take()),
+                ContentLayer::ViewDock => area = area.children(view_dock.take()),
             }
         }
 

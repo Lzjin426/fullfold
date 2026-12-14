@@ -148,6 +148,12 @@ impl AppView {
                 .text_color(p.text_tertiary)
                 .child(combo.clone()),
         );
+        #[cfg(feature = "devtools")]
+        {
+            btn = btn.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.toolbar_search.clone(),
+            ));
+        }
         btn.on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("tb:global-search", if *h { 1. } else { 0. });
             cx.notify();

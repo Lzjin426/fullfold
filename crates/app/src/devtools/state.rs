@@ -399,6 +399,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "sidebar_folder_first": rect_json(&rects.sidebar_folder_first),
             "sidebar_tag_first": rect_json(&rects.sidebar_tag_first),
             "chip_clear_all": rect_json(&rects.chip_clear_all),
+            "toolbar_search": rect_json(&rects.toolbar_search),
             "sidebar_title": rect_json(&rects.sidebar_title),
             "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),
             "reader_header": rect_json(&rects.reader_header),

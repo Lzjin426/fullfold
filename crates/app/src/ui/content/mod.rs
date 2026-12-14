@@ -208,6 +208,43 @@ mod rows;
 mod tiles;
 mod popup;
 
+/// 中栏内容区的叠加层。GPUI 按子元素顺序绘制，靠后者盖住靠前者。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContentLayer {
+    /// 滚动网格 / 空态 / 骨架。
+    Body,
+    /// 顶部动态横幅：回收站常驻操作栏与已选筛选条件条。
+    TopBanner,
+    /// 搜索输入条：剪藏停靠在顶栏下缘，图库悬浮在顶栏带中央。
+    SearchBar,
+    /// 顶栏轻胶囊，连同按钮内部向下伸出顶栏带的悬停提示气泡。
+    Toolbar,
+    /// 顶部导入进度细线。
+    ImportProgress,
+    /// 底部视图浮岛。
+    ViewDock,
+}
+
+/// 内容区叠加层的唯一绘制顺序（数组靠后者绘在更上层），`render_content` 按此拼装。
+///
+/// 顶栏按钮的悬停气泡长在按钮内部：顶栏 52px 高，气泡从 44px 起向下伸出，
+/// 正好落进 52px 起的回收站横幅 / 已选条件条区域。顶栏必须晚于横幅绘制，
+/// 气泡才不会被压住下半截。剪藏搜索条同样停在顶栏下缘（52px 起）、与气泡同位，
+/// 所以排在顶栏之前；图库的悬浮搜索胶囊盖在顶栏带中央，必须排在顶栏之后。
+pub(crate) fn content_layer_order(is_clips: bool, search_open: bool) -> Vec<ContentLayer> {
+    let mut order = vec![ContentLayer::Body, ContentLayer::TopBanner];
+    if search_open && is_clips {
+        order.push(ContentLayer::SearchBar);
+    }
+    order.push(ContentLayer::Toolbar);
+    if search_open && !is_clips {
+        order.push(ContentLayer::SearchBar);
+    }
+    order.push(ContentLayer::ImportProgress);
+    order.push(ContentLayer::ViewDock);
+    order
+}
+
 
 fn fmt_relative_date(ms: i64) -> String {
     use chrono::{Local, TimeZone};
@@ -230,6 +267,54 @@ fn fmt_relative_date(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn toolbar_layer_keeps_hover_tips_above_top_banner() {
+        for is_clips in [false, true] {
+            for search_open in [false, true] {
+                let order = content_layer_order(is_clips, search_open);
+                let rank = |layer: ContentLayer| {
+                    order
+                        .iter()
+                        .position(|it| *it == layer)
+                        .unwrap_or_else(|| panic!("缺少 {layer:?} 层（{order:?}）"))
+                };
+                // 正文在最底；顶栏气泡必须完整浮在条件条 / 回收站横幅之上。
+                assert!(rank(ContentLayer::Body) < rank(ContentLayer::TopBanner));
+                assert!(
+                    rank(ContentLayer::TopBanner) < rank(ContentLayer::Toolbar),
+                    "顶栏晚于顶部横幅绘制，悬停气泡才不会被压住（{order:?}）"
+                );
+                assert_eq!(
+                    order.iter().filter(|it| **it == ContentLayer::Toolbar).count(),
+                    1,
+                    "顶栏只能有一层"
+                );
+                assert_eq!(
+                    order
+                        .iter()
+                        .filter(|it| **it == ContentLayer::SearchBar)
+                        .count(),
+                    usize::from(search_open),
+                    "搜索条只在展开时占一层"
+                );
+                if search_open {
+                    let search = rank(ContentLayer::SearchBar);
+                    if is_clips {
+                        assert!(
+                            search < rank(ContentLayer::Toolbar),
+                            "停靠在顶栏下缘的剪藏搜索条不能压住向下伸出的气泡（{order:?}）"
+                        );
+                    } else {
+                        assert!(
+                            search > rank(ContentLayer::Toolbar),
+                            "图库悬浮搜索胶囊要盖在顶栏带之上（{order:?}）"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[::core::prelude::v1::test]
     fn popup_color_grid_is_six_by_two() {
