@@ -630,6 +630,19 @@ impl ThumbCache {
     pub(crate) fn failed(&self, id: &str, px: u32) -> bool {
         self.failed.contains(&(id.to_string(), px))
     }
+
+    /// 条目封面变了（如视频下载后补抽首帧）：清掉该条目所有尺寸的缓存与负缓存，
+    /// 下一帧按新封面重新取缩略图。
+    pub(crate) fn evict_item(&mut self, id: &str) {
+        self.entries.retain(|(entry_id, _), _| entry_id != id);
+        for order in self.order.values_mut() {
+            while let Some(pos) = order.iter().position(|entry_id| entry_id == id) {
+                order.remove(pos);
+            }
+        }
+        self.pending.retain(|(entry_id, _)| entry_id != id);
+        self.failed.retain(|(entry_id, _)| entry_id != id);
+    }
 }
 
 // ---------- 应用主状态 ----------
@@ -666,4 +679,38 @@ pub(crate) struct VideoEngineInstallUi {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
     /// 用户已点取消，等待后台确认。
     pub cancelling: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ThumbCache;
+    use std::path::PathBuf;
+
+    #[test]
+    fn evict_item_clears_all_sizes_entries_failed_and_pending() {
+        let mut cache = ThumbCache::default();
+        cache.insert("cap_a".to_string(), 256, PathBuf::from("/tmp/a256.jpg"));
+        cache.insert("cap_a".to_string(), 512, PathBuf::from("/tmp/a512.jpg"));
+        cache.mark_failed("cap_a", 1024);
+        cache.pending.insert(("cap_a".to_string(), 128));
+        cache.insert("cap_b".to_string(), 512, PathBuf::from("/tmp/b512.jpg"));
+        cache.mark_failed("cap_b", 256);
+
+        // 下载补出首帧封面后：动态改写的条目缓存必须整体驱逐。
+        cache.evict_item("cap_a");
+
+        assert!(cache.peek("cap_a", 256).is_none(), "旧缩略图必须清掉");
+        assert!(cache.peek("cap_a", 512).is_none());
+        assert!(!cache.failed("cap_a", 1024), "负缓存必须驱逐");
+        assert!(!cache.failed("cap_a", 256));
+        assert!(!cache.pending.contains(&("cap_a".to_string(), 128)));
+        assert!(
+            cache.order.values().all(|order| !order.contains(&"cap_a".to_string())),
+            "LRU 顺序表不得残留被驱逐条目"
+        );
+
+        // 其它条目不受影响。
+        assert_eq!(cache.peek("cap_b", 512), Some(PathBuf::from("/tmp/b512.jpg")));
+        assert!(cache.failed("cap_b", 256));
+    }
 }

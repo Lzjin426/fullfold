@@ -136,6 +136,12 @@ pub(crate) fn download_media_with(
 /// 直链单文件媒体的扩展名（不含 m3u8：播放列表必须交给 yt-dlp 逐段合流）。
 const DIRECT_MEDIA_EXTS: [&str; 4] = [".mp4", ".webm", ".mov", ".mkv"];
 
+/// 直链下载体积上限：超过 1 GiB 视为异常（误抓网盘 / 直播源），立即中止。
+pub(crate) const MAX_DIRECT_VIDEO_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// 手动跟随重定向的最大跳数（逐跳核对 Cookie 归属，杜绝跨站泄露）。
+const MAX_REDIRECT_HOPS: usize = 5;
+
 /// 直链媒体判定：路径（忽略查询串与大小写）以单文件视频扩展名结尾。
 /// 通用网页里抓到的 `<video src>` / `og:video` 命中后走直连下载，免 yt-dlp 解析。
 pub(crate) fn is_direct_media_url(url: &str) -> bool {
@@ -154,7 +160,7 @@ pub(crate) fn is_direct_media_url(url: &str) -> bool {
 pub(crate) fn download_media_direct(
     tools: &VideoToolset,
     url: &str,
-    referer: Option<&str>,
+    page_url: Option<&str>,
     workdir: &Path,
     cookie_header: Option<&str>,
     cancel: &AtomicBool,
@@ -163,7 +169,7 @@ pub(crate) fn download_media_direct(
     download_media_direct_with(
         tools,
         url,
-        referer,
+        page_url,
         workdir,
         cookie_header,
         cancel,
@@ -177,7 +183,7 @@ pub(crate) fn download_media_direct(
 pub(crate) fn download_media_direct_with(
     tools: &VideoToolset,
     url: &str,
-    referer: Option<&str>,
+    page_url: Option<&str>,
     workdir: &Path,
     cookie_header: Option<&str>,
     cancel: &AtomicBool,
@@ -192,7 +198,7 @@ pub(crate) fn download_media_direct_with(
     }
     on_progress(VideoDownloadEvent::Phase(VideoPhase::Downloading));
     let raw = run_with_retry(retry, cancel, sleeper, on_progress, |progress| {
-        fetch_direct_to_part(&workdir.join("direct.raw"), url, referer, cookie_header, cancel, progress)
+        fetch_direct_to_part(&workdir.join("direct.raw"), url, page_url, cookie_header, cancel, progress)
     })?;
     if cancel.load(Ordering::Relaxed) {
         return Err(VideoError::Cancelled);
@@ -203,43 +209,74 @@ pub(crate) fn download_media_direct_with(
 }
 
 /// 流式 GET 落到 `.part`（断点续传），每次读块回报真实字节进度。
+///
+/// 安全约束：手动逐跳跟随重定向（每跳重新核对 Cookie 归属，跨域即剥离）；
+/// 响应体积超过 [`MAX_DIRECT_VIDEO_BYTES`]、或首批字节是错误页 / 非视频容器时
+/// 立即中止并清理残片，绝不把网页或超限文件当视频落盘。
 fn fetch_direct_to_part(
     part: &Path,
     url: &str,
-    referer: Option<&str>,
+    page_url: Option<&str>,
     cookie_header: Option<&str>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(VideoDownloadEvent),
 ) -> Result<PathBuf, VideoError> {
     let start = std::fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
-    // 经统一网络出口：系统/手动代理生效，连接与读取超时兜底防假死。
-    let mut request = crate::net::agent()
-        .get(url)
-        .set("User-Agent", crate::capture::BROWSER_UA)
-        .set(
-            "Accept",
-            "video/mp4,video/webm,video/quicktime,video/*;q=0.9,*/*;q=0.8",
-        );
-    if let Some(referer) = referer.map(str::trim).filter(|value| !value.is_empty()) {
-        request = request.set("Referer", referer);
-    }
-    if let Some(cookie) = cookie_header.map(str::trim).filter(|value| !value.is_empty()) {
-        request = request.set("Cookie", cookie);
-    }
-    if start > 0 {
-        request = request.set("Range", &format!("bytes={start}-"));
-    }
-    let response = request.call().map_err(|error| match error {
+    let cookie = cookie_header.map(str::trim).filter(|value| !value.is_empty());
+    let referer = page_url.map(str::trim).filter(|value| !value.is_empty());
+    let cookie_error = |error: ureq::Error| match error {
         ureq::Error::Status(416, _) => {
             // 续传起点越界（本地残片比远端还大）：丢弃残片，让重试从头开始。
             let _ = std::fs::remove_file(part);
             VideoError::Network("续传位置无效，已重置".to_string())
         }
         ureq::Error::Status(status, _) => direct_status_error(status),
-        ureq::Error::Transport(error) => {
-            VideoError::Network(format!("请求失败：{error}"))
+        ureq::Error::Transport(error) => VideoError::Network(format!("请求失败：{error}")),
+    };
+
+    // 逐跳跟随重定向：Cookie 只在「目标主机与来源页同主域」时携带。
+    let mut request_url = url.to_string();
+    let mut response = None;
+    for hop in 0..=MAX_REDIRECT_HOPS {
+        // 经统一网络出口：系统/手动代理生效，连接与读取超时兜底防假死。
+        let mut request = crate::net::agent_with_redirects(0)
+            .get(&request_url)
+            .set("User-Agent", crate::capture::BROWSER_UA)
+            .set(
+                "Accept",
+                "video/mp4,video/webm,video/quicktime,video/*;q=0.9,*/*;q=0.8",
+            );
+        if let Some(referer) = referer {
+            request = request.set("Referer", referer);
         }
-    })?;
+        if let Some(cookie) = cookie
+            && cookie_allowed_for_url(&request_url, page_url)
+        {
+            request = request.set("Cookie", cookie);
+        }
+        if start > 0 {
+            request = request.set("Range", &format!("bytes={start}-"));
+        }
+        let resp = request.call().map_err(cookie_error)?;
+        if (300..400).contains(&resp.status()) {
+            let Some(location) = resp.header("Location") else {
+                return Err(VideoError::Network(format!(
+                    "重定向缺少目标地址（HTTP {}）",
+                    resp.status()
+                )));
+            };
+            request_url = resolve_redirect(&request_url, location)?;
+            if hop == MAX_REDIRECT_HOPS {
+                return Err(VideoError::Network("重定向次数过多".to_string()));
+            }
+            continue;
+        }
+        response = Some(resp);
+        break;
+    }
+    let Some(response) = response else {
+        return Err(VideoError::Network("重定向次数过多".to_string()));
+    };
     let status = response.status();
     if !(status == 200 || (status == 206 && start > 0)) {
         return Err(direct_status_error(status));
@@ -248,15 +285,25 @@ fn fetch_direct_to_part(
         .header("Content-Type")
         .unwrap_or("")
         .to_ascii_lowercase();
-    if content_type.starts_with("text/html") || content_type.starts_with("application/json") {
-        return Err(VideoError::Other(
-            "直链返回的是网页而不是视频文件，可能链接已失效；到浏览器里重新「剪藏网页」后再试。"
-                .to_string(),
-        ));
+    if is_error_page_content_type(&content_type) {
+        let _ = std::fs::remove_file(part);
+        return Err(error_page_error());
     }
     let content_length = response
         .header("Content-Length")
         .and_then(|value| value.parse::<u64>().ok());
+    // 体积上限：先按响应头拦截，读取途中再按累计字节兜底（防谎报长度）。
+    if let Some(length) = content_length {
+        let projected = if status == 206 {
+            start.saturating_add(length)
+        } else {
+            length
+        };
+        if projected > MAX_DIRECT_VIDEO_BYTES {
+            let _ = std::fs::remove_file(part);
+            return Err(too_large_error());
+        }
+    }
     let (mut file, mut downloaded, total) = if status == 206 {
         let file = std::fs::OpenOptions::new()
             .append(true)
@@ -272,6 +319,9 @@ fn fetch_direct_to_part(
     on_progress(VideoDownloadEvent::Progress { downloaded, total });
     let mut reader = response.into_reader();
     let mut buf = vec![0u8; 64 * 1024];
+    // 首批字节先攒够再校验（慢网小包不能拿半截去猜容器）；续传残片上一轮已校验。
+    let mut prelude: Vec<u8> = Vec::new();
+    let mut validated = downloaded > 0;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(VideoError::Cancelled);
@@ -282,15 +332,37 @@ fn fetch_direct_to_part(
         if read == 0 {
             break;
         }
-        file.write_all(&buf[..read])
-            .map_err(|error| VideoError::Other(format!("写入临时文件失败：{error}")))?;
-        downloaded += read as u64;
+        if !validated {
+            prelude.extend_from_slice(&buf[..read]);
+            let expected_total = total.unwrap_or(u64::MAX);
+            if prelude.len() < 12 && downloaded.saturating_add(prelude.len() as u64) < expected_total {
+                continue;
+            }
+            validate_direct_prelude(part, &prelude)?;
+            file.write_all(&prelude)
+                .map_err(|error| VideoError::Other(format!("写入临时文件失败：{error}")))?;
+            downloaded = downloaded.saturating_add(prelude.len() as u64);
+            validated = true;
+        } else {
+            file.write_all(&buf[..read])
+                .map_err(|error| VideoError::Other(format!("写入临时文件失败：{error}")))?;
+            downloaded = downloaded.saturating_add(read as u64);
+        }
+        if downloaded > MAX_DIRECT_VIDEO_BYTES {
+            let _ = std::fs::remove_file(part);
+            return Err(too_large_error());
+        }
         on_progress(VideoDownloadEvent::Progress { downloaded, total });
     }
     file.flush().ok();
-    if downloaded == 0 {
-        let _ = std::fs::remove_file(part);
-        return Err(VideoError::Other("下载到的视频文件为空".to_string()));
+    if !validated {
+        if prelude.is_empty() {
+            let _ = std::fs::remove_file(part);
+            return Err(VideoError::Other("下载到的视频文件为空".to_string()));
+        }
+        validate_direct_prelude(part, &prelude)?;
+        file.write_all(&prelude)
+            .map_err(|error| VideoError::Other(format!("写入临时文件失败：{error}")))?;
     }
     if let Some(expected) = total
         && downloaded < expected
@@ -300,6 +372,107 @@ fn fetch_direct_to_part(
         )));
     }
     Ok(part.to_path_buf())
+}
+
+/// 错误页 / 文本响应常见的 Content-Type；命中即判定不是视频文件。
+fn is_error_page_content_type(content_type: &str) -> bool {
+    const MARKERS: [&str; 6] = [
+        "text/html",
+        "text/plain",
+        "application/json",
+        "application/xml",
+        "text/xml",
+        "application/xhtml+xml",
+    ];
+    MARKERS.iter().any(|marker| content_type.starts_with(marker))
+}
+
+fn error_page_error() -> VideoError {
+    VideoError::Other(
+        "直链返回的是网页或文本而不是视频文件，可能链接已失效；到浏览器里重新「剪藏网页」后再试。"
+            .to_string(),
+    )
+}
+
+fn too_large_error() -> VideoError {
+    VideoError::Other(
+        "直链视频超过 1 GiB 上限，已停止下载；请改用其它来源，或先把文件下载到本地再导入。"
+            .to_string(),
+    )
+}
+
+fn non_video_error() -> VideoError {
+    VideoError::Other(
+        "直链内容不是可识别的视频文件（容器格式不受支持或响应异常），已停止下载。".to_string(),
+    )
+}
+
+/// 首批字节校验：先拒绝明显是错误页的文本前缀，再要求常见容器魔数。
+fn validate_direct_prelude(part: &Path, prelude: &[u8]) -> Result<(), VideoError> {
+    if has_text_prefix(prelude) {
+        let _ = std::fs::remove_file(part);
+        return Err(error_page_error());
+    }
+    if !has_media_magic(prelude) {
+        let _ = std::fs::remove_file(part);
+        return Err(non_video_error());
+    }
+    Ok(())
+}
+
+/// 错误页文本前缀（忽略前导空白与大小写）：HTML / XML / JSON。
+fn has_text_prefix(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(64)];
+    let text = String::from_utf8_lossy(head);
+    let trimmed = text.trim_start().to_ascii_lowercase();
+    trimmed.starts_with("<!doctype")
+        || trimmed.starts_with("<html")
+        || trimmed.starts_with("<?xml")
+        || trimmed.starts_with('{')
+}
+
+/// 常见视频容器魔数：MP4/MOV 顶层 box 类型、EBML（WebM/MKV）、FLV、RIFF（AVI）、MPEG-TS。
+fn has_media_magic(bytes: &[u8]) -> bool {
+    if bytes.len() >= 8 && matches!(&bytes[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free") {
+        return true;
+    }
+    bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        || bytes.starts_with(b"FLV")
+        || bytes.starts_with(b"RIFF")
+        || bytes.first().is_some_and(|byte| *byte == 0x47)
+}
+
+/// Cookie 同站保护：目标主机与来源页主机相等、或是来源页主机的子域时才允许携带。
+fn cookie_allowed_for_url(url: &str, page_url: Option<&str>) -> bool {
+    let target_host = match url_host(url) {
+        Some(host) => host,
+        None => return false,
+    };
+    let page_host = match page_url.and_then(url_host) {
+        Some(host) => host,
+        None => return false,
+    };
+    target_host == page_host || target_host.ends_with(&format!(".{page_host}"))
+}
+
+fn url_host(url: &str) -> Option<String> {
+    url::Url::parse(url.trim())
+        .ok()?
+        .host_str()
+        .map(|host| host.to_ascii_lowercase())
+}
+
+/// 重定向目标解析：支持相对地址，最终只允许 http(s)。
+fn resolve_redirect(base: &str, location: &str) -> Result<String, VideoError> {
+    let base = url::Url::parse(base)
+        .map_err(|_| VideoError::Network("重定向地址无效".to_string()))?;
+    let next = base
+        .join(location.trim())
+        .map_err(|_| VideoError::Network("重定向地址无效".to_string()))?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err(VideoError::Network("重定向到不支持的协议".to_string()));
+    }
+    Ok(next.to_string())
 }
 
 /// HTTP 状态码 → 用户可行动的错误分类：401/403 视为需要登录，404/410 视为失效。
@@ -894,18 +1067,25 @@ Input #0, matroska,webm, from 'x.webm':
 
     // ---- 退避重试（本地 mock 服务器） --------------------------------------
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     enum ScriptAction {
         Serve,
         Fail500,
         CloseMidway,
+        /// 302 重定向到给定地址（跨域 Cookie 保护的测试入口）。
+        Redirect(String),
+        /// 200 但带指定 Content-Type（错误页 / 文本响应测试入口）。
+        ServeTyped(&'static str),
+        /// 200 且 Content-Length 谎报超过 1 GiB（超限测试入口），不发送正文。
+        HugeLength,
     }
 
-    /// 极简 HTTP 服务：按脚本逐连接应答；Serve 支持 Range。
+    /// 极简 HTTP 服务：按脚本逐连接应答；Serve 支持 Range，并记录每个请求头。
     struct TestServer {
         addr: String,
         hits: Arc<AtomicUsize>,
         ranges: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        heads: Arc<std::sync::Mutex<Vec<String>>>,
         shutdown: Arc<AtomicUsize>,
         handle: Option<std::thread::JoinHandle<()>>,
     }
@@ -915,9 +1095,11 @@ Input #0, matroska,webm, from 'x.webm':
         let addr = format!("http://{}", listener.local_addr().unwrap());
         let hits = Arc::new(AtomicUsize::new(0));
         let ranges = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicUsize::new(0));
         let hits2 = hits.clone();
         let ranges2 = ranges.clone();
+        let heads2 = heads.clone();
         let shutdown2 = shutdown.clone();
         let handle = std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -935,8 +1117,36 @@ Input #0, matroska,webm, from 'x.webm':
                         .map(|value| value.trim().to_string())
                 });
                 ranges2.lock().unwrap().push(range.clone());
-                let action = script.get(index).copied().unwrap_or(ScriptAction::Serve);
+                heads2.lock().unwrap().push(head.clone());
+                let action = script.get(index).cloned().unwrap_or(ScriptAction::Serve);
                 match action {
+                    ScriptAction::Redirect(location) => {
+                        let _ = stream.write_all(
+                            format!(
+                                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        );
+                    }
+                    ScriptAction::ServeTyped(content_type) => {
+                        let _ = stream.write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        );
+                        let _ = stream.write_all(&body);
+                    }
+                    ScriptAction::HugeLength => {
+                        let _ = stream.write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                MAX_DIRECT_VIDEO_BYTES + 1
+                            )
+                            .as_bytes(),
+                        );
+                    }
                     ScriptAction::Fail500 => {
                         let _ = stream.write_all(
                             b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -989,6 +1199,7 @@ Input #0, matroska,webm, from 'x.webm':
             addr,
             hits,
             ranges,
+            heads,
             shutdown,
             handle: Some(handle),
         }
@@ -1184,9 +1395,16 @@ Input #0, matroska,webm, from 'x.webm':
         assert!(matches!(direct_status_error(500), VideoError::Network(_)));
     }
 
+    fn ebml_body(tail: usize) -> Vec<u8> {
+        // WebM/MKV 的 EBML 魔数 + 填充，用于通过首批字节校验。
+        let mut body = vec![0x1A, 0x45, 0xDF, 0xA3];
+        body.extend(std::iter::repeat_n(0x42u8, tail));
+        body
+    }
+
     #[test]
     fn direct_fetch_resumes_range_and_reports_real_bytes() {
-        let body = b"direct-media-bytes".repeat(500);
+        let body = ebml_body(8_000);
         let server = spawn_server(
             vec![ScriptAction::CloseMidway, ScriptAction::Serve],
             body.clone(),
@@ -1255,6 +1473,116 @@ Input #0, matroska,webm, from 'x.webm':
             std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0),
             0,
             "取消时不得把未完成数据当成最终产物"
+        );
+    }
+
+    #[test]
+    fn direct_fetch_rejects_html_and_json_error_pages_by_magic() {
+        for body in [
+            b"<!DOCTYPE html><html><body>login required</body></html>".to_vec(),
+            b"  <html><body>blocked</body></html>".to_vec(),
+            b"<?xml version=\"1.0\"?><error>gone</error>".to_vec(),
+            b"{\"error\": \"expired\"}".to_vec(),
+        ] {
+            let server = spawn_server(vec![ScriptAction::Serve], body);
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("direct.raw");
+            let cancel = AtomicBool::new(false);
+            let error = fetch_direct_to_part(&part, &server.addr, None, None, &cancel, &mut |_| {})
+                .expect_err("错误页必须被拦截");
+            assert!(
+                matches!(error, VideoError::Other(ref message) if message.contains("网页")),
+                "{error}"
+            );
+            assert!(!part.exists(), "错误页残片必须清理");
+        }
+    }
+
+    #[test]
+    fn direct_fetch_rejects_text_content_type_and_non_video_magic() {
+        // 文本 Content-Type：即使字节碰巧像视频也要拦。
+        let server = spawn_server(vec![ScriptAction::ServeTyped("text/plain")], ebml_body(256));
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("direct.raw");
+        let cancel = AtomicBool::new(false);
+        let error = fetch_direct_to_part(&part, &server.addr, None, None, &cancel, &mut |_| {})
+            .expect_err("text/plain 必须被拦截");
+        assert!(matches!(error, VideoError::Other(ref m) if m.contains("网页")), "{error}");
+        assert!(!part.exists());
+
+        // 普通文本前缀（非 HTML/XML/JSON）由容器魔数兜底拦截。
+        let server = spawn_server(vec![ScriptAction::Serve], b"not a video payload at all".to_vec());
+        let part2 = dir.path().join("direct2.raw");
+        let error = fetch_direct_to_part(&part2, &server.addr, None, None, &cancel, &mut |_| {})
+            .expect_err("非视频内容必须被拦截");
+        assert!(matches!(error, VideoError::Other(ref m) if m.contains("视频")), "{error}");
+        assert!(!part2.exists());
+    }
+
+    #[test]
+    fn direct_fetch_rejects_oversize_by_content_length() {
+        let server = spawn_server(vec![ScriptAction::HugeLength], ebml_body(256));
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("direct.raw");
+        let cancel = AtomicBool::new(false);
+        let error = fetch_direct_to_part(&part, &server.addr, None, None, &cancel, &mut |_| {})
+            .expect_err("超过 1 GiB 必须拒绝");
+        assert!(matches!(error, VideoError::Other(ref m) if m.contains("1 GiB")), "{error}");
+        assert!(!part.exists(), "超限残片必须清理");
+    }
+
+    #[test]
+    fn direct_fetch_keeps_cookie_on_same_host() {
+        let server = spawn_server(vec![ScriptAction::Serve], ebml_body(512));
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("direct.raw");
+        let cancel = AtomicBool::new(false);
+        let page = format!("{}/post/1", server.addr);
+        fetch_direct_to_part(
+            &part,
+            &format!("{}/clip.mp4", server.addr),
+            Some(&page),
+            Some("auth=secret"),
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("同站直链必须成功");
+        let heads = server.heads.lock().unwrap();
+        assert!(
+            heads[0].to_ascii_lowercase().contains("cookie: auth=secret"),
+            "同主域必须携带 Cookie：{heads:?}"
+        );
+    }
+
+    #[test]
+    fn direct_fetch_strips_cookie_across_host_redirect() {
+        let target = spawn_server(vec![ScriptAction::Serve], ebml_body(512));
+        let target_port = target.addr.rsplit(':').next().unwrap().to_string();
+        // localhost 与 127.0.0.1 指向同一台机器但主机名不同：正好检验跨域剥离。
+        let redirect_to = format!("http://localhost:{target_port}/clip.mp4");
+        let source = spawn_server(vec![ScriptAction::Redirect(redirect_to)], Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("direct.raw");
+        let cancel = AtomicBool::new(false);
+        let page = format!("{}/post/1", source.addr);
+        fetch_direct_to_part(
+            &part,
+            &format!("{}/clip.mp4", source.addr),
+            Some(&page),
+            Some("auth=secret"),
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("跨域重定向仍应能下载");
+        let source_heads = source.heads.lock().unwrap();
+        assert!(
+            source_heads[0].to_ascii_lowercase().contains("cookie: auth=secret"),
+            "第一跳与来源页同主域，应带 Cookie：{source_heads:?}"
+        );
+        let target_heads = target.heads.lock().unwrap();
+        assert!(
+            target_heads.iter().all(|head| !head.to_ascii_lowercase().contains("cookie:")),
+            "跨域重定向目标不得收到 Cookie：{target_heads:?}"
         );
     }
 

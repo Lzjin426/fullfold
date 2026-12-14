@@ -656,7 +656,9 @@ fn direct_media_link_downloads_without_ytdlp_and_reports_real_bytes() {
         yt_dlp: tmp.path().join("missing-yt-dlp"),
         ffmpeg: fake_tools().ffmpeg.clone(),
     };
-    let media = vec![9u8; 24_576];
+    // 合法容器前缀（EBML：WebM/MKV），加填充字节；首批字节校验会核对魔数。
+    let mut media = vec![0x1A, 0x45, 0xDF, 0xA3];
+    media.extend(std::iter::repeat_n(9u8, 24_576));
     let (addr, server) = spawn_fixed_http(200, "video/mp4", media.clone());
     let url = format!("{addr}/clip.mp4");
 
@@ -693,6 +695,38 @@ fn direct_media_link_downloads_without_ytdlp_and_reports_real_bytes() {
     let state = backend.video_state(&id).unwrap();
     assert!(state.ready);
     assert!(state.file.as_deref().is_some_and(|path| path.ends_with("files/original.mp4")));
+}
+
+#[test]
+fn known_platform_direct_failure_falls_back_to_ytdlp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let tools = fake_tools();
+    let (addr, server) = spawn_fixed_http(403, "text/plain", Vec::new());
+    let url = format!("{addr}/clip.mp4");
+
+    let mut request = sample_request("https://x.com/alice/status/1876345801234567890");
+    request.media_url = Some(url);
+    request.platform = Some("x".to_string());
+    let outcome = backend.save_video_clipping(&request).unwrap();
+    let id = outcome.id.clone();
+
+    let cancel = AtomicBool::new(false);
+    let mut events: Vec<VideoDownloadEvent> = Vec::new();
+    let summary = backend
+        .download_video(&id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |event| {
+            events.push(event)
+        })
+        .expect("已知平台直链失败必须回退 yt-dlp 继续下载");
+    server.join().unwrap();
+
+    // 假 yt-dlp 的固定产物：65536 字节；证明走的是回退链路而不是直链。
+    assert_eq!(summary.bytes, 65_536);
+    assert!(backend.video_state(&id).unwrap().ready);
+    assert!(
+        events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Remuxing))),
+        "回退后同样要走封装校验：{events:?}"
+    );
 }
 
 #[test]

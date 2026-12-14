@@ -116,7 +116,7 @@ export interface SaveTaskHooks {
   isCancelled: () => boolean;
 }
 
-const SESSION_TTL_SECONDS = 30 * 60;
+export const SESSION_TTL_SECONDS = 30 * 60;
 const VIDEO_SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
 
 function progress(

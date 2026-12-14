@@ -97,7 +97,7 @@ pub trait VideoCaptureSink: Send + Sync {
 
 /// 转交的登录状态只保存在内存：按平台暂存 30 分钟（可重试复用），
 /// 过期、下载用完或进程退出即清空，桥不落盘、不回显。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VideoSessionCookies {
     /// 平台名（`x` / `weibo` / `xiaohongshu` / `bilibili`）。
     pub platform: String,
@@ -105,6 +105,17 @@ pub struct VideoSessionCookies {
     pub cookie_header: String,
     /// 建议使用的截止时间（ISO-8601，由扩展给出）。
     pub expires_at: String,
+}
+
+impl std::fmt::Debug for VideoSessionCookies {
+    /// 手写 Debug：cookie_header 一律脱敏，避免日志 / panic 信息泄露登录态。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VideoSessionCookies")
+            .field("platform", &self.platform)
+            .field("cookie_header", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// 会话槽默认 TTL：扩展生成会话时给的也是 30 分钟。
@@ -501,6 +512,19 @@ mod tests {
         });
         assert!(!expired.has("x"), "过期会话必须自动清空");
         assert!(expired.get("x").is_none());
+    }
+
+    #[test]
+    fn session_debug_redacts_cookie_header() {
+        let cookies = VideoSessionCookies {
+            platform: "x".into(),
+            cookie_header: "auth_token=super-secret".into(),
+            expires_at: "2026-12-14T12:00:00Z".into(),
+        };
+        let text = format!("{cookies:?}");
+        assert!(!text.contains("super-secret"), "调试输出不得包含 Cookie：{text}");
+        assert!(text.contains("[REDACTED]"));
+        assert!(text.contains("x"), "平台与过期时间仍应可读：{text}");
     }
 
     #[test]

@@ -96,13 +96,26 @@ pub struct VideoToolset {
 }
 
 /// 单条手动下载选项。
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct VideoDownloadOptions {
     /// 一次性 Cookie 请求头（如 `name=value; name2=value2`）。
     /// 只在本次进程内传给 yt-dlp，绝不落盘。
     pub cookie_header: Option<String>,
     /// 强制重新下载：已存在播放文件时也重新抓取（「重新下载视频」菜单）。
     pub force: bool,
+}
+
+impl std::fmt::Debug for VideoDownloadOptions {
+    /// 手写 Debug：cookie_header 一律脱敏，避免日志 / panic 信息泄露登录态。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VideoDownloadOptions")
+            .field(
+                "cookie_header",
+                &self.cookie_header.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("force", &self.force)
+            .finish()
+    }
 }
 
 /// 下载完成摘要。
@@ -402,14 +415,23 @@ impl Fullfold {
             return Err(VideoError::Unsupported(format!("条目 {id} 不是视频")));
         }
         // 通用网页抓到的单文件直链（如 GitHub README 的 <video src>）：免 yt-dlp
-        // 解析、直接走代理流式下载并回报真实字节；只有这条链不需要 yt-dlp。
+        // 解析、直接走代理流式下载并回报真实字节。
         let media_url = item
             .media_url
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
         let direct_media = media_url.is_some_and(download::is_direct_media_url);
-        if !direct_media && !tools.yt_dlp.is_file() {
+        // 已知平台（x / 微博 / 小红书 / B 站 …）的直链是带签名的临时地址，失败要能
+        // 回退 yt-dlp 解析原页面；只有 generic 网页的直链失败没有更可靠的兜底。
+        let known_platform = item
+            .platform
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("generic"))
+            .is_some();
+        // 直链链路本身不需要 yt-dlp；但已知平台要保留回退通道，因此仍要求引擎在位。
+        if (!direct_media || known_platform) && !tools.yt_dlp.is_file() {
             return Err(VideoError::EngineMissing(format!(
                 "缺少 yt-dlp：{}",
                 tools.yt_dlp.display()
@@ -466,24 +488,10 @@ impl Fullfold {
         let _ = std::fs::remove_dir_all(&workdir);
 
         let result = (|| -> std::result::Result<VideoDownloadSummary, VideoError> {
-            // 元数据探测只为 yt-dlp 链路服务（校验登录 / 地区 / DRM / 直播并拿时长体量）；
-            // 直链单文件不需要解析页面，跳过探测直接流式下载。
-            let probe = if direct_media {
-                None
-            } else {
-                let probe_url_value = if item.platform.as_deref() == Some("generic") {
-                    &target_url
-                } else {
-                    &page_url
-                };
-                let probe = probe_url(tools, probe_url_value, options.cookie_header.as_deref())?;
-                if probe.is_live {
-                    return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
-                }
-                Some(probe)
-            };
+            // 元数据探测只为 yt-dlp 链路服务（校验登录 / 地区 / DRM / 直播并拿时长体量）。
+            let mut probe: Option<VideoProbe> = None;
             let downloaded = if direct_media {
-                download::download_media_direct(
+                match download::download_media_direct(
                     tools,
                     &target_url,
                     Some(&page_url),
@@ -491,8 +499,42 @@ impl Fullfold {
                     options.cookie_header.as_deref(),
                     cancel,
                     progress,
-                )?
+                ) {
+                    Ok(downloaded) => downloaded,
+                    // 已知平台直链多为带签名的临时地址：过期或被风控（403/404/410 等）
+                    // 时自动回退 yt-dlp 解析原页面；generic 站点没有更可靠的兜底，直接报错。
+                    Err(error) if known_platform && !matches!(error, VideoError::Cancelled) => {
+                        eprintln!(
+                            "[video] direct media failed platform={:?} url={target_url} error={error}；回退 yt-dlp",
+                            item.platform.as_deref()
+                        );
+                        let probed = probe_url(tools, &page_url, options.cookie_header.as_deref())?;
+                        if probed.is_live {
+                            return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
+                        }
+                        probe = Some(probed);
+                        download::download_media(
+                            tools,
+                            &page_url,
+                            &workdir,
+                            options.cookie_header.as_deref(),
+                            cancel,
+                            progress,
+                        )?
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
+                let probe_url_value = if item.platform.as_deref() == Some("generic") {
+                    &target_url
+                } else {
+                    &page_url
+                };
+                let probed = probe_url(tools, probe_url_value, options.cookie_header.as_deref())?;
+                if probed.is_live {
+                    return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
+                }
+                probe = Some(probed);
                 download::download_media(
                     tools,
                     &target_url,
@@ -510,8 +552,11 @@ impl Fullfold {
             })?;
             // 原子落盘：同卷 rename 覆盖不存在的目标；先写 .part 再改名为正式文件。
             let _ = std::fs::remove_file(&final_path);
-            std::fs::rename(&part, &final_path)
-                .map_err(|error| VideoError::Other(format!("落盘失败：{error}")))?;
+            std::fs::rename(&part, &final_path).map_err(|error| {
+                // 原子改名失败时立刻清掉 .part：不留半成品占位，下次下载从干净状态开始。
+                let _ = std::fs::remove_file(&part);
+                VideoError::Other(format!("落盘失败：{error}"))
+            })?;
 
             let (bytes, sha256) = sha256_file(&final_path)?;
             let extracted_cover = item.cover.is_none() && extract_video_cover(tools, &final_path, &files_dir);
@@ -653,6 +698,20 @@ impl Drop for DownloadLockGuard {
 #[cfg(test)]
 mod tests {
     use super::detect_platform;
+
+    #[test]
+    fn download_options_debug_redacts_cookie_header() {
+        let options = super::VideoDownloadOptions {
+            cookie_header: Some("auth_token=super-secret".into()),
+            force: true,
+        };
+        let text = format!("{options:?}");
+        assert!(!text.contains("super-secret"), "调试输出不得包含 Cookie：{text}");
+        assert!(text.contains("[REDACTED]"));
+        assert!(text.contains("force: true"));
+        let empty = super::VideoDownloadOptions::default();
+        assert!(!format!("{empty:?}").contains("REDACTED"), "无 Cookie 时保持 None");
+    }
 
     #[test]
     fn platform_detection_covers_frozen_targets() {

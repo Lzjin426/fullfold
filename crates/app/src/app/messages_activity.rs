@@ -269,11 +269,20 @@ impl AppView {
                 match result {
                     Ok(summary) => {
                         self.video.failures.remove(&id);
+                        // 下载后 ffmpeg 可能补抽了首帧封面：清掉该条目的缩略图缓存
+                        // （含历史「无封面」负缓存），让列表与阅读器当场换上新封面。
+                        let cover_ready = summary.path.with_file_name("cover.jpg").is_file();
+                        if cover_ready {
+                            self.library.thumbs.evict_item(&id);
+                        }
                         if let Some(slot) = Rc::make_mut(&mut self.collection.items)
                             .iter_mut()
                             .find(|item| item.id == id)
                         {
                             slot.video_ready = true;
+                            if cover_ready {
+                                slot.has_cover = true;
+                            }
                             if slot.kind == ItemKind::Video { slot.bytes = summary.bytes; }
                             if summary.duration_ms > 0 {
                                 slot.duration_ms = summary.duration_ms;
@@ -294,6 +303,9 @@ impl AppView {
                                 file: Some(summary.path.clone()),
                             });
                             if let Some(item) = clip.item.as_mut() {
+                                if cover_ready && item.cover.is_none() {
+                                    item.cover = Some("files/cover.jpg".to_string());
+                                }
                                 if item.kind == ItemKind::Video { item.bytes = summary.bytes; }
                                 if summary.duration_ms > 0 {
                                     item.duration_ms = summary.duration_ms;
@@ -305,6 +317,14 @@ impl AppView {
                                     item.height = summary.height;
                                 }
                             }
+                        }
+                        // 信息栏/详情持有同一份已加载条目：封面字段同步补上。
+                        if cover_ready
+                            && let Some((sel_id, item, _)) = self.collection.sel_item.as_mut()
+                            && *sel_id == id
+                            && item.cover.is_none()
+                        {
+                            item.cover = Some("files/cover.jpg".to_string());
                         }
                         self.show_notice(if summary.already_ready {
                             "视频已可离线播放".to_string()

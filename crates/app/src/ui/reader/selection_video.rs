@@ -600,6 +600,7 @@ impl AppView {
             let mut failure = v_flex()
                     .w_full()
                     .max_w(px(900.))
+                    .items_start()
                     .p(px(10.))
                     .rounded(px(8.))
                     .bg(alpha_mul(p.danger, if p.is_dark { 0.14 } else { 0.08 }))
@@ -612,6 +613,14 @@ impl AppView {
                     failure = failure.child(
                         text_button(&p, "video:open-source", TextButtonKind::Secondary, self.hover_value("video:open-source"))
                             .mt(px(8.))
+                            .h(px(28.))
+                            .px(px(11.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("video:open-source", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
                             .child("在浏览器打开原网页")
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.bg.send(Job::OpenUrl(url.clone()));

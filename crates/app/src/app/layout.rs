@@ -48,8 +48,11 @@ impl AppView {
     }
 
     pub fn clip_card_height(item: &ItemSummary, avail_w: f32) -> f32 {
-        // 视频卡片始终渲染封面区（无封面时给占位与状态徽章），高度模型必须一致。
-        if item.has_cover || item.kind == ItemKind::Video {
+        // 视频卡片始终渲染封面区（无封面时给占位与状态徽章）；带视频的网页文章
+        // 与纯视频卡片同构（列表用 platform 判定渲染下载徽章），高度模型必须一致。
+        let video_like = item.kind == ItemKind::Video
+            || (item.kind == ItemKind::Article && item.platform.is_some());
+        if item.has_cover || video_like {
             Self::clip_cover_h(avail_w) + 64.0
         } else if item
             .excerpt
@@ -456,4 +459,58 @@ impl AppView {
     }
 
 
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::api::{ItemKind, ItemSummary};
+    use crate::AppView;
+
+    fn summary(kind: ItemKind, platform: Option<&str>, has_cover: bool, excerpt: Option<&str>) -> ItemSummary {
+        ItemSummary {
+            id: "cap_test".to_string(),
+            title: "示例".to_string(),
+            kind,
+            ext: "md".to_string(),
+            width: 0,
+            height: 0,
+            bytes: 0,
+            added_at: 0,
+            favorite: false,
+            tags: Vec::new(),
+            palette: Vec::new(),
+            source_url: None,
+            author: None,
+            excerpt: excerpt.map(str::to_string),
+            reading_min: 0,
+            duration_ms: 0,
+            expected_bytes: None,
+            read: false,
+            highlight_count: 0,
+            has_cover,
+            platform: platform.map(str::to_string),
+            video_ready: false,
+            site_icon: None,
+        }
+    }
+
+    #[test]
+    fn coverless_video_article_uses_same_card_height_as_pure_video() {
+        let avail_w = 326.0;
+        let video_card = AppView::clip_card_height(&summary(ItemKind::Video, None, false, None), avail_w);
+        let video_article = AppView::clip_card_height(
+            &summary(ItemKind::Article, Some("x"), false, Some("摘要")),
+            avail_w,
+        );
+        let plain_article = AppView::clip_card_height(
+            &summary(ItemKind::Article, None, false, Some("摘要")),
+            avail_w,
+        );
+        assert_eq!(
+            video_article, video_card,
+            "无封面的带视频文章必须预留封面区（下载徽章不被裁切）"
+        );
+        assert_eq!(video_article, AppView::clip_cover_h(avail_w) + 64.0);
+        assert!(plain_article < video_article, "普通无封面文章不应预留封面区");
+    }
 }
