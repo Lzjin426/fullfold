@@ -13,7 +13,9 @@
 //! 读取超时固定 30s：弱网下连接能建立但数据不来时，绝不会假死到用户以为软件卡住。
 
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
 
 /// 代理模式（与 `AppSettings.proxy_mode` 的字符串一一对应）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -130,11 +132,13 @@ pub fn resolve(config: &ProxyConfig) -> ResolvedProxy {
 /// 首字节。8 秒足够短，用户切换代理后几乎立刻生效（设置保存还会显式失效）。
 pub const SYSTEM_PROXY_CACHE_TTL: Duration = Duration::from_secs(8);
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
 struct ProxyCache {
     entry: Option<(Instant, ResolvedProxy)>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl ProxyCache {
     /// 命中且未过期时直接复用；否则重新探测并写入。
     fn get(&mut self, now: Instant, detect: impl FnOnce() -> ResolvedProxy) -> ResolvedProxy {
@@ -153,21 +157,33 @@ impl ProxyCache {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 static SYSTEM_PROXY_CACHE: Mutex<ProxyCache> = Mutex::new(ProxyCache { entry: None });
 
 fn detect_system_proxy_cached() -> ResolvedProxy {
-    SYSTEM_PROXY_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(Instant::now(), detect_system_proxy)
+    // 浏览器演示没有系统代理与时钟能力：直接直连，避免 wasm 上 Instant::now() panic。
+    #[cfg(target_family = "wasm")]
+    {
+        ResolvedProxy::default()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        SYSTEM_PROXY_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(Instant::now(), detect_system_proxy)
+    }
 }
 
 /// 显式失效系统代理缓存（设置保存、网络切换后调用）。
 pub fn invalidate_system_proxy_cache() {
-    SYSTEM_PROXY_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .invalidate();
+    #[cfg(not(target_family = "wasm"))]
+    {
+        SYSTEM_PROXY_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .invalidate();
+    }
 }
 
 /// 海报等次要资源的 SSRF 防线：只接受公网 http(s) 主机。
@@ -189,25 +205,37 @@ pub fn is_public_http_url(url: &str) -> bool {
             let host = host.to_ascii_lowercase();
             host != "localhost" && !host.ends_with(".localhost")
         }
-        Some(url::Host::Ipv4(ip)) => {
-            !(ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_multicast()
-                || ip.is_documentation())
-        }
-        Some(url::Host::Ipv6(ip)) => {
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                // 唯一本地地址 fc00::/7 与链路本地 fe80::/10。
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80)
-        }
+        Some(url::Host::Ipv4(ip)) => is_public_ipv4(ip),
+        Some(url::Host::Ipv6(ip)) => match ip.to_ipv4_mapped() {
+            // IPv4-mapped（::ffff:127.0.0.1 等）按内嵌 IPv4 网段判定，防止绕过。
+            Some(mapped) => is_public_ipv4(mapped),
+            None => {
+                !(ip.is_loopback()
+                    || ip.is_unspecified()
+                    || ip.is_multicast()
+                    // 唯一本地地址 fc00::/7 与链路本地 fe80::/10。
+                    || (ip.segments()[0] & 0xfe00) == 0xfc00
+                    || (ip.segments()[0] & 0xffc0) == 0xfe80)
+            }
+        },
         None => false,
     }
+}
+
+/// IPv4 公网判定：拒绝回环 / 私有 / 链路本地 / CGNAT（100.64.0.0/10）等保留网段。
+#[cfg(not(target_family = "wasm"))]
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    // 运营商级 NAT：100.64.0.0/10。
+    let cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || cgnat)
 }
 
 fn resolve_manual(raw: &str) -> ResolvedProxy {
@@ -643,7 +671,10 @@ mod tests {
             "https://172.16.3.4/p.jpg",
             "https://192.168.1.2/p.jpg",
             "https://169.254.1.1/p.jpg",
+            "http://100.64.1.1/p.jpg",
             "http://[::1]/p.jpg",
+            "http://[::ffff:127.0.0.1]/p.jpg",
+            "http://[::ffff:10.0.0.8]/p.jpg",
             "https://[fe80::1]/p.jpg",
             "https://[fc00::1]/p.jpg",
             "file:///etc/passwd",
@@ -655,6 +686,7 @@ mod tests {
             "https://i0.hdslb.com/bfs/archive/a.jpg",
             "https://pbs.twimg.com/media/x.jpg",
             "https://example.com/p.jpg",
+            "http://[::ffff:8.8.8.8]/p.jpg",
         ] {
             assert!(is_public_http_url(url), "{url} 必须允许");
         }

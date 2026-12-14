@@ -308,16 +308,13 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
         if body.videos.len() > MAX_ATTACHED_VIDEOS {
             return Err(WireError::TooLarge("too_many_videos"));
         }
-        for (index, mut video) in body.videos.into_iter().enumerate() {
+        let mut validated = Vec::with_capacity(body.videos.len());
+        for mut video in body.videos {
             validate_attached_video(&mut video)?;
-            let id = video.normalized_id(index);
-            if videos.iter().any(|existing| existing.id.as_deref() == Some(id.as_str())) {
-                // ID 去重：保留首个，重复项静默丢弃（同一视频被扩展重复序列化）。
-                continue;
-            }
-            video.id = Some(id);
-            videos.push(video);
+            validated.push(video);
         }
+        // 显式 ID 去重；缺省 ID 跳过已被占用的编号，绝不因撞号丢视频。
+        videos = fullfold_core::normalize_attached_videos(validated);
     }
     Ok(CapturePayload {
         kind,
@@ -401,6 +398,21 @@ mod tests {
         assert_eq!(parsed.videos[0].id.as_deref(), Some("v1"));
         assert_eq!(parsed.videos[1].id.as_deref(), Some("v2"), "缺省 ID 按序号补");
         assert!(parsed.video.is_none(), "旧单槽为空");
+
+        // 缺省 ID 必须跳过已被显式占用的编号，绝不因撞号把视频丢掉。
+        let collision = serde_json::json!({
+            "kind": "article",
+            "source": {"url": "https://example.com/post"},
+            "article": {"markdown": "正文"},
+            "videos": [
+                {"id": "v2", "page_url": "https://x.com/a/status/2"},
+                {"page_url": "https://x.com/a/status/1"}
+            ]
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&collision).unwrap()).unwrap();
+        assert_eq!(parsed.videos.len(), 2, "撞号时缺省视频必须改号保留");
+        assert_eq!(parsed.videos[0].id.as_deref(), Some("v2"));
+        assert_eq!(parsed.videos[1].id.as_deref(), Some("v1"));
 
         // 旧单槽自动归一化为 1 条（id 缺省给 v1）。
         let legacy = serde_json::json!({

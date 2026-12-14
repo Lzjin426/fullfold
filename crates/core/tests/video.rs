@@ -664,6 +664,7 @@ fn spawn_fixed_http(
 
 #[test]
 fn direct_media_link_downloads_without_ytdlp_and_reports_real_bytes() {
+    fullfold_core::video::allow_loopback_media_for_tests();
     let tmp = tempfile::tempdir().unwrap();
     let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
     // 直链单文件不得依赖 yt-dlp：给一个不存在的路径当反向证明。
@@ -714,6 +715,7 @@ fn direct_media_link_downloads_without_ytdlp_and_reports_real_bytes() {
 
 #[test]
 fn known_platform_direct_failure_falls_back_to_ytdlp() {
+    fullfold_core::video::allow_loopback_media_for_tests();
     let tmp = tempfile::tempdir().unwrap();
     let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
     let tools = fake_tools();
@@ -746,6 +748,7 @@ fn known_platform_direct_failure_falls_back_to_ytdlp() {
 
 #[test]
 fn direct_media_auth_failure_maps_to_login_required_and_stays_retryable() {
+    fullfold_core::video::allow_loopback_media_for_tests();
     let tmp = tempfile::tempdir().unwrap();
     let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
     // 没有 yt-dlp 兜底时，直链 403 的分类才会直接呈现给用户。
@@ -792,8 +795,12 @@ fn multi_video_article_persists_posters_and_rewrites_markdown() {
     // 若 core 二次下载会失败，从而证明复用了已抓到的字节。
     let (addr, server) = spawn_fixed_http(200, "image/png", png_bytes());
     let borrowed_poster = format!("{addr}/borrowed.png");
-    let markdown = "# 多视频\n\n<video data-ff-id=\"v1\" src=\"https://example.com/a.mp4\" controls></video>\n\
-<video data-ff-id=\"v2\" src=\"https://example.com/b.mp4\" poster=\"https://example.com/remote.jpg\"></video>\n";
+    // v2 的 <video poster> 用的正是借道 images[] 的同一个 URL：
+    // 全文 contains 会误判成正文图片引用而残留 files/inline，必须按真 Markdown 图片语法判定。
+    let markdown = format!(
+        "# 多视频\n\n<video data-ff-id=\"v1\" src=\"https://example.com/a.mp4\" controls></video>\n\
+<video data-ff-id=\"v2\" src=\"https://example.com/b.mp4\" poster=\"{borrowed_poster}\"></video>\n"
+    );
     let payload = CapturePayload {
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -802,7 +809,7 @@ fn multi_video_article_persists_posters_and_rewrites_markdown() {
             ..Default::default()
         },
         article: Some(CaptureArticle {
-            markdown: markdown.into(),
+            markdown: markdown.clone(),
             text: "多视频".into(),
             ..Default::default()
         }),
@@ -873,7 +880,7 @@ fn multi_video_article_persists_posters_and_rewrites_markdown() {
     let content = fs::read_to_string(dir.join("files/content.md")).unwrap();
     assert!(content.contains("poster=\"files/videos/v1.png\""), "{content}");
     assert!(content.contains("poster=\"files/videos/v2.png\""), "{content}");
-    assert!(!content.contains("https://example.com/remote.jpg"), "{content}");
+    assert!(!content.contains(&borrowed_poster), "远程封面必须被替换：{content}");
     assert!(content.contains("data-ff-id=\"v1\""), "标签结构必须保留：{content}");
     assert!(backend.video_state(id).unwrap().ready == false);
 }
@@ -967,4 +974,217 @@ fn legacy_items_synthesize_v0_effective_videos() {
     assert_eq!(videos[0].id, "v0");
     assert_eq!(videos[0].page_url, "https://example.com/legacy-article");
     assert_eq!(videos[0].duration_ms, 9_000);
+}
+
+
+/// 带标准 `ftyp` 魔数的 MP4 假字节（直链首批字节校验用）。
+fn mp4_body(tag: u8) -> Vec<u8> {
+    let mut body = vec![0u8, 0, 0, 24];
+    body.extend_from_slice(b"ftypisom");
+    body.extend(std::iter::repeat_n(tag, 4096));
+    body
+}
+
+/// 工单复核对 B3：多视频条目下载 v2 只能用 v2 自己的 media_url，
+/// 且绝不能覆盖顶层单槽（item.video_file / item.duration_ms）。
+#[test]
+fn multi_video_download_v2_uses_own_media_and_keeps_top_slot() {
+    fullfold_core::video::allow_loopback_media_for_tests();
+    use fullfold_core::{
+        AttachedVideoPayload, CaptureArticle, CaptureKind, CapturePayload, CaptureSource,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+    let (addr1, server1) = spawn_fixed_http(200, "video/mp4", mp4_body(b'1'));
+    let (addr2, server2) = spawn_fixed_http(200, "video/mp4", mp4_body(b'2'));
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/post".into(),
+            title: "多视频".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "<video data-ff-id=\"v1\"></video>\n<video data-ff-id=\"v2\"></video>".into(),
+            text: "多视频".into(),
+            ..Default::default()
+        }),
+        videos: vec![
+            AttachedVideoPayload {
+                id: Some("v1".into()),
+                page_url: "https://example.com/post".into(),
+                media_url: Some(format!("{addr1}/v1.mp4")),
+                platform: Some("generic".into()),
+                ..Default::default()
+            },
+            AttachedVideoPayload {
+                id: Some("v2".into()),
+                page_url: "https://example.com/post".into(),
+                media_url: Some(format!("{addr2}/v2.mp4")),
+                platform: Some("generic".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let before = backend.item(&id).unwrap();
+    assert!(before.video_file.is_none());
+    assert_eq!(before.duration_ms, 0);
+    let item_dir = backend
+        .article(&id)
+        .unwrap()
+        .markdown_path
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(item_dir.join("item.json")).unwrap()).unwrap();
+    assert_eq!(
+        json["media_url"].as_str(),
+        Some(format!("{addr1}/v1.mp4").as_str()),
+        "捕获时顶层 media_url 来自 v1，正是旧实现会串给 v2 的坑"
+    );
+
+    let tools = VideoToolset {
+        yt_dlp: tmp.path().join("missing-yt-dlp"),
+        ffmpeg: fake_tools().ffmpeg.clone(),
+    };
+    let cancel = AtomicBool::new(false);
+    let summary = backend
+        .download_video_at(
+            &id,
+            "v2",
+            &tools,
+            &VideoDownloadOptions::default(),
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("v2 必须用自身直链下载成功");
+    assert_eq!(summary.video_id, "v2");
+    server2.join().unwrap();
+    // 唤醒未用到的 v1 server，避免测试线程悬挂。
+    let _ = std::net::TcpStream::connect(addr1.trim_start_matches("http://"));
+    server1.join().unwrap();
+
+    let files = item_files_dir(&backend, &id);
+    assert_eq!(
+        fs::read(files.join("videos/v2.mp4")).unwrap(),
+        mp4_body(b'2'),
+        "v2 必须来自它自己的 media_url，绝不能回退顶层（v1 的）直链"
+    );
+    assert!(!files.join("videos/v1.mp4").exists(), "不得顺带下载 v1");
+    let after = backend.item(&id).unwrap();
+    assert!(after.video_file.is_none(), "多视频条目不得覆盖顶层 video_file");
+    assert_eq!(after.duration_ms, 0, "多视频条目不得覆盖顶层时长");
+    assert_eq!(after.videos[1].file.as_deref(), Some("files/videos/v2.mp4"));
+    assert_eq!(after.videos[1].bytes, mp4_body(b'2').len() as u64);
+    assert!(after.videos[0].file.is_none());
+    assert!(backend.video_state(&id).unwrap().ready);
+}
+
+/// 工单复核对 B5：强制重抓必须保留已下载视频与本地封面，并写回 content.md；
+/// 刷新路径的 files/cover.* 也要进 inline_images 尺寸表。
+#[test]
+fn refresh_keeps_downloaded_videos_and_local_posters() {
+    use fullfold_core::{
+        AttachedVideoPayload, CaptureArticle, CaptureImage, CaptureKind, CapturePayload,
+        CaptureSource,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+    let cover = png_data_url();
+    let first = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/post".into(),
+            title: "多视频刷新".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: format!("![封面]({cover})\n\n<video data-ff-id=\"v1\"></video>"),
+            text: "多视频刷新".into(),
+            ..Default::default()
+        }),
+        images: vec![CaptureImage {
+            url: cover.clone(),
+            role: "cover".into(),
+            ..Default::default()
+        }],
+        videos: vec![AttachedVideoPayload {
+            id: Some("v1".into()),
+            page_url: "https://example.com/post".into(),
+            poster_data_base64: Some(png_data_url()),
+            platform: Some("generic".into()),
+            duration_ms: Some(3_000),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = backend.save_capture(&first, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let cancel = AtomicBool::new(false);
+    backend
+        .download_video(&id, fake_tools(), &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+        .unwrap();
+    let downloaded = backend.item(&id).unwrap();
+    assert_eq!(
+        downloaded.videos[0].file.as_deref(),
+        Some("files/videos/v1.mp4")
+    );
+    assert_eq!(
+        downloaded.videos[0].poster.as_deref(),
+        Some("files/videos/v1.png")
+    );
+
+    // 强制重抓：载荷刻意不带任何 poster（模拟本次抓取失败），只能靠已有本地封面。
+    let mut refresh = first;
+    refresh.refresh = true;
+    refresh.article = Some(CaptureArticle {
+        markdown: format!("![封面]({cover})\n\n<video data-ff-id=\"v1\" src=\"https://example.com/a.mp4\"></video>"),
+        text: "多视频刷新".into(),
+        ..Default::default()
+    });
+    refresh.videos[0].poster_data_base64 = None;
+    refresh.videos[0].media_url = None;
+    let refreshed = backend.save_capture(&refresh, &mut |_| {}).unwrap();
+    assert_eq!(refreshed.duplicates, 1);
+
+    let item = backend.item(&id).unwrap();
+    assert_eq!(
+        item.videos[0].file.as_deref(),
+        Some("files/videos/v1.mp4"),
+        "强制重抓不能丢掉已下载的播放文件"
+    );
+    assert_eq!(
+        item.videos[0].poster.as_deref(),
+        Some("files/videos/v1.png"),
+        "本次没抓到封面时必须保留旧本地封面"
+    );
+    let dir = backend
+        .article(&id)
+        .unwrap()
+        .markdown_path
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let content = fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert!(
+        content.contains("poster=\"files/videos/v1.png\""),
+        "content.md 必须写回合并后的本地 poster：{content}"
+    );
+    assert!(dir.join("files/videos/v1.mp4").is_file());
+    // 刷新路径同样要把 files/cover.* 写进尺寸表。
+    assert!(
+        item.inline_images
+            .iter()
+            .any(|image| image.path.starts_with("files/cover.") && image.width > 0),
+        "cover 必须进 inline_images：{:?}",
+        item.inline_images
+    );
 }

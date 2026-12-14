@@ -7,6 +7,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -59,14 +60,15 @@ impl std::fmt::Debug for StructuredCookie {
 }
 
 impl StructuredCookie {
-    /// 规范化域：非 host-only 时确保前导点；控制字符一律拒绝。
+    /// 规范化域：统一小写、非 host-only 时确保前导点；控制字符一律拒绝。
     fn normalized_domain(&self) -> Option<String> {
         let domain = sanitize_field(self.domain.trim().trim_start_matches('.'))?;
         if domain.is_empty() {
             return None;
         }
+        let domain = domain.to_ascii_lowercase();
         if self.host_only {
-            Some(domain.to_string())
+            Some(domain)
         } else {
             Some(format!(".{domain}"))
         }
@@ -276,13 +278,8 @@ impl TempCookieFile {
         let Some(contents) = netscape_contents(cookies, legacy_header, page_url) else {
             return Ok(None);
         };
-        std::fs::create_dir_all(dir)?;
+        prepare_private_dir(dir)?;
         cleanup_orphans(dir);
-        let path = dir.join(format!(
-            "cookies-{}-{}.txt",
-            std::process::id(),
-            now_nanos()
-        ));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -290,10 +287,28 @@ impl TempCookieFile {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&path)?;
-        file.write_all(contents.as_bytes())?;
-        file.flush()?;
-        Ok(Some(Self { path: Some(path) }))
+        // 文件名带全局递增序号：并发创建天然不撞名；万一撞上就换号重试。
+        for _ in 0..8 {
+            let seq = COOKIE_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!(
+                "cookies-{}-{}-{seq}.txt",
+                std::process::id(),
+                now_nanos()
+            ));
+            match options.open(&path) {
+                Ok(mut file) => {
+                    file.write_all(contents.as_bytes())?;
+                    file.flush()?;
+                    return Ok(Some(Self { path: Some(path) }));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "无法创建唯一的临时 cookies 文件",
+        ))
     }
 
     /// 临时文件路径；未写文件时为 `None`。
@@ -309,13 +324,25 @@ fn now_nanos() -> u128 {
         .unwrap_or(0)
 }
 
-/// 清理超过 2 小时的孤儿临时文件（崩溃遗留）；清不掉也继续。
+/// 清理超过 2 小时的孤儿临时文件（崩溃遗留）；只碰本模块命名的普通文件。
 fn cleanup_orphans(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("cookies-") || !name.ends_with(".txt") {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
         let stale = entry
             .metadata()
             .ok()
@@ -323,9 +350,83 @@ fn cleanup_orphans(dir: &Path) {
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age > ORPHAN_MAX_AGE);
         if stale {
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+static COOKIE_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Unix 上 `O_NOFOLLOW`：打开临时文件时拒绝符号链接，防被替换后覆写他人文件。
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = if cfg!(target_os = "macos") {
+    0x100
+} else {
+    0o400000
+};
+
+/// 创建并校验用户私有临时目录：必须是当前用户所有、非符号链接、权限 0o700。
+#[cfg(unix)]
+fn prepare_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        return verify_private_dir(dir, &meta);
+    }
+    match std::fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = std::fs::symlink_metadata(dir)?;
+            return verify_private_dir(dir, &meta);
+        }
+        Err(error) => return Err(error),
+    }
+    let meta = std::fs::symlink_metadata(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    verify_private_dir(dir, &meta)
+}
+
+#[cfg(unix)]
+fn verify_private_dir(dir: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if meta.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "临时 cookies 目录不能是符号链接",
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "临时 cookies 路径不是目录",
+        ));
+    }
+    if let Some(uid) = current_uid()
+        && meta.uid() != uid
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "临时 cookies 目录不属于当前用户",
+        ));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// 当前用户 UID：标准库不直接暴露，走一次 `id -u` 并缓存。
+#[cfg(unix)]
+fn current_uid() -> Option<u32> {
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| {
+        let output = std::process::Command::new("id").arg("-u").output().ok()?;
+        String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+    })
+}
+
+#[cfg(not(unix))]
+fn prepare_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
 }
 
 impl Drop for TempCookieFile {
@@ -333,7 +434,14 @@ impl Drop for TempCookieFile {
         let Some(path) = self.path.take() else {
             return;
         };
-        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&path) {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(O_NOFOLLOW);
+        }
+        if let Ok(mut file) = options.open(&path) {
             if let Ok(meta) = file.metadata() {
                 let zeros = vec![0u8; meta.len().min(64 * 1024) as usize];
                 let mut left = meta.len();
@@ -390,6 +498,18 @@ mod tests {
         let cols: Vec<&str> = second.split('\t').collect();
         assert_eq!(cols[0], "www.xiaohongshu.com");
         assert_eq!(cols[1], "FALSE");
+    }
+
+    #[test]
+    fn domain_is_lowercased_in_netscape_output() {
+        let text = netscape_contents(
+            &[cookie("WWW.Xiaohongshu.COM", false, "/", true, "a", "1")],
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(text.contains(".www.xiaohongshu.com\tTRUE"), "{text}");
+        assert!(!text.contains("Xiaohongshu"), "域必须统一小写：{text}");
     }
 
     #[test]
@@ -466,10 +586,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let orphan = dir.path().join("cookies-old.txt");
         std::fs::write(&orphan, b"old").unwrap();
+        let unrelated = dir.path().join("notes.txt");
+        std::fs::write(&unrelated, b"keep me").unwrap();
         let old = SystemTime::now() - Duration::from_secs(3 * 60 * 60);
-        let file = std::fs::File::options().write(true).open(&orphan).unwrap();
-        file.set_modified(old).unwrap();
-        drop(file);
+        for path in [&orphan, &unrelated] {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(old).unwrap();
+        }
         let guard = TempCookieFile::create_in(
             dir.path(),
             &[cookie("example.com", false, "/", false, "a", "1")],
@@ -477,8 +600,91 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(!orphan.exists(), "超过 2 小时的孤儿文件必须清理");
+        assert!(!orphan.exists(), "超过 2 小时的孤儿 cookies 文件必须清理");
+        assert!(unrelated.exists(), "不得误删非本模块命名的文件");
         drop(guard);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_cookie_dir_is_private_and_rejects_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let cookie_dir = dir.path().join("cookies");
+        let guard = TempCookieFile::create_in(
+            &cookie_dir,
+            &[cookie("example.com", false, "/", false, "a", "1")],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let mode = std::fs::metadata(&cookie_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "临时 cookies 目录必须是 0700");
+        drop(guard);
+        std::fs::remove_dir(&cookie_dir).unwrap();
+
+        // 预置符号链接目录：拒绝写入，避免被引导到攻击者目录。
+        let target = dir.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        symlink(&target, &cookie_dir).unwrap();
+        let error = TempCookieFile::create_in(
+            &cookie_dir,
+            &[cookie("example.com", false, "/", false, "a", "1")],
+            None,
+            None,
+        )
+        .err()
+        .expect("符号链接目录必须拒绝");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(std::fs::read_dir(&target).unwrap().next().is_none(), "不得写入链接目标");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_temp_cookie_files_get_unique_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = TempCookieFile::create_in(
+            dir.path(),
+            &[cookie("example.com", false, "/", false, "a", "1")],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let second = TempCookieFile::create_in(
+            dir.path(),
+            &[cookie("example.com", false, "/", false, "b", "2")],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_ne!(first.path(), second.path());
+        assert!(first.path().unwrap().is_file());
+        assert!(second.path().unwrap().is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drop_does_not_follow_symlink_replacing_the_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"do-not-touch").unwrap();
+        let guard = TempCookieFile::create_in(
+            dir.path(),
+            &[cookie("example.com", false, "/", false, "a", "1")],
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let path = guard.path().unwrap().to_path_buf();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        drop(guard);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"do-not-touch");
+        assert!(!path.exists(), "符号链接本身应被删除");
     }
 
     #[test]

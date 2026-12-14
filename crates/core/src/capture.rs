@@ -31,12 +31,14 @@ pub(crate) const MAX_INLINE_DATA_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_INLINE_DATA_IMAGES: usize = 20;
 /// 仅快照样式背景图使用的角色：仍尝试下载以保快照外观，失败不算「正文未本地化」。
 pub(crate) const SNAPSHOT_IMAGE_ROLE: &str = "snapshot";
+/// 仅作视频封面的角色（借道浏览器取字节）：失败只影响视频卡片，不算正文缺图。
+pub(crate) const POSTER_IMAGE_ROLE: &str = "poster";
 
-/// 从失败列表里剔除「只在快照背景图角色中出现」的 URL。
+/// 从失败列表里剔除「只在快照背景图 / 视频封面角色中出现」的 URL。
 ///
 /// 快照会为外观收集样式表 `background-image`（loading 动画、图标、背景纹理），
-/// 站点自身都可能缺失这些资源；它们不在正文里，失败不该触发阅读器
-/// 「有 N 张外链图片未能本地化（正文以占位图显示）」的提示。
+/// 站点自身都可能缺失这些资源；视频封面则只是卡片用图。它们不在正文里，
+/// 失败不该触发阅读器「有 N 张外链图片未能本地化（正文以占位图显示）」的提示。
 /// 同一 URL 只要还以其他角色（cover / inline）出现过，就仍按内容图失败上报。
 pub(crate) fn drop_snapshot_only_failures(
     images: &[CaptureImage],
@@ -44,24 +46,26 @@ pub(crate) fn drop_snapshot_only_failures(
 ) {
     use std::collections::HashSet;
     let mut content: HashSet<&str> = HashSet::new();
-    let mut snapshot: HashSet<&str> = HashSet::new();
+    let mut auxiliary: HashSet<&str> = HashSet::new();
     for image in images {
         let url = image.url.trim();
         if url.is_empty() {
             continue;
         }
-        if image.role.eq_ignore_ascii_case(SNAPSHOT_IMAGE_ROLE) {
-            snapshot.insert(url);
+        if image.role.eq_ignore_ascii_case(SNAPSHOT_IMAGE_ROLE)
+            || image.role.eq_ignore_ascii_case(POSTER_IMAGE_ROLE)
+        {
+            auxiliary.insert(url);
         } else {
             content.insert(url);
         }
     }
-    if snapshot.is_empty() {
+    if auxiliary.is_empty() {
         return;
     }
     failed.retain(|(url, _)| {
         let url = url.trim();
-        !snapshot.contains(url) || content.contains(url)
+        !auxiliary.contains(url) || content.contains(url)
     });
 }
 
@@ -363,7 +367,9 @@ pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod snapshot_role_tests {
-    use super::{drop_snapshot_only_failures, CaptureImage, SNAPSHOT_IMAGE_ROLE};
+    use super::{
+        drop_snapshot_only_failures, CaptureImage, POSTER_IMAGE_ROLE, SNAPSHOT_IMAGE_ROLE,
+    };
 
     fn image(url: &str, role: &str) -> CaptureImage {
         CaptureImage {
@@ -394,6 +400,21 @@ mod snapshot_role_tests {
         ];
         drop_snapshot_only_failures(&images, &mut failures);
         assert_eq!(failures, vec![failed("https://zhanghaowg.com/photo.png")]);
+    }
+
+    #[test]
+    fn poster_only_failures_do_not_reach_the_body_hint() {
+        // 视频封面借道浏览器抓取失败：只影响视频卡片，不该提示正文缺图。
+        let images = vec![
+            image("https://example.com/poster.jpg", POSTER_IMAGE_ROLE),
+            image("https://example.com/body.jpg", "inline"),
+        ];
+        let mut failures = vec![
+            failed("https://example.com/poster.jpg"),
+            failed("https://example.com/body.jpg"),
+        ];
+        drop_snapshot_only_failures(&images, &mut failures);
+        assert_eq!(failures, vec![failed("https://example.com/body.jpg")]);
     }
 
     #[test]

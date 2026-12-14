@@ -292,6 +292,61 @@ const MAX_REDIRECT_HOPS: usize = 5;
 /// 安全约束：手动逐跳跟随重定向（每一跳都按新 URL 重新筛选 Cookie，跨域即剥离）；
 /// 响应体积超过 [`MAX_DIRECT_VIDEO_BYTES`]、或首批字节是错误页 / 非视频容器时
 /// 立即中止并清理残片，绝不把网页或超限文件当视频落盘。
+#[cfg(debug_assertions)]
+static ALLOW_LOOPBACK_MEDIA_FOR_TESTS: AtomicBool = AtomicBool::new(false);
+
+/// 测试专用：debug 构建下允许直链访问 loopback（默认关闭；发布构建不存在该开关）。
+///
+/// 集成测试与单元测试都以普通依赖形式链接核心库，拿不到 `#[cfg(test)]`，
+/// 因此用一次性显式开关而不是编译期放行，避免任何真实构建被静默放宽。
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn allow_loopback_media_for_tests() {
+    ALLOW_LOOPBACK_MEDIA_FOR_TESTS.store(true, Ordering::Relaxed);
+}
+
+/// 直链必须指向公网 http(s)：拒绝内网 / 回环 / CGNAT 等目标，防 SSRF。
+///
+/// 单测构建或显式测试开关放行本机 mock server（127.0.0.1 / ::1 / localhost）。
+fn ensure_public_media_url(url: &str) -> Result<(), VideoError> {
+    #[cfg(test)]
+    {
+        if is_loopback_test_url(url) {
+            return Ok(());
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        if ALLOW_LOOPBACK_MEDIA_FOR_TESTS.load(Ordering::Relaxed) && is_loopback_test_url(url) {
+            return Ok(());
+        }
+    }
+    if crate::net::is_public_http_url(url) {
+        return Ok(());
+    }
+    Err(VideoError::Unsupported(format!(
+        "视频直链不是公网 http(s) 地址（{url}），已拒绝访问"
+    )))
+}
+
+#[cfg(any(test, debug_assertions))]
+fn is_loopback_test_url(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
+        }
+        None => false,
+    }
+}
+
 pub(crate) fn fetch_direct_to_part(
     part: &Path,
     url: &str,
@@ -320,6 +375,8 @@ pub(crate) fn fetch_direct_to_part(
     let mut request_url = url.to_string();
     let mut response = None;
     for hop in 0..=MAX_REDIRECT_HOPS {
+        // 初始 URL 与每一跳 Location 都必须是公网 http(s)，绝不访问内网地址。
+        ensure_public_media_url(&request_url)?;
         // 经统一网络出口：系统/手动代理生效，连接与读取超时兜底防假死。
         let mut request = crate::net::agent_with_redirects(0)
             .get(&request_url)
@@ -558,7 +615,12 @@ fn has_media_magic(bytes: &[u8]) -> bool {
 
 /// Cookie 同站保护（仅旧 cookie_header 兜底用）：目标主机与来源页主机相等或是其子域。
 fn cookie_allowed_for_url(url: &str, page_url: Option<&str>) -> bool {
-    let target_host = match url_host(url) {
+    // 登录 Cookie 只能发往 https：HTTPS→HTTP 降级或 http 直链一律不发。
+    let target = match url::Url::parse(url.trim()) {
+        Ok(parsed) if parsed.scheme() == "https" => parsed,
+        _ => return false,
+    };
+    let target_host = match target.host_str().map(|host| host.to_ascii_lowercase()) {
         Some(host) => host,
         None => return false,
     };
@@ -586,7 +648,9 @@ fn resolve_redirect(base: &str, location: &str) -> Result<String, VideoError> {
     if !matches!(next.scheme(), "http" | "https") {
         return Err(VideoError::Network("重定向到不支持的协议".to_string()));
     }
-    Ok(next.to_string())
+    let next = next.to_string();
+    ensure_public_media_url(&next)?;
+    Ok(next)
 }
 
 /// HTTP 状态码 → 用户可行动的错误分类：401/403 视为需要登录，404/410 视为失效。
@@ -722,6 +786,9 @@ fn run_ytdlp(
     });
 
     let mut cancelled = false;
+    // `--match-filter` 命中时 yt-dlp 往 stdout 打 skip 行、以 0 退出且不产出文件；
+    // 必须单独记住，否则会被当成「下载完成但没找到视频文件」。
+    let mut filter_rejected = false;
     loop {
         if cancel.load(Ordering::Relaxed) {
             cancelled = true;
@@ -730,6 +797,9 @@ fn run_ytdlp(
         }
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(line) => {
+                if line.to_ascii_lowercase().contains("does not pass filter") {
+                    filter_rejected = true;
+                }
                 if let Some(sample) = parse_progress_line(&line) {
                     on_progress(VideoDownloadEvent::Progress {
                         downloaded: sample.downloaded,
@@ -772,7 +842,38 @@ fn run_ytdlp(
     if !status.success() {
         return Err(classify_stderr(&stderr));
     }
-    find_downloaded(workdir)
+    match find_downloaded(workdir) {
+        Ok(path) => Ok(path),
+        Err(error) => {
+            let filter_rejected =
+                filter_rejected || stderr.to_ascii_lowercase().contains("does not pass filter");
+            let info_live = info_json_is_live(&workdir.join("dl.info.json"));
+            if filter_rejected || info_live {
+                Err(VideoError::Unsupported(
+                    "暂不支持下载直播或未开播内容".to_string(),
+                ))
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+/// info json 标记直播 / 未开播：部分站点过滤后仍会留下元数据文件。
+fn info_json_is_live(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(info) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    info.get("is_live")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || matches!(
+            info.get("live_status").and_then(Value::as_str),
+            Some("is_live") | Some("is_upcoming")
+        )
 }
 
 /// 杀掉子进程及其后代（yt-dlp 合流时会再派生 ffmpeg）。
@@ -812,7 +913,7 @@ pub(crate) fn parse_progress_line(line: &str) -> Option<ProgressSample> {
         .map(|value| value as u64);
     Some(ProgressSample {
         downloaded,
-        total: total_estimate.or(total_exact),
+        total: total_exact.or(total_estimate),
         speed_bps,
     })
 }
@@ -1204,6 +1305,11 @@ mod tests {
         assert_eq!(
             parse_progress_line("FULLFOLD_PROG 1234 5678 NA 900.5"),
             Some(ProgressSample { downloaded: 1234, total: Some(5678), speed_bps: Some(900) })
+        );
+        // 精确总量与估计总量同时存在时，精确值优先。
+        assert_eq!(
+            parse_progress_line("FULLFOLD_PROG 1234 1111 2222 NA"),
+            Some(ProgressSample { downloaded: 1234, total: Some(2222), speed_bps: None })
         );
         assert_eq!(
             parse_progress_line("FULLFOLD_PROG 1234 NA 4321 NA"),
@@ -1870,7 +1976,8 @@ Input #0, matroska,webm, from 'x.webm':
     }
 
     #[test]
-    fn direct_fetch_keeps_legacy_cookie_on_same_host() {
+    fn legacy_cookie_is_never_sent_over_plain_http() {
+        // HTTPS→HTTP 降级 / http 直链严禁发登录 Cookie（旧 cookie_header 无域信息）。
         let server = spawn_server(vec![ScriptAction::Serve], ebml_body(512));
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("direct.raw");
@@ -1885,11 +1992,62 @@ Input #0, matroska,webm, from 'x.webm':
             &cancel,
             &mut |_| {},
         )
-        .expect("同站直链必须成功");
+        .expect("直链本身仍可匿名下载");
         let heads = server.heads.lock().unwrap();
         assert!(
-            heads[0].to_ascii_lowercase().contains("cookie: auth=secret"),
-            "同主域必须携带 Cookie：{heads:?}"
+            !heads[0].to_ascii_lowercase().contains("cookie:"),
+            "http 直链不得携带登录 Cookie：{heads:?}"
+        );
+    }
+
+    #[test]
+    fn legacy_cookie_guard_requires_https_and_same_host() {
+        assert!(cookie_allowed_for_url(
+            "https://example.com/a",
+            Some("https://example.com/p")
+        ));
+        assert!(cookie_allowed_for_url(
+            "https://cdn.example.com/a",
+            Some("https://example.com/p")
+        ));
+        assert!(
+            !cookie_allowed_for_url("http://example.com/a", Some("https://example.com/p")),
+            "HTTPS→HTTP 降级不得携带 Cookie"
+        );
+        assert!(!cookie_allowed_for_url(
+            "https://evil.com/a",
+            Some("https://example.com/p")
+        ));
+    }
+
+    #[test]
+    fn direct_fetch_rejects_private_targets_before_connecting() {
+        for url in [
+            "http://10.0.0.8/clip.mp4",
+            "http://192.168.1.2/clip.mp4",
+            "http://100.64.1.1/clip.mp4",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("direct.raw");
+            let cancel = AtomicBool::new(false);
+            let error = fetch_direct_to_part(&part, url, None, &[], None, &cancel, &mut |_| {})
+                .expect_err("内网 / CGNAT 直链必须拒绝");
+            assert!(
+                matches!(error, VideoError::Unsupported(ref message) if message.contains("公网")),
+                "{url} => {error}"
+            );
+            assert!(!part.exists());
+        }
+    }
+
+    #[test]
+    fn redirect_to_private_address_is_rejected() {
+        let error = resolve_redirect("https://example.com/a", "http://192.168.1.2/x.mp4")
+            .expect_err("重定向到内网必须拒绝");
+        assert!(matches!(error, VideoError::Unsupported(_)), "{error}");
+        assert_eq!(
+            resolve_redirect("https://example.com/a", "/b.mp4").unwrap(),
+            "https://example.com/b.mp4"
         );
     }
 
@@ -2045,6 +2203,43 @@ exit 1
         // 已合规：直接返回下载原文件，不再产出转码副本。
         assert_eq!(std::fs::read(&media.path).unwrap(), b"FAKE-VIDEO-BYTES");
         assert!(!workdir.join("transcoded.mp4").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn match_filter_rejection_with_exit_zero_maps_to_unsupported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp = dir.path().join("yt-dlp");
+        // 真实 yt-dlp 行为：命中 --match-filter 时 stdout 打 skip 行、退出码 0、无产物。
+        std::fs::write(
+            &ytdlp,
+            "#!/bin/sh\necho \"[generic] example: does not pass filter (!is_live & !is_upcoming), skipping\"\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = VideoToolset {
+            yt_dlp: ytdlp,
+            ffmpeg: dir.path().join("ffmpeg"),
+        };
+        let cancel = AtomicBool::new(false);
+        let error = download_media_auto(
+            &tools,
+            "https://example.com/live/1",
+            None,
+            &[],
+            None,
+            &dir.path().join("work"),
+            &cancel,
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .err()
+        .expect("直播 / 未开播必须明确拒绝");
+        assert!(
+            matches!(error, VideoError::Unsupported(ref message) if message.contains("直播")),
+            "{error}"
+        );
     }
 
     #[cfg(unix)]

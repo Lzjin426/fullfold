@@ -10,6 +10,8 @@ mod probe;
 pub mod cookies;
 
 pub use cookies::StructuredCookie;
+#[cfg(debug_assertions)]
+pub use download::allow_loopback_media_for_tests;
 pub use download::{VideoDownloadEvent, VideoPhase};
 pub use extras::{
     engine_preview, ensure_engine, ensure_engine_with_cancel, install_from_file, installed_engine,
@@ -520,7 +522,13 @@ impl Fullfold {
         if page_url.is_empty() {
             return Err(VideoError::Unsupported("条目缺少来源链接".to_string()));
         }
-        let media_url = target.media_url.clone().or_else(|| item.media_url.clone());
+        // 只有旧单槽条目才回退顶层 media_url：多视频条目下载 v2 时若借用
+        // 顶层（捕获时来自 v1）的直链，会把 v1 的内容存成 v2.mp4。
+        let media_url = if legacy_slot {
+            target.media_url.clone().or_else(|| item.media_url.clone())
+        } else {
+            target.media_url.clone()
+        };
         let media_url = media_url
             .as_deref()
             .map(str::trim)
@@ -560,12 +568,14 @@ impl Fullfold {
             let _ = std::fs::remove_file(&part);
             std::fs::rename(&downloaded.path, &part)
                 .map_err(|error| VideoError::Other(format!("移动下载文件失败：{error}")))?;
-            let _ = std::fs::remove_file(&target_path);
-            std::fs::rename(&part, &target_path).map_err(|error| {
-                // 原子改名失败时立刻清掉 .part：不留半成品占位，下次下载从干净状态开始。
+            let replaced = replace_file_atomic_with(&part, &target_path, |from, to| {
+                std::fs::rename(from, to)
+            });
+            if let Err(error) = replaced {
+                // 落盘失败时清掉 .part，旧播放文件保持不动。
                 let _ = std::fs::remove_file(&part);
-                VideoError::Other(format!("落盘失败：{error}"))
-            })?;
+                return Err(VideoError::Other(format!("落盘失败：{error}")));
+            }
 
             let bytes = std::fs::metadata(&target_path)
                 .map(|meta| meta.len())
@@ -650,24 +660,27 @@ impl Fullfold {
                     video.poster = Some(poster_rel.clone());
                 }
                 compat_platform = Some(video.platform.clone());
-                // 兼容字段同步：旧客户端与列表摘要仍读单槽。
-                item.video_file = Some(target_rel.clone());
-                item.duration_ms = duration_ms;
-                if item.kind == crate::api::ItemKind::Video {
-                    item.bytes = bytes;
-                    item.sha256 = sha256.clone();
-                    item.ext = "mp4".to_string();
-                    if width > 0 {
-                        item.width = width;
+                // 仅旧单槽（v0 / 无 videos 数组）同步顶层兼容字段；
+                // 多视频条目下载 v2 时绝不能覆盖顶层单槽，否则列表摘要会串成 v2。
+                if legacy_slot {
+                    item.video_file = Some(target_rel.clone());
+                    item.duration_ms = duration_ms;
+                    if item.kind == crate::api::ItemKind::Video {
+                        item.bytes = bytes;
+                        item.sha256 = sha256.clone();
+                        item.ext = "mp4".to_string();
+                        if width > 0 {
+                            item.width = width;
+                        }
+                        if height > 0 {
+                            item.height = height;
+                        }
                     }
-                    if height > 0 {
-                        item.height = height;
+                    if item.cover.is_none()
+                        && let Some((poster_rel, _, _)) = &poster
+                    {
+                        item.cover = Some(poster_rel.clone());
                     }
-                }
-                if item.cover.is_none()
-                    && let Some((poster_rel, _, _)) = &poster
-                {
-                    item.cover = Some(poster_rel.clone());
                 }
             }
             if item
@@ -715,6 +728,80 @@ pub fn download_item_video(
 ) -> std::result::Result<VideoDownloadSummary, VideoError> {
     let backend = Fullfold::open(library_dir)?;
     backend.download_item_video(item_id, video_id, tools, options, cancel, progress)
+}
+
+/// 原子替换目标文件：绝不先删旧文件，失败时旧文件保持可用。
+///
+/// - Unix：直接 `rename`（同目录覆盖是原子的）；EXDEV / EDEADLK 时退化为
+///   同目录复制到临时名再原子改名。
+/// - Windows：目标已存在时先把旧文件改成备份再换入，失败恢复旧文件。
+fn replace_file_atomic_with(
+    part: &std::path::Path,
+    target: &std::path::Path,
+    rename: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = &rename;
+        if target.exists() {
+            let backup = target.with_extension("replace.bak");
+            let _ = std::fs::remove_file(&backup);
+            std::fs::rename(target, &backup)?;
+            match std::fs::rename(part, target) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&backup);
+                    Ok(())
+                }
+                Err(error) => {
+                    let _ = std::fs::rename(&backup, target);
+                    Err(error)
+                }
+            }
+        } else {
+            std::fs::rename(part, target)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        match rename(part, target) {
+            Ok(()) => Ok(()),
+            Err(error) if is_cross_device(&error) || is_deadlock(&error) => {
+                let tmp = target.with_extension("replace.tmp");
+                let _ = std::fs::remove_file(&tmp);
+                std::fs::copy(part, &tmp)?;
+                match rename(&tmp, target) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(part);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = std::fs::remove_file(&tmp);
+                        Err(error)
+                    }
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn is_cross_device(error: &std::io::Error) -> bool {
+    // EXDEV 在三端 Unix 都是 18。
+    error.raw_os_error() == Some(18)
+}
+
+#[cfg(not(windows))]
+fn is_deadlock(error: &std::io::Error) -> bool {
+    // 云同步目录（File Provider）偶发 EDEADLK：Linux 35，macOS 11。
+    #[cfg(target_os = "linux")]
+    {
+        error.raw_os_error() == Some(35)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        error.raw_os_error() == Some(11)
+    }
 }
 
 /// 视频专属封面缺失时补抽一帧到 `files/videos/<vid>.jpg`；失败不影响下载结果。
@@ -835,6 +922,54 @@ mod tests {
         assert!(text.contains("force: true"));
         let empty = super::VideoDownloadOptions::default();
         assert!(!format!("{empty:?}").contains("REDACTED"), "无 Cookie 时保持 None");
+    }
+
+    #[test]
+    fn replace_file_atomic_replaces_without_deleting_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("v1.mp4");
+        let part = dir.path().join("v1.mp4.part");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&part, b"new").unwrap();
+        super::replace_file_atomic_with(&part, &target, |from, to| std::fs::rename(from, to))
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn replace_file_atomic_falls_back_to_same_dir_copy_on_exdev() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("v1.mp4");
+        let part = dir.path().join("v1.mp4.part");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&part, b"new").unwrap();
+        let result = super::replace_file_atomic_with(&part, &target, |from, to| {
+            if from == part {
+                Err(std::io::Error::from_raw_os_error(18))
+            } else {
+                std::fs::rename(from, to)
+            }
+        });
+        result.expect("EXDEV 必须回退同目录复制");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!part.exists(), "回退成功后临时 part 必须清理");
+    }
+
+    #[test]
+    fn replace_file_atomic_failure_keeps_old_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("v1.mp4");
+        let part = dir.path().join("v1.mp4.part");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&part, b"new").unwrap();
+        let error = super::replace_file_atomic_with(&part, &target, |_, _| {
+            Err(std::io::Error::from_raw_os_error(5))
+        })
+        .expect_err("改名失败必须报错");
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old", "旧播放文件必须保留");
+        assert!(part.exists());
     }
 
     #[test]

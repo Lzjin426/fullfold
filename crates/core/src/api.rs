@@ -857,31 +857,63 @@ pub struct CapturePayload {
     pub refresh: bool,
 }
 
+/// 给一批视频载荷分配稳定 ID。
+///
+/// 显式且合法的 ID 优先、重复的显式 ID 只保留首个；缺省 ID 从 `v1` 起补，
+/// 并跳过已被显式占用的编号（避免 `[{id:"v2"},{id:null}]` 撞重后把第二条丢掉）。
+pub fn normalize_attached_videos(
+    payloads: Vec<AttachedVideoPayload>,
+) -> Vec<AttachedVideoPayload> {
+    let mut taken: Vec<String> = Vec::new();
+    let mut out: Vec<AttachedVideoPayload> = Vec::new();
+    for mut payload in payloads {
+        let explicit = payload
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| valid_video_id(id))
+            .map(ToOwned::to_owned);
+        match explicit {
+            Some(id) if !taken.contains(&id) => {
+                taken.push(id.clone());
+                payload.id = Some(id);
+                out.push(payload);
+            }
+            Some(_) => continue,
+            None => {
+                payload.id = None;
+                out.push(payload);
+            }
+        }
+    }
+    let mut next = 1usize;
+    for payload in &mut out {
+        if payload.id.is_some() {
+            continue;
+        }
+        while taken.contains(&format!("v{next}")) {
+            next += 1;
+        }
+        let id = format!("v{next}");
+        taken.push(id.clone());
+        payload.id = Some(id);
+        next += 1;
+    }
+    out
+}
+
 impl CapturePayload {
     /// 归一化后的视频清单：`videos` 优先，空时把旧单槽 `video` 当作 `v1`。
     ///
-    /// ID 去重（保留首个）、上限 [`MAX_ATTACHED_VIDEOS`]、缺失 ID 按序号补 `v1`、`v2`…
+    /// ID 去重（保留首个）、上限 [`MAX_ATTACHED_VIDEOS`]、缺失 ID 跳过已占用编号。
     pub fn effective_videos(&self) -> Vec<AttachedVideoPayload> {
-        let source: Vec<&AttachedVideoPayload> = if self.videos.is_empty() {
-            self.video.iter().collect()
+        let source: Vec<AttachedVideoPayload> = if self.videos.is_empty() {
+            self.video.iter().cloned().collect()
         } else {
-            self.videos.iter().collect()
+            self.videos.clone()
         };
-        let mut out: Vec<AttachedVideoPayload> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
-        for (index, payload) in source.into_iter().enumerate() {
-            if out.len() >= MAX_ATTACHED_VIDEOS {
-                break;
-            }
-            let id = payload.normalized_id(index);
-            if seen.contains(&id) {
-                continue;
-            }
-            seen.push(id.clone());
-            let mut payload = payload.clone();
-            payload.id = Some(id);
-            out.push(payload);
-        }
+        let mut out = normalize_attached_videos(source);
+        out.truncate(MAX_ATTACHED_VIDEOS);
         out
     }
 }
