@@ -207,6 +207,22 @@ impl AppView {
         cx.notify();
     }
 
+    /// 统一构造阅读器展示用 Markdown、偏移映射与目录：
+    /// 首次加载与切换「首行缩进」共用，保证旧单槽前置 `<video data-ff-id="v0">` 与目录 `block_ix` 永不丢失或错位。
+    pub(crate) fn build_reader_display(
+        item: Option<&Item>,
+        md: &str,
+        reader_indent: bool,
+    ) -> (String, IndentMap, Vec<TocEntry>) {
+        let video_prefix = item
+            .map(|it| crate::ui::reader_video::legacy_video_prefix(it, md))
+            .unwrap_or_default();
+        let (display, indent_map) =
+            IndentMap::build_display_with_prefix(md, reader_indent, &video_prefix);
+        let toc = extract_toc(&display);
+        (display, indent_map, toc)
+    }
+
     pub(super) fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
         let Some(md) = self
             .clip_reader
@@ -223,21 +239,10 @@ impl AppView {
             self.reader_markdown_extensions(self.reader_content_width(), weak);
         // 旧单槽条目（无 `<video data-ff-id=`）零迁移自动前置 `<video data-ff-id="v0">` 进正文流；
         // 前缀作为偏移 0 插入记入 IndentMap，原文与划词高亮字节偏移一字不改。
-        let video_prefix = self
-            .clip_reader
-            .as_ref()
-            .and_then(|c| c.item.as_ref())
-            .map(|item| crate::ui::reader_video::legacy_video_prefix(item, &md))
-            .unwrap_or_default();
-        // 展示用 Markdown：首行缩进开启时在正文段首插入全角空格，原文一字不改。
-        let (display, indent_map) = IndentMap::build_display_with_prefix(
-            &md,
-            self.settings.reader_indent,
-            &video_prefix,
-        );
+        let item_ref = self.clip_reader.as_ref().and_then(|c| c.item.as_ref());
+        let (display, indent_map, toc) =
+            Self::build_reader_display(item_ref, &md, self.settings.reader_indent);
         let tv = cx.new(|cx| TextViewState::markdown(&display, cx));
-        // 目录条目与 TextView 共用同一展示串与解析器；滚动时用列表首行块下标反推当前章节。
-        let toc = extract_toc(&display);
         if let Some(clip) = &mut self.clip_reader {
             clip.toc = toc;
             clip.toc_current = None;

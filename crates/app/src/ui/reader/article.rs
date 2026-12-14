@@ -307,18 +307,38 @@ impl AppView {
         col = col.child(head_box);
 
         // 正文舞台：目录刻度条覆盖在阅读区左缘，不随正文滚动；
-        // 附带透明 canvas 探针每帧上报滚动视口矩形，供原位视频块做越界防穿透裁决。
+        // 附带透明 canvas 探针贴齐 `reader_view` 扣除 `pb(28px)` 后的实际正文裁切区，
+        // 每帧在 `paint` 阶段（晚于全树 `prepaint`，含虚拟列表内 `video_probe`）核对视口变化与
+        // 滚出裁决，确保停帧或缩窗时立即补 1 帧卸载原生 WebView。
         let scroll_sink = self.video.scroll_rect_probe.clone();
+        let video_sink = self.video.video_rect_probe.clone();
+        let has_active_video = self.video.active_video.is_some();
         let paint_gen = self.video.paint_gen;
+        let scale = window.scale_factor();
         let scroll_probe = canvas(
             move |bounds, _window, _cx| {
-                scroll_sink.set(crate::snapshot_webview::ScrollViewportProbe {
+                let prev = scroll_sink.get();
+                let next = crate::snapshot_webview::ScrollViewportProbe {
                     origin: (bounds.origin.x.as_f32(), bounds.origin.y.as_f32()),
                     size: (bounds.size.width.as_f32(), bounds.size.height.as_f32()),
+                    scale,
                     paint_gen,
-                });
+                };
+                scroll_sink.set(next);
+                (prev, next)
             },
-            |_, _, _, _| {},
+            move |_, (prev, next), window, _cx| {
+                if has_active_video
+                    && crate::snapshot_webview::inline_video_needs_followup_frame(
+                        prev,
+                        next,
+                        video_sink.get(),
+                        paint_gen,
+                    )
+                {
+                    window.request_animation_frame();
+                }
+            },
         )
         .absolute()
         .inset_0()
@@ -329,8 +349,7 @@ impl AppView {
             .min_h(px(0.))
             .w_full()
             .items_center()
-            .overflow_hidden()
-            .child(scroll_probe);
+            .overflow_hidden();
 
         // 状态化虚拟滚动 Markdown 正文（高亮条已移至窗口根层 absolute 悬浮，彻底零抖动）
         if let Some(state) = tv_state {
@@ -408,35 +427,41 @@ impl AppView {
                         cx.notify();
                     }
                 }))
-                .child({
-                    let tv = TextView::new(&state)
-                        .scrollable(true)
-                        .selectable(true)
-                        .style(tv_style)
-                        .inline_code_style(chip_style)
-                        .code_block_actions(crate::ui::reader_blocks::code_block_actions())
-                        .markdown_extensions(
-                            tv_extensions.unwrap_or_else(crate::math::extensions),
-                        )
+                .child(
+                    div()
+                        .relative()
                         .size_full()
-                        .pl(px(pad_l))
-                        .pr(px(pad_r))
-                        .text_size(px(font_size))
-                        .line_height(relative(line_height))
-                        .image_source(move |uri: &SharedUri| image_resolver.source(uri.as_ref()))
-                        .on_link_click(move |url: &SharedString, _, _, cx| {
-                            if let Some(target) = resolve_link_url(url.as_ref(), base_url.as_deref())
-                            {
-                                cx.open_url(&target);
+                        .child(scroll_probe)
+                        .child({
+                            let tv = TextView::new(&state)
+                                .scrollable(true)
+                                .selectable(true)
+                                .style(tv_style)
+                                .inline_code_style(chip_style)
+                                .code_block_actions(crate::ui::reader_blocks::code_block_actions())
+                                .markdown_extensions(
+                                    tv_extensions.unwrap_or_else(crate::math::extensions),
+                                )
+                                .size_full()
+                                .pl(px(pad_l))
+                                .pr(px(pad_r))
+                                .text_size(px(font_size))
+                                .line_height(relative(line_height))
+                                .image_source(move |uri: &SharedUri| image_resolver.source(uri.as_ref()))
+                                .on_link_click(move |url: &SharedString, _, _, cx| {
+                                    if let Some(target) = resolve_link_url(url.as_ref(), base_url.as_deref())
+                                    {
+                                        cx.open_url(&target);
+                                    }
+                                });
+                            // 字体预设：选中的字族当前平台缺失时 resolve 返回 None，静默沿用默认字体。
+                            if let Some(family) = font_family {
+                                tv.font_family(family)
+                            } else {
+                                tv
                             }
-                        });
-                    // 字体预设：选中的字族当前平台缺失时 resolve 返回 None，静默沿用默认字体。
-                    if let Some(family) = font_family {
-                        tv.font_family(family)
-                    } else {
-                        tv
-                    }
-                });
+                        }),
+                );
             body = body.child(reader_view);
         }
 

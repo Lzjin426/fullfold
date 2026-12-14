@@ -243,13 +243,45 @@ impl AppView {
 
     // ---------- 每帧动画与后台轮询 ----------
 
-    /// 统一遮挡判定：任何浮层/弹窗/提示出现时都必须立刻隐藏内嵌快照，
-    /// 关闭后自动恢复，避免 WebView 原生子窗口穿透到弹窗之上。
-    pub(crate) fn should_show_webview(&self) -> bool {
+    /// 校验阅读器当前已稳定装载目标条目（非切条目过渡期，且 `clip.item.id == id`），
+    /// 防止在飞回调把新条目的视频状态脏写到旧条目上。
+    pub(crate) fn clip_matches_loaded_parts(
+        clip_id: &str,
+        loading: bool,
+        loaded_item_id: Option<&str>,
+        target_id: &str,
+    ) -> bool {
+        clip_id == target_id && !loading && loaded_item_id == Some(target_id)
+    }
+
+    pub(crate) fn clip_matches_loaded_item(
+        clip: &ui::reader_pane::ClipReaderState,
+        id: &str,
+    ) -> bool {
+        Self::clip_matches_loaded_parts(
+            &clip.id,
+            clip.loading,
+            clip.item.as_ref().map(|i| i.id.as_str()),
+            id,
+        )
+    }
+
+    /// 划词浮层遮挡判定（纯函数）：仅在划词浮层真实可见（`pending_sel.is_some()`）时为 true，
+    /// 绝不把无选区点击产生的 `sel_popover_pos` 误判为遮挡而秒杀原位视频。
+    pub(crate) fn selection_popover_occludes(
+        view_mode: ui::reader_pane::ReaderViewMode,
+        has_pending_sel: bool,
+    ) -> bool {
+        view_mode == ui::reader_pane::ReaderViewMode::Clean && has_pending_sel
+    }
+
+    /// 构造 WebView 统一遮挡矩阵输入（复用于每帧 `should_show_webview` 与下载完成 `auto_play` 前守卫）。
+    pub(crate) fn webview_occlusion_input(
+        &self,
+        mode_snapshot: bool,
+        mode_video: bool,
+    ) -> crate::snapshot_webview::OcclusionInput {
         let clip = self.clip_reader.as_ref();
-        let mode_snapshot = clip
-            .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
-            .unwrap_or(false);
         let item = clip.and_then(|c| c.item.as_ref());
         // 切条目期间会保留上一篇的展示：只要还有可展示内容，就不能因为 loading
         // 把内嵌快照藏掉，否则旧快照会闪一帧空白。
@@ -262,20 +294,18 @@ impl AppView {
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(false);
         let typography = clip.map(|c| c.typography_open).unwrap_or(false);
-        let active_inline_video = !mode_snapshot
-            && self
-                .video
-                .active_video
-                .as_ref()
-                .is_some_and(|(aid, _)| item.is_some_and(|i| i.id == *aid));
-        let mode_video = active_inline_video;
-        let is_video = active_inline_video;
-        let hover_tip = crate::snapshot_webview::should_render_reader_hover_tip(
-            mode_snapshot || mode_video,
-            typography,
-            self.navigation.popup.is_some(),
-        ) && self.hover_intent.open_key().is_some();
-        let input = crate::snapshot_webview::OcclusionInput {
+        // 阅读器顶栏悬停气泡在视频模式下收在 52px 顶栏内，不遮挡下方正文视频，
+        // 悬停顶栏按钮不再切断正在播放的原位视频。
+        let hover_tip = if mode_video && !mode_snapshot {
+            false
+        } else {
+            crate::snapshot_webview::should_render_reader_hover_tip(
+                mode_snapshot,
+                typography,
+                self.navigation.popup.is_some(),
+            ) && self.hover_intent.open_key().is_some()
+        };
+        crate::snapshot_webview::OcclusionInput {
             space_clips: self.space == AppSpace::Clips,
             mode_snapshot,
             mode_video,
@@ -283,7 +313,7 @@ impl AppView {
             has_error,
             has_snapshot,
             is_article,
-            is_video,
+            is_video: mode_video,
             welcome: self.welcome.is_some(),
             settings: self.window_controls.settings_tab.is_some(),
             shortcuts: self.window_controls.shortcuts_open,
@@ -299,10 +329,7 @@ impl AppView {
             notices: !self.notices.cards.is_empty(),
             hover_tip,
             selection_popover: clip
-                .map(|c| {
-                    c.view_mode == ui::reader_pane::ReaderViewMode::Clean
-                        && (c.pending_sel.is_some() || c.sel_popover_pos.is_some())
-                })
+                .map(|c| Self::selection_popover_occludes(c.view_mode, c.pending_sel.is_some()))
                 .unwrap_or(false),
             image_preview: self.modal.image_preview.is_some(),
             search_panel: self.navigation.search_panel.is_some(),
@@ -313,7 +340,30 @@ impl AppView {
             anno_overlay: clip.is_some_and(|c| {
                 c.annotations_open && c.anno_mode == Some(ui::reader_pane::AnnoDrawerMode::Overlay)
             }),
-        };
+        }
+    }
+
+    /// 统一遮挡判定：任何浮层/弹窗/提示出现时都必须立刻隐藏内嵌快照，
+    /// 关闭后自动恢复，避免 WebView 原生子窗口穿透到弹窗之上。
+    pub(crate) fn should_show_webview(&self) -> bool {
+        let clip = self.clip_reader.as_ref();
+        let mode_snapshot = clip
+            .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
+            .unwrap_or(false);
+        let item = clip.and_then(|c| c.item.as_ref());
+        let mode_video = !mode_snapshot
+            && self
+                .video
+                .active_video
+                .as_ref()
+                .is_some_and(|(aid, _)| item.is_some_and(|i| i.id == *aid));
+        let input = self.webview_occlusion_input(mode_snapshot, mode_video);
+        crate::snapshot_webview::should_show_webview(&input)
+    }
+
+    /// 当前纯净阅读区是否允许立刻自动开播原位视频（无浮层/弹窗/菜单/目录/查找条等遮挡）。
+    pub(crate) fn can_auto_play_inline_video(&self) -> bool {
+        let input = self.webview_occlusion_input(false, true);
         crate::snapshot_webview::should_show_webview(&input)
     }
 
@@ -323,12 +373,13 @@ impl AppView {
         let clip = self.clip_reader.as_ref();
         let item = clip.and_then(|c| c.item.clone());
         let item_dir = clip.and_then(|c| c.dir.clone());
+        let clip_video = clip.and_then(|c| c.video.clone());
         let item_article = item
             .as_ref()
             .map(|i| i.kind == ItemKind::Article)
             .unwrap_or(false);
         // 挂载根就是条目目录里的 `files/`（阅读器加载时已缓存到 clip.dir）。
-        let background = item_dir
+        let mut background = item_dir
             .as_ref()
             .map(|dir| dir.join("files"))
             .filter(|files| files.is_dir())
@@ -343,6 +394,7 @@ impl AppView {
         // 立即卸载原生 WebView 退回 GPUI 高清封面（已缓存 resume_sec 供再次点击续播）。
         let mut video_page = None;
         let mut active_bounds: Option<(f32, f32, f32, f32, f32)> = None;
+        let mut video_waiting_paint = false;
         if let Some((active_item_id, active_vid)) = self.video.active_video.clone() {
             let still_same_item = self.space == AppSpace::Clips
                 && !mode_snapshot
@@ -366,18 +418,33 @@ impl AppView {
                         self.video.deactivate_video();
                         cx.notify();
                     }
-                    crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint => {}
+                    crate::snapshot_webview::InlineVideoGuard::WaitingFirstPaint => {
+                        video_waiting_paint = true;
+                    }
                     crate::snapshot_webview::InlineVideoGuard::Visible => {
-                        if let (Some(item), Some(dir)) = (item.as_ref(), item_dir.as_ref())
+                        if let Some(item) = item.as_ref()
                             && let Some(video) = item
                                 .effective_videos()
                                 .into_iter()
                                 .find(|v| v.id == active_vid)
-                            && let Some(rel_file) = video.file.as_deref()
                             && let Some(abs_file) =
-                                crate::reader_frames::safe_local_join(dir, rel_file)
-                            && abs_file.is_file()
+                                crate::ui::reader_video::resolve_playable_video_file(
+                                    item_dir.as_deref(),
+                                    item,
+                                    &video,
+                                    clip_video.as_ref(),
+                                )
                         {
+                            if background.as_os_str().is_empty() {
+                                if let Some(files_root) =
+                                    crate::ui::reader_video::files_root_for_video_file(
+                                        item_dir.as_deref(),
+                                        &abs_file,
+                                    )
+                                {
+                                    background = files_root;
+                                }
+                            }
                             video_page = crate::snapshot_webview::video_page_for(
                                 &video.id,
                                 &item.title,
@@ -518,7 +585,7 @@ impl AppView {
             })
             .detach();
         }
-        actions.request_next_frame
+        actions.request_next_frame || video_waiting_paint
     }
 
 

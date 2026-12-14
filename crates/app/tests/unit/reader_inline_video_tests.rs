@@ -11,7 +11,9 @@ use gpui_kit::component::text::markdown_ast::Node;
 use super::*;
 use crate::api::{InlineImage, Item, ItemKind, ItemStatus, ItemVideo};
 use crate::platform::webview::{
-    InlineVideoGuard, ScrollViewportProbe, VideoViewportProbe, evaluate_inline_video_guard,
+    InlineVideoGuard, ScrollViewportProbe, VideoPage, VideoViewportProbe,
+    evaluate_inline_video_guard, inline_video_needs_followup_frame, parse_video_progress_message,
+    player_html,
 };
 use crate::reader_frames::probe_missing_image_dimensions;
 use crate::reader_images::reserved_sizes_for_item;
@@ -235,6 +237,7 @@ fn viewport_guard_unloads_when_scrolled_out_or_clipped_by_toolbar() {
     let scroll = ScrollViewportProbe {
         origin: (320.0, 110.0),
         size: (740.0, 600.0),
+        scale: 2.0,
         paint_gen: 12,
     };
     // 刚激活当帧：等待首帧绘制，不提前误卸载。
@@ -354,6 +357,434 @@ fn video_poster_isolation_and_height_clamping() {
     assert_eq!(resolve_video_poster_path(Some(&dir), Some(&v2), None), None);
     assert_eq!(video_duration_badge(&v1).as_deref(), Some("0:12"));
     assert_eq!(video_duration_badge(&v2).as_deref(), Some("GIF"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[::core::prelude::v1::test]
+fn b1_selection_popover_does_not_occlude_without_pending_selection() {
+    use crate::ui::reader_pane::ReaderViewMode;
+    // 无选区时即便刚发生 mouse_up 写入 sel_popover_pos，也绝不能判定为遮挡而秒杀原位视频。
+    assert!(!crate::AppView::selection_popover_occludes(
+        ReaderViewMode::Clean,
+        false
+    ));
+    // 只有真实存在划词选区（pending_sel.is_some()）时才触发遮挡。
+    assert!(crate::AppView::selection_popover_occludes(
+        ReaderViewMode::Clean,
+        true
+    ));
+    assert!(!crate::AppView::selection_popover_occludes(
+        ReaderViewMode::Snapshot,
+        true
+    ));
+}
+
+#[::core::prelude::v1::test]
+fn b2_followup_frame_triggers_on_scroll_resize_and_stale_video_probe() {
+    let prev = ScrollViewportProbe {
+        origin: (320.0, 110.0),
+        size: (740.0, 600.0),
+        scale: 2.0,
+        paint_gen: 11,
+    };
+    let next_same = ScrollViewportProbe {
+        paint_gen: 12,
+        ..prev
+    };
+    let visible = VideoViewportProbe {
+        origin: (360.0, 150.0),
+        size: (660.0, 360.0),
+        scale: 2.0,
+        paint_gen: 12,
+    };
+    // 稳定在视口内且本帧已绘制、视口未变：不空转请求下一帧。
+    assert!(!inline_video_needs_followup_frame(
+        prev, next_same, visible, 12
+    ));
+    // 刚滚出虚拟列表：video.paint_gen 落后于本帧 → 必须补帧让下一帧卸载 WebView。
+    let scrolled_out = VideoViewportProbe {
+        paint_gen: 11,
+        ..visible
+    };
+    assert!(inline_video_needs_followup_frame(
+        prev,
+        next_same,
+        scrolled_out,
+        12
+    ));
+    // 缩窗导致 scroll 底边收窄：必须补帧立即触发越界裁决，消除停帧穿透底栏。
+    let shrunk_scroll = ScrollViewportProbe {
+        size: (740.0, 380.0),
+        ..next_same
+    };
+    assert!(inline_video_needs_followup_frame(
+        prev,
+        shrunk_scroll,
+        visible,
+        12
+    ));
+    // DPI/scale 变化也必须补帧同步。
+    let scaled_scroll = ScrollViewportProbe {
+        scale: 1.0,
+        ..next_same
+    };
+    assert!(inline_video_needs_followup_frame(
+        prev,
+        scaled_scroll,
+        visible,
+        12
+    ));
+}
+
+#[::core::prelude::v1::test]
+fn b3_multi_video_empty_fallback_key_only_matches_first_video() {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+    let mut state = crate::state::video::VideoState::default();
+    let item_id = "cap_multi".to_string();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    state.downloads.insert(
+        (item_id.clone(), String::new()),
+        crate::VideoDlUi {
+            cancel: cancel_flag.clone(),
+            downloaded: 512,
+            total: Some(1024),
+            speed_bps: Some(100),
+            phase: "download",
+            cancelling: false,
+            auto_play: true,
+        },
+    );
+    state
+        .failures
+        .insert((item_id.clone(), String::new()), "网络中断".to_string());
+
+    // 空键 "" 仅允许匹配首条视频 v1，绝不能串污染 v2/v3 的进度条与失败提示。
+    assert!(state.download_for(&item_id, "v1", true).is_some());
+    assert!(state.download_for(&item_id, "v2", false).is_none());
+    assert!(state.download_for(&item_id, "v3", false).is_none());
+    assert_eq!(state.failure_for(&item_id, "v1", true), Some("网络中断"));
+    assert_eq!(state.failure_for(&item_id, "v2", false), None);
+
+    // 首条视频去重须同时认 "" 键，但不能挡住 v2 发起独立下载。
+    assert!(state.is_downloading_slot(&item_id, Some("v1"), Some("v1")));
+    assert!(!state.is_downloading_slot(&item_id, Some("v2"), Some("v1")));
+
+    // 取消 v2 绝不能误杀正在下载的首条视频 ""。
+    assert!(!state.cancel_slot(&item_id, "v2", false));
+    assert!(!cancel_flag.load(Ordering::Relaxed));
+
+    // 取消首条视频 v1 才命中 "" 并关闭 auto_play。
+    assert!(state.cancel_slot(&item_id, "v1", true));
+    assert!(cancel_flag.load(Ordering::Relaxed));
+    assert!(!state.downloads.get(&(item_id, String::new())).unwrap().auto_play);
+}
+
+#[::core::prelude::v1::test]
+fn b4_reader_indent_toggle_preserves_legacy_v0_prefix_and_toc_block_indices() {
+    let mut legacy = base_article("cap_legacy_toc", "旧单槽带目录", Some("https://x.com/u/status/8"));
+    legacy.platform = Some("x".to_string());
+    legacy.video_file = Some("files/original.mp4".to_string());
+    let md = "# 第一章\n\n这里是第一段包含高亮词的内容。\n\n## 第二节\n\n第二段文字。";
+
+    let (disp_off, _map_off, toc_off) = crate::AppView::build_reader_display(Some(&legacy), md, false);
+    let (disp_on, map_on, toc_on) = crate::AppView::build_reader_display(Some(&legacy), md, true);
+
+    assert!(disp_off.starts_with("<video data-ff-id=\"v0\"></video>\n\n"));
+    assert!(
+        disp_on.starts_with("<video data-ff-id=\"v0\"></video>\n\n"),
+        "开启首行缩进后必须保留旧单槽前置 v0 视频块"
+    );
+    assert!(map_on.has_indent());
+    assert_eq!(toc_off.len(), 2);
+    assert_eq!(toc_on.len(), 2);
+    // 块 0 为前置视频块，# 第一章 必须在块 1，目录 block_ix 不能错位。
+    assert_eq!(toc_off[0].block_ix, 1);
+    assert_eq!(toc_on[0].block_ix, 1);
+    assert_eq!(toc_on[1].block_ix, toc_off[1].block_ix);
+
+    let hl_start = md.find("高亮词").unwrap();
+    let hl_end = hl_start + "高亮词".len();
+    let r = map_on.to_display(hl_start..hl_end);
+    assert_eq!(&disp_on[r.clone()], "高亮词");
+    assert_eq!(map_on.to_source(r), hl_start..hl_end);
+}
+
+#[::core::prelude::v1::test]
+fn b5_trash_and_empty_trash_cancel_inflight_downloads_and_guard_loading_clip() {
+    use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+    let mut state = crate::state::video::VideoState::default();
+    let a = "cap_a".to_string();
+    let b = "cap_b".to_string();
+    let cancel_a = Arc::new(AtomicBool::new(false));
+    let cancel_b = Arc::new(AtomicBool::new(false));
+    for (id, flag) in [(&a, &cancel_a), (&b, &cancel_b)] {
+        state.downloads.insert(
+            (id.clone(), "v1".to_string()),
+            crate::VideoDlUi {
+                cancel: flag.clone(),
+                downloaded: 100,
+                total: Some(1000),
+                speed_bps: None,
+                phase: "download",
+                cancelling: false,
+                auto_play: true,
+            },
+        );
+    }
+    state.activate_video(a.clone(), "v1".to_string());
+
+    // 移入回收站 / 彻底删除 cap_a：必须取消其下载、关闭 auto_play 并卸载活跃视频，不影响 cap_b。
+    state.clear_pending_if_in(&[a.clone()]);
+    assert!(cancel_a.load(Ordering::Relaxed));
+    assert!(!state.downloads.get(&(a.clone(), "v1".into())).unwrap().auto_play);
+    assert!(state.active_video.is_none());
+    assert!(!cancel_b.load(Ordering::Relaxed));
+    assert!(state.downloads.get(&(b.clone(), "v1".into())).unwrap().auto_play);
+
+    // 清空回收站命中的在飞下载也必须取消并禁用 auto_play。
+    state.cancel_downloads_where(|id| id == &b);
+    assert!(cancel_b.load(Ordering::Relaxed));
+    assert!(!state.downloads.get(&(b.clone(), "v1".into())).unwrap().auto_play);
+
+    // 切条目过渡期（clip.loading == true 或 clip.item.id != id）禁止脏写。
+    assert!(!crate::AppView::clip_matches_loaded_parts(
+        &a,
+        true,
+        Some(&b),
+        &a
+    ));
+    assert!(!crate::AppView::clip_matches_loaded_parts(
+        &a,
+        false,
+        Some(&b),
+        &a
+    ));
+    assert!(!crate::AppView::clip_matches_loaded_parts(
+        &a,
+        true,
+        Some(&a),
+        &a
+    ));
+    assert!(crate::AppView::clip_matches_loaded_parts(
+        &a,
+        false,
+        Some(&a),
+        &a
+    ));
+}
+
+#[::core::prelude::v1::test]
+fn b6_player_html_escapes_script_breakout_and_rejects_unsafe_ids_and_nan_ipc() {
+    let evil_id = "</script><img src=x onerror=alert(1)>&\u{2028}\u{2029}";
+    let html = player_html(&VideoPage {
+        video_id: evil_id.to_string(),
+        title: "测试".to_string(),
+        poster: None,
+        file: "original.mp4".to_string(),
+        autoplay: true,
+        resume_ms: None,
+        is_gif: false,
+    });
+    // `<script>` 内严禁出现未转义的 `</script>`（整页只能有末尾那 1 处闭合标签）。
+    assert_eq!(html.matches("</script>").count(), 1);
+    assert!(html.contains("\\u003c/script\\u003e\\u003cimg"));
+    assert!(html.contains("\\u0026"));
+    assert!(!html.contains('\u{2028}'));
+    assert!(!html.contains('\u{2029}'));
+
+    // parse_video_block_html 严格限制 data-ff-id 仅允许 [A-Za-z0-9_-] 且长度 1..=32。
+    for bad in [
+        "<video data-ff-id=\"</script>\"></video>",
+        "<video data-ff-id=\"../evil\"></video>",
+        "<video data-ff-id=\"v 1\"></video>",
+        "<video data-ff-id=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"></video>",
+    ] {
+        assert!(parse_video_block_html(bad).is_none(), "应拒绝非法 ID: {bad}");
+    }
+    assert_eq!(
+        parse_video_block_html("<video data-ff-id=\"v_1-ok\"></video>")
+            .map(|d| d.video_id)
+            .as_deref(),
+        Some("v_1-ok")
+    );
+
+    // NaN / Infinity / 负数 / 非法 video_id 进度 IPC 全部拒绝。
+    for bad_msg in [
+        r#"{"type":"video-progress","video_id":"v1","sec":NaN}"#,
+        r#"{"type":"video-progress","video_id":"v1","sec":Infinity}"#,
+        r#"{"type":"video-progress","video_id":"v1","sec":"NaN"}"#,
+        r#"{"type":"video-progress","video_id":"v1","sec":1e309}"#,
+        r#"{"type":"video-progress","video_id":"v1","sec":-2.5}"#,
+        r#"{"type":"video-progress","video_id":"</script>","sec":10.0}"#,
+    ] {
+        assert_eq!(parse_video_progress_message(bad_msg), None, "应拒绝: {bad_msg}");
+    }
+    assert_eq!(
+        parse_video_progress_message(r#"{"type":"video-progress","video_id":"v1","sec":12.5}"#),
+        Some(("v1".to_string(), 12.5))
+    );
+    let mut vs = crate::state::video::VideoState::default();
+    vs.activate_video("cap_1".into(), "v1".into());
+    vs.record_progress("v1", f64::NAN);
+    vs.record_progress("v1", f64::INFINITY);
+    vs.record_progress("v1", f64::NEG_INFINITY);
+    vs.record_progress("v1", -1.0);
+    assert!(vs.resume_sec.is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn b7_broken_system_yt_dlp_shim_falls_back_to_managed_and_scans_all_candidates() {
+    use crate::video_extras::{ProbeVerdict, select_tool_path_from_candidates};
+    use fullfold_core::video::EngineTool;
+
+    let dir = std::env::temp_dir().join(format!("fullfold-b7-shim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let managed = dir.join("managed-yt-dlp");
+    std::fs::write(&managed, vec![0u8; 3 * 1024 * 1024]).unwrap();
+
+    let broken_shebang = dir.join("broken-shebang-yt-dlp");
+    std::fs::write(&broken_shebang, b"#!/nonexistent/fullfold/missing_python\nexit 0\n").unwrap();
+
+    let broken_exit = dir.join("broken-exit-yt-dlp");
+    let healthy_sys = dir.join("healthy-sys-yt-dlp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&broken_exit, b"#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::write(&healthy_sys, b"#!/bin/sh\necho 2026.01.01\n").unwrap();
+        for p in [&managed, &broken_shebang, &broken_exit, &healthy_sys] {
+            let mut perms = std::fs::metadata(p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(p, perms).unwrap();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&broken_exit, vec![0x4du8; 64 * 1024]).unwrap();
+        std::fs::write(&healthy_sys, vec![0x4du8; 64 * 1024]).unwrap();
+    }
+
+    let search_dirs = vec![dir.clone()];
+
+    // 1) 损坏 shebang 候选必须被直接过滤并回退托管版。
+    assert_eq!(
+        select_tool_path_from_candidates(
+            EngineTool::YtDlp,
+            Some(managed.clone()),
+            vec![broken_shebang.clone()],
+            &search_dirs,
+            |_| ProbeVerdict::Usable,
+        ),
+        Some(managed.clone())
+    );
+
+    // 2) --version 探针失败的坏 shim 必须回退托管版，绝不劫持完好托管引擎。
+    assert_eq!(
+        select_tool_path_from_candidates(
+            EngineTool::YtDlp,
+            Some(managed.clone()),
+            vec![broken_exit.clone()],
+            &search_dirs,
+            |_| ProbeVerdict::Broken,
+        ),
+        Some(managed.clone())
+    );
+
+    // 3) 探针尚在 Pending（未确认可用）且存在托管版时安全回退托管版。
+    assert_eq!(
+        select_tool_path_from_candidates(
+            EngineTool::YtDlp,
+            Some(managed.clone()),
+            vec![healthy_sys.clone()],
+            &search_dirs,
+            |_| ProbeVerdict::Pending,
+        ),
+        Some(managed.clone())
+    );
+
+    // 4) 遍历全部 PATH 候选：跳过前两个损坏候选，选中第三个完好原生系统版。
+    assert_eq!(
+        select_tool_path_from_candidates(
+            EngineTool::YtDlp,
+            Some(managed.clone()),
+            vec![broken_shebang, broken_exit.clone(), healthy_sys.clone()],
+            &search_dirs,
+            |p| {
+                if p == broken_exit {
+                    ProbeVerdict::Broken
+                } else {
+                    ProbeVerdict::Usable
+                }
+            },
+        ),
+        Some(healthy_sys)
+    );
+
+    // 5) 候选与托管版同文件时必须排除，不误判为独立系统版。
+    assert_eq!(
+        select_tool_path_from_candidates(
+            EngineTool::YtDlp,
+            Some(managed.clone()),
+            vec![managed.clone()],
+            &search_dirs,
+            |_| ProbeVerdict::Usable,
+        ),
+        Some(managed)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[::core::prelude::v1::test]
+fn b8_coverless_pure_video_derives_dir_and_falls_back_to_clip_video_file() {
+    let dir = std::env::temp_dir().join(format!("fullfold-b8-vid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = dir.join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(dir.join("item.json"), b"{}").unwrap();
+    let mp4 = files.join("original.mp4");
+    std::fs::write(&mp4, b"fake-mp4").unwrap();
+
+    // 从 summary.path 反推条目目录与挂载根 files/。
+    assert_eq!(item_dir_from_file(&mp4), Some(dir.clone()));
+    assert_eq!(files_root_for_video_file(None, &mp4), Some(files.clone()));
+
+    // 无封面纯视频 / 历史缺 video_file 条目：clip.dir == None 且 video.file == None 时，
+    // v0 兼容回退到 clip.video.file 正常播放。
+    let mut legacy = base_article("cap_pure", "无封面纯视频", Some("https://x.com/u/status/99"));
+    legacy.kind = ItemKind::Video;
+    let v0 = legacy.effective_videos().into_iter().next().unwrap();
+    assert!(v0.file.is_none());
+    let clip_video = crate::bg::ReaderVideoState {
+        ready: true,
+        file: Some(mp4.clone()),
+    };
+    assert_eq!(
+        resolve_playable_video_file(None, &legacy, &v0, Some(&clip_video)),
+        Some(mp4.clone())
+    );
+
+    // 多视频条目的非首槽未下载视频 v2 绝不能误回退到 clip.video.file。
+    let mut multi = base_article("cap_m", "多视频", Some("https://x.com/u/status/100"));
+    multi.videos = vec![
+        ItemVideo {
+            id: "v1".into(),
+            file: Some("files/original.mp4".into()),
+            ..Default::default()
+        },
+        ItemVideo {
+            id: "v2".into(),
+            file: None,
+            ..Default::default()
+        },
+    ];
+    assert_eq!(
+        resolve_playable_video_file(Some(&dir), &multi, &multi.videos[1], Some(&clip_video)),
+        None
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

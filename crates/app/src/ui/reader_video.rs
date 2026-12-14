@@ -45,7 +45,7 @@ pub(crate) fn parse_video_block_html(html: &str) -> Option<VideoBlockData> {
     }
     let video_id = attr_value(trimmed, "data-ff-id")
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())?;
+        .filter(|s| fullfold_core::valid_video_id(s))?;
     let poster_attr = attr_value(trimmed, "poster")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -183,6 +183,61 @@ pub(crate) fn resolve_video_poster_path(
     Some(path)
 }
 
+/// 从条目内任意文件路径向上查找含 `item.json` 的条目根目录（供无封面纯视频补齐 `clip.dir`）。
+pub(crate) fn item_dir_from_file(path: &Path) -> Option<PathBuf> {
+    let mut cur = path.parent();
+    while let Some(dir) = cur {
+        if dir.join("item.json").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+/// 推导视频播放协议挂载根 `files/` 目录：优先用 `dir/files`，`clip.dir` 缺失时从视频路径反推。
+pub(crate) fn files_root_for_video_file(dir: Option<&Path>, abs_file: &Path) -> Option<PathBuf> {
+    if let Some(files) = dir.map(|d| d.join("files")).filter(|p| p.is_dir()) {
+        return Some(files);
+    }
+    if let Some(derived) = item_dir_from_file(abs_file) {
+        let files = derived.join("files");
+        if files.is_dir() {
+            return Some(files);
+        }
+    }
+    abs_file
+        .parent()
+        .filter(|p| p.is_dir())
+        .map(Path::to_path_buf)
+}
+
+/// 解析视频块对应的本地可播绝对路径：
+/// 优先按 `dir + video.file` 解析；旧单槽 `v0`（或无 `item.videos` 的历史条目）在 `dir`/`video.file`
+/// 缺失时回退兼容 `clip.video.file`，确保无封面纯视频与历史缺字段条目下完即可原位播放。
+pub(crate) fn resolve_playable_video_file(
+    dir: Option<&Path>,
+    item: &Item,
+    video: &ItemVideo,
+    clip_video: Option<&crate::bg::ReaderVideoState>,
+) -> Option<PathBuf> {
+    if let (Some(d), Some(rel)) = (dir, video.file.as_deref())
+        && let Some(abs) = crate::reader_frames::safe_local_join(d, rel)
+        && abs.is_file()
+    {
+        return Some(abs);
+    }
+    let is_legacy_slot = video.id == "v0" || item.videos.is_empty();
+    if is_legacy_slot {
+        return clip_video
+            .filter(|v| v.ready)
+            .and_then(|v| v.file.as_ref())
+            .filter(|p| p.is_file())
+            .cloned();
+    }
+    None
+}
+
 /// 视频右下角时长 / GIF 角标文案。
 pub(crate) fn video_duration_badge(video: &ItemVideo) -> Option<String> {
     if video.is_gif {
@@ -221,6 +276,7 @@ struct LiveVideoSnapshot {
     ready_file: Option<PathBuf>,
     download: Option<(Option<u64>, &'static str, bool, u64, Option<u64>, Option<u64>)>,
     failure: Option<String>,
+    is_first_video: bool,
     is_active: bool,
     block_h: f32,
     webview_state: SnapshotState,
@@ -268,8 +324,9 @@ impl MarkdownPlugin for VideoBlockPlugin {
             };
             let item_id = item.id.clone();
             let dir = clip.dir.as_deref();
-            let video = item
-                .effective_videos()
+            let videos = item.effective_videos();
+            let first_video_id = videos.first().map(|v| v.id.clone());
+            let video = videos
                 .into_iter()
                 .find(|v| v.id == data.video_id)
                 .unwrap_or_else(|| ItemVideo {
@@ -277,29 +334,27 @@ impl MarkdownPlugin for VideoBlockPlugin {
                     page_url: item.source_url.clone().unwrap_or_default(),
                     ..Default::default()
                 });
+            let is_first_video = first_video_id.as_deref() == Some(video.id.as_str());
             let poster_path =
                 resolve_video_poster_path(dir, Some(&video), data.poster_attr.as_deref());
-            let ready_file = dir
-                .and_then(|d| {
-                    video
-                        .file
-                        .as_deref()
-                        .and_then(|rel| crate::reader_frames::safe_local_join(d, rel))
-                })
-                .filter(|p| p.is_file());
-            let download = app.video.download_for(&item_id, &video.id).map(|dl| {
-                (
-                    dl.percent(),
-                    dl.phase,
-                    dl.cancelling,
-                    dl.downloaded,
-                    dl.total,
-                    dl.speed_bps,
-                )
-            });
+            let ready_file =
+                resolve_playable_video_file(dir, item, &video, clip.video.as_ref());
+            let download = app
+                .video
+                .download_for(&item_id, &video.id, is_first_video)
+                .map(|dl| {
+                    (
+                        dl.percent(),
+                        dl.phase,
+                        dl.cancelling,
+                        dl.downloaded,
+                        dl.total,
+                        dl.speed_bps,
+                    )
+                });
             let failure = app
                 .video
-                .failure_for(&item_id, &video.id)
+                .failure_for(&item_id, &video.id, is_first_video)
                 .map(str::to_string);
             let is_active = app
                 .video
@@ -326,6 +381,7 @@ impl MarkdownPlugin for VideoBlockPlugin {
                 ready_file,
                 download,
                 failure,
+                is_first_video,
                 is_active,
                 block_h,
                 webview_state: app.snapshot_webview.state(),
@@ -454,6 +510,7 @@ fn render_video_block(
             let weak_cancel = weak.clone();
             let cid = item_id.clone();
             let cvid = vid.clone();
+            let is_first = snap.is_first_video;
             card = card.child(
                 div()
                     .id(ElementId::Name(format!("rv:cancel:{cid}:{cvid}").into()))
@@ -472,9 +529,10 @@ fn render_video_block(
                     .text_color(hsla(0., 0., 1., 0.92))
                     .child("取消")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         let _ = weak_cancel.update(cx, |app, cx| {
-                            app.cancel_video_download_at(&cid, &cvid, cx);
+                            app.cancel_video_download_at(&cid, &cvid, is_first, cx);
                         });
                     }),
             );
@@ -525,6 +583,7 @@ fn render_video_block(
                 div().child(icon_el(IconName::Download, 21., hsla(0., 0., 1., 0.96)))
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 let _ = weak_act.update(cx, |app, cx| {
                     if ready {
@@ -602,6 +661,7 @@ fn render_video_block(
                     .hover(|s| s.text_color(p.text))
                     .child("收起播放器")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         let _ = weak_close.update(cx, |app, cx| {
                             app.video.deactivate_video();
@@ -618,6 +678,7 @@ fn render_video_block(
                 .hover(|s| s.text_color(p.accent))
                 .child("用系统播放器打开")
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     let _ = weak_sys.update(cx, |app, cx| {
                         app.bg.send(Job::OpenPath(file_path.clone()));
@@ -654,6 +715,7 @@ fn render_video_block(
                     .hover(|s| s.underline())
                     .child("重试")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         let _ = weak_retry.update(cx, |app, cx| {
                             app.start_video_download_at(rid.clone(), Some(rvid.clone()), false, true, cx);
@@ -672,6 +734,7 @@ fn render_video_block(
                     .hover(|s| s.underline())
                     .child("打开原网页")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx| {
                         let _ = weak_open.update(cx, |app, cx| {
                             app.bg.send(Job::OpenUrl(url.clone()));

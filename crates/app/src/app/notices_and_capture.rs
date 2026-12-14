@@ -394,11 +394,11 @@ impl AppView {
 
     /// 下载或「重新下载」默认首条视频（`force` 时忽略已有播放文件）。
     pub fn start_video_download_force(&mut self, id: ItemId, force: bool, cx: &mut Context<Self>) {
-        // 若当前正在阅读该条目，优先解析其首个有效视频 ID，保证下载键与原位块精确对齐。
+        // 若当前正在阅读该条目（且非切换过渡期），优先解析其首个有效视频 ID，保证下载键与原位块精确对齐。
         let video_id = self
             .clip_reader
             .as_ref()
-            .filter(|clip| clip.id == id)
+            .filter(|clip| Self::clip_matches_loaded_item(clip, &id))
             .and_then(|clip| clip.item.as_ref())
             .and_then(|item| item.effective_videos().into_iter().next())
             .map(|v| v.id);
@@ -414,9 +414,19 @@ impl AppView {
         auto_play: bool,
         cx: &mut Context<Self>,
     ) {
+        let first_video_id = self
+            .clip_reader
+            .as_ref()
+            .filter(|clip| Self::clip_matches_loaded_item(clip, &id))
+            .and_then(|clip| clip.item.as_ref())
+            .and_then(|item| item.effective_videos().into_iter().next())
+            .map(|v| v.id);
         let key_video_id = video_id.clone().unwrap_or_default();
         let key = (id.clone(), key_video_id.clone());
-        if self.video.downloads.contains_key(&key) {
+        if self
+            .video
+            .is_downloading_slot(&id, video_id.as_deref(), first_video_id.as_deref())
+        {
             return;
         }
         if crate::video_extras::resolved_toolset().is_err() {
@@ -503,6 +513,12 @@ impl AppView {
             self.video.pending_download = None;
         }
         self.video.failures.remove(&key);
+        if key_video_id.is_empty() || first_video_id.as_deref() == Some(key_video_id.as_str()) {
+            self.video.failures.remove(&(id.clone(), String::new()));
+            if let Some(first) = first_video_id {
+                self.video.failures.remove(&(id.clone(), first));
+            }
+        }
         self.video.downloads.insert(
             key,
             VideoDlUi {
@@ -534,7 +550,8 @@ impl AppView {
             .item_download(id)
             .map(|(vid, _)| vid.to_string())
         {
-            self.cancel_video_download_at(id, &vid, cx);
+            let is_first = vid.is_empty();
+            self.cancel_video_download_at(id, &vid, is_first, cx);
         } else if self
             .video
             .pending_download
@@ -546,24 +563,16 @@ impl AppView {
         }
     }
 
-    /// 按 `(item_id, video_id)` 取消正在进行的视频下载：置旗标后等后台回包确认。
-    pub fn cancel_video_download_at(&mut self, id: &ItemId, video_id: &str, cx: &mut Context<Self>) {
-        let key = (id.clone(), video_id.to_string());
-        if self.video.pending_download.as_ref() == Some(&key) {
-            self.video.pending_download = None;
-        }
-        let target = if self.video.downloads.contains_key(&key) {
-            Some(key)
-        } else {
-            let fallback = (id.clone(), String::new());
-            self.video.downloads.contains_key(&fallback).then_some(fallback)
-        };
-        if let Some(k) = target
-            && let Some(dl) = self.video.downloads.get_mut(&k)
-        {
-            dl.cancel
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            dl.cancelling = true;
+    /// 按 `(item_id, video_id)` 取消正在进行的视频下载：置旗标后等后台回包确认；
+    /// 仅首条视频才允许回退匹配 `(item_id, "")`，取消 v2/v3 绝不误杀 v1。
+    pub fn cancel_video_download_at(
+        &mut self,
+        id: &ItemId,
+        video_id: &str,
+        is_first_video: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.video.cancel_slot(id, video_id, is_first_video) {
             cx.notify();
         }
     }

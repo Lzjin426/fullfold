@@ -223,15 +223,14 @@ impl AppView {
                                 slot.height = summary.height;
                             }
                         }
-                        // 正在阅读该条目：原地刷新对应视频槽位元数据，不重载整篇正文。
-                        let still_on_clean_item = self.space == AppSpace::Clips
-                            && self.clip_reader.as_ref().is_some_and(|clip| {
-                                clip.id == id
-                                    && clip.view_mode == ui::reader_pane::ReaderViewMode::Clean
-                            });
+                        // 正在阅读该条目：必须严格校验已加载完成且 `clip.item.id == id`，
+                        // 杜绝切条目过渡期把新条目的视频元数据脏写到旧条目上。
                         if let Some(clip) = self.clip_reader.as_mut()
-                            && clip.id == id
+                            && Self::clip_matches_loaded_item(clip, &id)
                         {
+                            if clip.dir.is_none() {
+                                clip.dir = crate::ui::reader_video::item_dir_from_file(&summary.path);
+                            }
                             let rel_file = clip
                                 .dir
                                 .as_deref()
@@ -299,7 +298,15 @@ impl AppView {
                         {
                             item.cover = Some("files/cover.jpg".to_string());
                         }
-                        // 原位视频块触发的下载：用户仍停留在该条目时立即自动就地开播。
+                        // 原位视频块触发的下载：仅当用户仍停留在该未删、未离场条目的无遮挡纯净阅读页时自动开播。
+                        let still_on_clean_item = self.space == AppSpace::Clips
+                            && !self.presentation.card_exit.is_active(&id)
+                            && self.clip_reader.as_ref().is_some_and(|clip| {
+                                Self::clip_matches_loaded_item(clip, &id)
+                                    && clip.view_mode == ui::reader_pane::ReaderViewMode::Clean
+                                    && clip.item.as_ref().is_some_and(|i| i.deleted_at.is_none())
+                            })
+                            && self.can_auto_play_inline_video();
                         if auto_play
                             && still_on_clean_item
                             && crate::snapshot_webview::video_webview_supported()

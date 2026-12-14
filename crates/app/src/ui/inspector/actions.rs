@@ -565,8 +565,27 @@ impl AppView {
                 self.trash_items(ids, cx);
             }
             DialogKind::ConfirmEmptyTrash { .. } => {
-                // 回收站整仓清空：任何挂起的自动续下都已失去对象，一并清掉。
+                // 回收站整仓清空：挂起自动续下作废，同时终止回收站条目的在飞下载与自动开播，
+                // 绝不让被清空的条目在后台下完后偷偷开播出声。
                 self.video.clear_pending();
+                let in_trash_view = self.navigation.nav == NavSel::Trash;
+                let active_live_clip = self
+                    .clip_reader
+                    .as_ref()
+                    .filter(|c| !c.loading)
+                    .and_then(|c| c.item.as_ref())
+                    .filter(|i| i.deleted_at.is_none())
+                    .map(|i| i.id.clone());
+                let live_list_ids: Vec<ItemId> = if in_trash_view {
+                    Vec::new()
+                } else {
+                    self.collection.items.iter().map(|i| i.id.clone()).collect()
+                };
+                self.video.cancel_downloads_where(|id| {
+                    let is_live_clip = active_live_clip.as_ref() == Some(id);
+                    let in_live_list = live_list_ids.iter().any(|live| live == id);
+                    in_trash_view || (!is_live_clip && !in_live_list)
+                });
                 // 永久清空后，栈里针对回收站条目的撤销都会失效：一次性清掉。
                 self.undo_stack.clear();
                 self.bg.send(Job::EmptyTrash);

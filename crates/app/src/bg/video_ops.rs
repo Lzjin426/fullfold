@@ -178,7 +178,7 @@ impl Worker {
                                 fullfold_core::video::VideoDownloadSummary,
                                 String,
                             > {
-                                let tools = crate::video_extras::resolved_toolset()
+                                let tools = crate::video_extras::resolved_toolset_for_worker()
                                     .map_err(|error| {
                                         crate::video_intake::download_error_text(&error)
                                     })?;

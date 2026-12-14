@@ -115,6 +115,7 @@ pub struct VideoViewportProbe {
 pub struct ScrollViewportProbe {
     pub origin: (f32, f32),
     pub size: (f32, f32),
+    pub scale: f32,
     pub paint_gen: u64,
 }
 
@@ -174,6 +175,35 @@ pub fn evaluate_inline_video_guard(
         return InlineVideoGuard::UnloadOutOfBounds;
     }
     InlineVideoGuard::Visible
+}
+
+/// 本帧 `prepaint` 完成后（在 `scroll_probe` 的 `paint` 阶段）判断是否必须请求下一帧，
+/// 以确保下一次 `sync_snapshot_webview` 立即执行 `evaluate_inline_video_guard`：
+/// 1) 滚动视口几何（origin / size / scale）变化或首帧初始化；
+/// 2) 活跃视频本帧未更新 `paint_gen`（已滚出虚拟列表或尚在等待首帧绘制）；
+/// 3) 视频本帧矩形已越出滚动视口（如缩窗导致底边裁切），避免停帧悬空穿透底栏。
+#[doc(hidden)]
+pub fn inline_video_needs_followup_frame(
+    prev_scroll: ScrollViewportProbe,
+    next_scroll: ScrollViewportProbe,
+    video: VideoViewportProbe,
+    current_gen: u64,
+) -> bool {
+    if prev_scroll.origin != next_scroll.origin
+        || prev_scroll.size != next_scroll.size
+        || prev_scroll.scale != next_scroll.scale
+        || prev_scroll.paint_gen == 0
+    {
+        return true;
+    }
+    if video.paint_gen < current_gen {
+        return true;
+    }
+    let eps = 0.5;
+    video.origin.1 < next_scroll.origin.1 - eps
+        || video.origin.1 + video.size.1 > next_scroll.origin.1 + next_scroll.size.1 + eps
+        || video.origin.0 < next_scroll.origin.0 - eps
+        || video.origin.0 + video.size.0 > next_scroll.origin.0 + next_scroll.size.0 + eps
 }
 
 /// 顶栏纯图标按钮的悬停气泡是否应当渲染（单一真相源，同时供 `reader_pane` 与遮挡判定复用）。

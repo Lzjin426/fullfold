@@ -571,9 +571,16 @@ impl AppView {
         self.save_preferences();
         if let Some(clip) = &mut self.clip_reader {
             if let (Some(md), Some(tv)) = (clip.markdown.clone(), clip.tv_state.clone()) {
-                let (display, indent_map) = IndentMap::build_display(&md, on);
+                let (display, indent_map, toc) =
+                    Self::build_reader_display(clip.item.as_ref(), &md, on);
                 clip.display_markdown = Some(display.clone());
                 clip.indent_map = indent_map;
+                clip.toc = toc;
+                if let Some(cur) = clip.toc_current
+                    && cur >= clip.toc.len()
+                {
+                    clip.toc_current = None;
+                }
                 clip.hl_sync_pending = true;
                 // 复用同一 TextViewState：只换文本，列表实体与滚动锚不重建。
                 tv.update(cx, |state, cx| state.set_text(&display, cx));

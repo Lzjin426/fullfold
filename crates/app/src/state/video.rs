@@ -122,19 +122,101 @@ impl VideoState {
         }
     }
 
-    /// 查询某条目内指定视频的下载态；兼容列表卡按空 `video_id` 发起的下载。
-    pub(crate) fn download_for(&self, item_id: &str, video_id: &str) -> Option<&VideoDlUi> {
+    /// 查询某条目内指定视频的下载态；空 `video_id` 回退键仅允许匹配该条目的首条有效视频，
+    /// 绝不串污染同条目内的 v2/v3 等后续视频块。
+    pub(crate) fn download_for(
+        &self,
+        item_id: &str,
+        video_id: &str,
+        is_first_video: bool,
+    ) -> Option<&VideoDlUi> {
         self.downloads
             .get(&(item_id.to_string(), video_id.to_string()))
-            .or_else(|| self.downloads.get(&(item_id.to_string(), String::new())))
+            .or_else(|| {
+                is_first_video
+                    .then(|| self.downloads.get(&(item_id.to_string(), String::new())))
+                    .flatten()
+            })
     }
 
-    /// 查询某条目内指定视频的失败原因。
-    pub(crate) fn failure_for(&self, item_id: &str, video_id: &str) -> Option<&str> {
+    /// 查询某条目内指定视频的失败原因；空 `video_id` 回退键仅匹配首条有效视频。
+    pub(crate) fn failure_for(
+        &self,
+        item_id: &str,
+        video_id: &str,
+        is_first_video: bool,
+    ) -> Option<&str> {
         self.failures
             .get(&(item_id.to_string(), video_id.to_string()))
-            .or_else(|| self.failures.get(&(item_id.to_string(), String::new())))
+            .or_else(|| {
+                is_first_video
+                    .then(|| self.failures.get(&(item_id.to_string(), String::new())))
+                    .flatten()
+            })
             .map(String::as_str)
+    }
+
+    /// 发起下载前的去重判断：首条视频同时按 `(item_id, first_vid)` 与 `(item_id, "")` 去重。
+    pub(crate) fn is_downloading_slot(
+        &self,
+        item_id: &str,
+        video_id: Option<&str>,
+        first_video_id: Option<&str>,
+    ) -> bool {
+        let vid = video_id.unwrap_or("");
+        if self
+            .downloads
+            .contains_key(&(item_id.to_string(), vid.to_string()))
+        {
+            return true;
+        }
+        if vid.is_empty() {
+            first_video_id.is_some_and(|first| {
+                self.downloads
+                    .contains_key(&(item_id.to_string(), first.to_string()))
+            })
+        } else if first_video_id == Some(vid) {
+            self.downloads
+                .contains_key(&(item_id.to_string(), String::new()))
+        } else {
+            false
+        }
+    }
+
+    /// 按 `(item_id, video_id)` 取消指定槽位的在飞下载与挂起队列：
+    /// 仅当 `is_first_video == true` 时才回退匹配 `(item_id, "")`，取消 v2 绝不误杀 v1。
+    pub(crate) fn cancel_slot(
+        &mut self,
+        item_id: &ItemId,
+        video_id: &str,
+        is_first_video: bool,
+    ) -> bool {
+        let key = (item_id.clone(), video_id.to_string());
+        let fallback = (item_id.clone(), String::new());
+        let mut changed = false;
+        if self.pending_download.as_ref() == Some(&key)
+            || (is_first_video && self.pending_download.as_ref() == Some(&fallback))
+        {
+            self.pending_download = None;
+            changed = true;
+        }
+        let target = if self.downloads.contains_key(&key) {
+            Some(key)
+        } else if is_first_video && self.downloads.contains_key(&fallback) {
+            Some(fallback)
+        } else {
+            None
+        };
+        if let Some(k) = target
+            && let Some(dl) = self.downloads.get_mut(&k)
+        {
+            dl.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            dl.cancelling = true;
+            dl.auto_play = false;
+            changed = true;
+        }
+        changed
     }
 
     /// 列表卡用：判断条目是否有任意一条视频正在下载。
@@ -153,7 +235,8 @@ impl VideoState {
             .map(|((_, vid), msg)| (vid.as_str(), msg.as_str()))
     }
 
-    /// 删除 / 彻底删除命中了挂起或活跃条目时立即清掉。
+    /// 删除 / 彻底删除命中了挂起、活跃或正在下载的条目时立即清掉并取消在飞下载，
+    /// 彻底杜绝已删条目在后台下完后偷偷自动开播出声。
     pub(crate) fn clear_pending_if_in(&mut self, ids: &[ItemId]) {
         if self
             .pending_download
@@ -168,6 +251,33 @@ impl VideoState {
             .is_some_and(|(id, _)| ids.contains(id))
         {
             self.deactivate_video();
+        }
+        for ((id, _), dl) in self.downloads.iter_mut() {
+            if ids.contains(id) {
+                dl.cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                dl.cancelling = true;
+                dl.auto_play = false;
+            }
+        }
+    }
+
+    /// 清空回收站时终止命中的在飞下载与自动开播意图。
+    pub(crate) fn cancel_downloads_where(&mut self, mut predicate: impl FnMut(&ItemId) -> bool) {
+        if self
+            .active_video
+            .as_ref()
+            .is_some_and(|(id, _)| predicate(id))
+        {
+            self.deactivate_video();
+        }
+        for ((id, _), dl) in self.downloads.iter_mut() {
+            if predicate(id) {
+                dl.cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                dl.cancelling = true;
+                dl.auto_play = false;
+            }
         }
     }
 

@@ -377,7 +377,13 @@ pub fn player_html(video: &VideoPage) -> String {
         if video.autoplay { " preload=\"auto\"" } else { " preload=\"metadata\"" }
     );
     let resume_sec = video.resume_ms.unwrap_or(0) as f64 / 1000.0;
-    let vid_json = serde_json::to_string(&video.video_id).unwrap_or_else(|_| "\"v0\"".into());
+    let vid_json = serde_json::to_string(&video.video_id)
+        .unwrap_or_else(|_| "\"v0\"".into())
+        .replace('&', "\\u0026")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     let want_play = if video.autoplay { "true" } else { "false" };
     format!(
         r#"<!doctype html>
@@ -536,7 +542,8 @@ pub fn parse_video_progress_message(message: &str) -> Option<(String, f64)> {
     }
     let vid = value.get("video_id")?.as_str()?.trim();
     let sec = value.get("sec")?.as_f64()?;
-    (!vid.is_empty() && sec.is_finite() && sec >= 0.0).then(|| (vid.to_string(), sec))
+    (fullfold_core::valid_video_id(vid) && sec.is_finite() && sec >= 0.0)
+        .then(|| (vid.to_string(), sec))
 }
 
 /// 由条目封面与可播放文件推导播放页规格；文件必须真实落在 `files/` 内。

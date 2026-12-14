@@ -7,11 +7,190 @@
 //!   未装时无缝回退应用托管的 PyInstaller 单文件包（启动 2–4s）；
 //! - `ffmpeg`：应用管理/本地导入优先，系统 PATH 兜底。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use fullfold_core::video::{
     installed_path, EngineTool, VideoError, VideoToolset,
 };
+
+/// 外部引擎 `--version` 可用性探针结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProbeVerdict {
+    /// 后台探针尚在进行，尚未确认可用（存在托管版时安全回退托管版，不阻塞 UI）。
+    Pending,
+    /// 已通过 `--version` 可用性校验。
+    Usable,
+    /// 执行失败或返回非零退出码，明确不可用。
+    Broken,
+}
+
+static YT_DLP_PROBE_CACHE: OnceLock<Mutex<HashMap<PathBuf, ProbeVerdict>>> = OnceLock::new();
+
+fn probe_cache() -> &'static Mutex<HashMap<PathBuf, ProbeVerdict>> {
+    YT_DLP_PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn system_search_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(paths) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&paths));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+            dirs.push(PathBuf::from(dir));
+        }
+    }
+    dirs
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// 枚举系统 PATH（以及 macOS 常见安装目录）中所有可执行的同名引擎候选（按优先级去重）。
+pub fn system_tool_candidates(tool: EngineTool) -> Vec<PathBuf> {
+    let name = tool.binary_name();
+    let mut out: Vec<PathBuf> = Vec::new();
+    for dir in system_search_dirs() {
+        let candidate = dir.join(name);
+        if !is_executable(&candidate) {
+            continue;
+        }
+        if out.iter().any(|existing| same_file(existing, &candidate)) {
+            continue;
+        }
+        out.push(candidate);
+    }
+    out
+}
+
+/// 校验脚本型入口的 shebang（`#!`）解释器是否真实存在且可执行；非脚本文件直接返回 `true`。
+pub(crate) fn shebang_interpreter_usable(path: &Path, search_dirs: &[PathBuf]) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read;
+    let mut buf = [0u8; 256];
+    let n = match file.read(&mut buf) {
+        Ok(n) if n >= 2 => n,
+        _ => return false,
+    };
+    if &buf[..2] != b"#!" {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        let slice = &buf[2..n];
+        let line_end = slice
+            .iter()
+            .position(|&b| b == b'\n' || b == b'\r')
+            .unwrap_or(slice.len());
+        let Ok(line) = std::str::from_utf8(&slice[..line_end]) else {
+            return false;
+        };
+        let mut parts = line.split_whitespace();
+        let Some(interp) = parts.next() else {
+            return false;
+        };
+        let interp_path = Path::new(interp);
+        if !is_executable(interp_path) {
+            return false;
+        }
+        if interp_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("env"))
+        {
+            // 兼容 `#!/usr/bin/env python3` / `#!/usr/bin/env -S python3`：跳过选项校验目标命令。
+            let Some(cmd) = parts.find(|tok| !tok.starts_with('-')) else {
+                return false;
+            };
+            if cmd.contains('/') || cmd.contains('\\') {
+                return is_executable(Path::new(cmd));
+            }
+            return search_dirs.iter().any(|dir| is_executable(&dir.join(cmd)));
+        }
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = search_dirs;
+        false
+    }
+}
+
+fn run_version_probe(path: &Path) -> bool {
+    let Some(program) = path.to_str() else {
+        return false;
+    };
+    crate::platform::process::run_capture(
+        program,
+        &["--version"],
+        None,
+        Duration::from_secs(3),
+    )
+    .is_ok_and(|out| out.status.success())
+}
+
+fn cache_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// 非阻塞读取/触发 `--version` 探针缓存（UI 主线程安全，永不卡顿）。
+fn probe_verdict_nonblocking(path: &Path) -> ProbeVerdict {
+    let key = cache_key(path);
+    {
+        let mut cache = probe_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&verdict) = cache.get(&key) {
+            return verdict;
+        }
+        cache.insert(key.clone(), ProbeVerdict::Pending);
+    }
+    let probe_path = path.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("fullfold-ytdlp-probe".into())
+        .spawn(move || {
+            let verdict = if run_version_probe(&probe_path) {
+                ProbeVerdict::Usable
+            } else {
+                ProbeVerdict::Broken
+            };
+            let mut cache = probe_cache().lock().unwrap_or_else(|e| e.into_inner());
+            cache.insert(key, verdict);
+        });
+    ProbeVerdict::Pending
+}
+
+/// 后台工作线程专用：若尚未探针完成则同步执行一次 `--version` 探针并写入缓存。
+fn probe_verdict_blocking(path: &Path) -> ProbeVerdict {
+    let key = cache_key(path);
+    {
+        let cache = probe_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&verdict) = cache.get(&key)
+            && verdict != ProbeVerdict::Pending
+        {
+            return verdict;
+        }
+    }
+    let verdict = if run_version_probe(path) {
+        ProbeVerdict::Usable
+    } else {
+        ProbeVerdict::Broken
+    };
+    let mut cache = probe_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.insert(key, verdict);
+    verdict
+}
 
 /// 引擎安装根目录（委托 `fullfold_core::config::paths::engines_dir_for`）。
 pub fn engines_dir() -> PathBuf {
@@ -35,20 +214,15 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// 在系统 PATH（以及 macOS 常见安装目录）里找同名引擎。
+/// 在系统 PATH（以及 macOS 常见安装目录）里找首个可用的同名引擎（跳过坏 shebang shim）。
 pub fn system_tool(tool: EngineTool) -> Option<PathBuf> {
-    let name = tool.binary_name();
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(paths) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&paths).map(|dir| dir.join(name)));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
-            candidates.push(Path::new(dir).join(name));
-        }
-    }
-    candidates.into_iter().find(|path| is_executable(path))
+    let search_dirs = system_search_dirs();
+    let managed = installed_path(tool, &engines_dir());
+    system_tool_candidates(tool)
+        .into_iter()
+        .filter(|path| managed.as_deref().is_none_or(|m| !same_file(path, m)))
+        .filter(|path| shebang_interpreter_usable(path, &search_dirs))
+        .find(|path| tool != EngineTool::YtDlp || probe_verdict_blocking(path) == ProbeVerdict::Usable)
 }
 
 /// 超过 2 MiB 的原生可执行文件大概率是 PyInstaller 单文件包（冷启动需解压 2–4s）；
@@ -73,48 +247,120 @@ pub(crate) fn is_fast_native_yt_dlp(path: &Path) -> bool {
     meta.len() < PYINSTALLER_SIZE_THRESHOLD
 }
 
-/// 引擎选择纯策略：`yt-dlp` 在本机有快速原生版时优先系统版，其余场景回退托管版；
-/// `ffmpeg` 维持托管优先、系统兜底。
+/// 多候选引擎选择纯策略：
+/// - 遍历全部系统候选，自动排除与托管版同文件及 shebang 解释器失效的坏 shim；
+/// - `yt-dlp` 仅在候选为快速原生版且探针返回 `ProbeVerdict::Usable` 时优先系统版，
+///   探针失败或尚未确认可用时安全回退托管版，绝不让损坏 shim 劫持完好托管引擎；
+/// - `ffmpeg` 维持托管优先、系统兜底。
+pub(crate) fn select_tool_path_from_candidates(
+    tool: EngineTool,
+    managed: Option<PathBuf>,
+    candidates: Vec<PathBuf>,
+    search_dirs: &[PathBuf],
+    mut probe: impl FnMut(&Path) -> ProbeVerdict,
+) -> Option<PathBuf> {
+    let valid_system: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|c| managed.as_deref().is_none_or(|m| !same_file(c, m)))
+        .filter(|c| shebang_interpreter_usable(c, search_dirs))
+        .collect();
+    if tool == EngineTool::YtDlp {
+        let mut fallback_usable: Option<PathBuf> = None;
+        let mut fallback_pending: Option<PathBuf> = None;
+        for sys in valid_system {
+            let verdict = probe(&sys);
+            if verdict == ProbeVerdict::Broken {
+                continue;
+            }
+            if is_fast_native_yt_dlp(&sys) && verdict == ProbeVerdict::Usable {
+                return Some(sys);
+            }
+            if verdict == ProbeVerdict::Usable && fallback_usable.is_none() {
+                fallback_usable = Some(sys);
+            } else if verdict == ProbeVerdict::Pending && fallback_pending.is_none() {
+                fallback_pending = Some(sys);
+            }
+        }
+        return managed.or(fallback_usable).or(fallback_pending);
+    }
+    managed.or_else(|| valid_system.into_iter().next())
+}
+
+/// 引擎选择纯策略（单系统候选便捷入口，假定已校验可用）。
+#[cfg(test)]
 pub(crate) fn select_tool_path(
     tool: EngineTool,
     managed: Option<PathBuf>,
     system: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if tool == EngineTool::YtDlp {
-        if let Some(sys) = system.as_ref()
-            && is_fast_native_yt_dlp(sys)
-        {
-            return Some(sys.clone());
-        }
+    let search_dirs = system_search_dirs();
+    select_tool_path_from_candidates(
+        tool,
+        managed,
+        system.into_iter().collect(),
+        &search_dirs,
+        |_| ProbeVerdict::Usable,
+    )
+}
+
+fn resolve_tool(tool: EngineTool, blocking_probe: bool) -> Option<PathBuf> {
+    let managed = installed_path(tool, &engines_dir());
+    let candidates = system_tool_candidates(tool);
+    let search_dirs = system_search_dirs();
+    if blocking_probe {
+        select_tool_path_from_candidates(
+            tool,
+            managed,
+            candidates,
+            &search_dirs,
+            probe_verdict_blocking,
+        )
+    } else {
+        select_tool_path_from_candidates(
+            tool,
+            managed,
+            candidates,
+            &search_dirs,
+            probe_verdict_nonblocking,
+        )
     }
-    managed.or(system)
 }
 
-fn resolve_tool(tool: EngineTool) -> Option<PathBuf> {
-    select_tool_path(tool, installed_path(tool, &engines_dir()), system_tool(tool))
-}
-
-/// 已就绪的引擎路径：应用管理/本地导入优先，系统 PATH 兜底。
-pub fn resolved_toolset() -> Result<VideoToolset, VideoError> {
-    let missing: Vec<&str> = [EngineTool::YtDlp, EngineTool::Ffmpeg]
-        .into_iter()
-        .filter(|tool| resolve_tool(*tool).is_none())
-        .map(EngineTool::label)
-        .collect();
+fn build_toolset(blocking_probe: bool) -> Result<VideoToolset, VideoError> {
+    let yt_dlp = resolve_tool(EngineTool::YtDlp, blocking_probe);
+    let ffmpeg = resolve_tool(EngineTool::Ffmpeg, blocking_probe);
+    let mut missing = Vec::new();
+    if yt_dlp.is_none() {
+        missing.push(EngineTool::YtDlp.label());
+    }
+    if ffmpeg.is_none() {
+        missing.push(EngineTool::Ffmpeg.label());
+    }
     if !missing.is_empty() {
         return Err(VideoError::EngineMissing(format!(
             "视频引擎未安装（{}）",
             missing.join(" / ")
         )));
     }
-    let yt_dlp = resolve_tool(EngineTool::YtDlp).expect("已确认存在");
-    let ffmpeg = resolve_tool(EngineTool::Ffmpeg).expect("已确认存在");
-    Ok(VideoToolset { yt_dlp, ffmpeg })
+    Ok(VideoToolset {
+        yt_dlp: yt_dlp.expect("已确认存在"),
+        ffmpeg: ffmpeg.expect("已确认存在"),
+    })
 }
 
-/// 只要求 yt-dlp（元数据探测 / 粘贴秒存用；不碰 ffmpeg 的 178MB 下载）。
+/// 已就绪的引擎路径（UI 线程安全非阻塞版：不卡主线程，未确认可用时安全回退托管版）。
+pub fn resolved_toolset() -> Result<VideoToolset, VideoError> {
+    build_toolset(false)
+}
+
+/// 已就绪的引擎路径（后台工作线程专用：可同步执行并缓存 `--version` 探针，坏 shim 当场回退托管版）。
+pub fn resolved_toolset_for_worker() -> Result<VideoToolset, VideoError> {
+    build_toolset(true)
+}
+
+/// 只要求 yt-dlp（元数据探测 / 粘贴秒存用，后台线程调用，同步探针防坏 shim 劫持）。
 pub fn resolved_probe_toolset() -> Result<VideoToolset, VideoError> {
-    let yt_dlp = resolve_tool(EngineTool::YtDlp).ok_or_else(|| {
+    let yt_dlp = resolve_tool(EngineTool::YtDlp, true).ok_or_else(|| {
         VideoError::EngineMissing("视频引擎未安装（yt-dlp）".to_string())
     })?;
     Ok(VideoToolset {
@@ -221,7 +467,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let fast_sys = dir.join("sys-yt-dlp");
-        std::fs::write(&fast_sys, b"#!/usr/bin/env python3\nprint('ok')\n").unwrap();
+        #[cfg(unix)]
+        std::fs::write(&fast_sys, b"#!/bin/sh\necho ok\n").unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(&fast_sys, vec![0x4du8; 64 * 1024]).unwrap();
         let managed = dir.join("managed-yt-dlp");
         std::fs::write(&managed, vec![0u8; 3 * 1024 * 1024]).unwrap();
         let slow_sys = dir.join("slow-sys-yt-dlp");
