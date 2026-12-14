@@ -6,6 +6,7 @@
 
     <out>/demo-assets/showcase/manifest.json   运行期清单（条目/文件夹/正文/批注）
     <out>/demo-assets/showcase/images/*.webp   63 张精选图（长边 1600，单张约 60–90 KB）
+    <out>/demo-assets/showcase/images/thumbs/  列表缩略图（长边 360，单张约 5–20 KB）
     <out>/demo-assets/showcase/clips/<id>/     剪藏封面、内联配图与本地化离线快照
 
 没有外置素材库时不报错、不写任何文件：网页试玩回退到内置 24 图样本，
@@ -42,7 +43,9 @@ COLOR_CENTERS = [
 COLOR_DISTANCE_SQ = 88 * 88
 GALLERY_MAX_EDGE = 1600
 GALLERY_MAX_BYTES = 82 * 1024
-THUMB_MAX_EDGE = 512
+# 列表缩略图只需覆盖卡片实际显示尺寸：360px 解码算力与 RGBA 显存约为 512px 的一半。
+# 点开快看/大图预览仍读取 GALLERY_MAX_EDGE 的原图，清晰度不受影响。
+THUMB_MAX_EDGE = 360
 THUMB_MAX_BYTES = 44 * 1024
 CLIP_MAX_EDGE = 1440
 CLIP_MAX_BYTES = 104 * 1024

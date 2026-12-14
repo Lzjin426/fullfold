@@ -584,6 +584,7 @@ mod tests {
                 repo_id: "repo-1".into(),
                 root: PathBuf::from("/tmp/quiet"),
                 cache: PathBuf::from("/tmp/cache"),
+                kind: fullfold_core::config::settings::ExternalRepoKind::Quiet,
                 cancel: Arc::new(AtomicBool::new(false)),
             },
             Job::QuietThumb {

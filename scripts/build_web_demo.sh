@@ -15,9 +15,11 @@
 #   scripts/build_web_demo.sh            # 构建并组装
 #   FULLFOLD_SHOWCASE_KIT=/path/to/kit scripts/build_web_demo.sh
 #   WASM_BINDGEN=/path/to/wasm-bindgen scripts/build_web_demo.sh
+#   WASM_OPT=/path/to/wasm-opt scripts/build_web_demo.sh   # 或 WASM_OPT=0 跳过
 #
 # 依赖：rustup target（wasm32-unknown-unknown）、wasm-bindgen CLI（版本需与
 # Cargo.lock 里的 wasm-bindgen crate 一致，当前为 0.2.x 匹配 0.2.130）。
+# 可选：binaryen 的 wasm-opt（自动探测 PATH 与 Windows 便携目录，缺失时跳过）。
 # 外置演示素材库需要 Pillow；没有外置库时不会导入 Pillow，CI 照常出包。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -65,18 +67,53 @@ python3 scripts/web_demo_assets.py "$OUT"
 python3 scripts/web_demo_showcase.py "$OUT"
 
 # 体积优化：binaryen 的 wasm-opt 在 wasm-bindgen 之后运行（不影响特性探测），
-# -Oz + 去调试/名称段通常能再小 6–8 MB。没装 binaryen 时跳过并照常出包。
-if command -v wasm-opt >/dev/null 2>&1; then
-  echo "==> wasm-opt -Oz"
+# -Oz + 去调试/名称段通常能再小 6–8 MB。查找顺序：
+#   1) WASM_OPT 环境变量指向的二进制；
+#   2) PATH 里的 wasm-opt；
+#   3) Windows 便携版默认目录 <系统盘>\temp\ff-binaryen\*\bin\wasm-opt.exe
+#      （下载解压用，绝不入库）。WASM_OPT=0|none|skip 显式跳过，
+#      用于模拟没有 binaryen 的普通 CI/开发机。
+# 没有 wasm-opt 时优雅跳过并照常出包（退出 0）。
+WASM_OPT_BIN="${WASM_OPT:-}"
+if [[ -z "$WASM_OPT_BIN" ]]; then
+  WASM_OPT_BIN="$(command -v wasm-opt || true)"
+fi
+if [[ -z "$WASM_OPT_BIN" ]]; then
+  shopt -s nullglob
+  for candidate in \
+    "${SystemDrive:-C:}/temp/ff-binaryen"/*/bin/wasm-opt.exe \
+    "/c/temp/ff-binaryen"/*/bin/wasm-opt.exe; do
+    if [[ -x "$candidate" ]]; then
+      WASM_OPT_BIN="$candidate"
+      break
+    fi
+  done
+  shopt -u nullglob
+fi
+if [[ "$WASM_OPT_BIN" =~ ^(0|none|skip)$ ]]; then
+  WASM_OPT_BIN=""
+fi
+
+WASM_FILE="$OUT/pkg/fullfold_web_bg.wasm"
+if [[ -n "$WASM_OPT_BIN" && -x "$WASM_OPT_BIN" ]]; then
+  BEFORE_BYTES="$(wc -c < "$WASM_FILE")"
+  echo "==> wasm-opt -Oz（$WASM_OPT_BIN）"
   # 只开启 Rust 默认会发出的 wasm 特性；`--all-features` 会启用 compact-imports
   # 等新提案，导致常见浏览器 instantiate 失败。
-  wasm-opt \
+  "$WASM_OPT_BIN" \
     --enable-bulk-memory --enable-mutable-globals --enable-sign-ext \
     --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types \
     -Oz --strip-debug --strip-dwarf --strip-producers \
-    "$OUT/pkg/fullfold_web_bg.wasm" -o "$OUT/pkg/fullfold_web_bg.wasm"
+    "$WASM_FILE" -o "$WASM_FILE"
+  AFTER_BYTES="$(wc -c < "$WASM_FILE")"
+  echo "wasm-opt: $BEFORE_BYTES -> $AFTER_BYTES bytes" \
+    "（$((BEFORE_BYTES / 1024)) -> $((AFTER_BYTES / 1024)) KiB）"
 else
-  echo "提示：未安装 binaryen（wasm-opt），跳过体积优化" >&2
+  if [[ -n "${WASM_OPT:-}" ]]; then
+    echo "提示：WASM_OPT=${WASM_OPT} 不可执行，跳过体积优化" >&2
+  else
+    echo "提示：未找到 wasm-opt（binaryen），跳过体积优化" >&2
+  fi
 fi
 
 echo "==> 完成：$OUT"

@@ -11,12 +11,27 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 
+/// 网页演示版专属预算（wasm）：360 px 列表缩略图 + 浏览器单标签页，28 MB 封顶。
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) const WEB_IMAGE_BUDGET_BYTES: usize = 28 * 1024 * 1024;
+/// 网页演示版条目上限（wasm）：96 条 ≈ 首屏 + 前后两屏缩略图。
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) const WEB_IMAGE_ENTRY_CAP: usize = 96;
+
 /// 图片缓存默认字节预算：图库/预览共用。
 ///
 /// 解码后的 RGBA 位图与 GPU 图集常驻各占一份，因此预算按「一屏缩略图像素」的
 /// 两倍估算：112 MB ≈ 160 张 512 px 缩略图，实测图库 4,884 张连续滚动峰值约 0.5 GB。
+/// 网页演示版是浏览器单线程 + 单标签页：360 px 列表缩略图 + 28 MB 预算即可覆盖
+/// 首屏与相邻带，淘汰时同样立刻 `drop_image`，内存峰值不再随滚动无限上涨。
+#[cfg(target_family = "wasm")]
+pub(crate) const IMAGE_BUDGET_BYTES: usize = WEB_IMAGE_BUDGET_BYTES;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const IMAGE_BUDGET_BYTES: usize = 112 * 1024 * 1024;
-/// 条目上限兜底：极小缩略图也不允许无限增长。
+/// 条目上限兜底：极小缩略图也不允许无限增长；网页版 96，桌面端保持 640。
+#[cfg(target_family = "wasm")]
+pub(crate) const IMAGE_ENTRY_CAP: usize = WEB_IMAGE_ENTRY_CAP;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) const IMAGE_ENTRY_CAP: usize = 640;
 
 struct Entry {
@@ -329,5 +344,47 @@ mod tests {
         assert_eq!(cache.pinned_resource(), None);
         assert_eq!(cache.bytes, 0);
         assert!(!cache.should_evict());
+    }
+
+    #[test]
+    fn platform_default_limits_match_target() {
+        assert_eq!(super::WEB_IMAGE_BUDGET_BYTES, 28 * 1024 * 1024);
+        assert_eq!(super::WEB_IMAGE_ENTRY_CAP, 96);
+        #[cfg(target_family = "wasm")]
+        {
+            assert_eq!(super::IMAGE_BUDGET_BYTES, super::WEB_IMAGE_BUDGET_BYTES);
+            assert_eq!(super::IMAGE_ENTRY_CAP, super::WEB_IMAGE_ENTRY_CAP);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            assert_eq!(super::IMAGE_BUDGET_BYTES, 112 * 1024 * 1024);
+            assert_eq!(super::IMAGE_ENTRY_CAP, 640);
+        }
+        let cache = super::BudgetedImageCache::new(super::IMAGE_BUDGET_BYTES);
+        assert_eq!(cache.budget, super::IMAGE_BUDGET_BYTES);
+        assert_eq!(cache.entry_cap, super::IMAGE_ENTRY_CAP);
+    }
+
+    #[test]
+    fn web_budget_and_entry_cap_evict_immediately() {
+        let web_budget = super::WEB_IMAGE_BUDGET_BYTES;
+        let web_cap = super::WEB_IMAGE_ENTRY_CAP;
+        // 条目上限 96：每张 32 KB，120 张总字节远小于 28 MB，只能靠条数淘汰。
+        let mut cache = super::BudgetedImageCache::with_limits(web_budget, web_cap);
+        for i in 0..120 {
+            cache.insert_fake(&format!("/lib/thumb-{i}.jpg"), 32 * 1024);
+        }
+        assert_eq!(cache.entries.len(), web_cap);
+        assert_eq!(cache.order.len(), web_cap);
+        assert!(cache.bytes <= web_budget);
+
+        // 字节预算 28 MB：96 × 384 KB = 36 MB，必须立刻淘汰到预算内。
+        let mut cache = super::BudgetedImageCache::with_limits(web_budget, web_cap);
+        for i in 0..web_cap {
+            cache.insert_fake(&format!("/lib/full-{i}.jpg"), 384 * 1024);
+        }
+        assert!(cache.bytes <= web_budget);
+        assert!(cache.entries.len() <= 74);
+        assert_eq!(cache.entries.len(), cache.order.len());
     }
 }

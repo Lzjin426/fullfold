@@ -66,6 +66,47 @@ pub(crate) fn sync_page_theme(dark: bool) {
     }
 }
 
+thread_local! {
+    /// 宿主页最近一次通知的视口可见性；默认可见（单独打开演示页时无人通知）。
+    static DEMO_VISIBLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// AppView 离屏休眠唤醒通道；只允许一个消费者（窗口重建时旧接收端自然断开）。
+    static DEMO_VISIBILITY_TX: std::cell::RefCell<Option<async_channel::Sender<bool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn demo_visible() -> bool {
+    DEMO_VISIBLE.with(std::cell::Cell::get)
+}
+
+/// AppView 启动时取走可见性通道；之后每次 [`set_demo_visible`] 变化都会入队。
+pub(crate) fn take_visibility_rx() -> async_channel::Receiver<bool> {
+    let (tx, rx) = async_channel::unbounded();
+    DEMO_VISIBILITY_TX.with(|slot| *slot.borrow_mut() = Some(tx));
+    rx
+}
+
+/// 官网首屏 iframe 离屏休眠信号（`fullfold-demo-visibility`）。
+///
+/// `crates/web/index.html` 只转发同源 message；单独打开演示页时不会调用。
+/// 离屏时 AppView 暂停动画帧回路与新缩略图加载，回屏立即恢复并补一帧。
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn set_demo_visible(visible: bool) {
+    DEMO_VISIBLE.with(|state| state.set(visible));
+    DEMO_VISIBILITY_TX.with(|slot| {
+        if let Some(tx) = slot.borrow().as_ref() {
+            let _ = tx.try_send(visible);
+        }
+    });
+    // 诊断/真浏览器验收：宿主页可直接读当前休眠状态，无需解析内部帧回路。
+    if let Some(window) = web_sys::window() {
+        let _ = js_sys::Reflect::set(
+            window.as_ref(),
+            &wasm_bindgen::JsValue::from_str("__fullfoldDemoVisible"),
+            &wasm_bindgen::JsValue::from_bool(visible),
+        );
+    }
+}
+
 /// 网页演示的完整启动流程。
 pub fn start() {
     gpui_kit::platform::web_init();

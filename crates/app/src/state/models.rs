@@ -554,12 +554,53 @@ pub(crate) struct Welcome {
     pub can_cancel: bool,
 }
 
+/// 网页版单帧最多发起的新缩略图加载数：快滚跨过几十张图时，浏览器主线程每帧
+/// 只解码少量新图，其余卡片保持骨架并延到后续帧，避免解码洪峰卡死标签页。
+pub(crate) const WEB_THUMB_LOADS_PER_FRAME: usize = 3;
+
+#[cfg(target_family = "wasm")]
+pub(crate) const THUMB_LOADS_PER_FRAME: usize = WEB_THUMB_LOADS_PER_FRAME;
+/// 桌面端不限制：本地解码走后台执行器，原有并发行为保持不变。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const THUMB_LOADS_PER_FRAME: usize = usize::MAX;
+
+/// 缩略图单帧加载闸门（纯逻辑，便于单测）：
+/// 命中缓存永远放行且不占配额；未命中时每帧最多 `quota` 个，超出的记 `deferred`，
+/// 由渲染结束处再要一帧，下一帧继续按可见卡片加载。
+#[derive(Default)]
+pub(crate) struct ThumbFrameGate {
+    started: usize,
+    pub(crate) deferred: bool,
+}
+
+impl ThumbFrameGate {
+    pub(crate) fn reset(&mut self) {
+        self.started = 0;
+        self.deferred = false;
+    }
+
+    /// 返回本帧是否允许发起这次加载。`cache_hit` 直接放行且不计配额。
+    pub(crate) fn admit(&mut self, cache_hit: bool, quota: usize) -> bool {
+        if cache_hit {
+            return true;
+        }
+        if self.started < quota {
+            self.started += 1;
+            return true;
+        }
+        self.deferred = true;
+        false
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ThumbCache {
     entries: HashMap<(ItemId, u32), PathBuf>,
     order: HashMap<u32, VecDeque<ItemId>>,
     pub(crate) pending: HashSet<(ItemId, u32)>,
     pub(crate) failed: HashSet<(ItemId, u32)>,
+    /// 单帧新缩略图配额；桌面端配额为 `usize::MAX`，行为与旧版完全一致。
+    pub(crate) gate: ThumbFrameGate,
 }
 
 const THUMB_CAP_512: usize = 1000;
@@ -585,6 +626,7 @@ impl ThumbCache {
         self.order.clear();
         self.pending.clear();
         self.failed.clear();
+        self.gate.reset();
     }
 
     pub(crate) fn get(&mut self, id: &str, px: u32) -> Option<PathBuf> {
@@ -718,3 +760,7 @@ mod tests {
         assert!(cache.failed("cap_b", 256));
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/thumb_frame_gate_tests.rs"]
+mod thumb_frame_gate_tests;

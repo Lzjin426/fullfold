@@ -4,6 +4,17 @@ use crate::*;
 
 impl AppView {
     pub(crate) fn tick_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 官网 iframe 离屏休眠：暂停整个动画帧回路（不 pump、不跑弹簧、不再要帧）。
+        // 回屏由可见性消息唤醒并补一帧，画面保持最后一帧，不会黑屏。
+        #[cfg(target_family = "wasm")]
+        if !self.web_demo_visible {
+            // 清掉休眠前的补帧标记，避免渲染结束处循环请求帧。
+            self.library.thumbs.gate.reset();
+            return;
+        }
+        // 每个渲染帧重置缩略图配额：本帧最多发起 3 张新缩略图，超出记 deferred，
+        // 由渲染结束处再要一帧继续按可见顺序加载。
+        self.library.thumbs.gate.reset();
         self.pump_bg(window, cx);
         // 从后台切回：轻量核对当前关联文章是否有新版本（不做全库扫描）。
         // 双向同步关闭时不再触发任何 Quiet 核对。
