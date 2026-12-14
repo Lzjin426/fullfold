@@ -275,7 +275,19 @@ impl Conditions {
     }
 
     pub fn toggle_color(&mut self, hex: &str) -> bool {
-        toggle_in(&mut self.colors, hex)
+        // 色号大小写不敏感、`#` 可省略：芯片条 / 色带 / HEX 输入可能给出不同写法。
+        let normalized = normalize_color_hex(hex);
+        if let Some(pos) = self
+            .colors
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(&normalized))
+        {
+            self.colors.remove(pos);
+            false
+        } else {
+            self.colors.push(normalized);
+            true
+        }
     }
 
     pub fn toggle_ext(&mut self, ext: &str) -> bool {
@@ -291,6 +303,17 @@ pub(crate) fn toggle_in(list: &mut Vec<String>, item: &str) -> bool {
     } else {
         list.push(item.to_string());
         true
+    }
+}
+
+/// 颜色条件统一成大写 `#RRGGBB`；非法值原样保留（底层查询会安全忽略）。
+pub(crate) fn normalize_color_hex(hex: &str) -> String {
+    let trimmed = hex.trim();
+    let body = trimmed.trim_start_matches('#');
+    if body.len() == 6 && body.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{}", body.to_ascii_uppercase())
+    } else {
+        trimmed.to_string()
     }
 }
 

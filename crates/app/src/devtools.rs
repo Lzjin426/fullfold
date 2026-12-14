@@ -597,6 +597,9 @@ pub(crate) fn apply_after_list(
         if let Some(hex) = value(&spec, "picker_color") {
             app.set_filter_picker_hex_for_shot(&hex, window, cx);
         }
+        if value(&spec, "picker_focus").as_deref().map(truthy) == Some(true) {
+            app.focus_filter_hex_for_shot(window, cx);
+        }
         cx.notify();
     }
 

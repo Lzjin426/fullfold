@@ -181,16 +181,9 @@ impl AppView {
         self.navigation.popup = Some(kind);
         self.navigation.popup_anchor_left = anchor_left;
         if kind == PopupKind::Filter {
-            // 每次打开都回到默认收起态；剪藏空间没有「大小」排序，
-            // 旧偏好残留时安全回落到时间倒序，避免浮层出现空选分段。
+            // 每次打开都回到默认收起态；剪藏空间只在展示层把 Size* 回落到时间维度，
+            // 绝不在这里改写 / 落盘用户图库的排序偏好（只有用户点选排序才保存）。
             self.navigation.filter_picker.collapse();
-            if self.space == AppSpace::Clips
-                && matches!(self.navigation.sort, Sort::SizeAsc | Sort::SizeDesc)
-            {
-                self.navigation.sort = Sort::AddedDesc;
-                self.save_preferences();
-                self.request_query(true);
-            }
         }
         // 弹层展开时收起所有悬停说明与悬停底色，避免气泡压住菜单首项。
         self.hover_intent.reset();
@@ -205,11 +198,21 @@ impl AppView {
     }
 
     pub fn close_popup(&mut self) {
+        // 焦点停在浮层 HEX 输入框时，关闭后必须把键盘焦点还给主网格，
+        // 否则 Esc / 单击空白关闭后方向键与快捷键会全部失灵。
+        if self.navigation.filter_picker.hex_focused {
+            self.navigation.filter_picker.hex_focused = false;
+            self.navigation.filter_picker.restore_grid_focus = true;
+        }
         self.navigation.filter_picker.collapse();
         self.navigation.filter_picker.hex_syncing = false;
         let now = Instant::now();
         self.navigation.popup_anim
             .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
     }
 
     pub fn nav_name(&self) -> String {
@@ -270,6 +273,8 @@ impl AppView {
     pub fn clear_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.break_view_motion();
         self.navigation.conds.clear();
+        // 全部清空时调色板记忆也一并归零，避免「清空后拖动仍带出旧自定义色」。
+        self.navigation.filter_picker.reset();
         self.navigation.search_text.clear();
         self.navigation.search_open = false;
         self.navigation.search_focused = false;

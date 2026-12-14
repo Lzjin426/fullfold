@@ -4,7 +4,7 @@ use crate::color_space::Hsv;
 use crate::*;
 
 /// 筛选浮层里二维调色板的拖拽目标。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FilterPickerDrag {
     /// 饱和度 × 明度面板。
     Sv,
@@ -26,6 +26,10 @@ pub(crate) struct FilterPickerState {
     pub(crate) hex_input: Option<(Entity<InputState>, Subscription)>,
     /// 程序回写输入框时置位，避免 Change 回调自我循环。
     pub(crate) hex_syncing: bool,
+    /// HEX 输入框当前是否持有焦点；关闭浮层时据此归还主网格焦点。
+    pub(crate) hex_focused: bool,
+    /// 关闭浮层后待归还网格焦点（由下一帧 render 消费，close_popup 本身拿不到 window）。
+    pub(crate) restore_grid_focus: bool,
     /// 当前悬停色名（标题行右侧的安静提示）。
     pub(crate) hover_name: Option<String>,
     /// 二维调色面 / 色相条在窗口坐标里的矩形，由 canvas 探针在 prepaint 回填。
@@ -43,6 +47,8 @@ impl Default for FilterPickerState {
             last_query_at: None,
             hex_input: None,
             hex_syncing: false,
+            hex_focused: false,
+            restore_grid_focus: false,
             hover_name: None,
             sv_rect: Rc::new(Cell::new(None)),
             hue_rect: Rc::new(Cell::new(None)),
@@ -64,6 +70,16 @@ impl FilterPickerState {
         self.open = false;
         self.drag = None;
         self.hover_name = None;
+    }
+
+    /// 清空筛选 / 切空间 / 切库：调色板与色号记忆一并归零，避免旧色复活。
+    pub(crate) fn reset(&mut self) {
+        self.collapse();
+        self.hsv = None;
+        self.custom_hex = None;
+        self.last_query_at = None;
+        self.hex_focused = false;
+        self.restore_grid_focus = false;
     }
 }
 
@@ -119,5 +135,7 @@ impl NavFilterState {
         self.search_dirty_at = None;
         self.search_debounce_at = None;
         self.search_text.clear();
+        // 切库后旧库的调色板 / 自定义色 / 收起态全部作废。
+        self.filter_picker.reset();
     }
 }

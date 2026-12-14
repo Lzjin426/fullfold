@@ -318,6 +318,11 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         })),
         "overlay_item": overlay.and_then(|o| o.item_id.clone()),
         "popup": app.navigation.popup.map(popup_name),
+        "filter_picker": {
+            "open": app.navigation.filter_picker.open,
+            "hex_focused": app.navigation.filter_picker.hex_focused,
+            "custom_hex": app.navigation.filter_picker.custom_hex,
+        },
         "context_menu": app.navigation.context_menu.as_ref().map(context_menu_name),
         "inspector_open": !app.chrome.inspector_state.collapsed(),
         "exif_open": app.interaction.exif_open,

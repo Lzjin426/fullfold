@@ -75,6 +75,12 @@ pub(crate) fn display_sort_axis(sort: Sort, is_gallery: bool) -> SortAxis {
     }
 }
 
+/// 打开浮层只读排序：返回 `(展示维度, 是否倒序)`，绝不修改持久化偏好。
+/// 剪藏空间没有「大小」分段时展示层回落时间维度，但 `navigation.sort` 原样保留。
+pub(crate) fn popup_sort_view(sort: Sort, is_gallery: bool) -> (SortAxis, bool) {
+    (display_sort_axis(sort, is_gallery), sort_is_desc(sort))
+}
+
 // ---------- 区块标题与轻量小控件 ----------
 
 pub(crate) fn section_label(label: impl Into<String>, p: &Palette) -> Div {
@@ -239,7 +245,7 @@ impl AppView {
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.navigation.conds.clear();
-                        this.navigation.filter_picker.collapse();
+                        this.navigation.filter_picker.reset();
                         this.request_query(true);
                         this.hist_push();
                         cx.notify();
@@ -257,8 +263,7 @@ impl AppView {
         } else {
             &[(SortAxis::Time, "时间"), (SortAxis::Title, "标题")]
         };
-        let current = display_sort_axis(self.navigation.sort, is_gallery);
-        let desc = sort_is_desc(self.navigation.sort);
+        let (current, desc) = popup_sort_view(self.navigation.sort, is_gallery);
 
         let mut trough = h_flex()
             .flex_1()
@@ -661,6 +666,17 @@ mod tests {
         assert_eq!(display_sort_axis(Sort::SizeDesc, false), SortAxis::Time);
         assert_eq!(display_sort_axis(Sort::SizeDesc, true), SortAxis::Size);
         assert_eq!(display_sort_axis(Sort::TitleAsc, false), SortAxis::Title);
+    }
+
+    #[::core::prelude::v1::test]
+    fn clips_popup_display_never_rewrites_saved_size_sort() {
+        // 打开浮层只影响展示维度；图库保存的 Size* 偏好必须原样保留，
+        // 只有用户真正点选排序时才会 save_preferences。
+        let saved = Sort::SizeDesc;
+        let (axis, desc) = popup_sort_view(saved, false);
+        assert_eq!(axis, SortAxis::Time, "剪藏展示回落时间维度");
+        assert!(desc);
+        assert_eq!(sort_axis(saved), SortAxis::Size, "持久化排序偏好未被改写");
     }
 
     #[::core::prelude::v1::test]

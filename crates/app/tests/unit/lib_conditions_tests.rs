@@ -44,3 +44,16 @@ fn toggling_same_kind_twice_returns_to_unrestricted() {
     assert!(!c.toggle_kind(ItemKind::Image));
     assert!(c.kinds.is_empty());
 }
+
+#[test]
+fn toggle_color_matches_case_insensitively() {
+    // 色带 / 芯片条 / HEX 输入可能给出不同大小写，同一色号只能存在一枚。
+    let mut c = Conditions::default();
+    assert!(c.toggle_color("#4a7c9b"));
+    assert_eq!(c.colors, vec!["#4A7C9B".to_string()], "统一存大写");
+    assert!(!c.toggle_color("#4A7C9B"));
+    assert!(c.colors.is_empty());
+    assert!(c.toggle_color("#4A7C9B"));
+    assert!(!c.toggle_color("4a7c9b"));
+    assert!(c.colors.is_empty());
+}

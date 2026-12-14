@@ -157,6 +157,11 @@ impl AppView {
         self.clip_focus_mode = false;
         self.navigation.context_menu = None;
         self.navigation.popup = None;
+        // 拖动中切空间：先把调色板拖拽收尾（查询 / 历史 / 色号回写），再清零。
+        if self.navigation.filter_picker.drag.is_some() {
+            self.filter_picker_end_drag(window, cx);
+        }
+        self.navigation.filter_picker.reset();
         self.hover_intent.reset();
         // 剪藏与图库的文件夹和标签互相隔离，切换空间时重置跨空间的导航与筛选
         if matches!(

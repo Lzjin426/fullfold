@@ -326,6 +326,16 @@ impl AppView {
                 .absolute()
                 .inset_0()
                 .occlude()
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                    // root_popup 是 root 的兄弟节点：HEX 输入框聚焦后 Esc 不会
+                    // 经过根 handle_key，这里必须自己接住并关闭浮层。
+                    if ev.keystroke.key.as_str() != "escape" {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    this.close_popup();
+                    cx.notify();
+                }))
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,

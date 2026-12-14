@@ -137,6 +137,12 @@ impl Render for AppView {
             self.grid_focus.focus(window, cx);
             self.focused_once = true;
         }
+        // 浮层 HEX 输入框关闭后归还主网格焦点：close_popup 没有 window，
+        // 用一次性标记在下一帧补上，避免方向键 / 快捷键全部失灵。
+        if self.navigation.filter_picker.restore_grid_focus {
+            self.navigation.filter_picker.restore_grid_focus = false;
+            self.grid_focus.focus(window, cx);
+        }
         self.tick_animations(window, cx);
         if let Some((started, bytes)) = boot_perf::article_open_take_ready() {
             // 正文已提交：等含长文的第一帧真正渲染完成（含文本布局）后再落点。

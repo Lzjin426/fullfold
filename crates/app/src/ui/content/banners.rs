@@ -332,6 +332,7 @@ impl AppView {
                         .child(icon_el(IconName::X, 11., p.text_tertiary))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.navigation.conds.toggle_color(&h);
+                            this.forget_filter_custom_color_if_removed(&h);
                             this.request_query(true);
                             this.hist_push();
                             cx.notify();

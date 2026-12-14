@@ -368,6 +368,10 @@ impl AppView {
         // 帧回路（tick_animations）在静止窗口会停转，不能只靠它轮询焦点。
         // 双向同步关闭时窗口激活不再触发任何 Quiet 核对。
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            // 窗口失活时鼠标抬起事件可能丢失：兜底结束调色板拖拽，避免卡在拖动态。
+            if this.navigation.filter_picker.drag.is_some() {
+                this.filter_picker_end_drag(window, cx);
+            }
             if crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED {
                 this.check_quiet_on_focus(window, cx);
             }
