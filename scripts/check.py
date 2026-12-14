@@ -12,9 +12,11 @@
   8. `scripts/licences.py --check`   第三方许可清单是否与锁文件一致
   9. `scripts/release_checklist.py --self-test`  发版清单风险规则自测
  10. `cargo test --workspace --locked`
- 11. 浏览器扩展 `npm test` + `npm run build` + 扩展 ↔ 真桌面桥联调
+ 11. 网页演示 wasm 编译门禁（本机装了 wasm32-unknown-unknown 时）
+ 12. 浏览器扩展 `npm test` + `npm run build` + 扩展 ↔ 真桌面桥联调
 
-`--fast` 把第 10 步换成 `cargo check --workspace --locked`，适合提交前快速过一遍；
+`--fast` 把第 10 步换成 `cargo check --workspace --locked`，并跳过第 11 步网页版编译，
+适合提交前快速过一遍；发版前必须跑不带 `--fast` 的完整体检。
 `--install` 会先跑 `npm ci` 补齐 `extension/node_modules`。
 
 Windows 上若 `%TEMP%` 含空格，脚本会自动为子进程挑一个无空格的临时目录
@@ -91,6 +93,27 @@ def clean_temp_dir() -> Path | None:
     return None
 
 
+WASM_TARGET = "wasm32-unknown-unknown"
+
+
+def wasm_target_installed() -> bool:
+    """本机是否装了网页演示所需的 wasm 目标（找不到 rustup 时视为未安装）。"""
+    rustup = shutil.which("rustup")
+    if rustup is None:
+        return False
+    try:
+        result = subprocess.run(
+            [rustup, "target", "list", "--installed"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    if result.returncode != 0:
+        return False
+    return WASM_TARGET in result.stdout.split()
+
+
 class Runner:
     def __init__(self, env: dict[str, str]) -> None:
         self.env = env
@@ -147,6 +170,31 @@ def main(argv: list[str]) -> int:
 
         cargo_cmd = ["cargo", "check" if args.fast else "test", "--workspace", "--locked"]
         runner.run("Rust " + ("check" if args.fast else "test"), cargo_cmd)
+
+        # 网页演示是发版资产：完整体检必须证明最新 main 仍能编出 wasm。
+        # `--fast` 跳过以保住日常提交速度；缺 target 时给清晰提示而不是误报失败。
+        if not args.fast:
+            if wasm_target_installed():
+                runner.run(
+                    "网页版 wasm 编译门禁",
+                    [
+                        "cargo",
+                        "check",
+                        "--target",
+                        WASM_TARGET,
+                        "--profile",
+                        "quick",
+                        "--locked",
+                        "-p",
+                        "fullfold-web",
+                    ],
+                )
+            else:
+                print("\n▶ 网页版 wasm 编译门禁（跳过）")
+                print(
+                    f"  本机未安装 {WASM_TARGET}。发版前请先执行："
+                    f"rustup target add {WASM_TARGET}"
+                )
 
         if not args.skip_extension:
             npm = npm_cmd()

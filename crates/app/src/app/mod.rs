@@ -16,4 +16,5 @@ mod startup;
 mod update;
 mod window_render;
 mod window_state;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod run;

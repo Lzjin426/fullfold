@@ -70,18 +70,7 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// 解析库元数据目录：优先 `.fullfold`，若存在旧 `.tuxia` 则无缝向后兼容，新库默认 `.fullfold`。
-pub fn meta_dir(root: &Path) -> PathBuf {
-    let modern = root.join(".fullfold");
-    if modern.exists() {
-        return modern;
-    }
-    let legacy = root.join(".tuxia");
-    if legacy.exists() {
-        return legacy;
-    }
-    modern
-}
+pub use crate::meta_dir;
 
 /// 新条目组装用的暂存目录名（位于元数据目录下）。
 ///

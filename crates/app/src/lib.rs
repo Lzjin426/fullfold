@@ -53,6 +53,7 @@ pub use platform::webview as snapshot_webview;
 #[doc(hidden)]
 pub mod update;
 #[doc(hidden)]
+#[cfg(not(target_family = "wasm"))]
 pub mod update_install;
 mod ui;
 #[cfg(target_family = "wasm")]
@@ -62,7 +63,9 @@ mod web_demo;
 #[cfg(target_family = "wasm")]
 mod web_scene;
 mod version;
+#[cfg(not(target_family = "wasm"))]
 mod video_bridge;
+#[cfg(not(target_family = "wasm"))]
 mod video_extras;
 mod video_intake;
 mod whats_new;
@@ -246,7 +249,7 @@ pub(crate) struct AppView {
     boot: Instant,
     ready_logged: bool,
     /// 开发版测试样例自动播种状态（devtools 状态文件 / E2E 等待用）。
-    #[cfg(any(fullfold_dev_edition, feature = "devtools"))]
+    #[cfg(any(all(fullfold_dev_edition, not(target_family = "wasm")), feature = "devtools"))]
     dev_samples_state: &'static str,
 }
 
@@ -308,7 +311,7 @@ impl AppView {
 
     fn handle_msg(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
-            #[cfg(fullfold_dev_edition)]
+            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
             msg @ Msg::DevSamples(..) => self.handle_library_message(msg, window, cx),
             msg @ (Msg::Opened(..) |
                 Msg::Query { .. } |

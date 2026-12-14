@@ -17,7 +17,6 @@ use crate::quiet_cli::{QuietFolder, QuietLibrary};
 
 #[doc(hidden)]
 pub mod quiet_sync;
-#[cfg(not(target_family = "wasm"))]
 pub(crate) use quiet_sync::quiet_doc_cli_args;
 #[cfg(not(target_family = "wasm"))]
 use quiet_sync::{quiet_import, quiet_push_notes, quiet_sync_scan, stage_xml_assets};
@@ -28,6 +27,7 @@ mod protocol;
 pub use protocol::*;
 mod library_ops;
 mod desktop_ops;
+#[cfg(not(target_family = "wasm"))]
 mod video_ops;
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
@@ -116,7 +116,7 @@ impl Worker {
         match job {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::Open { .. } => self.run_library_ops(job),
-            #[cfg(fullfold_dev_edition)]
+            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
             job @ Job::SeedDevSamples { .. } => self.run_library_ops(job),
             job @ Job::SetFake => self.run_library_ops(job),
             job @ Job::Query { .. } => self.run_library_ops(job),
@@ -197,15 +197,25 @@ impl Worker {
             job @ Job::QuietExport { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::SaveCapture { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoProbeAndSave { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoBridgeIntake { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoDownload { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoEnginesStatus => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoEnginesInstall { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::VideoEngineImport { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::ProxyTest { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::OpenItemFromBridge { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::BodyBackfill => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::Rescan => self.run_video_ops(job),
             #[cfg(target_family = "wasm")]
             _ => {

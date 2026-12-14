@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::cookies::{StructuredCookie, TempCookieFile};
+use super::StructuredCookie;
+use super::cookies::TempCookieFile;
 use super::probe::classify_stderr;
 use super::{VideoError, VideoToolset};
 

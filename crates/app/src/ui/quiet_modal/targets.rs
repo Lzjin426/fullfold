@@ -210,6 +210,7 @@ impl AppView {
                                             let Some(path) = crate::pick::quiet_bin().await else {
                                                 return;
                                             };
+                                            #[cfg(not(target_family = "wasm"))]
                                             let _ = crate::quiet_cli::save_quiet_bin(&path);
                                             let _ = this.update(cx, |this, cx| {
                                                 this.quiet_bin_cache = Some(Some(path.clone()));

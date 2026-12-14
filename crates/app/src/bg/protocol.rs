@@ -97,7 +97,7 @@ pub enum Job {
     /// 文章卡临时元数据：读 item.json 并定位条目目录（封面绝对路径随结果返回）。
     ArticleMeta(ItemId),
     /// 开发版测试样例：库挂载后后台补种（仅开发版构建编入）。
-    #[cfg(fullfold_dev_edition)]
+    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
     SeedDevSamples { ffmpeg: Option<PathBuf> },
     /// 阅读页正文：`files/content.md` 的 Markdown 原文。
     ArticleDoc(ItemId),
@@ -231,6 +231,7 @@ pub enum Job {
     },
     /// 本地桥「存视频」：只做秒存（封面 + 元数据），失败仅日志。
     /// `job_id` 仅用于日志关联，桥侧不回读结果。
+    #[cfg(not(target_family = "wasm"))]
     VideoBridgeIntake {
         request: fullfold_bridge::VideoCaptureRequest,
         job_id: String,
@@ -360,7 +361,7 @@ pub enum Msg {
         error: Option<String>,
     },
     /// 开发版测试样例种子结果（仅开发版构建编入）。
-    #[cfg(fullfold_dev_edition)]
+    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
     DevSamples(std::result::Result<fullfold_core::dev_samples::DevSeedOutcome, String>),
     /// (完整条目, 条目目录)
     ArticleMeta {

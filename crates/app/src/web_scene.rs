@@ -117,7 +117,7 @@ fn apply(scene: &Scene, app: &mut AppView, window: &mut Window, cx: &mut Context
             app.set_space(AppSpace::Gallery, window, cx);
             app.sync_layout();
             if let Some(color) = scene.color.clone() {
-                app.filter_colors = vec![color];
+                app.navigation.conds.colors = vec![color];
                 app.request_query(true);
             }
         }

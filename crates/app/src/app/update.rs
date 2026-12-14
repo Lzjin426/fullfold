@@ -372,8 +372,15 @@ impl AppView {
         self.begin_auto_install(version, path, cx);
     }
 
+    /// 网页演示没有安装包与更新助手：按钮保持可见但不做任何事。
+    #[cfg(target_family = "wasm")]
+    pub fn defer_update_to_quit(&mut self, cx: &mut Context<Self>) {
+        let _ = cx;
+    }
+
     /// 用户点「下次退出时更新」：记住这次选择，退出时（Windows）自动完成安装，
     /// 下次启动也会保留「已就绪」提醒；绝不打断当前使用。
+    #[cfg(not(target_family = "wasm"))]
     pub fn defer_update_to_quit(&mut self, cx: &mut Context<Self>) {
         let Some((version, path)) = (match &self.updates.status {
             update::State::Staged { version, path } => Some((version.clone(), path.clone())),

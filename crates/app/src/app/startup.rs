@@ -350,7 +350,7 @@ impl AppView {
             quicklook_glass: quicklook_glass::NativeQuicklookBlur::default(),
             boot: Instant::now(),
             ready_logged: false,
-            #[cfg(any(fullfold_dev_edition, feature = "devtools"))]
+            #[cfg(any(all(fullfold_dev_edition, not(target_family = "wasm")), feature = "devtools"))]
             dev_samples_state: "",
         };
         // 窗口移动/缩放：只记最新矩形，2s 防抖落盘；拖完静止也能写回最终坐标。

@@ -10,54 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-
 /// 临时 cookie 文件默认目录名（位于用户私有临时目录下）。
 pub const COOKIE_TMP_DIR: &str = "fullfold-video-cookies";
 /// 孤儿临时文件清理阈值：超过 2 小时的残留直接删除。
 const ORPHAN_MAX_AGE: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// 结构化 Cookie；字段与浏览器 `cookies` API 对齐，只保留下载需要的部分。
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
-pub struct StructuredCookie {
-    /// Cookie 域（可带前导点表示共享子域）。
-    pub domain: String,
-    /// 是否仅限该主机（浏览器 `hostOnly`）。
-    #[serde(default)]
-    pub host_only: bool,
-    /// 生效路径。
-    #[serde(default = "default_cookie_path")]
-    pub path: String,
-    /// 是否仅 HTTPS。
-    #[serde(default)]
-    pub secure: bool,
-    /// 过期时间（unix 秒，可带小数）；会话 Cookie 为 `None`。
-    #[serde(default)]
-    pub expiration_date: Option<f64>,
-    /// Cookie 名。
-    pub name: String,
-    /// Cookie 值；Debug 一律脱敏。
-    pub value: String,
-}
-
-fn default_cookie_path() -> String {
-    "/".to_string()
-}
-
-impl std::fmt::Debug for StructuredCookie {
-    /// 手写 Debug：值一律脱敏，避免日志 / panic 信息泄露登录态。
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StructuredCookie")
-            .field("domain", &self.domain)
-            .field("host_only", &self.host_only)
-            .field("path", &self.path)
-            .field("secure", &self.secure)
-            .field("expiration_date", &self.expiration_date)
-            .field("name", &self.name)
-            .field("value", &"[REDACTED]")
-            .finish()
-    }
-}
+use super::StructuredCookie;
 
 impl StructuredCookie {
     /// 规范化域：统一小写、非 host-only 时确保前导点；控制字符一律拒绝。

@@ -3,14 +3,20 @@
 use super::*;
 
 /// 详情顶栏左右安全区：macOS 红绿灯随侧栏收起侵入左侧；Windows 收起检查器后
-/// 右上角窗口控制区会盖住详情按钮。返回 `(left_pad, right_pad)`。
-pub(crate) fn detail_toolbar_pads(is_mac: bool, sidebar_w: f32, inspector_open: bool) -> (f32, f32) {
+/// 右上角窗口控制区会盖住详情按钮。macOS 与网页演示的窗口控制在左上角
+/// （`controls_on_right == false`），右侧不需要额外避让。返回 `(left_pad, right_pad)`。
+pub(crate) fn detail_toolbar_pads(
+    is_mac: bool,
+    controls_on_right: bool,
+    sidebar_w: f32,
+    inspector_open: bool,
+) -> (f32, f32) {
     let left = if is_mac {
         (crate::MAC_TRAFFIC_LIGHT_SAFE_W - sidebar_w.max(0.0)).max(14.0)
     } else {
         14.0
     };
-    let right = if !is_mac && !inspector_open {
+    let right = if controls_on_right && !inspector_open {
         crate::WINDOW_CONTROLS_W
     } else {
         14.0

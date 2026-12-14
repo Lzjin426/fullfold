@@ -34,10 +34,19 @@ pub(crate) struct PlatformCaps {
 impl PlatformCaps {
     /// 按给定平台构造能力快照（便于在任意平台单测跨端文案）。
     pub(crate) const fn for_platform(is_macos: bool, is_windows: bool) -> Self {
+        Self::for_target(is_macos, is_windows, false)
+    }
+
+    /// 按给定编译目标构造能力快照。
+    ///
+    /// 网页演示（wasm）沿用 macOS 的左上角红黄绿圆点外观，右上角没有最小化/关闭
+    /// 按钮，因此 `window_controls_on_right` 必须为 `false`；否则收起右侧信息栏后
+    /// 顶栏会白让出 124px 空白。
+    pub(crate) const fn for_target(is_macos: bool, is_windows: bool, is_wasm: bool) -> Self {
         Self {
             is_macos,
             is_windows,
-            window_controls_on_right: !is_macos,
+            window_controls_on_right: !is_macos && !is_wasm,
             mod_key_cap: if is_macos { "⌘" } else { "Ctrl" },
             mod_key_prefix: if is_macos { "⌘" } else { "Ctrl+" },
             delete_key_cap: if is_macos { "⌫" } else { "Del" },
@@ -73,7 +82,11 @@ impl PlatformCaps {
 
 /// 返回当前编译目标的平台能力快照。
 pub(crate) const fn caps() -> PlatformCaps {
-    PlatformCaps::for_platform(cfg!(target_os = "macos"), cfg!(target_os = "windows"))
+    PlatformCaps::for_target(
+        cfg!(target_os = "macos"),
+        cfg!(target_os = "windows"),
+        cfg!(target_family = "wasm"),
+    )
 }
 
 /// 顶栏右侧为窗口控制按钮预留的水平偏移（macOS 交通灯在左侧，直接返回 `base`）。
@@ -290,5 +303,11 @@ mod tests {
         assert!(linux.window_controls_on_right);
         assert_eq!(linux.mod_key_prefix, "Ctrl+");
         assert!(!linux.case_insensitive_fs);
+
+        // 网页演示：沿用 macOS 左上角圆点，右上角无窗口控制按钮，因此不避让。
+        let wasm = PlatformCaps::for_target(false, false, true);
+        assert!(!wasm.is_macos && !wasm.is_windows);
+        assert!(!wasm.window_controls_on_right);
+        assert_eq!(wasm.mod_key_prefix, "Ctrl+");
     }
 }

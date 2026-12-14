@@ -88,13 +88,6 @@ pub fn find_quiet_bin() -> Option<PathBuf> {
 }
 
 
-/// Quiet 里一篇可被重新关联的文档（搜索命中）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QuietDocHit {
-    pub path: String,
-    pub title: String,
-    pub rev: String,
-}
 
 /// `quiet find`：按标题/正文搜索已有文档，供失联后重新指定。
 #[cfg(not(target_family = "wasm"))]

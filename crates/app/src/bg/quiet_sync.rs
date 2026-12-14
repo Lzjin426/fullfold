@@ -1,12 +1,12 @@
 //! Quiet.md XML 导出与双向同步逻辑（从 `bg` 拆出，专注批注锚定、资产暂存与版本扫描）。
 
-#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Mutex;
 
+use crate::api::QuietDoc;
 #[cfg(not(target_family = "wasm"))]
 use crate::api::*;
 #[cfg(not(target_family = "wasm"))]
@@ -669,6 +669,60 @@ pub fn summarize_quiet_import(
     }
 }
 
+/// 关联文档的 CLI 寻址：只要知道库根，就始终传 `--library <库根>` 并把路径
+/// 折算成库内相对路径。绝不在有库根时丢弃 `--library`（同名库会 `ambiguous`），
+/// 也不把子目录名误当成库名。
+///
+/// 纯路径推导，网页演示与桌面端共用（网页不跑 Quiet CLI，但界面共用同一套
+/// 文档关联状态）。
+pub(crate) fn quiet_doc_cli_args(doc: &QuietDoc) -> (Option<PathBuf>, String) {
+    if doc.library_path.is_empty() {
+        return (None, doc.path.clone());
+    }
+    let prefix = format!("{}/", doc.library);
+    let rel = if !doc.library.is_empty() && doc.path.starts_with(&prefix) {
+        doc.path[prefix.len()..].to_string()
+    } else {
+        doc.path.clone()
+    };
+    (Some(PathBuf::from(&doc.library_path)), rel)
+}
+
+/// 重新关联时挑选库根：优先沿用已保存的库根，其次按库名唯一匹配；
+/// 同名多库且保存的根不在其中时返回候选列表，交给界面让用户确认。
+///
+/// 纯匹配逻辑，无平台依赖。
+pub fn resolve_relink_library_root(
+    libraries: &[crate::quiet_cli::QuietLibrary],
+    library_name: &str,
+    preferred_root: Option<&str>,
+) -> std::result::Result<Option<String>, Vec<crate::quiet_cli::QuietLibrary>> {
+    let mut matches: Vec<&crate::quiet_cli::QuietLibrary> = libraries
+        .iter()
+        .filter(|lib| lib.name == library_name && !lib.path.is_empty() && lib.available)
+        .collect();
+    if matches.is_empty() {
+        matches = libraries
+            .iter()
+            .filter(|lib| lib.name == library_name && !lib.path.is_empty())
+            .collect();
+    }
+    if let Some(root) = preferred_root.map(str::trim).filter(|s| !s.is_empty()) {
+        if matches.iter().any(|lib| lib.path == root) {
+            return Ok(Some(root.to_string()));
+        }
+    }
+    match matches.len() {
+        0 => Ok(preferred_root
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)),
+        1 => Ok(Some(matches[0].path.clone())),
+        _ => Err(matches.into_iter().cloned().collect()),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn now_unix_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -676,18 +730,21 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+#[cfg(not(target_family = "wasm"))]
 mod notes;
-pub(crate) use notes::{quiet_doc_cli_args, resolve_relink_library_root};
 /// 集成测试辅助：核对关联文档的 CLI 寻址（库根 + 库内相对路径）。
 #[doc(hidden)]
 pub fn quiet_doc_cli_args_for_test(doc: &QuietDoc) -> (Option<std::path::PathBuf>, String) {
     quiet_doc_cli_args(doc)
 }
+#[cfg(not(target_family = "wasm"))]
 pub(super) use notes::{
     quiet_apply_remote, quiet_push_notes, quiet_restore_version, quiet_sync_doc, quiet_sync_scan,
 };
+#[cfg(not(target_family = "wasm"))]
 pub use notes::{
     quiet_apply_remote_with_bin, quiet_push_notes_with_bin, quiet_restore_version_with_bin,
-    quiet_sync_doc_collect_for_test, quiet_sync_scan_collect_for_test,
-    resolve_relink_library_root as resolve_relink_library_root_for_test, version_body_for_test,
+    quiet_sync_doc_collect_for_test, quiet_sync_scan_collect_for_test, version_body_for_test,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use self::resolve_relink_library_root as resolve_relink_library_root_for_test;

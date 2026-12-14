@@ -1,7 +1,9 @@
 //! Quiet.md CLI 集成：自动发现本机 `quiet` 可执行文件、列举库与多级文件夹树、
 //! 新建子文件夹，并通过 `quiet new --kind doc --md -` 直接导入为 Quiet 富文本文档（`.xml` + `.assets/`）。
 
-use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 
 #[cfg(not(target_family = "wasm"))]
@@ -39,6 +41,20 @@ pub struct QuietFolder {
     pub title: String,
     /// 相对库根的深度（0 = 顶层子文件夹）。
     pub depth: usize,
+}
+
+/// Quiet 里一篇可被重新关联的文档（搜索命中）。
+///
+/// 定义在未按平台门控的根部：网页演示不跑 Quiet CLI，但界面共用同一套文档
+/// 搜索 / 重新关联状态，类型必须两侧都存在。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuietDocHit {
+    /// 库内相对路径（或库名下的 Quiet 路径）。
+    pub path: String,
+    /// 文档标题。
+    pub title: String,
+    /// 当前修订号。
+    pub rev: String,
 }
 
 /// 列出 Quiet 当前打开的全部顶层库。
@@ -451,6 +467,7 @@ pub enum QuietErrorKind {
     Other,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn classify_error(error: &str) -> QuietErrorKind {
     let lower = error.to_ascii_lowercase();
     if lower.contains("无法启动 quiet 连接组件")
@@ -482,6 +499,7 @@ pub struct QuietDocInfo {
 }
 
 /// 读取文档信息；文档缺失时错误可用 `classify_error` 识别。
+#[cfg(not(target_family = "wasm"))]
 pub fn info(bin: &Path, library: Option<&Path>, doc: &str) -> Result<QuietDocInfo, String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(lib) = library {
@@ -521,6 +539,7 @@ pub fn info(bin: &Path, library: Option<&Path>, doc: &str) -> Result<QuietDocInf
 ///
 /// 必须显式传 `--max-chars 0`：0.2.12 默认截断到 40,000 字，
 /// 长文同步会静默丢尾段。
+#[cfg(not(target_family = "wasm"))]
 pub fn read_markdown(bin: &Path, library: Option<&Path>, doc: &str) -> Result<String, String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(lib) = library {
@@ -542,6 +561,7 @@ pub fn read_markdown(bin: &Path, library: Option<&Path>, doc: &str) -> Result<St
 
 /// 从 Quiet 命令输出里取提交后的新 rev（`changes[*].rev`），支持单行、NDJSON 与多行美化 JSON。
 #[doc(hidden)]
+#[cfg(not(target_family = "wasm"))]
 pub fn parse_new_rev(out: &str) -> String {
     let mut latest = String::new();
     for v in parse_quiet_values(out) {
@@ -574,6 +594,7 @@ fn run_quiet(bin: &Path, args: &[&str], stdin_data: Option<&[u8]>) -> Result<Str
 }
 
 /// 带超时执行；经 `platform::process::run_capture` 并发排空 stdout/stderr，Windows 自动隐藏黑窗。
+#[cfg(not(target_family = "wasm"))]
 fn run_quiet_timeout(
     bin: &Path,
     args: &[&str],

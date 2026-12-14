@@ -14,7 +14,7 @@ impl AppView {
                 );
                 self.attach_library(info, window, cx);
             }
-            #[cfg(fullfold_dev_edition)]
+            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
             Msg::DevSamples(result) => {
                 match result {
                     Ok(outcome) => {

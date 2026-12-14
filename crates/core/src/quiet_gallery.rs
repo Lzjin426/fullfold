@@ -6,11 +6,16 @@
 //! - 按文档 mtime + 大小做增量：没变的文档不重新解析；
 //! - 不设图片数量上限；扫描过程按阶段回报进度，回调返回 false 即取消（不留半成品缓存）。
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+#[cfg(not(target_family = "wasm"))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_family = "wasm"))]
 use crate::api::{CoreError, Result};
 
 /// 认作图片的扩展名（小写，不含点）。
@@ -20,6 +25,7 @@ pub const IMAGE_EXTS: &[&str] = &[
 ];
 
 /// 单个文档读取上限；更大的文件不解析（仍计入文档总数）。
+#[cfg(not(target_family = "wasm"))]
 const MAX_DOC_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Quiet 库内的一张图片。
@@ -162,12 +168,14 @@ pub fn thumbnail_key(path: &Path) -> String {
 ///
 /// `cache_path` 为 `Some` 时读写增量缓存（通常放在 Fullfold 库的 `.fullfold/cache/` 下，
 /// 可随时删除重建）；缓存的库根不一致或版本不认识时自动重新全量解析。
+#[cfg(not(target_family = "wasm"))]
 pub fn scan(root: &Path, cache_path: Option<&Path>) -> Result<QuietScan> {
     scan_with_progress(root, cache_path, |_| true)
 }
 
 /// 带进度回调与取消的扫描；回调返回 `false` 时立即停止并返回 `CoreError::Canceled`，
 /// 不写缓存（下次打开仍走增量或全量，结果与取消前一致）。
+#[cfg(not(target_family = "wasm"))]
 pub fn scan_with_progress(
     root: &Path,
     cache_path: Option<&Path>,
@@ -449,6 +457,7 @@ pub fn extract_refs_from_md(text: &str) -> Vec<String> {
 ///
 /// 候选顺序：原文 → 百分号解码 → 反斜杠转义还原；相对路径先按文档所在目录解析，
 /// 再按库根解析。返回的是资产索引里的规范相对路径。
+#[cfg(not(target_family = "wasm"))]
 fn resolve_to_asset(
     root: &Path,
     doc_dir: &Path,
@@ -520,6 +529,7 @@ fn resolve_to_asset(
     None
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize, Deserialize)]
 struct CacheFile {
     version: u32,
@@ -527,8 +537,10 @@ struct CacheFile {
     docs: BTreeMap<String, CachedDoc>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 const CACHE_VERSION: u32 = 1;
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Serialize, Deserialize, Clone)]
 struct CachedDoc {
     mtime: i64,
@@ -536,6 +548,7 @@ struct CachedDoc {
     refs: Vec<String>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn load_cache(path: Option<&Path>, root: &Path) -> Option<BTreeMap<String, CachedDoc>> {
     let path = path?;
     let bytes = std::fs::read(path).ok()?;
@@ -547,6 +560,7 @@ fn load_cache(path: Option<&Path>, root: &Path) -> Option<BTreeMap<String, Cache
 }
 
 /// 解析单篇文档的图片引用，并解析成库内资产相对路径（去重、保序）。
+#[cfg(not(target_family = "wasm"))]
 fn parse_doc_refs(
     path: &Path,
     size: u64,
@@ -582,6 +596,7 @@ fn parse_doc_refs(
     out
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn build_asset_index(assets: &BTreeMap<String, QuietImage>) -> HashMap<String, String> {
     let mut index = HashMap::with_capacity(assets.len());
     for rel in assets.keys() {
@@ -594,6 +609,7 @@ fn build_asset_index(assets: &BTreeMap<String, QuietImage>) -> HashMap<String, S
 ///
 /// 不再对每张资产做 `canonicalize`：10 万张时会变成 10 万次设备路径解析，
 /// 且把 10 万条绝对路径常驻内存。引用侧探针先词法规范化，再按库根前缀还原成相对路径。
+#[cfg(not(target_family = "wasm"))]
 fn asset_key(rel: &str) -> String {
     if cfg!(windows) {
         rel.to_ascii_lowercase()
@@ -603,6 +619,7 @@ fn asset_key(rel: &str) -> String {
 }
 
 /// 绝对探针路径 → 库内相对路径（`/` 分隔）；在库外或前缀匹配不上返回 `None`。
+#[cfg(not(target_family = "wasm"))]
 fn rel_from_abs(root: &Path, path: &Path) -> Option<String> {
     let root_s = strip_verbatim_text(&root.to_string_lossy()).replace('\\', "/");
     let path_s = strip_verbatim_text(&path.to_string_lossy()).replace('\\', "/");
@@ -658,11 +675,13 @@ fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
     path
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn rel_string(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -672,6 +691,7 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
 }
 
 /// 只保留库内文档与 `.assets` 资产；跳过 `.quiet`、`.git` 等隐藏目录与常见生成目录。
+#[cfg(not(target_family = "wasm"))]
 fn keep_entry(entry: &walkdir::DirEntry) -> bool {
     if entry.depth() == 0 {
         return true;
@@ -901,6 +921,7 @@ fn cut_title_suffix(dest: &str) -> Option<String> {
     None
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn strip_file_scheme(dest: &str) -> String {
     if let Some(rest) = dest.strip_prefix("file://") {
         // `file:///C:/x` → `/C:/x` → `C:/x`
@@ -914,6 +935,7 @@ fn strip_file_scheme(dest: &str) -> String {
 }
 
 /// 常见的百分号编码还原（路径里的其它 `%` 原样保留）。
+#[cfg(not(target_family = "wasm"))]
 fn percent_decode(dest: &str) -> String {
     if !dest.contains('%') {
         return dest.to_string();
@@ -940,6 +962,7 @@ fn percent_decode(dest: &str) -> String {
 }
 
 /// Markdown 反斜杠转义还原（`\ `、`\(`、`\)`、`\[`、`\]`）。
+#[cfg(not(target_family = "wasm"))]
 fn unescape_markdown(dest: &str) -> String {
     if !dest.contains('\\') {
         return dest.to_string();
@@ -968,6 +991,7 @@ fn normalize_label(raw: &str) -> String {
 }
 
 /// 词法规范化（不触磁盘）：消除 `.` 与可消的 `..`。
+#[cfg(not(target_family = "wasm"))]
 fn normalize_lexically(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {

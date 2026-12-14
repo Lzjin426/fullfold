@@ -31,6 +31,87 @@ pub(super) fn apply_command(
                     }
                 }
             }
+            // 视觉巡检：切空间（`space=gallery|clips`），与侧栏分段同一路径。
+            "space" => {
+                let next = match value.to_ascii_lowercase().as_str() {
+                    "gallery" | "images" | "图像" | "图库" => AppSpace::Gallery,
+                    "clips" | "剪藏" => AppSpace::Clips,
+                    _ => continue,
+                };
+                if app.space != next {
+                    app.set_space(next, window, cx);
+                    acted = true;
+                }
+            }
+            // 视觉巡检：直接置入一枚颜色筛选芯片（`chip_color=#3B82F6`），
+            // 与筛选弹窗点色板走同一条条件 → 查询链路。
+            "chip_color" => {
+                let hex = value.trim();
+                if hex.is_empty() {
+                    continue;
+                }
+                app.navigation.conds.colors = vec![hex.to_string()];
+                app.request_query(true);
+                cx.notify();
+                acted = true;
+            }
+            // 视觉巡检：清空全部筛选条件（含颜色芯片）。
+            "chip_clear" => {
+                app.navigation.conds = Default::default();
+                app.request_query(true);
+                cx.notify();
+                acted = true;
+            }
+            // 视觉巡检：信息栏开合（`inspector=open|close|toggle`）。
+            "inspector" => match value.to_ascii_lowercase().as_str() {
+                "open" | "show" | "shown" => {
+                    app.set_inspector_open(true);
+                    cx.notify();
+                    acted = true;
+                }
+                "close" | "closed" | "hide" | "hidden" => {
+                    app.set_inspector_open(false);
+                    cx.notify();
+                    acted = true;
+                }
+                "toggle" => {
+                    app.toggle_inspector();
+                    cx.notify();
+                    acted = true;
+                }
+                _ => {}
+            },
+            // 视觉巡检：按条目 ID / 标题打开剪藏（与启动规格 `open=` 同一条路径）。
+            "open" => {
+                let Some(ix) = super::open_target(app, value) else {
+                    app.devtools_hub.action_error = Some(format!("open-not-found:{value}"));
+                    continue;
+                };
+                let item = app.collection.items[ix].clone();
+                if app.space == AppSpace::Clips {
+                    app.collection.selection = vec![item.id.clone()];
+                    app.collection.anchor_ix = Some(ix);
+                    app.load_selection();
+                    app.open_clip_in_pane(item.id, cx);
+                } else {
+                    app.select_index(ix, false, cx);
+                }
+                acted = true;
+            }
+            // 视觉巡检：窄窗场景直接改窗口尺寸（`window=1080x800`，逻辑像素）。
+            "window" => {
+                let Some((w, h)) = value.split_once('x') else {
+                    continue;
+                };
+                let (Ok(w), Ok(h)) = (w.trim().parse::<f32>(), h.trim().parse::<f32>()) else {
+                    continue;
+                };
+                if w < 480.0 || h < 360.0 {
+                    continue;
+                }
+                window.resize(size(px(w), px(h)));
+                acted = true;
+            }
             "next" => {
                 let n = value.parse::<usize>().unwrap_or(1).clamp(1, 10);
                 for _ in 0..n {

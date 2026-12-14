@@ -125,6 +125,7 @@ impl Worker {
                 },
                 None => {}
             },
+            #[cfg(not(target_family = "wasm"))]
             Job::OpenVideo(id) => {
                 if let Some(path) = self.backend.as_ref().and_then(|b| b.video_state(&id).ok()).and_then(|v| v.file) {
                     if let Err(error) = crate::platform::shell::open_path(&path) {
@@ -215,6 +216,7 @@ impl Worker {
                 match &self.backend {
                     Some(b) => match b.item(&id) {
                         Ok(item) => {
+                            #[cfg(not(target_family = "wasm"))]
                             let video = (item.kind == ItemKind::Video || item.kind == ItemKind::Article)
                                 .then(|| b.video_state(&id).ok())
                                 .flatten()
@@ -222,6 +224,9 @@ impl Worker {
                                     ready: state.ready,
                                     file: state.file,
                                 });
+                            // 网页演示没有本地视频文件。
+                            #[cfg(target_family = "wasm")]
+                            let video: Option<ReaderVideoState> = None;
                             #[cfg(not(target_family = "wasm"))]
                             let dir = b.original_path(&id).ok().and_then(|p| {
                                 let mut cur = p.parent();

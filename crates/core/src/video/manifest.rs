@@ -5,7 +5,7 @@
 //! 每个产物同时登记国内镜像前缀（`ghfast.top` / `gh-proxy.com`），官方源失败时
 //! 自动回退；无论从哪个源下载，最终都强校验硬编码 SHA-256，镜像无法投毒。
 
-use super::extras::EngineTool;
+use super::EngineTool;
 
 /// 国内 GitHub 加速镜像前缀：拼在原始下载地址前面即可用。
 pub const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];

@@ -689,7 +689,9 @@ pub(crate) fn apply_after_list(
 /// 轮询 `FULLFOLD_DEVTOOLS_CMD` 指定的命令文件，供 Python 在真实点击后驱动动作。
 ///
 /// 协议：`seq=<递增整数>;move=first:<文件夹名>` / `next=<次数>` / `view=snapshot|clean` /
-/// `find=<查询词>`（打开页内查找并填入词，供截图核验命中高亮）。
+/// `find=<查询词>`（打开页内查找并填入词，供截图核验命中高亮）/ `space=gallery|clips` /
+/// `chip_color=<#RRGGBB>` / `chip_clear` / `inspector=open|close|toggle` / `open=<ID|标题>` /
+/// `window=<宽>x<高>`（窄窗巡检）。
 /// 只执行比上次更大的 `seq`，天然幂等；每次执行后立即触达状态重写。
 fn start_command_watch(window: &mut Window, cx: &mut Context<AppView>) {
     static STARTED: AtomicBool = AtomicBool::new(false);

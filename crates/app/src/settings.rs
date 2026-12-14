@@ -1,6 +1,5 @@
 //! 应用设置的 app 侧薄适配层：存储模型、路径隔离与 JSON 读写全部委托 `fullfold_core::config`。
 
-#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
 pub use fullfold_core::config::settings::{AppSettings as Settings, QuietRepoSettings};

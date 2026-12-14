@@ -21,13 +21,10 @@ pub use api::*;
 pub mod dev_samples;
 
 // 本地批次 9–12 新增（文件系统/进程能力，浏览器演示不编译）：
-#[cfg(not(target_family = "wasm"))]
 pub mod quiet_gallery;
 #[cfg(not(target_family = "wasm"))]
 pub mod quiet_image_size;
-#[cfg(not(target_family = "wasm"))]
 pub mod version;
-#[cfg(not(target_family = "wasm"))]
 pub mod video;
 
 #[cfg(not(target_family = "wasm"))]
@@ -60,7 +57,22 @@ pub use article::{quiet_defuse_callout, quiet_sanitize_annotation};
 #[cfg(not(target_family = "wasm"))]
 pub use backend::Fullfold;
 #[cfg(not(target_family = "wasm"))]
-pub use util::{meta_dir, staging_dir};
+pub use util::staging_dir;
+
+/// 解析库元数据目录：优先 `.fullfold`，若存在旧 `.tuxia` 则无缝向后兼容，新库默认 `.fullfold`。
+///
+/// 纯路径推导、不触碰磁盘内容，网页演示与桌面端共用同一套路径契约。
+pub fn meta_dir(root: &std::path::Path) -> std::path::PathBuf {
+    let modern = root.join(".fullfold");
+    if modern.exists() {
+        return modern;
+    }
+    let legacy = root.join(".tuxia");
+    if legacy.exists() {
+        return legacy;
+    }
+    modern
+}
 
 /// 下载图片直链（「粘贴图片链接」导入用）：返回原始字节与规范扩展名。
 /// 只接受 http/https，限额与防盗链头与浏览器剪藏共用同一条下载路径。

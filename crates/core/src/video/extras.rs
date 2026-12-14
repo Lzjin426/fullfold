@@ -13,61 +13,10 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::manifest::{self, EngineArtifact};
-use super::VideoError;
+use super::{EngineTool, InstalledKind, VideoError};
 
 /// 本地导入的校验标记：与 SHA-256 一样能证明「这个二进制是用户确认要用的」。
 const IMPORTED_MARKER: &str = "imported";
-
-/// 可由首启引导下载的外部引擎。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EngineTool {
-    /// 视频下载器。
-    YtDlp,
-    /// 合流 / remux 工具。
-    Ffmpeg,
-}
-
-impl EngineTool {
-    /// 安装目录名。
-    pub const fn dir_name(self) -> &'static str {
-        match self {
-            EngineTool::YtDlp => "yt-dlp",
-            EngineTool::Ffmpeg => "ffmpeg",
-        }
-    }
-
-    /// 展示名。
-    pub const fn label(self) -> &'static str {
-        match self {
-            EngineTool::YtDlp => "yt-dlp",
-            EngineTool::Ffmpeg => "ffmpeg",
-        }
-    }
-
-    /// 默认可执行文件名（本地导入在该平台上应使用的名字）。
-    pub fn binary_name(self) -> &'static str {
-        if cfg!(windows) {
-            match self {
-                EngineTool::YtDlp => "yt-dlp.exe",
-                EngineTool::Ffmpeg => "ffmpeg.exe",
-            }
-        } else {
-            match self {
-                EngineTool::YtDlp => "yt-dlp",
-                EngineTool::Ffmpeg => "ffmpeg",
-            }
-        }
-    }
-}
-
-/// 已安装引擎的来源：应用管理的固定版本，或用户从本地文件导入。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstalledKind {
-    /// 应用下载并校验过的固定版本。
-    Managed,
-    /// 用户从本地文件导入的版本。
-    Imported,
-}
 
 /// 安装前展示给用户的体积 / 许可信息（显式同意体量用）。
 #[derive(Debug, Clone)]

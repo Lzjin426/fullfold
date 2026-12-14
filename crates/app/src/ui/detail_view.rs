@@ -328,8 +328,10 @@ impl AppView {
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(p.divider));
         center_tools = center_tools.child(file_tools);
 
+        let caps = crate::platform::caps();
         let (left_pad, right_pad) = detail_toolbar_pads(
-            crate::platform::caps().is_macos,
+            caps.is_macos,
+            caps.window_controls_on_right,
             self.chrome.sidebar_spring.value.max(0.0),
             inspector_open,
         );

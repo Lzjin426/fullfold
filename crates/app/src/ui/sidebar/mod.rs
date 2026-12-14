@@ -20,7 +20,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::time::Instant;
+use web_time::Instant;
 
 const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
     ("收件箱", IconName::Inbox, NavSel::Inbox),

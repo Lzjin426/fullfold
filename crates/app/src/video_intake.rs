@@ -31,7 +31,7 @@ pub fn url_from_text(text: &str) -> Option<String> {
 /// 或直链媒体文件（.mp4 / .m3u8 / .webm / .mov / .mkv）。
 /// 普通网页链接返回 false，粘贴时交回原有图片导入逻辑。
 pub fn is_video_link(url: &str) -> bool {
-    fullfold_core::video::detect_platform(url).is_some() || is_direct_media(url)
+    fullfold_core::sites::detect_video_platform(url).is_some() || is_direct_media(url)
 }
 
 /// 取粘贴文本里第一个视频类链接；普通链接返回 `None`（保持改动前的粘贴行为）。
@@ -142,6 +142,7 @@ pub(crate) fn video_download_status_text(
 }
 
 /// 下载失败的用户可读文案：中文人话 + 下一步动作，不把 yt-dlp 原始报错直接抛给界面。
+#[cfg(not(target_family = "wasm"))]
 pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
     use fullfold_core::video::VideoError as E;
     match error {
@@ -168,6 +169,7 @@ pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
 }
 
 /// 引擎安装/导入失败的文案：同样禁止透出英文 stderr、SHA-256 与 ffprobe 等黑话。
+#[cfg(not(target_family = "wasm"))]
 pub fn engine_error_text(error: &fullfold_core::video::VideoError) -> String {
     use fullfold_core::video::VideoError as E;
     match error {

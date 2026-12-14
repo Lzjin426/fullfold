@@ -3,34 +3,52 @@
 //! 合规护栏：下载只能由用户手动单条触发；检测到 DRM / 会员内容明确拒绝；
 //! 下载失败退避重试；抓到的内容仅限个人归档，不得再分发。
 
+// 网页演示（wasm）只编译契约类型：文件系统 / 进程 / 网络相关的子模块与函数全部
+// 按平台门控；界面层引用的类型（`EngineTool` / `StructuredCookie` 等）与
+// `detect_platform` 两侧共享，避免界面代码出现平台分支。
+#[cfg(not(target_family = "wasm"))]
 mod download;
+#[cfg(not(target_family = "wasm"))]
 mod extras;
+#[cfg(not(target_family = "wasm"))]
 mod manifest;
+#[cfg(not(target_family = "wasm"))]
 mod probe;
+#[cfg(not(target_family = "wasm"))]
 pub mod cookies;
 
-pub use cookies::StructuredCookie;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(target_family = "wasm")))]
 pub use download::allow_loopback_media_for_tests;
+#[cfg(not(target_family = "wasm"))]
 pub use download::{VideoDownloadEvent, VideoPhase};
+#[cfg(not(target_family = "wasm"))]
 pub use extras::{
     engine_preview, ensure_engine, ensure_engine_with_cancel, install_from_file, installed_engine,
     installed_path, is_installed, EngineInstallEvent, EngineInstallOptions, EnginePreview,
-    EngineTool, InstalledKind,
 };
+#[cfg(not(target_family = "wasm"))]
 pub use manifest::EngineArtifact;
+#[cfg(not(target_family = "wasm"))]
 pub use probe::{probe_url, VideoProbe};
 
 use std::path::PathBuf;
+#[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ItemId, ItemVideo};
+use crate::api::ItemId;
+#[cfg(not(target_family = "wasm"))]
+use crate::api::ItemVideo;
+#[cfg(not(target_family = "wasm"))]
 use crate::backend::Fullfold;
+#[cfg(not(target_family = "wasm"))]
 use crate::model::{ItemJson, effective_videos, read_item_json, write_item_json};
+#[cfg(not(target_family = "wasm"))]
 use crate::util::{atomic_write, hex_lower, item_dir, move_dir, ms_to_rfc3339, new_id, now_ms, rfc3339_to_ms, STAGING_DIR};
+#[cfg(not(target_family = "wasm"))]
 use crate::{article, capture};
+#[cfg(not(target_family = "wasm"))]
 use sha2::{Digest, Sha256};
 
 /// 视频剪藏请求：字段与本地桥 `POST /v1/capture/video` 的 JSON 载荷一致。
@@ -181,11 +199,109 @@ impl From<crate::api::CoreError> for VideoError {
     }
 }
 
+/// 可由首启引导下载的外部引擎。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineTool {
+    /// 视频下载器。
+    YtDlp,
+    /// 合流 / remux 工具。
+    Ffmpeg,
+}
+
+impl EngineTool {
+    /// 安装目录名。
+    pub const fn dir_name(self) -> &'static str {
+        match self {
+            EngineTool::YtDlp => "yt-dlp",
+            EngineTool::Ffmpeg => "ffmpeg",
+        }
+    }
+
+    /// 展示名。
+    pub const fn label(self) -> &'static str {
+        match self {
+            EngineTool::YtDlp => "yt-dlp",
+            EngineTool::Ffmpeg => "ffmpeg",
+        }
+    }
+
+    /// 默认可执行文件名（本地导入在该平台上应使用的名字）。
+    pub fn binary_name(self) -> &'static str {
+        if cfg!(windows) {
+            match self {
+                EngineTool::YtDlp => "yt-dlp.exe",
+                EngineTool::Ffmpeg => "ffmpeg.exe",
+            }
+        } else {
+            match self {
+                EngineTool::YtDlp => "yt-dlp",
+                EngineTool::Ffmpeg => "ffmpeg",
+            }
+        }
+    }
+}
+
+/// 已安装引擎的来源：应用管理的固定版本，或用户从本地文件导入。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledKind {
+    /// 应用下载并校验过的固定版本。
+    Managed,
+    /// 用户从本地文件导入的版本。
+    Imported,
+}
+
+/// 结构化 Cookie；字段与浏览器 `cookies` API 对齐，只保留下载需要的部分。
+///
+/// 类型定义放在未按平台门控的模块根部（网页演示只读不下载，但界面共用同一套
+/// 下载状态）；Cookie 匹配 / 落盘逻辑仍在 `cookies` 子模块内。
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct StructuredCookie {
+    /// Cookie 域（可带前导点表示共享子域）。
+    pub domain: String,
+    /// 是否仅限该主机（浏览器 `hostOnly`）。
+    #[serde(default)]
+    pub host_only: bool,
+    /// 生效路径。
+    #[serde(default = "default_cookie_path")]
+    pub path: String,
+    /// 是否仅 HTTPS。
+    #[serde(default)]
+    pub secure: bool,
+    /// 过期时间（unix 秒，可带小数）；会话 Cookie 为 `None`。
+    #[serde(default)]
+    pub expiration_date: Option<f64>,
+    /// Cookie 名。
+    pub name: String,
+    /// Cookie 值；Debug 一律脱敏。
+    pub value: String,
+}
+
+/// 会话 Cookie 的默认路径。
+fn default_cookie_path() -> String {
+    "/".to_string()
+}
+
+impl std::fmt::Debug for StructuredCookie {
+    /// 手写 Debug：值一律脱敏，避免日志 / panic 信息泄露登录态。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StructuredCookie")
+            .field("domain", &self.domain)
+            .field("host_only", &self.host_only)
+            .field("path", &self.path)
+            .field("secure", &self.secure)
+            .field("expiration_date", &self.expiration_date)
+            .field("name", &self.name)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// 按 URL 推断来源平台标识（委托 `crate::sites` 唯一真相源）。
 pub fn detect_platform(url: &str) -> Option<String> {
     crate::sites::detect_video_platform(url).map(str::to_string)
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Fullfold {
     /// 秒存视频剪藏：只写封面与元数据，不触发视频下载；同来源 URL 不重复入库。
     pub(crate) fn store_video_clipping(
@@ -719,6 +835,7 @@ impl Fullfold {
 ///
 /// 与 [`Backend::download_video_at`](crate::api::Backend::download_video_at) 等价，
 /// 区别是直接以图库目录为入参，内部临时打开库。
+#[cfg(not(target_family = "wasm"))]
 pub fn download_item_video(
     library_dir: impl AsRef<std::path::Path>,
     item_id: &str,
@@ -737,6 +854,7 @@ pub fn download_item_video(
 /// - Unix：直接 `rename`（同目录覆盖是原子的）；EXDEV / EDEADLK 时退化为
 ///   同目录复制到临时名再原子改名。
 /// - Windows：目标已存在时先把旧文件改成备份再换入，失败恢复旧文件。
+#[cfg(not(target_family = "wasm"))]
 fn replace_file_atomic_with(
     part: &std::path::Path,
     target: &std::path::Path,
@@ -788,12 +906,14 @@ fn replace_file_atomic_with(
 }
 
 #[cfg(not(windows))]
+#[cfg(not(target_family = "wasm"))]
 fn is_cross_device(error: &std::io::Error) -> bool {
     // EXDEV 在三端 Unix 都是 18。
     error.raw_os_error() == Some(18)
 }
 
 #[cfg(not(windows))]
+#[cfg(not(target_family = "wasm"))]
 fn is_deadlock(error: &std::io::Error) -> bool {
     // 云同步目录（File Provider）偶发 EDEADLK：Linux 35，macOS 11。
     #[cfg(target_os = "linux")]
@@ -809,6 +929,7 @@ fn is_deadlock(error: &std::io::Error) -> bool {
 /// 视频专属封面缺失时补抽一帧到 `files/videos/<vid>.jpg`；失败不影响下载结果。
 ///
 /// 只在 `item.cover` 为空时由调用方回填列表封面，绝不覆盖文章已有配图。
+#[cfg(not(target_family = "wasm"))]
 fn extract_video_poster(
     tools: &VideoToolset,
     input: &std::path::Path,
@@ -845,6 +966,7 @@ fn extract_video_poster(
 }
 
 /// 抓封面：`data:` 内联图就地解码，`http(s)` 带来源页 Referer 下载。
+#[cfg(not(target_family = "wasm"))]
 fn fetch_poster(raw: &str, page_url: &str) -> std::result::Result<capture::DownloadedImage, String> {
     if raw.starts_with("data:") {
         return capture::decode_inline_base64(raw);
@@ -854,6 +976,7 @@ fn fetch_poster(raw: &str, page_url: &str) -> std::result::Result<capture::Downl
 }
 
 /// 流式计算文件 SHA-256 与字节数。
+#[cfg(not(target_family = "wasm"))]
 fn sha256_file(path: &std::path::Path) -> std::result::Result<(u64, String), VideoError> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)
@@ -875,6 +998,7 @@ fn sha256_file(path: &std::path::Path) -> std::result::Result<(u64, String), Vid
 }
 
 /// 下载哨兵：已存在且不超过两小时视为正在下载；超时视为崩溃遗留直接接管。
+#[cfg(not(target_family = "wasm"))]
 fn acquire_download_lock(path: &std::path::Path) -> std::result::Result<(), VideoError> {
     use std::time::Duration;
     if let Ok(metadata) = std::fs::metadata(path) {
@@ -897,10 +1021,12 @@ fn acquire_download_lock(path: &std::path::Path) -> std::result::Result<(), Vide
         .map_err(|error| VideoError::Other(format!("创建下载哨兵失败：{error}")))
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct DownloadLockGuard {
     path: PathBuf,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for DownloadLockGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);

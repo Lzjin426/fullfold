@@ -627,6 +627,10 @@ fn build_image_items(now: i64) -> Vec<Item> {
             excerpt: None,
             reading_min: 0,
             duration_ms: 0,
+            expected_bytes: None,
+            platform: None,
+            video_file: None,
+            videos: Vec::new(),
             cover: None,
             inline_images: Vec::new(),
             site_icon: None,
@@ -637,6 +641,7 @@ fn build_image_items(now: i64) -> Vec<Item> {
             failed_images: Vec::new(),
             failed_images_dismissed: false,
             deleted_at: None,
+            quiet_doc: None,
         })
         .collect()
 }
@@ -705,6 +710,10 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
                 excerpt: Some(excerpt.to_string()),
                 reading_min: 4 + i as u32,
                 duration_ms: 0,
+                expected_bytes: None,
+                platform: None,
+                video_file: None,
+                videos: Vec::new(),
                 cover: Some(format!("{PREFIX}showcase/{cover_name}")),
                 // 外链图片未本地化的提示对演示没有意义，直接标记为已关闭。
                 inline_images,
@@ -716,6 +725,7 @@ fn build_article_items(now: i64, base: &str, markdown: &mut HashMap<ItemId, Stri
                 failed_images: Vec::new(),
                 failed_images_dismissed: true,
                 deleted_at: None,
+                quiet_doc: None,
             }
         })
         .collect()

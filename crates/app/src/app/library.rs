@@ -97,7 +97,7 @@ impl AppView {
             self.bg.send(Job::BodyBackfill);
         }
         // 开发版测试样例：空白开发库自动补种（后台线程，失败静默，完成可关闭通知）。
-        #[cfg(fullfold_dev_edition)]
+        #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
         {
             self.dev_samples_state = "";
             if !self.fake_backend && self.showcase_scene.is_none() {

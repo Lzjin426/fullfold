@@ -15,8 +15,10 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 /// 图库工具栏需要为右上角窗口控制区让出的宽度；剪藏中栏/检查器已遮挡时为 0。
-fn window_controls_avoid(is_gallery: bool, inspector_w: f32, is_mac: bool) -> f32 {
-    if is_gallery && !is_mac {
+/// 只有窗口控制按钮真的位于标题栏右侧（Windows / Linux）才避让；macOS 与网页
+/// 演示的圆点在左上角，避让恒为 0。
+fn window_controls_avoid(is_gallery: bool, inspector_w: f32, controls_on_right: bool) -> f32 {
+    if is_gallery && controls_on_right {
         (crate::WINDOW_CONTROLS_W - inspector_w.max(0.0)).max(0.0)
     } else {
         0.0
@@ -182,7 +184,7 @@ impl AppView {
         let window_controls_avoid = window_controls_avoid(
             self.space == AppSpace::Gallery,
             self.chrome.inspector_spring.value,
-            is_macos,
+            crate::platform::caps().window_controls_on_right,
         );
         let right_pad = if self.space == AppSpace::Clips {
             10.0
@@ -497,14 +499,29 @@ impl AppView {
 mod tests {
     #[::core::prelude::v1::test]
     fn clips_toolbar_never_reserves_window_controls() {
-        assert_eq!(super::window_controls_avoid(false, 0.0, false), 0.0);
+        assert_eq!(super::window_controls_avoid(false, 0.0, true), 0.0);
     }
 
     #[::core::prelude::v1::test]
     fn gallery_reserves_controls_only_until_inspector_covers_them() {
-        assert_eq!(super::window_controls_avoid(true, 0.0, false), 124.0);
-        assert_eq!(super::window_controls_avoid(true, 100.0, false), 24.0);
-        assert_eq!(super::window_controls_avoid(true, 308.0, false), 0.0);
-        assert_eq!(super::window_controls_avoid(true, 0.0, true), 0.0);
+        assert_eq!(super::window_controls_avoid(true, 0.0, true), 124.0);
+        assert_eq!(super::window_controls_avoid(true, 100.0, true), 24.0);
+        assert_eq!(super::window_controls_avoid(true, 308.0, true), 0.0);
+        // macOS 与网页演示的窗口控制在左上角：右侧不避让。
+        assert_eq!(super::window_controls_avoid(true, 0.0, false), 0.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn wasm_caps_never_reserve_topbar_controls() {
+        let wasm = crate::platform::caps::PlatformCaps::for_target(false, false, true);
+        assert_eq!(
+            super::window_controls_avoid(true, 0.0, wasm.window_controls_on_right),
+            0.0
+        );
+        let windows = crate::platform::caps::PlatformCaps::for_target(false, true, false);
+        assert_eq!(
+            super::window_controls_avoid(true, 0.0, windows.window_controls_on_right),
+            124.0
+        );
     }
 }

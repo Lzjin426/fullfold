@@ -3,22 +3,6 @@
 use super::*;
 use push::push_pending_quiet_comments;
 
-/// 关联文档的 CLI 寻址：只要知道库根，就始终传 `--library <库根>` 并把路径
-/// 折算成库内相对路径。绝不在有库根时丢弃 `--library`（同名库会 `ambiguous`），
-/// 也不把子目录名误当成库名。
-pub(crate) fn quiet_doc_cli_args(doc: &QuietDoc) -> (Option<PathBuf>, String) {
-    if doc.library_path.is_empty() {
-        return (None, doc.path.clone());
-    }
-    let prefix = format!("{}/", doc.library);
-    let rel = if !doc.library.is_empty() && doc.path.starts_with(&prefix) {
-        doc.path[prefix.len()..].to_string()
-    } else {
-        doc.path.clone()
-    };
-    (Some(PathBuf::from(&doc.library_path)), rel)
-}
-
 /// 版本快照：Quiet 当前正文 + 带回时间与 rev 头的批注清单。
 fn compose_quiet_snapshot(markdown: &str, comments: &[quiet_cli::QuietComment]) -> String {
     let mut out = markdown.to_string();
@@ -270,36 +254,6 @@ pub fn quiet_restore_version_with_bin(
 
 /// 解析重连时同名库的唯一库根：优先按保存的 `preferred_root` 精确匹配；
 /// 若缺失路径且检测到多个同名库，返回 `Err(candidates)` 由调用方明确提示/引导选择，绝不盲取第一个库。
-pub fn resolve_relink_library_root(
-    libraries: &[quiet_cli::QuietLibrary],
-    library_name: &str,
-    preferred_root: Option<&str>,
-) -> std::result::Result<Option<String>, Vec<quiet_cli::QuietLibrary>> {
-    let mut matches: Vec<&quiet_cli::QuietLibrary> = libraries
-        .iter()
-        .filter(|lib| lib.name == library_name && !lib.path.is_empty() && lib.available)
-        .collect();
-    if matches.is_empty() {
-        matches = libraries
-            .iter()
-            .filter(|lib| lib.name == library_name && !lib.path.is_empty())
-            .collect();
-    }
-    if let Some(root) = preferred_root.map(str::trim).filter(|s| !s.is_empty()) {
-        if matches.iter().any(|lib| lib.path == root) {
-            return Ok(Some(root.to_string()));
-        }
-    }
-    match matches.len() {
-        0 => Ok(preferred_root
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)),
-        1 => Ok(Some(matches[0].path.clone())),
-        _ => Err(matches.into_iter().cloned().collect()),
-    }
-}
-
 pub(super) fn normalized_block_text(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()

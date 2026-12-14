@@ -16,7 +16,7 @@ impl Worker {
                     let _ = self.tx.send(Msg::Opened(Err(err(e))));
                 }
             },
-            #[cfg(fullfold_dev_edition)]
+            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
             Job::SeedDevSamples { ffmpeg } => {
                 let result = match &self.backend {
                     Some(backend) => backend

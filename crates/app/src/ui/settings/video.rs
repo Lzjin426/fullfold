@@ -484,9 +484,15 @@ impl AppView {
                                             cx.notify();
                                         }))
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            let dir = crate::video_extras::engines_dir();
-                                            let _ = std::fs::create_dir_all(&dir);
-                                            this.bg.send(crate::bg::Job::OpenPath(dir));
+                                            // 网页演示没有本机引擎目录。
+                                            #[cfg(not(target_family = "wasm"))]
+                                            {
+                                                let dir = crate::video_extras::engines_dir();
+                                                let _ = std::fs::create_dir_all(&dir);
+                                                this.bg.send(crate::bg::Job::OpenPath(dir));
+                                            }
+                                            #[cfg(target_family = "wasm")]
+                                            let _ = this;
                                             cx.notify();
                                         })),
                                 )
