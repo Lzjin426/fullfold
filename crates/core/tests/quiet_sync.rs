@@ -45,6 +45,9 @@ fn link_doc() -> QuietDoc {
         last_synced_at: 1_700_000_000_000,
         synced_note_ids: Vec::new(),
         pending: Vec::new(),
+        pending_remote_rev: String::new(),
+        comment_ids: std::collections::BTreeMap::new(),
+        excluded_note_ids: Vec::new(),
     }
 }
 
@@ -77,6 +80,8 @@ fn quiet_link_roundtrips_and_old_items_stay_compatible() {
         quote: "关键词".into(),
         note: "待推批注".into(),
         created_at: 12,
+        op: fullfold_core::QuietNoteOp::Add,
+        comment_id: String::new(),
     }];
     let item = backend.quiet_link(&id, doc.clone()).unwrap();
     assert_eq!(item.quiet_doc.as_ref(), Some(&doc));
@@ -144,13 +149,13 @@ fn quiet_versions_save_list_read_and_advance_pointer() {
     backend.quiet_link(&id, link_doc()).unwrap();
 
     let first = backend
-        .quiet_save_version(&id, "rev-2", "doc/inbox/测试.xml", 1_700_000_100_000, "# 正文一\n\n批注 A\n")
+        .quiet_save_version(&id, "rev-2", "doc/inbox/测试.xml", 1_700_000_100_000, "# 正文一\n\n批注 A\n", true)
         .unwrap();
     assert_eq!(first.rev, "rev-2");
     assert!(first.file.starts_with("1700000100000-"), "{}", first.file);
 
     let second = backend
-        .quiet_save_version(&id, "rev-3", "doc/inbox/测试.xml", 1_700_000_200_000, "# 正文二\n")
+        .quiet_save_version(&id, "rev-3", "doc/inbox/测试.xml", 1_700_000_200_000, "# 正文二\n", true)
         .unwrap();
     let versions = backend.quiet_versions(&id).unwrap();
     assert_eq!(versions.len(), 2);
@@ -200,6 +205,7 @@ fn quiet_versions_are_capped_at_thirty_newest() {
                 "doc/inbox/测试.xml",
                 1_700_000_000_000 + i * 1000,
                 &format!("正文 {i}"),
+                true,
             )
             .unwrap();
     }
@@ -244,13 +250,18 @@ fn quiet_note_result_replaces_queue_and_prunes_synced_ids() {
         quote: "关键词".into(),
         note: "还没推".into(),
         created_at: 2,
+        op: fullfold_core::QuietNoteOp::Add,
+        comment_id: String::new(),
     }];
     backend
         .quiet_note_result(
             &id,
-            &["hl_keep".to_string(), "hl_gone".to_string()],
-            pending.clone(),
-            Some("rev-after-push".to_string()),
+            fullfold_core::QuietNoteReport {
+                synced_ids: vec!["hl_keep".to_string(), "hl_gone".to_string()],
+                pending: pending.clone(),
+                new_rev: Some("rev-after-push".to_string()),
+                ..Default::default()
+            },
         )
         .unwrap();
     let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
@@ -266,10 +277,18 @@ fn quiet_note_result_replaces_queue_and_prunes_synced_ids() {
             quote: "q".into(),
             note: format!("n{i}"),
             created_at: i,
+            op: fullfold_core::QuietNoteOp::Add,
+            comment_id: String::new(),
         })
         .collect();
     backend
-        .quiet_note_result(&id, &[], many, None)
+        .quiet_note_result(
+            &id,
+            fullfold_core::QuietNoteReport {
+                pending: many,
+                ..Default::default()
+            },
+        )
         .unwrap();
     let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
     assert_eq!(doc.pending.len(), 500);

@@ -6,6 +6,7 @@ mod layout;
 mod library;
 mod messages_activity;
 mod messages_library;
+mod messages_quiet;
 mod notices_and_capture;
 mod preview;
 mod preview_navigation;

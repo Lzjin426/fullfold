@@ -96,11 +96,22 @@ impl Worker {
                 let _ = self.tx.send(Msg::Items(out));
             }
             Job::Patch { id, patch } => {
+                // 记下补丁前的高亮：Quiet 批注同步据此识别新增 / 修改 / 删除。
+                let prev_highlights = self
+                    .backend
+                    .as_ref()
+                    .and_then(|b| b.item(&id).ok())
+                    .map(|item| item.highlights)
+                    .unwrap_or_default();
                 let result = match &self.backend {
                     Some(b) => b.patch(&id, &patch).map_err(err),
                     None => Err("尚未打开储存库".into()),
                 };
-                let _ = self.tx.send(Msg::Patched { id, result });
+                let _ = self.tx.send(Msg::Patched {
+                    id,
+                    prev_highlights,
+                    result,
+                });
             }
             Job::PatchMany { ids, patch } => {
                 let result = match &self.backend {

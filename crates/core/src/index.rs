@@ -391,6 +391,16 @@ impl Index {
             .optional()?)
     }
 
+    /// 正文文件被整体替换后刷新 FTS 正文行与正文缓存列，让全文搜索立即命中新内容。
+    pub(crate) fn update_article_body(&self, id: &str, markdown: &str) -> Result<()> {
+        let body = article::index_text(markdown);
+        self.conn.execute(
+            "UPDATE items SET article_text=?2 WHERE id=?1",
+            params![id, truncate_text(&body)],
+        )?;
+        refresh_body_row(&self.conn, id, &body)
+    }
+
     /// 写入或替换一条索引。`article_text` 为 `None` 时沿用库里已有的正文。
     ///
     /// 凭正文提供的更新会同步正文副表；沿用旧正文时不重写副表（内容未变，

@@ -56,14 +56,14 @@ impl PlatformCaps {
             quiet_cli_missing_help: if is_windows {
                 "未找到 Quiet 连接组件。请先安装 Quiet 桌面版；装好后点「重新检测」，也可以直接手动选择 quiet 程序。"
             } else if is_macos {
-                "未找到 Quiet 连接组件。请在 Quiet 的「设置 → Agent」里安装连接组件，然后点「重新检测」。"
+                "未找到 Quiet 连接组件。请在 Quiet 的「设置 → 连接 Agent」里安装连接组件，然后点「重新检测」。"
             } else {
                 "未找到 Quiet 连接组件。请先安装 Quiet，然后在弹窗里手动选择 quiet 程序。"
             },
             quiet_cli_missing_hint: if is_windows {
                 "未找到 Quiet 连接组件。请先安装 Quiet 桌面版；也可以在弹窗里手动选择 quiet 程序。"
             } else if is_macos {
-                "未找到 Quiet 连接组件。请在 Quiet 的「设置 → Agent」里安装后点「重新检测」。"
+                "未找到 Quiet 连接组件。请在 Quiet 的「设置 → 连接 Agent」里安装后点「重新检测」。"
             } else {
                 "未找到 Quiet 连接组件。请先安装 Quiet，也可以在弹窗里手动选择 quiet 程序。"
             },

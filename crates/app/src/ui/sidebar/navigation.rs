@@ -126,7 +126,7 @@ impl AppView {
                 .h(px(24.))
                 .items_center()
                 .justify_between()
-                .child(sidebar_section_label("Quiet 仓库", &p))
+                .child(sidebar_section_label("外部仓库", &p))
                 .child(add_btn);
             scroll = scroll.child(header);
             let repos = self.quiet.repos.clone();
@@ -157,7 +157,7 @@ impl AppView {
                         div().id(format!("nav:quiet-icon:{}", repo.id))
                             .w(px(SIDEBAR_ICON_SLOT)).h(px(22.)).flex_shrink_0()
                             .flex().items_center().justify_center().cursor_pointer()
-                            .child(quiet_row_icon_el(metrics::ICON_TOOLBAR, icon_fg, quiet_motion))
+                            .child(quiet_row_icon_el(metrics::ICON_SIDEBAR_BRAND, icon_fg, quiet_motion))
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.navigation.context_menu = Some(ContextMenu {

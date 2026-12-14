@@ -322,50 +322,82 @@ impl AppView {
         }
     }
 
-    /// 高亮补丁落库后：把未推过、也不在待推队列里的批注立即推送。
-    /// 先把待推条目写进当前内存状态并落盘任务，推送失败也不丢。
-    pub(crate) fn maybe_queue_quiet_notes(&mut self, item: &Item, cx: &mut Context<Self>) {
+    /// 高亮补丁落库后：把新增 / 修改 / 删除的批注立即推送。
+    /// `prev` 是补丁前的高亮列表；只有带文字且未在「不推送」名单里的批注才会同步。
+    pub(crate) fn maybe_queue_quiet_notes(
+        &mut self,
+        item: &Item,
+        prev: &[crate::api::Highlight],
+        cx: &mut Context<Self>,
+    ) {
         let Some(doc) = item.quiet_doc.as_ref() else {
             return;
         };
-        let enqueue: Vec<QuietPendingComment> = item
-            .highlights
-            .iter()
-            .filter(|hl| !hl.note.trim().is_empty() && !hl.quote.trim().is_empty())
-            .filter(|hl| !doc.synced_note_ids.contains(&hl.id))
-            .filter(|hl| {
-                !doc.pending
-                    .iter()
-                    .any(|pending| pending.highlight_id == hl.id)
-            })
-            .map(|hl| QuietPendingComment {
+        let excluded = |id: &str| doc.excluded_note_ids.iter().any(|x| x == id);
+        let mut ops: Vec<QuietPendingComment> = Vec::new();
+        // 新增与文字修改。
+        for hl in &item.highlights {
+            if excluded(&hl.id) {
+                continue;
+            }
+            let note = hl.note.trim();
+            if note.is_empty() || hl.quote.trim().is_empty() {
+                continue;
+            }
+            if let Some(link) = doc.comment_ids.get(&hl.id) {
+                if link.note.trim() != note {
+                    ops.push(QuietPendingComment {
+                        highlight_id: hl.id.clone(),
+                        quote: hl.quote.clone(),
+                        note: hl.note.clone(),
+                        created_at: hl.created_at,
+                        op: crate::api::QuietNoteOp::Update,
+                        comment_id: link.comment_id.clone(),
+                    });
+                }
+                continue;
+            }
+            // 旧版兜底汇总推过、但没有线程 ID：无法编辑，不再重复新增。
+            if doc.synced_note_ids.iter().any(|x| x == &hl.id) {
+                continue;
+            }
+            ops.push(QuietPendingComment {
                 highlight_id: hl.id.clone(),
                 quote: hl.quote.clone(),
                 note: hl.note.clone(),
                 created_at: hl.created_at,
-            })
-            .collect();
-        if enqueue.is_empty() {
-            return;
+                op: crate::api::QuietNoteOp::Add,
+                comment_id: String::new(),
+            });
         }
-        if let Some(clip) = &mut self.clip_reader {
-            if let Some(current) = clip.item.as_mut().filter(|current| current.id == item.id) {
-                if let Some(doc) = current.quiet_doc.as_mut() {
-                    for comment in &enqueue {
-                        if !doc
-                            .pending
-                            .iter()
-                            .any(|pending| pending.highlight_id == comment.highlight_id)
-                        {
-                            doc.pending.push(comment.clone());
-                        }
-                    }
-                }
+        // 删除高亮、或把批注文字清空：已推过的线程同步删除。
+        for old in prev {
+            let current = item.highlights.iter().find(|hl| hl.id == old.id);
+            let gone = current.is_none();
+            let cleared = current
+                .map(|hl| hl.note.trim().is_empty() && !old.note.trim().is_empty())
+                .unwrap_or(false);
+            if !(gone || cleared) {
+                continue;
             }
+            let Some(link) = doc.comment_ids.get(&old.id) else {
+                continue;
+            };
+            ops.push(QuietPendingComment {
+                highlight_id: old.id.clone(),
+                quote: old.quote.clone(),
+                note: String::new(),
+                created_at: old.created_at,
+                op: crate::api::QuietNoteOp::Delete,
+                comment_id: link.comment_id.clone(),
+            });
+        }
+        if ops.is_empty() {
+            return;
         }
         self.bg.send(Job::QuietPushNotes {
             id: item.id.clone(),
-            enqueue,
+            enqueue: ops,
         });
         cx.notify();
     }

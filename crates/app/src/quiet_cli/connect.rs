@@ -49,6 +49,11 @@ pub fn find_quiet_bin() -> Option<PathBuf> {
     {
         if let Some(home) = std::env::var_os("HOME") {
             candidates.push(PathBuf::from(home).join(".local/bin/quiet"));
+            // 官方安装器默认把 Quiet.app 装到用户级 Applications。
+            candidates.push(
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                    .join("Applications/Quiet.app/Contents/MacOS/quiet"),
+            );
         }
         candidates.push(PathBuf::from("/Applications/Quiet.app/Contents/MacOS/quiet"));
         candidates.push(PathBuf::from("/opt/homebrew/bin/quiet"));
@@ -142,6 +147,9 @@ pub fn search_docs(
 
 
 /// 用 Markdown 覆盖 Quiet 全文（保留 Quiet 自身的历史版本，可再恢复）。
+///
+/// 删块必须用 `quiet blocks` 提供的稳定 `id`（`b.id`）：`ref` 是「位置+指纹」，
+/// 脚本里逐块删除会让后续 ref 漂移，后半篇要么漏删要么报 `stale_ref`。
 #[cfg(not(target_family = "wasm"))]
 pub fn restore_markdown(
     bin: &Path,
@@ -152,7 +160,7 @@ pub fn restore_markdown(
     let doc_js = serde_json::to_string(doc).map_err(|e| e.to_string())?;
     let md_js = serde_json::to_string(markdown).map_err(|e| e.to_string())?;
     let script = format!(
-        "const d = lib.doc({doc_js});\nfor (const b of d.blocks()) {{ if (b.depth === 0 && b.ref) d.remove(b.ref); }}\nd.prepend({md_js});\nconsole.log(JSON.stringify({{ok:true}}));\n"
+        "const d = lib.doc({doc_js});\nfor (const b of d.blocks()) {{ if (b.depth === 0 && b.id) d.remove(b.id); }}\nd.prepend({md_js});\nconsole.log(JSON.stringify({{ok:true}}));\n"
     );
     let mut args: Vec<String> = Vec::new();
     if let Some(lib) = library {
@@ -166,6 +174,9 @@ pub fn restore_markdown(
         &refs,
         Some(script.as_bytes()),
         std::time::Duration::from_secs(60),
-    )?;
-    info(bin, library, doc).map(|info| info.rev)
+    )
+    .map_err(|e| format!("恢复 Quiet 正文失败：{e}"))?;
+    info(bin, library, doc)
+        .map(|info| info.rev)
+        .map_err(|e| format!("恢复后读取 Quiet 文档信息失败：{e}"))
 }

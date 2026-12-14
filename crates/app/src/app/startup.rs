@@ -147,6 +147,11 @@ impl AppView {
             quiet_lost: HashSet::new(),
             quiet_cli_missing: false,
             quiet_scan_versions: 0,
+            quiet_scan_remote: 0,
+            quiet_scan_pushed: 0,
+            quiet_scan_failures: Vec::new(),
+            quiet_manual_sync: false,
+            quiet_remote_dismissed: HashMap::new(),
             focus_was_active: false,
             last_focus_check: None,
             },
@@ -364,6 +369,11 @@ impl AppView {
         // 窗口移动/缩放：只记最新矩形，2s 防抖落盘；拖完静止也能写回最终坐标。
         subs.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.note_window_bounds(window, cx);
+        }));
+        // 窗口激活事件：切回前台立即核对当前关联文章。
+        // 帧回路（tick_animations）在静止窗口会停转，不能只靠它轮询焦点。
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            this.check_quiet_on_focus(window, cx);
         }));
         // 退出应用（如 macOS ⌘Q）不一定走关窗回调：这里做最后一次兜底。
         subs.push(cx.on_app_quit(|this, _cx| {

@@ -81,113 +81,16 @@ impl AppView {
                     }
                 }
             }
-            Msg::QuietSyncItem {
-                id,
-                lost,
-                version,
-                pushed: _,
-                pending: _,
-                item,
-            } => {
-                if lost {
-                    self.quiet_integration.quiet_lost.insert(id.clone());
-                } else {
-                    self.quiet_integration.quiet_lost.remove(&id);
-                }
-                if let Some(item) = item {
-                    self.apply_quiet_doc(&id, item.quiet_doc.clone());
-                }
-                if let Some(version) = version {
-                    if self.quiet_integration.quiet_versions.as_ref().is_some_and(|dlg| dlg.id == id) {
-                        self.bg.send(Job::QuietVersions(id.clone()));
-                    }
-                    self.quiet_integration.quiet_scan_versions += 1;
-                    let _ = version;
-                }
+            msg @ (Msg::QuietSyncItem { .. }
+            | Msg::QuietScanDone { .. }
+            | Msg::QuietNotesPushed { .. }
+            | Msg::QuietUnlinked { .. }
+            | Msg::QuietVersions { .. }
+            | Msg::QuietVersionContent { .. }
+            | Msg::QuietVersionRestored { .. }
+            | Msg::QuietRemoteApplied { .. }) => {
+                self.handle_quiet_activity_message(msg, window, cx);
             }
-            Msg::QuietScanDone { error } => {
-                self.quiet_integration.quiet_cli_missing =
-                    error.as_deref().is_some_and(|e| e.contains("未找到 Quiet 连接组件"));
-                if self.quiet_integration.quiet_scan_versions > 0 {
-                    self.show_notice(format!(
-                        "已从 Quiet 同步 {} 个新版本",
-                        self.quiet_integration.quiet_scan_versions
-                    ));
-                }
-                self.quiet_integration.quiet_scan_versions = 0;
-            }
-            Msg::QuietNotesPushed {
-                id,
-                pushed,
-                pending,
-                error,
-                item,
-            } => {
-                if let Some(item) = item {
-                    self.apply_quiet_doc(&id, item.quiet_doc.clone());
-                }
-                match error {
-                    Some(err) => {
-                        // 批注没推上不能静默：明确告诉用户原因，并保留待推队列。
-                        let detail = if pending > 0 {
-                            format!("{err}（{pending} 条批注已保存，下次可重试）")
-                        } else {
-                            err
-                        };
-                        self.notify_important(
-                            "quiet-push-notes",
-                            "批注推送失败",
-                            detail,
-                            true,
-                            Some(crate::ui::notifications::NoticeAction::OpenConnections),
-                        );
-                    }
-                    None if pushed > 0 => {
-                        self.show_notice(format!("已同步 {pushed} 条批注到 Quiet"));
-                    }
-                    None if pending > 0 => {
-                        self.show_notice(format!("还有 {pending} 条批注待同步"));
-                    }
-                    None => {}
-                }
-            }
-            Msg::QuietUnlinked { id, result } => match result {
-                Ok(_item) => {
-                    self.apply_quiet_doc(&id, None);
-                    self.quiet_integration.quiet_lost.remove(&id);
-                    self.show_notice("已解除 Quiet 关联（Quiet 文档与已存版本保留）".into());
-                }
-                Err(e) => self.notify_important("quiet-unlink", "解除关联失败", e, true, None),
-            },
-            Msg::QuietVersions { id, result } => self.handle_quiet_versions(id, result),
-            Msg::QuietVersionContent { id, file, result } => {
-                self.handle_quiet_version_content(id, file, result);
-            }
-            Msg::QuietVersionRestored { id, result } => match result {
-                Ok(_) => {
-                    self.show_notice("已用该版本恢复 Quiet 正文".to_string());
-                    if self
-                        .quiet_integration
-                        .quiet_versions
-                        .as_ref()
-                        .is_some_and(|dlg| dlg.id == id)
-                    {
-                        self.bg.send(Job::QuietVersions(id));
-                    }
-                }
-                Err(e) => {
-                    if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
-                        dlg.restoring = false;
-                    }
-                    self.notify_important(
-                        "quiet-version-restore",
-                        "恢复正文失败",
-                        e,
-                        true,
-                        Some(crate::ui::notifications::NoticeAction::OpenConnections),
-                    );
-                }
-            },
             Msg::QuietDocsFound { result } => {
                 self.handle_quiet_docs_found(result);
                 cx.notify();
@@ -438,7 +341,11 @@ impl AppView {
             Msg::Items(items) => {
                 self.collection.sel_items = items;
             }
-            Msg::Patched { id, result } => match result {
+            Msg::Patched {
+                id,
+                prev_highlights,
+                result,
+            } => match result {
                 Ok(item) => {
                     // 同步更新单选详情、多选列表与画廊卡片（确保标题立即同步）
                     if matches!(&self.collection.sel_item, Some((cur, _, _)) if cur == &id) {
@@ -484,8 +391,8 @@ impl AppView {
                     if sync_hl {
                         self.sync_clip_highlights(cx);
                     }
-                    // 新增的批注实时推到 Quiet（异步，不阻塞 UI；失败进待推队列）。
-                    self.maybe_queue_quiet_notes(&item, cx);
+                    // 新增 / 修改 / 删除的批注实时推到 Quiet（异步，失败进待推队列）。
+                    self.maybe_queue_quiet_notes(&item, &prev_highlights, cx);
                     self.refresh_stats();
                     if self.edit_may_change_view() {
                         self.defer_query_after_exit();

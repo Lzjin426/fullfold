@@ -48,6 +48,8 @@ pub const ICON_INLINE: f32 = 12.0;
 pub const ICON_ROW: f32 = 14.0;
 /// 工具栏图标。
 pub const ICON_TOOLBAR: f32 = 16.0;
+/// 侧栏分组行图标（品牌图形有留白，单独放大到与系统导航图标视觉齐平）。
+pub const ICON_SIDEBAR_BRAND: f32 = 17.5;
 /// 大按钮图标。
 pub const ICON_LARGE: f32 = 20.0;
 /// 空态图标。

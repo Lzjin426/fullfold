@@ -123,13 +123,45 @@ pub struct QuietDoc {
     pub last_rev: String,
     /// 最近一次版本快照时间，unix 毫秒。
     pub last_synced_at: i64,
-    /// 已推到 Quiet 的批注所属高亮 ID（v1 只推新增，不重复）。
+    /// 已推到 Quiet 的批注所属高亮 ID（只推新增，不重复）。
     pub synced_note_ids: Vec<String>,
     /// 推送失败的待推批注队列，下次启动重试。
     pub pending: Vec<QuietPendingComment>,
+    /// Quiet 侧存在、但还没应用到正文的新版本 rev；空串表示没有待应用改动。
+    pub pending_remote_rev: String,
+    /// 已推送到 Quiet 的批注：高亮 ID → Quiet 批注线程。
+    pub comment_ids: std::collections::BTreeMap<String, QuietCommentSync>,
+    /// 明确不推送的历史批注高亮 ID（导出时未勾选「附带高亮」等）。
+    pub excluded_note_ids: Vec<String>,
 }
 
-/// 一条待推送到 Quiet 的批注。
+/// 一条已推送到 Quiet 的批注：线程 ID + 首条回复 ID。
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct QuietCommentSync {
+    /// Quiet 批注线程 ID（`quiet comment` 输出的 `added.id`）。
+    pub comment_id: String,
+    /// 线程首条回复 ID（编辑批注文字要带 `--reply`）。
+    #[serde(default)]
+    pub reply_id: String,
+    /// 上次成功推送的批注文字，用于判断本地是否改过。
+    #[serde(default)]
+    pub note: String,
+}
+
+/// 待推批注的操作类型：新增 / 修改文字 / 删除。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuietNoteOp {
+    /// 在 Quiet 新建一条批注。
+    #[default]
+    Add,
+    /// 修改已推送批注的文字。
+    Update,
+    /// 删除已推送的批注线程。
+    Delete,
+}
+
+/// 一条待推送到 Quiet 的批注操作。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QuietPendingComment {
     /// 来源高亮 ID。
@@ -141,6 +173,38 @@ pub struct QuietPendingComment {
     /// 创建时间，unix 毫秒。
     #[serde(default)]
     pub created_at: i64,
+    /// 操作类型；旧 `item.json` 缺省按新增处理。
+    #[serde(default)]
+    pub op: QuietNoteOp,
+    /// 已推送的 Quiet 批注线程 ID（update / delete 用）。
+    #[serde(default)]
+    pub comment_id: String,
+}
+
+/// 批注推送结果回写：已同步 ID、Quiet 批注线程、待推队列与 rev 指针。
+#[derive(Debug, Clone, Default)]
+pub struct QuietNoteReport {
+    /// 推送成功、可记为已同步的高亮 ID。
+    pub synced_ids: Vec<String>,
+    /// 新增成功的批注线程（高亮 ID → 线程与回复 ID）。
+    pub comment_links: Vec<(String, QuietCommentSync)>,
+    /// 已在 Quiet 删除、需要忘掉线程映射的高亮 ID。
+    pub forget_links: Vec<String>,
+    /// 已在 Quiet 删除、需要忘掉「已同步」记账的高亮 ID。
+    pub forget_synced: Vec<String>,
+    /// 推送失败的待推队列（按操作类型）。
+    pub pending: Vec<QuietPendingComment>,
+    /// 最后一次推送产生的新 rev；推送成功才推进指针。
+    pub new_rev: Option<String>,
+}
+
+/// 把 Quiet 最新正文写回本地后的结果。
+#[derive(Debug, Clone)]
+pub struct QuietApplyOutcome {
+    /// 刷新后的条目（含重锚后的高亮与最新同步指针）。
+    pub item: Item,
+    /// 写回前自动备份的本地正文快照。
+    pub backup: QuietVersion,
 }
 
 /// 启动扫描用：一条已关联 Quiet 的条目。
@@ -1006,18 +1070,13 @@ pub trait Backend {
     fn quiet_linked(&self) -> Result<Vec<QuietLinkedItem>> {
         Ok(Vec::new())
     }
-    /// 批注推送结果回写：追加已同步高亮 ID、替换待推队列、可选推进 rev 指针。
-    fn quiet_note_result(
-        &self,
-        id: &ItemId,
-        synced_ids: &[String],
-        pending: Vec<QuietPendingComment>,
-        new_rev: Option<String>,
-    ) -> Result<()> {
-        let _ = (id, synced_ids, pending, new_rev);
+    /// 批注推送结果回写：已同步 ID、Quiet 批注线程映射、待推队列与 rev 指针。
+    fn quiet_note_result(&self, id: &ItemId, report: QuietNoteReport) -> Result<()> {
+        let _ = (id, report);
         Err(CoreError::Unsupported("当前后端不支持 Quiet 同步".to_string()))
     }
-    /// 在条目目录 `versions/` 保存一份 Quiet 正文快照，并推进同步指针。
+    /// 在条目目录 `versions/` 保存一份 Quiet 正文快照；`advance_pointer`
+    /// 为 true 时同时推进同步指针（导入时），false 时只存档（远端改动检测）。
     fn quiet_save_version(
         &self,
         id: &ItemId,
@@ -1025,9 +1084,32 @@ pub trait Backend {
         doc_path: &str,
         synced_at: i64,
         content: &str,
+        advance_pointer: bool,
     ) -> Result<QuietVersion> {
-        let _ = (id, rev, doc_path, synced_at, content);
+        let _ = (id, rev, doc_path, synced_at, content, advance_pointer);
         Err(CoreError::Unsupported("当前后端不支持 Quiet 版本".to_string()))
+    }
+    /// 标记 Quiet 侧有新版本待应用到正文（不移动正文基线 `last_rev`）。
+    fn quiet_mark_remote(&self, id: &ItemId, rev: &str) -> Result<Item> {
+        let _ = (id, rev);
+        Err(CoreError::Unsupported("当前后端不支持 Quiet 同步".to_string()))
+    }
+    /// 手动同步确认「已是最新」：刷新 `last_synced_at` 并清掉待应用标记。
+    fn quiet_mark_synced(&self, id: &ItemId, rev: &str) -> Result<Item> {
+        let _ = (id, rev);
+        Err(CoreError::Unsupported("当前后端不支持 Quiet 同步".to_string()))
+    }
+    /// 把 Quiet 最新正文写回 `files/content.md`：旧正文先备份到 `versions/`，
+    /// 按 quote 尽力重锚既有高亮，并刷新全文索引与同步指针。
+    fn quiet_apply_remote(
+        &self,
+        id: &ItemId,
+        markdown: &str,
+        rev: &str,
+        synced_at: i64,
+    ) -> Result<QuietApplyOutcome> {
+        let _ = (id, markdown, rev, synced_at);
+        Err(CoreError::Unsupported("当前后端不支持 Quiet 同步".to_string()))
     }
     /// 版本列表，按时间倒序。
     fn quiet_versions(&self, id: &ItemId) -> Result<Vec<QuietVersion>> {

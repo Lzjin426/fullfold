@@ -1,0 +1,244 @@
+//! 阅读器顶部 Quiet 提示条：默认完全隐藏，只在需要用户处理时浮出。
+
+use super::*;
+
+impl AppView {
+    /// 失联 → 错误条；批注推送失败 → 重试条；Quiet 有新改动 → 更新提示条。
+    /// 其余情况返回 `None`，阅读区保持 100% 纯净。
+    pub(super) fn render_quiet_banner(
+        &mut self,
+        item: &Item,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let doc = item.quiet_doc.clone()?;
+        let p = self.palette;
+        let lost = self.quiet_integration.quiet_lost.contains(&item.id);
+        let pending = doc.pending.len();
+        let amber: Hsla = rgb(0xB45309).into();
+        if lost {
+            let relink_id = item.id.clone();
+            let unlink_id = item.id.clone();
+            let relink_h = self.hover_value("rp:quiet-relink");
+            let unlink_h = self.hover_value("rp:quiet-unlink");
+            return Some(
+                h_flex()
+                    .mt(px(4.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
+                    .gap(px(4.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(amber)
+                            .child("Quiet 文档已失联（被删除或改名）"),
+                    )
+                    .child(
+                        text_button(
+                            &p,
+                            "rp:quiet-relink",
+                            TextButtonKind::Secondary,
+                            relink_h,
+                        )
+                        .h(px(22.))
+                        .px(px(8.))
+                        .cursor_pointer()
+                        .child("重新关联")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("rp:quiet-relink", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.open_quiet_export_dialog(vec![relink_id.clone()], window, cx);
+                            this.begin_quiet_relink(cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        text_button(
+                            &p,
+                            "rp:quiet-unlink",
+                            TextButtonKind::Secondary,
+                            unlink_h,
+                        )
+                        .h(px(22.))
+                        .px(px(8.))
+                        .cursor_pointer()
+                        .child("解除关联")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("rp:quiet-unlink", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::QuietUnlink {
+                                id: unlink_id.clone(),
+                            });
+                            cx.notify();
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if pending > 0 {
+            let retry_id = item.id.clone();
+            let versions_id = item.id.clone();
+            let retry_h = self.hover_value("rp:quiet-retry");
+            let versions_h = self.hover_value("rp:quiet-versions");
+            return Some(
+                h_flex()
+                    .mt(px(4.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(amber)
+                            .child(format!("{pending} 条批注未能同步到 Quiet")),
+                    )
+                    .child(
+                        text_button(&p, "rp:quiet-retry", TextButtonKind::Secondary, retry_h)
+                            .h(px(22.))
+                            .px(px(8.))
+                            .cursor_pointer()
+                            .child("重试")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("rp:quiet-retry", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.bg.send(Job::QuietPushNotes {
+                                    id: retry_id.clone(),
+                                    enqueue: Vec::new(),
+                                });
+                                this.show_notice("正在重试推送批注…".into());
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        text_button(
+                            &p,
+                            "rp:quiet-versions",
+                            TextButtonKind::Secondary,
+                            versions_h,
+                        )
+                        .h(px(22.))
+                        .px(px(8.))
+                        .cursor_pointer()
+                        .child("版本历史")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("rp:quiet-versions", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_quiet_versions(versions_id.clone(), cx);
+                            cx.notify();
+                        })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let remote_rev = doc.pending_remote_rev.clone();
+        let remote_visible = !remote_rev.is_empty()
+            && self
+                .quiet_integration
+                .quiet_remote_dismissed
+                .get(&item.id)
+                != Some(&remote_rev);
+        if !remote_visible {
+            return None;
+        }
+        let apply_id = item.id.clone();
+        let versions_id = item.id.clone();
+        let dismiss_id = item.id.clone();
+        let dismiss_rev = remote_rev.clone();
+        let apply_h = self.hover_value("rp:quiet-apply");
+        let versions_h = self.hover_value("rp:quiet-remote-versions");
+        let dismiss_h = self.hover_value("rp:quiet-dismiss");
+        Some(
+            h_flex()
+                .mt(px(4.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .bg(p.accent_soft)
+                .gap(px(6.))
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.accent)
+                        .child("Quiet 中有新改动"),
+                )
+                .child(
+                    text_button(&p, "rp:quiet-apply", TextButtonKind::Primary, apply_h)
+                        .h(px(22.))
+                        .px(px(8.))
+                        .cursor_pointer()
+                        .child("更新到本文")
+                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                            this.set_hover_target("rp:quiet-apply", if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.bg.send(Job::QuietApplyRemote {
+                                id: apply_id.clone(),
+                            });
+                            this.show_notice("正在把 Quiet 最新内容更新到本文…".into());
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    text_button(
+                        &p,
+                        "rp:quiet-remote-versions",
+                        TextButtonKind::Secondary,
+                        versions_h,
+                    )
+                    .h(px(22.))
+                    .px(px(8.))
+                    .cursor_pointer()
+                    .child("查看版本")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target(
+                            "rp:quiet-remote-versions",
+                            if *h { 1. } else { 0. },
+                        );
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_quiet_versions(versions_id.clone(), cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    text_button(
+                        &p,
+                        "rp:quiet-dismiss",
+                        TextButtonKind::Secondary,
+                        dismiss_h,
+                    )
+                    .h(px(22.))
+                    .px(px(8.))
+                    .cursor_pointer()
+                    .child("忽略/稍后")
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("rp:quiet-dismiss", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.quiet_integration
+                            .quiet_remote_dismissed
+                            .insert(dismiss_id.clone(), dismiss_rev.clone());
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+        )
+    }
+}

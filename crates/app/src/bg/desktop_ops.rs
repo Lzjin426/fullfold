@@ -466,17 +466,37 @@ impl Worker {
                 }
             },
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietSyncDoc { id } => match &self.backend {
+            Job::QuietSyncDoc { id, manual } => match &self.backend {
                 Some(b) => {
                     let backend = b.clone();
                     let tx = self.tx.clone();
                     let _ = thread::Builder::new()
                         .name("fullfold-quiet-sync-doc".into())
-                        .spawn(move || quiet_sync::quiet_sync_doc(&backend, &tx, &id));
+                        .spawn(move || quiet_sync::quiet_sync_doc(&backend, &tx, &id, manual));
                 }
                 None => {
                     let _ = self.tx.send(Msg::QuietScanDone {
                         error: Some("尚未打开图库".into()),
+                    });
+                }
+            },
+            #[cfg(not(target_family = "wasm"))]
+            Job::QuietApplyRemote { id } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-quiet-apply".into())
+                        .spawn(move || {
+                            let result = quiet_sync::quiet_apply_remote(&backend, &id)
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(Msg::QuietRemoteApplied { id, result });
+                        });
+                }
+                None => {
+                    let _ = self.tx.send(Msg::QuietRemoteApplied {
+                        id,
+                        result: Err("尚未打开图库".into()),
                     });
                 }
             },
@@ -540,12 +560,48 @@ impl Worker {
                 let _ = self.tx.send(Msg::QuietVersionRestored { id, result });
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietSearchDocs { bin, library, query } => {
-                let result = quiet_cli::search_docs(&bin, library.as_deref(), &query);
+            Job::QuietSearchDocs {
+                bin,
+                library,
+                query,
+            } => {
+                // 文档可能已被移到别的库：先按原库搜，搜不到再全局搜一次。
+                let mut result = quiet_cli::search_docs(&bin, library.as_deref(), &query);
+                if library.is_some()
+                    && result
+                        .as_ref()
+                        .map(|hits| hits.is_empty())
+                        .unwrap_or(true)
+                {
+                    result = quiet_cli::search_docs(&bin, None, &query);
+                }
                 let _ = self.tx.send(Msg::QuietDocsFound { result });
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietLinkDoc { id, doc } => {
+                // 重连要把真实库根记回条目；文档可能跨库移动，或同名库不止一个。
+                let mut doc = doc;
+                doc.path = doc.path.replace('\\', "/");
+                if doc.library_path.is_empty() {
+                    if let Some(bin) = quiet_cli::find_quiet_bin() {
+                        match quiet_cli::list_libraries(&bin) {
+                            Ok(libraries) => {
+                                let mut same_name = libraries
+                                    .iter()
+                                    .filter(|lib| lib.name == doc.library);
+                                if let Some(lib) = same_name.next() {
+                                    doc.library_path = lib.path.clone();
+                                }
+                            }
+                            Err(e) => {
+                                crate::logging::line(
+                                    "WARN",
+                                    &format!("quiet relink list_libraries failed: {e}"),
+                                );
+                            }
+                        }
+                    }
+                }
                 let result = match &self.backend {
                     Some(b) => b.quiet_link(&id, doc).map_err(err),
                     None => Err("尚未打开图库".into()),

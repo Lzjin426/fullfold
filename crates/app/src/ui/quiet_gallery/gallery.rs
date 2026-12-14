@@ -26,15 +26,15 @@ impl AppView {
         let mut body = v_flex().flex_1().min_h(px(0.)).child(match &self.quiet.phase {
             QuietGalleryPhase::Hidden => quiet_center_state(
                 IconName::FolderSearch,
-                "还没有挂载 Quiet 仓库",
-                "点侧栏「Quiet 仓库」右侧的 +，选一个本机 Quiet 库作为只读图库来源。",
+                "还没有挂载 外部仓库",
+                "点侧栏「外部仓库」右侧的 +，选一个本机 Quiet 库作为只读图库来源。",
                 &p,
             ),
             QuietGalleryPhase::Loading => self.render_quiet_loading(cx),
             QuietGalleryPhase::Paused => self.render_quiet_paused(cx),
             QuietGalleryPhase::Error(message) => quiet_center_state(
                 IconName::TriangleAlert,
-                "这个 Quiet 仓库暂时不可用",
+                "这个 外部仓库暂时不可用",
                 message.as_str(),
                 &p,
             ),
@@ -42,7 +42,7 @@ impl AppView {
                 if self.quiet.flat.is_empty() {
                     quiet_center_state(
                         IconName::Images,
-                        "这个 Quiet 仓库里还没有图片",
+                        "这个 外部仓库里还没有图片",
                         "在 Quiet 文档里插入图片后，点右上角刷新。",
                         &p,
                     )
@@ -121,7 +121,7 @@ impl AppView {
                     .text_size(px(metrics::TEXT_TITLE_M))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
-                    .child("正在扫描 Quiet 仓库…"),
+                    .child("正在扫描 外部仓库…"),
             )
             .child(
                 div()
@@ -172,7 +172,7 @@ impl AppView {
                     .text_size(px(metrics::TEXT_CAPTION))
                     .line_height(relative(metrics::LH_BODY))
                     .text_color(p.text_tertiary)
-                    .child("这个 Quiet 仓库很大，扫描已按你的操作暂停；随时可以继续。"),
+                    .child("这个 外部仓库很大，扫描已按你的操作暂停；随时可以继续。"),
             )
             .child(retry)
     }

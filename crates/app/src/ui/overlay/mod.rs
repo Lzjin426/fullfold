@@ -168,7 +168,7 @@ pub(crate) fn folder_add_menu_items(quiet_cli_present: bool) -> Vec<FolderAddIte
         },
         FolderAddItem {
             entry: FolderAddEntry::ImportQuiet,
-            label: "导入 Quiet 仓库…",
+            label: "导入 外部仓库…",
             hint: Some(if quiet_cli_present {
                 "把本机 Quiet 库作为只读图库来源"
             } else {
@@ -196,7 +196,7 @@ mod tests {
         let quiet_ready = ready
             .iter()
             .find(|item| item.entry == FolderAddEntry::ImportQuiet)
-            .expect("必须提供导入 Quiet 仓库项");
+            .expect("必须提供导入 外部仓库项");
         assert!(quiet_ready.hint.unwrap().contains("只读"));
 
         // CLI 缺失：导入项禁用并附安装引导；新建文件夹不受影响。

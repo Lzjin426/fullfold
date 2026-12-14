@@ -335,6 +335,7 @@ impl AppView {
                 Msg::QuietVersions { .. } |
                 Msg::QuietVersionContent { .. } |
                 Msg::QuietVersionRestored { .. } |
+                Msg::QuietRemoteApplied { .. } |
                 Msg::QuietDocsFound { .. } |
                 Msg::QuietDocLinked { .. } |
                 Msg::QuietImportProgress { .. } |

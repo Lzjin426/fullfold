@@ -227,7 +227,7 @@ impl AppView {
             return PreviewAssetState::Placeholder;
         };
         let Some(root) = self.quiet.root.clone() else {
-            return PreviewAssetState::Missing("Quiet 仓库目录当前不可用".into());
+            return PreviewAssetState::Missing("外部仓库目录当前不可用".into());
         };
         let abs = image.abs_path(&root);
         if !abs.is_file() {

@@ -31,6 +31,8 @@ pub(crate) const HL_COLORS: [(&str, &str, u32); 5] = [
     ("purple", "紫", 0xC084FC),
 ];
 
+mod quiet_banner;
+
 pub(crate) fn highlight_hsla(name: &str, is_dark: bool) -> Hsla {
     let hex = HL_COLORS
         .iter()

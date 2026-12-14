@@ -173,11 +173,26 @@ elif cmd == 'info':
     rev = rev_path.read_text(encoding='utf-8').strip() if rev_path.exists() else 'rev-a'
     print(json.dumps({{'path': args[1], 'title': 'mock', 'modified': '2026-12-12 22:00', 'size': 10, 'rev': rev}}))
 elif cmd == 'read':
+    if (state / 'read_fail').exists():
+        print('error[io]: read failed by mock', file=sys.stderr); sys.exit(1)
     data = state / 'read.md'
     sys.stdout.write(data.read_text(encoding='utf-8') if data.exists() else '# mock\\n')
 elif cmd == 'comments':
     data = state / 'comments.json'
     print(data.read_text(encoding='utf-8') if data.exists() else '{{"comments": []}}')
+elif cmd == 'comment' and len(args) > 1 and args[1] == 'edit':
+    doc = args[2]; cid = args[3]
+    note = args[args.index('--reply') + 2]
+    with open(r'{calls}', 'a', encoding='utf-8') as f:
+        f.write('\t'.join(args) + '\n')
+    (state / 'rev.txt').write_text('rev-edit', encoding='utf-8')
+    print(json.dumps({{'comment': {{'id': cid, 'replies': [{{'id': args[args.index('--reply') + 1], 'text': note}}]}}, 'changes': [{{'rev': 'rev-edit'}}]}}))
+elif cmd == 'comment' and len(args) > 1 and args[1] == 'delete':
+    doc = args[2]; cid = args[3]
+    with open(r'{calls}', 'a', encoding='utf-8') as f:
+        f.write('\t'.join(args) + '\n')
+    (state / 'rev.txt').write_text('rev-delete', encoding='utf-8')
+    print(json.dumps({{'id': cid, 'deleted': True, 'changes': [{{'rev': 'rev-delete'}}]}}))
 elif cmd == 'comment':
     target = args[1]; ref = target.split('#', 1)[1]
     text = args[2]; quote = args[args.index('--quote') + 1]
@@ -192,8 +207,31 @@ elif cmd == 'comment':
     with open(r'{calls}', 'a', encoding='utf-8') as f:
         f.write('\t'.join(args) + '\n')
     {comment_fail}
+    seq_path = state / 'comment_seq.txt'
+    seq = int(seq_path.read_text(encoding='utf-8')) if seq_path.exists() else 0
+    seq += 1
+    seq_path.write_text(str(seq), encoding='utf-8')
+    cid = 'c%d' % seq
+    rid = 'r%d' % seq
+    (state / 'comments.json').write_text(json.dumps({{'comments': [
+        {{'id': cid, 'status': 'open', 'quote': quote, 'author': 'Fullfold', 'at': 'now', 'replies': [{{'id': rid, 'author': 'Fullfold', 'at': 'now', 'text': text}}]}}
+    ]}}), encoding='utf-8')
     (state / 'rev.txt').write_text('rev-comment', encoding='utf-8')
-    print(json.dumps({{'changes': [{{'path': args[1], 'rev': 'rev-comment'}}]}}))
+    print(json.dumps({{'added': {{'id': cid, 'replies': [{{'id': rid}}]}}, 'changes': [{{'path': args[1], 'rev': 'rev-comment'}}]}}))
+elif cmd == 'run':
+    sys.stdin.buffer.read()
+    if (state / 'run_fail').exists():
+        print('error: run failed by mock', file=sys.stderr); sys.exit(1)
+    (state / 'rev.txt').write_text('rev-restore', encoding='utf-8')
+    print(json.dumps({{'ok': True}}))
+elif cmd == 'find':
+    doc = state / 'doc.txt'
+    if not doc.exists():
+        print(json.dumps({{'total': 0, 'results': []}}))
+    else:
+        rev_path = state / 'rev.txt'
+        rev = rev_path.read_text(encoding='utf-8').strip() if rev_path.exists() else 'rev-a'
+        print(json.dumps({{'total': 1, 'results': [{{'path': doc.read_text(encoding='utf-8'), 'title': 'mock', 'rev': rev}}]}}))
 elif cmd == 'insert':
     if (state / 'insert_fail').exists():
         print('error: insert failed by mock', file=sys.stderr); sys.exit(1)
@@ -883,13 +921,36 @@ fn quiet_relink_creates_new_doc_and_rebinds_lost_pointer() {
 fn quiet_push_anchors_quote_and_falls_back_to_summary() {
     let (base, bin, backend, id) = mock_linked_article("push", false);
     add_note_highlight(&backend, &id, "hl_new_1", "第一条新批注");
-    add_note_highlight(&backend, &id, "hl_new_2", "第二条批注");
+    // 第二条高亮的引文在正文里不存在：用于验证兜底汇总。
+    {
+        let mut list = backend.item(&id).unwrap().highlights;
+        list.push(Highlight {
+            id: "hl_new_2".into(),
+            start: 0,
+            end: "不存在的词".len(),
+            quote: "不存在的词".into(),
+            color: "blue".into(),
+            note: "第二条批注".into(),
+            created_at: 2,
+        });
+        backend
+            .patch(
+                &id,
+                &fullfold_core::Patch {
+                    highlights: Some(list),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
     // 1) 正文里有这个词：原位挂批注，rev 指针推进到 Quiet 的新 rev。
     let first = QuietPendingComment {
         highlight_id: "hl_new_1".into(),
         quote: "黄色".into(),
         note: "第一条新批注".into(),
         created_at: 1,
+        op: fullfold_core::QuietNoteOp::Add,
+        comment_id: String::new(),
     };
     let (item, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![first]);
     assert!(error.is_none(), "{error:?}");
@@ -912,6 +973,8 @@ fn quiet_push_anchors_quote_and_falls_back_to_summary() {
         quote: "不存在的词".into(),
         note: "第二条批注".into(),
         created_at: 2,
+        op: fullfold_core::QuietNoteOp::Add,
+        comment_id: String::new(),
     };
     let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![second]);
     assert!(error.is_none(), "{error:?}");
@@ -934,6 +997,8 @@ fn quiet_push_keeps_queue_when_cli_fails() {
         quote: "黄色".into(),
         note: "绝不能丢".into(),
         created_at: 1,
+        op: fullfold_core::QuietNoteOp::Add,
+        comment_id: String::new(),
     };
     // 可执行文件不存在：list_blocks 失败，批注必须留在待推队列等下次启动重试。
     let missing_bin = base.join("no-such-quiet");
@@ -958,6 +1023,8 @@ fn quiet_old_cli_falls_back_to_summary_without_losing_notes() {
         quote: "黄色".into(),
         note: "旧版也要落上".into(),
         created_at: 1,
+        op: fullfold_core::QuietNoteOp::Add,
+        comment_id: String::new(),
     };
     let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![comment]);
     assert!(error.is_none(), "{error:?}");
@@ -1024,14 +1091,17 @@ fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
     backend
         .quiet_note_result(
             &id,
-            &[],
-            vec![QuietPendingComment {
+            fullfold_core::QuietNoteReport {
+                pending: vec![QuietPendingComment {
                 highlight_id: "hl_pending".into(),
                 quote: "黄色".into(),
                 note: "下次启动重推".into(),
                 created_at: 3,
+                op: fullfold_core::QuietNoteOp::Add,
+                comment_id: String::new(),
             }],
-            None,
+            ..Default::default()
+            },
         )
         .unwrap();
 
@@ -1047,6 +1117,7 @@ fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
                 pushed,
                 pending,
                 item,
+                ..
             } => {
                 assert_eq!(got, id);
                 assert!(!lost, "文档存在时不能标记失联");
@@ -1058,8 +1129,11 @@ fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
                 assert!(snapshot.contains("正文已被用户改过"), "{snapshot}");
                 assert!(snapshot.contains("这里的批注内容"), "批注清单要进快照：{snapshot}");
                 let item = item.expect("有变化应回传刷新条目");
-                // 快照后补推批注会再次推进 rev；指针停在 Quiet 最新 rev。
-                assert_eq!(item.quiet_doc.unwrap().last_rev, "rev-comment");
+                // 方案 A：检测到远端新版本只存档并标记待应用，绝不自作主张覆盖正文；
+                // 补推批注又推进了 Quiet rev，待应用标记跟到最新 rev，正文基线不动。
+                let doc = item.quiet_doc.unwrap();
+                assert_eq!(doc.last_rev, "rev-a", "扫描不能推进正文基线");
+                assert_eq!(doc.pending_remote_rev, "rev-comment", "应标记最新待应用 rev");
                 saw_item = true;
             }
             Msg::QuietScanDone { error } => {
@@ -1070,6 +1144,30 @@ fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
         }
     }
     assert!(saw_item && done, "扫描应报告单项结果与完成");
+
+    // 用户点「更新到本文」：把 Quiet 最新正文写回 content.md，旧正文先备份。
+    let applied = fullfold_app::bg::quiet_sync::quiet_apply_remote_with_bin(&backend, &bin, &id)
+        .expect("更新到本文应成功");
+    assert!(applied.backup.file.ends_with(".md"));
+    let doc = applied.item.quiet_doc.clone().expect("仍保持关联");
+    assert_eq!(doc.last_rev, "rev-comment");
+    assert!(doc.pending_remote_rev.is_empty(), "应用后应清掉待应用标记");
+    let markdown_path = {
+        let mut p = backend.original_path(&id).unwrap();
+        while let Some(parent) = p.parent() {
+            if parent.join("item.json").is_file() {
+                p = parent.to_path_buf();
+                break;
+            }
+            p = parent.to_path_buf();
+        }
+        p.join("files/content.md")
+    };
+    let body = std::fs::read_to_string(&markdown_path).unwrap();
+    assert!(body.contains("正文已被用户改过"), "content.md 应写回 Quiet 正文：{body}");
+    let backup = backend.quiet_version_read(&id, &applied.backup.file).unwrap();
+    assert!(backup.contains("第一段有 黄色 高亮"), "旧正文应备份：{backup}");
+    assert_eq!(backend.quiet_versions(&id).unwrap().len(), 2);
 
     // 自己推送批注推进的 rev 已回写指针：再次启动不得重复存档（防自触发循环）。
     let msgs = scan_with(&backend, &bin);
@@ -1084,7 +1182,7 @@ fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
         repeat_versions.iter().all(|saved| !saved),
         "无外部修改时不应重复快照：{repeat_versions:?}"
     );
-    assert_eq!(backend.quiet_versions(&id).unwrap().len(), 1);
+    assert_eq!(backend.quiet_versions(&id).unwrap().len(), 2);
 
     // 文档被删：同一扫描标记失联，不崩、不建新版本。
     std::fs::write(base.join("missing"), "1").unwrap();
@@ -1094,7 +1192,7 @@ fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
         _ => None,
     });
     assert_eq!(lost, Some(true));
-    assert_eq!(backend.quiet_versions(&id).unwrap().len(), 1, "失联后不再新建版本");
+    assert_eq!(backend.quiet_versions(&id).unwrap().len(), 2, "失联后不再新建版本");
     drop(backend);
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -1159,4 +1257,195 @@ fn export_with_comments_writes_final_rev_so_next_scan_sees_no_change() {
     assert_eq!(versions, 0, "没改过的文档不得产生假快照");
     drop(backend);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn quiet_push_edits_and_deletes_pushed_comments() {
+    use fullfold_core::QuietNoteOp;
+    let (base, bin, backend, id) = mock_linked_article("edit-del", false);
+    add_note_highlight(&backend, &id, "hl_edit", "第一条批注");
+    let add = QuietPendingComment {
+        highlight_id: "hl_edit".into(),
+        quote: "黄色".into(),
+        note: "第一条批注".into(),
+        created_at: 1,
+        op: QuietNoteOp::Add,
+        comment_id: String::new(),
+    };
+    let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![add]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (1, 0));
+    let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    let link = doc.comment_ids.get("hl_edit").expect("推送成功应记录批注线程");
+    assert_eq!(link.comment_id, "c1");
+    assert_eq!(link.reply_id, "r1");
+
+    // 修改已有批注文字：quiet comment edit DOC ID --reply RID TEXT。
+    let mut list = backend.item(&id).unwrap().highlights;
+    list[0].note = "改后的批注".into();
+    backend
+        .patch(
+            &id,
+            &fullfold_core::Patch {
+                highlights: Some(list),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let update = QuietPendingComment {
+        highlight_id: "hl_edit".into(),
+        quote: "黄色".into(),
+        note: "改后的批注".into(),
+        created_at: 1,
+        op: QuietNoteOp::Update,
+        comment_id: "c1".into(),
+    };
+    let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![update]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (1, 0));
+    let calls = std::fs::read_to_string(base.join("calls.log")).unwrap_or_default();
+    assert!(
+        calls.contains("comment\tedit\t") && calls.contains("--reply\tr1"),
+        "修改批注必须走 comment edit 并带 reply：{calls}"
+    );
+    assert!(calls.contains("改后的批注"), "{calls}");
+    let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    assert_eq!(doc.comment_ids["hl_edit"].note, "改后的批注");
+    assert_eq!(doc.last_rev, "rev-edit", "修改成功应推进 rev");
+
+    // 删除批注：quiet comment delete DOC ID。
+    backend
+        .patch(
+            &id,
+            &fullfold_core::Patch {
+                highlights: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let delete = QuietPendingComment {
+        highlight_id: "hl_edit".into(),
+        quote: "黄色".into(),
+        note: String::new(),
+        created_at: 1,
+        op: QuietNoteOp::Delete,
+        comment_id: "c1".into(),
+    };
+    let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![delete]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (1, 0));
+    let calls = std::fs::read_to_string(base.join("calls.log")).unwrap_or_default();
+    assert!(calls.contains("comment\tdelete\t"), "{calls}");
+    let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    assert!(doc.comment_ids.is_empty(), "删除后应忘掉线程映射");
+    assert!(doc.synced_note_ids.is_empty(), "删除后应忘掉已同步记账");
+    assert_eq!(doc.last_rev, "rev-delete");
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn export_without_highlights_never_pushes_old_notes() {
+    use fullfold_core::QuietNoteOp;
+    let base = std::env::temp_dir().join(format!("ff-quiet-sync-excl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+    let md = "第一段有 黄色 高亮。\n\n第二段 蓝色。\n";
+    let id = mock_article(&backend, md);
+    add_note_highlight(&backend, &id, "hl_hist", "历史旧批注");
+    let (bin, calls) = write_mock_quiet(&base, false);
+    let msg = run_quiet_import(
+        &backend,
+        &bin,
+        std::slice::from_ref(&id),
+        "inbox",
+        None,
+        false, // 不勾选「附带高亮」：历史批注绝不能悄悄推走
+        false,
+        Some(&base),
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(msg.contains("已导出"), "{msg}");
+    let doc = backend.item(&id).unwrap().quiet_doc.expect("导出应建立关联");
+    assert!(doc.excluded_note_ids.contains(&"hl_hist".to_string()));
+    assert!(!doc.synced_note_ids.contains(&"hl_hist".to_string()));
+    // 之后任意补丁触发的推送（哪怕队列里带了旧批注）都必须被排除。
+    let op = QuietPendingComment {
+        highlight_id: "hl_hist".into(),
+        quote: "黄色".into(),
+        note: "历史旧批注".into(),
+        created_at: 1,
+        op: QuietNoteOp::Add,
+        comment_id: String::new(),
+    };
+    let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![op]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (0, 0));
+    let log = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert!(!log.contains("comment\t"), "历史批注不得补推：{log}");
+    let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    assert!(doc.pending.is_empty());
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn quiet_scan_surfaces_read_errors_instead_of_silence() {
+    let (base, bin, backend, id) = mock_linked_article("readfail", false);
+    std::fs::write(base.join("read_fail"), "1").unwrap();
+    std::fs::write(base.join("rev.txt"), "rev-b").unwrap();
+    let msgs = scan_with(&backend, &bin);
+    let (error, version) = msgs
+        .iter()
+        .find_map(|msg| match msg {
+            Msg::QuietSyncItem { error, version, .. } => {
+                Some((error.clone(), version.is_some()))
+            }
+            _ => None,
+        })
+        .expect("应有单项扫描结果");
+    let error = error.expect("读取失败必须把原因回传给界面");
+    assert!(error.contains("读取 Quiet 正文失败"), "{error}");
+    assert!(!version, "读取失败时不得生成半套版本");
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn quiet_cli_args_keep_library_and_in_library_path() {
+    use fullfold_app::bg::quiet_sync::quiet_doc_cli_args_for_test;
+    use fullfold_core::QuietDoc;
+    let mut doc = QuietDoc {
+        library: "doc".into(),
+        library_path: "/tmp/fullfold-doc".into(),
+        path: "doc/inbox/测试.xml".into(),
+        ..Default::default()
+    };
+    let (library, path) = quiet_doc_cli_args_for_test(&doc);
+    assert_eq!(library.as_deref(), Some(std::path::Path::new("/tmp/fullfold-doc")));
+    assert_eq!(path, "inbox/测试.xml", "带 --library 时必须换算成库内相对路径");
+
+    // 同名库：只要知道库根，就绝不丢 --library（丢了会 ambiguous）。
+    doc.library_path = "/tmp/other/doc".into();
+    let (library, path) = quiet_doc_cli_args_for_test(&doc);
+    assert!(library.is_some(), "同名库也必须带 --library");
+    assert_eq!(path, "inbox/测试.xml");
+
+    // 隔离库：path 本身已是库内相对路径，原样传。
+    doc.library = "lib".into();
+    doc.library_path = "/tmp/lib".into();
+    doc.path = "inbox/另一篇.xml".into();
+    let (library, path) = quiet_doc_cli_args_for_test(&doc);
+    assert!(library.is_some());
+    assert_eq!(path, "inbox/另一篇.xml");
+
+    // 不知道库根时才退回全局寻址。
+    doc.library_path = String::new();
+    doc.path = "doc/inbox/测试.xml".into();
+    let (library, path) = quiet_doc_cli_args_for_test(&doc);
+    assert!(library.is_none());
+    assert_eq!(path, "doc/inbox/测试.xml");
 }

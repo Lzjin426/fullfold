@@ -179,6 +179,8 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietSyncDoc { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
+            job @ Job::QuietApplyRemote { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietPushNotes { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietOpenDoc { .. } => self.run_desktop_ops(job),

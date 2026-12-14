@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use fullfold_app::*;
 use fullfold_app::quiet_cli::*;
 
 fn tiny_png() -> Vec<u8> {
@@ -732,3 +733,370 @@ fn end_to_end_docxml_highlights_with_local_quiet_if_installed() {
 
 
 
+
+/// 真实 `quiet 0.2.12` 双向同步端到端（隔离库，不触碰用户正式库）：
+/// 导出 → Quiet 侧改正文 → 扫描识别待应用 → 更新到本文 → 增/改/删批注推回 Quiet。
+#[test]
+fn end_to_end_bidirectional_sync_with_local_quiet_if_installed() {
+    use fullfold_app::bg::quiet_sync::{
+        quiet_apply_remote_with_bin, quiet_import, quiet_push_notes_with_bin,
+        quiet_sync_scan_collect_for_test,
+    };
+    use fullfold_app::bg::Msg;
+    use fullfold_app::quiet_cli::{insert_summary, list_comments, read_markdown, restore_markdown};
+    use fullfold_core::{
+        Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold, Highlight,
+        Patch, QuietNoteOp, QuietPendingComment,
+    };
+
+    let Some(bin) = find_quiet_bin() else {
+        return;
+    };
+    let base = temp_dir("bidir");
+    let lib_dir = base.join("lib");
+    std::fs::create_dir_all(lib_dir.join(".quiet")).unwrap();
+    std::fs::create_dir_all(lib_dir.join("inbox")).unwrap();
+    std::fs::write(
+        lib_dir.join(".quiet/format.json"),
+        "{\n  \"format\": 6,\n  \"id\": \"11111111-2222-3333-4444-555555555555\"\n}\n",
+    )
+    .unwrap();
+
+    let long_para = "长".repeat(45_000);
+    let md = format!(
+        "# 双向同步标题\n\n第一段 唯一锚点词 在这里。\n\n{long_para}\n\n结尾段落收束。\n"
+    );
+    let backend = Fullfold::open(&base.join("clip")).unwrap();
+    let payload = CapturePayload {
+        video: None,
+        refresh: false,
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/bidir".into(),
+            title: "双向同步标题".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: md.clone(),
+            html: "<p>x</p>".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let id = backend.save_capture(&payload, &mut |_| {}).unwrap().items[0].clone();
+    let start = md.find("唯一锚点词").unwrap();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(vec![Highlight {
+                    id: "hl_anchor".into(),
+                    start,
+                    end: start + "唯一锚点词".len(),
+                    quote: "唯一锚点词".into(),
+                    color: "yellow".into(),
+                    note: "初始批注".into(),
+                    created_at: 1,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // 1) 导出到隔离库并自动关联；导出时已把初始批注推到 Quiet。
+    let shared: fullfold_app::bg::SharedBackend = std::sync::Arc::new(backend);
+    let msg = quiet_import(
+        &shared,
+        &bin,
+        std::slice::from_ref(&id),
+        "inbox",
+        None,
+        true,
+        false,
+        Some(&lib_dir),
+        Some(&lib_dir),
+        false,
+        &mut |_, _, _| {},
+    )
+    .expect("真实导出应成功");
+    assert!(msg.contains("已导出"), "{msg}");
+    let doc = shared.item(&id).unwrap().quiet_doc.expect("导出后应自动关联");
+    assert_eq!(doc.library_path, lib_dir.to_string_lossy());
+    let rel = doc.path.clone();
+    assert!(rel.ends_with(".xml"), "{rel}");
+
+    // 2) read_markdown 必须显式 --max-chars 0：45k 字正文绝不截断到 40k。
+    let full = read_markdown(&bin, Some(&lib_dir), &rel).expect("读取全文应成功");
+    assert!(full.chars().count() > 45_000, "长文被截断：{}", full.chars().count());
+    assert!(full.contains("结尾段落收束"), "长文尾段丢失");
+
+    // 3) Quiet 侧改正文：扫描只能存快照并标记待应用，擅自覆盖正文绝对禁止。
+    let rev_before = shared.item(&id).unwrap().quiet_doc.unwrap().last_rev;
+    let rev_remote = insert_summary(
+        &bin,
+        Some(&lib_dir),
+        &rel,
+        None,
+        "**Quiet 侧新增段落**：远端改动标记。\n",
+    )
+    .expect("Quiet 侧插入应成功");
+    assert!(!rev_remote.is_empty());
+    let msgs = quiet_sync_scan_collect_for_test(&shared, &bin);
+    let mut saw_version = false;
+    for msg in &msgs {
+        if let Msg::QuietSyncItem {
+            lost,
+            version,
+            error,
+            item,
+            ..
+        } = msg
+        {
+            assert!(!lost, "文档存在时不能标记失联");
+            assert!(error.is_none(), "{error:?}");
+            if let Some(version) = version {
+                saw_version = true;
+                assert_eq!(version.rev, rev_remote);
+            }
+            let item = item.as_ref().expect("检测到新版本应回传条目");
+            let doc = item.quiet_doc.as_ref().unwrap();
+            assert_eq!(doc.last_rev, rev_before, "扫描不能动正文基线");
+            assert_eq!(doc.pending_remote_rev, rev_remote);
+        }
+    }
+    assert!(saw_version, "应保存 Quiet 新版本快照");
+    let markdown_path = {
+        let mut p = shared.original_path(&id).unwrap();
+        while let Some(parent) = p.parent() {
+            if parent.join("item.json").is_file() {
+                p = parent.to_path_buf();
+                break;
+            }
+            p = parent.to_path_buf();
+        }
+        p.join("files/content.md")
+    };
+    assert!(
+        !std::fs::read_to_string(&markdown_path).unwrap().contains("远端改动标记"),
+        "检测到新版本时不得擅自覆盖正文"
+    );
+
+    // 4) 更新到本文：写回 content.md、备份旧正文、刷新全文索引、清掉待应用标记。
+    let applied = quiet_apply_remote_with_bin(&shared, &bin, &id).expect("更新到本文应成功");
+    let doc = applied.item.quiet_doc.clone().expect("仍保持关联");
+    assert_eq!(doc.last_rev, rev_remote);
+    assert!(doc.pending_remote_rev.is_empty());
+    let body = std::fs::read_to_string(&markdown_path).unwrap();
+    assert!(body.contains("远端改动标记"), "{body}");
+    let backup = shared.quiet_version_read(&id, &applied.backup.file).unwrap();
+    assert!(backup.contains("唯一锚点词"), "旧正文应备份：{backup}");
+    let hits = shared.search_groups("远端改动标记", None, 10).unwrap();
+    assert!(
+        !hits.body_hits.is_empty(),
+        "更新到本文后全文索引必须立即可搜：{:?}",
+        hits.body_total
+    );
+
+    // 5) 新增 / 修改 / 删除批注：全部走真实 comment 命令并记录线程 ID。
+    let new_start = body.find("结尾段落").unwrap();
+    let mut list = shared.item(&id).unwrap().highlights;
+    list.push(Highlight {
+        id: "hl_new".into(),
+        start: new_start,
+        end: new_start + "结尾段落".len(),
+        quote: "结尾段落".into(),
+        color: "blue".into(),
+        note: "后来补的批注".into(),
+        created_at: 2,
+    });
+    shared
+        .patch(&id, &Patch { highlights: Some(list), ..Default::default() })
+        .unwrap();
+    let add = QuietPendingComment {
+        highlight_id: "hl_new".into(),
+        quote: "结尾段落".into(),
+        note: "后来补的批注".into(),
+        created_at: 2,
+        op: QuietNoteOp::Add,
+        comment_id: String::new(),
+    };
+    let (_, pushed, pending, error) =
+        quiet_push_notes_with_bin(&shared, &bin, &id, vec![add]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (1, 0));
+    let doc = shared.item(&id).unwrap().quiet_doc.unwrap();
+    let link = doc.comment_ids.get("hl_new").expect("应记录真实批注线程");
+    assert!(!link.comment_id.is_empty() && !link.reply_id.is_empty());
+    let comments = list_comments(&bin, Some(&lib_dir), &rel).unwrap();
+    assert!(
+        comments.iter().any(|c| c.id == link.comment_id
+            && c.replies.iter().any(|r| r.text.contains("后来补的批注"))),
+        "Quiet 应出现新增批注：{comments:?}"
+    );
+
+    let mut list = shared.item(&id).unwrap().highlights;
+    list.iter_mut()
+        .find(|hl| hl.id == "hl_new")
+        .unwrap()
+        .note = "改过的新批注".into();
+    shared
+        .patch(&id, &Patch { highlights: Some(list), ..Default::default() })
+        .unwrap();
+    let update = QuietPendingComment {
+        highlight_id: "hl_new".into(),
+        quote: "结尾段落".into(),
+        note: "改过的新批注".into(),
+        created_at: 2,
+        op: QuietNoteOp::Update,
+        comment_id: link.comment_id.clone(),
+    };
+    let (_, pushed, pending, error) =
+        quiet_push_notes_with_bin(&shared, &bin, &id, vec![update]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (1, 0));
+    let comments = list_comments(&bin, Some(&lib_dir), &rel).unwrap();
+    assert!(
+        comments.iter().any(|c| c.id == link.comment_id
+            && c.replies.iter().any(|r| r.text.contains("改过的新批注"))),
+        "Quiet 里批注文字应被修改：{comments:?}"
+    );
+
+    let mut list = shared.item(&id).unwrap().highlights;
+    list.retain(|hl| hl.id != "hl_new");
+    shared
+        .patch(&id, &Patch { highlights: Some(list), ..Default::default() })
+        .unwrap();
+    let delete = QuietPendingComment {
+        highlight_id: "hl_new".into(),
+        quote: "结尾段落".into(),
+        note: String::new(),
+        created_at: 2,
+        op: QuietNoteOp::Delete,
+        comment_id: link.comment_id.clone(),
+    };
+    let (_, pushed, pending, error) =
+        quiet_push_notes_with_bin(&shared, &bin, &id, vec![delete]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (1, 0));
+    let comments = list_comments(&bin, Some(&lib_dir), &rel).unwrap();
+    assert!(
+        !comments.iter().any(|c| c.id == link.comment_id),
+        "Quiet 里批注线程应被删除：{comments:?}"
+    );
+
+    // 6) restore_markdown：按稳定 b.id 删块，整篇替换为一个事务。
+    let rev_restore = restore_markdown(
+        &bin,
+        Some(&lib_dir),
+        &rel,
+        "# 恢复后的正文\n\n稳定删块验证。\n",
+    )
+    .expect("按 b.id 整篇恢复应成功");
+    assert!(!rev_restore.is_empty());
+    let restored = read_markdown(&bin, Some(&lib_dir), &rel).unwrap();
+    assert!(restored.contains("恢复后的正文"), "{restored}");
+    assert!(!restored.contains("结尾段落收束"), "旧块应被整篇替换：{restored}");
+
+    drop(shared);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!base.exists(), "临时隔离库应被清理");
+}
+
+/// 探针式 mock CLI：记录参数与 stdin，用来钉住 `--max-chars 0` 和按 `b.id` 删块的脚本。
+#[cfg(not(target_family = "wasm"))]
+fn write_quiet_probe_mock(base: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let args_log = base.join("probe-args.log");
+    let stdin_log = base.join("probe-stdin.log");
+    let py = base.join("probe_quiet.py");
+    let script = format!(
+        r#"import sys, pathlib
+state = pathlib.Path(r'{base}')
+args = sys.argv[1:]
+with open(r'{args_log}', 'a', encoding='utf-8') as f:
+    f.write('\t'.join(args) + '\n')
+rest = args
+if '--library' in args:
+    i = args.index('--library'); rest = args[:i] + args[i+2:]
+cmd = rest[0] if rest else ''
+if cmd == 'info':
+    print('{{"rev":"rev-probe"}}')
+elif cmd == 'run':
+    pathlib.Path(r'{stdin_log}').write_bytes(sys.stdin.buffer.read())
+    print('{{"ok":true}}')
+else:
+    print('# ok')
+"#,
+        base = base.display().to_string().replace('\\', "\\\\"),
+        args_log = args_log.display().to_string().replace('\\', "\\\\"),
+        stdin_log = stdin_log.display().to_string().replace('\\', "\\\\"),
+    );
+    std::fs::write(&py, script).unwrap();
+    #[cfg(windows)]
+    let bin = {
+        let path = base.join("probe-quiet.cmd");
+        std::fs::write(&path, format!("@echo off\r\npython \"{}\" %*\r\n", py.display())).unwrap();
+        path
+    };
+    #[cfg(unix)]
+    let bin = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = base.join("probe-quiet.sh");
+        std::fs::write(&path, format!("#!/bin/sh\nexec python3 \"{}\" \"$@\"\n", py.display())).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    };
+    (bin, args_log, stdin_log)
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn read_markdown_requests_full_content_and_scoped_library() {
+    let base = temp_dir("maxchars");
+    let (bin, args_log, _) = write_quiet_probe_mock(&base);
+    let out = read_markdown(&bin, Some(Path::new("/tmp/fullfold-lib")), "inbox/a.xml").unwrap();
+    assert_eq!(out, "# ok");
+    let args = std::fs::read_to_string(&args_log).unwrap();
+    assert!(args.contains("--max-chars\t0"), "必须显式 --max-chars 0：{args}");
+    assert!(args.contains("--library\t/tmp/fullfold-lib"), "有库根必须带 --library：{args}");
+    assert!(args.contains("inbox/a.xml"), "{args}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn restore_markdown_removes_blocks_by_stable_id() {
+    let base = temp_dir("restore-id");
+    let (bin, args_log, stdin_log) = write_quiet_probe_mock(&base);
+    let rev = restore_markdown(&bin, Some(Path::new("/tmp/fullfold-lib")), "inbox/a.xml", "# 新正文\n")
+        .expect("探针 mock 应成功");
+    assert_eq!(rev, "rev-probe");
+    let script = std::fs::read_to_string(&stdin_log).unwrap();
+    assert!(script.contains("b.id"), "删块必须用稳定 b.id：{script}");
+    assert!(!script.contains("b.ref"), "不能用会漂移的 b.ref：{script}");
+    let args = std::fs::read_to_string(&args_log).unwrap();
+    assert!(args.contains("--library\t/tmp/fullfold-lib"), "{args}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn parses_comment_thread_and_reply_ids_from_json() {
+    // 真 CLI（0.2.12）新增批注的 JSON：线程 ID 与首条回复 ID 分别在 added.id / replies[0].id。
+    let added = concat!(
+        "{\"path\":\"a.xml\",\"added\":{\"id\":\"c0r4\",\"status\":\"open\",",
+        "\"replies\":[{\"id\":\"racmi\",\"text\":\"批注\"}]},",
+        "\"changes\":[{\"path\":\"a.xml\",\"rev\":\"rev-new\"}],\"committed\":true}\n"
+    );
+    let parsed = parse_comment_added(added);
+    assert_eq!(parsed.rev, "rev-new");
+    assert_eq!(parsed.comment_id, "c0r4");
+    assert_eq!(parsed.reply_id, "racmi");
+    // 编辑回包把线程放在 comment 字段里。
+    let edited = "{\"comment\":{\"id\":\"c0r4\",\"replies\":[{\"id\":\"racmi\",\"text\":\"改后\"}]},\"changes\":[{\"rev\":\"rev-edit\"}]}";
+    let parsed = parse_comment_added(edited);
+    assert_eq!(parsed.rev, "rev-edit");
+    assert_eq!(parsed.comment_id, "c0r4");
+    assert_eq!(parsed.reply_id, "racmi");
+    assert_eq!(parse_comment_added("not json").comment_id, "");
+}

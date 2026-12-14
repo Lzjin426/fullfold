@@ -337,6 +337,7 @@ fn source_host(url: &str) -> Option<String> {
 }
 
 mod controller;
+mod relink;
 mod targets;
 mod options;
 mod dialog;

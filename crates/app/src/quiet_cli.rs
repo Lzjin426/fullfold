@@ -18,6 +18,10 @@ pub use title::*;
 mod parse;
 #[cfg(not(target_family = "wasm"))]
 pub use parse::*;
+#[cfg(not(target_family = "wasm"))]
+mod comments;
+#[cfg(not(target_family = "wasm"))]
+pub use comments::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuietLibrary {
@@ -69,7 +73,7 @@ pub fn create_folder(bin: &Path, parent_in: &str, name: &str) -> Result<String, 
         return Err("文件夹名不能为空".to_string());
     }
     let out = run_quiet(bin, &["mkdir", clean, "--in", parent_in, "--json"], None)?;
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+    if let Some(v) = parse_quiet_json(&out) {
         if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
             return Ok(p.to_string());
         }
@@ -160,6 +164,25 @@ fn parse_quiet_json(out: &str) -> Option<serde_json::Value> {
         }
     }
     None
+}
+
+/// 解析可能为 NDJSON / 多行混排的多个 JSON 对象；解析不了的输出返回空表。
+#[cfg(not(target_family = "wasm"))]
+fn parse_quiet_values(out: &str) -> Vec<serde_json::Value> {
+    let mut values: Vec<serde_json::Value> = Vec::new();
+    let stream = serde_json::Deserializer::from_str(out.trim())
+        .into_iter::<serde_json::Value>();
+    for value in stream.flatten() {
+        values.push(value);
+    }
+    if values.is_empty() {
+        for line in out.lines() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                values.push(value);
+            }
+        }
+    }
+    values
 }
 
 /// 导入 DocxXML 文档（`quiet import FILE.xml --in FOLDER`），返回 Quiet 路径。
@@ -283,71 +306,7 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
     Ok(blocks)
 }
 
-/// 在原位词句上挂一条 Quiet 原生批注，返回提交后的新 rev（取不到时为空串）。
-#[allow(clippy::too_many_arguments)]
-#[cfg(not(target_family = "wasm"))]
-pub fn add_comment(
-    bin: &Path,
-    library: Option<&Path>,
-    doc: &str,
-    block_ref: &str,
-    note: &str,
-    quote: &str,
-    occurrence: usize,
-    author: &str,
-) -> Result<String, String> {
-    let mut args: Vec<String> = Vec::new();
-    if let Some(lib) = library {
-        args.push("--library".to_string());
-        args.push(lib.to_string_lossy().into_owned());
-    }
-    args.extend([
-        "comment".to_string(),
-        format!("{doc}#{}", block_ref.trim_start_matches('#')),
-        note.to_string(),
-        "--quote".to_string(),
-        quote.to_string(),
-        "--occurrence".to_string(),
-        occurrence.to_string(),
-        "--author".to_string(),
-        author.to_string(),
-        // 不带 --json 时真 CLI 只打人类文本，rev 解析不到、指针不会推进。
-        "--json".to_string(),
-    ]);
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_quiet(bin, &refs, None).map(|out| parse_new_rev(&out))
-}
-
-/// 在引用块根节点上挂整块批注（不带 `--quote` / `--occurrence`），返回新 rev。
-///
-/// Quiet 0.2.5 起，引用块根只能整块批注；带 `--quote` 会返回 `bad_args`。
-#[cfg(not(target_family = "wasm"))]
-pub fn add_block_comment(
-    bin: &Path,
-    library: Option<&Path>,
-    doc: &str,
-    block_ref: &str,
-    note: &str,
-    author: &str,
-) -> Result<String, String> {
-    let mut args: Vec<String> = Vec::new();
-    if let Some(lib) = library {
-        args.push("--library".to_string());
-        args.push(lib.to_string_lossy().into_owned());
-    }
-    args.extend([
-        "comment".to_string(),
-        format!("{doc}#{}", block_ref.trim_start_matches('#')),
-        note.to_string(),
-        "--author".to_string(),
-        author.to_string(),
-        "--json".to_string(),
-    ]);
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_quiet(bin, &refs, None).map(|out| parse_new_rev(&out))
-}
-
-/// 把兜底汇总插到元信息之后（`--before`）；没有锚点时放在文末，绝不抢正文标题。
+/// 在原位词句上挂一条 Quiet 原生批注，返回提交结果（新 rev 与批注线程 ID）。
 #[cfg(not(target_family = "wasm"))]
 pub fn insert_summary(
     bin: &Path,
@@ -372,12 +331,6 @@ pub fn insert_summary(
     args.extend(["--md".to_string(), "-".to_string(), "--json".to_string()]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, Some(markdown.as_bytes())).map(|out| parse_new_rev(&out))
-}
-
-/// 是否旧版 Quiet（没有 comment 命令）。
-pub fn comment_unsupported(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("unknown command") || lower.contains("no command") || lower.contains("不是有效")
 }
 
 /// Quiet CLI 失败的粗略分类：入口提示与错误文案据此区分。
@@ -457,6 +410,9 @@ pub fn info(bin: &Path, library: Option<&Path>, doc: &str) -> Result<QuietDocInf
 }
 
 /// `quiet read DOC --as md`：读取 Quiet 当前正文（Markdown）。
+///
+/// 必须显式传 `--max-chars 0`：0.2.12 默认截断到 40,000 字，
+/// 长文同步会静默丢尾段。
 pub fn read_markdown(bin: &Path, library: Option<&Path>, doc: &str) -> Result<String, String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(lib) = library {
@@ -468,108 +424,11 @@ pub fn read_markdown(bin: &Path, library: Option<&Path>, doc: &str) -> Result<St
         doc.to_string(),
         "--as".to_string(),
         "md".to_string(),
+        "--max-chars".to_string(),
+        "0".to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, None)
-}
-
-/// 一条 Quiet 批注回复。
-#[derive(Debug, Clone, Default)]
-pub struct QuietCommentReply {
-    pub author: String,
-    pub at: String,
-    pub text: String,
-}
-
-/// 一条 Quiet 原生批注；版本快照按它渲染批注清单。
-#[derive(Debug, Clone, Default)]
-pub struct QuietComment {
-    pub id: String,
-    pub status: String,
-    pub quote: String,
-    pub author: String,
-    pub at: String,
-    pub replies: Vec<QuietCommentReply>,
-}
-
-/// `quiet comments DOC --status all --json`。
-pub fn list_comments(
-    bin: &Path,
-    library: Option<&Path>,
-    doc: &str,
-) -> Result<Vec<QuietComment>, String> {
-    let mut args: Vec<String> = Vec::new();
-    if let Some(lib) = library {
-        args.push("--library".to_string());
-        args.push(lib.to_string_lossy().into_owned());
-    }
-    args.extend([
-        "comments".to_string(),
-        doc.to_string(),
-        "--status".to_string(),
-        "all".to_string(),
-        "--json".to_string(),
-    ]);
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = run_quiet(bin, &refs, None)?;
-    let v = parse_quiet_json(&out).ok_or_else(|| format!("解析 Quiet comments 失败：{out}"))?;
-    let mut comments = Vec::new();
-    let Some(list) = v.get("comments").and_then(|c| c.as_array()) else {
-        return Ok(comments);
-    };
-    for item in list {
-        let mut replies = Vec::new();
-        if let Some(list) = item.get("replies").and_then(|r| r.as_array()) {
-            for reply in list {
-                replies.push(QuietCommentReply {
-                    author: reply
-                        .get("author")
-                        .and_then(|a| a.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    at: reply
-                        .get("at")
-                        .and_then(|a| a.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    text: reply
-                        .get("text")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                });
-            }
-        }
-        comments.push(QuietComment {
-            id: item
-                .get("id")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string(),
-            status: item
-                .get("status")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string(),
-            quote: item
-                .get("quote")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string(),
-            author: item
-                .get("author")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string(),
-            at: item
-                .get("at")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string(),
-            replies,
-        });
-    }
-    Ok(comments)
 }
 
 /// 从 Quiet 命令输出里取提交后的新 rev（`changes[*].rev`）。

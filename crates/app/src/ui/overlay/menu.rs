@@ -327,7 +327,7 @@ impl AppView {
                             .text_ellipsis()
                             .text_size(px(10.5))
                             .text_color(p.text_tertiary)
-                            .child("在 Quiet 的「设置 → Agent」里安装连接组件后即可导入"),
+                            .child("在 Quiet 的「设置 → 连接 Agent」里安装连接组件后即可导入"),
                         26.0,
                     );
                 }
@@ -348,7 +348,7 @@ impl AppView {
                             if this.quiet.loaded_repo.as_deref() != Some(scan_id.as_str()) || !this.quiet.pending {
                                 this.request_quiet_repo_scan(&scan_id);
                             }
-                            this.show_notice("正在刷新 Quiet 仓库…".into());
+                            this.show_notice("正在刷新 外部仓库…".into());
                             cx.notify();
                         }));
                     menu.push(scan, menu_metrics::ROW_H);

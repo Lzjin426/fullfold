@@ -14,9 +14,10 @@ use crate::api::{
     CacheUsage,
     ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, Exif, Filter, Folder, FolderId, ImportProgress, ImportReport, ImportSource, Item,
-    ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietDoc, QuietExport,
-    QuietLinkedItem, QuietMarkdownExport, QuietPendingComment, QuietVersion, Result, ScopeFilter,
-    SearchGroups, Sort, TagCount, normalize_folder_color,
+    ItemId, ItemKind, ItemStatus, LibraryInfo, Page, Patch, QuietApplyOutcome,
+    QuietDoc, QuietExport, QuietLinkedItem, QuietMarkdownExport, QuietNoteReport,
+    QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
+    normalize_folder_color,
 };
 use crate::article;
 use crate::capture;
@@ -185,6 +186,26 @@ impl Fullfold {
         item.quiet_doc = doc
             .as_ref()
             .map(crate::model::QuietDocJson::from_api);
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        self.db()?.update_fields(&item, located.trashed)?;
+        self.finish_mutation(was_dirty)?;
+        item.to_item()
+    }
+
+    /// 只改某个条目的 Quiet 指针字段并落盘（不触碰高亮与待推队列）。
+    fn update_quiet_pointer(
+        &self,
+        id: &str,
+        mutate: impl FnOnce(&mut crate::model::QuietDocJson),
+    ) -> Result<Item> {
+        let _guard = self.write_guard()?;
+        let located = self.locate(id)?;
+        let mut item = read_item_json(&located.dir)?;
+        let Some(doc) = item.quiet_doc.as_mut() else {
+            return Err(CoreError::Unsupported("条目未关联 Quiet 文档".to_string()));
+        };
+        mutate(doc);
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
@@ -371,40 +392,150 @@ impl Backend for Fullfold {
         Ok(out)
     }
 
-    fn quiet_note_result(
-        &self,
-        id: &ItemId,
-        synced_ids: &[String],
-        pending: Vec<QuietPendingComment>,
-        new_rev: Option<String>,
-    ) -> Result<()> {
+    fn quiet_note_result(&self, id: &ItemId, report: QuietNoteReport) -> Result<()> {
         let _guard = self.write_guard()?;
         let located = self.locate(id)?;
         let mut item = read_item_json(&located.dir)?;
         let Some(doc) = item.quiet_doc.as_mut() else {
             return Err(CoreError::Unsupported("条目未关联 Quiet 文档".to_string()));
         };
-        for hid in synced_ids {
+        for hid in &report.synced_ids {
             if !doc.synced_note_ids.contains(hid) {
                 doc.synced_note_ids.push(hid.clone());
             }
         }
-        doc.pending = pending;
-        // 队列与已同步 ID 都要有上限：坏 CLI 长期不可用时也不让 item.json 无界增长。
+        for (hid, link) in &report.comment_links {
+            doc.comment_ids.insert(hid.clone(), link.clone());
+        }
+        for hid in &report.forget_links {
+            doc.comment_ids.remove(hid);
+        }
+        for hid in &report.forget_synced {
+            doc.synced_note_ids.retain(|id| id != hid);
+        }
+        doc.pending = report.pending;
+        // 队列与已同步 ID / 线程映射都要有上限：坏 CLI 长期不可用时也不让 item.json 无界增长。
         if doc.pending.len() > QUIET_PENDING_MAX {
             let overflow = doc.pending.len() - QUIET_PENDING_MAX;
             doc.pending.drain(..overflow);
         }
         doc.synced_note_ids
             .retain(|id| item.highlights.iter().any(|hl| &hl.id == id));
-        if let Some(rev) = new_rev.filter(|rev| !rev.is_empty()) {
-            doc.last_rev = rev;
+        doc.comment_ids
+            .retain(|id, _| item.highlights.iter().any(|hl| &hl.id == id));
+        if let Some(rev) = report.new_rev.filter(|rev| !rev.is_empty()) {
+            // 推送批注也会推进 Quiet 的 rev。若正文基线之外还有未应用的远端改动，
+            // 新 rev 同样带着那些改动：继续记为待应用，绝不能直接挪动 last_rev。
+            if doc.pending_remote_rev.is_empty() {
+                doc.last_rev = rev;
+            } else {
+                doc.pending_remote_rev = rev;
+            }
+            doc.last_synced_at = now_ms();
         }
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
         self.finish_mutation(was_dirty)?;
         Ok(())
+    }
+
+    fn quiet_mark_remote(&self, id: &ItemId, rev: &str) -> Result<Item> {
+        self.update_quiet_pointer(id, |doc| {
+            doc.pending_remote_rev = rev.to_string();
+        })
+    }
+
+    fn quiet_mark_synced(&self, id: &ItemId, rev: &str) -> Result<Item> {
+        self.update_quiet_pointer(id, |doc| {
+            if !rev.is_empty() {
+                doc.last_rev = rev.to_string();
+            }
+            doc.pending_remote_rev.clear();
+            doc.last_synced_at = now_ms();
+        })
+    }
+
+    fn quiet_apply_remote(
+        &self,
+        id: &ItemId,
+        markdown: &str,
+        rev: &str,
+        synced_at: i64,
+    ) -> Result<QuietApplyOutcome> {
+        let _guard = self.write_guard()?;
+        let located = self.locate(id)?;
+        let mut item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported("只有文章剪藏有正文".to_string()));
+        }
+        let doc = item
+            .quiet_doc
+            .clone()
+            .ok_or_else(|| CoreError::Unsupported("条目未关联 Quiet 文档".to_string()))?;
+        let files = located.dir.join("files");
+        fs::create_dir_all(&files)?;
+        let markdown_path = files.join("content.md");
+        let old = fs::read_to_string(&markdown_path).unwrap_or_default();
+
+        // 写回前先备份当前本地正文：误操作随时可从「版本历史」回退。
+        let versions = located.dir.join("versions");
+        fs::create_dir_all(&versions)?;
+        let backup_rev = if doc.last_rev.is_empty() {
+            "local".to_string()
+        } else {
+            doc.last_rev.clone()
+        };
+        let backup_file = quiet_version_file_name(synced_at, &format!("local-{backup_rev}"));
+        let header = serde_json::json!({
+            "rev": backup_rev,
+            "synced_at": synced_at,
+            "doc": doc.path,
+            "backup": true,
+        });
+        let backup_body = format!("<!-- fullfold-quiet-version {header} -->\n\n{old}");
+        atomic_write(&versions.join(&backup_file), backup_body.as_bytes())?;
+        prune_quiet_versions(&versions);
+
+        atomic_write(&markdown_path, markdown.as_bytes())?;
+        // 尽力按原文 quote 把既有高亮重锚到新正文；找不到的保持原偏移，
+        // 阅读器渲染会再按 quote 兜底一次，不会画错到无关段落。
+        for hl in &mut item.highlights {
+            let quote = hl.quote.trim();
+            if quote.is_empty() {
+                continue;
+            }
+            if let Some(pos) = markdown.find(quote) {
+                hl.start = pos;
+                hl.end = pos + quote.len();
+            } else if let Some(pos) = markdown.find(&hl.quote) {
+                hl.start = pos;
+                hl.end = pos + hl.quote.len();
+            }
+        }
+        if let Some(doc) = item.quiet_doc.as_mut() {
+            doc.last_rev = rev.to_string();
+            doc.last_synced_at = synced_at;
+            doc.pending_remote_rev.clear();
+        }
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        {
+            let db = self.db()?;
+            db.update_fields(&item, located.trashed)?;
+            db.update_article_body(&item.id, markdown)?;
+        }
+        self.finish_mutation(was_dirty)?;
+        Ok(QuietApplyOutcome {
+            item: item.to_item()?,
+            backup: QuietVersion {
+                file: backup_file,
+                rev: backup_rev,
+                synced_at,
+                bytes: backup_body.len() as u64,
+                doc: doc.path.clone(),
+            },
+        })
     }
 
     fn quiet_save_version(
@@ -414,6 +545,7 @@ impl Backend for Fullfold {
         doc_path: &str,
         synced_at: i64,
         content: &str,
+        advance_pointer: bool,
     ) -> Result<QuietVersion> {
         let _guard = self.write_guard()?;
         let located = self.locate(id)?;
@@ -432,9 +564,11 @@ impl Backend for Fullfold {
         let body = format!("<!-- fullfold-quiet-version {header} -->\n\n{content}");
         atomic_write(&dir.join(&file), body.as_bytes())?;
         prune_quiet_versions(&dir);
-        if let Some(doc) = item.quiet_doc.as_mut() {
-            doc.last_rev = rev.to_string();
-            doc.last_synced_at = synced_at;
+        if advance_pointer {
+            if let Some(doc) = item.quiet_doc.as_mut() {
+                doc.last_rev = rev.to_string();
+                doc.last_synced_at = synced_at;
+            }
         }
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;

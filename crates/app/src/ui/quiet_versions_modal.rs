@@ -31,6 +31,17 @@ pub(crate) struct QuietVersionsDialog {
     pub restoring: bool,
 }
 
+impl QuietVersionsDialog {
+    /// 同步结束时收掉「读取版本列表」转圈：无论有没有新版本、还是报错，loading 必须归零。
+    pub(crate) fn settle_sync(&mut self, error: Option<&str>) {
+        self.loading = false;
+        self.restoring = false;
+        if let Some(err) = error {
+            self.error = Some(err.to_string());
+        }
+    }
+}
+
 pub(crate) struct QuietVersionView {
     pub file: String,
     pub rev: String,
@@ -285,7 +296,11 @@ impl AppView {
                                             dlg.loading = true;
                                         }
                                     }
-                                    this.bg.send(Job::QuietSyncDoc { id: id.clone() });
+                                    this.quiet_integration.quiet_manual_sync = true;
+                                    this.bg.send(Job::QuietSyncDoc {
+                                        id: id.clone(),
+                                        manual: true,
+                                    });
                                     this.show_notice("正在与 Quiet 同步…".to_string());
                                     cx.notify();
                                 }
@@ -595,7 +610,7 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
-                            .child("在 Quiet 里修改正文或批注后，点阅读器里的「立即同步」即可存档"),
+                            .child("点「立即同步」检查 Quiet 新改动；更新到本文前会自动备份旧正文"),
                     ),
             );
         } else {
@@ -741,7 +756,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{fmt_stamp, version_label};
+    use super::{fmt_stamp, version_label, QuietVersionsDialog};
 
     #[test]
     fn version_label_uses_readable_ordinal() {
@@ -754,5 +769,29 @@ mod tests {
         let text = fmt_stamp(1_700_000_000_000);
         assert_eq!(text.len(), "2023-11-15 06:13:20".len(), "{text}");
         assert!(text.contains('-') && text.contains(':'), "{text}");
+    }
+
+    #[test]
+    fn settle_sync_always_clears_loading() {
+        let dialog = |loading: bool| QuietVersionsDialog {
+            id: "item".into(),
+            title: "t".into(),
+            loading,
+            error: None,
+            versions: Vec::new(),
+            selected: None,
+            confirm_restore: false,
+            restoring: loading,
+        };
+        // 没有新版本：loading 归零，不报错。
+        let mut dlg = dialog(true);
+        dlg.settle_sync(None);
+        assert!(!dlg.loading && !dlg.restoring);
+        assert!(dlg.error.is_none());
+        // 同步失败：同样结束转圈，并把可读错误放进弹窗。
+        let mut dlg = dialog(true);
+        dlg.settle_sync(Some("Quiet 连接组件不可用"));
+        assert!(!dlg.loading && !dlg.restoring);
+        assert_eq!(dlg.error.as_deref(), Some("Quiet 连接组件不可用"));
     }
 }

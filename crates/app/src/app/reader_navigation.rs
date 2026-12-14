@@ -220,7 +220,7 @@ impl AppView {
                 .iter()
                 .find(|repo| &repo.id == id)
                 .map(|repo| repo.name.clone())
-                .unwrap_or_else(|| "Quiet 仓库".into()),
+                .unwrap_or_else(|| "外部仓库".into()),
         }
     }
 

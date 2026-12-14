@@ -469,7 +469,7 @@ impl AppView {
                     .line_height(relative(1.5))
                     .text_color(p.text_tertiary)
                     .child(if has_cli {
-                        "Quiet 是正文编辑场：在这里修改正文或批注后，Fullfold 启动时会把新版本存档到本条剪藏。"
+                        "Quiet 是正文编辑场：在 Quiet 里改正文或批注后，回到 Fullfold 会提示「Quiet 中有新改动」，由你把最新内容更新到本文。"
                     } else {
                         CLI_MISSING_HELP
                     }),
@@ -484,7 +484,7 @@ impl AppView {
                         div()
                             .text_size(px(11.))
                             .text_color(amber)
-                            .child(format!("{pending} 条批注待推送，下次同步会重试")),
+                            .child(format!("{pending} 条批注待推送，点「立即同步」会重试")),
                     ),
             );
         }
@@ -558,7 +558,35 @@ impl AppView {
                                     }))
                             })
                     } else {
-                        h_flex().child({
+                        h_flex().gap(px(8.)).items_center().child({
+                            let sync_hover = self.hover_value("ql:sync");
+                            let sync_id = self
+                                .quiet_integration
+                                .quiet_dialog
+                                .as_ref()
+                                .and_then(|q| q.ids.first().cloned());
+                            let sync = quiet_button(&p, "ql:sync", "立即同步", false, sync_hover)
+                                .when(sync_id.is_none() || !has_cli, |d| {
+                                    d.bg(p.hover).border_color(p.hover).text_color(p.text_tertiary)
+                                })
+                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                    this.set_hover_target("ql:sync", if *h { 1. } else { 0. });
+                                    cx.notify();
+                                }));
+                            if let (Some(id), true) = (sync_id, has_cli) {
+                                sync.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.quiet_integration.quiet_manual_sync = true;
+                                    this.bg.send(Job::QuietSyncDoc {
+                                        id: id.clone(),
+                                        manual: true,
+                                    });
+                                    this.show_notice("正在与 Quiet 同步…".to_string());
+                                    cx.notify();
+                                }))
+                            } else {
+                                sync
+                            }
+                        }).child({
                             let open = quiet_button(&p, "ql:open", "在 Quiet 打开", true, open_hover)
                                 .when(!has_cli, |d| {
                                     d.bg(p.hover).border_color(p.hover).text_color(p.text_tertiary)

@@ -121,6 +121,15 @@ pub(crate) struct QuietDocJson {
     pub synced_note_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<crate::api::QuietPendingComment>,
+    /// Quiet 侧待应用的新版本 rev；旧条目缺省为空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pending_remote_rev: String,
+    /// 已推送批注的 Quiet 线程映射；旧条目缺省为空。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub comment_ids: std::collections::BTreeMap<String, crate::api::QuietCommentSync>,
+    /// 明确不推送的历史批注高亮 ID；旧条目缺省为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_note_ids: Vec<String>,
 }
 
 impl QuietDocJson {
@@ -133,6 +142,9 @@ impl QuietDocJson {
             last_synced_at: self.last_synced_at,
             synced_note_ids: self.synced_note_ids.clone(),
             pending: self.pending.clone(),
+            pending_remote_rev: self.pending_remote_rev.clone(),
+            comment_ids: self.comment_ids.clone(),
+            excluded_note_ids: self.excluded_note_ids.clone(),
         }
     }
 
@@ -145,6 +157,9 @@ impl QuietDocJson {
             last_synced_at: doc.last_synced_at,
             synced_note_ids: doc.synced_note_ids.clone(),
             pending: doc.pending.clone(),
+            pending_remote_rev: doc.pending_remote_rev.clone(),
+            comment_ids: doc.comment_ids.clone(),
+            excluded_note_ids: doc.excluded_note_ids.clone(),
         }
     }
 }

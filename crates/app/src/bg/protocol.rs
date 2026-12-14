@@ -161,10 +161,16 @@ pub enum Job {
         /// 失联后重新关联：允许覆盖旧关联指针，新建文档并重绑。
         relink: bool,
     },
-    /// Quiet 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
+    /// 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
     QuietSyncScan,
     /// 单篇轻量检查（窗口重新获得焦点时）：只核对当前文章，不做全库扫描。
+    /// `manual` 为 true 表示用户手动点「立即同步」：即使已是最新也刷新同步时间并回执。
     QuietSyncDoc {
+        id: ItemId,
+        manual: bool,
+    },
+    /// 应用 Quiet 侧的新改动：把最新正文写回 `files/content.md`（旧正文先备份）。
+    QuietApplyRemote {
         id: ItemId,
     },
     /// Quiet 实时推送：先落盘新批注，再立即尝试推到 Quiet。
@@ -311,6 +317,8 @@ pub enum Msg {
     Items(Vec<Item>),
     Patched {
         id: ItemId,
+        /// 补丁落库前的高亮列表：用于识别批注的新增 / 修改 / 删除。
+        prev_highlights: Vec<Highlight>,
         result: std::result::Result<Item, String>,
     },
     OpDone {
@@ -388,18 +396,27 @@ pub enum Msg {
         result: std::result::Result<String, String>,
     },
     QuietCliDone(std::result::Result<String, String>),
-    /// 启动扫描的单项结果：失联标记、新版本、推送计数与刷新后的条目。
+    /// 启动扫描的单项结果：失联标记、新版本、推送计数、错误与刷新后的条目。
     QuietSyncItem {
         id: ItemId,
         lost: bool,
         version: Option<QuietVersion>,
         pushed: usize,
         pending: usize,
+        /// Quiet 侧是否有尚未应用到正文的新改动（含此前已提示过的）。
+        remote_pending: bool,
+        /// 本项同步中遇到的真实错误（读信息 / 读正文 / 批注 / 保存）。
+        error: Option<String>,
         item: Option<Item>,
     },
     /// 启动扫描结束；`error` 为整体不可用原因（如未安装 CLI）。
     QuietScanDone {
         error: Option<String>,
+    },
+    /// 「更新到本文」结果。
+    QuietRemoteApplied {
+        id: ItemId,
+        result: std::result::Result<QuietApplyOutcome, String>,
     },
     /// 实时推送结束。
     QuietNotesPushed {
