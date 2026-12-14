@@ -202,3 +202,28 @@ fn notice_probe_follows_newest_card_of_any_key() {
     stack.remove_card_id(older);
     assert_eq!(notice_probe_owner(&stack.cards), None, "关闭后探针必须为空");
 }
+
+#[::core::prelude::v1::test]
+fn pair_prompt_copy_uses_browser_and_edition_names() {
+    let (title, body) = pair_prompt_copy("chrome", "Fullfold", Some("0.2.7"));
+    assert_eq!(title, "Chrome 浏览器插件请求连接 Fullfold");
+    assert!(body.contains("v0.2.7"));
+    assert!(body.contains("允许后自动记住本浏览器"));
+
+    let (title, body) = pair_prompt_copy("edge", "Fullfold Dev", None);
+    assert_eq!(title, "Edge 浏览器插件请求连接 Fullfold Dev");
+    assert!(!body.contains("v0."));
+}
+
+#[::core::prelude::v1::test]
+fn pair_prompt_from_bridge_info_keeps_request_id() {
+    let info = fullfold_bridge::PairRequestInfo {
+        request_id: "req-12345678".into(),
+        browser: "chrome".into(),
+        extension_version: Some("0.2.7".into()),
+        expires_in: Duration::from_secs(60),
+    };
+    let prompt = pair_prompt_from_info(&info, "Fullfold Dev");
+    assert_eq!(prompt.request_id, "req-12345678");
+    assert_eq!(prompt.title, "Chrome 浏览器插件请求连接 Fullfold Dev");
+}

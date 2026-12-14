@@ -398,6 +398,9 @@ impl Worker {
             Job::OpenItemFromBridge { id } => {
                 let _ = self.tx.send(Msg::BridgeOpenItem { id });
             }
+            Job::BridgePairRequest { request } => {
+                let _ = self.tx.send(Msg::BridgePairRequest { request });
+            }
 
             Job::BodyBackfill => {
                 if let Some(b) = &self.backend {

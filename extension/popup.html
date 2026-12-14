@@ -6,34 +6,56 @@
     <title>Fullfold 捕获</title>
   </head>
   <body>
-    <main class="app">
-      <header class="ext-header">
-        <div class="ext-brand">
-          <img class="brand-app" src="icons/32.png" alt="" width="20" height="20" />
-          <span>Fullfold</span>
-        </div>
-        <div class="header-right">
-          <span id="bridge-badge" class="conn-pill checking" title="连接状态">
-            <span class="dot"></span>
-            <span id="bridge-badge-text">检测中</span>
-          </span>
-          <button id="recheck-btn" class="icon-btn" type="button" title="重新检测连接" aria-label="重新检测连接">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M13.3 8a5.3 5.3 0 1 1-1.6-3.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-              <path d="M13.2 2.3v3.3H9.9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
+    <main class="app" id="app">
+      <!-- 单行 40px 顶栏：干净下划线双栏 + 极克制连接状态点（无冗余品牌栏） -->
+      <header class="top-bar" id="top-bar">
+        <div class="top-tabs" id="tab-row" role="tablist" aria-label="保存方式">
+          <button
+            id="tab-article"
+            class="top-tab active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="article-pane"
+            data-tab="article"
+          >
+            剪藏网页
+          </button>
+          <button
+            id="tab-images"
+            class="top-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="images-pane"
+            data-tab="images"
+          >
+            <span id="tab-images-label">页面图片</span><span id="image-count" class="tab-count hidden">0</span>
           </button>
         </div>
+        <button
+          id="recheck-btn"
+          class="conn-indicator"
+          type="button"
+          aria-label="连接状态，点击重新检测"
+          title="连接状态"
+        >
+          <span id="bridge-badge" class="conn-dot" aria-hidden="true"></span>
+          <span id="bridge-badge-text" class="conn-text"></span>
+        </button>
       </header>
 
-      <!-- 顶部固定提示区：永远紧贴顶栏，滚动主体内容也不会被卷走 -->
+      <!-- 顶部固定提示区：永远紧贴顶栏，不随主体滚动 -->
       <div id="banner-slot" class="banner-slot" role="status" aria-live="polite"></div>
 
-      <div class="ext-body">
-        <section id="pair-panel" class="card-box pair-card hidden" aria-label="连接 Fullfold 桌面端">
-          <div class="pair-title">连接 Fullfold 桌面端</div>
-          <div class="pair-desc">打开桌面端「设置 → 浏览器扩展」生成 6 位配对码，填入下方即可：</div>
-          <div class="pair-row">
+      <div class="ext-body" id="ext-body">
+        <!-- 方案 A：自动匹配待确认视图（6 位码作为折叠兜底） -->
+        <section id="pair-panel" class="pair-panel hidden" aria-label="连接 Fullfold 桌面端">
+          <div id="pair-title" class="pair-title">检测到运行中的 Fullfold</div>
+          <div id="pair-desc" class="pair-desc">发送请求后，在桌面端顶部点一次「允许」即可永久连接。</div>
+          <div id="pair-status" class="pair-status hidden"></div>
+          <button id="pair-link" class="link-btn pair-link" type="button">改用 6 位配对码</button>
+          <div id="pair-code-wrap" class="pair-code-wrap">
             <input
               id="pair-code"
               class="pair-input"
@@ -43,131 +65,95 @@
               autocomplete="one-time-code"
               aria-label="6 位配对码"
             />
-            <button id="pair-btn" class="btn-primary pair-btn" type="button">配对</button>
+            <button id="pair-btn" class="pair-code-btn" type="button">配对</button>
           </div>
         </section>
 
         <div id="main-content" class="main-content">
-          <div class="space-switch" role="tablist" aria-label="保存方式">
-            <button
-              id="tab-article"
-              class="tab active"
-              type="button"
-              role="tab"
-              aria-selected="true"
-              aria-controls="article-pane"
-              data-tab="article"
-            >
-              剪藏网页
-            </button>
-            <button
-              id="tab-images"
-              class="tab"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              aria-controls="images-pane"
-              data-tab="images"
-            >
-              <span id="tab-images-label">页面图片</span><span id="image-count" class="count-pill hidden">0</span>
-            </button>
-          </div>
-
-          <section id="site-panel" class="card-box site-panel hidden" aria-label="站点专项剪藏">
-            <div class="site-head">
-              <span id="site-badge" class="site-tag">已识别：X 推文</span>
-              <span id="site-count" class="site-count"></span>
-            </div>
-            <div id="site-desc" class="site-desc">保存时会自动补齐同作者长串。</div>
-            <div id="site-progress" class="site-progress hidden">
-              <div id="site-progress-fill" class="site-progress-fill" style="width: 0%"></div>
-            </div>
-            <div id="site-toggle-row" class="site-toggle-row">
-              <div class="site-toggle-text">
-                <div id="site-toggle-label" class="site-toggle-label">自动展开长帖并补全长串</div>
-                <div id="site-toggle-hint" class="site-toggle-hint">剪藏时顺手轻滚到底（上限 30 条）</div>
-              </div>
-              <button
-                id="site-toggle"
-                class="site-switch on"
-                type="button"
-                role="switch"
-                aria-checked="true"
-                aria-label="自动展开长帖并补全长串"
-              ></button>
-            </div>
-          </section>
-
           <section id="article-pane" class="pane" role="tabpanel" aria-labelledby="tab-article">
-            <div class="card-box">
-              <div class="page-card">
-                <div id="page-thumb" class="page-thumb"><span id="page-initial">F</span></div>
-                <div class="page-meta">
-                  <div id="page-title" class="page-title">正在读取当前网页…</div>
-                  <div class="page-domain">
-                    <span id="page-domain">—</span>
-                    <span id="saved-badge" class="saved-tag hidden">已保存过</span>
-                  </div>
-                </div>
+            <div class="page-head">
+              <div id="page-title" class="page-title">正在读取当前网页…</div>
+              <div class="page-meta">
+                <span id="page-domain" class="page-domain">—</span>
+                <span id="saved-badge" class="meta-badge hidden">已保存过</span>
+                <span id="site-badge" class="meta-badge hidden"></span>
+                <span id="video-hint" class="meta-badge hidden">含视频</span>
+                <span id="site-count" class="site-count"></span>
               </div>
-              <div id="video-hint" class="video-hint hidden">检测到页面含视频，将随网页正文一并剪藏（视频先存封面，桌面端按需下载）。</div>
-              <label id="video-session-setting" class="video-hint hidden">
-                <input id="video-session-enabled" type="checkbox" checked />
-                剪藏时借用当前网站的登录状态（仅在本机内存保留 30 分钟）
-              </label>
-              <div class="field-row">
-                <label class="field">
-                  <span>存入文件夹</span>
-                  <select id="folder-select">
-                    <option value="">默认（未分类）</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>添加标签</span>
-                  <input id="tags-input" type="text" placeholder="空格分隔，如 设计 灵感" />
-                </label>
-              </div>
-              <div id="tag-chips" class="chips hidden"></div>
-              <button id="save-article-btn" class="btn-primary" type="button">
-                <svg class="btn-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path d="M8 2.2v7.4m0 0 2.8-2.8M8 9.6 5.2 6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                  <path d="M2.6 10.6v1.6a1.8 1.8 0 0 0 1.8 1.8h7.2a1.8 1.8 0 0 0 1.8-1.8v-1.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                </svg>
-                <span id="save-article-label">剪藏网页</span>
-                <span class="kbd">Alt+Shift+S</span>
-              </button>
             </div>
+
+            <div class="field-grid">
+              <label class="field">
+                <span>文件夹</span>
+                <select id="folder-select">
+                  <option value="">默认（未分类）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>标签</span>
+                <input id="tags-input" type="text" placeholder="空格分隔" />
+              </label>
+            </div>
+            <div id="tag-chips" class="chips" role="group" aria-label="常用标签"></div>
+            <!-- 站点专项只留极简紧凑单行开关 -->
+            <div id="site-panel" class="site-panel hidden" aria-label="站点专项剪藏">
+              <div id="site-progress" class="site-progress hidden">
+                <div id="site-progress-fill" class="site-progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="site-toggle-row" class="opt-row hidden">
+                <span id="site-toggle-label" class="opt-label">自动展开长串（最多 30 条）</span>
+                <button
+                  id="site-toggle"
+                  class="switch on"
+                  type="button"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="自动展开长串（最多 30 条）"
+                ></button>
+              </div>
+              <label id="video-session-setting" class="opt-row hidden">
+                <span class="opt-label">附带视频并暂借登录态（仅内存 30 分钟）</span>
+                <span class="switch-wrap">
+                  <input id="video-session-enabled" class="switch-native" type="checkbox" checked />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+            </div>
+
+            <button id="unpair-btn" class="link-btn unpair-link hidden" type="button" title="解除当前扩展与图库的配对">
+              解除连接
+            </button>
           </section>
 
           <section id="images-pane" class="pane hidden" role="tabpanel" aria-labelledby="tab-images">
-            <div class="card-box">
-              <div class="img-toolbar">
-                <span id="image-summary">还没有扫描这个页面</span>
-                <div class="img-actions">
-                  <button
-                    id="scan-more-btn"
-                    class="tiny-ghost"
-                    type="button"
-                    title="会短暂滚动整个页面以加载懒加载图片，扫完会回到你原来的位置"
-                  >
-                    滚动扫更多图
-                  </button>
-                  <button id="toggle-all" class="tiny-ghost" type="button">全选</button>
-                </div>
+            <div class="img-head">
+              <span id="image-summary">还没有扫描这个页面</span>
+              <div class="img-actions">
+                <button
+                  id="scan-more-btn"
+                  class="text-btn"
+                  type="button"
+                  title="会短暂滚动整个页面以加载懒加载图片，扫完会回到你原来的位置"
+                >
+                  扫更多
+                </button>
+                <button id="toggle-all" class="text-btn" type="button">全选</button>
               </div>
-              <div id="image-grid" class="img-grid" role="group" aria-label="页面图片">
-                <p class="empty">切换到「页面图片」时才会扫描，不会自动滚动网页。</p>
-              </div>
-              <button id="save-images-btn" class="btn-primary" type="button" disabled>保存所选图片</button>
+            </div>
+            <div id="image-grid" class="img-grid" role="group" aria-label="页面图片">
+              <p class="empty">切换到「页面图片」时才会扫描，不会自动滚动网页。</p>
             </div>
           </section>
-
         </div>
       </div>
 
-      <footer class="ext-footer">
-        <span id="footer-lib">正在读取图库…</span>
-        <button id="unpair-btn" class="link-btn hidden" type="button" title="解除当前扩展与图库的配对">解绑</button>
+      <!-- 永久钉底主操作栏：不随中间滚动，任何页面状态都固定可见 -->
+      <footer class="foot" id="foot">
+        <button id="save-article-btn" class="cta" type="button">
+          <span id="save-article-label">剪藏网页</span>
+          <span id="cta-kbd" class="cta-kbd">↵ · Alt+Shift+S</span>
+        </button>
+        <button id="save-images-btn" class="cta hidden" type="button" disabled>保存图片</button>
       </footer>
     </main>
     <script type="module" src="/src/popup/main.ts"></script>

@@ -12,6 +12,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::extension_reports::{normalize_browser_id, sanitize_version, ExtensionRegistry};
+use crate::pair_request::{
+    PairRequestCreate, PairRequestError, PairRequestPoll, PairRequestSink, PairRequestState,
+};
 use crate::pairing::{PairCheck, PairState};
 use crate::token::{TokenStore, generate_token};
 use crate::video::{self, VideoCaptureSink, VideoSessionSlot, VideoWireError};
@@ -44,6 +47,12 @@ pub(crate) struct ServerState {
     pub video_session: Arc<VideoSessionSlot>,
     /// `POST /open-item` 的桌面端处理器（未注入时该端点 503）。
     pub open_item: Option<Arc<dyn OpenItemHandler>>,
+    /// 方案 A 自动配对请求状态。
+    pub pair_requests: Arc<Mutex<PairRequestState>>,
+    /// 自动配对请求有效期（供响应里的 `expires_in`）。
+    pub pair_request_ttl: Duration,
+    /// 新自动配对请求回调（桌面端确认条）。
+    pub pair_request_sink: Option<Arc<dyn PairRequestSink>>,
 }
 
 pub(crate) fn serve(listener: TcpListener, state: ServerState, stop: Arc<AtomicBool>) {
@@ -127,9 +136,27 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
     if request.method == "OPTIONS" {
         return write_no_content(&mut stream);
     }
+    let peer_loopback = stream
+        .peer_addr()
+        .map(|addr| addr.ip().is_loopback())
+        .unwrap_or(false);
     match (request.method.as_str(), path.as_str()) {
         ("GET", "/v1/health") => handle_health(&mut stream, &state),
         ("POST", "/v1/pair") => handle_pair(&mut stream, &state, &request.body),
+        ("POST", "/v1/pair/request") => handle_pair_request_create(
+            &mut stream,
+            &state,
+            &request.headers,
+            peer_loopback,
+            &request.body,
+        ),
+        ("GET", p) if p.starts_with("/v1/pair/request/") => {
+            if !peer_loopback || !is_extension_caller(&request.headers) {
+                return write_json(&mut stream, 403, &json!({"error": "forbidden_origin"}));
+            }
+            let request_id = &p["/v1/pair/request/".len()..];
+            handle_pair_request_poll(&mut stream, &state, request_id)
+        }
         ("GET", "/v1/status") => {
             if !authorized(&request.headers, &state.tokens) {
                 return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
@@ -175,6 +202,7 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
         }
         (_, "/v1/health")
         | (_, "/v1/pair")
+        | (_, "/v1/pair/request")
         | (_, "/v1/status")
         | (_, "/v1/check")
         | (_, "/v1/capture")
@@ -183,7 +211,138 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
         | (_, "/open-item") => {
             write_json(&mut stream, 405, &json!({"error": "method_not_allowed"}))
         }
+        (_, p) if p.starts_with("/v1/pair/request/") => {
+            write_json(&mut stream, 405, &json!({"error": "method_not_allowed"}))
+        }
         _ => write_json(&mut stream, 404, &json!({"error": "not_found"})),
+    }
+}
+
+/// 方案 A 允许的调用方：带标准扩展 Origin；或非浏览器客户端（测试 / 本地工具）
+/// 显式携带 `X-Fullfold-Client: extension`。
+///
+/// 关键安全边界：只要请求带了 `Origin`，就必须是扩展协议——普通网页（`https://…`）
+/// 即使伪造自定义请求头也会被拒绝，无法偷偷创建或轮询配对请求。
+fn is_extension_caller(headers: &[(String, String)]) -> bool {
+    match header(headers, "origin") {
+        Some(origin) => is_extension_origin(origin),
+        None => header(headers, "x-fullfold-client")
+            .is_some_and(|value| value.eq_ignore_ascii_case("extension")),
+    }
+}
+
+fn is_extension_origin(origin: &str) -> bool {
+    let origin = origin.trim().to_ascii_lowercase();
+    [
+        "chrome-extension://",
+        "moz-extension://",
+        "safari-web-extension://",
+        "extension://",
+    ]
+    .iter()
+    .any(|prefix| origin.starts_with(prefix))
+}
+
+#[derive(Deserialize)]
+struct PairRequestBody {
+    request_id: String,
+    browser: String,
+    #[serde(default)]
+    extension_version: Option<String>,
+}
+
+/// 请求体上限：自动配对请求只有几十字节元数据，2KB 足够并拦住异常载荷。
+const MAX_PAIR_REQUEST_BODY_BYTES: usize = 2048;
+
+fn valid_request_id(value: &str) -> bool {
+    (8..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn handle_pair_request_create(
+    stream: &mut TcpStream,
+    state: &ServerState,
+    headers: &[(String, String)],
+    peer_loopback: bool,
+    body: &[u8],
+) -> std::io::Result<()> {
+    if !peer_loopback || !is_extension_caller(headers) {
+        return write_json(stream, 403, &json!({"error": "forbidden_origin"}));
+    }
+    if body.len() > MAX_PAIR_REQUEST_BODY_BYTES {
+        return write_json(stream, 413, &json!({"error": "too_large"}));
+    }
+    let parsed: PairRequestBody = match serde_json::from_slice(body) {
+        Ok(parsed) => parsed,
+        Err(_) => return write_json(stream, 400, &json!({"error": "bad_request"})),
+    };
+    if !valid_request_id(&parsed.request_id) {
+        return write_json(stream, 400, &json!({"error": "bad_request_id"}));
+    }
+    let Some(browser) = normalize_browser_id(&parsed.browser) else {
+        return write_json(stream, 400, &json!({"error": "bad_browser"}));
+    };
+    let extension_version = parsed.extension_version.as_deref().and_then(sanitize_version);
+
+    let outcome = {
+        let mut requests = state
+            .pair_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        requests.create(&parsed.request_id, &browser, extension_version)
+    };
+    match outcome {
+        Ok((kind, info)) => {
+            if kind == PairRequestCreate::Created {
+                if let Some(sink) = &state.pair_request_sink {
+                    sink.on_pair_request(&info);
+                }
+            }
+            write_json(
+                stream,
+                202,
+                &json!({
+                    "request_id": info.request_id,
+                    "status": "pending",
+                    "expires_in": state.pair_request_ttl.as_secs(),
+                }),
+            )
+        }
+        Err(PairRequestError::Pending) => {
+            write_json(stream, 409, &json!({"error": "pair_request_pending"}))
+        }
+        Err(PairRequestError::RateLimited) => {
+            write_json(stream, 429, &json!({"error": "rate_limited"}))
+        }
+        Err(_) => write_json(stream, 400, &json!({"error": "bad_request"})),
+    }
+}
+
+fn handle_pair_request_poll(
+    stream: &mut TcpStream,
+    state: &ServerState,
+    request_id: &str,
+) -> std::io::Result<()> {
+    if !valid_request_id(request_id) {
+        return write_json(stream, 404, &json!({"error": "not_found"}));
+    }
+    let outcome = {
+        let requests = state
+            .pair_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        requests.poll(request_id)
+    };
+    match outcome {
+        PairRequestPoll::Pending => write_json(stream, 200, &json!({"status": "pending"})),
+        PairRequestPoll::Approved(token) => {
+            write_json(stream, 200, &json!({"status": "approved", "token": token}))
+        }
+        PairRequestPoll::Rejected => write_json(stream, 200, &json!({"status": "rejected"})),
+        PairRequestPoll::Expired => write_json(stream, 200, &json!({"status": "expired"})),
+        PairRequestPoll::NotFound => write_json(stream, 404, &json!({"error": "not_found"})),
     }
 }
 
@@ -631,7 +790,7 @@ fn write_no_content(stream: &mut TcpStream) -> std::io::Result<()> {
 
 fn cors_headers() -> &'static str {
     "Access-Control-Allow-Origin: *\r\n\
-     Access-Control-Allow-Headers: Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser\r\n\
+     Access-Control-Allow-Headers: Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser, X-Fullfold-Client\r\n\
      Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
      Access-Control-Allow-Private-Network: true\r\n\
      Cache-Control: no-store\r\n"

@@ -15,12 +15,16 @@ import {
   unpairedNotice,
 } from './notify';
 import type { Notice } from './notify';
+import { editionOf } from './edition';
+import type { BridgeEdition } from './edition';
 
 export type DeliverOutcome = 'saved' | 'queued' | 'failed';
 
 export interface DeliverDeps {
-  loadToken: () => Promise<string | null>;
-  probeBridge: () => Promise<{ ok: true; port: number } | { ok: false }>;
+  loadToken: (edition?: BridgeEdition) => Promise<string | null>;
+  probeBridge: () => Promise<
+    { ok: true; port: number; health?: { edition?: string } } | { ok: false }
+  >;
   sendCapture: (
     port: number,
     token: string,
@@ -29,7 +33,7 @@ export interface DeliverDeps {
   enqueueOffline: (payload: CapturePayload, label: string) => Promise<number>;
   /** 入队后安排自动重试（后台注册 alarm） */
   afterQueue: () => Promise<void>;
-  clearToken: () => Promise<void>;
+  clearToken: (edition?: BridgeEdition) => Promise<void>;
   checkLimits: (payload: CapturePayload) => string | null;
   announce: (notice: Notice, message: string, ok: boolean, tabId: number | null) => Promise<void>;
 }
@@ -72,21 +76,29 @@ export async function deliverCaptureWithReport(
     return { outcome: 'failed' };
   }
 
-  const token = await deps.loadToken();
-  if (!token) {
-    const notice = unpairedNotice();
-    await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
-    return { outcome: 'failed' };
-  }
-
   const probe = await deps.probeBridge();
   if (!probe.ok) {
+    // 桌面端未运行：只要存过任意版本的 token 就进离线队列，从未配对则提示去配对。
+    const token = await deps.loadToken();
+    if (!token) {
+      const notice = unpairedNotice();
+      await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+      return { outcome: 'failed' };
+    }
     const count = await deps.enqueueOffline(payload, label);
     await deps.afterQueue();
     const notice = offlineQueuedNotice(count);
     if (options.note) notice.sub = `${notice.sub} ${options.note}`;
     await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
     return { outcome: 'queued' };
+  }
+
+  const edition = editionOf(probe.health);
+  const token = await deps.loadToken(edition);
+  if (!token) {
+    const notice = unpairedNotice();
+    await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+    return { outcome: 'failed' };
   }
 
   const result = await deps.sendCapture(probe.port, token, payload);
@@ -100,7 +112,7 @@ export async function deliverCaptureWithReport(
       return { outcome: 'queued' };
     }
     if (result.code === 'unauthorized') {
-      await deps.clearToken();
+      await deps.clearToken(edition);
       const notice = unpairedNotice();
       await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
       return { outcome: 'failed' };

@@ -8,14 +8,16 @@ Manifest V3 + TypeScript + Vite 的 Chromium（Chrome / Edge / Arc / Brave / Dia
 - **反防盗链原图直拉**：在浏览器上下文内继承 Cookie、UA 与 `Referer`（配合 `declarativeNetRequest`）拉取图片字节并转 Base64 送往桌面端；AVIF / HEIC 经 `OffscreenCanvas` 自动转 PNG；页面批量存图上限 50 张，文章内联图片上限 500 张。
 - **快捷键与离线队列**：支持 `Alt+Shift+S` 一键保存整页文章与快照、右键存图/存文章/存选中片段、弹窗内选收藏夹与标签；桌面端未启动时写入本地离线队列并在恢复连接后自动同步（`alarms` + `notifications` 提示）。
 - **视频秒存（v4 协议）**：右键「存视频」仅发送封面与元数据（<16KB，`blob:`/`data:` 直链丢弃），由桌面端按需下载；仅在 `/v1/health` 广播 `capabilities.video_capture = true` 时展示入口。小红书一次性登录态仅在收到 `need_session: "xiaohongshu"` 且用户同意后按页读取并经 `/v1/video/session-cookies` 内存转交，不落盘、不回显。
-- **双版本端口探测与版本提醒**：优先探测正式版 `127.0.0.1:47800–47809`，仅在正式版未启动时回退开发版 `Fullfold Dev`（`47810–47819`）；请求头附带 `X-Fullfold-Extension` 与 `X-Fullfold-Browser`，弹窗依据 `/v1/health` 的 `extension_version` 提示升级。
+- **双版本端口探测、独立配对与版本提醒**：优先探测正式版 `127.0.0.1:47800–47809`，仅在正式版未启动时回退开发版 `Fullfold Dev`（`47810–47819`），两版同时运行只连正式版、绝不双弹；正式版与开发版 token 按 edition 独立存储。方案 A 自动匹配在桌面端顶部弹温和确认条（允许/拒绝），6 位配对码保留为折叠兜底。请求头附带 `X-Fullfold-Extension` 与 `X-Fullfold-Browser`，弹窗依据 `/v1/health` 的 `extension_version` 提示升级。
 
 ## 本地桥协议（v4 摘要）
 
 | 端点 | 鉴权 | 说明 |
 |---|---|---|
 | `GET /v1/health` | 无 | 返回 `protocol: 4`、`capabilities.video_capture`、`extension_version`、图库与收件箱计数 |
-| `POST /v1/pair` | 6 位配对码 | 换取 Bearer token 并存入 `chrome.storage.local` |
+| `POST /v1/pair` | 6 位配对码 | 换取 Bearer token（兜底方式；正式版/开发版 token 在插件存储中按 edition 分槽保存） |
+| `POST /v1/pair/request` | 仅扩展 Origin 或 `X-Fullfold-Client: extension` | 方案 A 自动匹配：创建 60 秒有效、单槽位待确认请求（防抖限流、防网页 CSRF） |
+| `GET /v1/pair/request/<id>` | 同上 | 轮询 `pending` / `approved`（含 token）/ `rejected` / `expired` |
 | `GET /v1/status` | Bearer | 返回图库、文件夹与标签列表 |
 | `GET /v1/check?url=` | Bearer | 查询 URL 是否已保存 |
 | `POST /v1/capture` | Bearer | 图片 / 文章 / 离线快照入库（body ≤ 64MB，markdown ≤ 1MB，html ≤ 16MB） |
@@ -57,7 +59,7 @@ npm run test:real-bridge  # 真 fullfold-bridge + 真临时图库联调（需 ca
 npm run mock-bridge -- --code 123456 --library lib-demo
 ```
 
-加载方式：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」选择 `extension/dist` → 在弹窗输入桌面端生成的 6 位配对码即可使用。改动 `extension/` 后请同步提升 `public/manifest.json` 与 `package.json` 版本号（`python3 scripts/extension_version.py` 校验）。
+加载方式：打开 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→「加载已解压的扩展程序」选择 `extension/dist` → 点工具栏图标后在弹窗点「请求连接桌面端」，在桌面端顶部确认条点「允许」（或展开「改用 6 位配对码」兜底）即可使用。改动 `extension/` 后请同步提升 `public/manifest.json` 与 `package.json` 版本号（`python3 scripts/extension_version.py` 校验）。
 
 ## 已知限制与许可
 

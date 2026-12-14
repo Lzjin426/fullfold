@@ -132,6 +132,7 @@ impl AppView {
     pub(crate) fn start_bridge(&mut self, root: &std::path::Path, lib_id: &str) {
         self.bridge = None;
         self.bridge_error = None;
+        self.pair_prompt = None;
         if let Ok(mut st) = self.bridge_status.lock() {
             st.library = Some(lib_id.to_string());
         }
@@ -208,6 +209,14 @@ impl AppView {
                     .send(Job::OpenItemFromBridge { id: id.to_string() })
                     .map_err(|_| "后台任务通道已关闭".to_string())
             });
+        // 方案 A：自动配对请求到达时经后台通道推给主窗口顶部确认条。
+        let (pair_jobs, _pair_pending) = self.bg.forwarder();
+        let pair_sink: std::sync::Arc<dyn fullfold_bridge::PairRequestSink> =
+            std::sync::Arc::new(move |request: &fullfold_bridge::PairRequestInfo| {
+                let _ = pair_jobs.send(Job::BridgePairRequest {
+                    request: request.clone(),
+                });
+            });
         let mut config = fullfold_bridge::BridgeConfig::new(pair_code, capture_tx, provider)
             .with_token_path(fullfold_bridge::token_path_for(root))
             .with_port_range(port_start, port_end)
@@ -216,7 +225,8 @@ impl AppView {
                 crate::extension_version::bundled_version().map(str::to_string),
             )
             .with_video_sink(video_sink)
-            .with_open_item(open_item);
+            .with_open_item(open_item)
+            .with_pair_request_sink(pair_sink);
         // 插件版本按浏览器持久化在配置目录（正式版 `fullfold`，开发版 `fullfold-dev`），
         // 不写用户图库；下次启动的旧插件提醒据此判定。
         if let Some(path) = crate::extension_version::reports_path() {

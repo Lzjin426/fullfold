@@ -10,6 +10,7 @@ mod extension_reports;
 
 #[cfg(not(target_family = "wasm"))]
 mod http;
+mod pair_request;
 mod pairing;
 #[cfg(not(target_family = "wasm"))]
 mod token;
@@ -38,6 +39,9 @@ use std::time::Duration;
 pub use extension_reports::{
     load_extension_reports, reports_path, ExtensionBrowserReport, ExtensionInfo,
 };
+pub use pair_request::{
+    PairRequestInfo, PairRequestSink, DEFAULT_PAIR_REQUEST_TTL, PAIR_REQUEST_COOLDOWN,
+};
 pub use pairing::PairCodeState;
 #[cfg(not(target_family = "wasm"))]
 pub use video::{
@@ -46,9 +50,10 @@ pub use video::{
 pub use fullfold_core::{CapturePayload, CaptureReport};
 
 use std::path::{Path, PathBuf};
+use pair_request::PairRequestState;
 use pairing::PairState;
 #[cfg(not(target_family = "wasm"))]
-use token::TokenStore;
+use token::{generate_token, TokenStore};
 
 /// 桥协议版本：4 起提供视频捕获（`/v1/capture/video`）与一次性登录态会话
 /// （`/v1/video/session-cookies`）；旧扩展按 `protocol >= 1` 继续兼容存图与文章。
@@ -176,6 +181,12 @@ pub struct BridgeConfig {
     pub video_sink: Option<Arc<dyn VideoCaptureSink>>,
     /// 「在 Fullfold 中打开」处理器；`None` 时该端点返回 503。
     pub open_item: Option<Arc<dyn OpenItemHandler>>,
+    /// 自动配对请求有效期（默认 60 秒）。
+    pub pair_request_ttl: Duration,
+    /// 自动配对请求防抖间隔（默认 1.5 秒）。
+    pub pair_request_cooldown: Duration,
+    /// 新自动配对请求创建时的桌面端通知回调。
+    pub pair_request_sink: Option<Arc<dyn PairRequestSink>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -199,6 +210,9 @@ impl BridgeConfig {
             bind_addr: None,
             video_sink: None,
             open_item: None,
+            pair_request_ttl: DEFAULT_PAIR_REQUEST_TTL,
+            pair_request_cooldown: PAIR_REQUEST_COOLDOWN,
+            pair_request_sink: None,
         }
     }
 
@@ -258,6 +272,24 @@ impl BridgeConfig {
         self.open_item = Some(handler);
         self
     }
+
+    /// 覆盖自动配对请求有效期（测试用；生产为 60 秒）。
+    pub fn with_pair_request_ttl(mut self, ttl: Duration) -> Self {
+        self.pair_request_ttl = ttl;
+        self
+    }
+
+    /// 覆盖自动配对请求防抖间隔（测试用）。
+    pub fn with_pair_request_cooldown(mut self, cooldown: Duration) -> Self {
+        self.pair_request_cooldown = cooldown;
+        self
+    }
+
+    /// 注入新自动配对请求回调（桌面端顶部确认条）。
+    pub fn with_pair_request_sink(mut self, sink: Arc<dyn PairRequestSink>) -> Self {
+        self.pair_request_sink = Some(sink);
+        self
+    }
 }
 
 /// 网页演示的桥句柄空桩：浏览器里没有本地桥，应用从不构造它。
@@ -300,6 +332,21 @@ impl BridgeHandle {
     pub fn revoke_all_tokens(&self) -> Result<(), String> {
         Ok(())
     }
+
+    /// 网页演示没有自动配对请求。
+    pub fn pending_pair_request(&self) -> Option<PairRequestInfo> {
+        None
+    }
+
+    /// 网页演示没有自动配对请求。
+    pub fn approve_pair_request(&self, _request_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// 网页演示没有自动配对请求。
+    pub fn reject_pair_request(&self, _request_id: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// 桥启动后的控制句柄。drop 时停止 accept 线程。
@@ -311,6 +358,7 @@ pub struct BridgeHandle {
     status: Arc<dyn StatusProvider>,
     extension: Arc<Mutex<extension_reports::ExtensionRegistry>>,
     video_session: Arc<video::VideoSessionSlot>,
+    pair_requests: Arc<Mutex<PairRequestState>>,
     tokens: Arc<TokenStore>,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -385,6 +433,49 @@ impl BridgeHandle {
         self.tokens.revoke_all().map_err(|error| error.to_string())
     }
 
+    /// 当前待确认的自动配对请求；没有或已过期返回 `None`。
+    pub fn pending_pair_request(&self) -> Option<PairRequestInfo> {
+        self.pair_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pending_info()
+    }
+
+    /// 允许一条待确认请求：签发并持久化正式 token，同时记录浏览器版本。
+    pub fn approve_pair_request(&self, request_id: &str) -> Result<(), String> {
+        let mut requests = self
+            .pair_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 先校验再签发 token：无效/已过期/已处理的请求不能留下孤儿 token。
+        requests
+            .check_pending(request_id)
+            .map_err(|error| error.to_string())?;
+        let token = generate_token();
+        self.tokens
+            .add(&token)
+            .map_err(|error| error.to_string())?;
+        let (browser, version) = requests
+            .approve(request_id, token)
+            .map_err(|error| error.to_string())?;
+        drop(requests);
+        let mut registry = self
+            .extension
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        registry.record(&browser, version.as_deref(), std::time::SystemTime::now());
+        Ok(())
+    }
+
+    /// 拒绝一条待确认请求（不签发 token）。
+    pub fn reject_pair_request(&self, request_id: &str) -> Result<(), String> {
+        self.pair_requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reject(request_id)
+            .map_err(|error| error.to_string())
+    }
+
     /// 停止 accept 循环；可重复调用。
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -418,6 +509,12 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         config.extension_reports_path.clone(),
     )));
     let video_session = Arc::new(video::VideoSessionSlot::default());
+    let pair_requests = Arc::new(Mutex::new(PairRequestState::new(
+        config.pair_request_ttl,
+        config.pair_request_cooldown,
+    )));
+    let pair_request_ttl = config.pair_request_ttl;
+    let pair_request_sink = config.pair_request_sink.clone();
     let video_sink: Arc<dyn VideoCaptureSink> = config
         .video_sink
         .clone()
@@ -433,6 +530,9 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         video_sink,
         video_session: video_session.clone(),
         open_item: config.open_item.clone(),
+        pair_requests: pair_requests.clone(),
+        pair_request_ttl,
+        pair_request_sink,
     };
     let stop_thread = stop.clone();
     let join = thread::Builder::new()
@@ -446,6 +546,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         status: config.status,
         extension,
         video_session,
+        pair_requests,
         tokens: token_store,
         stop,
         join: Some(join),

@@ -321,6 +321,7 @@ impl AppView {
             undo_stack: Vec::new(),
             hover_intent: hover_intent::HoverIntent::new(),
             notices: ui::notifications::NoticeCenter::new(),
+            pair_prompt: None,
             interaction: state::interaction::InteractionState {
             tag_picker_open: false,
             folder_picker_open: false,

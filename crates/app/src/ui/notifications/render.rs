@@ -25,6 +25,136 @@ impl AppView {
             Some((_, true)) => {}
         }
 
+        // 方案 A：插件自动连接请求的顶部温和确认条（不抢焦点、不锁死界面）。
+        if let Some(prompt) = self.pair_prompt.clone() {
+            let banner_w = 440.0_f32.min((vw - 32.0).max(260.0));
+            let left = ((vw - banner_w) * 0.5).max(8.0);
+            let reject_hover = self.hover_value("pair-request:reject");
+            let accept_hover = self.hover_value("pair-request:accept");
+            let reject_id = prompt.request_id.clone();
+            let accept_id = prompt.request_id.clone();
+            let banner = v_flex()
+                .id("pair-request-banner")
+                .absolute()
+                .top(px(TOAST_TOP))
+                .left(px(left))
+                .w(px(banner_w))
+                .p(px(12.))
+                .gap(px(8.))
+                .rounded(px(RADIUS_NOTIFICATION))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.border)
+                .shadow(popup_shadow(p.is_dark))
+                .occlude()
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            div()
+                                .w(px(24.))
+                                .h(px(24.))
+                                .rounded(px(RADIUS_CONTROL))
+                                .bg(p.accent_soft)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon_el(IconName::Info, 14., p.accent)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .text_ellipsis()
+                                .child(prompt.title.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .pl(px(32.))
+                        .text_size(px(12.))
+                        .line_height(relative(1.4))
+                        .text_color(p.text_secondary)
+                        .child(prompt.body.clone()),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(
+                            text_button(
+                                &p,
+                                "pair-request:reject",
+                                TextButtonKind::Secondary,
+                                reject_hover,
+                            )
+                            .h(px(26.))
+                            .px(px(10.))
+                            .cursor_pointer()
+                            .child("拒绝")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "pair-request:reject",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if let Some(handle) = &this.bridge {
+                                    let _ = handle.reject_pair_request(&reject_id);
+                                }
+                                this.pair_prompt = None;
+                                this.show_notice("已拒绝插件连接请求".into());
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            text_button(
+                                &p,
+                                "pair-request:accept",
+                                TextButtonKind::Primary,
+                                accept_hover,
+                            )
+                            .h(px(26.))
+                            .px(px(12.))
+                            .cursor_pointer()
+                            .child("允许")
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target(
+                                    "pair-request:accept",
+                                    if *h { 1. } else { 0. },
+                                );
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                let result = match &this.bridge {
+                                    Some(handle) => handle.approve_pair_request(&accept_id),
+                                    None => Err("本地桥未启动".to_string()),
+                                };
+                                this.pair_prompt = None;
+                                match result {
+                                    Ok(()) => {
+                                        this.pair_connected = true;
+                                        this.pair_conn_at = None;
+                                        this.show_notice(
+                                            "已允许插件连接，之后会自动记住本浏览器".into(),
+                                        );
+                                    }
+                                    Err(error) => {
+                                        this.show_notice(format!("允许插件连接失败：{error}"));
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                        ),
+                );
+            out.push(banner.into_any_element());
+        }
+
         if let Some(toast) = self.notices.toast.clone() {
             let alpha = toast.alpha(now);
             if alpha > 0.001 {

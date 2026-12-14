@@ -413,6 +413,32 @@ impl AppView {
                 self.video.proxy_result = Some(result);
                 cx.notify();
             }
+            Msg::BridgePairRequest { request } => {
+                let app_name = crate::edition::current().app_name();
+                let prompt =
+                    ui::notifications::pair_prompt_from_info(&request, app_name);
+                let request_id = prompt.request_id.clone();
+                let wait = request.expires_in + Duration::from_millis(200);
+                self.pair_prompt = Some(prompt);
+                #[cfg(not(target_family = "wasm"))]
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this
+                            .pair_prompt
+                            .as_ref()
+                            .is_some_and(|prompt| prompt.request_id == request_id)
+                        {
+                            this.pair_prompt = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+                #[cfg(target_family = "wasm")]
+                let _ = (request_id, wait);
+                cx.notify();
+            }
             Msg::BridgeOpenItem { id } => {
                 if let Some(ix) = self.collection.items.iter().position(|item| item.id == id) {
                     self.collection.selection = vec![id.clone()];

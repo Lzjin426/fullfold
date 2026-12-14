@@ -210,6 +210,8 @@ pub(crate) struct AppView {
     pub hover_intent: hover_intent::HoverIntent,
     /// 桌面端两级提示：顶部 Toast + 右上角持久通知卡。
     pub notices: ui::notifications::NoticeCenter,
+    /// 方案 A：插件请求自动连接时的顶部温和确认条（不抢焦点）。
+    pub pair_prompt: Option<ui::notifications::PairPrompt>,
     /// 编辑、导入与临时交互状态。
     pub interaction: state::interaction::InteractionState,
 
@@ -355,6 +357,7 @@ impl AppView {
                 Msg::VideoEngineImported { .. } |
                 Msg::ProxyTestResult { .. } |
                 Msg::BridgeOpenItem { .. } |
+                Msg::BridgePairRequest { .. } |
                 Msg::Items(..) |
                 Msg::Patched { .. } |
                 Msg::OpDone { .. } |

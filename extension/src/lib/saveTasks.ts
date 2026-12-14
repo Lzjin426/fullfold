@@ -32,6 +32,7 @@ import {
 import { extractArticleFromTab } from './tabExtract';
 import type { CapturePayload, CaptureReport, VideoPlatform } from './types';
 import { VIDEO_SESSION_PLATFORMS } from './types';
+import { editionOf } from './edition';
 import {
   buildPrioritizedCookieHeader,
   buildStructuredCookies,
@@ -167,21 +168,28 @@ async function deliverCapture(
   }
   if (hooks.isCancelled()) return { outcome: 'cancelled' };
 
-  const token = await loadToken();
-  if (!token) {
-    const notice = unpairedNotice();
-    await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
-    return { outcome: 'failed', error: notice.sub };
-  }
-
   const probe = await probeBridge();
   if (!probe.ok) {
+    const anyToken = await loadToken();
+    if (!anyToken) {
+      const notice = unpairedNotice();
+      await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+      return { outcome: 'failed', error: notice.sub };
+    }
     const count = await enqueueOffline(payload, task.label);
     await hooks.afterQueue();
     const notice = offlineQueuedNotice(count);
     if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
     await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
     return { outcome: 'queued', queuedCount: count };
+  }
+
+  const edition = editionOf(probe.health);
+  const token = await loadToken(edition);
+  if (!token) {
+    const notice = unpairedNotice();
+    await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+    return { outcome: 'failed', error: notice.sub };
   }
 
   if (hooks.isCancelled()) return { outcome: 'cancelled' };
@@ -197,7 +205,7 @@ async function deliverCapture(
       return { outcome: 'queued', queuedCount: count };
     }
     if (result.code === 'unauthorized') {
-      await clearToken();
+      await clearToken(edition);
       const notice = unpairedNotice();
       await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
       return { outcome: 'failed', error: notice.sub };
@@ -485,14 +493,14 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
     return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: reason });
   }
 
-  const token = await loadToken();
-  if (!token) {
-    const notice = unpairedNotice();
-    await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
-    return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: notice.sub ?? '' });
-  }
   const probe = await probeBridge();
   if (!probe.ok) {
+    const anyToken = await loadToken();
+    if (!anyToken) {
+      const notice = unpairedNotice();
+      await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+      return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: notice.sub ?? '' });
+    }
     const count = await enqueueOffline(payload, task.label, 'video');
     await hooks.afterQueue();
     const notice = offlineQueuedNotice(count);
@@ -503,6 +511,14 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
       title: '已先暂存到离线队列',
       detail: `共 ${count} 条待同步，桌面端恢复后会自动登记视频。`,
     });
+  }
+
+  const edition = editionOf(probe.health);
+  const token = await loadToken(edition);
+  if (!token) {
+    const notice = unpairedNotice();
+    await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
+    return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: notice.sub ?? '' });
   }
 
   progress(hooks, task, '正在发送到 Fullfold…', '视频会出现在剪藏栏，可随时下载或播放。', 0.9);
@@ -521,7 +537,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
       });
     }
     if (result.code === 'unauthorized') {
-      await clearToken();
+      await clearToken(edition);
       const notice = unpairedNotice();
       await hooks.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, task.tabId);
       return finish(hooks, task, { outcome: 'failed', title: '保存视频失败', detail: notice.sub ?? '' });

@@ -9,6 +9,7 @@ const popupPath = ['popup.html', 'extension/popup.html']
   .find((p) => existsSync(p));
 if (!popupPath) throw new Error('找不到 popup.html，请在 extension/ 目录运行测试');
 const popupHtml = readFileSync(popupPath, 'utf8');
+const popupCss = readFileSync(resolve(popupPath, '../src/popup/popup.css'), 'utf8');
 
 function popupBody(): string {
   const match = popupHtml.match(/<body>([\s\S]*?)<\/body>/);
@@ -26,6 +27,8 @@ function pageImages(count: number) {
   }));
 }
 
+type PairPollResult = 'pending' | 'approved' | 'rejected' | 'expired';
+
 interface Control {
   images: ReturnType<typeof pageImages>;
   siteImages?: ReturnType<typeof pageImages>;
@@ -40,24 +43,31 @@ interface Control {
   healthEdition?: string;
   /** /v1/health 返回的 extension_version；不设置表示老桌面端（没有该字段）。 */
   healthExtensionVersion?: string;
-  /** 插件清单版本；默认 0.2.1。 */
+  /** 插件清单版本；默认 0.2.7。 */
   manifestVersion?: string;
-  /** /v1/pair 返回的状态码；401 模拟配对码错误。 */
+  /** /v1/pair（6 位码）返回的状态码；401 模拟配对码错误。 */
   pairStatus?: number;
   /** 是否预置已配对令牌，默认 true。 */
   hasToken?: boolean;
+  /** 额外写入 storage 的键值（如双版本独立 token 测试）。 */
+  storageSeed?: Record<string, unknown>;
+  /** 自动配对创建请求的 HTTP 状态（404 模拟旧桌面端）。 */
+  pairCreateStatus?: number;
+  pairCreateError?: string;
+  /** 自动配对轮询状态队列；每轮消费一个，最后一个保持不变。 */
+  pairPoll?: PairPollResult[];
+  pairToken?: string;
+  pairRequestBodies?: Array<Record<string, unknown>>;
+  pairRequestHeaders?: Array<Record<string, string>>;
+  pairPolls?: number;
   /** 图片抓取（缩略图/本地化）返回的状态码；403 模拟防盗链拦截。 */
   imageStatus?: number;
   pageUrl?: string;
   siteProbe?: Record<string, unknown> | null;
   xTweetBody?: unknown;
-  /** 按推文 ID 返回不同的 syndication 响应 */
   xTweetBodies?: Record<string, unknown>;
-  /** 覆盖文章提取结果里的 inlineImages（用于验证超限提示）。 */
   articleInlineImages?: string[];
-  /** collectPageVideo 的返回（视频页自动切换用）。 */
   videoInfo?: Record<string, unknown> | null;
-  /** 最近一次 /v1/capture* 请求体（断言标签/文件夹/平台）。 */
   captureBodies?: Array<Record<string, unknown>>;
   sessionBodies?: Array<Record<string, unknown>>;
   disableAutoSession?: boolean;
@@ -93,11 +103,20 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+function tokenKeyForTest(edition: string | undefined): string {
+  if (edition === 'release') return 'Fullfold.bridgeToken.release';
+  if (edition === 'dev') return 'Fullfold.bridgeToken.dev';
+  return 'Fullfold.bridgeToken';
+}
+
 function installChrome(control: Control): void {
   const messageListeners: Array<(msg: unknown) => void> = [];
-  const store: Record<string, unknown> =
-    control.hasToken === false ? {} : { 'Fullfold.bridgeToken': 'token-1' };
+  const store: Record<string, unknown> = {};
+  if (control.hasToken !== false) {
+    store[tokenKeyForTest(control.healthEdition)] = 'token-1';
+  }
   if (control.disableAutoSession) store['Fullfold.videoAutoSession'] = false;
+  if (control.storageSeed) Object.assign(store, control.storageSeed);
   const profile = {
     cookies: { getAll: async () => [{ name: 'session', value: 'example' }] },
     tabs: {
@@ -112,12 +131,19 @@ function installChrome(control: Control): void {
     },
     storage: {
       local: {
-        get: async (key: string) => ({ [key]: store[key] }),
+        get: async (key: string | string[]) => {
+          if (Array.isArray(key)) {
+            const out: Record<string, unknown> = {};
+            for (const k of key) if (k in store) out[k] = store[k];
+            return out;
+          }
+          return { [key]: store[key] };
+        },
         set: async (items: Record<string, unknown>) => {
           Object.assign(store, items);
         },
-        remove: async (key: string) => {
-          delete store[key];
+        remove: async (key: string | string[]) => {
+          for (const k of Array.isArray(key) ? key : [key]) delete store[k];
         },
       },
     },
@@ -129,7 +155,6 @@ function installChrome(control: Control): void {
         },
       },
       sendMessage: async (msg: { type?: string; task?: unknown }) => {
-        // 模拟后台：save-task 真正跑 runner，进度/结果通过 onMessage 回传弹窗。
         if (msg.type === 'save-task' && msg.task) {
           const { runSaveTask } = await import('../src/lib/saveTasks');
           void runSaveTask(msg.task as never, {
@@ -146,7 +171,7 @@ function installChrome(control: Control): void {
         if (msg.type === 'open-item') return { ok: true };
         return { synced: 0, remaining: 0 };
       },
-      getManifest: () => ({ version: control.manifestVersion ?? '0.2.1' }),
+      getManifest: () => ({ version: control.manifestVersion ?? '0.2.7' }),
     },
     scripting: {
       executeScript: async (opts: {
@@ -180,7 +205,6 @@ function installChrome(control: Control): void {
         }
         if (source.includes('readMainWorldState')) return [{ result: null }];
         if (source.includes('extractCurrentPage')) {
-          // 新链路：视频由正文提取原位产出（不再盲跑 collectPageVideo）。
           const videos = control.videoInfo?.hasVideo
             ? [
                 {
@@ -231,13 +255,14 @@ function installChrome(control: Control): void {
 
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    const method = (init?.method ?? 'GET').toUpperCase();
     if (url.includes('/v1/health')) {
       control.healthCalls += 1;
       if (control.healthDelay > 0) await sleep(control.healthDelay);
       if (control.healthOffline) throw new TypeError('Failed to fetch');
       return json({
         app: 'fullfold',
-        protocol: 3,
+        protocol: 4,
         library: '灵感剪藏库',
         inbox: 2,
         ...(control.healthEdition ? { edition: control.healthEdition } : {}),
@@ -245,6 +270,29 @@ function installChrome(control: Control): void {
           ? { extension_version: control.healthExtensionVersion }
           : {}),
       });
+    }
+    if (url.includes('/v1/pair/request')) {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const pollMatch = /\/v1\/pair\/request\/([^/?#]+)/.exec(url);
+      if (method === 'GET' && pollMatch) {
+        control.pairPolls = (control.pairPolls ?? 0) + 1;
+        const queue = control.pairPoll ?? ['pending'];
+        const status = queue.length > 1 ? queue.shift()! : queue[0]!;
+        if (status === 'approved') {
+          return json({ status: 'approved', token: control.pairToken ?? 'token-auto' });
+        }
+        return json({ status });
+      }
+      if (method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        control.pairRequestBodies?.push(body as Record<string, unknown>);
+        control.pairRequestHeaders?.push(headers);
+        if (control.pairCreateStatus && control.pairCreateStatus >= 400) {
+          return json({ error: control.pairCreateError ?? 'bad_request' }, control.pairCreateStatus);
+        }
+        return json({ request_id: body.request_id, status: 'pending', expires_in: 60 }, 202);
+      }
+      return json({ error: 'not_found' }, 404);
     }
     if (url.includes('/v1/pair')) {
       if (control.pairStatus && control.pairStatus >= 400) {
@@ -268,18 +316,18 @@ function installChrome(control: Control): void {
     }
     if (url.includes('/v1/check')) return json({ saved: false, id: null });
     if (url.includes('/v1/video/session-cookies')) {
-      control.sessionBodies?.push(JSON.parse(String((init as RequestInit | undefined)?.body ?? '{}')));
+      control.sessionBodies?.push(JSON.parse(String(init?.body ?? '{}')));
       return json({ ok: true });
     }
     if (url.includes('/v1/capture/video')) {
       control.captureCalls += 1;
-      const body = JSON.parse(String((init as RequestInit | undefined)?.body ?? '{}'));
+      const body = JSON.parse(String(init?.body ?? '{}'));
       control.captureBodies?.push(body as Record<string, unknown>);
       return json({ job_id: 'vjob-1', need_session: null });
     }
     if (url.includes('/v1/capture')) {
       control.captureCalls += 1;
-      const body = JSON.parse(String((init as RequestInit | undefined)?.body ?? '{}'));
+      const body = JSON.parse(String(init?.body ?? '{}'));
       control.captureBodies?.push(body as Record<string, unknown>);
       if (control.captureStatus === 413) return json({ error: 'payload too large' }, 413);
       return json({ accepted: 1, duplicates: 0, failed: [], items: [] });
@@ -287,7 +335,6 @@ function installChrome(control: Control): void {
     if (control.imageStatus && control.imageStatus >= 400) {
       return new Response('forbidden', { status: control.imageStatus });
     }
-    // 配图抓取：返回一个极小的 PNG
     return new Response(new Uint8Array([137, 80, 78, 71]), {
       status: 200,
       headers: { 'content-type': 'image/png' },
@@ -313,14 +360,14 @@ function newControl(overrides: Partial<Control> = {}): Control {
   };
 }
 
-async function loadPopup(control: Control, expectedBadge = '已连接'): Promise<void> {
+async function loadPopup(control: Control, expectedConn = 'ready'): Promise<void> {
   document.body.innerHTML = popupBody();
   document.body.className = '';
   installChrome(control);
   vi.resetModules();
   await import('../src/popup/main');
   await vi.waitFor(
-    () => expect(document.getElementById('bridge-badge-text')?.textContent).toBe(expectedBadge),
+    () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe(expectedConn),
     { timeout: 5000 },
   );
 }
@@ -337,6 +384,15 @@ function click(id: string): void {
   el.click();
 }
 
+function pressEnter(init: KeyboardEventInit = {}): void {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...init }));
+}
+
+async function readStorage(key: string): Promise<unknown> {
+  const data = (await chrome.storage.local.get(key)) as Record<string, unknown>;
+  return data[key];
+}
+
 beforeEach(() => {
   document.body.innerHTML = '';
 });
@@ -346,6 +402,84 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.resetModules();
   document.body.innerHTML = '';
+});
+
+describe('弹窗 v2：克制高效结构与固定底栏', () => {
+  it('没有冗余品牌顶栏，顶栏只有双栏下划线与 6px 连接点，主按钮永远在 footer 里', async () => {
+    const control = newControl();
+    await loadPopup(control);
+    expect(popupHtml).not.toContain('ext-brand');
+    expect(popupHtml).not.toContain('bridge-badge-text">检测中');
+    expect(document.querySelector('.ext-header')).toBeNull();
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    // 已连接：绿色小点、不写字，悬停 title 看详情与版本。
+    const dot = document.getElementById('bridge-badge');
+    expect(dot?.classList.contains('ok')).toBe(true);
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('');
+    const title = document.getElementById('recheck-btn')?.getAttribute('title') ?? '';
+    expect(title).toContain('已连接');
+    expect(title).toContain('插件 v0.2.7');
+    // 底部主按钮固定在 footer 中、默认展示「剪藏网页 ↵ · Alt+Shift+S」。
+    const footer = document.querySelector('footer.foot');
+    expect(footer?.contains(document.getElementById('save-article-btn'))).toBe(true);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏网页');
+    expect(document.getElementById('cta-kbd')?.textContent).toContain('Alt+Shift+S');
+    expect(popupCss).toMatch(/\.foot\s*\{[^}]*flex:\s*0 0 auto/s);
+    // 切到图片页：主按钮仍在同一底栏，只是切换为「保存 N 张图片」。
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(6), {
+      timeout: 4000,
+    });
+    expect(document.getElementById('save-article-btn')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('save-images-btn')?.classList.contains('hidden')).toBe(false);
+    expect(buttonByText('保存 6 张图片')).toBeDefined();
+  });
+
+  it('常用标签一键点选会同步到标签框，再次点击取消，手动输入也同步高亮', async () => {
+    const control = newControl({ healthEdition: 'release' });
+    await loadPopup(control);
+    const input = document.getElementById('tags-input') as HTMLInputElement;
+    const chip = document.querySelector<HTMLButtonElement>('.chip[data-tag="设计系统"]');
+    expect(chip).not.toBeNull();
+    chip!.click();
+    expect(input.value).toBe('设计系统');
+    expect(chip!.classList.contains('on')).toBe(true);
+    chip!.click();
+    expect(input.value).toBe('');
+    expect(chip!.classList.contains('on')).toBe(false);
+    input.value = '设计系统 稍后读';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(chip!.classList.contains('on')).toBe(true);
+  });
+
+  it('已连接时按 Enter 直接触发剪藏；输入法组合态不触发', async () => {
+    const control = newControl();
+    await loadPopup(control);
+    pressEnter({ isComposing: true });
+    await sleep(20);
+    expect(control.captureCalls).toBe(0);
+    pressEnter();
+    await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
+  });
+
+  it('页面图片测试期望：三列图格勾选 + 顶部总结', async () => {
+    const control = newControl({ images: pageImages(2) });
+    await loadPopup(control);
+    click('tab-images');
+    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), {
+      timeout: 4000,
+    });
+    expect(document.getElementById('image-summary')?.textContent).toBe('已选 2 / 2');
+    expect(popupCss).toMatch(/\.img-grid\s*\{[^}]*repeat\(3,\s*1fr\)/s);
+    expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
+    click('toggle-all');
+    expect(document.querySelectorAll('.img-card.selected')).toHaveLength(0);
+    expect(document.getElementById('toggle-all')?.textContent).toBe('全选');
+    expect(buttonByText('请选择图片')).toBeDefined();
+    click('toggle-all');
+    expect(document.querySelectorAll('.img-card.selected')).toHaveLength(2);
+    expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
+  });
 });
 
 describe('弹窗：页面图片扫描', () => {
@@ -457,10 +591,9 @@ describe('弹窗：保存结果语义', () => {
       timeout: 5000,
     });
 
-    // 第 51 张让 selected 超过单次上限 50
     const cards = document.querySelectorAll<HTMLButtonElement>('.img-card');
     cards[50]!.click();
-    expect(buttonByText('保存所选图片（51）')).toBeDefined();
+    expect(buttonByText('保存 51 张图片')).toBeDefined();
 
     control.healthOffline = true;
     click('save-images-btn');
@@ -518,7 +651,7 @@ describe('弹窗：保存结果语义', () => {
 });
 
 describe('弹窗：重新检测竞态', () => {
-  it('检测期间刷新按钮保持禁用，重复点击不会并发探测', async () => {
+  it('检测期间状态点保持禁用，重复点击不会并发探测', async () => {
     const control = newControl({ healthDelay: 120 });
     await loadPopup(control);
 
@@ -531,46 +664,47 @@ describe('弹窗：重新检测竞态', () => {
     expect(recheck.disabled).toBe(true);
 
     await vi.waitFor(() => expect(recheck.disabled).toBe(false), { timeout: 4000 });
-    // 一轮探测 = 并行探活全部候选 + 选中端口的二次确认；若重复点击真的并发探测，
-    // 这里会是两轮（2 倍），因此断言恰好一轮仍能抓住竞态回归。
     expect(control.healthCalls).toBe(BRIDGE_PORTS.length + 1);
-    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接');
+    expect(recheck.dataset.conn).toBe('ready');
   });
 });
 
-
 describe('弹窗：显示连到的桌面端版本', () => {
-  it('开发版桌面端在底栏显示「Fullfold Dev（开发版）」', async () => {
+  it('开发版桌面端悬停详情显示「Fullfold Dev（开发版）」', async () => {
     const control = newControl({ healthEdition: 'dev' });
     await loadPopup(control);
-    expect(document.getElementById('footer-lib')?.textContent).toContain('Fullfold Dev（开发版）');
+    expect(document.getElementById('recheck-btn')?.getAttribute('title')).toContain('Fullfold Dev（开发版）');
   });
 
-  it('正式版桌面端在底栏显示「Fullfold（正式版）」', async () => {
+  it('正式版桌面端悬停详情显示「Fullfold（正式版）」', async () => {
     const control = newControl({ healthEdition: 'release' });
     await loadPopup(control);
-    expect(document.getElementById('footer-lib')?.textContent).toContain('Fullfold（正式版）');
+    expect(document.getElementById('recheck-btn')?.getAttribute('title')).toContain('Fullfold（正式版）');
   });
 
   it('老桌面端没有 edition 字段时只显示 Fullfold', async () => {
     const control = newControl();
     await loadPopup(control);
-    const text = document.getElementById('footer-lib')?.textContent ?? '';
-    expect(text).toContain('Fullfold');
-    expect(text).not.toContain('正式版');
-    expect(text).not.toContain('开发版');
+    const title = document.getElementById('recheck-btn')?.getAttribute('title') ?? '';
+    expect(title).toContain('Fullfold');
+    expect(title).not.toContain('正式版');
+    expect(title).not.toContain('开发版');
   });
 
-  it('未配对时先告诉用户已找到哪个版本', async () => {
+  it('未配对时自动匹配视图告诉用户已找到哪个版本', async () => {
     const control = newControl({ healthEdition: 'release', hasToken: false });
-    await loadPopup(control, '未配对');
-    expect(document.getElementById('footer-lib')?.textContent).toContain('已找到 Fullfold（正式版）');
-    expect(document.querySelector('.alert-card.info')?.textContent).toContain('已找到 Fullfold（正式版）');
+    await loadPopup(control, 'unpaired');
+    expect(document.getElementById('pair-title')?.textContent).toBe('检测到运行中的 Fullfold（正式版）');
+    expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('main-content')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('请求连接桌面端');
   });
 
   it('连到正式版时配对码错误会提示「先退出正式版再试」', async () => {
     const control = newControl({ healthEdition: 'release', pairStatus: 401, hasToken: false });
-    await loadPopup(control, '未配对');
+    await loadPopup(control, 'unpaired');
+    click('pair-link');
+    expect(document.getElementById('pair-code-wrap')?.classList.contains('show')).toBe(true);
     const input = document.getElementById('pair-code') as HTMLInputElement;
     input.value = '123456';
     click('pair-btn');
@@ -584,7 +718,8 @@ describe('弹窗：显示连到的桌面端版本', () => {
 
   it('连到开发版时配对码错误会提示在开发版设置里重新生成', async () => {
     const control = newControl({ healthEdition: 'dev', pairStatus: 401, hasToken: false });
-    await loadPopup(control, '未配对');
+    await loadPopup(control, 'unpaired');
+    click('pair-link');
     const input = document.getElementById('pair-code') as HTMLInputElement;
     input.value = '123456';
     click('pair-btn');
@@ -595,8 +730,141 @@ describe('弹窗：显示连到的桌面端版本', () => {
   });
 });
 
+describe('弹窗：方案 A 自动匹配', () => {
+  it('请求连接桌面端 → 轮询到允许 → 保存 dev 独立 token 并自动切回剪藏主界面', async () => {
+    const control = newControl({
+      healthEdition: 'dev',
+      hasToken: false,
+      pairPoll: ['pending', 'approved'],
+      pairToken: 'dev-token-from-auto',
+      pairRequestBodies: [],
+      pairRequestHeaders: [],
+    });
+    await loadPopup(control, 'unpaired');
+    expect(document.getElementById('pair-title')?.textContent).toBe('检测到运行中的 Fullfold Dev（开发版）');
+    click('save-article-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
+      { timeout: 5000 },
+    );
+    expect(control.pairRequestBodies).toHaveLength(1);
+    const body = control.pairRequestBodies![0]!;
+    expect(typeof body.request_id).toBe('string');
+    expect(String(body.request_id).length).toBeGreaterThanOrEqual(8);
+    expect(body.browser).toBeTruthy();
+    expect(body.extension_version).toBe('0.2.7');
+    expect(control.pairRequestHeaders![0]?.['X-Fullfold-Client']).toBe('extension');
+    expect(control.pairPolls).toBeGreaterThanOrEqual(1);
+    expect(await readStorage('Fullfold.bridgeToken.dev')).toBe('dev-token-from-auto');
+    expect(await readStorage('Fullfold.bridgeToken.release')).toBeUndefined();
+    expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('main-content')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏网页');
+  });
+
+  it('桌面端拒绝后明确提示并允许重新发送或改用 6 位配对码', async () => {
+    const control = newControl({
+      healthEdition: 'release',
+      hasToken: false,
+      pairPoll: ['rejected'],
+    });
+    await loadPopup(control, 'unpaired');
+    click('save-article-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('pair-title')?.textContent).toBe('桌面端已拒绝连接'),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('pair-status')?.textContent).toContain('拒绝');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('重新发送请求');
+    expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(false);
+    click('pair-link');
+    expect(document.getElementById('pair-code-wrap')?.classList.contains('show')).toBe(true);
+    expect(await readStorage('Fullfold.bridgeToken.release')).toBeUndefined();
+  });
+
+  it('连接请求超时后提示重试或改用 6 位码', async () => {
+    const control = newControl({
+      healthEdition: 'release',
+      hasToken: false,
+      pairPoll: ['expired'],
+    });
+    await loadPopup(control, 'unpaired');
+    click('save-article-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('pair-title')?.textContent).toBe('连接请求已超时'),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('save-article-label')?.textContent).toBe('重新发送请求');
+  });
+
+  it('旧桌面端返回 404 时自动展开 6 位配对码兜底', async () => {
+    const control = newControl({
+      healthEdition: 'release',
+      hasToken: false,
+      pairCreateStatus: 404,
+      pairCreateError: 'not_found',
+    });
+    await loadPopup(control, 'unpaired');
+    click('save-article-btn');
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('pair-status')?.textContent ?? '').toContain(
+          '不支持自动连接',
+        ),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('pair-code-wrap')?.classList.contains('show')).toBe(true);
+  });
+
+  it('6 位配对码兜底按当前版本保存到各自独立槽位', async () => {
+    const control = newControl({ healthEdition: 'dev', hasToken: false });
+    await loadPopup(control, 'unpaired');
+    click('pair-link');
+    const input = document.getElementById('pair-code') as HTMLInputElement;
+    input.value = '654321';
+    click('pair-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
+      { timeout: 4000 },
+    );
+    expect(await readStorage('Fullfold.bridgeToken.dev')).toBe('token-new');
+    expect(await readStorage('Fullfold.bridgeToken.release')).toBeUndefined();
+  });
+
+  it('正式版与开发版 token 按 edition 独立存储，互不覆盖、互不串用', async () => {
+    const control = newControl({
+      healthEdition: 'dev',
+      storageSeed: {
+        'Fullfold.bridgeToken.release': 'release-token',
+        'Fullfold.bridgeToken.dev': 'dev-token',
+      },
+    });
+    await loadPopup(control, 'ready');
+    expect(document.getElementById('recheck-btn')?.getAttribute('title')).toContain('Fullfold Dev（开发版）');
+    // 切到正式版重新检测：读取正式版自己的槽位。
+    control.healthEdition = 'release';
+    click('recheck-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.getAttribute('title')).toContain('Fullfold（正式版）'),
+      { timeout: 4000 },
+    );
+    expect(await readStorage('Fullfold.bridgeToken.release')).toBe('release-token');
+    expect(await readStorage('Fullfold.bridgeToken.dev')).toBe('dev-token');
+
+    // 只有正式版 token 时连开发版：绝不借用正式版 token，而是回到自动匹配。
+    document.body.innerHTML = '';
+    const onlyRelease = newControl({
+      healthEdition: 'dev',
+      hasToken: false,
+      storageSeed: { 'Fullfold.bridgeToken.release': 'release-token' },
+    });
+    await loadPopup(onlyRelease, 'unpaired');
+    expect(document.getElementById('pair-title')?.textContent).toContain('Fullfold Dev（开发版）');
+  });
+});
+
 describe('弹窗：三站点主动适配', () => {
-  it('Unsplash 照片页自动切「页面图片」并显示识别条', async () => {
+  it('Unsplash 照片页自动切「页面图片」并显示识别徽章', async () => {
     const control = newControl({
       pageUrl: 'https://unsplash.com/photos/abc',
       images: pageImages(1),
@@ -612,13 +880,13 @@ describe('弹窗：三站点主动适配', () => {
     });
     await loadPopup(control);
     await vi.waitFor(() => expect(document.getElementById('tab-images')?.classList.contains('active')).toBe(true), { timeout: 4000 });
-    expect(document.getElementById('site-panel')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('site-badge')?.classList.contains('hidden')).toBe(false);
     expect(document.getElementById('site-badge')?.textContent).toContain('Unsplash');
     await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(1), { timeout: 4000 });
     expect(control.scanCalls).toBe(1);
   });
 
-  it('X 长串页展示「自动展开长帖」开关并持久化 xAutoExpandThread', async () => {
+  it('X 长串页展示极简单行「自动展开长串」开关并持久化 xAutoExpandThread', async () => {
     const control = newControl({
       pageUrl: 'https://x.com/alice/status/100',
       siteProbe: {
@@ -631,22 +899,23 @@ describe('弹窗：三站点主动适配', () => {
         toggle: {
           prefKey: 'xAutoExpandThread',
           defaultValue: true,
-          label: '自动展开长帖并补全长串',
+          label: '自动展开长串（最多 30 条）',
           hint: '剪藏时顺手轻滚到底（上限 30 条）',
         },
       },
     });
     await loadPopup(control);
     await vi.waitFor(() => expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(false), { timeout: 4000 });
-    expect(document.getElementById('site-toggle-label')?.textContent).toBe('自动展开长帖并补全长串');
-    expect(document.getElementById('site-toggle-hint')?.textContent).toContain('上限 30 条');
+    expect(document.getElementById('site-toggle-label')?.textContent).toBe('自动展开长串（最多 30 条）');
+    expect(document.getElementById('site-toggle-label')?.getAttribute('title')).toContain('上限 30 条');
+    expect(document.getElementById('site-badge')?.textContent).toBe('X 长帖');
     click('site-toggle');
     await vi.waitFor(async () => {
       const stored = (await chrome.storage.local.get('xAutoExpandThread')) as Record<string, unknown>;
       expect(stored.xAutoExpandThread).toBe(false);
     });
     expect(document.getElementById('save-article-label')?.textContent).toBe('保存文章');
-    // 图片页签只看图，不应再显示「自动展开长帖」这类文章专用开关。
+    expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(false);
     click('tab-images');
     await vi.waitFor(
       () => expect(document.getElementById('site-toggle-row')?.classList.contains('hidden')).toBe(true),
@@ -678,13 +947,14 @@ describe('弹窗：三站点主动适配', () => {
 });
 
 describe('弹窗：轻量文章站', () => {
-  it('少数派 / 掘金 / CSDN 识别条与保存按钮各用自己的文案', async () => {
+  it('少数派 / 掘金 / CSDN 识别徽章与保存按钮各用自己的文案', async () => {
     const cases = [
       {
         pageUrl: 'https://sspai.com/post/123456',
         siteId: 'sspai',
         siteLabel: '少数派',
         badge: '已识别：少数派文章',
+        badgeText: '少数派文章',
         label: '保存少数派文章',
       },
       {
@@ -692,6 +962,7 @@ describe('弹窗：轻量文章站', () => {
         siteId: 'juejin',
         siteLabel: '掘金',
         badge: '已识别：掘金文章',
+        badgeText: '掘金文章',
         label: '保存掘金文章',
       },
       {
@@ -699,6 +970,7 @@ describe('弹窗：轻量文章站', () => {
         siteId: 'csdn',
         siteLabel: 'CSDN',
         badge: '已识别：CSDN文章',
+        badgeText: 'CSDN文章',
         label: '保存 CSDN 文章',
       },
     ];
@@ -717,28 +989,28 @@ describe('弹窗：轻量文章站', () => {
       });
       await loadPopup(control);
       await vi.waitFor(
-        () => expect(document.getElementById('site-badge')?.textContent).toBe(item.badge),
+        () => expect(document.getElementById('site-badge')?.textContent).toBe(item.badgeText),
         { timeout: 4000 },
       );
       expect(document.getElementById('save-article-label')?.textContent).toBe(item.label);
-      expect(document.getElementById('site-panel')?.classList.contains('hidden')).toBe(false);
+      expect(document.getElementById('site-badge')?.classList.contains('hidden')).toBe(false);
     }
   });
 });
 
 describe('弹窗：配对入口优先级', () => {
-  it('浏览器内置页未配对时仍优先显示配对输入框，而不是只说页面不支持', async () => {
+  it('浏览器内置页未配对时仍优先显示自动匹配配对入口', async () => {
     const control = newControl({ pageUrl: 'chrome://extensions', hasToken: false });
-    await loadPopup(control, '未配对');
+    await loadPopup(control, 'unpaired');
     expect(document.getElementById('pair-panel')?.classList.contains('hidden')).toBe(false);
     expect(document.getElementById('main-content')?.classList.contains('hidden')).toBe(true);
-    const banner = document.querySelector('.alert-card.info')?.textContent ?? '';
-    expect(banner).toContain('配对');
+    const status = document.getElementById('pair-status')?.textContent ?? '';
+    expect(status).toContain('配对');
   });
 });
 
 describe('弹窗：网页附带视频', () => {
-  it('两栏显示视频提示，保存网页时正文与视频一起发送', async () => {
+  it('紧凑徽章显示视频，保存网页时正文与视频一起发送并默认转交登录态', async () => {
     const control = newControl({
       pageUrl: 'https://x.com/alice/status/12',
       videoInfo: {
@@ -754,6 +1026,7 @@ describe('弹窗：网页附带视频', () => {
     expect(document.querySelectorAll('[role="tab"]')).toHaveLength(2);
     expect(document.getElementById('tab-video')).toBeNull();
     expect(document.getElementById('video-hint')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('video-session-setting')?.classList.contains('hidden')).toBe(false);
     click('save-article-btn');
     await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
     const body = control.captureBodies?.[0] as any;
@@ -779,34 +1052,17 @@ describe('弹窗：网页附带视频', () => {
   });
 });
 
-describe('弹窗：审查回归', () => {
-  it('纯图片页全选可以取消、再全选；关闭态也不失效', async () => {
-    const control = newControl({ images: pageImages(2) });
-    await loadPopup(control);
-    click('tab-images');
-    await vi.waitFor(() => expect(document.querySelectorAll('.img-card')).toHaveLength(2), { timeout: 4000 });
-    expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
-    click('toggle-all');
-    expect(document.querySelectorAll('.img-card.selected')).toHaveLength(0);
-    expect(document.getElementById('toggle-all')?.textContent).toBe('全选');
-    click('toggle-all');
-    expect(document.querySelectorAll('.img-card.selected')).toHaveLength(2);
-    expect(document.getElementById('toggle-all')?.textContent).toBe('全不选');
-  });
-
-});
-
 describe('弹窗：插件新版提示', () => {
   it('桌面端内置版本更新时显示提示，可关闭且本次会话不再出现', async () => {
     const control = newControl({
-      healthExtensionVersion: '0.2.2',
-      manifestVersion: '0.2.1',
+      healthExtensionVersion: '0.2.8',
+      manifestVersion: '0.2.7',
     });
     await loadPopup(control);
     await vi.waitFor(
       () =>
         expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
-          '插件有新版本 v0.2.2',
+          '插件有新版本 v0.2.8',
         ),
       { timeout: 4000 },
     );
@@ -820,27 +1076,23 @@ describe('弹窗：插件新版提示', () => {
         ),
       { timeout: 2000 },
     );
-    // 重新检测也不会再冒出来（本次弹窗会话已关闭）。
     click('recheck-btn');
     await vi.waitFor(
-      () => expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接'),
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
       { timeout: 4000 },
     );
     expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
   });
 
   it('版本相同、插件更新或老桌面端没有版本字段都不提示', async () => {
-    // 相同版本。
-    await loadPopup(newControl({ healthExtensionVersion: '0.2.1' }));
+    await loadPopup(newControl({ healthExtensionVersion: '0.2.7' }));
     expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
 
     document.body.innerHTML = '';
-    // 本地插件比桌面端内置版本还新。
-    await loadPopup(newControl({ healthExtensionVersion: '0.2.0', manifestVersion: '0.2.1' }));
+    await loadPopup(newControl({ healthExtensionVersion: '0.2.6', manifestVersion: '0.2.7' }));
     expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
 
     document.body.innerHTML = '';
-    // 老桌面端：health 没有 extension_version。
     await loadPopup(newControl());
     expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件有新版本');
   });

@@ -36,7 +36,10 @@ export type BridgeErrorCode =
   | 'unsupported'
   | 'bad_request'
   | 'unavailable'
-  | 'server_error';
+  | 'server_error'
+  | 'forbidden'
+  | 'rate_limited'
+  | 'pair_pending';
 
 /** 单个候选端口的探活结论。 */
 export type BridgePortState =
@@ -79,6 +82,9 @@ const MESSAGES: Record<BridgeErrorCode, string> = {
   bad_request: '请求格式有误。',
   unavailable: '桌面端视频模块尚未就绪，请稍后重试。',
   server_error: 'Fullfold 内部错误，请稍后重试。',
+  forbidden: '桌面端拒绝了这次连接请求。',
+  rate_limited: '连接请求过于频繁，请稍等几秒再试。',
+  pair_pending: '桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。',
 };
 
 export function bridgeFailure(code: BridgeErrorCode, httpStatus?: number): BridgeFailure {
@@ -231,7 +237,7 @@ export async function pairBridge(port: number, code: string): Promise<BridgeResu
       urlFor(port, '/v1/pair'),
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...extensionHeaders() },
         body: JSON.stringify({ code }),
       },
       REQUEST_TIMEOUT_MS,
@@ -241,6 +247,119 @@ export async function pairBridge(port: number, code: string): Promise<BridgeResu
     const token = (data as { token?: unknown } | null)?.token;
     if (typeof token === 'string' && token.length > 0) {
       return { ok: true, token };
+    }
+    return bridgeFailure('server_error', res.status);
+  } catch {
+    return bridgeFailure('network_error');
+  }
+}
+
+/** 方案 A 自动配对请求的轮询状态。 */
+export type PairRequestPollStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+function pairingHeaders(json: boolean): Record<string, string> {
+  return {
+    ...(json ? { 'Content-Type': 'application/json' } : {}),
+    // 显式声明扩展调用方：非浏览器环境（联调脚本）也满足桥的 CSRF 校验；
+    // 浏览器里的普通网页会带 Origin，仍会被桥拒绝。
+    'X-Fullfold-Client': 'extension',
+    ...extensionHeaders(),
+  };
+}
+
+/**
+ * 方案 A：向当前桌面端创建一个待确认的自动配对请求。
+ * 桌面端顶部会弹出温和确认条；用户点「允许」后通过 `pollPairing` 取回 token。
+ */
+export async function requestPairing(
+  port: number,
+  requestId: string,
+): Promise<BridgeResult<{ requestId: string; expiresIn: number }>> {
+  const version = manifestVersion();
+  try {
+    const res = await fetchWithTimeout(
+      urlFor(port, '/v1/pair/request'),
+      {
+        method: 'POST',
+        headers: pairingHeaders(true),
+        body: JSON.stringify({
+          request_id: requestId,
+          browser: detectBrowser(),
+          ...(version ? { extension_version: version } : {}),
+        }),
+      },
+      REQUEST_TIMEOUT_MS,
+    );
+    if (!res.ok) {
+      if (res.status === 404) {
+        return {
+          ok: false,
+          code: 'unsupported',
+          message: '当前桌面端版本不支持自动连接，请改用 6 位配对码。',
+          httpStatus: 404,
+          bridgeError: 'not_found',
+        };
+      }
+      if (res.status === 403) {
+        return { ...bridgeFailure('forbidden', 403), bridgeError: 'forbidden_origin' };
+      }
+      if (res.status === 409) {
+        return { ...bridgeFailure('pair_pending', 409), bridgeError: 'pair_request_pending' };
+      }
+      if (res.status === 429) {
+        return { ...bridgeFailure('rate_limited', 429), bridgeError: 'rate_limited' };
+      }
+      return mapHttpError(res.status, 'pair');
+    }
+    const data = await res.json().catch(() => null);
+    const value = data as { request_id?: unknown; status?: unknown; expires_in?: unknown } | null;
+    if (value?.status === 'pending') {
+      return {
+        ok: true,
+        requestId: typeof value.request_id === 'string' && value.request_id ? value.request_id : requestId,
+        expiresIn: typeof value.expires_in === 'number' && value.expires_in > 0 ? value.expires_in : 60,
+      };
+    }
+    return bridgeFailure('server_error', res.status);
+  } catch {
+    return bridgeFailure('network_error');
+  }
+}
+
+/**
+ * 方案 A：轮询自动配对结果。
+ * 桌面端「允许」后返回 `approved` 与一次性签发的 token；拒绝/超时分别返回对应状态。
+ */
+export async function pollPairing(
+  port: number,
+  requestId: string,
+): Promise<BridgeResult<{ status: PairRequestPollStatus; token?: string }>> {
+  try {
+    const res = await fetchWithTimeout(
+      urlFor(port, `/v1/pair/request/${encodeURIComponent(requestId)}`),
+      { method: 'GET', headers: pairingHeaders(false) },
+      REQUEST_TIMEOUT_MS,
+    );
+    if (res.status === 404) {
+      return { ok: true, status: 'expired' };
+    }
+    if (!res.ok) {
+      if (res.status === 403) {
+        return { ...bridgeFailure('forbidden', 403), bridgeError: 'forbidden_origin' };
+      }
+      return mapHttpError(res.status, 'status');
+    }
+    const data = await res.json().catch(() => null);
+    const value = data as { status?: unknown; token?: unknown } | null;
+    if (
+      value?.status === 'pending' ||
+      value?.status === 'rejected' ||
+      value?.status === 'expired'
+    ) {
+      return { ok: true, status: value.status };
+    }
+    if (value?.status === 'approved' && typeof value.token === 'string' && value.token.length > 0) {
+      return { ok: true, status: 'approved', token: value.token };
     }
     return bridgeFailure('server_error', res.status);
   } catch {

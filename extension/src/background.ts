@@ -24,6 +24,7 @@ import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture,
 import type { Notice } from './lib/notify';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { describeFailure } from './lib/errors';
+import { editionOf } from './lib/edition';
 import { SWEEP_OVERLAY_MESSAGE } from './lib/snapshotSweep';
 import {
   MENU_SAVE_ARTICLE,
@@ -198,18 +199,19 @@ async function executeSaveTask(task: SaveTask): Promise<void> {
 
 /** 通知点击 / 弹窗「在 Fullfold 中打开」：让桌面端定位到刚保存或已存在的条目。 */
 async function openSavedItem(id: string): Promise<void> {
-  const token = await loadToken();
-  if (!token) {
-    const notice = unpairedNotice();
-    await announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, null);
-    return;
-  }
   const probe = await probeBridge();
   if (!probe.ok) {
     const notice = offlineQueuedNotice(1);
     notice.title = '暂时连不上 Fullfold 桌面端';
     notice.sub = '请先打开软件，再回来点一次「在 Fullfold 中打开」。';
     await announce(notice, `${notice.title}：${notice.sub}`, false, null);
+    return;
+  }
+  const edition = editionOf(probe.health);
+  const token = await loadToken(edition);
+  if (!token) {
+    const notice = unpairedNotice();
+    await announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, null);
     return;
   }
   const result = await openItem(probe.port, token, id);
@@ -273,8 +275,6 @@ export async function flushOfflineQueue(
     await chrome.alarms.clear(OFFLINE_ALARM);
     return { synced: 0, remaining: 0, failed: 0 };
   }
-  const token = await loadToken();
-  if (!token) return { synced: 0, remaining: queue.length, failed: 0 };
   const probe = await probeBridge();
   if (!probe.ok) {
     if (options.manual) {
@@ -284,6 +284,9 @@ export async function flushOfflineQueue(
     }
     return { synced: 0, remaining: queue.length, failed: 0 };
   }
+  const edition = editionOf(probe.health);
+  const token = await loadToken(edition);
+  if (!token) return { synced: 0, remaining: queue.length, failed: 0 };
 
   const remaining: typeof queue = [];
   const permanent: Array<{ label: string; reason: string }> = [];
@@ -301,7 +304,7 @@ export async function flushOfflineQueue(
       continue;
     }
     if (res.code === 'unauthorized') {
-      await clearToken();
+      await clearToken(edition);
       remaining.push(...queue.slice(i));
       break;
     }

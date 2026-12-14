@@ -55,7 +55,7 @@ export function unpairedNotice(): Notice {
   return {
     kind: 'warn',
     title: '插件尚未与桌面端配对',
-    sub: '点击浏览器工具栏的 Fullfold 图标，输入软件设置里的 6 位配对码后再保存。',
+    sub: '点击浏览器工具栏的 Fullfold 图标，点「请求连接桌面端」并在桌面端顶部允许（或输入 6 位配对码）后再保存。',
   };
 }
 

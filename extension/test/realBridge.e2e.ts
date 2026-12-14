@@ -18,8 +18,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { checkUrl, fetchStatus, pairBridge, probeBridge, sendCapture, sendVideoCapture, sendVideoSession } from '../src/lib/bridge';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  checkUrl,
+  fetchStatus,
+  pairBridge,
+  pollPairing,
+  probeBridge,
+  requestPairing,
+  sendCapture,
+  sendVideoCapture,
+  sendVideoSession,
+} from '../src/lib/bridge';
 import { deliverCaptureWithReport } from '../src/lib/captureFlow';
 import type { Notice } from '../src/lib/notify';
 import { buildVideoPayload } from '../src/lib/video';
@@ -177,6 +187,7 @@ async function startHarness(binary: string): Promise<Harness> {
     library: string;
     folder_id: string;
     root: string;
+    edition?: string;
   };
   try {
     hello = JSON.parse(await readHello(child, () => stderr));
@@ -197,6 +208,46 @@ async function startHarness(binary: string): Promise<Harness> {
     root: hello.root,
     stderr: () => stderr,
   };
+}
+
+/** 读取 harness 在收到 stdin 命令后打印的下一行 JSON 事件。 */
+function readHarnessEvent(
+  child: ChildProcessWithoutNullStreams,
+  stderr: () => string,
+): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    const cleanup = (): void => {
+      child.stdout.off('data', onData);
+      child.off('exit', onExit);
+    };
+    const onData = (chunk: Buffer): void => {
+      buffer += chunk.toString('utf8');
+      const newline = buffer.indexOf('\n');
+      if (newline < 0) return;
+      cleanup();
+      try {
+        resolve(JSON.parse(buffer.slice(0, newline).trim()) as Record<string, unknown>);
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+    const onExit = (code: number | null): void => {
+      cleanup();
+      reject(new Error(`bridge_harness 提前退出（code=${code}）：${stderr()}`));
+    };
+    child.stdout.on('data', onData);
+    child.once('exit', onExit);
+  });
+}
+
+async function harnessCommand(
+  harness: Harness,
+  command: 'approve' | 'reject',
+): Promise<Record<string, unknown>> {
+  const pending = readHarnessEvent(harness.child, harness.stderr);
+  harness.child.stdin.write(`${command}\n`);
+  return pending;
 }
 
 async function stopHarness(harness: Harness): Promise<void> {
@@ -670,6 +721,61 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     if (unknown.ok) return;
     expect(unknown.code).toBe('unsupported');
     expect(unknown.httpStatus).toBe(422);
+  });
+});
+
+describe('方案 A 自动匹配（真 Rust 桥）', () => {
+  it('请求 → 真桥待确认 → 桌面端允许 → 轮询拿到正式 token；拒绝不签发', async () => {
+    const reqId = `req-real-${Date.now().toString(36)}`;
+    const created = await requestPairing(bridge.port, reqId);
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    expect(created.requestId).toBe(reqId);
+
+    const pending = await pollPairing(bridge.port, reqId);
+    expect(pending).toEqual({ ok: true, status: 'pending' });
+
+    // 普通网页 Origin 即使伪造客户端头也会被真桥拒绝（CSRF 防护）。
+    const forbidden = await fetch(`http://127.0.0.1:${bridge.port}/v1/pair/request`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+        'X-Fullfold-Client': 'extension',
+      },
+      body: JSON.stringify({ request_id: 'req-evil-real-01', browser: 'chrome' }),
+    });
+    expect(forbidden.status).toBe(403);
+
+    const approvedEvent = await harnessCommand(bridge, 'approve');
+    expect(approvedEvent).toMatchObject({ event: 'approve', ok: true });
+
+    let token = '';
+    await vi.waitFor(
+      async () => {
+        const polled = await pollPairing(bridge.port, reqId);
+        expect(polled.ok).toBe(true);
+        if (!polled.ok) return;
+        expect(polled.status).toBe('approved');
+        token = polled.token ?? '';
+      },
+      { timeout: 4000, interval: 100 },
+    );
+    expect(token.length).toBe(64);
+    const status = await fetchStatus(bridge.port, token);
+    expect(status.ok).toBe(true);
+
+    // 第二条：桌面端拒绝，轮询读到 rejected 且没有 token。
+    const rejectId = `req-rej-${Date.now().toString(36)}`;
+    const createdReject = await requestPairing(bridge.port, rejectId);
+    expect(createdReject.ok).toBe(true);
+    const rejectedEvent = await harnessCommand(bridge, 'reject');
+    expect(rejectedEvent).toMatchObject({ event: 'reject', ok: true });
+    const rejected = await pollPairing(bridge.port, rejectId);
+    expect(rejected.ok).toBe(true);
+    if (!rejected.ok) return;
+    expect(rejected.status).toBe('rejected');
+    expect(rejected.token).toBeUndefined();
   });
 });
 

@@ -334,6 +334,48 @@ impl NoticeCenter {
     }
 }
 
+/// 方案 A：桌面端顶部「浏览器插件请求连接」温和确认条模型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairPrompt {
+    pub request_id: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// 浏览器标识 + 应用名 + 插件版本 → 顶部确认条文案。
+pub(crate) fn pair_prompt_copy(
+    browser: &str,
+    app_name: &str,
+    extension_version: Option<&str>,
+) -> (String, String) {
+    let browser = crate::extension_version::browser_label(browser);
+    let title = format!("{browser} 浏览器插件请求连接 {app_name}");
+    let body = match extension_version.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(version) => {
+            format!("插件 v{version} 请求连接；允许后自动记住本浏览器，以后直接剪藏。")
+        }
+        None => "允许后自动记住本浏览器，以后直接剪藏。".to_string(),
+    };
+    (title, body)
+}
+
+/// 由桥推送的请求快照构造确认条模型。
+pub(crate) fn pair_prompt_from_info(
+    info: &fullfold_bridge::PairRequestInfo,
+    app_name: &str,
+) -> PairPrompt {
+    let (title, body) = pair_prompt_copy(
+        &info.browser,
+        app_name,
+        info.extension_version.as_deref(),
+    );
+    PairPrompt {
+        request_id: info.request_id.clone(),
+        title,
+        body,
+    }
+}
+
 // ---------- 渲染层 ----------
 
 /// 哪张通知卡承载矩形探针：最上面（最新）的一张，与 key 无关。

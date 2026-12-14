@@ -272,6 +272,11 @@ pub enum Job {
     OpenItemFromBridge {
         id: ItemId,
     },
+    /// 本地桥收到自动配对请求：转发给界面顶部确认条。
+    #[cfg(not(target_family = "wasm"))]
+    BridgePairRequest {
+        request: fullfold_bridge::PairRequestInfo,
+    },
     /// 正文副表后台回填：独立线程分批补旧条目，慢速让出，可中断可续跑。
     BodyBackfill,
     Rescan,
@@ -546,6 +551,10 @@ pub enum Msg {
     /// 扩展请求「在 Fullfold 中打开」某条目。
     BridgeOpenItem {
         id: ItemId,
+    },
+    /// 方案 A：本地桥收到自动配对请求，交给顶部温和确认条。
+    BridgePairRequest {
+        request: fullfold_bridge::PairRequestInfo,
     },
     Notice(String),
     Rescanned(std::result::Result<(), String>),

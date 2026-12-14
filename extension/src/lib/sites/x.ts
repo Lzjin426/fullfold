@@ -23,7 +23,7 @@ export const xSiteAdapter: SiteAdapter = {
       toggle: {
         prefKey: X_THREAD_PREF_KEY,
         defaultValue: true,
-        label: '自动展开长帖并补全长串',
+        label: '自动展开长串（最多 30 条）',
         hint: '剪藏时顺手轻滚到底（上限 30 条）',
       },
     };

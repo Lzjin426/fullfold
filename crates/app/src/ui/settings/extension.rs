@@ -507,7 +507,7 @@ impl AppView {
                     .text_color(p.text_secondary)
                     .child("1. 打开 Chrome / Edge 的扩展管理页（下方可一键复制地址），开启「开发者模式」。")
                     .child("2. 点「加载已解压的扩展程序」，选择 Fullfold 随附的扩展文件夹。")
-                    .child("3. 点浏览器工具栏的 Fullfold 图标，填入上方 6 位配对码即可完成连接。"),
+                    .child("3. 点浏览器工具栏的 Fullfold 图标，点「请求连接桌面端」并在此窗口顶部点「允许」；也可填入上方 6 位配对码作为兜底。"),
             );
 
         // 一键复制扩展管理页地址（Chrome / Edge 各一个）。

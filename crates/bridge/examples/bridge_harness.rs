@@ -8,12 +8,15 @@
 //! 环境变量：
 //! - `FULLFOLD_BRIDGE_LIB`：图库根目录（必填，测试传系统临时目录下的隔离路径）；
 //! - `FULLFOLD_BRIDGE_CODE`：6 位配对码（缺省随机生成）；
-//! - `FULLFOLD_BRIDGE_TOKEN`：token 文件路径（缺省 `<库>/.fullfold/bridge.json`）。
+//! - `FULLFOLD_BRIDGE_TOKEN`：token 文件路径（缺省 `<库>/.fullfold/bridge.json`）；
+//! - `FULLFOLD_BRIDGE_EDITION`：身份标签（`release` / `dev`，缺省 `release`）。
 //!
 //! 启动后向 stdout 打印一行 JSON（端口 / 配对码 / 库 ID / 测试文件夹 ID），
-//! 然后阻塞到 stdin EOF；测试结束关闭子进程 stdin 即可优雅退出。
+//! 随后逐行读取 stdin：`approve` / `reject` 用于处理方案 A 待确认配对请求并回写
+//! 一行 JSON 事件；读到 EOF 优雅退出。
 
 use std::io::{self, BufRead, Write};
+use std::time::Duration;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -84,9 +87,12 @@ fn main() {
     let provider: Arc<dyn StatusProvider> = Arc::new(HarnessProvider {
         backend: backend.clone(),
     });
+    let edition = std::env::var("FULLFOLD_BRIDGE_EDITION").unwrap_or_else(|_| "release".to_string());
     let config = BridgeConfig::new(code.clone(), capture_tx, provider)
         .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .with_token_path(token_path_for(&library_root));
+        .with_token_path(token_path_for(&library_root))
+        .with_edition(edition.clone())
+        .with_pair_request_cooldown(Duration::from_millis(0));
 
     let mut handle = start(config).expect("启动本地桥失败");
 
@@ -108,6 +114,7 @@ fn main() {
         "port": handle.addr().port(),
         "code": code,
         "protocol": PROTOCOL_VERSION,
+        "edition": edition,
         "library": info.id,
         "library_name": info.name,
         "root": info.root.display().to_string(),
@@ -116,8 +123,30 @@ fn main() {
     println!("{hello}");
     let _ = io::stdout().flush();
 
-    // 等测试关闭 stdin（EOF）后停止 accept 线程，让进程正常退出。
-    let mut line = String::new();
-    let _ = io::stdin().lock().read_line(&mut line);
+    // 逐行处理测试命令；读到 EOF 后停止 accept 线程，让进程正常退出。
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let command = line.trim();
+        let event = match command {
+            "approve" => {
+                let ok = handle
+                    .pending_pair_request()
+                    .and_then(|request| handle.approve_pair_request(&request.request_id).ok())
+                    .is_some();
+                serde_json::json!({"event": "approve", "ok": ok})
+            }
+            "reject" => {
+                let ok = handle
+                    .pending_pair_request()
+                    .is_some_and(|request| handle.reject_pair_request(&request.request_id).is_ok());
+                serde_json::json!({"event": "reject", "ok": ok})
+            }
+            "" => continue,
+            _ => serde_json::json!({"event": "ignored"}),
+        };
+        println!("{event}");
+        let _ = io::stdout().flush();
+    }
     handle.stop();
 }

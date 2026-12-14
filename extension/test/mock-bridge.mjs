@@ -4,6 +4,7 @@
  * 协议见 extension/README.md（本地桥 /v1/*）与 crates/bridge/src/http.rs：
  *   GET  /v1/health  （无需鉴权；协议 4，含 capabilities.video_capture）
  *   POST /v1/pair    {"code":"123456"} -> {"token":"<hex>"}
+ *   POST /v1/pair/request / GET /v1/pair/request/<id> （方案 A 自动配对）
  *   GET  /v1/status  （Bearer）
  *   POST /v1/capture （Bearer，收到后打印 payload）
  *   POST /v1/capture/video （Bearer，<16KB 元数据）-> 202 {job_id, need_session?}
@@ -40,7 +41,7 @@ function sendJson(res, status, body) {
     // （chrome-extension://…）跨源访问 127.0.0.1 必须先过预检。
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers':
-      'Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser',
+      'Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser, X-Fullfold-Client',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Private-Network': 'true',
     Connection: 'close',
@@ -52,7 +53,7 @@ function sendNoContent(res) {
   res.writeHead(204, {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers':
-      'Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser',
+      'Authorization, Content-Type, X-Fullfold-Meta, X-Fullfold-Extension, X-Fullfold-Browser, X-Fullfold-Client',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Private-Network': 'true',
     Connection: 'close',
@@ -130,6 +131,25 @@ export async function startMockBridge(options = {}) {
   /** 会话端点只记 {platform, bytes}：测试据此断言 Cookie 内容没有进入任何存储。 */
   const sessionRequests = [];
   const tokens = new Set();
+  /** 方案 A：当前待确认/已处理的自动配对请求（单槽位，60 秒过期）。 */
+  let pairRequest = null;
+  let pairSeq = 0;
+  const pairRequestLog = [];
+  const pairRequestTtlMs = options.pairRequestTtlMs ?? 60_000;
+  const pairRequestCooldownMs = options.pairRequestCooldownMs ?? 1_500;
+  let lastPairCreatedAt = 0;
+  const isExtensionCaller = (req) => {
+    const origin = String(req.headers.origin ?? '').trim().toLowerCase();
+    if (origin) {
+      return (
+        origin.startsWith('chrome-extension://') ||
+        origin.startsWith('moz-extension://') ||
+        origin.startsWith('safari-web-extension://') ||
+        origin.startsWith('extension://')
+      );
+    }
+    return String(req.headers['x-fullfold-client'] ?? '').toLowerCase() === 'extension';
+  };
   let inbox = typeof options.inbox === 'number' ? options.inbox : 0;
   let itemSeq = 0;
   let videoSeq = 0;
@@ -161,6 +181,63 @@ export async function startMockBridge(options = {}) {
         inbox,
         capabilities: { video_capture: videoCapture },
       });
+    }
+
+    if (pathname === '/v1/pair/request' && req.method === 'POST') {
+      if (!isExtensionCaller(req)) {
+        return sendJson(res, 403, { error: 'forbidden_origin' });
+      }
+      const body = await readJson(req, res);
+      if (body === HANDLED) return;
+      const requestId = typeof body?.request_id === 'string' ? body.request_id : '';
+      const browser = typeof body?.browser === 'string' ? body.browser.trim().toLowerCase() : '';
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(requestId)) {
+        return sendJson(res, 400, { error: 'bad_request_id' });
+      }
+      if (!browser) return sendJson(res, 400, { error: 'bad_browser' });
+      const now = Date.now();
+      if (pairRequest && now >= pairRequest.expiresAt) pairRequest = null;
+      if (pairRequest && pairRequest.requestId === requestId) {
+        return sendJson(res, 202, { request_id: requestId, status: 'pending', expires_in: 60 });
+      }
+      if (pairRequest && pairRequest.status === 'pending') {
+        return sendJson(res, 409, { error: 'pair_request_pending' });
+      }
+      if (now - lastPairCreatedAt < pairRequestCooldownMs) {
+        return sendJson(res, 429, { error: 'rate_limited' });
+      }
+      lastPairCreatedAt = now;
+      pairRequest = {
+        requestId,
+        browser,
+        extensionVersion: typeof body?.extension_version === 'string' ? body.extension_version : null,
+        status: 'pending',
+        token: null,
+        expiresAt: now + pairRequestTtlMs,
+      };
+      pairRequestLog.push({ requestId, browser });
+      console.log(`[mock] 收到自动配对请求 ${requestId}（${browser}）`);
+      return sendJson(res, 202, { request_id: requestId, status: 'pending', expires_in: 60 });
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/v1/pair/request/')) {
+      if (!isExtensionCaller(req)) {
+        return sendJson(res, 403, { error: 'forbidden_origin' });
+      }
+      const requestId = decodeURIComponent(pathname.slice('/v1/pair/request/'.length));
+      if (!pairRequest || pairRequest.requestId !== requestId) {
+        return sendJson(res, 404, { error: 'not_found' });
+      }
+      if (Date.now() >= pairRequest.expiresAt) {
+        return sendJson(res, 200, { status: 'expired' });
+      }
+      if (pairRequest.status === 'approved') {
+        return sendJson(res, 200, { status: 'approved', token: pairRequest.token });
+      }
+      if (pairRequest.status === 'rejected') {
+        return sendJson(res, 200, { status: 'rejected' });
+      }
+      return sendJson(res, 200, { status: 'pending' });
     }
 
     if (req.method === 'POST' && pathname === '/v1/pair') {
@@ -283,7 +360,12 @@ export async function startMockBridge(options = {}) {
     });
   });
 
-  const port = await listenOnFirstFreePort(server, options.port ? [options.port] : DEFAULT_PORTS);
+  const listenPort = await listenOnFirstFreePort(
+    server,
+    options.port !== undefined ? [options.port] : DEFAULT_PORTS,
+  );
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : listenPort;
 
   return {
     port,
@@ -292,6 +374,22 @@ export async function startMockBridge(options = {}) {
     pairRequests,
     videoCaptures,
     sessionRequests,
+    pairRequestLog,
+    approvePairRequest(requestId) {
+      if (!pairRequest || pairRequest.requestId !== requestId) return false;
+      if (pairRequest.status !== 'pending') return false;
+      const token = crypto.randomBytes(32).toString('hex');
+      tokens.add(token);
+      pairRequest.status = 'approved';
+      pairRequest.token = token;
+      return true;
+    },
+    rejectPairRequest(requestId) {
+      if (!pairRequest || pairRequest.requestId !== requestId) return false;
+      if (pairRequest.status !== 'pending') return false;
+      pairRequest.status = 'rejected';
+      return true;
+    },
     async close() {
       await new Promise((resolve) => {
         server.closeAllConnections?.();

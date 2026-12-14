@@ -1,6 +1,10 @@
 import type { CapturePayload, VideoCapturePayload } from './types';
+import type { BridgeEdition } from './edition';
 
+/** 旧版统一 token key；老桌面端（无 edition 字段）继续沿用，保持兼容。 */
 const TOKEN_KEY = 'Fullfold.bridgeToken';
+const RELEASE_TOKEN_KEY = `${TOKEN_KEY}.release`;
+const DEV_TOKEN_KEY = `${TOKEN_KEY}.dev`;
 const LAST_RESULT_KEY = 'Fullfold.lastResult';
 const OFFLINE_QUEUE_KEY = 'Fullfold.offlineQueue';
 const OFFLINE_FAILURES_KEY = 'Fullfold.offlineFailures';
@@ -36,18 +40,64 @@ export interface OfflineQueueItem {
   route?: OfflineRoute;
 }
 
-export async function loadToken(): Promise<string | null> {
-  const data = await chrome.storage.local.get(TOKEN_KEY);
-  const value: unknown = data[TOKEN_KEY];
+/** 各桌面端版本（正式版 / 开发版 / 老桌面端）在插件存储里的独立 token key。 */
+export function tokenKeyFor(edition: BridgeEdition): string {
+  if (edition === 'release') return RELEASE_TOKEN_KEY;
+  if (edition === 'dev') return DEV_TOKEN_KEY;
+  return TOKEN_KEY;
+}
+
+function readStoredToken(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-export async function saveToken(token: string): Promise<void> {
-  await chrome.storage.local.set({ [TOKEN_KEY]: token });
+/**
+ * 读取对应版本的连接 token。
+ * - 传 edition：只读该版本自己的槽位，正式版与开发版互不覆盖；
+ * - 不传：按正式版 → 开发版 → 老桌面端优先级找任意已存 token（离线队列判定用）；
+ * - 旧版统一 key 首次被正式版读取时自动迁移到正式版槽位，升级无需重新配对。
+ */
+export async function loadToken(edition?: BridgeEdition): Promise<string | null> {
+  if (edition === undefined) {
+    for (const key of [RELEASE_TOKEN_KEY, DEV_TOKEN_KEY, TOKEN_KEY]) {
+      const data = await chrome.storage.local.get(key);
+      const token = readStoredToken(data[key]);
+      if (token) return token;
+    }
+    return null;
+  }
+  const key = tokenKeyFor(edition);
+  const data = await chrome.storage.local.get(key);
+  const current = readStoredToken(data[key]);
+  if (current) return current;
+  if (edition === 'release') {
+    const legacy = await chrome.storage.local.get(TOKEN_KEY);
+    const old = readStoredToken(legacy[TOKEN_KEY]);
+    if (old) {
+      await chrome.storage.local.set({ [key]: old });
+      await chrome.storage.local.remove(TOKEN_KEY);
+      return old;
+    }
+  }
+  return null;
 }
 
-export async function clearToken(): Promise<void> {
-  await chrome.storage.local.remove(TOKEN_KEY);
+export async function saveToken(token: string, edition: BridgeEdition = 'unknown'): Promise<void> {
+  await chrome.storage.local.set({ [tokenKeyFor(edition)]: token });
+}
+
+export async function clearToken(edition?: BridgeEdition): Promise<void> {
+  if (edition === undefined) {
+    for (const key of [RELEASE_TOKEN_KEY, DEV_TOKEN_KEY, TOKEN_KEY]) {
+      await chrome.storage.local.remove(key);
+    }
+    return;
+  }
+  await chrome.storage.local.remove(tokenKeyFor(edition));
+  if (edition === 'release') {
+    const legacy = await chrome.storage.local.get(TOKEN_KEY);
+    if (legacy[TOKEN_KEY] !== undefined) await chrome.storage.local.remove(TOKEN_KEY);
+  }
 }
 
 export async function saveLastResult(result: LastCaptureResult): Promise<void> {

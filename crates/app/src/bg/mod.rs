@@ -217,6 +217,8 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::OpenItemFromBridge { .. } => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
+            job @ Job::BridgePairRequest { .. } => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::BodyBackfill => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::Rescan => self.run_video_ops(job),

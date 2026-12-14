@@ -1,6 +1,14 @@
 import './popup.css';
 
-import { checkUrl, fetchStatus, manifestVersion, pairBridge, probeBridge } from '../lib/bridge';
+import {
+  checkUrl,
+  fetchStatus,
+  manifestVersion,
+  pairBridge,
+  pollPairing,
+  probeBridge,
+  requestPairing,
+} from '../lib/bridge';
 import { isOlder } from '../lib/version';
 import type { BridgeFolder } from '../lib/types';
 import { MAX_PAGE_IMAGES } from '../lib/payload';
@@ -26,17 +34,17 @@ import {
   badCodeMessage,
   editionLabel,
   editionOf,
-  foundDesktopTitle,
   pairedMessage,
 } from '../lib/edition';
 import type { BridgeEdition } from '../lib/edition';
-import { shouldShowSitePanel, shouldShowSiteToggle } from '../lib/selection';
+import { shouldShowSiteToggle } from '../lib/selection';
 import type { SiteProbeResult } from '../lib/sites/types';
 import { X_THREAD_PREF_KEY, type XPageKind } from '../lib/x';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
 type TabView = 'article' | 'images';
 type CardKind = 'ok' | 'warn' | 'err' | 'info';
+type PairPhase = 'idle' | 'requesting' | 'waiting' | 'rejected' | 'expired' | 'error';
 
 type OpState =
   | { type: 'saving'; title: string; detail: string; progress: number | null }
@@ -74,6 +82,7 @@ interface State {
   /** 本次弹窗会话里用户关掉了「插件有新版本」提示。 */
   updateHintDismissed: boolean;
   offlineCount: number;
+  offlineFailures: number;
   op: OpState | null;
   retry: (() => Promise<void>) | null;
   /** 站点识别结果（普通页面为 null）。 */
@@ -96,8 +105,12 @@ interface State {
   lastTask: SaveTask | null;
   /** 结果卡的附加动作（打开条目 / 更新标签 / 强制刷新）。 */
   opActions: CardAction[] | null;
-  /** 离线失败列表的条数（可见提示用）。 */
-  offlineFailures: number;
+  /** 方案 A 自动匹配状态。 */
+  pairPhase: PairPhase;
+  pairRequestId: string | null;
+  pairMessage: string;
+  pairPollTimer: ReturnType<typeof setInterval> | null;
+  showPairCode: boolean;
 }
 
 const state: State = {
@@ -126,6 +139,7 @@ const state: State = {
   bundledExtension: null,
   updateHintDismissed: false,
   offlineCount: 0,
+  offlineFailures: 0,
   op: null,
   retry: null,
   site: null,
@@ -138,10 +152,17 @@ const state: State = {
   runningTaskId: null,
   lastTask: null,
   opActions: null,
-  offlineFailures: 0,
+  pairPhase: 'idle',
+  pairRequestId: null,
+  pairMessage: '',
+  pairPollTimer: null,
+  showPairCode: false,
 };
 
 const MAX_SHOWN = 80;
+const PAIR_POLL_MS = 500;
+const PAIR_TIMEOUT_MS = 65_000;
+const DEFAULT_QUICK_TAGS = ['设计', '灵感', '技术', '稍后读'];
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -150,49 +171,52 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 const els = {
-  badge: el<HTMLSpanElement>('bridge-badge'),
-  badgeText: el<HTMLSpanElement>('bridge-badge-text'),
-  recheckBtn: el<HTMLButtonElement>('recheck-btn'),
-  bannerSlot: el<HTMLDivElement>('banner-slot'),
-  pairPanel: el<HTMLElement>('pair-panel'),
-  pairCode: el<HTMLInputElement>('pair-code'),
-  pairBtn: el<HTMLButtonElement>('pair-btn'),
-  mainContent: el<HTMLDivElement>('main-content'),
+  tabRow: el<HTMLDivElement>('tab-row'),
   tabArticle: el<HTMLButtonElement>('tab-article'),
   tabImages: el<HTMLButtonElement>('tab-images'),
   tabImagesLabel: el<HTMLSpanElement>('tab-images-label'),
-  videoHint: el<HTMLDivElement>('video-hint'),
-  videoSessionSetting: el<HTMLElement>('video-session-setting'),
+  imageCount: el<HTMLSpanElement>('image-count'),
+  recheckBtn: el<HTMLButtonElement>('recheck-btn'),
+  badge: el<HTMLSpanElement>('bridge-badge'),
+  badgeText: el<HTMLSpanElement>('bridge-badge-text'),
+  bannerSlot: el<HTMLDivElement>('banner-slot'),
+  pairPanel: el<HTMLElement>('pair-panel'),
+  pairTitle: el<HTMLDivElement>('pair-title'),
+  pairDesc: el<HTMLDivElement>('pair-desc'),
+  pairStatus: el<HTMLDivElement>('pair-status'),
+  pairLink: el<HTMLButtonElement>('pair-link'),
+  pairCodeWrap: el<HTMLDivElement>('pair-code-wrap'),
+  pairCode: el<HTMLInputElement>('pair-code'),
+  pairBtn: el<HTMLButtonElement>('pair-btn'),
+  mainContent: el<HTMLDivElement>('main-content'),
+  sitePanel: el<HTMLElement>('site-panel'),
+  siteProgress: el<HTMLDivElement>('site-progress'),
+  siteProgressFill: el<HTMLDivElement>('site-progress-fill'),
+  siteToggleRow: el<HTMLDivElement>('site-toggle-row'),
+  siteToggle: el<HTMLButtonElement>('site-toggle'),
+  siteToggleLabel: el<HTMLSpanElement>('site-toggle-label'),
+  videoSessionSetting: el<HTMLLabelElement>('video-session-setting'),
   videoSessionEnabled: el<HTMLInputElement>('video-session-enabled'),
   articlePane: el<HTMLElement>('article-pane'),
   imagesPane: el<HTMLElement>('images-pane'),
-  pageThumb: el<HTMLDivElement>('page-thumb'),
-  pageInitial: el<HTMLSpanElement>('page-initial'),
   pageTitle: el<HTMLDivElement>('page-title'),
   pageDomain: el<HTMLSpanElement>('page-domain'),
   savedBadge: el<HTMLSpanElement>('saved-badge'),
+  siteBadge: el<HTMLSpanElement>('site-badge'),
+  siteCount: el<HTMLSpanElement>('site-count'),
+  videoHint: el<HTMLSpanElement>('video-hint'),
   folderSelect: el<HTMLSelectElement>('folder-select'),
   tagsInput: el<HTMLInputElement>('tags-input'),
   tagChips: el<HTMLDivElement>('tag-chips'),
-  imageCount: el<HTMLSpanElement>('image-count'),
+  unpairBtn: el<HTMLButtonElement>('unpair-btn'),
   imageSummary: el<HTMLSpanElement>('image-summary'),
   scanMoreBtn: el<HTMLButtonElement>('scan-more-btn'),
   toggleAllBtn: el<HTMLButtonElement>('toggle-all'),
   grid: el<HTMLDivElement>('image-grid'),
-  saveImagesBtn: el<HTMLButtonElement>('save-images-btn'),
   saveArticleBtn: el<HTMLButtonElement>('save-article-btn'),
-  sitePanel: el<HTMLElement>('site-panel'),
-  siteBadge: el<HTMLSpanElement>('site-badge'),
-  siteCount: el<HTMLSpanElement>('site-count'),
-  siteDesc: el<HTMLDivElement>('site-desc'),
-  siteProgress: el<HTMLDivElement>('site-progress'),
-  siteProgressFill: el<HTMLDivElement>('site-progress-fill'),
-  siteToggle: el<HTMLButtonElement>('site-toggle'),
   saveArticleLabel: el<HTMLSpanElement>('save-article-label'),
-  siteToggleLabel: el<HTMLDivElement>('site-toggle-label'),
-  siteToggleHint: el<HTMLDivElement>('site-toggle-hint'),
-  footerLib: el<HTMLSpanElement>('footer-lib'),
-  unpairBtn: el<HTMLButtonElement>('unpair-btn'),
+  ctaKbd: el<HTMLSpanElement>('cta-kbd'),
+  saveImagesBtn: el<HTMLButtonElement>('save-images-btn'),
 };
 
 let opTimer: ReturnType<typeof setTimeout> | undefined;
@@ -253,7 +277,6 @@ function alertCard(
   const icon = document.createElement('span');
   icon.className = 'alert-icon';
   icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = kind === 'ok' ? '✓' : kind === 'err' ? '×' : kind === 'warn' ? '!' : 'ℹ';
   card.append(icon);
 
   const body = document.createElement('div');
@@ -312,30 +335,11 @@ function alertCard(
 
 function connectionCard(): HTMLElement | null {
   switch (state.conn) {
-    case 'not_running': {
-      const desc =
-        '你仍可以直接保存，内容会先暂存在离线队列' +
-        (state.offlineCount > 0 ? `（已有 ${state.offlineCount} 条待同步）` : '') +
-        (state.offlineFailures > 0 ? `；另有 ${state.offlineFailures} 条需要重新保存，详见上次提示。` : '') +
-        '，打开软件后会自动入库。';
-      const actions: CardAction[] = [{ label: '重新检测', onClick: () => void recheck() }];
-      if (state.offlineCount > 0) {
-        actions.push({ label: `立即同步（${state.offlineCount}）`, onClick: () => void handleFlushOffline() });
-      }
-      return alertCard('warn', 'Fullfold 桌面端当前没有打开', desc, actions);
-    }
-    case 'unpaired': {
-      const title = state.connNote
-        ? '配对已失效，需要重新配对'
-        : foundDesktopTitle(state.edition);
-      const desc = state.connNote || '只需配对一次，后续右键和快捷键都会自动连接。';
-      return alertCard('info', title, desc);
-    }
     case 'no_library':
       return alertCard(
         'warn',
         '桌面端还没有选择储存库',
-        '请先在 Fullfold 窗口里新建或打开一个储存库，再点击重新检测。',
+        '请先在 Fullfold 窗口里新建或打开一个储存库，再点击右上角状态点重新检测。',
         [{ label: '重新检测', onClick: () => void recheck() }],
       );
     case 'unsupported':
@@ -462,41 +466,41 @@ function extensionUpdateCard(): HTMLElement | null {
 function setConnBadge(): void {
   const map: Record<ConnState, { text: string; cls: string }> = {
     checking: { text: '检测中', cls: 'checking' },
-    ready: { text: '已连接', cls: 'ok' },
-    not_running: { text: '软件未开', cls: 'err' },
-    unpaired: { text: '未配对', cls: 'warn' },
-    no_library: { text: '未选库', cls: 'warn' },
+    ready: { text: '', cls: 'ok' },
+    not_running: { text: '未开', cls: 'err' },
+    unpaired: { text: '待连接', cls: 'wait' },
+    no_library: { text: '未选库', cls: 'wait' },
     unsupported: { text: '不可剪藏', cls: '' },
-    error: { text: '连接异常', cls: 'err' },
+    error: { text: '异常', cls: 'err' },
   };
   const item = map[state.conn];
   els.badgeText.textContent = item.text;
-  els.badge.className = `conn-pill ${item.cls}`.trim();
-  els.badge.title =
-    state.conn === 'ready' && state.library
-      ? `已连接到 ${editionLabel(state.edition)} 的图库「${state.library}」`
-      : '连接状态';
-}
+  els.badge.className = `conn-dot ${item.cls}`.trim();
+  els.recheckBtn.dataset.conn = state.conn;
 
-function footerText(): string {
-  const label = editionLabel(state.edition);  switch (state.conn) {
-    case 'ready':
-      return state.library
-        ? `${label} · 当前库：${state.library} · 收件箱 ${state.inbox}`
-        : `${label} 尚未打开任何储存库`;
-    case 'not_running':
-      return '等待 Fullfold 桌面端启动…';
-    case 'unpaired':
-      return `已找到 ${label}，输入配对码完成绑定`;
-    case 'no_library':
-      return `${label} 尚未打开任何储存库`;
-    case 'unsupported':
-      return '当前页面不支持捕获';
-    case 'error':
-      return '连接状态异常';
-    default:
-      return '正在检测 Fullfold 桌面端…';
+  const label = editionLabel(state.edition);
+  const plugin = manifestVersion();
+  let title: string;
+  if (state.conn === 'ready') {
+    title = `已连接 ${label}`;
+    if (state.library) title += ` · 图库「${state.library}」· 收件箱 ${state.inbox}`;
+    if (plugin) title += ` · 插件 v${plugin}`;
+    title += '（点击重新检测）';
+  } else if (state.conn === 'unpaired') {
+    title = `已找到 ${label}，点击重新检测`;
+  } else if (state.conn === 'not_running') {
+    title = '未检测到 Fullfold 桌面端，点击重新检测';
+  } else if (state.conn === 'no_library') {
+    title = `${label} 尚未打开储存库，点击重新检测`;
+  } else if (state.conn === 'unsupported') {
+    title = '当前页面不支持捕获';
+  } else if (state.conn === 'error') {
+    title = state.connNote || '连接状态异常，点击重新检测';
+  } else {
+    title = '正在检测 Fullfold 桌面端…';
   }
+  els.recheckBtn.title = title;
+  els.recheckBtn.setAttribute('aria-label', title);
 }
 
 function renderPageCard(): void {
@@ -505,48 +509,58 @@ function renderPageCard(): void {
   els.pageTitle.textContent = title;
   els.pageTitle.title = title;
   els.pageDomain.textContent = host || '—';
-  const initial = (host.replace(/^www\./i, '').charAt(0) || 'F').toUpperCase();
-  els.pageInitial.textContent = initial;
-  els.pageThumb.replaceChildren(els.pageInitial);
-  const favicon = state.tab?.favIconUrl;
-  if (favicon && /^(https?:|data:image\/)/i.test(favicon)) {
-    const img = document.createElement('img');
-    img.alt = '';
-    img.src = favicon;
-    img.addEventListener('error', () => img.remove());
-    els.pageThumb.append(img);
-  }
+  els.pageDomain.title = host;
   els.savedBadge.classList.toggle('hidden', !state.saved);
 }
 
+function siteBadgeText(site: SiteProbeResult): string {
+  if (site.siteId === 'x') {
+    const kind = site.pageKind === 'thread' || site.pageKind === 'article' ? '长帖' : '推文';
+    return `X ${kind}`;
+  }
+  return site.badgeText.replace(/^已识别：/, '');
+}
+
 function renderSitePanel(): void {
-  const show = shouldShowSitePanel({
-    hasSite: Boolean(state.site),
-  });
-  els.sitePanel.classList.toggle('hidden', !show);
+  const showBadge = Boolean(state.site);
+  if (state.site) {
+    els.siteBadge.textContent = siteBadgeText(state.site);
+    els.siteBadge.title = state.site.description;
+    const count = state.site.imageCountHint ?? 0;
+    els.siteCount.textContent = count > 0 ? `${count} ${state.site.siteId === 'x' ? '条' : '图'}` : '';
+  }
+  els.siteBadge.classList.toggle('hidden', !showBadge);
+  els.siteCount.classList.toggle('hidden', !showBadge || !els.siteCount.textContent);
+
   const toggle = state.site?.toggle;
-  const enabled = toggle
-    ? state.sitePrefs[toggle.prefKey] ?? toggle.defaultValue
-    : state.xExpand;
-  els.siteToggle.classList.toggle('on', enabled);
-  els.siteToggle.setAttribute('aria-checked', String(enabled));
-  els.siteToggle.disabled = state.busy;
-  const row = document.getElementById('site-toggle-row');
-  row?.classList.toggle(
-    'hidden',
-    !shouldShowSiteToggle({ hasToggle: Boolean(toggle), tabView: state.tabView }),
-  );
+  const showToggle = shouldShowSiteToggle({ hasToggle: Boolean(toggle), tabView: state.tabView });
+  const showSession =
+    Boolean(state.videoInfo?.hasVideo) &&
+    Boolean(state.videoPlatform && VIDEO_SESSION_PLATFORMS.includes(state.videoPlatform)) &&
+    state.tabView === 'article';
+  els.sitePanel.classList.toggle('hidden', !showToggle && !showSession);
   if (toggle) {
     els.siteToggleLabel.textContent = toggle.label;
-    els.siteToggleHint.textContent = toggle.hint;
+    els.siteToggleLabel.title = toggle.hint;
+    els.siteToggle.setAttribute('aria-label', toggle.label);
+    els.siteToggle.title = toggle.hint;
   }
-  if (!show || !state.site) return;
-
-  els.siteBadge.textContent = state.site.badgeText;
-  const count = state.site.imageCountHint ?? 0;
-  els.siteCount.textContent = count > 0 ? `${count} ${state.site.siteId === 'x' ? '条' : '图'}` : '';
-  els.siteDesc.textContent = state.site.description;
+  els.siteToggleRow.classList.toggle('hidden', !showToggle);
+  if (showToggle) {
+    const enabled = toggle
+      ? state.sitePrefs[toggle.prefKey] ?? toggle.defaultValue
+      : state.xExpand;
+    els.siteToggle.classList.toggle('on', enabled);
+    els.siteToggle.setAttribute('aria-checked', String(enabled));
+  }
+  els.siteToggle.disabled = state.busy;
+  els.videoSessionSetting.classList.toggle('hidden', !showSession);
   els.siteProgress.classList.add('hidden');
+}
+
+function renderVideoHint(): void {
+  const hasVideo = Boolean(state.videoInfo?.hasVideo);
+  els.videoHint.classList.toggle('hidden', !hasVideo);
 }
 
 async function loadSitePreference(key: string, fallback: boolean): Promise<boolean> {
@@ -580,9 +594,13 @@ async function detectSitePage(): Promise<void> {
 }
 
 function renderTabs(): void {
-  const showTabs = state.conn !== 'unpaired' && state.conn !== 'unsupported';
+  const pairMode = state.conn === 'unpaired';
+  const showTabs = !pairMode && state.conn !== 'unsupported';
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
+  document.body.classList.toggle('pair-mode', pairMode);
+  els.tabRow.classList.toggle('hidden', !showTabs);
   els.mainContent.classList.toggle('hidden', !showTabs);
+  els.pairPanel.classList.toggle('hidden', !pairMode);
   const tabs: Array<[HTMLButtonElement, HTMLElement, TabView]> = [
     [els.tabArticle, els.articlePane, 'article'],
     [els.tabImages, els.imagesPane, 'images'],
@@ -595,13 +613,43 @@ function renderTabs(): void {
   }
 }
 
-function renderVideoHint(): void {
-  els.videoHint.classList.toggle('hidden', !state.videoInfo?.hasVideo);
-  els.videoSessionSetting.classList.toggle('hidden', !state.videoInfo?.hasVideo || !state.videoPlatform || !VIDEO_SESSION_PLATFORMS.includes(state.videoPlatform));
+function pairCtaLabel(): string {
+  if (state.pairPhase === 'requesting' || state.pairPhase === 'waiting') return '等待确认…';
+  if (state.pairPhase === 'rejected' || state.pairPhase === 'expired') return '重新发送请求';
+  return '请求连接桌面端';
+}
+
+function renderPairPanel(): void {
+  if (state.conn !== 'unpaired') return;
+  const label = editionLabel(state.edition);
+  const baseTitle = `检测到运行中的 ${label}`;
+  let title = baseTitle;
+  let desc = '发送请求后，在桌面端顶部点一次「允许」即可永久连接。';
+  if (state.pairPhase === 'waiting') {
+    title = '等待桌面端允许…';
+    desc = '请在 Fullfold 桌面端顶部点一次「允许」，弹窗会自动完成连接。';
+  } else if (state.pairPhase === 'rejected') {
+    title = '桌面端已拒绝连接';
+    desc = '可以重新发送请求，或改用 6 位配对码。';
+  } else if (state.pairPhase === 'expired') {
+    title = '连接请求已超时';
+    desc = '可以重新发送请求，或改用 6 位配对码。';
+  }
+  els.pairTitle.textContent = title;
+  els.pairDesc.textContent = desc;
+  els.pairStatus.textContent = state.pairMessage;
+  els.pairStatus.classList.toggle('hidden', state.pairMessage.trim().length === 0);
+  els.pairLink.textContent = state.showPairCode ? '收起 6 位配对码' : '改用 6 位配对码';
+  els.pairCodeWrap.classList.toggle('show', state.showPairCode);
+  els.pairCode.disabled = state.busy;
+  els.pairBtn.disabled = state.busy;
+  const waiting = state.pairPhase === 'waiting' || state.pairPhase === 'requesting';
+  els.pairLink.disabled = state.busy || waiting;
 }
 
 function renderImageSummary(): void {
   const total = state.images.length;
+  const shown = Math.min(total, MAX_SHOWN);
   if (state.scanning) {
     els.imageSummary.textContent = '正在读取页面图片…';
   } else if (state.scanError) {
@@ -611,11 +659,10 @@ function renderImageSummary(): void {
   } else if (total === 0) {
     els.imageSummary.textContent = '没有找到可保存的素材';
   } else if (state.selected.size === 0) {
-    els.imageSummary.textContent = '未选择素材';
+    els.imageSummary.textContent = `已选 0 / ${shown}`;
   } else {
-    els.imageSummary.textContent = `已选 ${state.selected.size} 张图片`;
+    els.imageSummary.textContent = `已选 ${state.selected.size} / ${shown}`;
   }
-
   els.imageCount.textContent = String(total);
   els.imageCount.classList.toggle('hidden', total === 0);
 }
@@ -639,25 +686,45 @@ function articleLabel(): string {
 }
 
 function updateControls(): void {
+  const pairMode = state.conn === 'unpaired';
   const canCapture = capturable();
   const blocked = state.busy || !canCapture || state.conn === 'no_library';
 
   els.pairBtn.disabled = state.busy;
   els.pairCode.disabled = state.busy;
   els.recheckBtn.disabled = state.busy || state.checking;
-  els.unpairBtn.classList.toggle('hidden', !state.token);
+  els.unpairBtn.classList.toggle('hidden', !state.token || pairMode);
   els.unpairBtn.disabled = state.busy;
-  els.scanMoreBtn.disabled = blocked;
-  els.toggleAllBtn.disabled = blocked || state.images.length === 0;
-  els.saveArticleBtn.disabled = blocked;
-  els.saveImagesBtn.disabled = blocked || state.selected.size === 0;
+  els.scanMoreBtn.disabled = blocked || pairMode;
+  els.toggleAllBtn.disabled = blocked || pairMode || state.images.length === 0;
 
-  const selectedCount = state.selected.size;
-  const photoOnly = state.site?.siteId === 'unsplash' && state.site.pageKind === 'photo';
-  const imagesLabel = photoOnly ? '保存高清原图' : '保存所选图片';
-  els.saveImagesBtn.textContent = selectedCount > 0 ? `${imagesLabel}（${selectedCount}）` : imagesLabel;
+  // 主操作按钮：永久钉底，按当前视图与连接态切换显示与语义。
+  if (pairMode) {
+    els.saveArticleBtn.classList.remove('hidden');
+    els.saveImagesBtn.classList.add('hidden');
+    const waiting = state.pairPhase === 'requesting' || state.pairPhase === 'waiting';
+    els.saveArticleBtn.disabled = state.busy || waiting;
+    els.saveArticleLabel.textContent = pairCtaLabel();
+    els.ctaKbd.classList.add('hidden');
+  } else {
+    const articleView = state.tabView === 'article';
+    els.saveArticleBtn.classList.toggle('hidden', !articleView);
+    els.saveImagesBtn.classList.toggle('hidden', articleView);
+    els.saveArticleBtn.disabled = blocked;
+    els.saveArticleLabel.textContent = articleLabel();
+    els.ctaKbd.classList.toggle('hidden', !articleView);
 
-  els.saveArticleLabel.textContent = articleLabel();
+    const selectedCount = state.selected.size;
+    const photoOnly = state.site?.siteId === 'unsplash' && state.site.pageKind === 'photo';
+    let imagesLabel: string;
+    if (selectedCount > 0) {
+      imagesLabel = photoOnly ? `保存 ${selectedCount} 张高清原图` : `保存 ${selectedCount} 张图片`;
+    } else {
+      imagesLabel = '请选择图片';
+    }
+    els.saveImagesBtn.textContent = imagesLabel;
+    els.saveImagesBtn.disabled = blocked || selectedCount === 0;
+  }
 
   const shownImages = state.images.slice(0, MAX_SHOWN);
   const hasAny = shownImages.length > 0;
@@ -667,16 +734,17 @@ function updateControls(): void {
 
   renderImageSummary();
   renderVideoHint();
+  renderSitePanel();
+  syncChipStates();
 }
 
 function renderAll(): void {
   setConnBadge();
-  els.footerLib.textContent = footerText();
-  els.pairPanel.classList.toggle('hidden', state.conn !== 'unpaired');
-  els.footerLib.title = els.footerLib.textContent ?? '';
   renderTabs();
+  renderPairPanel();
   renderPageCard();
   renderSitePanel();
+  renderVideoHint();
   renderBanners();
   updateControls();
 }
@@ -749,19 +817,23 @@ function fillFolderSelect(select: HTMLSelectElement): void {
   if (prev && byId.has(prev)) select.value = prev;
 }
 
+function syncChipStates(): void {
+  const active = new Set(parseTagsFrom(els.tagsInput));
+  for (const chip of els.tagChips.querySelectorAll<HTMLButtonElement>('.chip')) {
+    chip.classList.toggle('on', active.has(chip.dataset.tag ?? ''));
+  }
+}
+
 function renderTagChips(container: HTMLDivElement, input: HTMLInputElement): void {
   container.replaceChildren();
-  const topTags = state.tags.slice(0, 12);
-  if (topTags.length === 0) {
-    container.classList.add('hidden');
-    return;
-  }
-  container.classList.remove('hidden');
+  const source = state.tags.length > 0 ? state.tags : DEFAULT_QUICK_TAGS;
+  const topTags = source.slice(0, 8);
   const active = new Set(parseTagsFrom(input));
   for (const tag of topTags) {
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.className = `chip${active.has(tag) ? ' active' : ''}`;
+    chip.className = `chip${active.has(tag) ? ' on' : ''}`;
+    chip.dataset.tag = tag;
     chip.textContent = `#${tag}`;
     chip.addEventListener('click', () => {
       const tags = parseTagsFrom(input);
@@ -769,7 +841,7 @@ function renderTagChips(container: HTMLDivElement, input: HTMLInputElement): voi
       if (at >= 0) tags.splice(at, 1);
       else tags.push(tag);
       input.value = tags.join(' ');
-      chip.classList.toggle('active', at < 0);
+      syncChipStates();
     });
     container.append(chip);
   }
@@ -927,7 +999,7 @@ function renderGrid(): void {
 }
 
 /* ------------------------------------------------------------------ */
-/* 连接状态                                                             */
+/* 连接状态与方案 A 自动匹配                                             */
 /* ------------------------------------------------------------------ */
 
 async function refreshOfflineCount(): Promise<void> {
@@ -949,6 +1021,146 @@ async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
 
 let bridgeSeq = 0;
 let autoFlushing = false;
+
+function stopPairPolling(): void {
+  if (state.pairPollTimer !== null) {
+    clearInterval(state.pairPollTimer);
+    state.pairPollTimer = null;
+  }
+}
+
+function resetPairFlow(): void {
+  stopPairPolling();
+  state.pairPhase = 'idle';
+  state.pairRequestId = null;
+  state.pairMessage = '';
+  state.showPairCode = false;
+}
+
+function newPairRequestId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // 落到下方兜底
+  }
+  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function pairErrorText(code: string, fallback: string): string {
+  if (code === 'unsupported') return '当前桌面端版本不支持自动连接，请改用 6 位配对码。';
+  if (code === 'pair_pending') return '桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。';
+  if (code === 'rate_limited') return '请求太频繁，请稍等几秒再试。';
+  if (code === 'forbidden') return '桌面端拒绝了这次自动连接请求。';
+  if (code === 'network_error' || code === 'not_running') return '与桌面端的连接中断，请确认 Fullfold 仍在运行。';
+  return fallback;
+}
+
+function startPairPolling(port: number, requestId: string): void {
+  stopPairPolling();
+  const started = Date.now();
+  const pollOnce = async (): Promise<void> => {
+    if (state.pairRequestId !== requestId) {
+      stopPairPolling();
+      return;
+    }
+    if (Date.now() - started > PAIR_TIMEOUT_MS) {
+      stopPairPolling();
+      state.pairPhase = 'expired';
+      state.pairRequestId = null;
+      state.pairMessage = '连接请求已超时，请重新发送或改用 6 位配对码。';
+      renderAll();
+      return;
+    }
+    const res = await pollPairing(port, requestId);
+    if (state.pairRequestId !== requestId) return;
+    if (!res.ok) {
+      if (res.code === 'network_error') return;
+      stopPairPolling();
+      state.pairPhase = 'error';
+      state.pairRequestId = null;
+      state.pairMessage = pairErrorText(res.code, res.message);
+      renderAll();
+      return;
+    }
+    if (res.status === 'approved' && res.token) {
+      stopPairPolling();
+      await saveToken(res.token, state.edition);
+      state.token = res.token;
+      state.pairPhase = 'idle';
+      state.pairRequestId = null;
+      state.pairMessage = '';
+      state.showPairCode = false;
+      state.connNote = '';
+      // 配对完成后自动切回「剪藏网页」主界面。
+      state.tabView = 'article';
+      setOp({ type: 'success', title: '已连接 Fullfold', detail: pairedMessage(state.edition) }, 5000);
+      await refreshBridgeState();
+      return;
+    }
+    if (res.status === 'rejected') {
+      stopPairPolling();
+      state.pairPhase = 'rejected';
+      state.pairRequestId = null;
+      state.pairMessage = '桌面端已拒绝连接，可以重新发送请求或改用 6 位配对码。';
+      renderAll();
+      return;
+    }
+    if (res.status === 'expired') {
+      stopPairPolling();
+      state.pairPhase = 'expired';
+      state.pairRequestId = null;
+      state.pairMessage = '连接请求已超时，请重新发送或改用 6 位配对码。';
+      renderAll();
+    }
+  };
+  state.pairPollTimer = setInterval(() => void pollOnce(), PAIR_POLL_MS);
+}
+
+async function handlePairRequest(): Promise<void> {
+  if (state.busy) return;
+  if (state.pairPhase === 'requesting' || state.pairPhase === 'waiting') return;
+  setBusy(true);
+  setOp(null);
+  state.pairPhase = 'requesting';
+  state.pairMessage = '正在向桌面端发送连接请求…';
+  renderAll();
+  try {
+    const probe = await probeBridge();
+    if (!probe.ok) {
+      state.port = null;
+      state.edition = 'unknown';
+      state.bundledExtension = null;
+      state.conn = 'not_running';
+      state.pairPhase = 'idle';
+      state.pairMessage = '';
+      renderAll();
+      return;
+    }
+    state.port = probe.port;
+    state.edition = editionOf(probe.health);
+    state.bundledExtension = bundledExtensionOf(probe.health);
+    const requestId = newPairRequestId();
+    const res = await requestPairing(probe.port, requestId);
+    if (!res.ok) {
+      state.pairPhase = 'error';
+      state.pairRequestId = null;
+      state.pairMessage = pairErrorText(res.code, res.message);
+      if (res.code === 'unsupported') state.showPairCode = true;
+      renderAll();
+      return;
+    }
+    state.pairRequestId = res.requestId;
+    state.pairPhase = 'waiting';
+    state.pairMessage = '等待桌面端允许…';
+    renderAll();
+    startPairPolling(probe.port, res.requestId);
+  } finally {
+    setBusy(false);
+    renderAll();
+  }
+}
 
 /** 只刷新图库名 / 收件箱 / 文件夹，不重新探测端口，避免与自动同步互相触发。 */
 async function refreshStatusCounts(): Promise<void> {
@@ -973,16 +1185,22 @@ async function refreshBridgeState(): Promise<void> {
   if (seq !== bridgeSeq) return;
   if (!probe.ok) {
     state.port = null;
+    state.token = null;
     state.edition = 'unknown';
     state.bundledExtension = null;
     state.conn = 'not_running';
     state.connNote = '';
+    resetPairFlow();
     renderAll();
     return;
   }
   state.port = probe.port;
   state.edition = editionOf(probe.health);
   state.bundledExtension = bundledExtensionOf(probe.health);
+  // 按 edition 读取独立 token：正式版与开发版互不覆盖、互不串用。
+  const stored = await loadToken(state.edition);
+  if (seq !== bridgeSeq) return;
+  state.token = stored;
   // 桌面端在线时顺带让后台重建右键菜单：视频菜单依赖 /v1/health 的能力位。
   void chrome.runtime.sendMessage({ type: 'refresh-menus' }).catch(() => undefined);
 
@@ -991,6 +1209,9 @@ async function refreshBridgeState(): Promise<void> {
     state.connNote = '';
     state.library = probe.health.library;
     state.inbox = probe.health.inbox;
+    if (state.pairPhase !== 'waiting' && state.pairPhase !== 'requesting') {
+      stopPairPolling();
+    }
     renderAll();
     return;
   }
@@ -999,11 +1220,13 @@ async function refreshBridgeState(): Promise<void> {
   if (seq !== bridgeSeq) return;
   if (!result.ok) {
     if (result.code === 'unauthorized') {
-      await clearToken();
+      await clearToken(state.edition);
       state.token = null;
       state.conn = 'unpaired';
       state.connNote = `配对已失效，请重新输入 ${editionLabel(state.edition)} 设置里的 6 位配对码。`;
       state.op = null;
+      resetPairFlow();
+      state.pairMessage = state.connNote;
     } else {
       state.conn = 'error';
       state.connNote = describeFailure(result.message).message;
@@ -1019,6 +1242,7 @@ async function refreshBridgeState(): Promise<void> {
   state.inbox = status.inbox;
   state.conn = status.library ? 'ready' : 'no_library';
   state.connNote = '';
+  if (state.conn === 'ready') resetPairFlow();
   renderFoldersAndTags();
   renderAll();
 
@@ -1090,9 +1314,10 @@ async function handlePair(): Promise<void> {
   try {
     const probe = await probeBridge();
     if (!probe.ok) {
-      setOp({ type: 'warn', title: '还没检测到桌面端', detail: '先打开 Fullfold 桌面端，再点右上角的重新检测。' });
+      setOp({ type: 'warn', title: '还没检测到桌面端', detail: '先打开 Fullfold 桌面端，再点右上角状态点重新检测。' });
       return;
     }
+    state.port = probe.port;
     state.edition = editionOf(probe.health);
     state.bundledExtension = bundledExtensionOf(probe.health);
     const result = await pairBridge(probe.port, code);
@@ -1102,10 +1327,11 @@ async function handlePair(): Promise<void> {
       setOp({ type: 'warn', title: '配对没有成功', detail });
       return;
     }
-    await saveToken(result.token);
+    await saveToken(result.token, state.edition);
     state.token = result.token;
     state.connNote = '';
     els.pairCode.value = '';
+    resetPairFlow();
     setOp({ type: 'success', title: '配对成功', detail: pairedMessage(state.edition) }, 6000);
     await refreshBridgeState();
   } finally {
@@ -1115,11 +1341,12 @@ async function handlePair(): Promise<void> {
 
 async function handleUnpair(): Promise<void> {
   if (state.busy) return;
-  await clearToken();
+  await clearToken(state.edition);
   state.token = null;
   state.folders = [];
   state.tags = [];
   state.connNote = '';
+  resetPairFlow();
   renderFoldersAndTags();
   await refreshBridgeState();
 }
@@ -1171,6 +1398,7 @@ async function switchTab(tab: TabView): Promise<void> {
   renderTabs();
   renderSitePanel();
   renderBanners();
+  updateControls();
   if (tab === 'images' && !state.scanned && !state.scanning) {
     if (state.busy) state.pendingScan = true;
     else await scanImages({ scroll: false });
@@ -1233,7 +1461,6 @@ async function scanImages(options: { scroll: boolean }): Promise<void> {
     renderGrid();
   }
 }
-
 
 function newTaskId(): string {
   return `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1348,7 +1575,7 @@ async function handleSaveImages(): Promise<void> {
   if (state.busy) return;
   const selected = state.images.filter((img) => state.selected.has(img.url));
   if (selected.length === 0) {
-    setOp({ type: 'warn', title: '还没有选中素材', detail: '点一下卡片右上角的圆形勾选，再保存。' });
+    setOp({ type: 'warn', title: '还没有选中素材', detail: '点一下图格右上角的圆形勾选，再保存。' });
     return;
   }
   const tab = state.tab;
@@ -1420,6 +1647,7 @@ async function detectPageVideo(): Promise<void> {
   state.videoPlatform = state.pageUrl ? platformFromUrl(state.pageUrl) : null;
   if (!capturable() || !state.tab?.id) {
     renderVideoHint();
+    renderSitePanel();
     return;
   }
   try {
@@ -1432,7 +1660,7 @@ async function detectPageVideo(): Promise<void> {
     state.videoInfo = null;
   }
   renderVideoHint();
-
+  renderSitePanel();
 }
 
 function handleToggleAll(): void {
@@ -1447,13 +1675,52 @@ function handleToggleAll(): void {
   renderGrid();
 }
 
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter') return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.id === 'pair-code') return;
+  const tag = target?.tagName?.toLowerCase();
+  if (tag === 'button' || tag === 'select' || tag === 'a' || tag === 'textarea') return;
+  if (target?.isContentEditable) return;
+  if (state.busy) return;
+
+  if (state.conn === 'unpaired') {
+    event.preventDefault();
+    if (state.pairPhase !== 'waiting' && state.pairPhase !== 'requesting') {
+      void handlePairRequest();
+    }
+    return;
+  }
+  if (state.conn !== 'ready') return;
+  if (state.tabView === 'article') {
+    event.preventDefault();
+    if (!els.saveArticleBtn.disabled) void handleSaveArticle();
+    return;
+  }
+  if (state.tabView === 'images' && !els.saveImagesBtn.disabled) {
+    event.preventDefault();
+    void handleSaveImages();
+  }
+}
+
 function bindEvents(): void {
   els.videoSessionEnabled.addEventListener('change', () => {
     void chrome.storage.local.set({ [VIDEO_AUTO_SESSION_KEY]: els.videoSessionEnabled.checked });
   });
+  els.tagsInput.addEventListener('input', syncChipStates);
   els.pairBtn.addEventListener('click', () => void handlePair());
+  els.pairLink.addEventListener('click', () => {
+    if (state.busy) return;
+    state.showPairCode = !state.showPairCode;
+    renderPairPanel();
+  });
   els.pairCode.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') void handlePair();
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      void handlePair();
+    }
   });
   els.unpairBtn.addEventListener('click', () => void handleUnpair());
   els.recheckBtn.addEventListener('click', () => void recheck());
@@ -1468,7 +1735,10 @@ function bindEvents(): void {
   els.scanMoreBtn.addEventListener('click', () => void scanImages({ scroll: true }));
   els.toggleAllBtn.addEventListener('click', handleToggleAll);
   els.saveImagesBtn.addEventListener('click', () => void handleSaveImages());
-  els.saveArticleBtn.addEventListener('click', () => void handleSaveArticle());
+  els.saveArticleBtn.addEventListener('click', () => {
+    if (state.conn === 'unpaired') void handlePairRequest();
+    else void handleSaveArticle();
+  });
   els.siteToggle.addEventListener('click', () => {
     const toggle = state.site?.toggle;
     if (!toggle) return;
@@ -1478,6 +1748,7 @@ function bindEvents(): void {
     renderSitePanel();
     void chrome.storage.local.set({ [toggle.prefKey]: next }).catch(() => undefined);
   });
+  document.addEventListener('keydown', onGlobalKeydown);
 }
 
 async function init(): Promise<void> {
@@ -1492,7 +1763,6 @@ async function init(): Promise<void> {
   state.tab = await getActiveTab();
   state.pageUrl = state.tab?.url ?? '';
   state.pageTitle = state.tab?.title ?? '';
-  state.token = await loadToken();
   const sessionSettings = await chrome.storage.local.get(VIDEO_AUTO_SESSION_KEY).catch(() => ({}));
   els.videoSessionEnabled.checked = (sessionSettings as Record<string, unknown>)[VIDEO_AUTO_SESSION_KEY] !== false;
 
@@ -1506,7 +1776,7 @@ async function init(): Promise<void> {
   await Promise.all([detectSitePage(), detectPageVideo(), refreshBridgeState()]);
   if (!capturable()) {
     if (state.conn === 'unpaired') {
-      state.connNote = '当前页面不能剪藏，但可以先完成配对；配好后去普通网页使用。';
+      state.pairMessage = '当前页面不能剪藏，但可以先完成配对；配好后去普通网页使用。';
     } else if (state.conn !== 'not_running' && state.conn !== 'no_library' && state.conn !== 'error') {
       state.conn = 'unsupported';
     }
