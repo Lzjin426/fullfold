@@ -14,6 +14,8 @@ pub use connect::*;
 mod staging;
 #[cfg(not(target_family = "wasm"))]
 pub use staging::*;
+mod open;
+pub use open::*;
 mod title;
 pub use title::*;
 #[cfg(not(target_family = "wasm"))]
@@ -221,21 +223,6 @@ pub fn export_rich_doc_impl(
     } else {
         Ok(format!("{target_in}/{clean_title}.xml"))
     }
-}
-
-/// 打开指定文档（`quiet open DOC`）：批量导出时最后一篇失败，用它回退打开上一篇成功的。
-#[cfg(not(target_family = "wasm"))]
-pub fn open_doc(bin: &Path, path: &str, library: Option<&Path>) -> Result<(), String> {
-    let mut args: Vec<String> = Vec::new();
-    if let Some(lib) = library {
-        args.push("--library".to_string());
-        args.push(lib.to_string_lossy().into_owned());
-    }
-    args.push("open".to_string());
-    args.push("--".to_string());
-    args.push(path.to_string());
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_quiet(bin, &arg_refs, None).map(|_| ())
 }
 
 /// 解析 Quiet 的 JSON 输出：兼容多行、前后夹日志/空行的情况。

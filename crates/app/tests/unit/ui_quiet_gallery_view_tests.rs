@@ -375,3 +375,220 @@ fn paused_scan_stays_paused_after_canceled_message() {
     loading.settle_after_cancel();
     assert!(matches!(loading, QuietGalleryPhase::Hidden));
 }
+
+fn quiet_state_for_test() -> crate::state::quiet::QuietState {
+    crate::state::quiet::QuietState {
+        phase: QuietGalleryPhase::Hidden,
+        root: None,
+        pending: false,
+        repos: Vec::new(),
+        repo_counts: HashMap::new(),
+        loaded_repo: None,
+        flat: Rc::new(Vec::new()),
+        repo_picker: None,
+        obsidian_picker: None,
+        scan_ms: 0,
+        cache_used: false,
+        scan_cancel: None,
+        cancel_auto: false,
+        scan_progress: None,
+        owners: Rc::new(HashMap::new()),
+        memory: HashMap::new(),
+        pending_scroll_y: None,
+        epoch: 0,
+        layout_key: (0, 0, 0, 0),
+        masonry: Rc::new(Vec::new()),
+        bands: Rc::new(Vec::new()),
+        rows: Rc::new(Vec::new()),
+        sizes: Rc::new(Vec::new()),
+        scroll: crate::VirtualListScrollHandle::new(),
+        thumbs: QuietThumbCache::new(),
+        selection: Vec::new(),
+        anchor_rel: None,
+        hovered: None,
+        marquee: None,
+        marquee_anchor: None,
+    }
+}
+
+fn gallery_with(doc_title: &str, rel: &str, mtime: i64) -> QuietGallery {
+    QuietDocGroup {
+        doc_rel: format!("{doc_title}.xml"),
+        title: doc_title.to_string(),
+        folder: String::new(),
+        images: vec![QuietImage {
+            rel: rel.to_string(),
+            name: rel.rsplit('/').next().unwrap_or(rel).to_string(),
+            mtime,
+            size: 10,
+            width: 0,
+            height: 0,
+        }],
+    }
+    .into_gallery()
+}
+
+trait IntoGallery {
+    fn into_gallery(self) -> QuietGallery;
+}
+
+impl IntoGallery for QuietDocGroup {
+    fn into_gallery(self) -> QuietGallery {
+        QuietGallery {
+            total_images: self.images.len(),
+            groups: vec![self],
+            uncategorized: Vec::new(),
+            docs_total: 1,
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn memory_snapshots_switch_instantly_and_keep_scroll() {
+    use crate::state::quiet::{QuietEntry, QuietRepoSnapshot};
+
+    let mut state = quiet_state_for_test();
+    let root = PathBuf::from("C:/quiet");
+    let gallery_a = gallery_with("a", ".assets/a.png", 1);
+    let gallery_b = gallery_with("b", ".assets/b.png", 2);
+    let snap = |gallery: QuietGallery, scroll_y: f32| QuietRepoSnapshot {
+        root: root.clone(),
+        gallery: Rc::new(gallery),
+        flat: Rc::new(Vec::new()),
+        owners: Rc::new(HashMap::new()),
+        scroll_y,
+        scan_ms: 10,
+        cache_used: true,
+    };
+    state.memory.insert("a".into(), snap(gallery_a.clone(), 420.0));
+    state.memory.insert("b".into(), snap(gallery_b.clone(), 35.0));
+
+    // 命中内存：直接 Ready，不经过 Loading，并恢复上次滚动位置。
+    assert_eq!(state.begin_repo("a", None), QuietEntry::Memory);
+    assert!(matches!(&state.phase, QuietGalleryPhase::Ready(_)));
+    assert_eq!(state.phase.total(), Some(1));
+    assert_eq!(state.pending_scroll_y, Some(420.0));
+    assert!(state.pending, "命中缓存也要后台静默核对");
+
+    // 切到另一个仓库：同样 0ms 原画面 + 自己的滚动位置。
+    assert_eq!(state.begin_repo("b", None), QuietEntry::Memory);
+    assert_eq!(state.pending_scroll_y, Some(35.0));
+    assert!(matches!(&state.phase, QuietGalleryPhase::Ready(g) if g.groups[0].title == "b"));
+    // 切走时已把 A 的画面记回内存缓存。
+    assert!(state.has_snapshot("a") && state.has_snapshot("b"));
+}
+
+#[::core::prelude::v1::test]
+fn disk_preheat_enters_ready_directly_and_zero_cache_shows_loading() {
+    use crate::state::quiet::QuietEntry;
+
+    let base = std::env::temp_dir().join(format!(
+        "fullfold_qg_preheat_app_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("lib");
+    let cache = base.join("cache/gallery.json");
+    std::fs::create_dir_all(root.join(".assets")).unwrap();
+    std::fs::create_dir_all(root.join("子目录")).unwrap();
+    std::fs::write(root.join(".assets/preview 1.png"), b"x").unwrap();
+    std::fs::write(
+        root.join("子目录/文档 一.xml"),
+        br#"<doc><img src="../.assets/preview 1.png"/></doc>"#,
+    )
+    .unwrap();
+    let scan = fullfold_core::quiet_gallery::scan(&root, Some(&cache)).unwrap();
+    assert_eq!(scan.gallery.total_images, 1);
+
+    // 磁盘缓存命中：直接 Ready（不闪 Loading），画面数据与扫描结果一致。
+    let (cached_root, cached) =
+        fullfold_core::quiet_gallery::load_cached_gallery(&cache, &root).expect("应有磁盘缓存");
+    let mut state = quiet_state_for_test();
+    assert_eq!(
+        state.begin_repo("repo-a", Some((cached_root, cached.clone()))),
+        QuietEntry::Disk
+    );
+    assert!(
+        matches!(&state.phase, QuietGalleryPhase::Ready(_)),
+        "磁盘预热必须直接进入 Ready，而不是 Loading"
+    );
+    assert_eq!(state.flat.len(), 1);
+    assert!(state.owners.contains_key(".assets/preview 1.png"));
+
+    // 零缓存首次接入：才落骨架 Loading 态。
+    let mut fresh = quiet_state_for_test();
+    assert_eq!(fresh.begin_repo("repo-b", None), QuietEntry::Skeleton);
+    assert!(matches!(fresh.phase, QuietGalleryPhase::Loading));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[::core::prelude::v1::test]
+fn unchanged_scan_keeps_scroll_and_layout_while_changes_invalidate_only_changed_thumbs() {
+    let root = PathBuf::from("C:/quiet");
+    let mut state = quiet_state_for_test();
+    let mut gallery = gallery_with("a", ".assets/a.png", 1);
+    gallery.groups[0].images.push(QuietImage {
+        rel: ".assets/keep.png".into(),
+        name: "keep.png".into(),
+        mtime: 1,
+        size: 10,
+        width: 0,
+        height: 0,
+    });
+    gallery.total_images = 2;
+    state.show_cached_gallery("repo", root.clone(), gallery.clone());
+    state.pending_scroll_y = None;
+    state.scroll.set_offset(point(px(0.), px(-320.)));
+    let scroll_before = state.scroll_top();
+    assert!(scroll_before > 0.0, "测试需先把滚动位置拨离顶部：{scroll_before}");
+    let epoch = state.epoch;
+    let layout_key = state.layout_key;
+
+    // 无差异增量扫：不重排、不动滚动。
+    assert!(!state.commit_scan("repo", root.clone(), gallery.clone()));
+    assert_eq!(state.epoch, epoch, "无差异不应触发重排");
+    assert_eq!(state.layout_key, layout_key);
+    assert_eq!(state.pending_scroll_y, None);
+    assert_eq!(state.scroll_top(), scroll_before, "无差异绝不重置滚动位置");
+
+    // 有差异：恢复当前滚动位置，只淘汰变化图片的缩略图。
+    let a = root.join(".assets/a.png");
+    let keep = root.join(".assets/keep.png");
+    state.thumbs.insert((a.clone(), 512), PathBuf::from("old-a.jpg"));
+    state.thumbs.insert((keep.clone(), 512), PathBuf::from("keep.jpg"));
+    let mut changed = gallery_with("a", ".assets/a.png", 99);
+    changed.groups[0].images.push(QuietImage {
+        rel: ".assets/keep.png".into(),
+        name: "keep.png".into(),
+        mtime: 1,
+        size: 10,
+        width: 0,
+        height: 0,
+    });
+    changed.total_images = 2;
+    assert!(state.commit_scan("repo", root.clone(), changed));
+    assert_eq!(state.epoch, epoch + 1);
+    assert_eq!(
+        state.pending_scroll_y,
+        Some(scroll_before),
+        "有变化也要保留用户滚动位置"
+    );
+    assert!(!state.thumbs.entries.contains_key(&(a, 512)), "变化图片缩略图应失效");
+    assert!(state.thumbs.entries.contains_key(&(keep, 512)), "未变化图片缩略图不应被清掉");
+}
+
+#[::core::prelude::v1::test]
+fn removed_repo_clears_memory_cache() {
+    let mut state = quiet_state_for_test();
+    state.show_cached_gallery(
+        "gone",
+        PathBuf::from("C:/quiet"),
+        gallery_with("a", ".assets/a.png", 1),
+    );
+    state.remember_active_snapshot();
+    assert!(state.has_snapshot("gone"));
+    state.forget_repo("gone");
+    assert!(!state.has_snapshot("gone"));
+    state.reset_for_library();
+    assert!(state.memory.is_empty());
+}

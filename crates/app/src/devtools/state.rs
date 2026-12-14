@@ -88,6 +88,15 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
     if let Some(obj) = value.as_object_mut() {
         obj.insert("active_repo".into(), serde_json::json!(active_repo));
         obj.insert("loaded_repo".into(), serde_json::json!(app.quiet.loaded_repo));
+        // 多仓库常驻内存快照：E2E 可断言切走再切回不会二次扫描。
+        obj.insert(
+            "memory_repos".into(),
+            serde_json::json!(app.quiet.memory.keys().cloned().collect::<Vec<_>>()),
+        );
+        obj.insert(
+            "pending_scroll_y".into(),
+            serde_json::json!(app.quiet.pending_scroll_y),
+        );
         obj.insert("repos".into(), serde_json::json!(repos));
         obj.insert(
             "picker_open".into(),

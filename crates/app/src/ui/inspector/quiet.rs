@@ -185,40 +185,72 @@ impl AppView {
                 let owner = self.quiet.owners.get(&image.rel).cloned();
                 let owner_value = match owner.as_deref() {
                     Some(doc) => {
-                        let title = std::path::Path::new(doc)
+                        let path = std::path::Path::new(doc);
+                        let title = path
                             .file_stem()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_else(|| doc.to_string());
+                        let folder = path
+                            .parent()
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
                         let doc = doc.to_string();
                         let hover = self.hover_value("qi:owner");
-                        div()
+                        let mut link = v_flex()
                             .id("qi:owner")
+                            .relative()
                             .min_w(px(0.))
+                            .gap(px(1.))
                             .rounded(px(5.))
                             .px(px(4.))
                             .mx(px(-4.))
                             .cursor_pointer()
                             .bg(crate::palette::alpha_mul(p.hover, hover))
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.accent)
-                            .child(title)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                                 this.set_hover_target("qi:owner", if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(root) = this.quiet.root.clone() {
-                                    let mut path = root;
-                                    for part in doc.split('/') {
-                                        if !part.is_empty() {
-                                            path.push(part);
-                                        }
-                                    }
-                                    this.bg.send(Job::RevealPath { path });
-                                }
-                            }))
-                            .into_any_element()
+                                this.open_quiet_owner_doc(doc.clone(), cx);
+                            }));
+                        let title_row = h_flex()
+                            .min_w(px(0.))
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_ellipsis()
+                                    .text_size(px(metrics::TEXT_CAPTION))
+                                    .text_color(p.accent)
+                                    .child(title),
+                            )
+                            .child(icon_el(
+                                IconName::ExternalLink,
+                                11.,
+                                crate::palette::alpha_mul(p.accent, 0.62),
+                            ));
+                        if !folder.is_empty() {
+                            link = link.child(
+                                div()
+                                    .min_w(px(0.))
+                                    .text_ellipsis()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(folder),
+                            );
+                        }
+                        if hover > 0.01 {
+                            link = link.child(crate::ui::tooltip::icon_hover_tip_at(
+                                &p,
+                                "在 Quiet 中打开",
+                                None,
+                                crate::ui::tooltip::TipPlacement::AboveLeft,
+                            ));
+                        }
+                        link.child(title_row).into_any_element()
                     }
                     None => {
                         value_style("未归类（没有文档引用）".to_string()).into_any_element()
@@ -294,5 +326,46 @@ impl AppView {
         ]);
         col = col.child(h_flex().gap(px(6.)).children(actions));
         outer.child(col)
+    }
+
+    /// 「所在文档」链接：直接通过 `quiet open` 唤起 Quiet 对应文档标签页。
+    ///
+    /// 本机没有 CLI 或文档文件已失联时，温和提示并在系统文件管理器中兜底定位，
+    /// 绝不静默无反应。传参规则见 `quiet_cli::open_doc_target`（去 `.xml`/`.md`）。
+    pub(crate) fn open_quiet_owner_doc(&mut self, doc: String, cx: &mut Context<Self>) {
+        let Some(root) = self.quiet.root.clone() else {
+            return;
+        };
+        let mut path = root.clone();
+        for part in doc.split('/') {
+            if !part.is_empty() && part != "." {
+                path.push(part);
+            }
+        }
+        let title = std::path::Path::new(&doc)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| doc.clone());
+        match crate::quiet_cli::quiet_open_plan(crate::quiet_cli::find_quiet_bin(), path.is_file()) {
+            crate::quiet_cli::QuietOpenPlan::Open(bin) => {
+                self.bg.send(Job::QuietOpenDoc {
+                    bin,
+                    library: Some(root),
+                    doc: crate::quiet_cli::open_doc_target(&doc),
+                    fallback_path: Some(path),
+                });
+                self.show_notice(format!("正在 Quiet 中打开「{title}」…"));
+            }
+            crate::quiet_cli::QuietOpenPlan::Reveal(message) => {
+                self.show_notice(message.to_string());
+                let reveal = if path.is_file() {
+                    path
+                } else {
+                    path.parent().map(std::path::Path::to_path_buf).unwrap_or(path)
+                };
+                self.bg.send(Job::RevealPath { path: reveal });
+            }
+        }
+        cx.notify();
     }
 }
