@@ -26,6 +26,27 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.1.1",
+        highlights: &[
+            Highlight {
+                title: "新版筛选与二维调色板",
+                detail: "主色改为 9 彩 + 白灰黑拼接色带，点彩虹小环原地展开二维调色板与色号输入，找图配色更顺手。",
+            },
+            Highlight {
+                title: "全界面去重变轻",
+                detail: "设置页与阅读器排版浮层改为轻柔无槽文字轻选，右侧信息栏选标签/文件夹同色微沉底，浅深色更耐看。",
+            },
+            Highlight {
+                title: "顶栏气泡与设置越界修复",
+                detail: "顶栏搜索悬停提示完整浮在筛选条件条之上，修复设置页更新开关越界与高级页长版本号压住按钮。",
+            },
+            Highlight {
+                title: "Windows 正式版无黑窗",
+                detail: "修复 Windows 正式版双击启动时弹出控制台黑窗的回退，并加入防回退保护。",
+            },
+        ],
+    },
+    Release {
         version: "0.1.0",
         highlights: &[
             Highlight {

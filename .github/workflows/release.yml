@@ -13,7 +13,7 @@ on:
         description: 'Release tag to build (must match Cargo.toml version)'
         required: true
         # 默认值必须与 workspace 版本一致：scripts/version_assets.py --check 强校验，--set 同步。
-        default: 'v0.1.0'
+        default: 'v0.1.1'
 
 permissions:
   contents: read

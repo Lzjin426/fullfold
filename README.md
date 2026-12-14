@@ -164,17 +164,13 @@ scripts/      # Self-check gates, real-window smoke, dual-platform packaging (se
 
 ## Recent updates
 
+- **0.1.1** (Dec 14, 2026): redesigned filter & color picker popup, lighter UI controls across settings and the inspector, plus Windows GUI & layout polish.
+  - **Filter popup & 2D color picker**: compact segmented sort with directional toggle, a 9-chroma + neutral color ribbon, an expandable 2D SV + Hue color picker with HEX input, and a cleaner 4×2 format grid.
+  - **Lighter controls & sunken inspector pickers**: replaced heavy slotted sliders in settings and the reader typography popup with borderless lightweight selectors, and matched inspector tag/folder pickers to the sidebar's recessed surface in both light and dark themes.
+  - **Windows GUI & layout fixes**: fixed Windows release builds opening a console window, elevated toolbar tooltips above active filter chips and trash banners, and prevented long settings labels/version strings from pushing switches or buttons off-card.
 - **0.1.0** (Dec 14, 2026): in-flow video clipping & playback, global search, Quiet external-vault gallery, major reader and settings upgrades, plus the new website and live browser demo.
-  - **In-flow video clipping & playback**: clipping a page preserves videos right where they appear in the article (supporting multi-video posts, quotes and long articles) and lets you paste video links directly; click any video to download fast with live speed progress and auto-play in place, with X / Xiaohongshu / Weibo / Bilibili session support and auto-resume after engine install.
-  - **Global search & filter chips**: added a `Cmd/Ctrl+K` global search panel, unified search bar with localized color filter chips, and short-term full-text matching.
-  - **Reader & snapshot upgrades**: added in-reader find (`Cmd/Ctrl+F` and toolbar button with IME-safe two-level highlights), reading presets, first-line indent toggle, centered images, and a non-squeezing annotations drawer; clicking images inside offline snapshots opens the lightbox, alongside code copy buttons, callouts and collapsible blocks.
-  - **Quiet external-vault gallery & export**: connect local Quiet vaults in the Images space to browse by 12-color palette and layout, customize vault icon colors, and import single images; one-way export to Quiet (with Markdown, images and four-color highlights) remains built in.
-  - **Trackpad zoom & direct originals**: Quick Look, detail view, and external-vault previews all support trackpad pinch-to-zoom and pan while loading crisp originals directly; empty EXIF blocks are cleanly hidden.
-  - **X & multi-site clipping hardening**: removes tall top-image whitespace and generic alt captions across sites; hides duplicate titles on short X posts, stops X threads from pulling in replies, preserves video posters in offline snapshots, and renders Zhihu math cleanly in both Markdown and snapshots.
-  - **Redesigned five-tab settings & proxy**: rebuilt settings with five sections and in-settings search, unified system/manual proxy support, one-click video engine setup, and local cache size inspection.
-  - **Extension 0.2.6 background capture & queue**: simplified two-tab popup with background-managed saves and an offline retry queue so captures finish reliably even after closing the popup.
-  - **Resumable updates & UI polish**: auto-updates resume after interruption without forcing a restart; click folder icons to recolor, sliding space switcher pill, unclipped sidebar footer with long library names, and macOS Dock click restore.
-  - **Website & live browser demo**: launched [fullfold.xyz](https://fullfold.xyz) with an interactive wasm demo featuring a 24-photo color gallery, 12-color filtering, Quick Look, and desktop-matched frosted glass.
+  - Added in-flow multi-video clipping with one-click download and auto-play, `Cmd/Ctrl+K` global search, in-reader find (`Cmd/Ctrl+F`), and read-only Quiet external-vault browsing with one-way export.
+  - Hardened X and multi-site clipping, unified direct-original trackpad zoom, rebuilt five-tab settings with proxy & video engine setup, shipped extension 0.2.6 with offline queue, and launched [fullfold.xyz](https://fullfold.xyz).
 - **0.0.5** (Dec 12, 2026): seven-site deep clipping, site icons, broader image formats, and a clipping-quality pass for marketing pages.
   - Added Zhihu, Weibo, Pinterest, Sspai, Juejin, CSDN and Feishu clipping with site icons, SVG / TIFF / BMP / ICO support, and up to 500 images per article.
   - Reserved image layout up front to prevent scroll jumps, restored hero images on marketing pages, and unified the app typography scale.
