@@ -149,6 +149,8 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::OpenExternal(..) => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
+            job @ Job::OpenVideo(..) => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::Export { .. } => self.run_desktop_ops(job),
             job @ Job::ArticleMeta(..) => self.run_desktop_ops(job),
             job @ Job::ArticleDoc(..) => self.run_desktop_ops(job),
@@ -395,7 +397,7 @@ impl Worker {
                     .tx
                     .send(Msg::Notice("网页演示版不支持在文件管理器中定位".into()));
             }
-            Job::OpenExternal(_) => {
+            Job::OpenExternal(_) | Job::OpenVideo(_) => {
                 let _ = self
                     .tx
                     .send(Msg::Notice("网页演示版不支持用系统应用打开原图".into()));

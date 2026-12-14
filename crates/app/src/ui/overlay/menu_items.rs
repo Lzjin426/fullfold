@@ -47,8 +47,8 @@ impl AppView {
         let sel = self.selection_summary(&sel_ids);
         let primary_video_ready = primary
             .as_ref()
-            .is_some_and(|item| item.kind == ItemKind::Video && item.video_ready);
-        let plan = item_menu_plan(
+            .is_some_and(|item| item.video_ready);
+        let mut plan = item_menu_plan(
             &sel,
             primary_kind,
             primary_url.as_deref(),
@@ -56,6 +56,11 @@ impl AppView {
             in_trash,
             !self.collection.folders.is_empty(),
         );
+        if n == 1 && !in_trash && primary.as_ref().is_some_and(|item| item.kind == ItemKind::Article && item.platform.is_some()) {
+            let mut video_actions = vec![MenuEntry::DownloadVideo];
+            if primary_video_ready { video_actions.push(MenuEntry::OpenSystemPlayer); }
+            plan.insert(1, video_actions);
+        }
 
         for block in plan {
             panel.block();
@@ -127,7 +132,7 @@ impl AppView {
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.navigation.context_menu = None;
-                            this.bg.send(Job::OpenExternal(pid.clone()));
+                            this.bg.send(Job::OpenVideo(pid.clone()));
                             cx.notify();
                         }));
                         panel.push(item, menu_metrics::ROW_H);

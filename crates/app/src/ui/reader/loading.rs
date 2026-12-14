@@ -100,6 +100,7 @@ impl AppView {
         markdown: Option<String>,
         image_overrides: HashMap<String, PathBuf>,
         error: Option<String>,
+        video: Option<crate::bg::ReaderVideoState>,
     ) -> bool {
         if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
             return false;
@@ -112,8 +113,7 @@ impl AppView {
         clip.dir = dir;
         clip.snapshot = snapshot;
         clip.markdown = markdown;
-        // 视频状态由调用方在提交后补写；文章与图片条目必须清空，避免沿用上一条目。
-        clip.video = None;
+        clip.video = video;
         clip.image_overrides = image_overrides;
         clip.tv_extensions = None;
         clip.ext_width = None;
@@ -193,13 +193,7 @@ impl AppView {
         }
 
         if item.kind != ItemKind::Article {
-            if self.commit_reader_article(id.clone(), item, dir, snapshot, None, HashMap::new(), None) {
-                // 视频条目：提交后补上可播放状态（文章路径恒为 None）。
-                if let Some(clip) = self.clip_reader.as_mut()
-                    && clip.id == id
-                {
-                    clip.video = video;
-                }
+            if self.commit_reader_article(id.clone(), item, dir, snapshot, None, HashMap::new(), None, video) {
                 cx.notify();
             }
             return;
@@ -216,6 +210,7 @@ impl AppView {
                     None,
                     HashMap::new(),
                     Some(e),
+                    video,
                 ) {
                     cx.notify();
                 }
@@ -223,7 +218,7 @@ impl AppView {
             }
             None => {
                 // 正常流程总会带正文；缺失时按「无正文」提交，绝不沿用上一篇正文。
-                if self.commit_reader_article(id, item, dir, snapshot, None, HashMap::new(), None)
+                if self.commit_reader_article(id, item, dir, snapshot, None, HashMap::new(), None, video)
                 {
                     cx.notify();
                 }
@@ -247,7 +242,7 @@ impl AppView {
                 let plan = crate::reader_frames::plan(&markdown, &dir, &cache);
                 if reader_wait_frames(&plan) {
                     // 有动图首帧 / 超大静态图要解码：保留上一篇展示，后台处理完再原子切换。
-                    self.start_reader_frames(id, item, dir, cache, markdown, snapshot, cx);
+                    self.start_reader_frames(id, item, dir, cache, markdown, snapshot, video, cx);
                 } else if let crate::reader_frames::HydratePlan::Ready(overrides) = plan {
                     if self.commit_reader_article(
                         id,
@@ -257,6 +252,7 @@ impl AppView {
                         Some(markdown),
                         overrides,
                         None,
+                        video,
                     ) {
                         self.rebuild_clip_text_view(cx);
                     }
@@ -272,6 +268,7 @@ impl AppView {
                     Some(markdown),
                     HashMap::new(),
                     None,
+                    video,
                 ) {
                     self.rebuild_clip_text_view(cx);
                 }
@@ -298,6 +295,7 @@ impl AppView {
         cache: PathBuf,
         markdown: String,
         snapshot: Option<PathBuf>,
+        video: Option<crate::bg::ReaderVideoState>,
         cx: &mut Context<Self>,
     ) {
         let bg = cx.background_executor().clone();
@@ -322,6 +320,7 @@ impl AppView {
                     Some(markdown),
                     frames,
                     None,
+                    video,
                 ) {
                     app.rebuild_clip_text_view(cx);
                 }

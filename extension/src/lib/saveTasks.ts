@@ -27,9 +27,11 @@ import {
   loadToken,
   loadVideoCookieConsent,
   saveVideoCookieConsent,
+  VIDEO_AUTO_SESSION_KEY,
 } from './session';
 import { extractArticleFromTab } from './tabExtract';
 import type { CapturePayload, CaptureReport, VideoPlatform } from './types';
+import { VIDEO_SESSION_PLATFORMS } from './types';
 import {
   buildCookieHeader,
   buildVideoPayload,
@@ -114,7 +116,8 @@ export interface SaveTaskHooks {
   isCancelled: () => boolean;
 }
 
-const VIDEO_SESSION_TTL_MS = 10 * 60 * 1000;
+const SESSION_TTL_SECONDS = 30 * 60;
+const VIDEO_SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
 
 function progress(
   hooks: SaveTaskHooks,
@@ -206,6 +209,7 @@ async function deliverCapture(
 /* ------------------------------------------------------------------ */
 
 async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Promise<SaveFinish> {
+  const video = await collectVideo(task.tabId);
   progress(
     hooks,
     task,
@@ -223,7 +227,7 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
       }
     },
   );
-  if (!page.extraction.ok) {
+  if (!page.extraction.ok && !video?.hasVideo) {
     return finish(hooks, task, {
       outcome: 'failed',
       title: '没能提取这篇文章',
@@ -233,7 +237,20 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   }
   if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: '已取消保存', detail: '' });
 
-  const article = page.extraction.article;
+  const article = page.extraction.ok ? page.extraction.article : {
+    title: page.title || task.pageTitle,
+    author: null,
+    published_at: null,
+    excerpt: null,
+    site: '',
+    cover: video?.poster ?? null,
+    markdown: `[查看原网页](${task.pageUrl})`,
+    html: '',
+    text: task.pageTitle,
+    inlineImages: [],
+    wordCount: 0,
+  };
+  if (!article.cover && video?.hasVideo) article.cover = video.poster;
   const siteUrl = page.url || task.pageUrl;
   const siteIcon = await captureBestSiteIcon(
     [...(page.iconCandidates ?? []), defaultSiteIconUrl(siteUrl)],
@@ -244,6 +261,15 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
     ...task.options,
     siteIcon,
   });
+  if (video?.hasVideo) {
+    rawPayload.video = {
+      page_url: task.pageUrl,
+      platform: platformFromUrl(task.pageUrl),
+      ...(video.mediaUrl ? { media_url: video.mediaUrl } : {}),
+      ...(isHttpUrl(video.poster) ? { poster: video.poster } : {}),
+      ...(video.durationMs ? { duration_ms: video.durationMs } : {}),
+    };
+  }
   if (task.refresh) rawPayload.refresh = true;
   const stats = articleImageStats(article);
   const overflow = articleImageOverflowNotice(stats.total, rawPayload.images.length);
@@ -286,6 +312,14 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   }
 
   const report = delivered.report;
+  if (payload.video && VIDEO_SESSION_PLATFORMS.includes(payload.video.platform ?? 'generic')) {
+    const settings = await chrome.storage.local.get(VIDEO_AUTO_SESSION_KEY).catch(() => ({}));
+    const token = await loadToken();
+    const probe = await probeBridge();
+    if ((settings as Record<string, unknown>)[VIDEO_AUTO_SESSION_KEY] !== false && token && probe.ok) {
+      await transferVideoSession(probe.port, token, task.pageUrl, payload.video.platform ?? 'generic');
+    }
+  }
   const duplicate = report.accepted === 0 && report.duplicates > 0;
   if (duplicate) {
     const detail = '文章已存在。可以「更新标签/文件夹」，或「强制重新抓取」覆盖正文。';

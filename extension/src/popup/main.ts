@@ -14,11 +14,12 @@ import {
   loadOfflineQueue,
   loadToken,
   saveToken,
+  VIDEO_AUTO_SESSION_KEY,
 } from '../lib/session';
 import { collectPageVideo, platformFromUrl } from '../lib/video';
 import type { PageVideoInfo } from '../lib/video';
-import { VIDEO_SESSION_PLATFORMS } from '../lib/types';
 import type { VideoPlatform } from '../lib/types';
+import { VIDEO_SESSION_PLATFORMS } from '../lib/types';
 import type { SaveFinish, SaveProgress, SaveTask } from '../lib/saveTasks';
 import { describeFailure } from '../lib/errors';
 import {
@@ -34,7 +35,7 @@ import type { SiteProbeResult } from '../lib/sites/types';
 import { X_THREAD_PREF_KEY, type XPageKind } from '../lib/x';
 
 type ConnState = 'checking' | 'ready' | 'not_running' | 'unpaired' | 'no_library' | 'unsupported' | 'error';
-type TabView = 'article' | 'images' | 'video';
+type TabView = 'article' | 'images';
 type CardKind = 'ok' | 'warn' | 'err' | 'info';
 
 type OpState =
@@ -87,7 +88,7 @@ interface State {
   videoInfo: PageVideoInfo | null;
   /** 视频平台（按页面域名判定）。 */
   videoPlatform: VideoPlatform | null;
-  /** 是否由用户手动切过页签（手动后不再自动切到存视频）。 */
+  /** 是否由用户手动切过页签。 */
   tabPicked: boolean;
   /** 后台正在跑的任务 ID；用于取消与结果过滤。 */
   runningTaskId: string | null;
@@ -160,19 +161,11 @@ const els = {
   tabArticle: el<HTMLButtonElement>('tab-article'),
   tabImages: el<HTMLButtonElement>('tab-images'),
   tabImagesLabel: el<HTMLSpanElement>('tab-images-label'),
-  tabVideo: el<HTMLButtonElement>('tab-video'),
-  tabVideoLabel: el<HTMLSpanElement>('tab-video-label'),
+  videoHint: el<HTMLDivElement>('video-hint'),
+  videoSessionSetting: el<HTMLElement>('video-session-setting'),
+  videoSessionEnabled: el<HTMLInputElement>('video-session-enabled'),
   articlePane: el<HTMLElement>('article-pane'),
   imagesPane: el<HTMLElement>('images-pane'),
-  videoPane: el<HTMLElement>('video-pane'),
-  videoTitle: el<HTMLDivElement>('video-title'),
-  videoDesc: el<HTMLDivElement>('video-desc'),
-  videoFolderSelect: el<HTMLSelectElement>('video-folder-select'),
-  videoTagsInput: el<HTMLInputElement>('video-tags-input'),
-  videoTagChips: el<HTMLDivElement>('video-tag-chips'),
-  videoCookieHint: el<HTMLDivElement>('video-cookie-hint'),
-  saveVideoBtn: el<HTMLButtonElement>('save-video-btn'),
-  saveVideoLabel: el<HTMLSpanElement>('save-video-label'),
   pageThumb: el<HTMLDivElement>('page-thumb'),
   pageInitial: el<HTMLSpanElement>('page-initial'),
   pageTitle: el<HTMLDivElement>('page-title'),
@@ -593,7 +586,6 @@ function renderTabs(): void {
   const tabs: Array<[HTMLButtonElement, HTMLElement, TabView]> = [
     [els.tabArticle, els.articlePane, 'article'],
     [els.tabImages, els.imagesPane, 'images'],
-    [els.tabVideo, els.videoPane, 'video'],
   ];
   for (const [button, pane, view] of tabs) {
     const active = state.tabView === view;
@@ -603,36 +595,9 @@ function renderTabs(): void {
   }
 }
 
-function videoPlatformLabel(platform: VideoPlatform | null): string {
-  switch (platform) {
-    case 'x':
-      return 'X';
-    case 'weibo':
-      return '微博';
-    case 'xiaohongshu':
-      return '小红书';
-    case 'bilibili':
-      return '哔哩哔哩';
-    default:
-      return '这个网站';
-  }
-}
-
-/** 视频页：展示识别结果与温和的登录状态说明；保存动作交给后台任务。 */
-function renderVideoPane(): void {
-  const platform = state.videoPlatform ?? (state.pageUrl ? platformFromUrl(state.pageUrl) : null);
-  state.videoPlatform = platform;
-  const hasVideo = Boolean(state.videoInfo?.mediaUrl || state.videoInfo?.poster);
-  const title = state.pageTitle || (state.pageUrl ? pageHost(state.pageUrl) : '当前页面');
-  els.videoTitle.textContent = hasVideo
-    ? `${videoPlatformLabel(platform)}视频：${title}`
-    : `${title}`;
-  els.videoDesc.textContent = hasVideo
-    ? '只保存视频条目与封面，视频文件由桌面端按需下载；之后可用系统播放器打开。'
-    : '当前页面没有发现可直接识别的视频。也可以先存成条目，让桌面端在下载时再识别。';
-  const needsSession = platform ? VIDEO_SESSION_PLATFORMS.includes(platform) : false;
-  els.videoCookieHint.classList.toggle('hidden', !needsSession);
-  els.saveVideoLabel.textContent = hasVideo ? '存视频' : '保存视频条目';
+function renderVideoHint(): void {
+  els.videoHint.classList.toggle('hidden', !state.videoInfo?.hasVideo);
+  els.videoSessionSetting.classList.toggle('hidden', !state.videoInfo?.hasVideo || !state.videoPlatform || !VIDEO_SESSION_PLATFORMS.includes(state.videoPlatform));
 }
 
 function renderImageSummary(): void {
@@ -657,12 +622,12 @@ function renderImageSummary(): void {
 
 function articleLabel(): string {
   const site = state.site;
-  if (!site) return '保存整页文章与快照';
+  if (!site) return '剪藏网页';
   if (site.siteId === 'xiaohongshu') return '保存小红书笔记';
-  if (site.siteId === 'bilibili') return '保存整页文章';
+  if (site.siteId === 'bilibili') return '剪藏网页';
   if (site.siteId === 'unsplash') return '保存作品卡';
   if (site.siteId === 'zhihu') return '保存知乎内容';
-  if (site.siteId === 'weibo') return site.pageKind === 'video' ? '保存微博文字' : '保存微博';
+  if (site.siteId === 'weibo') return '保存微博';
   if (site.siteId === 'pinterest') return '保存 Pinterest 图片';
   if (site.siteId === 'sspai') return '保存少数派文章';
   if (site.siteId === 'juejin') return '保存掘金文章';
@@ -686,7 +651,6 @@ function updateControls(): void {
   els.toggleAllBtn.disabled = blocked || state.images.length === 0;
   els.saveArticleBtn.disabled = blocked;
   els.saveImagesBtn.disabled = blocked || state.selected.size === 0;
-  els.saveVideoBtn.disabled = blocked;
 
   const selectedCount = state.selected.size;
   const photoOnly = state.site?.siteId === 'unsplash' && state.site.pageKind === 'photo';
@@ -702,7 +666,7 @@ function updateControls(): void {
   els.toggleAllBtn.textContent = hasAny && allImagesSelected ? '全不选' : '全选';
 
   renderImageSummary();
-  renderVideoPane();
+  renderVideoHint();
 }
 
 function renderAll(): void {
@@ -813,9 +777,7 @@ function renderTagChips(container: HTMLDivElement, input: HTMLInputElement): voi
 
 function renderFoldersAndTags(): void {
   fillFolderSelect(els.folderSelect);
-  fillFolderSelect(els.videoFolderSelect);
   renderTagChips(els.tagChips, els.tagsInput);
-  renderTagChips(els.videoTagChips, els.videoTagsInput);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1453,32 +1415,11 @@ async function handleSaveArticle(): Promise<void> {
   });
 }
 
-async function handleSaveVideo(): Promise<void> {
-  if (state.busy) return;
-  const tab = state.tab;
-  if (!tab?.id || !isCapturablePage(tab.url)) {
-    warnUnsupportedPage();
-    return;
-  }
-  const platform = state.videoPlatform ?? platformFromUrl(state.pageUrl || tab.url || '');
-  await dispatchSaveTask({
-    taskId: newTaskId(),
-    kind: 'video',
-    tabId: tab.id,
-    pageUrl: state.pageUrl || tab.url || '',
-    pageTitle: state.pageTitle || tab.title || '',
-    label: '已存视频',
-    options: captureOptionsFrom(els.videoFolderSelect, els.videoTagsInput),
-    platform,
-    mediaUrl: state.videoInfo?.mediaUrl ?? null,
-  });
-}
-
 async function detectPageVideo(): Promise<void> {
   state.videoInfo = null;
   state.videoPlatform = state.pageUrl ? platformFromUrl(state.pageUrl) : null;
   if (!capturable() || !state.tab?.id) {
-    renderVideoPane();
+    renderVideoHint();
     return;
   }
   try {
@@ -1490,13 +1431,8 @@ async function detectPageVideo(): Promise<void> {
   } catch {
     state.videoInfo = null;
   }
-  renderVideoPane();
-  const platform = state.videoPlatform;
-  const known = platform ? VIDEO_SESSION_PLATFORMS.includes(platform) : false;
-  const hasVideo = Boolean(state.videoInfo?.mediaUrl || state.videoInfo?.poster);
-  if (!state.tabPicked && known && hasVideo) {
-    await switchTab('video');
-  }
+  renderVideoHint();
+
 }
 
 function handleToggleAll(): void {
@@ -1512,6 +1448,9 @@ function handleToggleAll(): void {
 }
 
 function bindEvents(): void {
+  els.videoSessionEnabled.addEventListener('change', () => {
+    void chrome.storage.local.set({ [VIDEO_AUTO_SESSION_KEY]: els.videoSessionEnabled.checked });
+  });
   els.pairBtn.addEventListener('click', () => void handlePair());
   els.pairCode.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') void handlePair();
@@ -1526,15 +1465,10 @@ function bindEvents(): void {
     state.tabPicked = true;
     void switchTab('images');
   });
-  els.tabVideo.addEventListener('click', () => {
-    state.tabPicked = true;
-    void switchTab('video');
-  });
   els.scanMoreBtn.addEventListener('click', () => void scanImages({ scroll: true }));
   els.toggleAllBtn.addEventListener('click', handleToggleAll);
   els.saveImagesBtn.addEventListener('click', () => void handleSaveImages());
   els.saveArticleBtn.addEventListener('click', () => void handleSaveArticle());
-  els.saveVideoBtn.addEventListener('click', () => void handleSaveVideo());
   els.siteToggle.addEventListener('click', () => {
     const toggle = state.site?.toggle;
     if (!toggle) return;
@@ -1559,6 +1493,8 @@ async function init(): Promise<void> {
   state.pageUrl = state.tab?.url ?? '';
   state.pageTitle = state.tab?.title ?? '';
   state.token = await loadToken();
+  const sessionSettings = await chrome.storage.local.get(VIDEO_AUTO_SESSION_KEY).catch(() => ({}));
+  els.videoSessionEnabled.checked = (sessionSettings as Record<string, unknown>)[VIDEO_AUTO_SESSION_KEY] !== false;
 
   // 默认落在「剪藏文章」，绝不自动扫图、绝不滚动用户正在阅读的网页。
   state.tabView = 'article';

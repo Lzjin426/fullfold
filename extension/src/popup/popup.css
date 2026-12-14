@@ -371,7 +371,7 @@ body.unsupported-page .ext-body {
 /* 分段切换器 */
 .space-switch {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   padding: 3px;
   border-radius: 12px;
   background: var(--trough);

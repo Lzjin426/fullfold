@@ -265,21 +265,6 @@ impl AppView {
             .map(|dl| (dl.percent(), dl.phase, dl.cancelling, dl.downloaded, dl.total));
         let fail = self.video.failures.get(&id).cloned();
         let platform = video_platform_label(item);
-        let session_platform = item
-            .source_url
-            .as_deref()
-            .and_then(fullfold_core::video::detect_platform)
-            .filter(|platform| fullfold_core::sites::video_platform_needs_session(platform));
-        let platform_label = session_platform
-            .as_deref()
-            .and_then(fullfold_core::sites::video_platform_display_name)
-            .unwrap_or("该平台");
-        let has_session = session_platform.as_deref().is_some_and(|platform| {
-            self.bridge
-                .as_ref()
-                .is_some_and(|bridge| bridge.has_video_session(platform))
-        });
-        let needs_session = session_platform.is_some() && !has_session;
         let source_url = item.source_url.clone();
         let thumb = self.thumb_for(&id, 1024);
 
@@ -302,16 +287,27 @@ impl AppView {
                 self.chrome.inspector_spring.value.max(0.0)
             },
         );
-        let player_h = ((pane_w - 56.0).min(880.0) * 9.0 / 16.0).clamp(200.0, 500.0);
+        let embedded = item.kind == ItemKind::Article;
+        // 几乎没正文的纯视频页（如只有一句配文的视频推文）：播放区当主角，简介简洁放下方。
+        let sparse_body = embedded
+            && self
+                .clip_reader
+                .as_ref()
+                .and_then(|reader| reader.markdown.as_deref())
+                .map(|markdown| markdown.chars().filter(|c| !c.is_whitespace()).count() < 200)
+                .unwrap_or(false);
+        let player_h = ((pane_w - 56.0).min(880.0) * 9.0 / 16.0)
+            .clamp(200.0, if embedded { if sparse_body { 420.0 } else { 260.0 } } else { 500.0 });
 
-        let mut col = v_flex()
+        let mut col = if embedded {
+            v_flex().w_full().max_w(px(900.)).px(px(28.)).gap(px(8.)).items_center()
+        } else { v_flex()
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .p(px(28.))
             .gap(px(14.))
-            .items_center()
-            .overflow_y_scrollbar();
+            .items_center() };
 
         // 标题 + 来源 + 元信息
         let mut head = v_flex()
@@ -346,7 +342,7 @@ impl AppView {
                     .child(meta_parts.join(" · ")),
             );
         }
-        if let Some(url) = source_url {
+        if let Some(url) = source_url.clone() {
             let site = site_name(Some(&url)).unwrap_or_else(|| url.clone());
             head = head.child(
                 h_flex()
@@ -364,7 +360,7 @@ impl AppView {
                     })),
             );
         }
-        col = col.child(head);
+        if !embedded { col = col.child(head); }
 
         // ---------- 播放区 ----------
         let mut player = div()
@@ -403,7 +399,7 @@ impl AppView {
             );
         }
 
-        if ready && crate::snapshot_webview::video_webview_supported() {
+        if ready && !embedded && crate::snapshot_webview::video_webview_supported() {
             // 原生播放器子窗口覆盖在 canvas 探针上；GPUI 只负责量尺寸。
             let sink = self.snapshot_webview.viewport_sink();
             let scale = window.scale_factor();
@@ -446,7 +442,7 @@ impl AppView {
             // Linux 等暂无内嵌播放器的平台：明确给出系统播放器兜底。
             player = player.child(video_scrim_text(
                 &p,
-                "当前平台暂不支持内置播放，可用系统播放器打开",
+                if embedded { "已下载，可用系统播放器打开" } else { "当前平台暂不支持内置播放，可用系统播放器打开" },
                 false,
             ));
         } else if let Some((percent, phase, cancelling, downloaded, total)) = dl_state {
@@ -624,8 +620,7 @@ impl AppView {
 
         // 失败原因留在原处（重要错误不用会消失的提示）。
         if let Some(reason) = &fail {
-            col = col.child(
-                div()
+            let mut failure = v_flex()
                     .w_full()
                     .max_w(px(900.))
                     .p(px(10.))
@@ -634,42 +629,24 @@ impl AppView {
                     .text_size(px(12.))
                     .line_height(relative(1.5))
                     .text_color(p.danger)
-                    .child(reason.clone()),
-            );
+                    .child(reason.clone());
+            if reason == crate::video_intake::VIDEO_LOGIN_REQUIRED_HINT {
+                if let Some(url) = source_url.clone() {
+                    failure = failure.child(
+                        text_button(&p, "video:open-source", TextButtonKind::Secondary, self.hover_value("video:open-source"))
+                            .mt(px(8.))
+                            .child("在浏览器打开原网页")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.bg.send(Job::OpenUrl(url.clone()));
+                                cx.notify();
+                            })),
+                    );
+                }
+            }
+            col = col.child(failure);
         }
 
-        // 需要登录态的平台（X / 微博 / 小红书 / 哔哩哔哩）说明：只在未下载且确有需要时出现。
-        if needs_session {
-            col = col.child(
-                h_flex()
-                    .w_full()
-                    .max_w(px(900.))
-                    .gap(px(7.))
-                    .items_start()
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .w(px(7.))
-                            .h(px(7.))
-                            .flex_shrink_0()
-                            .rounded(px(4.))
-                            .bg(hsla(38. / 360., 0.85, 0.50, 1.)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(12.))
-                            .line_height(relative(1.5))
-                            .text_color(p.text_secondary)
-                            .child(format!(
-                                "{platform_label}视频通常需要登录态：在浏览器登录后，用扩展重新「存视频」并同意临时借用登录状态（仅本机、用过即清空），再回来下载。"
-                            )),
-                    ),
-            );
-        }
-
-        if !item.note.trim().is_empty() {
+        if !embedded && !item.note.trim().is_empty() {
             col = col.child(
                 div()
                     .w_full()
@@ -684,6 +661,6 @@ impl AppView {
             );
         }
 
-        col.into_any_element()
+        if embedded { col.into_any_element() } else { col.overflow_y_scrollbar().into_any_element() }
     }
 }

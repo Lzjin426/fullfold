@@ -7,6 +7,7 @@ impl AppView {
         &self,
         item: &crate::api::Item,
         p: &crate::palette::Palette,
+        downloaded: bool,
     ) -> Div {
         // 视频条目：时长 / 平台 / 下载状态，不画尺寸与 EXIF 之类图片字段。
         let platform = item
@@ -17,7 +18,6 @@ impl AppView {
                 fullfold_core::sites::video_platform_display_name(&platform)
             })
             .map(str::to_string);
-        let downloaded = item.bytes > 0;
         let duration = if item.duration_ms > 0 {
             let total = item.duration_ms / 1000;
             format!("{:02}:{:02}", total / 60, total % 60)
@@ -45,7 +45,7 @@ impl AppView {
         if let Some(platform) = platform {
             info_card = info_card.child(self.detail_row("平台", platform));
         }
-        if downloaded {
+        if downloaded && item.kind == ItemKind::Video {
             info_card = info_card.child(self.detail_row("文件大小", fmt_size(item.bytes)));
         } else if let Some(expected) = item.expected_bytes.filter(|bytes| *bytes > 0) {
             info_card = info_card.child(self.detail_row(

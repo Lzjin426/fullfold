@@ -373,7 +373,7 @@ impl BridgeHandle {
             .info()
     }
 
-    /// 取指定平台未过期的登录态会话（克隆，不消费；TTL 10 分钟，可重试复用）。
+    /// 取指定平台未过期的登录态会话（克隆，不消费；TTL 30 分钟，可重试复用）。
     /// 过期会话自动清空；桥不落盘、不回显。
     pub fn video_session_for(&self, platform: &str) -> Option<VideoSessionCookies> {
         self.video_session.get(platform)

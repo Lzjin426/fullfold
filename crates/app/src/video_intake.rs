@@ -67,6 +67,9 @@ pub fn bytes_label(bytes: u64) -> String {
     }
 }
 
+/// 下载确实需要网站权限时的提示，供阅读器识别并提供原网页入口。
+pub(crate) const VIDEO_LOGIN_REQUIRED_HINT: &str = "这条视频需要登录该网站才能下载，请先在浏览器登录并重新点一次「剪藏网页」后再试。";
+
 /// 下载失败的用户可读文案：中文人话 + 下一步动作，不把 yt-dlp 原始报错直接抛给界面。
 pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
     use fullfold_core::video::VideoError as E;
@@ -76,7 +79,7 @@ pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
                 .to_string()
         }
         E::LoginRequired(_) => {
-            "该视频需要登录或会员权限：在浏览器登录后重新「存视频」并重试。".to_string()
+            VIDEO_LOGIN_REQUIRED_HINT.to_string()
         }
         E::DrmProtected(_) => "该视频受 DRM 保护，无法下载。".to_string(),
         E::RegionBlocked(_) => "该视频在当前地区不可用。".to_string(),
@@ -221,6 +224,8 @@ mod tests {
             "ERROR: Sign in to confirm you're not a bot".to_string(),
         ));
         assert!(login.contains("登录"), "{login}");
+        assert!(login.contains("剪藏网页"), "{login}");
+        assert!(!login.contains("存视频"), "{login}");
         assert!(!login.contains("Sign in"), "{login}");
         let unsupported = download_error_text(&E::Unsupported("Unsupported URL".into()));
         assert!(unsupported.contains("不支持"), "{unsupported}");

@@ -5,7 +5,7 @@
 //! 网络类失败按指数退避重试（默认共 3 次尝试，2s / 4s），yt-dlp 会续用 `.part`
 //! 继续下载；DRM / 会员 / 410 等不可重试错误立即失败。
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,7 +133,186 @@ pub(crate) fn download_media_with(
     Ok(DownloadedFile { path: final_path })
 }
 
+/// 直链单文件媒体的扩展名（不含 m3u8：播放列表必须交给 yt-dlp 逐段合流）。
+const DIRECT_MEDIA_EXTS: [&str; 4] = [".mp4", ".webm", ".mov", ".mkv"];
+
+/// 直链媒体判定：路径（忽略查询串与大小写）以单文件视频扩展名结尾。
+/// 通用网页里抓到的 `<video src>` / `og:video` 命中后走直连下载，免 yt-dlp 解析。
+pub(crate) fn is_direct_media_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or("");
+    let path = rest.split_once('/').map(|(_, path)| path).unwrap_or("");
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let lower = path.to_ascii_lowercase();
+    DIRECT_MEDIA_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+/// 直链媒体下载：带代理流式 GET → 真实字节进度 → ffmpeg 统一封装。
+pub(crate) fn download_media_direct(
+    tools: &VideoToolset,
+    url: &str,
+    referer: Option<&str>,
+    workdir: &Path,
+    cookie_header: Option<&str>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(VideoDownloadEvent),
+) -> Result<DownloadedFile, VideoError> {
+    download_media_direct_with(
+        tools,
+        url,
+        referer,
+        workdir,
+        cookie_header,
+        cancel,
+        on_progress,
+        &DownloadRetry::default(),
+        &mut std::thread::sleep,
+    )
+}
+
+/// 可注入重试策略与等待函数的直链下载实现（测试用假时钟与本地 mock 服务器）。
+pub(crate) fn download_media_direct_with(
+    tools: &VideoToolset,
+    url: &str,
+    referer: Option<&str>,
+    workdir: &Path,
+    cookie_header: Option<&str>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(VideoDownloadEvent),
+    retry: &DownloadRetry,
+    sleeper: &mut dyn FnMut(Duration),
+) -> Result<DownloadedFile, VideoError> {
+    std::fs::create_dir_all(workdir)
+        .map_err(|error| VideoError::Other(format!("创建下载目录失败：{error}")))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VideoError::Cancelled);
+    }
+    on_progress(VideoDownloadEvent::Phase(VideoPhase::Downloading));
+    let raw = run_with_retry(retry, cancel, sleeper, on_progress, |progress| {
+        fetch_direct_to_part(&workdir.join("direct.raw"), url, referer, cookie_header, cancel, progress)
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(VideoError::Cancelled);
+    }
+    on_progress(VideoDownloadEvent::Phase(VideoPhase::Remuxing));
+    let final_path = normalize_to_h264_aac(tools, &raw, workdir, cancel)?;
+    Ok(DownloadedFile { path: final_path })
+}
+
+/// 流式 GET 落到 `.part`（断点续传），每次读块回报真实字节进度。
+fn fetch_direct_to_part(
+    part: &Path,
+    url: &str,
+    referer: Option<&str>,
+    cookie_header: Option<&str>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(VideoDownloadEvent),
+) -> Result<PathBuf, VideoError> {
+    let start = std::fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
+    // 经统一网络出口：系统/手动代理生效，连接与读取超时兜底防假死。
+    let mut request = crate::net::agent()
+        .get(url)
+        .set("User-Agent", crate::capture::BROWSER_UA)
+        .set(
+            "Accept",
+            "video/mp4,video/webm,video/quicktime,video/*;q=0.9,*/*;q=0.8",
+        );
+    if let Some(referer) = referer.map(str::trim).filter(|value| !value.is_empty()) {
+        request = request.set("Referer", referer);
+    }
+    if let Some(cookie) = cookie_header.map(str::trim).filter(|value| !value.is_empty()) {
+        request = request.set("Cookie", cookie);
+    }
+    if start > 0 {
+        request = request.set("Range", &format!("bytes={start}-"));
+    }
+    let response = request.call().map_err(|error| match error {
+        ureq::Error::Status(416, _) => {
+            // 续传起点越界（本地残片比远端还大）：丢弃残片，让重试从头开始。
+            let _ = std::fs::remove_file(part);
+            VideoError::Network("续传位置无效，已重置".to_string())
+        }
+        ureq::Error::Status(status, _) => direct_status_error(status),
+        ureq::Error::Transport(error) => {
+            VideoError::Network(format!("请求失败：{error}"))
+        }
+    })?;
+    let status = response.status();
+    if !(status == 200 || (status == 206 && start > 0)) {
+        return Err(direct_status_error(status));
+    }
+    let content_type = response
+        .header("Content-Type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.starts_with("text/html") || content_type.starts_with("application/json") {
+        return Err(VideoError::Other(
+            "直链返回的是网页而不是视频文件，可能链接已失效；到浏览器里重新「剪藏网页」后再试。"
+                .to_string(),
+        ));
+    }
+    let content_length = response
+        .header("Content-Length")
+        .and_then(|value| value.parse::<u64>().ok());
+    let (mut file, mut downloaded, total) = if status == 206 {
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(part)
+            .map_err(|error| VideoError::Network(format!("打开临时文件失败：{error}")))?;
+        (file, start, content_length.map(|length| length + start))
+    } else {
+        let _ = std::fs::remove_file(part);
+        let file = std::fs::File::create(part)
+            .map_err(|error| VideoError::Other(format!("创建临时文件失败：{error}")))?;
+        (file, 0, content_length)
+    };
+    on_progress(VideoDownloadEvent::Progress { downloaded, total });
+    let mut reader = response.into_reader();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(VideoError::Cancelled);
+        }
+        let read = reader
+            .read(&mut buf)
+            .map_err(|error| VideoError::Network(format!("下载中断：{error}")))?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buf[..read])
+            .map_err(|error| VideoError::Other(format!("写入临时文件失败：{error}")))?;
+        downloaded += read as u64;
+        on_progress(VideoDownloadEvent::Progress { downloaded, total });
+    }
+    file.flush().ok();
+    if downloaded == 0 {
+        let _ = std::fs::remove_file(part);
+        return Err(VideoError::Other("下载到的视频文件为空".to_string()));
+    }
+    if let Some(expected) = total
+        && downloaded < expected
+    {
+        return Err(VideoError::Network(format!(
+            "下载不完整：{downloaded}/{expected} 字节"
+        )));
+    }
+    Ok(part.to_path_buf())
+}
+
+/// HTTP 状态码 → 用户可行动的错误分类：401/403 视为需要登录，404/410 视为失效。
+fn direct_status_error(status: u16) -> VideoError {
+    match status {
+        401 | 403 => VideoError::LoginRequired(format!("HTTP {status}")),
+        404 | 410 => VideoError::Unsupported(format!("HTTP {status}")),
+        _ => VideoError::Network(format!("HTTP {status}")),
+    }
+}
+
 /// 网络类失败退避重试；其余错误（DRM / 会员 / 取消 / 其它）原样立即返回。
+
 fn run_with_retry<T>(
     retry: &DownloadRetry,
     cancel: &AtomicBool,
@@ -981,6 +1160,102 @@ Input #0, matroska,webm, from 'x.webm':
         assert!(matches!(result, Err(VideoError::DrmProtected(_))));
         assert_eq!(calls, 1, "DRM 等不可重试错误只尝试一次");
         assert!(sleeps.is_empty());
+    }
+
+    // ---- 直链媒体下载 ------------------------------------------------------
+
+    #[test]
+    fn direct_media_url_detection_covers_single_file_videos() {
+        assert!(is_direct_media_url("https://example.com/a/b.mp4"));
+        assert!(is_direct_media_url("https://example.com/a/b.MOV?token=1"));
+        assert!(is_direct_media_url("http://cdn.example.com/v.webm#t=3"));
+        assert!(!is_direct_media_url("https://example.com/watch.m3u8"), "播放列表必须交给 yt-dlp");
+        assert!(!is_direct_media_url("https://github.com/user/repo"), "仓库主页不是直链");
+        assert!(!is_direct_media_url("https://github.com/user/repo/assets/uuid"));
+        assert!(!is_direct_media_url("not a url"));
+    }
+
+    #[test]
+    fn direct_status_error_marks_auth_gone_and_network() {
+        assert!(matches!(direct_status_error(401), VideoError::LoginRequired(_)));
+        assert!(matches!(direct_status_error(403), VideoError::LoginRequired(_)));
+        assert!(matches!(direct_status_error(404), VideoError::Unsupported(_)));
+        assert!(matches!(direct_status_error(410), VideoError::Unsupported(_)));
+        assert!(matches!(direct_status_error(500), VideoError::Network(_)));
+    }
+
+    #[test]
+    fn direct_fetch_resumes_range_and_reports_real_bytes() {
+        let body = b"direct-media-bytes".repeat(500);
+        let server = spawn_server(
+            vec![ScriptAction::CloseMidway, ScriptAction::Serve],
+            body.clone(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("direct.raw");
+        let cancel = AtomicBool::new(false);
+        let mut events: Vec<VideoDownloadEvent> = Vec::new();
+        let policy = DownloadRetry {
+            attempts: 3,
+            backoff: vec![Duration::ZERO, Duration::ZERO],
+        };
+        let path = run_with_retry(
+            &policy,
+            &cancel,
+            &mut |_| {},
+            &mut |event| events.push(event),
+            |progress| {
+                fetch_direct_to_part(&part, &server.addr, None, None, &cancel, progress)
+            },
+        )
+        .expect("首轮断流、续传第二轮必须成功");
+        assert_eq!(std::fs::read(&path).unwrap(), body, "续传必须拼回完整文件");
+
+        // 真实字节进度：单调递增，最终与总大小一致。
+        let progresses: Vec<(u64, Option<u64>)> = events
+            .iter()
+            .filter_map(|event| match event {
+                VideoDownloadEvent::Progress { downloaded, total } => {
+                    Some((*downloaded, *total))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(progresses.len() >= 2, "长文件必须有多段进度");
+        assert!(progresses.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        let last = progresses.last().unwrap();
+        assert_eq!(last.0, body.len() as u64);
+        assert_eq!(last.1, Some(body.len() as u64), "总大小来自真实响应头");
+
+        let ranges = server.ranges.lock().unwrap();
+        assert!(ranges[0].is_none(), "首次请求没有 Range");
+        assert!(
+            ranges[1]
+                .as_deref()
+                .is_some_and(|value| value.starts_with("bytes=")),
+            "断流后必须带 Range 续传：{ranges:?}"
+        );
+    }
+
+    #[test]
+    fn direct_fetch_cancel_stops_without_partial_data() {
+        let body = b"c".repeat(4096);
+        let server = spawn_server(vec![ScriptAction::Serve], body);
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("direct.raw");
+        let cancel = AtomicBool::new(false);
+        let mut seen = 0u32;
+        let result = fetch_direct_to_part(&part, &server.addr, None, None, &cancel, &mut |_| {
+            seen += 1;
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert!(matches!(result, Err(VideoError::Cancelled)));
+        assert!(seen >= 1);
+        assert_eq!(
+            std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0),
+            0,
+            "取消时不得把未完成数据当成最终产物"
+        );
     }
 
     #[test]

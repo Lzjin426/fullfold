@@ -94,7 +94,11 @@ impl AppView {
             }
         }
 
-        let source_line = clip_source_line(item);
+        let mut source_line = clip_source_line(item);
+        if item.duration_ms > 0 && self.clip_reader.as_ref().and_then(|reader| reader.video.as_ref()).is_some() {
+            if !source_line.is_empty() { source_line.push_str(" · "); }
+            source_line.push_str(&duration_label(item.duration_ms));
+        }
         let source_url_for_click = item.source_url.clone();
         let source_url_for_links = item.source_url.clone();
         let failed_count = item.failed_images.len();
@@ -384,6 +388,9 @@ impl AppView {
         }
 
         col = col.child(head_box);
+        if self.clip_reader.as_ref().and_then(|reader| reader.video.as_ref()).is_some() {
+            col = col.child(self.render_video_body(item, window, cx));
+        }
 
         // 正文舞台：目录刻度条覆盖在阅读区左缘，不随正文滚动。
         let mut body = v_flex()

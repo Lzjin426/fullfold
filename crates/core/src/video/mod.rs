@@ -401,7 +401,15 @@ impl Fullfold {
         if item.kind != crate::api::ItemKind::Video && !(item.kind == crate::api::ItemKind::Article && item.platform.is_some()) {
             return Err(VideoError::Unsupported(format!("条目 {id} 不是视频")));
         }
-        if !tools.yt_dlp.is_file() {
+        // 通用网页抓到的单文件直链（如 GitHub README 的 <video src>）：免 yt-dlp
+        // 解析、直接走代理流式下载并回报真实字节；只有这条链不需要 yt-dlp。
+        let media_url = item
+            .media_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let direct_media = media_url.is_some_and(download::is_direct_media_url);
+        if !direct_media && !tools.yt_dlp.is_file() {
             return Err(VideoError::EngineMissing(format!(
                 "缺少 yt-dlp：{}",
                 tools.yt_dlp.display()
@@ -444,13 +452,7 @@ impl Fullfold {
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
             .ok_or_else(|| VideoError::Unsupported("条目缺少来源链接".to_string()))?;
-        let target_url = item
-            .media_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&page_url)
-            .to_string();
+        let target_url = media_url.unwrap_or(&page_url).to_string();
 
         // 同一条目同时只允许一个下载：哨兵文件防并发，崩溃遗留超过两小时自动失效。
         let lock_path = located.dir.join("files").join(".download.lock");
@@ -464,24 +466,42 @@ impl Fullfold {
         let _ = std::fs::remove_dir_all(&workdir);
 
         let result = (|| -> std::result::Result<VideoDownloadSummary, VideoError> {
-            // 下载前先探测元数据：校验可用性（登录 / 地区 / DRM / 直播）并拿到体量与时长。
-            let probe_url_value = if item.platform.as_deref() == Some("generic") {
-                &target_url
+            // 元数据探测只为 yt-dlp 链路服务（校验登录 / 地区 / DRM / 直播并拿时长体量）；
+            // 直链单文件不需要解析页面，跳过探测直接流式下载。
+            let probe = if direct_media {
+                None
             } else {
-                &page_url
+                let probe_url_value = if item.platform.as_deref() == Some("generic") {
+                    &target_url
+                } else {
+                    &page_url
+                };
+                let probe = probe_url(tools, probe_url_value, options.cookie_header.as_deref())?;
+                if probe.is_live {
+                    return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
+                }
+                Some(probe)
             };
-            let probe = probe_url(tools, probe_url_value, options.cookie_header.as_deref())?;
-            if probe.is_live {
-                return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
-            }
-            let downloaded = download::download_media(
-                tools,
-                &target_url,
-                &workdir,
-                options.cookie_header.as_deref(),
-                cancel,
-                progress,
-            )?;
+            let downloaded = if direct_media {
+                download::download_media_direct(
+                    tools,
+                    &target_url,
+                    Some(&page_url),
+                    &workdir,
+                    options.cookie_header.as_deref(),
+                    cancel,
+                    progress,
+                )?
+            } else {
+                download::download_media(
+                    tools,
+                    &target_url,
+                    &workdir,
+                    options.cookie_header.as_deref(),
+                    cancel,
+                    progress,
+                )?
+            };
             let final_path = files_dir.join("original.mp4");
             let part = files_dir.join("original.mp4.part");
             let _ = std::fs::remove_file(&part);
@@ -495,13 +515,13 @@ impl Fullfold {
 
             let (bytes, sha256) = sha256_file(&final_path)?;
             let extracted_cover = item.cover.is_none() && extract_video_cover(tools, &final_path, &files_dir);
-            let duration_ms = if probe.duration_ms > 0 {
-                probe.duration_ms
-            } else {
-                item.duration_ms
+            let duration_ms = match &probe {
+                Some(probe) if probe.duration_ms > 0 => probe.duration_ms,
+                _ => item.duration_ms,
             };
-            let width = if probe.width > 0 { probe.width } else { item.width };
-            let height = if probe.height > 0 { probe.height } else { item.height };
+            let width = probe.as_ref().map(|probe| probe.width).unwrap_or(0);
+            let height = probe.as_ref().map(|probe| probe.height).unwrap_or(0);
+            let expected_bytes = probe.as_ref().and_then(|probe| probe.expected_bytes);
 
             let _guard = self.write_guard()?;
             let was_dirty = self.mark_dirty()?;
@@ -518,8 +538,8 @@ impl Fullfold {
             }
             item.video_file = Some("files/original.mp4".to_string());
             item.duration_ms = duration_ms;
-            if probe.expected_bytes.is_some() {
-                item.expected_bytes = probe.expected_bytes;
+            if expected_bytes.is_some() {
+                item.expected_bytes = expected_bytes;
             }
             if width > 0 && item.kind == crate::api::ItemKind::Video {
                 item.width = width;

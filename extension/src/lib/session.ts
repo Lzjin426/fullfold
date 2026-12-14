@@ -5,6 +5,8 @@ const LAST_RESULT_KEY = 'Fullfold.lastResult';
 const OFFLINE_QUEUE_KEY = 'Fullfold.offlineQueue';
 const OFFLINE_FAILURES_KEY = 'Fullfold.offlineFailures';
 const VIDEO_CONSENT_KEY = 'Fullfold.videoCookieConsent';
+/** 是否允许把视频站点的登录状态交给本机桌面端（缺省开启）。 */
+export const VIDEO_AUTO_SESSION_KEY = 'Fullfold.videoAutoSession';
 /** 离线队列最多保留 20 条；超出时最旧的条目移入失败列表，绝不静默丢弃。 */
 export const MAX_OFFLINE_ITEMS = 20;
 /** 失败列表只存可读摘要（不含正文/图片字节），同样限 20 条。 */

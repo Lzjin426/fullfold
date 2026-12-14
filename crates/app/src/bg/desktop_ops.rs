@@ -125,6 +125,13 @@ impl Worker {
                 },
                 None => {}
             },
+            Job::OpenVideo(id) => {
+                if let Some(path) = self.backend.as_ref().and_then(|b| b.video_state(&id).ok()).and_then(|v| v.file) {
+                    if let Err(error) = crate::platform::shell::open_path(&path) {
+                        let _ = self.tx.send(Msg::Notice(format!("无法打开视频：{error}")));
+                    }
+                }
+            },
             #[cfg(not(target_family = "wasm"))]
             Job::Export { ids, dest_dir } => match &self.backend {
                 Some(b) => {
@@ -208,7 +215,7 @@ impl Worker {
                 match &self.backend {
                     Some(b) => match b.item(&id) {
                         Ok(item) => {
-                            let video = (item.kind == ItemKind::Video)
+                            let video = (item.kind == ItemKind::Video || item.kind == ItemKind::Article)
                                 .then(|| b.video_state(&id).ok())
                                 .flatten()
                                 .map(|state| ReaderVideoState {

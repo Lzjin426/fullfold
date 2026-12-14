@@ -58,7 +58,7 @@
               aria-controls="article-pane"
               data-tab="article"
             >
-              剪藏文章
+              剪藏网页
             </button>
             <button
               id="tab-images"
@@ -70,17 +70,6 @@
               data-tab="images"
             >
               <span id="tab-images-label">页面图片</span><span id="image-count" class="count-pill hidden">0</span>
-            </button>
-            <button
-              id="tab-video"
-              class="tab"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              aria-controls="video-pane"
-              data-tab="video"
-            >
-              <span id="tab-video-label">存视频</span>
             </button>
           </div>
 
@@ -121,6 +110,11 @@
                   </div>
                 </div>
               </div>
+              <div id="video-hint" class="video-hint hidden">检测到页面含视频，将随网页正文一并剪藏（视频先存封面，桌面端按需下载）。</div>
+              <label id="video-session-setting" class="video-hint hidden">
+                <input id="video-session-enabled" type="checkbox" checked />
+                剪藏时借用当前网站的登录状态（仅在本机内存保留 30 分钟）
+              </label>
               <div class="field-row">
                 <label class="field">
                   <span>存入文件夹</span>
@@ -139,7 +133,7 @@
                   <path d="M8 2.2v7.4m0 0 2.8-2.8M8 9.6 5.2 6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
                   <path d="M2.6 10.6v1.6a1.8 1.8 0 0 0 1.8 1.8h7.2a1.8 1.8 0 0 0 1.8-1.8v-1.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                 </svg>
-                <span id="save-article-label">保存整页文章与快照</span>
+                <span id="save-article-label">剪藏网页</span>
                 <span class="kbd">Alt+Shift+S</span>
               </button>
             </div>
@@ -168,38 +162,6 @@
             </div>
           </section>
 
-          <section id="video-pane" class="pane hidden" role="tabpanel" aria-labelledby="tab-video">
-            <div class="card-box">
-              <div class="video-summary">
-                <div id="video-title" class="video-title">正在检查这个页面的视频…</div>
-                <div id="video-desc" class="video-desc">只保存视频条目与封面，视频文件由桌面端按需下载。</div>
-              </div>
-              <div class="field-row">
-                <label class="field">
-                  <span>存入文件夹</span>
-                  <select id="video-folder-select">
-                    <option value="">默认（未分类）</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>添加标签</span>
-                  <input id="video-tags-input" type="text" placeholder="空格分隔，如 视频 收藏" />
-                </label>
-              </div>
-              <div id="video-tag-chips" class="chips hidden"></div>
-              <div id="video-cookie-hint" class="video-hint hidden">
-                需要登录才能看的视频，保存时会先问你一次是否借用当前网站的登录状态；只在本机内存里用一次，
-                不会写盘或上传。
-              </div>
-              <button id="save-video-btn" class="btn-primary" type="button">
-                <svg class="btn-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <rect x="2.4" y="4" width="11.2" height="8" rx="1.6" stroke="currentColor" stroke-width="1.4" />
-                  <path d="M6.6 6.4v3.2l3-1.6-3-1.6Z" fill="currentColor" />
-                </svg>
-                <span id="save-video-label">存视频</span>
-              </button>
-            </div>
-          </section>
         </div>
       </div>
 

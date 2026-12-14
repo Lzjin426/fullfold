@@ -89,7 +89,7 @@ export function buildWeiboSnapshotDocument(
       if (!img.getAttribute('alt')) img.setAttribute('alt', '');
     }
     // 图集被虚拟滚动/懒加载漏掉的图，用解析结果兜底补齐。
-    if (post.kind !== 'video' && post.images.length > 0) {
+    if (post.images.length > 0) {
       const missing = post.images.filter(
         (url) => !Array.from(clone.querySelectorAll('img')).some((img) => img.getAttribute('src') === url),
       );

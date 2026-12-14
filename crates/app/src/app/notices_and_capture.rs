@@ -453,8 +453,7 @@ impl AppView {
                 return;
             }
         }
-        // 需要登录态的平台（X / 微博 / 小红书 / 哔哩哔哩）：按平台取一次性会话，
-        // 10 分钟内可重试复用，下载结束后清空，绝不落盘。
+        // 按平台取内存会话：30 分钟内可复用，绝不落盘。
         let session_platform = platform
             .as_deref()
             .filter(|p| fullfold_core::sites::video_platform_needs_session(p))
@@ -475,7 +474,6 @@ impl AppView {
                 total: expected,
                 phase: "download",
                 cancelling: false,
-                session_platform,
             },
         );
         self.show_notice("开始下载视频…".into());

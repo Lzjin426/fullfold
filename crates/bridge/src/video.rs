@@ -1,8 +1,8 @@
 //! 视频捕获与登录态会话的桥侧协议（M1：只做收发与校验，下载队列由 video-core 接管）。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -95,7 +95,7 @@ pub trait VideoCaptureSink: Send + Sync {
     fn submit(&self, request: VideoCaptureRequest) -> Result<VideoSubmitOutcome, String>;
 }
 
-/// 一次性转交的登录态。只在内存里停留：按平台暂存 10 分钟（可重试复用），
+/// 转交的登录状态只保存在内存：按平台暂存 30 分钟（可重试复用），
 /// 过期、下载用完或进程退出即清空，桥不落盘、不回显。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoSessionCookies {
@@ -107,8 +107,9 @@ pub struct VideoSessionCookies {
     pub expires_at: String,
 }
 
-/// 会话槽默认 TTL：扩展生成会话时给的也是 10 分钟。
-pub(crate) const SESSION_TTL: Duration = Duration::from_secs(10 * 60);
+/// 会话槽默认 TTL：扩展生成会话时给的也是 30 分钟。
+pub(crate) const SESSION_TTL_SECONDS: u64 = 30 * 60;
+pub(crate) const SESSION_TTL: Duration = Duration::from_secs(SESSION_TTL_SECONDS);
 
 struct StoredSession {
     cookies: VideoSessionCookies,
@@ -118,7 +119,8 @@ struct StoredSession {
 /// 按平台存储的会话槽：同平台再次转交覆盖旧值；读取不消费，TTL 内可重试复用。
 pub(crate) struct VideoSessionSlot {
     ttl: Duration,
-    inner: Mutex<HashMap<String, StoredSession>>,
+    inner: Arc<Mutex<HashMap<String, StoredSession>>>,
+    reaper_running: Arc<AtomicBool>,
 }
 
 impl Default for VideoSessionSlot {
@@ -131,7 +133,8 @@ impl VideoSessionSlot {
     pub(crate) fn with_ttl(ttl: Duration) -> Self {
         Self {
             ttl,
-            inner: Mutex::new(HashMap::new()),
+            inner: Arc::new(Mutex::new(HashMap::new())),
+            reaper_running: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -152,6 +155,26 @@ impl VideoSessionSlot {
                 stored_at: Instant::now(),
             },
         );
+        if !self.reaper_running.swap(true, Ordering::AcqRel) {
+            let inner = Arc::clone(&self.inner);
+            let running = Arc::clone(&self.reaper_running);
+            let ttl = self.ttl;
+            if std::thread::Builder::new().name("video-session-expiry".into()).spawn(move || {
+                loop {
+                    let delay = {
+                        let mut sessions = inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        sessions.retain(|_, session| session.stored_at.elapsed() < ttl);
+                        match sessions.values().map(|session| ttl.saturating_sub(session.stored_at.elapsed())).min() {
+                            Some(delay) => delay,
+                            None => { running.store(false, Ordering::Release); return; }
+                        }
+                    };
+                    std::thread::sleep(delay);
+                }
+            }).is_err() {
+                self.reaper_running.store(false, Ordering::Release);
+            }
+        }
     }
 
     /// 取指定平台未过期的会话（克隆，不消费，便于下载失败后重试）；过期即清空。
@@ -167,7 +190,7 @@ impl VideoSessionSlot {
         guard.get(platform).map(|session| session.cookies.clone())
     }
 
-    /// 下载用完或用户主动清空时移除该平台会话。
+    /// 用户主动清空时移除该平台会话。
     pub(crate) fn clear(&self, platform: &str) {
         self.lock().remove(platform);
     }
@@ -271,7 +294,7 @@ pub(crate) fn parse_video_session(bytes: &[u8]) -> Result<VideoSessionCookies, V
     }
     let body: SessionBody =
         serde_json::from_slice(bytes).map_err(|_| VideoWireError::BadRequest("bad_request"))?;
-    // 只有小红书需要登录态；其它平台一律拒绝，避免通道被当成通用 Cookie 转发器。
+    // 只允许已列出的视频平台，避免通道被当成通用 Cookie 转发器。
     if !fullfold_core::sites::video_platform_needs_session(&body.platform) {
         return Err(VideoWireError::BadRequest("unsupported_platform"));
     }
@@ -460,7 +483,7 @@ mod tests {
             cookie_header: "b=2".to_string(),
             expires_at: "2026-12-12T20:10:00.000Z".to_string(),
         });
-        // 按平台隔离，读取不消费（10 分钟内可重试复用）。
+        // 按平台隔离，读取不消费（30 分钟内可重试复用）。
         assert_eq!(slot.get("xiaohongshu").map(|s| s.cookie_header), Some("a=1".into()));
         assert_eq!(slot.get("xiaohongshu").map(|s| s.cookie_header), Some("a=1".into()));
         assert_eq!(slot.get("weibo").map(|s| s.cookie_header), Some("b=2".into()));
@@ -478,5 +501,18 @@ mod tests {
         });
         assert!(!expired.has("x"), "过期会话必须自动清空");
         assert!(expired.get("x").is_none());
+    }
+
+    #[test]
+    fn expired_session_is_removed_without_another_request() {
+        let slot = VideoSessionSlot::with_ttl(Duration::from_millis(20));
+        slot.store(VideoSessionCookies {
+            platform: "x".into(), cookie_header: "session=example".into(), expires_at: "2026-12-12T20:10:00Z".into(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !slot.lock().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(slot.lock().is_empty());
     }
 }

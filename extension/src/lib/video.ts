@@ -107,6 +107,8 @@ export function buildCookieHeader(cookies: Array<{ name?: string; value?: string
 }
 
 export interface PageVideoInfo {
+  hasVideo: boolean;
+  durationMs: number | null;
   mediaUrl: string | null;
   poster: string | null;
   pageUrl: string;
@@ -141,6 +143,24 @@ export function collectPageVideo(): PageVideoInfo {
     const withPoster = videos.find((video) => isHttp(video.poster));
     if (withPoster) poster = withPoster.poster.trim();
   }
+  if (!poster) {
+    for (const video of videos) {
+      if (!video.videoWidth || !video.videoHeight || video.readyState < 2) continue;
+      try {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 1280 / video.videoWidth);
+        canvas.width = Math.round(video.videoWidth * scale);
+        canvas.height = Math.round(video.videoHeight * scale);
+        const context = canvas.getContext('2d');
+        if (!context) continue;
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        poster = canvas.toDataURL('image/jpeg', 0.8);
+        break;
+      } catch {
+        // 跨域限制时继续尝试页面元数据。
+      }
+    }
+  }
   const metaContent = (selector: string): string | null => {
     const content = document.querySelector(selector)?.getAttribute('content') ?? '';
     return isHttp(content) ? content.trim() : null;
@@ -154,6 +174,9 @@ export function collectPageVideo(): PageVideoInfo {
     poster = metaContent('meta[property="og:image"],meta[name="twitter:image"]');
   }
   return {
+    hasVideo: videos.length > 0 || Boolean(mediaUrl) || Boolean(document.querySelector('[data-testid="videoPlayer"], [class*="video-player"], [class*="videoPlayer"], meta[property="og:type"][content^="video"]')),
+    durationMs: Number.isFinite(videos[0]?.duration) && videos[0].duration > 0
+      ? Math.round(videos[0].duration * 1000) : null,
     mediaUrl,
     poster,
     pageUrl: location.href,

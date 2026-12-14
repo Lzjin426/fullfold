@@ -72,6 +72,15 @@ export interface ArticleCapturePayload {
   kind: 'article';
   source: CaptureSource;
   article: CaptureArticle;
+  /** 附带视频的元信息；视频文件由桌面端按需下载。 */
+  video?: {
+    page_url: string;
+    media_url?: string;
+    poster?: string;
+    platform?: VideoPlatform;
+    duration_ms?: number;
+    expected_bytes?: number;
+  };
   images: ArticlePayloadImage[];
   tags?: string[];
   folders?: string[];

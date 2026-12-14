@@ -175,8 +175,7 @@ export function buildXhsSnapshotDocument(
     doc.querySelector('#noteContainer') ??
     doc.querySelector('.note-container, .note-detail, .note-detail-mask');
   let bodyInner = '';
-  // 视频笔记的视频位置直接留空：封面帧同样是视频占位，不写进快照。
-  const images = note.isVideo ? [] : note.images.slice();
+  const images = note.images.slice();
 
   if (scope) {
     const clone = scope.cloneNode(true) as Element;

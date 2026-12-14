@@ -4,7 +4,7 @@
  * - ID 不匹配 / 状态缺失时降级到笔记主体活 DOM，绝不读评论区与推荐流；
  * - 轮播图优先 WB_DFT / urlDefault，保留原始签名路径，只有明确水印参数才清洗；
  * - 图文笔记输出正文 + 全套高清图 + 话题，html 为空（不生成残缺快照）；
- * - 视频笔记的视频位置直接留空：不输出封面占位与提示，只保留标题、文案与话题。
+ * - 视频笔记保留标题、文案、话题和图片，视频交由附件处理。
  */
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
@@ -255,8 +255,7 @@ function cleanSourceUrl(raw: string): string {
 function renderNote(note: XhsNote, sourceUrl: string): ExtractedArticle {
   const parts: string[] = [];
   if (note.desc) parts.push(note.desc, '');
-  // 视频笔记的视频位置直接留空：封面帧也是视频占位，不进正文。
-  const images = note.isVideo ? [] : note.images;
+  const images = note.images;
   for (const url of images) parts.push(`![](${url})`, '');
   if (note.tags.length > 0) parts.push(note.tags.map((tag) => `#${tag}`).join(' '));
   const markdown = parts.join('\n').trim();

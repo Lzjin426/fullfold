@@ -159,7 +159,7 @@ describe('小红书适配', () => {
     expect(xhsNoteId('https://www.xiaohongshu.com/user/profile/u1/' + NOTE_ID)).toBe(NOTE_ID);
   });
 
-  it('视频笔记的视频位置直接留空：不输出封面占位与提示，只保留文案与话题', async () => {
+  it('视频笔记保留文案、话题与图片', async () => {
     const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, {
       mainWorld: noteState({
         type: 'video',
@@ -171,11 +171,10 @@ describe('小红书适配', () => {
     if (!result.ok) return;
     expect(result.article.markdown).toContain('文案仍然保留');
     expect(result.article.markdown).toContain('#露营');
-    expect(result.article.markdown).not.toContain('video-cover.jpg');
+    expect(result.article.markdown).toContain('video-cover.jpg');
     expect(result.article.markdown).not.toContain('这是一篇视频笔记');
-    expect(result.article.cover).toBeNull();
-    expect(result.article.inlineImages).toHaveLength(0);
-    expect(result.article.snapshotHtml ?? '').not.toContain('video-cover.jpg');
+    expect(result.article.cover).toContain('video-cover.jpg');
+    expect(result.article.inlineImages).toHaveLength(1);
     expect(result.article.snapshotHtml ?? '').not.toContain('data-fullfold-video');
   });
 });

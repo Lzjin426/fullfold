@@ -586,7 +586,7 @@ fn article_video_keeps_markdown_and_upgrades_without_changing_article_identity()
         source: CaptureSource { url: "https://example.com/post".into(), title: "文章".into(), ..Default::default() },
         article: Some(CaptureArticle { markdown: "# 标题\n\n正文".into(), text: "正文".into(), ..Default::default() }),
         images: vec![CaptureImage { url: png_data_url(), role: "cover".into(), ..Default::default() }],
-        video: Some(AttachedVideoPayload { page_url: "https://example.com/post".into(), media_url: Some("https://example.com/movie.mp4".into()), platform: Some("generic".into()), duration_ms: Some(12000), ..Default::default() }),
+        video: Some(AttachedVideoPayload { page_url: "https://example.com/post".into(), media_url: Some("https://example.com/movie".into()), platform: Some("generic".into()), duration_ms: Some(12000), ..Default::default() }),
         ..Default::default()
     };
     let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
@@ -614,4 +614,111 @@ fn article_video_keeps_markdown_and_upgrades_without_changing_article_identity()
     let page = backend.query(&Filter { scope: Some(ScopeFilter::Clips), ..Default::default() }, Sort::AddedDesc, 0, 10).unwrap();
     assert_eq!(page.total, 1);
     assert!(page.items[0].video_ready);
+}
+
+/// 单请求固定应答的极简 HTTP 服务（只服务一个连接，便于 join）。
+fn spawn_fixed_http(
+    status: u16,
+    content_type: &'static str,
+    body: Vec<u8>,
+) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else { return };
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        if status == 200 {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        } else {
+            let head = format!(
+                "HTTP/1.1 {status} Denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(head.as_bytes());
+        }
+        let _ = stream.flush();
+    });
+    (addr, handle)
+}
+
+#[test]
+fn direct_media_link_downloads_without_ytdlp_and_reports_real_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    // 直链单文件不得依赖 yt-dlp：给一个不存在的路径当反向证明。
+    let tools = VideoToolset {
+        yt_dlp: tmp.path().join("missing-yt-dlp"),
+        ffmpeg: fake_tools().ffmpeg.clone(),
+    };
+    let media = vec![9u8; 24_576];
+    let (addr, server) = spawn_fixed_http(200, "video/mp4", media.clone());
+    let url = format!("{addr}/clip.mp4");
+
+    let mut request = sample_request("https://github.com/example/repo");
+    request.media_url = Some(url);
+    request.platform = Some("generic".to_string());
+    request.duration_ms = Some(8_000);
+    let outcome = backend.save_video_clipping(&request).unwrap();
+    let id = outcome.id.clone();
+
+    let cancel = AtomicBool::new(false);
+    let mut events: Vec<VideoDownloadEvent> = Vec::new();
+    let summary = backend
+        .download_video(&id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |event| {
+            events.push(event)
+        })
+        .expect("直链下载不得要求 yt-dlp");
+    server.join().unwrap();
+
+    assert!(!summary.already_ready);
+    assert_eq!(summary.bytes, media.len() as u64);
+    assert_eq!(summary.duration_ms, 8_000, "直链路径沿用剪藏时抓到的时长");
+    assert!(
+        events.iter().any(|event| matches!(event, VideoDownloadEvent::Progress { downloaded, total }
+            if *downloaded == media.len() as u64 && *total == Some(media.len() as u64))),
+        "必须按真实响应字节汇报进度：{events:?}"
+    );
+    assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Downloading))));
+    assert!(events.iter().any(|event| matches!(event, VideoDownloadEvent::Phase(VideoPhase::Remuxing))));
+
+    let files = item_files_dir(&backend, &id);
+    assert_eq!(fs::read(files.join("original.mp4")).unwrap(), media);
+    assert!(!files.join(".video-dl").exists(), "下载工作区必须清理");
+    let state = backend.video_state(&id).unwrap();
+    assert!(state.ready);
+    assert!(state.file.as_deref().is_some_and(|path| path.ends_with("files/original.mp4")));
+}
+
+#[test]
+fn direct_media_auth_failure_maps_to_login_required_and_stays_retryable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let tools = fake_tools();
+    let (addr, server) = spawn_fixed_http(403, "text/plain", Vec::new());
+    let url = format!("{addr}/clip.mp4");
+
+    let mut request = sample_request("https://example.com/need-login");
+    request.media_url = Some(url);
+    request.platform = Some("generic".to_string());
+    let outcome = backend.save_video_clipping(&request).unwrap();
+    let id = outcome.id.clone();
+
+    let cancel = AtomicBool::new(false);
+    let error = backend
+        .download_video(&id, &tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {})
+        .expect_err("403 必须失败");
+    server.join().unwrap();
+    assert!(
+        matches!(error, VideoError::LoginRequired(_)),
+        "401/403 必须归类为需要登录：{error}"
+    );
+
+    // 失败后条目原地保留、可重试：没有播放文件、卡片不消失。
+    assert!(!backend.video_state(&id).unwrap().ready);
 }

@@ -19,16 +19,11 @@ export interface MenuSpec {
 }
 
 /** 菜单项集合；顺序即右键菜单里的展示顺序。 */
-export function menuSpecs(videoCapture: boolean): MenuSpec[] {
-  const specs: MenuSpec[] = [
+export function menuSpecs(_videoCapture: boolean): MenuSpec[] {
+  return [
     { id: MENU_SAVE_IMAGE, title: '存入 Fullfold（保存图片）', contexts: ['image'] },
-    { id: MENU_SAVE_ARTICLE, title: '存入 Fullfold（保存整页文章）', contexts: ['page'] },
+    { id: MENU_SAVE_ARTICLE, title: '存入 Fullfold（剪藏网页）', contexts: ['page', 'video'] },
   ];
-  if (videoCapture) {
-    // video 场景 = 右键点在 <video> 上；page 场景覆盖“页面里有视频但没点中元素”的情况。
-    specs.push({ id: MENU_SAVE_VIDEO, title: '存入 Fullfold（存视频）', contexts: ['video', 'page'] });
-  }
-  return specs;
 }
 
 /** 桌面端是否声明支持视频捕获；缺字段一律视为不支持。 */

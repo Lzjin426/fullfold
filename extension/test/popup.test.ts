@@ -59,6 +59,8 @@ interface Control {
   videoInfo?: Record<string, unknown> | null;
   /** 最近一次 /v1/capture* 请求体（断言标签/文件夹/平台）。 */
   captureBodies?: Array<Record<string, unknown>>;
+  sessionBodies?: Array<Record<string, unknown>>;
+  disableAutoSession?: boolean;
 }
 
 const articleOutput = {
@@ -95,7 +97,9 @@ function installChrome(control: Control): void {
   const messageListeners: Array<(msg: unknown) => void> = [];
   const store: Record<string, unknown> =
     control.hasToken === false ? {} : { 'Fullfold.bridgeToken': 'token-1' };
+  if (control.disableAutoSession) store['Fullfold.videoAutoSession'] = false;
   const profile = {
+    cookies: { getAll: async () => [{ name: 'session', value: 'example' }] },
     tabs: {
       query: async () => [
         {
@@ -237,6 +241,10 @@ function installChrome(control: Control): void {
       if (body) return json(body);
     }
     if (url.includes('/v1/check')) return json({ saved: false, id: null });
+    if (url.includes('/v1/video/session-cookies')) {
+      control.sessionBodies?.push(JSON.parse(String((init as RequestInit | undefined)?.body ?? '{}')));
+      return json({ ok: true });
+    }
     if (url.includes('/v1/capture/video')) {
       control.captureCalls += 1;
       const body = JSON.parse(String((init as RequestInit | undefined)?.body ?? '{}'));
@@ -703,74 +711,45 @@ describe('弹窗：配对入口优先级', () => {
   });
 });
 
-describe('弹窗：存视频页签', () => {
-  it('视频帖默认切到「存视频」，手动可切回；保存任务带平台与文件夹标签', async () => {
+describe('弹窗：网页附带视频', () => {
+  it('两栏显示视频提示，保存网页时正文与视频一起发送', async () => {
     const control = newControl({
       pageUrl: 'https://x.com/alice/status/12',
       videoInfo: {
+        hasVideo: true, durationMs: 12000,
         mediaUrl: 'https://video.twimg.com/amplify_video/1.mp4',
         poster: 'https://pbs.twimg.com/poster.jpg',
-        pageUrl: 'https://x.com/alice/status/12',
-        pageTitle: 'X 视频',
+        pageUrl: 'https://x.com/alice/status/12', pageTitle: 'X 视频',
       },
       captureBodies: [],
-      siteProbe: {
-        siteId: 'x',
-        badgeText: '已识别：X 推文',
-        description: '保存时会补齐同作者长串。',
-        pageKind: 'post',
-        imageCountHint: 1,
-        toggle: { prefKey: 'xAutoExpandThread', defaultValue: true, label: '自动展开长帖', hint: '剪藏时轻滚到底' },
-      },
+      sessionBodies: [],
     });
     await loadPopup(control);
-
-    // 自动切到存视频（用户没手动选过页签）
-    expect(document.getElementById('tab-video')?.classList.contains('active')).toBe(true);
-    expect(document.getElementById('video-pane')?.classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('video-cookie-hint')?.classList.contains('hidden')).toBe(false);
-
-    // 手动切回文章后不再被自动抢回
-    click('tab-article');
-    expect(document.getElementById('article-pane')?.classList.contains('hidden')).toBe(false);
-
-    click('tab-video');
-    document.getElementById('video-folder-select')!.setAttribute('data-test', 'x');
-    (document.getElementById('video-folder-select') as HTMLSelectElement).value = 'inbox';
-    (document.getElementById('video-tags-input') as HTMLInputElement).value = '视频 收藏';
-    click('save-video-btn');
-
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    expect(document.getElementById('tab-video')).toBeNull();
+    expect(document.getElementById('video-hint')?.classList.contains('hidden')).toBe(false);
+    click('save-article-btn');
     await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
-    const body = control.captureBodies?.[0] ?? {};
-    expect(body.platform).toBe('x');
-    expect(body.folders).toEqual(['inbox']);
-    expect(body.tags).toEqual(['视频', '收藏']);
-
-    await vi.waitFor(
-      () => expect(document.querySelector('.alert-card.ok')?.textContent).toContain('已存视频'),
-      { timeout: 5000 },
-    );
+    const body = control.captureBodies?.[0] as any;
+    expect(body.kind).toBe('article');
+    expect(body.article.markdown).toContain('正文');
+    expect(body.video.platform).toBe('x');
+    expect(body.video.duration_ms).toBe(12000);
+    await vi.waitFor(() => expect(control.sessionBodies).toHaveLength(1), { timeout: 5000 });
+    expect(control.sessionBodies?.[0]?.platform).toBe('x');
   });
 
-  it('弹窗关闭后后台任务仍会完成投递', async () => {
+  it('关闭开关后仍可剪藏，但不会递交登录状态', async () => {
     const control = newControl({
-      pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
-      videoInfo: {
-        mediaUrl: 'https://upos.example.com/video.mp4',
-        poster: 'https://i0.hdslb.com/cover.jpg',
-        pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
-        pageTitle: 'B 站视频',
-      },
-      captureBodies: [],
+      pageUrl: 'https://x.com/alice/status/12', disableAutoSession: true, sessionBodies: [],
+      videoInfo: { hasVideo: true, durationMs: null, mediaUrl: null, poster: null, pageUrl: 'https://x.com/alice/status/12', pageTitle: '视频' },
     });
     await loadPopup(control);
-    click('tab-video');
-    click('save-video-btn');
-    // 模拟用户立刻关掉弹窗：DOM 清空，后台任务应继续完成。
-    document.body.innerHTML = '';
+    expect((document.getElementById('video-session-enabled') as HTMLInputElement).checked).toBe(false);
+    click('save-article-btn');
     await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 5000 });
-    const body = control.captureBodies?.[0] ?? {};
-    expect(body.platform).toBe('bilibili');
+    await vi.waitFor(() => expect(document.querySelector('.alert-card.ok')).not.toBeNull(), { timeout: 5000 });
+    expect(control.sessionBodies).toHaveLength(0);
   });
 });
 

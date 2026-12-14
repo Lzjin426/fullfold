@@ -3,7 +3,7 @@
  *
  * - 图集统一升级到 sinaimg 的 `orj` 原图（缩略 / mw690 / orj360 等尺寸段都会替换）；
  * - 头像（tvax/tvx 主机与 crop 头像路径）与表情不进正文与下载清单；
- * - 视频帖维持文字：视频容器与封面都不抓（与 X 的决策一致），快照里同样留空；
+ * - 视频帖保留文字和独立配图，播放器交由视频附件处理；
  * - 输出标准 Markdown + 可离线打开的主帖快照，评论区与推荐流永不读取。
  */
 import type { ArticleExtraction, ExtractedArticle } from '../article';
@@ -283,10 +283,11 @@ export function parseWeiboPost(doc: Document, pageUrl: string): WeiboPost | null
       ),
   );
   const images: string[] = [];
-  if (scope && !isVideo) {
+  if (scope) {
     const base = doc.baseURI || pageUrl;
     for (const img of Array.from(scope.querySelectorAll('img'))) {
       if (img.closest(WEIBO_NOISE_SELECTORS.join(','))) continue;
+      if (img.closest(WEIBO_VIDEO_SELECTORS.join(','))) continue;
       if (img.closest('[class*="avatar"], .m-auto, .woo-avatar')) continue;
       const url = weiboImageUrl(img, base);
       if (url) images.push(url);
@@ -368,7 +369,7 @@ export const weiboSiteAdapter: SiteAdapter = {
       badgeText: post.kind === 'video' ? '已识别：微博视频帖' : '已识别：微博',
       description:
         post.kind === 'video'
-          ? '视频帖只保存正文文字与离线快照，不抓视频封面。'
+          ? '正文与图片会一起保存，视频在桌面端按需下载。'
           : `保存正文与 ${post.images.length} 张原图（评论与推荐不读取）。`,
       preferredTab: post.kind === 'video' ? 'article' : 'images',
       imageCountHint: post.images.length,

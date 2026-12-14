@@ -117,19 +117,18 @@ describe('Cookie header 组装', () => {
 });
 
 describe('能力位门控右键菜单', () => {
-  it('桌面端广播 video_capture 时才创建存视频菜单（含 video 与 page 场景）', async () => {
+  it('视频与普通页面统一使用剪藏网页菜单', async () => {
     const videoMock = await startMockBridge({ code: '123456' });
     try {
       const { chromeApi, created } = fakeMenus();
       const enabled = await installMenus(chromeApi, () => probeBridge([videoMock.port]));
       expect(enabled).toBe(true);
       const video = created.find((spec) => spec.id === MENU_SAVE_VIDEO);
-      expect(video).toBeDefined();
-      expect(video!.contexts).toEqual(['video', 'page']);
+      expect(video).toBeUndefined();
+      expect(created.find((spec) => spec.id === 'fullfold-save-article')?.contexts).toEqual(['page', 'video']);
       expect(created.map((spec) => spec.id)).toEqual([
         'fullfold-save-image',
         'fullfold-save-article',
-        MENU_SAVE_VIDEO,
       ]);
     } finally {
       await videoMock.close();

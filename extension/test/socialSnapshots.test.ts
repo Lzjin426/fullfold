@@ -527,13 +527,13 @@ describe('小红书离线快照', () => {
     expect(html).not.toContain('player-container');
     expect(html).not.toContain('data-fullfold-video="1"');
     expect(html).not.toContain('视频笔记为在线播放');
-    expect(html).not.toContain('sns-webpic-qc.xhscdn.com/cover.jpg');
+    expect(html).toContain('sns-webpic-qc.xhscdn.com/cover.jpg');
     expect(html).toContain('视频笔记标题');
     expect(html).toContain('视频笔记正文');
-    // 正文同样不带封面占位与提示，只保留文案与话题。
-    expect(result.article.inlineImages.some((url) => url.includes('cover.jpg'))).toBe(false);
-    expect(result.article.cover).toBeNull();
-    expect(result.article.markdown).not.toContain('cover.jpg');
+    // 视频笔记的图片与正文都应保留。
+    expect(result.article.inlineImages.some((url) => url.includes('cover.jpg'))).toBe(true);
+    expect(result.article.cover).toContain('cover.jpg');
+    expect(result.article.markdown).toContain('cover.jpg');
     expect(result.article.markdown).not.toContain('视频笔记为在线播放');
     expect(result.article.markdown).toContain('视频笔记正文');
     expectImagesListed(html, result.article.inlineImages);

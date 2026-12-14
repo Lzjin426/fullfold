@@ -265,16 +265,7 @@ impl AppView {
                 }
             }
             Msg::VideoDownloadDone { id, result } => {
-                let session_platform = self
-                    .video
-                    .downloads
-                    .get(&id)
-                    .and_then(|dl| dl.session_platform.clone());
                 self.video.downloads.remove(&id);
-                // 下载结束（成功/失败/取消）即清空本次借用的登录态；不在内存里留 Cookie。
-                if let (Some(platform), Some(bridge)) = (session_platform, self.bridge.as_ref()) {
-                    bridge.clear_video_session(&platform);
-                }
                 match result {
                     Ok(summary) => {
                         self.video.failures.remove(&id);
@@ -283,14 +274,14 @@ impl AppView {
                             .find(|item| item.id == id)
                         {
                             slot.video_ready = true;
-                            slot.bytes = summary.bytes;
+                            if slot.kind == ItemKind::Video { slot.bytes = summary.bytes; }
                             if summary.duration_ms > 0 {
                                 slot.duration_ms = summary.duration_ms;
                             }
-                            if summary.width > 0 {
+                            if summary.width > 0 && slot.kind == ItemKind::Video {
                                 slot.width = summary.width;
                             }
-                            if summary.height > 0 {
+                            if summary.height > 0 && slot.kind == ItemKind::Video {
                                 slot.height = summary.height;
                             }
                         }
@@ -303,14 +294,14 @@ impl AppView {
                                 file: Some(summary.path.clone()),
                             });
                             if let Some(item) = clip.item.as_mut() {
-                                item.bytes = summary.bytes;
+                                if item.kind == ItemKind::Video { item.bytes = summary.bytes; }
                                 if summary.duration_ms > 0 {
                                     item.duration_ms = summary.duration_ms;
                                 }
-                                if summary.width > 0 {
+                                if summary.width > 0 && item.kind == ItemKind::Video {
                                     item.width = summary.width;
                                 }
-                                if summary.height > 0 {
+                                if summary.height > 0 && item.kind == ItemKind::Video {
                                     item.height = summary.height;
                                 }
                             }

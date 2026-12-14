@@ -88,6 +88,8 @@ pub enum Job {
     CopyItems(Vec<ItemId>),
     RevealInFinder(ItemId),
     OpenExternal(ItemId),
+    /// 使用系统播放器打开条目的视频文件。
+    OpenVideo(ItemId),
     Export {
         ids: Vec<ItemId>,
         dest_dir: PathBuf,

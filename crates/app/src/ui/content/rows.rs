@@ -136,7 +136,7 @@ impl AppView {
         let meta_line = format!("{site} · {date_short}");
         let drag_payload = self.make_drag_payload(&id);
         // 视频卡片四态所需快照：下载中 / 失败 / 已下载，均来自后台消息维护的界面态。
-        let is_video = item.kind == ItemKind::Video;
+        let is_video = item.kind == ItemKind::Video || (item.kind == ItemKind::Article && item.platform.is_some());
         let video_ready = item.video_ready;
         let video_dl = self
             .video.downloads
@@ -359,6 +359,11 @@ impl AppView {
                         }))
                         .child(icon_el(IconName::Download, 12., hsla(0., 0., 1., 0.94)))
                 };
+                let badge = if item.duration_ms > 0 && video_dl.is_none() && !video_fail {
+                    let seconds = item.duration_ms / 1000;
+                    badge.text_size(px(10.)).text_color(hsla(0., 0., 1., 0.94))
+                        .child(format!("{}:{:02}", seconds / 60, seconds % 60))
+                } else { badge };
                 cover = cover.child(badge);
             }
 

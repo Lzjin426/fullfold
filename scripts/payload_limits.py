@@ -47,6 +47,7 @@ CORE_EDITION_RS = "crates/core/src/config/edition.rs"
 PAYLOAD_TS = "extension/src/lib/payload.ts"
 BRIDGE_TS = "extension/src/lib/bridge.ts"
 VIDEO_TS = "extension/src/lib/video.ts"
+SAVE_TASKS_TS = "extension/src/lib/saveTasks.ts"
 SITE_ICON_TS = "extension/src/lib/siteIcon.ts"
 ARTICLE_TS = "extension/src/lib/article.ts"
 MOCK_BRIDGE_MJS = "extension/test/mock-bridge.mjs"
@@ -66,6 +67,10 @@ class Group:
 
 # 原有 5 组共享载荷限额（保持语义与结构不变）
 GROUPS: tuple[Group, ...] = (
+    Group(
+        "视频会话有效期（SESSION_TTL_SECONDS）",
+        (Location(BRIDGE_VIDEO_RS, "SESSION_TTL_SECONDS"), Location(SAVE_TASKS_TS, "SESSION_TTL_SECONDS")),
+    ),
     Group(
         "页面批量存图张数（MAX_PAGE_IMAGES）",
         (
@@ -441,6 +446,7 @@ def self_test() -> int:
                 "pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;\n"
             ),
             BRIDGE_VIDEO_RS: (
+                "const SESSION_TTL_SECONDS: u64 = 30 * 60;\n"
                 "pub const MAX_VIDEO_BYTES: usize = 16 * 1024;\n"
                 "const MAX_COOKIE_HEADER_BYTES: usize = 8 * 1024;\n"
             ),
@@ -475,6 +481,7 @@ def self_test() -> int:
                 "export const MAX_VIDEO_BYTES = 16 * 1024;\n"
                 "export const MAX_COOKIE_HEADER_BYTES = 8 * 1024;\n"
             ),
+            SAVE_TASKS_TS: "const SESSION_TTL_SECONDS = 30 * 60;\n",
             SITE_ICON_TS: "export const SITE_ICON_MAX_BYTES = 256 * 1024;\n",
             ARTICLE_TS: "const MAX_DATA_URL_IMAGES = 20;\n",
             MOCK_BRIDGE_MJS: (

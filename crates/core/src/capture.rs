@@ -11,7 +11,7 @@ use crate::meta;
 use crate::palette;
 use crate::util::hex_lower;
 
-const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// 单张图片上限。
 pub(crate) const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;

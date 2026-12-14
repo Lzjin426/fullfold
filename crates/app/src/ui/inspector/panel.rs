@@ -248,6 +248,7 @@ impl AppView {
         let is_article = item.kind == crate::api::ItemKind::Article;
         let is_image = item.kind == crate::api::ItemKind::Image;
         let is_video = item.kind == crate::api::ItemKind::Video;
+        let video_summary = self.collection.items.iter().find(|summary| summary.id == item.id && summary.platform.is_some()).cloned();
         // 文章只有真封面才配预览；没有封面时绝不渲染占位灰框。
         let has_cover = item
             .cover
@@ -674,8 +675,20 @@ impl AppView {
                     .child(section_label("文章信息", &p))
                     .child(info_card),
             );
+            if let Some(video) = video_summary {
+                let id = item.id.clone();
+                let ready = video.video_ready;
+                col = col.child(self.render_video_info_section(&item, &p, ready));
+                col = col.child(
+                    self.insp_action_btn("insp:video-action", IconName::Video, if ready { "播放视频" } else { "下载视频" }, false)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if ready { this.bg.send(Job::OpenVideo(id.clone())); }
+                            else { this.start_video_download(id.clone(), cx); }
+                        })),
+                );
+            }
         } else if is_video {
-            col = col.child(self.render_video_info_section(&item, &p));
+            col = col.child(self.render_video_info_section(&item, &p, item.bytes > 0));
         } else {
             let mut info_card = v_flex()
                 .w_full()
