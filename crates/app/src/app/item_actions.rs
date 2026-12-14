@@ -9,6 +9,9 @@ impl AppView {
         if ids.is_empty() {
             return;
         }
+        // 被删除的条目若正挂着「装好引擎自动续下」，意图随之作废：
+        // 否则稍后引擎安装成功会把回收站里的视频重新拉起来。
+        self.video.clear_pending_if_in(&ids);
         let count = ids.len();
         let exiting: Vec<String> = ids
             .iter()

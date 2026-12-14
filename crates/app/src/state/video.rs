@@ -24,6 +24,23 @@ pub(crate) struct VideoState {
 impl VideoState {
     pub(crate) fn reset_for_library(&mut self) {
         // 切库后旧条目 ID 失去意义，挂起的自动续下必须一起清空。
+        self.clear_pending();
+    }
+
+    /// 删除 / 彻底删除命中了挂起条目时立即清掉：
+    /// 条目已不在，绝不能在引擎装好后把用户删掉的视频又拉回来。
+    pub(crate) fn clear_pending_if_in(&mut self, ids: &[ItemId]) {
+        if self
+            .pending_download
+            .as_ref()
+            .is_some_and(|id| ids.contains(id))
+        {
+            self.pending_download = None;
+        }
+    }
+
+    /// 无差别清空挂起：清空回收站、取消引擎安装等「本次下载意图已作废」的场景。
+    pub(crate) fn clear_pending(&mut self) {
         self.pending_download = None;
     }
 
@@ -75,5 +92,44 @@ mod tests {
         state.pending_download = Some("cap_video_3".to_string());
         state.reset_for_library();
         assert_eq!(state.resume_after_engine_install(true, true, false), None);
+    }
+
+    #[test]
+    fn deleting_pending_item_clears_resume_intent() {
+        // 回归（旧代码必红）：删除的正是挂起待下载条目时，必须立刻清掉挂起，
+        // 否则删完再装好引擎，会把用户已经删除的视频重新拉起来。
+        let mut state = VideoState::default();
+        state.pending_download = Some("cap_video_pending".to_string());
+        state.clear_pending_if_in(&["cap_other".to_string(), "cap_video_pending".to_string()]);
+        assert_eq!(state.pending_download, None);
+        assert_eq!(state.resume_after_engine_install(true, true, false), None);
+    }
+
+    #[test]
+    fn deleting_unrelated_items_keeps_pending_download() {
+        // 删除别的条目不能误清挂起：用户仍想让这条视频装好引擎后自动续下。
+        let mut state = VideoState::default();
+        state.pending_download = Some("cap_video_keep".to_string());
+        state.clear_pending_if_in(&["cap_a".to_string(), "cap_b".to_string()]);
+        assert_eq!(state.pending_download.as_deref(), Some("cap_video_keep"));
+        assert_eq!(
+            state.resume_after_engine_install(true, true, false),
+            Some("cap_video_keep".to_string())
+        );
+    }
+
+    #[test]
+    fn cancelling_engine_install_drops_pending_so_reinstall_does_not_redownload() {
+        // 回归（旧代码必红）：取消安装后挂起必须清空；之后任意一次安装成功
+        // 都不得把这条早已放弃的视频重新自动下载。
+        let mut state = VideoState::default();
+        state.pending_download = Some("cap_video_abandoned".to_string());
+        state.clear_pending();
+        assert_eq!(state.pending_download, None);
+        assert_eq!(state.resume_after_engine_install(true, true, false), None);
+        // 清空是幂等的：重复取消 / 清空回收站不会出错。
+        state.clear_pending();
+        state.clear_pending_if_in(&["cap_video_abandoned".to_string()]);
+        assert_eq!(state.pending_download, None);
     }
 }

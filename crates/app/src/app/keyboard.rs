@@ -358,12 +358,18 @@ impl AppView {
                 self.close_reader_find(window, cx);
                 return;
             }
-            if key == "f" && cmd {
+            if key == "f" && cmd && !mods.shift {
                 self.refocus_reader_find(window, cx);
                 return;
             }
+            // ⌘⇧F 是专注阅读，不是文本输入：查找条开着（含输入框聚焦）也照常生效，
+            // 绝不被下面「输入框让键」的逻辑吞掉。
+            if key == "f" && cmd && mods.shift {
+                self.toggle_clip_focus(cx);
+                return;
+            }
             if matches!(key, "enter" | "return") {
-                // 输入法组字中的回车属于 IME 确认，只吞掉不跳转。
+                // 组字中的回车已由查找条 action-capture 标记拦下，这里只做兜底。
                 let composing = self
                     .clip_reader
                     .as_ref()
