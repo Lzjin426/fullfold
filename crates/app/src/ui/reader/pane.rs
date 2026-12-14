@@ -160,6 +160,11 @@ impl AppView {
             })),
         );
 
+        // 左二：纯净阅读 | 网页快照（仅文章且存在离线快照时出现）。
+        if is_article && has_snapshot {
+            header = header.child(self.reader_view_mode_toggle(cx));
+        }
+
         // 中间空白区可拖窗
         header = header.child(
             div()
@@ -168,11 +173,8 @@ impl AppView {
                 .window_control_area(WindowControlArea::Drag),
         );
 
-        // 右：高频入口 —— 视图切换 / 页内查找 / 排版 / 批注 / 归档 / 更多 / 信息面板。
+        // 右：高频入口 —— 页内查找 / 排版 / 批注 / 归档 / 更多 / 信息面板。
         // 原文、复制、分享导出一律收进「更多」，每种功能与快捷键保持原样。
-        if is_article && has_snapshot {
-            header = header.child(self.reader_view_mode_toggle(cx));
-        }
 
         // 页内查找入口：仅纯净阅读显示；网页快照由内嵌 WebView 接管，不给入口。
         // 打开查找条时按钮保持柔和激活态，点击再次关闭。
