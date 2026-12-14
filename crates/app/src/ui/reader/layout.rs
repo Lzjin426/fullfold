@@ -313,6 +313,8 @@ impl AppView {
                     clip.hl_sync_pending = false;
                 }
                 this.sync_clip_highlights(cx);
+                // 查找条若在正文解析前打开，同步出命中后补一次滚动定位。
+                this.reveal_find_if_open(cx);
             }
             // 搜索定位：解析就绪后的任意订阅事件都重试一次；文本未就绪时自留，
             // 消费成功后 pending_find 清空，后续事件零开销。
@@ -336,6 +338,7 @@ impl AppView {
             clip.hl_sync_pending = true;
         }
         self.sync_clip_highlights(cx);
+        self.reveal_find_if_open(cx);
         // 新 TextView 挂载后立刻重绘，不再依赖高亮同步或下一次鼠标移动。
         cx.notify();
     }

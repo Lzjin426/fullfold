@@ -281,6 +281,8 @@ impl AppView {
                             tool.label(),
                             path.display()
                         ));
+                        // 装好组件：若刚才有因缺引擎停下的下载，自动续上。
+                        self.resume_pending_video_download(cx);
                     }
                     Err(message) => {
                         // 取消不算失败；其余错误持久留在卡片下方，可一键重试。
@@ -308,6 +310,8 @@ impl AppView {
                             tool.label(),
                             path.display()
                         ));
+                        // 本地导入同样算「装好组件」：缺引擎停下的下载自动续上。
+                        self.resume_pending_video_download(cx);
                     }
                     Err(message) => {
                         self.video.install_error =

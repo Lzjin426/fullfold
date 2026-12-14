@@ -106,13 +106,17 @@ fn color_cell_width(avail_w: f32) -> f32 {
 /// 高亮的入口（已在真机上确认过一次重复）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReaderMoreEntry {
+    OpenOrigin,
     Snapshot,
     CopyMarkdown,
     CopyHtml,
 }
 
-fn reader_more_entries(has_snapshot: bool) -> Vec<ReaderMoreEntry> {
-    let mut entries = Vec::with_capacity(3);
+fn reader_more_entries(has_origin: bool, has_snapshot: bool) -> Vec<ReaderMoreEntry> {
+    let mut entries = Vec::with_capacity(4);
+    if has_origin {
+        entries.push(ReaderMoreEntry::OpenOrigin);
+    }
     if has_snapshot {
         entries.push(ReaderMoreEntry::Snapshot);
     }
@@ -206,13 +210,31 @@ mod tests {
     #[::core::prelude::v1::test]
     fn reader_more_menu_keeps_one_inspector_entry_point() {
         // 信息面板只能有阅读顶栏一个开关；「更多」菜单不得再出现第二个可勾选项。
+        // 原文 / 离线快照 / 复制都只在这里出现一次，顺序固定。
         assert_eq!(
-            reader_more_entries(false),
+            reader_more_entries(false, false),
             vec![ReaderMoreEntry::CopyMarkdown, ReaderMoreEntry::CopyHtml]
         );
         assert_eq!(
-            reader_more_entries(true),
+            reader_more_entries(true, false),
             vec![
+                ReaderMoreEntry::OpenOrigin,
+                ReaderMoreEntry::CopyMarkdown,
+                ReaderMoreEntry::CopyHtml
+            ]
+        );
+        assert_eq!(
+            reader_more_entries(false, true),
+            vec![
+                ReaderMoreEntry::Snapshot,
+                ReaderMoreEntry::CopyMarkdown,
+                ReaderMoreEntry::CopyHtml
+            ]
+        );
+        assert_eq!(
+            reader_more_entries(true, true),
+            vec![
+                ReaderMoreEntry::OpenOrigin,
                 ReaderMoreEntry::Snapshot,
                 ReaderMoreEntry::CopyMarkdown,
                 ReaderMoreEntry::CopyHtml

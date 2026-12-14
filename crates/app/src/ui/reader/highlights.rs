@@ -15,7 +15,13 @@ impl AppView {
         let md = md.clone();
         let tv = tv.clone();
         let indent_map = clip.indent_map.clone();
-        tv.update(cx, |state, cx| {
+        // 页内查找只是视图层叠加：命中区间在这里并入同一次 set_range_highlights，
+        // 用户划词高亮数据一字不动，关闭查找条即恢复原样。
+        let find = clip
+            .find
+            .open
+            .then(|| (clip.find.run.query.clone(), clip.find.run.active));
+        let matches = tv.update(cx, |state, cx| {
             let rendered = state.rendered_text();
             let mut ranges = Vec::new();
             for hl in &highlights {
@@ -35,8 +41,34 @@ impl AppView {
                     ranges.push(RangeHighlight::new(r_range, highlight_hsla(&hl.color, is_dark)));
                 }
             }
+            let mut matches = Vec::new();
+            if let Some((query, active)) = &find {
+                if !query.trim().is_empty() {
+                    matches = find_all_matches(rendered.as_str(), query);
+                    let active = if matches.is_empty() {
+                        0
+                    } else {
+                        (*active).min(matches.len() - 1)
+                    };
+                    // 次级命中先画、当前激活最后画：后画的盖住重叠的底色。
+                    for (ix, range) in matches.iter().enumerate() {
+                        let color = if ix == active {
+                            find_active_hsla(is_dark)
+                        } else {
+                            find_soft_hsla(is_dark)
+                        };
+                        ranges.push(RangeHighlight::new(range.clone(), color));
+                    }
+                }
+            }
             let _ = state.set_range_highlights(ranges, cx);
+            matches
         });
+        if find.is_some() {
+            if let Some(find_state) = self.clip_reader.as_mut().map(|clip| &mut clip.find) {
+                find_state.run.set_matches(matches);
+            }
+        }
     }
 
     pub fn create_highlight_from_pending(

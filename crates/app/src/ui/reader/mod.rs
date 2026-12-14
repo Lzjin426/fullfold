@@ -289,6 +289,8 @@ pub(crate) struct ClipReaderState {
     /// 打开后要定位并滚到的搜索词（来自 Ctrl+K 正文命中 / 就地搜索）；
     /// 正文解析就绪后消费一次即清。
     pub pending_find: Option<String>,
+    /// 页内查找条（纯净阅读 ⌘/Ctrl+F）：输入实体 + 命中运行态。
+    pub find: ReaderFind,
     /// 最近一帧的逻辑滚动位置（块下标），E2E 取证与目录跟随共用。
     pub last_scroll_top: Option<usize>,
 }
@@ -436,6 +438,7 @@ impl ClipReaderState {
             toc_pinned: false,
             toc_dismissed: false,
             pending_find: None,
+            find: ReaderFind::default(),
             last_scroll_top: None,
         }
     }
@@ -451,6 +454,8 @@ impl ClipReaderState {
 
 mod logic;
 use logic::*;
+mod find;
+use find::*;
 pub(crate) use logic::{preferred_reader_image, resolve_reader_font, strip_render_indent, IndentMap, CenteredImagePlugin, CENTER_IMAGE_NAME, READER_FONT_PRESETS};
 
 /// 行内代码芯片的内边距/圆角/底色：沿用 palette 的 hover 底与 RADIUS_CHIP，

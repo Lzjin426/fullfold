@@ -119,6 +119,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd("shortcuts.open", ShortcutGroupId::View, "打开本快捷键速查", &[k("?")], &[]),
     // 剪藏阅读区
     cmd("reader.focus", ShortcutGroupId::Reader, "专注全宽阅读", &[Key::Mod, Key::Shift, k("F")], &[]),
+    cmd("reader.find", ShortcutGroupId::Reader, "页内查找（正文，Enter / ⇧Enter 跳命中）", &[Key::Mod, k("F")], &[]),
     cmd("reader.annotations", ShortcutGroupId::Reader, "展开 / 收起划词批注栏", &[Key::Mod, Key::Shift, k("H")], &[]),
     cmd("reader.share", ShortcutGroupId::Reader, "分享 / 导出到 Quiet", &[Key::Shift, k("E")], &[]),
     cmd("reader.open_source", ShortcutGroupId::Reader, "打开原网页", &[k("O")], &[]),

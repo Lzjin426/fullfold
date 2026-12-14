@@ -2,7 +2,12 @@
 
 use super::*;
 
-pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context<AppView>) -> bool {
+pub(super) fn apply_command(
+    app: &mut AppView,
+    pairs: &[(String, String)],
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<AppView>,
+) -> bool {
     let mut acted = false;
     app.devtools_hub.action_error = None;
     for (key, value) in pairs {
@@ -40,6 +45,12 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                     _ => continue,
                 };
                 app.set_reader_view_mode(mode, cx);
+                acted = true;
+            }
+            // 打开纯净阅读页内查找并填入查询词（与 ⌘/Ctrl+F 同一条打开路径），
+            // 供真窗口截图核验查找条、计数与两级命中高亮。
+            "find" => {
+                app.open_reader_find_with_query(value, window, cx);
                 acted = true;
             }
             // 应用内切换库引导页（ASCII 整窗页）：`can_cancel=true` 允许 Esc / 返回关闭。
@@ -199,6 +210,37 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
             "quiet_close_preview" => {
                 if app.modal.overlay.is_some() {
                     app.close_preview();
+                    acted = true;
+                }
+            }
+            // 预览层切换验证：`preview=quicklook|detail|close`（作用于第一张图片）。
+            "preview" => {
+                match value.to_ascii_lowercase().as_str() {
+                    "close" => {
+                        app.close_preview();
+                        acted = true;
+                    }
+                    "quicklook" | "quick" | "space" => {
+                        if let Some(ix) = super::preview_target(app) {
+                            app.open_preview(ix);
+                            cx.notify();
+                            acted = true;
+                        }
+                    }
+                    "detail" => {
+                        if let Some(ix) = super::preview_target(app) {
+                            app.open_detail(ix, cx);
+                            acted = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // 缩放手势验证：`zoom=in|out|reset|double|fit`、`wheel=<dy>[:zoom]`、
+            // `pinch=<delta>`；作用于当前打开的预览层（快看/详情优先，否则单图灯箱）。
+            "zoom" | "wheel" | "pinch" => {
+                if app.apply_zoom_command(key.as_str(), value) {
+                    cx.notify();
                     acted = true;
                 }
             }

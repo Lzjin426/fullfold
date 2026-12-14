@@ -54,6 +54,10 @@ impl AppView {
         crate::boot_perf::article_open_begin();
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
         self.hover_intent.reset();
+        // 换文章必须关闭并清空页内查找；同一篇的重复点击保持查找条不动。
+        if find_closes_on_open(self.clip_reader.as_ref().map(|c| &c.id), &id) {
+            self.close_reader_find_silent(cx);
+        }
         // 关键：切换期间不丢弃上一篇已加载的内容。旧 item / 正文 / 顶栏 / 底部归类栏
         // 原样留在屏幕上，等新条目数据（含图片预处理）就绪后一次性原子替换；
         // 否则底部 38px 归类栏会消失再出现、顶栏「打开原文」也会闪断导致相邻按钮横移。

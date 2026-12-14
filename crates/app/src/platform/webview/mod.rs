@@ -58,6 +58,7 @@ pub(crate) trait NativeWebView {
         size: (f64, f64),
         scale: f32,
     ) -> Result<(), String>;
+    /// 视频播放区统一走直角：始终下发 `None`，Windows 与 macOS 都不做原生圆角裁切。
     fn set_corner_radius(&self, radius: Option<u32>) -> Result<(), String>;
     fn set_visible(&self, visible: bool) -> Result<(), String>;
     fn focus_parent(&self) -> Result<(), String>;
@@ -84,8 +85,13 @@ pub(crate) fn video_webview_supported() -> bool {
     cfg!(any(target_os = "windows", target_os = "macos"))
 }
 
-/// 视频播放框的圆角（逻辑像素，与阅读区播放容器的 `.rounded()` 同源）。
-pub(crate) const PLAYER_CORNER_RADIUS: f32 = 12.0;
+/// 视频播放区统一直角：不向原生子窗口下发任何圆角裁切，双端表现完全一致。
+///
+/// 之前播放框用圆角包住原生 WebView，Windows 圆角区域与 macOS 直角图层
+/// 会叠出黑角；现在播放器与原生容器一起改直角，彻底省掉原生圆角裁切。
+pub(crate) fn video_corner_radius() -> Option<u32> {
+    None
+}
 
 /// 内嵌快照的宿主状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -382,8 +388,7 @@ impl SnapshotHost {
             }
 
             let physical = physical_rect(rect, scale);
-            let radius =
-                video_mode.then(|| (PLAYER_CORNER_RADIUS * scale).round().max(0.0) as u32);
+            let radius = video_corner_radius();
             let (set_rect, set_visible, set_radius) =
                 self.applied.plan(physical, effective_visible, radius);
             if set_rect {
@@ -570,7 +575,7 @@ pub(crate) fn create(_raw: (), job: &CreateJob) -> Result<active::Live, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{stub, CreateJob, NativeWebView};
+    use super::{stub, video_corner_radius, CreateJob, NativeWebView};
     use std::sync::{Arc, RwLock};
 
     #[test]
@@ -602,5 +607,12 @@ mod tests {
             ipc,
         };
         assert!(stub::create_stub(&job).is_err());
+    }
+
+    #[test]
+    fn video_player_never_requests_native_rounding() {
+        // 视频播放区统一干脆直角：Windows CreateRoundRectRgn 与 macOS CALayer
+        // 圆角都不再参与，双端不会出现「圆角叠直角」。
+        assert_eq!(video_corner_radius(), None);
     }
 }

@@ -29,7 +29,10 @@
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
 //!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean` /
 //!   `welcome=switch|close` / `theme=light|dark|system` /
-//!   `anno=open|close|toggle` / `focus=toggle` / `notice=dismiss`，
+//!   `anno=open|close|toggle` / `focus=toggle` / `notice=dismiss` /
+//!   `preview=quicklook|detail|close` /
+//!   `zoom=in|out|reset|double|fit` / `wheel=<dy>[:zoom]` / `pinch=<delta>`
+//!   （缩放类命令作用于当前打开的预览层），
 //!   应用每 150ms 轮询执行一次更大的 `seq`。
 //!
 //! 示例：
@@ -679,20 +682,21 @@ pub(crate) fn apply_after_list(
         task.detach();
     }
     if cmd.is_some() {
-        start_command_watch(cx);
+        start_command_watch(window, cx);
     }
 }
 
 /// 轮询 `FULLFOLD_DEVTOOLS_CMD` 指定的命令文件，供 Python 在真实点击后驱动动作。
 ///
-/// 协议：`seq=<递增整数>;move=first:<文件夹名>` / `next=<次数>` / `view=snapshot|clean`。
+/// 协议：`seq=<递增整数>;move=first:<文件夹名>` / `next=<次数>` / `view=snapshot|clean` /
+/// `find=<查询词>`（打开页内查找并填入词，供截图核验命中高亮）。
 /// 只执行比上次更大的 `seq`，天然幂等；每次执行后立即触达状态重写。
-fn start_command_watch(cx: &mut Context<AppView>) {
+fn start_command_watch(window: &mut Window, cx: &mut Context<AppView>) {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let task = cx.spawn(async move |this, cx| {
+    let task = cx.spawn_in(window, async move |this, cx| {
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(150))
@@ -726,8 +730,8 @@ fn start_command_watch(cx: &mut Context<AppView>) {
             if !fresh {
                 continue;
             }
-            let _ = this.update(cx, |app, cx| {
-                apply_command(app, &pairs, cx);
+            let _ = this.update_in(cx, |app, window, cx| {
+                apply_command(app, &pairs, window, cx);
                 touch_state(app, cx);
             });
         }

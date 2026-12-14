@@ -214,20 +214,10 @@ impl AppView {
         if self.modal.image_preview.is_some() {
             match key {
                 "escape" => self.close_image_preview(),
-                "0" if !cmd => {
-                    if let Some(st) = &mut self.modal.image_preview {
-                        st.zoom = 1.0;
-                        st.actual = false;
-                        st.pan = point(px(0.), px(0.));
-                    }
-                }
-                "0" => {
-                    if let Some(st) = &mut self.modal.image_preview {
-                        st.actual = !st.actual;
-                        st.zoom = 1.0;
-                        st.pan = point(px(0.), px(0.));
-                    }
-                }
+                "0" if cmd => self.image_preview_toggle_actual(),
+                "0" => self.image_preview_reset_fit(),
+                "+" | "=" if !cmd => self.image_preview_zoom_step(true),
+                "-" | "_" if !cmd => self.image_preview_zoom_step(false),
                 _ => {}
             }
             cx.stop_propagation();
@@ -282,6 +272,9 @@ impl AppView {
                             }
                         }
                         "0" if cmd => self.toggle_preview_actual(),
+                        "0" => self.overlay_reset_fit(),
+                        "+" | "=" if !cmd => self.overlay_zoom_step(true),
+                        "-" | "_" if !cmd => self.overlay_zoom_step(false),
                         "i" if cmd => self.toggle_inspector(),
                         "?" if !cmd => self.open_shortcuts(window, cx),
                         _ => {}
@@ -304,13 +297,9 @@ impl AppView {
                             }
                         }
                         "0" if cmd => self.toggle_preview_actual(),
-                        "0" => {
-                            if let Some(ov) = &mut self.modal.overlay {
-                                ov.zoom = 1.0;
-                                ov.actual = false;
-                                ov.pan = point(px(0.), px(0.));
-                            }
-                        }
+                        "0" => self.overlay_reset_fit(),
+                        "+" | "=" if !cmd => self.overlay_zoom_step(true),
+                        "-" | "_" if !cmd => self.overlay_zoom_step(false),
                         "1" => {
                             if let Some(ov) = &mut self.modal.overlay {
                                 ov.actual = true;
@@ -356,6 +345,40 @@ impl AppView {
             }
             cx.notify();
             return;
+        }
+
+        // 0.42 纯净阅读页内查找条：Esc 关闭归还焦点，⌘/Ctrl+F 重新聚焦，
+        // Enter / ⇧Enter 跳下一条 / 上一条；输入框聚焦时其余按键全让给输入。
+        if self.clip_reader.as_ref().is_some_and(|c| c.find.open) {
+            let focused = self
+                .clip_reader
+                .as_ref()
+                .is_some_and(|c| c.find.focused);
+            if key == "escape" {
+                self.close_reader_find(window, cx);
+                return;
+            }
+            if key == "f" && cmd {
+                self.refocus_reader_find(window, cx);
+                return;
+            }
+            if matches!(key, "enter" | "return") {
+                // 输入法组字中的回车属于 IME 确认，只吞掉不跳转。
+                let composing = self
+                    .clip_reader
+                    .as_ref()
+                    .and_then(|c| c.find.input.as_ref())
+                    .map(|input| input.read(cx).is_composing())
+                    .unwrap_or(false);
+                if !composing {
+                    self.reader_find_step(if mods.shift { -1 } else { 1 }, cx);
+                }
+                return;
+            }
+            if focused {
+                // 查找输入框聚焦：字符键由输入框消费，这里挡住主界面单键快捷键。
+                return;
+            }
         }
 
         // 0.45 阅读目录展开时，Esc 先收起目录，不穿透到阅读区与划词选择。
@@ -647,7 +670,10 @@ impl AppView {
                 }
             }
             "f" if cmd => {
-                if self.navigation.search_open {
+                if self.reader_find_available() {
+                    // 纯净阅读中的文章：⌘/Ctrl+F 打开页内查找条。
+                    self.open_reader_find(window, cx);
+                } else if self.navigation.search_open {
                     self.dismiss_search_bar(window, cx);
                 } else {
                     self.navigation.search_open = true;

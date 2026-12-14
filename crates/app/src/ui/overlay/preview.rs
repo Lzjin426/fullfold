@@ -97,9 +97,7 @@ impl AppView {
                             .child(counter.clone()),
                     )
                     .child(self.quicklook_icon_button("ql:zoom-out", IconName::ZoomOut, self.hover_value("ql:zoom-out"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(ov) = &mut this.modal.overlay {
-                            ov.zoom = (ov.zoom * 0.9).clamp(0.25, 4.0);
-                        }
+                        this.overlay_zoom_step(false);
                         cx.notify();
                     })))
                     .child(
@@ -115,18 +113,12 @@ impl AppView {
                             .text_color(p.text_secondary)
                             .child(zoom_text)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(ov) = &mut this.modal.overlay {
-                                    ov.actual = false;
-                                    ov.zoom = 1.0;
-                                    ov.pan = point(px(0.), px(0.));
-                                }
+                                this.overlay_reset_fit();
                                 cx.notify();
                             })),
                     )
                     .child(self.quicklook_icon_button("ql:zoom-in", IconName::ZoomIn, self.hover_value("ql:zoom-in"), cx).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(ov) = &mut this.modal.overlay {
-                            ov.zoom = (ov.zoom * 1.1).clamp(0.25, 4.0);
-                        }
+                        this.overlay_zoom_step(true);
                         cx.notify();
                     })))
                     .child(
@@ -192,14 +184,21 @@ impl AppView {
             .overflow_hidden()
             .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
             .bg(body_bg)
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                if let Some(ov) = &mut this.modal.overlay {
-                    let dy = match ev.delta {
-                        ScrollDelta::Lines(d) => d.y,
-                        ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
-                    };
-                    ov.zoom = (ov.zoom * (1.0 + dy * 0.08)).clamp(0.25, 4.0);
-                }
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                let delta = ev.delta.pixel_delta(px(40.));
+                let zoom_modifier = ev.modifiers.control || ev.modifiers.platform;
+                this.overlay_scroll(
+                    (delta.x.as_f32(), delta.y.as_f32()),
+                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
+                    zoom_modifier,
+                );
+                cx.notify();
+            }))
+            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                this.overlay_pinch(
+                    ev.delta,
+                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
+                );
                 cx.notify();
             }))
             .on_mouse_down(
@@ -219,18 +218,19 @@ impl AppView {
                 if !can_pan {
                     return;
                 }
+                let Some(last) = this.modal.overlay.as_ref().and_then(|ov| ov.drag) else {
+                    return;
+                };
+                let dx = ev.position.x - last.x;
+                let dy = ev.position.y - last.y;
                 if let Some(ov) = &mut this.modal.overlay {
-                    if let Some(last) = ov.drag {
-                        let dx = ev.position.x - last.x;
-                        let dy = ev.position.y - last.y;
-                        if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
-                            ov.dragged = true;
-                        }
-                        ov.pan = point(ov.pan.x + dx, ov.pan.y + dy);
-                        ov.drag = Some(ev.position);
-                        cx.notify();
+                    if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
+                        ov.dragged = true;
                     }
+                    ov.drag = Some(ev.position);
                 }
+                this.overlay_pan_drag((dx.as_f32(), dy.as_f32()));
+                cx.notify();
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -266,15 +266,7 @@ impl AppView {
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if ev.click_count() >= 2 {
-                    if let Some(ov) = &mut this.modal.overlay {
-                        ov.zoom = if (ov.zoom - 1.0).abs() < 0.15 {
-                            2.0
-                        } else {
-                            1.0
-                        };
-                        ov.actual = false;
-                        ov.pan = point(px(0.), px(0.));
-                    }
+                    this.overlay_double_click();
                     cx.notify();
                 }
             }));

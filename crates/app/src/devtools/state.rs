@@ -229,6 +229,13 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .map(|i| i.kind == crate::api::ItemKind::Article),
         "reader_ready": clip.and_then(|c| c.item.as_ref()).is_some(),
         "reader_pending_find": clip.and_then(|c| c.pending_find.clone()),
+        "reader_find": clip.map(|c| serde_json::json!({
+            "open": c.find.open,
+            "focus": c.find.focused,
+            "query": c.find.run.query,
+            "count": c.find.run.matches.len(),
+            "active": c.find.run.active,
+        })),
         "reader_scroll_top": clip.and_then(|c| c.last_scroll_top),
         "reader_has_snapshot": clip.map(|c| c.snapshot.is_some()).unwrap_or(false),
         "reader_view": clip.map(|c| match c.view_mode {
@@ -245,6 +252,9 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "anchor": match &p.anchor {
                 crate::ImagePreviewAnchor::Reader { .. } => "reader",
             },
+            "zoom": p.zoom,
+            "actual": p.actual,
+            "pan": [p.pan.x.as_f32(), p.pan.y.as_f32()],
         })),
         "quiet_gallery": quiet_gallery_json(app),
         "quiet_motion": {
@@ -301,6 +311,11 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             PreviewMode::QuickLook => "quicklook",
             PreviewMode::Detail => "detail",
         }),
+        "overlay_zoom": overlay.map(|o| serde_json::json!({
+            "zoom": o.zoom,
+            "actual": o.actual,
+            "pan": [o.pan.x.as_f32(), o.pan.y.as_f32()],
+        })),
         "overlay_item": overlay.and_then(|o| o.item_id.clone()),
         "popup": app.navigation.popup.map(popup_name),
         "context_menu": app.navigation.context_menu.as_ref().map(context_menu_name),
