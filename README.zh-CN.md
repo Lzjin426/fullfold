@@ -90,8 +90,8 @@
 
 | | |
 |---|---|
-| macOS 安装包（`.dmg`，ULMO 压缩） | ~14 MB |
-| Windows 安装程序（`.exe`）/ 便携包（`.zip`） | ~14 MB |
+| macOS 安装包（`.dmg`，ULMO 压缩） | ~16 MB（Apple Silicon `15.9 MB` / Intel `18.3 MB`） |
+| Windows 安装程序（`.exe`）/ 便携包（`.zip`） | `17.3 MB` / `22.4 MB` |
 | 运行时 | Rust + GPUI 原生绘制，零 Electron；网页快照按需懒加载、空闲自动回收 |
 
 <sub>macOS：Apple M5 / 24 GiB，macOS 27.3，120 Hz Liquid Retina XDR（`ri_phys_footprint`）。Windows：i5-14600KF / 34.2 GB / RTX 4060，144 Hz（`PrivateUsage`）。完整口径、全部 16 项查询数据与一键复现脚本（`python3 tools/perf/run.py --mode full`）见 [docs/PERFORMANCE-BENCH.md](docs/PERFORMANCE-BENCH.md)。</sub>

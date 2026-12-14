@@ -90,8 +90,8 @@ Measured on a reproducible **10,000-item mixed library** (5,000 real JPEGs + 5,0
 
 | | |
 |---|---|
-| macOS download (`.dmg`, ULMO) | ~14 MB |
-| Windows installer (`.exe`) / portable (`.zip`) | ~14 MB |
+| macOS download (`.dmg`, ULMO) | ~16 MB (Apple Silicon `15.9 MB` / Intel `18.3 MB`) |
+| Windows installer (`.exe`) / portable (`.zip`) | `17.3 MB` / `22.4 MB` |
 | Runtime | Native Rust + GPUI; zero Electron; snapshot WebView lazy-loaded & auto-reclaimed |
 
 <sub>macOS: Apple M5 / 24 GiB, macOS 27.3, 120 Hz Liquid Retina XDR (`ri_phys_footprint`). Windows: i5-14600KF / 34.2 GB / RTX 4060, 144 Hz (`PrivateUsage`). Full methodology, raw metrics, and one-command script (`python3 tools/perf/run.py --mode full`): [docs/PERFORMANCE-BENCH.md](docs/PERFORMANCE-BENCH.md).</sub>
