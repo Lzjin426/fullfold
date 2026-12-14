@@ -48,7 +48,7 @@ if [[ -z "$BINDGEN" || ! -x "$BINDGEN" ]]; then
 fi
 
 echo "==> cargo build -p fullfold-web ($PROFILE, $TARGET)"
-cargo build -p fullfold-web --lib --target "$TARGET" --profile "$PROFILE"
+cargo build -p fullfold-web --lib --target "$TARGET" --profile "$PROFILE" --locked
 
 echo "==> wasm-bindgen"
 rm -rf "$OUT"

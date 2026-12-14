@@ -1,6 +1,7 @@
 //! Content rows.
 
 use super::*;
+use crate::masonry::owner_band;
 
 impl AppView {
     pub fn render_row_range(
@@ -14,6 +15,8 @@ impl AppView {
         let gap = GRID_GAP;
         let avail = self.collection.avail_w;
         let total_rows = self.collection.rows.len();
+        // 虚拟列表给的 range.start 就是首个可见带；跨桶卡片只在这个带里渲染一次。
+        let first_visible_band = range.start;
         let row_tile_h = (self.navigation.tile_scale * 0.84).clamp(130.0, 260.0).round();
         let mut out: Vec<AnyElement> = Vec::with_capacity(range.len());
 
@@ -87,6 +90,11 @@ impl AppView {
                     let mut band = div().relative().w(px(avail)).h(px(band_h));
                     let bucket = self.collection.mason_bands.get(row_ix).cloned().unwrap_or_default();
                     for c in bucket {
+                        // 候选来自相交带；只有归属当前带的那一份才绘制，确保跨桶卡片
+                        // 在原带被裁掉后仍由首可见带接住，且绝不重复叠加。
+                        if owner_band(c.y, c.h, first_visible_band) != Some(row_ix) {
+                            continue;
+                        }
                         let Some(item) = self.collection.items.get(c.ix).cloned() else {
                             continue;
                         };

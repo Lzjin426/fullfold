@@ -64,6 +64,7 @@ struct MItem {
     inline_images: Vec<InlineImage>,
     asset: Option<String>,
     thumb: Option<String>,
+    snapshot: Option<String>,
     markdown: Option<String>,
     highlights: Vec<Highlight>,
 }
@@ -175,6 +176,7 @@ fn parse_item(value: &Value) -> Option<MItem> {
         inline_images: parse_inline_images(value),
         asset: opt_text(value, "asset"),
         thumb: opt_text(value, "thumb"),
+        snapshot: opt_text(value, "snapshot"),
         markdown: opt_text(value, "markdown"),
         highlights: parse_highlights(value),
     })
@@ -314,6 +316,7 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
     let mut markdown = HashMap::new();
     let mut asset_files = HashMap::new();
     let mut thumb_files = HashMap::new();
+    let mut snapshots = HashMap::new();
     let mut items = Vec::with_capacity(manifest.items.len());
     for (index, seed) in manifest.items.iter().enumerate() {
         let body = seed.markdown.as_deref().map(|md| qualify(md, base));
@@ -329,6 +332,9 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
         }
         if let Some(thumb) = &seed.thumb {
             thumb_files.insert(seed.id.clone(), PathBuf::from(thumb));
+        }
+        if let Some(snapshot) = &seed.snapshot {
+            snapshots.insert(seed.id.clone(), PathBuf::from(snapshot));
         }
         let inline_images = seed
             .inline_images
@@ -411,5 +417,6 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
         next_folder: 10_000,
         asset_files,
         thumb_files,
+        snapshots,
     }
 }

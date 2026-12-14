@@ -76,6 +76,7 @@ pub fn start() {
             .and_then(|w| w.location().search().ok())
             .unwrap_or_default();
         crate::web_scene::set(crate::web_scene::parse(&query));
+        crate::web_scene::set_layout_probe(query.contains("layoutProbe=1"));
 
         let mut fonts: Vec<Vec<u8>> = Vec::with_capacity(FONTS.len());
         for name in FONTS {

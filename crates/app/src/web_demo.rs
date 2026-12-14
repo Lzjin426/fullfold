@@ -85,6 +85,8 @@ struct DemoData {
     asset_files: HashMap<ItemId, PathBuf>,
     /// 外置素材库的 512px 缩略图伪路径；列表只解码小图，原图留给快看/详情。
     thumb_files: HashMap<ItemId, PathBuf>,
+    /// 已本地化的离线快照伪路径；网页端没有内嵌 WebView 时退回浏览器新标签页。
+    snapshots: HashMap<ItemId, PathBuf>,
     extra_tags: [Vec<String>; 2],
     next_folder: u64,
 }
@@ -785,6 +787,7 @@ impl DemoBackend {
                 markdown,
                 asset_files: HashMap::new(),
                 thumb_files: HashMap::new(),
+                snapshots: HashMap::new(),
                 extra_tags,
                 next_folder: 7,
             }),

@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 PREFIX = "demo-assets/showcase"
-DEFAULT_WIN_KIT = Path("C:" + "\\temp") / "fullfold-showcase-kit"
+DEFAULT_WIN_KIT = Path(os.environ.get("SystemDrive", "C:") + "\\temp") / "fullfold-showcase-kit"
 COLOR_CENTERS = [
     ("#EF4444", "红"),
     ("#F97316", "橙"),
@@ -80,13 +80,16 @@ def clean_stale(out: Path) -> None:
 
 
 def load_json(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"无法读取 JSON {path}: {exc}") from exc
 
 
 def epoch_ms(value: str | None) -> int:
     if not value:
         return 0
-    text = value.strip().replace("Z", "+00:00")
+    text = str(value).strip().replace("Z", "+00:00")
     try:
         return int(datetime.fromisoformat(text).timestamp() * 1000)
     except ValueError:
@@ -121,7 +124,11 @@ def encode_webp(
     """
     from PIL import Image
 
-    source = Image.open(src).convert("RGB")
+    try:
+        with Image.open(src) as opened:
+            source = opened.convert("RGB")
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"无法读取图片 {src}: {exc}") from exc
     edge = max_edge
     data = b""
     scaled = source
@@ -211,9 +218,10 @@ def rewrite_markdown(
                 relative_result=False,
             )
             if pseudo.startswith(PREFIX + "/"):
-                key = str((item_dir / match.group(2)).resolve())
-                _, width, height = cache[key]  # type: ignore[misc]
-                inline[pseudo] = {"path": pseudo, "width": width, "height": height}
+                cached = cache.get(str((item_dir / match.group(2)).resolve()))
+                if cached is not None:
+                    _, width, height = cached
+                    inline[pseudo] = {"path": pseudo, "width": width, "height": height}
             return match.group(1) + pseudo + match.group(3)
 
         return pattern.sub(handle, text)
@@ -226,6 +234,8 @@ def rewrite_markdown(
 def relocate_highlights(markdown: str, highlights: list[dict]) -> list[dict]:
     relocated = []
     for highlight in highlights:
+        if not isinstance(highlight, dict):
+            continue
         next_highlight = dict(highlight)
         quote = str(highlight.get("quote") or "")
         if quote:
@@ -270,6 +280,11 @@ def localize_snapshot(
         return match.group(1) + converted + match.group(3)
 
     html = HTML_IMAGE.sub(handle, html)
+    # 快照通常没有 favicon；补一个 data URI，避免浏览器另起 /favicon.ico 404。
+    if 'rel="icon"' not in html and "</head>" in html:
+        html = html.replace(
+            "</head>", '  <link rel="icon" href="data:," />\n</head>', 1
+        )
     dest = out / PREFIX / "clips" / item_id / "snapshot.html"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(html, encoding="utf-8")
@@ -280,8 +295,17 @@ def build(out: Path, kit: Path) -> None:
     clean_stale(out)
     library_root = kit / "library"
     library = load_json(library_root / ".fullfold" / "library.json")
-    folder_meta = {folder["id"]: folder for folder in library["folders"]}
-    folder_ids_by_name = {folder["name"]: folder["id"] for folder in library["folders"]}
+    library_folders = library.get("folders") or []
+    folder_meta = {
+        folder["id"]: folder
+        for folder in library_folders
+        if isinstance(folder, dict) and isinstance(folder.get("id"), str)
+    }
+    folder_ids_by_name = {
+        folder.get("name"): folder["id"]
+        for folder in folder_meta.values()
+        if isinstance(folder.get("name"), str)
+    }
     # 官方素材库的清单补全孤条的归属（个别条目 item.json 的 folders 为空）。
     gallery_folders: dict[str, str] = {}
     curated_manifest = kit / "manifest.json"
@@ -310,35 +334,48 @@ def build(out: Path, kit: Path) -> None:
             continue
         if kind not in ("image", "article"):
             continue
-        item_id = raw["id"]
-        folders = [fid for fid in raw.get("folders", []) if fid in folder_meta]
+        item_id = str(raw.get("id") or "").strip()
+        if not item_id:
+            print(f"showcase: 跳过缺少 id 的条目：{item_json}", file=sys.stderr)
+            continue
+        item_folders = raw.get("folders") or []
+        folders = [
+            fid
+            for fid in item_folders
+            if isinstance(fid, str) and fid in folder_meta
+        ]
         if not folders and item_id in gallery_folders:
             curated = folder_ids_by_name.get(gallery_folders[item_id])
             if curated:
                 folders = [curated]
         used_folders.update(folders)
-        status = raw.get("status", "filed")
+        status = str(raw.get("status") or "filed")
         if status == "archived":
             # 在线试玩要把 63 张精选图全部展示在「全部」里；归档态只留在桌面库。
             status = "filed"
+        raw_tags = raw.get("tags") or []
+        raw_palette = raw.get("palette") or []
+        published_raw = raw.get("published_at")
         entry = {
             "id": item_id,
             "kind": kind,
-            "title": raw.get("title", ""),
-            "note": raw.get("note", ""),
-            "tags": sorted({tag.lower() for tag in raw.get("tags", [])}),
+            "title": str(raw.get("title") or ""),
+            "note": str(raw.get("note") or ""),
+            "tags": sorted(
+                {str(tag).lower() for tag in raw_tags if isinstance(tag, str)}
+            ),
             "folders": folders,
             "favorite": bool(raw.get("favorite")),
             "status": status,
             "added_at": epoch_ms(raw.get("added_at")),
-            "palette": raw.get("palette", []),
+            "palette": [str(swatch) for swatch in raw_palette if isinstance(swatch, str)],
             "source_url": raw.get("source_url"),
             "author": raw.get("author"),
-            "published_at": (raw.get("published_at") or "")[:10] or None,
+            "published_at": str(published_raw)[:10] if published_raw else None,
             "excerpt": raw.get("excerpt"),
             "read": bool(raw.get("read")),
             "read_progress": float(raw.get("read_progress") or 0.0),
-            "sha256": raw.get("sha256", ""),
+            "sha256": str(raw.get("sha256") or ""),
         }
 
         if kind == "image":
@@ -377,7 +414,7 @@ def build(out: Path, kit: Path) -> None:
         cover_thumb = None
         if cover:
             cover_pseudo = convert_reference(
-                cover,
+                str(cover),
                 item_dir,
                 item_id,
                 item_dir,
@@ -387,15 +424,20 @@ def build(out: Path, kit: Path) -> None:
                 CLIP_MAX_BYTES,
                 relative_result=False,
             )
-            thumb_dest = out / PREFIX / "clips" / item_id / "cover-thumb.webp"
-            encode_webp(item_dir / cover, thumb_dest, THUMB_MAX_EDGE, THUMB_MAX_BYTES)
-            cover_thumb = f"{PREFIX}/clips/{item_id}/cover-thumb.webp"
+            cover_src = item_dir / str(cover)
+            if cover_src.is_file():
+                thumb_dest = out / PREFIX / "clips" / item_id / "cover-thumb.webp"
+                encode_webp(cover_src, thumb_dest, THUMB_MAX_EDGE, THUMB_MAX_BYTES)
+                cover_thumb = f"{PREFIX}/clips/{item_id}/cover-thumb.webp"
         markdown_path = item_dir / "files" / "content.md"
+        if not markdown_path.is_file():
+            raise SystemExit(f"文章缺少正文文件：{markdown_path}")
         markdown = markdown_path.read_text(encoding="utf-8")
         markdown, inline_images = rewrite_markdown(
             markdown, item_id, item_dir, out, cache
         )
-        highlights = relocate_highlights(markdown, raw.get("highlights", []))
+        raw_highlights = raw.get("highlights") or []
+        highlights = relocate_highlights(markdown, raw_highlights)
         snapshot = localize_snapshot(item_dir, item_id, out, cache)
         if snapshot:
             snapshot_count += 1
@@ -432,12 +474,12 @@ def build(out: Path, kit: Path) -> None:
     folders = [
         {
             "id": folder["id"],
-            "name": folder["name"],
+            "name": str(folder.get("name") or ""),
             "parent": folder.get("parent"),
             "scope": folder.get("scope", "gallery"),
         }
-        for folder in library["folders"]
-        if folder["id"] in used_folders
+        for folder in library_folders
+        if isinstance(folder, dict) and folder.get("id") in used_folders
     ]
     items.sort(key=lambda entry: (entry["kind"] != "image", -entry["added_at"]))
     manifest = {
