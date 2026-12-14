@@ -202,6 +202,37 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                     acted = true;
                 }
             }
+            // 预览层切换验证：`preview=quicklook|detail|close`（作用于第一张图片）。
+            "preview" => {
+                match value.to_ascii_lowercase().as_str() {
+                    "close" => {
+                        app.close_preview();
+                        acted = true;
+                    }
+                    "quicklook" | "quick" | "space" => {
+                        if let Some(ix) = super::preview_target(app) {
+                            app.open_preview(ix);
+                            cx.notify();
+                            acted = true;
+                        }
+                    }
+                    "detail" => {
+                        if let Some(ix) = super::preview_target(app) {
+                            app.open_detail(ix, cx);
+                            acted = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // 缩放手势验证：`zoom=in|out|reset|double|fit`、`wheel=<dy>[:zoom]`、
+            // `pinch=<delta>`；作用于当前打开的预览层（快看/详情优先，否则单图灯箱）。
+            "zoom" | "wheel" | "pinch" => {
+                if app.apply_zoom_command(key.as_str(), value) {
+                    cx.notify();
+                    acted = true;
+                }
+            }
             _ => {}
         }
     }

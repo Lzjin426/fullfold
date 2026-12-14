@@ -29,7 +29,10 @@
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
 //!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean` /
 //!   `welcome=switch|close` / `theme=light|dark|system` /
-//!   `anno=open|close|toggle` / `focus=toggle` / `notice=dismiss`，
+//!   `anno=open|close|toggle` / `focus=toggle` / `notice=dismiss` /
+//!   `preview=quicklook|detail|close` /
+//!   `zoom=in|out|reset|double|fit` / `wheel=<dy>[:zoom]` / `pinch=<delta>`
+//!   （缩放类命令作用于当前打开的预览层），
 //!   应用每 150ms 轮询执行一次更大的 `seq`。
 //!
 //! 示例：

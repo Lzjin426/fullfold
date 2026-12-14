@@ -82,9 +82,7 @@ impl AppView {
                     .child(
                         self.snapshot_preview_icon_button("sp:zoom-out", IconName::ZoomOut, cx)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(st) = &mut this.modal.image_preview {
-                                    st.zoom = (st.zoom * 0.9).clamp(0.25, 4.0);
-                                }
+                                this.image_preview_zoom_step(false);
                                 cx.notify();
                             })),
                     )
@@ -101,20 +99,14 @@ impl AppView {
                             .text_color(p.text_secondary)
                             .child(zoom_text)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(st) = &mut this.modal.image_preview {
-                                    st.actual = false;
-                                    st.zoom = 1.0;
-                                    st.pan = point(px(0.), px(0.));
-                                }
+                                this.image_preview_reset_fit();
                                 cx.notify();
                             })),
                     )
                     .child(
                         self.snapshot_preview_icon_button("sp:zoom-in", IconName::ZoomIn, cx)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(st) = &mut this.modal.image_preview {
-                                    st.zoom = (st.zoom * 1.1).clamp(0.25, 4.0);
-                                }
+                                this.image_preview_zoom_step(true);
                                 cx.notify();
                             })),
                     )
@@ -131,11 +123,7 @@ impl AppView {
                             .text_color(p.text_secondary)
                             .child(fit_label)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(st) = &mut this.modal.image_preview {
-                                    st.actual = !st.actual;
-                                    st.zoom = 1.0;
-                                    st.pan = point(px(0.), px(0.));
-                                }
+                                this.image_preview_toggle_actual();
                                 cx.notify();
                             })),
                     )
@@ -166,11 +154,7 @@ impl AppView {
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if ev.click_count() >= 2 {
-                    if let Some(st) = &mut this.modal.image_preview {
-                        st.zoom = if (st.zoom - 1.0).abs() < 0.15 { 2.0 } else { 1.0 };
-                        st.actual = false;
-                        st.pan = point(px(0.), px(0.));
-                    }
+                    this.image_preview_double_click();
                     cx.notify();
                 }
             }))
@@ -195,13 +179,20 @@ impl AppView {
             )))
             .bg(body_bg)
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                if let Some(st) = &mut this.modal.image_preview {
-                    let dy = match ev.delta {
-                        ScrollDelta::Lines(d) => d.y,
-                        ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
-                    };
-                    st.zoom = (st.zoom * (1.0 + dy * 0.08)).clamp(0.25, 4.0);
-                }
+                let delta = ev.delta.pixel_delta(px(40.));
+                let zoom_modifier = ev.modifiers.control || ev.modifiers.platform;
+                this.image_preview_scroll(
+                    (delta.x.as_f32(), delta.y.as_f32()),
+                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
+                    zoom_modifier,
+                );
+                cx.notify();
+            }))
+            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                this.image_preview_pinch(
+                    ev.delta,
+                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
+                );
                 cx.notify();
             }))
             .on_mouse_down(
@@ -221,18 +212,19 @@ impl AppView {
                 if !can_pan {
                     return;
                 }
+                let Some(last) = this.modal.image_preview.as_ref().and_then(|st| st.drag) else {
+                    return;
+                };
+                let dx = ev.position.x - last.x;
+                let dy = ev.position.y - last.y;
                 if let Some(st) = &mut this.modal.image_preview {
-                    if let Some(last) = st.drag {
-                        let dx = ev.position.x - last.x;
-                        let dy = ev.position.y - last.y;
-                        if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
-                            st.dragged = true;
-                        }
-                        st.pan = point(st.pan.x + dx, st.pan.y + dy);
-                        st.drag = Some(ev.position);
-                        cx.notify();
+                    if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
+                        st.dragged = true;
                     }
+                    st.drag = Some(ev.position);
                 }
+                this.image_preview_pan_drag((dx.as_f32(), dy.as_f32()));
+                cx.notify();
             }))
             .on_mouse_up(
                 MouseButton::Left,

@@ -245,6 +245,9 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "anchor": match &p.anchor {
                 crate::ImagePreviewAnchor::Reader { .. } => "reader",
             },
+            "zoom": p.zoom,
+            "actual": p.actual,
+            "pan": [p.pan.x.as_f32(), p.pan.y.as_f32()],
         })),
         "quiet_gallery": quiet_gallery_json(app),
         "quiet_motion": {
@@ -301,6 +304,11 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             PreviewMode::QuickLook => "quicklook",
             PreviewMode::Detail => "detail",
         }),
+        "overlay_zoom": overlay.map(|o| serde_json::json!({
+            "zoom": o.zoom,
+            "actual": o.actual,
+            "pan": [o.pan.x.as_f32(), o.pan.y.as_f32()],
+        })),
         "overlay_item": overlay.and_then(|o| o.item_id.clone()),
         "popup": app.navigation.popup.map(popup_name),
         "context_menu": app.navigation.context_menu.as_ref().map(context_menu_name),

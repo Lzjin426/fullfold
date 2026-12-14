@@ -214,20 +214,10 @@ impl AppView {
         if self.modal.image_preview.is_some() {
             match key {
                 "escape" => self.close_image_preview(),
-                "0" if !cmd => {
-                    if let Some(st) = &mut self.modal.image_preview {
-                        st.zoom = 1.0;
-                        st.actual = false;
-                        st.pan = point(px(0.), px(0.));
-                    }
-                }
-                "0" => {
-                    if let Some(st) = &mut self.modal.image_preview {
-                        st.actual = !st.actual;
-                        st.zoom = 1.0;
-                        st.pan = point(px(0.), px(0.));
-                    }
-                }
+                "0" if cmd => self.image_preview_toggle_actual(),
+                "0" => self.image_preview_reset_fit(),
+                "+" | "=" if !cmd => self.image_preview_zoom_step(true),
+                "-" | "_" if !cmd => self.image_preview_zoom_step(false),
                 _ => {}
             }
             cx.stop_propagation();
@@ -282,6 +272,9 @@ impl AppView {
                             }
                         }
                         "0" if cmd => self.toggle_preview_actual(),
+                        "0" => self.overlay_reset_fit(),
+                        "+" | "=" if !cmd => self.overlay_zoom_step(true),
+                        "-" | "_" if !cmd => self.overlay_zoom_step(false),
                         "i" if cmd => self.toggle_inspector(),
                         "?" if !cmd => self.open_shortcuts(window, cx),
                         _ => {}
@@ -304,13 +297,9 @@ impl AppView {
                             }
                         }
                         "0" if cmd => self.toggle_preview_actual(),
-                        "0" => {
-                            if let Some(ov) = &mut self.modal.overlay {
-                                ov.zoom = 1.0;
-                                ov.actual = false;
-                                ov.pan = point(px(0.), px(0.));
-                            }
-                        }
+                        "0" => self.overlay_reset_fit(),
+                        "+" | "=" if !cmd => self.overlay_zoom_step(true),
+                        "-" | "_" if !cmd => self.overlay_zoom_step(false),
                         "1" => {
                             if let Some(ov) = &mut self.modal.overlay {
                                 ov.actual = true;
