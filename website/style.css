@@ -1986,3 +1986,198 @@ dialog.modal.is-open::backdrop {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ===========================
+   隐私政策页
+   =========================== */
+.privacy-page {
+  padding: 46px 0 76px;
+}
+
+.privacy-container {
+  max-width: 860px;
+}
+
+.privacy-head {
+  margin-bottom: 26px;
+}
+
+.privacy-kicker {
+  font-size: 12.5px;
+  font-weight: 620;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+  margin-bottom: 10px;
+}
+
+.privacy-head h1 {
+  font-size: clamp(28px, 3.6vw, 40px);
+  font-weight: 620;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  color: var(--text);
+}
+
+.privacy-lead {
+  margin-top: 12px;
+  max-width: 720px;
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--text-2);
+}
+
+.privacy-meta {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.privacy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  padding: 32px 36px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.privacy-callout {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.privacy-callout strong {
+  color: inherit;
+  font-weight: 620;
+}
+
+.privacy-section h2 {
+  font-size: 17px;
+  font-weight: 620;
+  letter-spacing: -0.012em;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+
+.privacy-section p,
+.privacy-section li {
+  font-size: 14px;
+  line-height: 1.78;
+  color: var(--text-2);
+}
+
+.privacy-section p + p {
+  margin-top: 8px;
+}
+
+.privacy-section ul {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.privacy-section li::marker {
+  color: var(--text-3);
+}
+
+.privacy-section strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.privacy-section a,
+.privacy-callout a {
+  color: var(--accent-ink);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: border-color 150ms var(--ease);
+}
+
+.privacy-section a:hover {
+  border-bottom-color: currentColor;
+}
+
+.privacy-section code,
+.privacy-callout code {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.privacy-callout code {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+:root[data-theme="dark"] .privacy-callout code {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.perm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.perm-row {
+  display: grid;
+  grid-template-columns: minmax(170px, 210px) 1fr;
+  gap: 12px;
+  align-items: start;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.perm-row code {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--text);
+  padding-top: 2px;
+}
+
+.perm-row p {
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.perm-note {
+  margin-top: 12px;
+}
+
+.nav a[aria-current="page"] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .privacy-page {
+    padding: 28px 0 56px;
+  }
+  .privacy-card {
+    padding: 22px 18px;
+    gap: 24px;
+    border-radius: 14px;
+  }
+  .perm-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}

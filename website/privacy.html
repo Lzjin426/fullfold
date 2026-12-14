@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Fullfold 隐私政策：100% 本地优先，不收集、不存储、不出售、不上传你的浏览历史、网页内容、图片、Cookie 或个人信息。">
+  <meta name="description-en" content="Fullfold Privacy Policy: 100% local-first. We do not collect, store, sell, or upload your browsing history, page content, images, cookies, or personal information.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Fullfold · 隐私政策 / Privacy Policy">
+  <meta property="og:description" content="Fullfold 100% 本地优先：数据只留在你的电脑里，不收集、不出售、不上传云端。">
+  <meta property="og:url" content="https://fullfold.xyz/privacy">
+  <meta name="twitter:card" content="summary">
+  <link rel="canonical" href="https://fullfold.xyz/privacy">
+  <title>Fullfold · 隐私政策 / Privacy Policy</title>
+  <link rel="icon" type="image/webp" href="assets/fullfold.webp">
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        var t = localStorage.getItem('fullfold-theme');
+        if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) {
+          root.dataset.theme = 'dark';
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css?v=mac06">
+</head>
+<body>
+  <div class="ambient-wash" aria-hidden="true"></div>
+
+  <!-- 极简顶栏（与官网首页一致） -->
+  <header class="topbar-wrap">
+    <div class="topbar" id="topbar">
+      <a class="brand" href="/">
+        <img src="assets/fullfold.webp" alt="" width="24" height="24">
+        <span>Fullfold</span>
+      </a>
+      <nav class="nav" aria-label="主导航 / Primary navigation">
+        <a href="/#features" data-en="Features">功能</a>
+        <a href="/#files" data-en="Local files">本地文件</a>
+        <a href="/privacy" aria-current="page" data-en="Privacy">隐私政策</a>
+      </nav>
+      <div class="nav-tools">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深色/浅色模式 / Toggle dark mode" title="切换深色/浅色模式">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></svg>
+        </button>
+        <button class="lang-btn" id="langToggle" type="button" aria-label="切换语言 / Switch language">EN</button>
+        <a class="gh-pill" href="https://github.com/Lzjin426/fullfold">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="privacy-page">
+    <div class="container privacy-container">
+      <header class="privacy-head">
+        <p class="privacy-kicker" data-en="Privacy Policy">隐私政策</p>
+        <h1 data-en="Your data stays on your computer.">你的数据，只留在你的电脑里。</h1>
+        <p class="privacy-lead" data-en="Fullfold is an open-source, local-first web clipper and image library. There are no accounts, no cloud storage, and no analytics. This policy explains how the Fullfold browser extension, desktop app, and website (fullfold.xyz) handle your information.">Fullfold 是一款开源、本地优先的网页剪藏与图库工具：没有账号、没有云端存储、没有数据统计。本政策说明 Fullfold 浏览器扩展、Fullfold 桌面端与官网（fullfold.xyz）如何处理你的信息。</p>
+        <div class="privacy-meta">
+          <span data-en="Last updated: December 15, 2026">最后更新：2026 年 12 月 15 日</span>
+          <span aria-hidden="true">·</span>
+          <span data-en="Applies to: Fullfold browser extension 0.2.7+, Fullfold desktop app, fullfold.xyz">适用范围：Fullfold 浏览器扩展 0.2.7+、Fullfold 桌面端、fullfold.xyz</span>
+        </div>
+      </header>
+
+      <article class="privacy-card">
+        <div class="privacy-callout">
+          <p data-en="Fullfold does not collect, store, sell, or upload your browsing history, page content, images, cookies, or personal information to any remote server. Everything you clip goes only to the Fullfold app on your own computer through the loopback address 127.0.0.1."><strong>一句话版本：</strong>Fullfold 不收集、不存储、不出售，也不向任何远程服务器上传你的浏览历史、网页内容、图片、Cookie 或个人信息；你剪藏的一切只通过本机回环地址 <code>127.0.0.1</code> 发送给你自己电脑上运行的 Fullfold 桌面端。</p>
+        </div>
+
+        <section class="privacy-section">
+          <h2 data-en="1. What we do not collect">1. 我们不收集什么</h2>
+          <ul>
+            <li data-en="We do not collect, store, sell, or share your browsing history, page content, images, cookies, clipboard contents, or any personally identifiable information.">我们不收集、不存储、不出售、不共享你的浏览历史、网页正文、图片、Cookie、剪贴板内容或任何可识别个人身份的信息。</li>
+            <li data-en="We do not upload your clips, page data, images, or usage statistics to Fullfold or to any third-party server. Fullfold has no cloud service.">我们不会把你的剪藏、页面数据、图片或使用统计上传到 Fullfold 或任何第三方服务器——Fullfold 没有云端服务。</li>
+            <li data-en="There are no accounts, no advertising SDKs, no analytics or crash-reporting SDKs, and no tracking pixels in the extension or on this website.">扩展与官网都没有账号系统，不接入广告 SDK、统计分析或崩溃上报 SDK，也没有任何追踪像素。</li>
+            <li data-en="Your data is never used for advertising, profiling, credit scoring, or any purpose unrelated to clipping pages and images you choose to save.">你的数据绝不会被用于广告、用户画像、信用评估，或任何与你主动剪藏网页与图片无关的用途。</li>
+          </ul>
+        </section>
+
+        <section class="privacy-section">
+          <h2 data-en="2. How the browser extension works">2. 浏览器扩展如何工作</h2>
+          <ul>
+            <li data-en="The extension runs only on your explicit action: clicking the clip button in the popup, using the right-click capture menu, or pressing Alt+Shift+S to save the current article.">扩展只在你主动操作时工作：点击弹窗里的「剪藏网页 / 保存图片」按钮、使用右键采集菜单，或按 <code>Alt+Shift+S</code> 一键保存当前文章。</li>
+            <li data-en="Only at that moment does the extension read the current tab (title, article text, images you selected, offline snapshot, and video metadata) and send it through the local loopback address 127.0.0.1 to the Fullfold desktop app running on the same computer (release ports 47800–47809, dev ports 47810–47819).">只有在此时，扩展才会读取当前标签页的标题、正文、你勾选的图片、离线快照与视频元数据，并通过本机回环地址 <code>127.0.0.1</code> 发送给同一台电脑上运行的 Fullfold 桌面端（正式版端口 47800–47809，开发版端口 47810–47819）。</li>
+            <li data-en="To fetch images in your logged-in browser context (including hotlink-protected originals), the extension requests those images directly from the current web page or image host inside your browser when you trigger a capture. The request is only used to obtain the content you chose to save, and the result is delivered straight to your local desktop app.">为了在你的登录态内获取图片（包括防盗链原图），扩展会在你主动触发采集时，于浏览器内直接向当前网页或图片所在站点请求你选择保存的内容；请求仅用于获取这些内容，结果直接交给你本机的桌面端。</li>
+            <li data-en="Offline queue: if the desktop app is not running, queued clips are kept only in your browser's local extension storage and are sent to 127.0.0.1 once you start the desktop app.">离线队列：当本机桌面端未运行时，排队的剪藏只保存在浏览器本地扩展存储中，等你启动桌面端后再发送到 <code>127.0.0.1</code>。</li>
+          </ul>
+        </section>
+
+        <section class="privacy-section">
+          <h2 data-en="3. Data stored locally on your device">3. 保存在本机的数据</h2>
+          <ul>
+            <li data-en="The extension uses chrome.storage.local only to store the pairing token for your desktop app (kept separately for the release and dev editions), basic connection and UI preferences, and unsent offline queue items. This data stays in your browser and is never transmitted to any remote server; unpairing or removing the extension deletes it.">扩展仅使用浏览器本地存储 <code>chrome.storage.local</code> 保存桌面端配对令牌（正式版与开发版分别独立保存）、基础连接与界面偏好，以及尚未发送的离线队列。这些数据只存在你的浏览器里，绝不外传；点击「解除连接」、清除扩展数据或卸载扩展即可删除。</li>
+            <li data-en="All clips and images saved by the Fullfold desktop app are stored as ordinary files in a folder on your own disk (item.json, Markdown, offline snapshots, original images). Fullfold never uploads these files anywhere.">Fullfold 桌面端保存的剪藏与图库全部以普通文件存在你自己硬盘上的文件夹里（item.json、Markdown、离线快照、原图），不会上传到任何地方。</li>
+          </ul>
+        </section>
+
+        <section class="privacy-section">
+          <h2 data-en="4. Extension permissions and why they are needed">4. 扩展权限及用途说明</h2>
+          <div class="perm-list">
+            <div class="perm-row">
+              <code>activeTab</code>
+              <p data-en="Reads the current tab only after you explicitly click the extension, use its context menu, or press its shortcut, so it can extract the page you chose to save.">仅在你主动点击扩展、使用右键菜单或快捷键时读取当前标签页，用于提取你选择保存的页面内容。</p>
+            </div>
+            <div class="perm-row">
+              <code>scripting</code>
+              <p data-en="Injects the bundled extraction script into the active tab on demand to read the live DOM for the article or images you chose to clip.">在你主动剪藏时向当前标签页注入安装包自带的提取脚本，读取你选择保存的文章正文或图片列表。</p>
+            </div>
+            <div class="perm-row">
+              <code>contextMenus</code>
+              <p data-en="Adds right-click menu items for saving an image, an article, a selected snippet, or a video cover to your local library.">提供右键菜单，用于保存图片、文章、选中片段或视频封面到本地图库。</p>
+            </div>
+            <div class="perm-row">
+              <code>storage</code>
+              <p data-en="Stores the pairing token, basic preferences, and the offline queue locally in chrome.storage.local only.">仅在本地 chrome.storage.local 保存配对令牌、基础偏好与离线队列。</p>
+            </div>
+            <div class="perm-row">
+              <code>cookies</code>
+              <p data-en="Used only when you save a video and the local desktop app needs your logged-in session: the extension reads the cookies of that video site and hands them once, in memory, to the Fullfold app on 127.0.0.1 to download the video you requested. Cookies are never written to logs or disk and never uploaded to any Fullfold or third-party server.">仅在你主动保存视频且本机桌面端需要登录态时使用：读取该视频站点的登录 Cookie，并经受权限控制的 <code>127.0.0.1</code> 接口在内存中一次性转交给你自己电脑上的 Fullfold 桌面端，用于下载你请求保存的视频。Cookie 不会写入日志或落盘，也不会发送到 Fullfold 或任何第三方服务器。</p>
+            </div>
+            <div class="perm-row">
+              <code>declarativeNetRequest</code>
+              <p data-en="Creates temporary session-only rules that set the correct Referer header for image requests you triggered, so originals on hotlink-protected sites can be fetched in your browser. Rules are removed after the capture finishes.">仅在采集期间创建会话级临时规则，为你触发的图片请求补上正确的 Referer 请求头，以在你浏览器内获取防盗链原图；采集结束后立即清除。</p>
+            </div>
+            <div class="perm-row">
+              <code>alarms</code>
+              <p data-en="Schedules the background retry that flushes the offline queue once the local desktop app becomes reachable again.">在桌面端暂时不可用时，定时重试投递本地离线队列。</p>
+            </div>
+            <div class="perm-row">
+              <code>notifications</code>
+              <p data-en="Shows a local browser notification when a queued clip is synced or a capture finishes, so you know the result without keeping the popup open.">在离线队列补传或剪藏完成时显示本地系统通知，方便你知道结果。</p>
+            </div>
+            <div class="perm-row">
+              <code>host_permissions</code>
+              <p data-en="Access to http://127.0.0.1/* is required to talk to the Fullfold desktop app on your own computer. Access to http(s)://*/* is required because the extension works on any webpage you choose to clip and fetches the images you selected from their origin hosts. The extension does not send this data anywhere else.">对 <code>http://127.0.0.1/*</code> 的访问用于与本机 Fullfold 桌面端通信；对 <code>http://*/*</code> 与 <code>https://*/*</code> 的访问是因为扩展需要在你选择的任意网页上工作，并从图片源站获取你勾选的图片。扩展不会把这些数据发送到其他任何地方。</p>
+            </div>
+          </div>
+          <p class="perm-note" data-en="Remote code: No. The extension does not load or execute any code from remote servers; all scripts are shipped inside the extension package."><strong>远程代码：</strong>否。扩展不加载、不执行任何来自远程服务器的代码，所有脚本都随扩展安装包一起分发。</p>
+        </section>
+
+        <section class="privacy-section">
+          <h2 data-en="5. Desktop app and website (fullfold.xyz)">5. 桌面端与官网（fullfold.xyz）</h2>
+          <ul>
+            <li data-en="The Fullfold desktop app runs entirely on your computer and stores your library in a folder you choose. It does not require an account and does not send your library to Fullfold.">Fullfold 桌面端完全在你电脑本机运行，图库保存在你自行选择的文件夹中；无需账号，也不会把你的图库发送给 Fullfold。</li>
+            <li data-en="fullfold.xyz is a static website with no login, no analytics cookies, and no third-party advertising or tracking scripts. Your browser loads pages, styles, images, and the optional in-browser demo from the site itself; your theme and language choice are kept only in your browser's localStorage.">fullfold.xyz 是静态官网：没有登录，没有分析 Cookie，也没有第三方广告或追踪脚本。你的浏览器仅从站点自身加载页面、样式、图片与可选的在线试玩；主题与语言偏好只保存在你浏览器的 localStorage 中。</li>
+            <li data-en="To keep download links current, the home page requests the public GitHub Releases API (api.github.com). That request contains no personal data from you and is never used for tracking.">首页为了更新下载链接，会向 GitHub 公共 API（api.github.com）请求最新版本号；该请求不包含你的任何隐私数据，也不用于追踪。</li>
+          </ul>
+        </section>
+
+        <section class="privacy-section">
+          <h2 data-en="6. Data sharing and selling">6. 数据共享与出售</h2>
+          <p data-en="We do not sell, rent, or trade user data. We do not share user data with advertisers, data brokers, or any third party. The extension communicates only with web pages you choose to clip and with the Fullfold desktop app on 127.0.0.1.">我们不出售、不出租、不交易用户数据，也不与广告商、数据经纪商或任何第三方共享用户数据。扩展只与你主动剪藏的网页以及本机 <code>127.0.0.1</code> 上的 Fullfold 桌面端通信。</p>
+          <p data-en="Fullfold is open source under GPLv3. You can inspect the complete source code, including every network request the extension makes, at the repository below.">Fullfold 以 GPLv3 开源，你可以在下方仓库中审阅完整源代码，包括扩展发出的每一个网络请求。</p>
+        </section>
+
+        <section class="privacy-section">
+          <h2 data-en="7. Your controls and deleting data">7. 你的控制权与数据删除</h2>
+          <ul>
+            <li data-en="You can disconnect the desktop app from the extension popup, or clear the extension's data and uninstall it from your browser at any time.">你可以随时在扩展弹窗中「解除连接」，或在浏览器中清除扩展数据并卸载扩展。</li>
+            <li data-en="All saved clips, snapshots, and images live in your chosen library folder on your disk. Deleting that folder (or any item inside it) permanently removes your data; there is no server-side copy.">所有已保存的剪藏、快照与图片都在你硬盘上选定的图库文件夹中；删除该文件夹或其中任意条目即永久删除，不存在任何服务器端副本。</li>
+          </ul>
+        </section>
+
+        <section class="privacy-section">
+          <h2 data-en="8. Changes to this policy">8. 政策更新</h2>
+          <p data-en="If this policy changes, we will publish the updated version on this page and revise the last updated date above. Material changes will be reflected in the open-source repository as well.">如果本政策发生变更，我们会在本页面发布更新后的版本并修改上方的最后更新日期；任何实质性变更也会同步体现在开源仓库中。</p>
+        </section>
+
+        <section class="privacy-section">
+          <h2 data-en="9. Contact">9. 联系我们</h2>
+          <ul>
+            <li data-en="Contact and support: <a href='https://github.com/Lzjin426/fullfold/issues'>GitHub Issues</a>">联系与支持：<a href="https://github.com/Lzjin426/fullfold/issues">GitHub Issues</a></li>
+            <li data-en="Open-source repository: <a href='https://github.com/Lzjin426/fullfold'>github.com/Lzjin426/fullfold</a>">开源仓库：<a href="https://github.com/Lzjin426/fullfold">github.com/Lzjin426/fullfold</a></li>
+            <li data-en="Last updated: December 15, 2026">最后更新：2026 年 12 月 15 日</li>
+          </ul>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="/"><img src="assets/fullfold.webp" alt="" width="24" height="24"><span>Fullfold</span></a>
+      <div class="footer-links">
+        <a href="https://github.com/Lzjin426/fullfold/blob/main/LICENSE">GPLv3</a>
+        <a href="https://github.com/Lzjin426/fullfold/blob/main/docs/PERFORMANCE-BENCH.md" data-en="Benchmarks">实测报告</a>
+        <a href="https://github.com/Lzjin426/fullfold/releases" data-en="Releases">全部版本</a>
+        <a href="https://github.com/Lzjin426/fullfold">GitHub ↗</a>
+        <a href="/privacy" aria-current="page" data-en="Privacy">隐私政策</a>
+        <a href="/" data-en="Home">返回首页</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const topbar = document.getElementById('topbar');
+      const themeToggle = document.getElementById('themeToggle');
+      const langToggle = document.getElementById('langToggle');
+      const zhTitle = document.title;
+      const descMeta = document.querySelector('meta[name="description"]');
+      const zhDesc = descMeta ? descMeta.content : '';
+      const enDescMeta = document.querySelector('meta[name="description-en"]');
+
+      /* 主题切换（与首页共用 fullfold-theme） */
+      function setTheme(theme, persist) {
+        if (theme === 'dark') root.dataset.theme = 'dark';
+        else delete root.dataset.theme;
+        if (themeToggle) themeToggle.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
+        if (persist) {
+          try { localStorage.setItem('fullfold-theme', theme); } catch {}
+        }
+      }
+      if (themeToggle) {
+        themeToggle.setAttribute('aria-pressed', root.dataset.theme === 'dark' ? 'true' : 'false');
+        themeToggle.addEventListener('click', () => {
+          setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark', true);
+        });
+      }
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
+        try {
+          if (!localStorage.getItem('fullfold-theme')) setTheme(e.matches ? 'dark' : 'light', false);
+        } catch {}
+      });
+      window.addEventListener('scroll', () => {
+        if (topbar) topbar.classList.toggle('scrolled', window.scrollY > 48);
+      }, { passive: true });
+
+      /* 中英双语切换（与首页共用 fullfold-language） */
+      const translations = [...document.querySelectorAll('[data-en]')].map(el => ({
+        el,
+        key: el.tagName === 'IMG' ? 'alt' : 'innerHTML',
+        zh: el[el.tagName === 'IMG' ? 'alt' : 'innerHTML'],
+      }));
+
+      function setLanguage(locale) {
+        const en = locale === 'en';
+        root.lang = en ? 'en' : 'zh-CN';
+        document.title = en ? 'Fullfold · Privacy Policy' : zhTitle;
+        for (const { el, key, zh } of translations) {
+          el[key] = en ? el.dataset.en : zh;
+        }
+        if (descMeta) {
+          descMeta.content = en ? (enDescMeta ? enDescMeta.content : zhDesc) : zhDesc;
+        }
+        if (langToggle) langToggle.textContent = en ? '中文' : 'EN';
+      }
+
+      if (langToggle) {
+        langToggle.addEventListener('click', () => {
+          const next = root.lang === 'en' ? 'zh-CN' : 'en';
+          setLanguage(next);
+          try { localStorage.setItem('fullfold-language', next); } catch {}
+        });
+      }
+
+      let initial = null;
+      try { initial = localStorage.getItem('fullfold-language'); } catch {}
+      if (initial !== 'en' && initial !== 'zh-CN') {
+        initial = (navigator.language || 'zh-CN').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+      }
+      if (initial === 'en') setLanguage('en');
+    })();
+  </script>
+</body>
+</html>
