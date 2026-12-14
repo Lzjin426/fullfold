@@ -36,6 +36,7 @@ mod math;
 mod media_sniff;
 mod motion;
 mod native_glass;
+mod obsidian_cli;
 mod color_space;
 mod overlay_pos;
 mod palette;
@@ -324,6 +325,12 @@ impl AppView {
                 Msg::ArticleMeta { .. } |
                 Msg::ArticleDoc { .. } |
                 Msg::ArticleFull { .. }) => self.handle_library_message(msg, window, cx),
+            msg @ (Msg::ObsidianExportProgress { .. } |
+                Msg::ObsidianExportDone(..) |
+                Msg::ObsidianFolders { .. } |
+                Msg::ObsidianFolderCreated { .. }) => {
+                self.handle_obsidian_activity_message(msg, window, cx)
+            }
             msg @ (Msg::QuietDone(..) |
                 Msg::QuietLibraries(..) |
                 Msg::ObsidianVaults(..) |

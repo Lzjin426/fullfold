@@ -171,6 +171,26 @@ pub enum Job {
         /// 失联后重新关联：允许覆盖旧关联指针，新建文档并重绑。
         relink: bool,
     },
+    /// Obsidian 导出：优先官方 CLI，失败/缺失自动回退安全直写。
+    ObsidianExport {
+        ids: Vec<ItemId>,
+        vault_root: PathBuf,
+        note_folder: String,
+        include_highlights: bool,
+        open_after: bool,
+        /// 单篇导出时弹窗里编辑过的标题（已清洗为安全文件名）。
+        title_override: Option<String>,
+    },
+    /// Obsidian 导出：列出库内可存放的子文件夹（只读）。
+    ObsidianLoadFolders {
+        vault_root: PathBuf,
+    },
+    /// Obsidian 导出：在库内新建子文件夹。
+    ObsidianCreateFolder {
+        vault_root: PathBuf,
+        parent: String,
+        name: String,
+    },
     /// 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
     QuietSyncScan {
         sync_gen: u64,
@@ -421,6 +441,24 @@ pub enum Msg {
         result: std::result::Result<String, String>,
     },
     QuietCliDone(std::result::Result<String, String>),
+    /// Obsidian 导出进度：已处理 / 总数 / 当前标题。
+    ObsidianExportProgress {
+        done: usize,
+        total: usize,
+        title: String,
+    },
+    /// Obsidian 导出完成：成功提示或错误文本。
+    ObsidianExportDone(std::result::Result<String, String>),
+    /// Obsidian 库内子文件夹列表。
+    ObsidianFolders {
+        vault_root: PathBuf,
+        result: std::result::Result<Vec<String>, String>,
+    },
+    /// Obsidian 库内新建子文件夹结果（返回库内相对路径）。
+    ObsidianFolderCreated {
+        vault_root: PathBuf,
+        result: std::result::Result<String, String>,
+    },
     /// 启动扫描的单项结果：失联标记、新版本、推送计数、错误与刷新后的条目。
     QuietSyncItem {
         sync_gen: u64,

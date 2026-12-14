@@ -391,6 +391,63 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .quiet_integration.quiet_dialog
             .as_ref()
             .and_then(|q| q.error.clone()),
+        "export_open": app.quiet_integration.quiet_dialog.is_some(),
+        "export_target": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.target.as_str()),
+        "obsidian_vault": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.selected_vault_root.clone()),
+        "obsidian_vaults": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| {
+                q.obsidian
+                    .vaults
+                    .iter()
+                    .map(|v| {
+                        serde_json::json!({
+                            "name": v.name,
+                            "root": v.root.display().to_string(),
+                            "attachment": v.attachment_folder,
+                            "attachment_rel": v.attachment_rel(),
+                            "missing": v.attachment_missing,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+        "obsidian_folder": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.selected_folder.clone()),
+        "obsidian_folders": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.folders.clone())
+            .unwrap_or_default(),
+        "obsidian_folder_picker": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.folder_picker_open),
+        "obsidian_new_folder_open": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.new_folder_input.is_some()),
+        "obsidian_error": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .and_then(|q| q.obsidian.error.clone()),
         "counts": {
             "all": counts.all,
             "inbox": counts.inbox,

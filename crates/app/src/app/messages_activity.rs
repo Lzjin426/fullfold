@@ -25,7 +25,10 @@ impl AppView {
                 }
             }
             Msg::ObsidianVaults(vaults) => {
-                self.handle_obsidian_vaults(vaults);
+                self.handle_obsidian_vaults(vaults.clone());
+                if self.quiet_integration.quiet_dialog.is_some() {
+                    self.handle_export_obsidian_vaults(vaults);
+                }
                 cx.notify();
             }
             Msg::QuietGalleryScanned { repo_id, result } => {

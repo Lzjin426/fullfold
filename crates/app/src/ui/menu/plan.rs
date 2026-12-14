@@ -20,6 +20,7 @@ pub(crate) enum MenuEntry {
     Open(ItemKind),
     OpenUrl,
     QuietExport(String),
+    ObsidianExport(String),
     MediaExport(String),
     Copy(String),
     CopyUrl,
@@ -56,6 +57,14 @@ fn quiet_export_label(total: usize) -> String {
         format!("导出 {total} 项到 Quiet…")
     } else {
         "导出到 Quiet…".into()
+    }
+}
+
+fn obsidian_export_label(total: usize) -> String {
+    if total > 1 {
+        format!("导出 {total} 项到 Obsidian…")
+    } else {
+        "导出到 Obsidian…".into()
     }
 }
 
@@ -154,6 +163,7 @@ pub(crate) fn item_menu_plan(
     }
     if !in_trash {
         open.push(MenuEntry::QuietExport(quiet_export_label(sel.total)));
+        open.push(MenuEntry::ObsidianExport(obsidian_export_label(sel.total)));
     }
     if let Some(label) = media_export_label(sel) {
         open.push(MenuEntry::MediaExport(label));

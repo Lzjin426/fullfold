@@ -28,6 +28,8 @@ pub use protocol::*;
 mod library_ops;
 mod desktop_ops;
 #[cfg(not(target_family = "wasm"))]
+mod obsidian_export;
+#[cfg(not(target_family = "wasm"))]
 mod video_ops;
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
@@ -204,6 +206,12 @@ impl Worker {
             job @ Job::QuietCreateFolder { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietCliImport { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ObsidianExport { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ObsidianLoadFolders { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::ObsidianCreateFolder { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietSyncScan { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
@@ -487,6 +495,23 @@ impl Worker {
             }
             Job::QuietCliImport { .. } => {
                 let _ = self.tx.send(Msg::QuietCliDone(Err(WEB_QUIET.into())));
+            }
+            Job::ObsidianExport { .. } => {
+                let _ = self
+                    .tx
+                    .send(Msg::ObsidianExportDone(Err(WEB_QUIET.into())));
+            }
+            Job::ObsidianLoadFolders { vault_root } => {
+                let _ = self.tx.send(Msg::ObsidianFolders {
+                    vault_root: vault_root.clone(),
+                    result: Err(WEB_QUIET.into()),
+                });
+            }
+            Job::ObsidianCreateFolder { vault_root, .. } => {
+                let _ = self.tx.send(Msg::ObsidianFolderCreated {
+                    vault_root: vault_root.clone(),
+                    result: Err(WEB_QUIET.into()),
+                });
             }
             Job::QuietExport { .. } => {
                 let _ = self.tx.send(Msg::QuietDone(Err(WEB_QUIET.into())));

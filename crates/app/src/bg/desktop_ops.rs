@@ -721,6 +721,12 @@ impl Worker {
                 let _ = self.tx.send(Msg::QuietVersionContent { id, file, result });
             }
             #[cfg(not(target_family = "wasm"))]
+            job @ (Job::ObsidianExport { .. }
+            | Job::ObsidianLoadFolders { .. }
+            | Job::ObsidianCreateFolder { .. }) => {
+                super::obsidian_export::run_job(self.backend.as_ref(), &self.tx, job);
+            }
+            #[cfg(not(target_family = "wasm"))]
             Job::QuietExport { id, dest } => {
                 let result = match &self.backend {
                     Some(b) => match b.export_quiet(&id) {

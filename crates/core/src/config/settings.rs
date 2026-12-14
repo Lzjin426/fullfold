@@ -113,6 +113,12 @@ pub struct AppSettings {
     pub quiet_folder: Option<String>,
     /// 导出到 Quiet 时是否包含高亮与批注。
     pub quiet_include_highlights: bool,
+    /// 上次使用的 Obsidian 导出目标库根路径。
+    pub obsidian_vault: Option<String>,
+    /// 上次使用的 Obsidian 导出存放目录（库内相对路径）。
+    pub obsidian_folder: Option<String>,
+    /// 上次使用的导出目标：`quiet` / `obsidian`。
+    pub export_target: Option<String>,
     /// Quiet 只读图库列表。
     pub quiet_repos: Vec<QuietRepoSettings>,
     /// 透明玻璃效果开关（默认开启）。
@@ -173,6 +179,9 @@ impl Default for AppSettings {
             quiet_library: None,
             quiet_folder: None,
             quiet_include_highlights: true,
+            obsidian_vault: None,
+            obsidian_folder: None,
+            export_target: None,
             quiet_repos: Vec::new(),
             translucent_glass: true,
             cli_enabled: false,
@@ -240,6 +249,14 @@ impl AppSettings {
         self.clip_feed_width = clamp_clip_feed_width(self.clip_feed_width);
         self.quiet_library = self.quiet_library.take().filter(|v| !v.trim().is_empty());
         self.quiet_folder = self.quiet_folder.take().filter(|v| !v.trim().is_empty());
+        self.obsidian_vault = self.obsidian_vault.take().filter(|v| !v.trim().is_empty());
+        self.obsidian_folder = self.obsidian_folder.take().filter(|v| !v.trim().is_empty());
+        if let Some(target) = self.export_target.take() {
+            let lower = target.trim().to_ascii_lowercase();
+            if matches!(lower.as_str(), "quiet" | "obsidian") {
+                self.export_target = Some(lower);
+            }
+        }
         self.quiet_repos.retain_mut(|repo| {
             repo.name = repo.name.trim().to_string();
             repo.path = repo.path.trim().to_string();
@@ -313,6 +330,9 @@ mod io_impl {
         quiet_library: Option<String>,
         quiet_folder: Option<String>,
         quiet_include_highlights: bool,
+        obsidian_vault: Option<String>,
+        obsidian_folder: Option<String>,
+        export_target: Option<String>,
         quiet_repos: Vec<RawQuietRepo>,
         /// 旧版单路径配置：仅用于一次性向 `quiet_repos` 迁移，写回时不再序列化。
         quiet_gallery_path: Option<String>,
@@ -356,6 +376,9 @@ mod io_impl {
                 quiet_library: d.quiet_library,
                 quiet_folder: d.quiet_folder,
                 quiet_include_highlights: d.quiet_include_highlights,
+                obsidian_vault: d.obsidian_vault,
+                obsidian_folder: d.obsidian_folder,
+                export_target: d.export_target,
                 quiet_repos: Vec::new(),
                 quiet_gallery_path: None,
                 translucent_glass: d.translucent_glass,
@@ -434,6 +457,9 @@ mod io_impl {
         if let Some(v) = get_u32("clip_feed_width") { s.clip_feed_width = v; }
         s.quiet_library = get_str("quiet_library");
         s.quiet_folder = get_str("quiet_folder");
+        s.obsidian_vault = get_str("obsidian_vault");
+        s.obsidian_folder = get_str("obsidian_folder");
+        s.export_target = get_str("export_target");
         if let Some(items) = obj.get("quiet_repos").and_then(Value::as_array) {
             for item in items {
                 let name = item.get("name").and_then(Value::as_str).unwrap_or("").trim();
@@ -509,6 +535,9 @@ mod io_impl {
                 quiet_library: raw.quiet_library,
                 quiet_folder: raw.quiet_folder,
                 quiet_include_highlights: raw.quiet_include_highlights,
+                obsidian_vault: raw.obsidian_vault,
+                obsidian_folder: raw.obsidian_folder,
+                export_target: raw.export_target,
                 quiet_repos: repos,
                 translucent_glass: raw.translucent_glass,
                 cli_enabled: raw.cli_enabled,

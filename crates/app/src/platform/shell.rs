@@ -126,6 +126,59 @@ pub(crate) fn open_url(url: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// 严格校验 Obsidian 自定义协议链接（仅 `obsidian://`，拦截控制/空白/引号等壳层字符）。
+fn validate_obsidian_uri(raw: &str) -> io::Result<String> {
+    let trimmed = raw.trim();
+    if !trimmed
+        .get(..11)
+        .is_some_and(|head| head.eq_ignore_ascii_case("obsidian://"))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "仅允许打开 obsidian:// 链接",
+        ));
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`' | '|' | '^' | '\\')
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Obsidian 链接包含非法字符",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 用系统协议处理器打开 `obsidian://open?...` 链接。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn open_obsidian_uri(uri: &str) -> io::Result<()> {
+    let validated = validate_obsidian_uri(uri)?;
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = process::new_command("open");
+        cmd.arg(&validated);
+        process::spawn_detached(&mut cmd)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = process::new_command("rundll32");
+        cmd.arg("url.dll,FileProtocolHandler").arg(&validated);
+        process::spawn_detached(&mut cmd)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let mut cmd = process::new_command("xdg-open");
+        cmd.arg(&validated);
+        process::spawn_detached(&mut cmd)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn open_obsidian_uri(uri: &str) -> io::Result<()> {
+    let _ = validate_obsidian_uri(uri)?;
+    Ok(())
+}
+
 /// 用系统默认程序打开本地文件或直接打开目录。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn open_path(path: &Path) -> io::Result<()> {

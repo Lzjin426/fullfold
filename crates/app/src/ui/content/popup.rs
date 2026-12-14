@@ -369,6 +369,54 @@ impl AppView {
                             },
                         ));
                     menu.push(row, 40.0);
+                    {
+                        let key = "pop:share:obsidian".to_string();
+                        let hover = self.hover_value(&key);
+                        let id = self.clip_reader.as_ref().map(|c| c.id.clone());
+                        let obsidian_color: gpui_kit::Hsla = gpui_kit::rgb(0x8b5cf6).into();
+                        let row = div()
+                            .id(key.clone())
+                            .h(px(40.))
+                            .flex_shrink_0()
+                            .px(px(menu_metrics::ROW_PAD_X))
+                            .rounded(px(menu_metrics::ROW_RADIUS))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(menu_metrics::ROW_PAD_X))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Gem, menu_metrics::ICON, obsidian_color))
+                            .child(
+                                v_flex()
+                                    .gap(px(metrics::SPACE_2))
+                                    .child(
+                                        div()
+                                            .text_size(px(menu_metrics::FONT))
+                                            .text_color(p.text)
+                                            .child("导出到 Obsidian"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(p.text_tertiary)
+                                            .child("Markdown · 写入 Obsidian 仓库"),
+                                    ),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    this.close_popup();
+                                    if let Some(id) = id.clone() {
+                                        this.open_obsidian_export_dialog(vec![id], window, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                        menu.push(row, 40.0);
+                    }
                     // 已关联且双向同步开启：追加 Quiet 版本历史入口（只读快照列表）。
                     if plan.show_versions {
                         if let Some(id) = self.clip_reader.as_ref().map(|c| c.id.clone()) {

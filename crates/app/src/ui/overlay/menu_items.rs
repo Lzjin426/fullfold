@@ -180,6 +180,27 @@ impl AppView {
                         ));
                         panel.push(item, menu_metrics::ROW_H);
                     }
+                    MenuEntry::ObsidianExport(label) => {
+                        let ids = sel_ids.clone();
+                        let key = "ctx:obsidian";
+                        let item = menu_item(
+                            key,
+                            IconName::Gem,
+                            label,
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.navigation.context_menu = None;
+                                this.open_obsidian_export_dialog(ids.clone(), window, cx);
+                            },
+                        ));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
                     MenuEntry::MediaExport(label) => {
                         let ids = sel_ids.clone();
                         let key = "ctx:export";
