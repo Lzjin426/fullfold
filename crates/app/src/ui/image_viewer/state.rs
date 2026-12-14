@@ -237,6 +237,11 @@ impl GestureState {
         self.swipe_accum = 0.0;
         self.swipe_latched = false;
     }
+
+    /// 切图复位：只清空当前手势的累积位移，保留会话、惯性锁与单手势锁。
+    fn clear_swipe_accum(&mut self) {
+        self.swipe_accum = 0.0;
+    }
 }
 
 fn elapsed_ms(older: Option<Instant>, now: Instant) -> Option<f32> {
@@ -278,13 +283,24 @@ impl ImageViewerState {
         }
     }
 
-    /// 切图复用同一画布：清空缩放/拖拽/手势，保留实测 bounds 槽。
-    pub(crate) fn reset(&mut self) {
+    fn reset_view_transform(&mut self) {
         self.scale = 0.0;
         self.pan = (0.0, 0.0);
         self.drag = None;
         self.dragged = false;
         self.fit_locked = true;
+    }
+
+    /// 切图复位（`preview_step`）：清空缩放/平移/拖拽，但保留进行中的 GestureState
+    /// 会话、惯性尾流与单手势锁，仅清空当前手势累积位移，杜绝切图后惯性误缩放或连切。
+    pub(crate) fn reset_for_step(&mut self) {
+        self.reset_view_transform();
+        self.gesture.clear_swipe_accum();
+    }
+
+    /// 关闭/新开全清：缩放、拖拽与全部手势/惯性状态一起清空，保留实测 bounds 槽。
+    pub(crate) fn reset_all(&mut self) {
+        self.reset_view_transform();
         self.gesture.reset();
     }
 

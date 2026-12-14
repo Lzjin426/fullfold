@@ -93,7 +93,6 @@ pub(crate) struct FilmstripScrollState {
     accum: f32,
     latched: bool,
     last_at: Option<web_time::Instant>,
-    started: bool,
 }
 
 /// 胶片条像素累积阈值与手势冷却（与图片横滑切图同一套惯性防护口径）。
@@ -118,7 +117,6 @@ pub(crate) fn filmstrip_scroll_step(
     if silent {
         state.accum = 0.0;
         state.latched = false;
-        state.started = false;
     }
     state.last_at = Some(now);
     match ev.delta {
@@ -130,7 +128,6 @@ pub(crate) fn filmstrip_scroll_step(
             let (dx, dy) = (d.x.as_f32(), d.y.as_f32());
             let delta = if dx.abs() >= dy.abs() { dx } else { dy };
             if ev.touch_phase == TouchPhase::Started {
-                state.started = true;
                 state.accum = 0.0;
                 state.latched = false;
             }

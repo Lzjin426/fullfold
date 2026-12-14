@@ -19,7 +19,7 @@ impl AppView {
         self.open_preview(idx);
         if let Some(ov) = &mut self.modal.overlay {
             ov.mode = PreviewMode::Detail;
-            ov.viewer.reset();
+            ov.viewer.reset_all();
         }
         self.collection.space_hold_opened_at = None;
         self.select_index(idx, false, cx);
@@ -448,7 +448,7 @@ impl AppView {
             let step = if delta >= 0 { 1isize } else { -1isize };
             let next = if let Some(ov) = &mut self.modal.overlay {
                 ov.index = ((ov.index as isize + step).rem_euclid(n as isize)) as usize;
-                ov.viewer.reset();
+                ov.viewer.reset_for_step();
                 ov.index
             } else {
                 return;
@@ -476,7 +476,7 @@ impl AppView {
                 }
             }
             ov.index = candidate;
-            ov.viewer.reset();
+            ov.viewer.reset_for_step();
             candidate
         } else {
             return;
@@ -494,7 +494,7 @@ impl AppView {
         if let Some(it) = self.collection.items.get(new_idx).cloned() {
             let id = it.id.clone();
             if let Some(ov) = &mut self.modal.overlay {
-                ov.viewer.reset();
+                ov.viewer.reset_for_step();
             }
             // 真动图（按扩展名恒动图）不取原图；WebP/AVIF 取原图后按文件头定夺。
             if !crate::media_sniff::ext_is_always_animated(&it.ext) {

@@ -257,8 +257,8 @@ impl AppView {
         let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) else {
             return false;
         };
-        let scale = self.viewer_scale(ViewerSurface::Overlay, &vp);
-        (scale - 1.0).abs() <= 0.005 && scale > vp.base_scale() + 1e-4
+        self.viewer_ref(ViewerSurface::Overlay)
+            .is_some_and(|viewer| viewer.is_actual(&vp))
     }
 
     pub(crate) fn overlay_zoom_step(&mut self, zoom_in: bool) {
@@ -317,8 +317,8 @@ impl AppView {
         let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) else {
             return false;
         };
-        let scale = self.viewer_scale(ViewerSurface::ImagePreview, &vp);
-        (scale - 1.0).abs() <= 0.005 && scale > vp.base_scale() + 1e-4
+        self.viewer_ref(ViewerSurface::ImagePreview)
+            .is_some_and(|viewer| viewer.is_actual(&vp))
     }
 
     pub(crate) fn image_preview_zoom_step(&mut self, zoom_in: bool) {

@@ -268,7 +268,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
                 "scale": scale,
                 "fit": vp.map(|v| v.fit_scale()),
                 "max": vp.map(|v| v.max_scale()),
-                "actual": vp.map(|v| (scale - 1.0).abs() <= 0.005 && scale > v.base_scale() + 1e-4).unwrap_or(false),
+                "actual": vp.is_some_and(|v| p.viewer.is_actual(&v)),
                 "pan": [p.viewer.pan.0, p.viewer.pan.1],
                 "dragging": p.viewer.drag.is_some(),
             })
@@ -339,7 +339,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
                 "fit": vp.map(|v| v.fit_scale()),
                 "base": vp.map(|v| v.base_scale()),
                 "max": vp.map(|v| v.max_scale()),
-                "actual": vp.map(|v| (scale - 1.0).abs() <= 0.005 && scale > v.base_scale() + 1e-4).unwrap_or(false),
+                "actual": vp.is_some_and(|v| o.viewer.is_actual(&v)),
                 "pan": [o.viewer.pan.0, o.viewer.pan.1],
                 "content": vp.map(|v| {
                     let (w, h) = v.content_size(scale);

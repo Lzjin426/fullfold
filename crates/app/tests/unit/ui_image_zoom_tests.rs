@@ -616,13 +616,205 @@ fn reset_clears_zoom_pan_and_drag_for_next_image() {
     let mut state = ImageViewerState::new();
     state.zoom_to_about(&vp, 2.0, vp.center());
     state.drag_start(&vp, vp.center());
-    state.reset();
+    state.reset_all();
     assert_eq!(state.scale, 0.0);
     assert_eq!(state.pan, (0.0, 0.0));
     assert!(state.drag.is_none());
     assert!(state.fit_locked);
     state.sync_viewport(&vp);
     approx(state.scale, vp.base_scale(), 1e-5);
+}
+
+#[::core::prelude::v1::test]
+fn preview_step_reset_for_step_keeps_gesture_lock_desktop() {
+    // 回归：横滑触发 Navigate -> preview_step 调用 reset_for_step 后，同手势后续帧与
+    // 惯性 Moved 绝不能二次切图，也绝不能因平滑鼠标分支把新图误缩放/平移。
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let mut t = Instant::now();
+    state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 0.0, TouchPhase::Started, false),
+        t,
+        env,
+        true,
+    );
+    let mut navigated = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) == ScrollOutcome::Navigate(1)
+        {
+            navigated += 1;
+        }
+    }
+    assert_eq!(navigated, 1);
+    // 模拟 preview_step 切到新图：清缩放/平移/拖拽，但保留手势会话与单手势锁。
+    state.zoom_to_about(&vp, 2.0, vp.center());
+    state.drag_start(&vp, vp.center());
+    state.reset_for_step();
+    assert_eq!(state.scale, 0.0);
+    assert_eq!(state.pan, (0.0, 0.0));
+    assert!(state.drag.is_none());
+    assert!(!state.dragged);
+    for _ in 0..30 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(100.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled, "reset_for_step 后惯性帧不得再次切图");
+        approx(state.scale, vp.base_scale(), 1e-5);
+        approx(state.pan.0, 0.0, 0.01);
+        approx(state.pan.1, 0.0, 0.01);
+    }
+    // 同一会话静默 >220ms 后解锁 swipe 锁（未收到 Ended，触控板会话仍在）。
+    t += Duration::from_millis(260);
+    let outcome = state.handle_scroll(
+        &vp,
+        &pixel_event(80.0, 0.0, TouchPhase::Moved, false),
+        t,
+        env,
+        true,
+    );
+    assert_eq!(outcome, ScrollOutcome::Navigate(1));
+}
+
+#[::core::prelude::v1::test]
+fn preview_step_reset_for_step_keeps_inertia_tail_until_new_started_desktop() {
+    // 回归：Ended 后的惯性尾流在 reset_for_step 后仍被吞掉，直到新 Started 才解锁。
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let mut t = Instant::now();
+    state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 0.0, TouchPhase::Started, false),
+        t,
+        env,
+        true,
+    );
+    let mut navigated = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) == ScrollOutcome::Navigate(1)
+        {
+            navigated += 1;
+        }
+    }
+    assert_eq!(navigated, 1);
+    state.reset_for_step();
+    t += Duration::from_millis(8);
+    state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 0.0, TouchPhase::Ended, false),
+        t,
+        env,
+        true,
+    );
+    for _ in 0..30 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(100.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled, "惯性尾流不得穿透切图");
+        approx(state.scale, vp.base_scale(), 1e-5);
+        approx(state.pan.0, 0.0, 0.01);
+        approx(state.pan.1, 0.0, 0.01);
+    }
+    // 新 Started 解锁新一次性手势。
+    t += Duration::from_millis(8);
+    state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 0.0, TouchPhase::Started, false),
+        t,
+        env,
+        true,
+    );
+    let mut unlocked = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) == ScrollOutcome::Navigate(1)
+        {
+            unlocked += 1;
+        }
+    }
+    assert_eq!(unlocked, 1);
+}
+
+#[::core::prelude::v1::test]
+fn preview_step_reset_for_step_keeps_lock_web() {
+    // 回归：Web 端 reset_for_step 后惯性帧不得重新累计 72px 连切，也不得缩放/平移新图。
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = web_env();
+    let mut t = Instant::now();
+    let mut navigated = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) == ScrollOutcome::Navigate(1)
+        {
+            navigated += 1;
+        }
+    }
+    assert_eq!(navigated, 1);
+    state.zoom_to_about(&vp, 2.0, vp.center());
+    state.reset_for_step();
+    for _ in 0..30 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled, "Web 单手势惯性不得二次 Navigate");
+        approx(state.scale, vp.base_scale(), 1e-5);
+        approx(state.pan.0, 0.0, 0.01);
+        approx(state.pan.1, 0.0, 0.01);
+    }
+    // 静默超过 Web 会话锁 250ms 且超过惯性冷却 220ms 后解锁。
+    t += Duration::from_millis(300);
+    let outcome = state.handle_scroll(
+        &vp,
+        &pixel_event(80.0, 0.0, TouchPhase::Moved, false),
+        t,
+        env,
+        true,
+    );
+    assert_eq!(outcome, ScrollOutcome::Navigate(1));
 }
 
 // ---------- 8. 视口变化重钳制 ----------
