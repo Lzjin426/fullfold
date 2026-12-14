@@ -338,7 +338,7 @@ pub(crate) fn parse_scutil(text: &str) -> ResolvedProxy {
         Some(format!("{host}:{port}"))
     };
     if let Some(addr) = pick("HTTPS", 443) {
-        return ResolvedProxy::both(format!("https://{addr}"));
+        return ResolvedProxy::both(format!("http://{addr}"));
     }
     if let Some(addr) = pick("HTTP", 8080) {
         return ResolvedProxy::both(format!("http://{addr}"));
@@ -450,8 +450,8 @@ mod tests {
   SOCKSProxy : 127.0.0.1
 }";
         let parsed = parse_scutil(https);
-        assert_eq!(parsed.http.as_deref(), Some("https://127.0.0.1:7891"));
-        assert_eq!(parsed.ytdlp.as_deref(), Some("https://127.0.0.1:7891"));
+        assert_eq!(parsed.http.as_deref(), Some("http://127.0.0.1:7891"));
+        assert_eq!(parsed.ytdlp.as_deref(), Some("http://127.0.0.1:7891"));
 
         let socks = "\
 <dictionary> {

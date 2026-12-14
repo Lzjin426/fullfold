@@ -627,8 +627,30 @@ pub enum CaptureKind {
     Article,
 }
 
-/// 浏览器捕获载荷，字段与本地桥 JSON 一致。
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+/// 网页中随文章保存的视频元数据，不包含视频文件。
+pub struct AttachedVideoPayload {
+    /// 视频所在网页。
+    pub page_url: String,
+    /// 页面中可直接访问的视频地址。
+    #[serde(default)]
+    pub media_url: Option<String>,
+    /// 视频封面地址。
+    #[serde(default)]
+    pub poster: Option<String>,
+    /// 来源平台。
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// 时长（毫秒）。
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    /// 预估视频字节数。
+    #[serde(default)]
+    pub expected_bytes: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default)]
+/// 浏览器捕获载荷，字段与本地桥 JSON 一致。
 pub struct CapturePayload {
     /// 捕获类型。
     pub kind: CaptureKind,
@@ -638,6 +660,8 @@ pub struct CapturePayload {
     pub images: Vec<CaptureImage>,
     /// 文章正文；图片捕获时为 `None`。
     pub article: Option<CaptureArticle>,
+    /// 文章附带的视频信息；旧载荷默认为无。
+    pub video: Option<AttachedVideoPayload>,
     /// 可选：剪藏时顺手打上的标签。
     pub tags: Vec<String>,
     /// 可选：剪藏时顺手归入的文件夹 ID。

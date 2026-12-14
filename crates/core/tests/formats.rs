@@ -231,6 +231,7 @@ fn svg_capture_payload() -> (CapturePayload, String) {
     let markdown = format!("# 标题\n\n![示意图]({data_url})\n\n正文。\n");
     (
         CapturePayload {
+            video: None,
             refresh: false,
             kind: CaptureKind::Article,
             source: CaptureSource {
@@ -338,6 +339,7 @@ fn article_capture_enforces_inline_data_limits() {
         });
     }
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -388,6 +390,7 @@ fn oversized_inline_data_image_is_skipped() {
     assert!(png.len() < 20 * 1024 * 1024, "测试样本不应触发单图 20MB 上限");
     let data_url = format!("data:image/png;base64,{}", base64(&png));
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -424,6 +427,7 @@ fn gallery_capture_of_svg_keeps_original_and_uses_render_for_preview() {
     let (backend, dir) = library("capture-svg-gallery");
     let data_url = format!("data:image/svg+xml;base64,{}", base64(&svg_bytes()));
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Images,
         source: CaptureSource {
@@ -461,6 +465,7 @@ fn markdown_refs_pointing_to_svg_url_are_rewritten_to_derived_png() {
     let (backend, dir) = library("capture-svg-url");
     let data_url = format!("data:image/svg+xml;base64,{}", base64(&svg_bytes()));
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {

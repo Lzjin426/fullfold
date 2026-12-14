@@ -1,7 +1,7 @@
 //! 浏览器载荷 JSON → 核心库 `CapturePayload`。
 
 use serde::Deserialize;
-use fullfold_core::{CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource};
+use fullfold_core::{AttachedVideoPayload, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource};
 
 use crate::{MAX_ARTICLE_IMAGES, MAX_HTML_BYTES, MAX_MARKDOWN_BYTES, MAX_PAGE_IMAGES};
 
@@ -14,6 +14,8 @@ pub(crate) struct CaptureBody {
     images: Vec<WireImage>,
     #[serde(default)]
     article: Option<WireArticle>,
+    #[serde(default)]
+    video: Option<AttachedVideoPayload>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -157,6 +159,28 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
             })
         }
     };
+    let video = match body.video {
+        Some(mut video) => {
+            if kind != CaptureKind::Article {
+                return Err(WireError::BadRequest("video_requires_article"));
+            }
+            if serde_json::to_vec(&video).map_err(|_| WireError::BadRequest("bad_video"))?.len()
+                > crate::video::MAX_VIDEO_BYTES {
+                return Err(WireError::TooLarge("video_too_large"));
+            }
+            crate::video::validate_url("bad_page_url", &video.page_url)
+                .map_err(|_| WireError::BadRequest("bad_video_page_url"))?;
+            video.media_url = crate::video::normalize_optional_url("bad_media_url", video.media_url)
+                .map_err(|_| WireError::BadRequest("bad_video_media_url"))?;
+            video.poster = crate::video::normalize_optional_url("bad_poster_url", video.poster)
+                .map_err(|_| WireError::BadRequest("bad_video_poster_url"))?;
+            if video.platform.as_ref().is_some_and(|s| s.len() > 64 || s.chars().any(char::is_control)) {
+                return Err(WireError::BadRequest("bad_video_platform"));
+            }
+            Some(video)
+        }
+        None => None,
+    };
     Ok(CapturePayload {
         kind,
         source: CaptureSource {
@@ -184,6 +208,7 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
             })
             .collect(),
         article,
+        video,
         tags: body.tags,
         folders: body.folders,
         note: body.note,
@@ -218,5 +243,20 @@ mod tests {
             parse_capture(&article_body(501)),
             Err(WireError::TooLarge("too_many_images"))
         ));
+    }
+
+    #[test]
+    fn article_accepts_video_and_rejects_non_http_media() {
+        let body = serde_json::json!({
+            "kind": "article",
+            "source": {"url": "https://example.com/page"},
+            "article": {"markdown": "正文"},
+            "video": {"page_url": "https://example.com/page", "media_url": "https://example.com/a.mp4", "platform": "generic", "duration_ms": 1234}
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(parsed.video.unwrap().duration_ms, Some(1234));
+        let mut bad = body;
+        bad["video"]["media_url"] = "file:///etc/passwd".into();
+        assert_eq!(parse_capture(&serde_json::to_vec(&bad).unwrap()).unwrap_err(), WireError::BadRequest("bad_video_media_url"));
     }
 }

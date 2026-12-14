@@ -594,6 +594,7 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
     // 单篇 1MB 文章：走与本地桥完全相同的 save_capture 入库管线。
     let markdown = big_markdown(1000 * 1024, 900_001);
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -1186,6 +1187,7 @@ fn trash_bench(dir: &Path, images: usize, articles: usize) -> serde_json::Value 
     for i in 0..articles {
         let (markdown, _, excerpt) = build_article(&mut rng, 40 * 1024, 700_000 + i);
         let payload = CapturePayload {
+            video: None,
             refresh: false,
             kind: CaptureKind::Article,
             source: CaptureSource {

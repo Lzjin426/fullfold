@@ -575,3 +575,43 @@ fn bridge_video_json_contract_parses_and_roundtrips() {
     assert!(text.contains("\"page_url\""));
     assert!(text.contains("\"platform\":\"x\""));
 }
+
+#[test]
+fn article_video_keeps_markdown_and_upgrades_without_changing_article_identity() {
+    use fullfold_core::{AttachedVideoPayload, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource};
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path()).unwrap();
+    let mut payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource { url: "https://example.com/post".into(), title: "文章".into(), ..Default::default() },
+        article: Some(CaptureArticle { markdown: "# 标题\n\n正文".into(), text: "正文".into(), ..Default::default() }),
+        images: vec![CaptureImage { url: png_data_url(), role: "cover".into(), ..Default::default() }],
+        video: Some(AttachedVideoPayload { page_url: "https://example.com/post".into(), media_url: Some("https://example.com/movie.mp4".into()), platform: Some("generic".into()), duration_ms: Some(12000), ..Default::default() }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = &report.items[0];
+    let before = backend.item(id).unwrap();
+    assert_eq!(before.kind, ItemKind::Article);
+    assert!(before.cover.is_some());
+    assert!(!backend.video_state(id).unwrap().ready);
+    let doc = backend.article(id).unwrap();
+    assert!(fs::read_to_string(&doc.markdown_path).unwrap().contains("正文"));
+    let dir = doc.markdown_path.parent().unwrap().parent().unwrap();
+    assert!(dir.join("video.json").is_file());
+    let cancel = AtomicBool::new(false);
+    backend.download_video(id, fake_tools(), &VideoDownloadOptions::default(), &cancel, &mut |_| {}).unwrap();
+    let after = backend.item(id).unwrap();
+    assert_eq!(after.kind, ItemKind::Article);
+    assert_eq!(after.sha256, before.sha256);
+    assert_eq!(after.bytes, before.bytes);
+    assert_eq!(after.ext, "md");
+    assert!(backend.video_state(id).unwrap().ready);
+    payload.refresh = false;
+    let duplicate = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(duplicate.duplicates, 1);
+    assert!(backend.video_state(id).unwrap().ready);
+    let page = backend.query(&Filter { scope: Some(ScopeFilter::Clips), ..Default::default() }, Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+    assert!(page.items[0].video_ready);
+}

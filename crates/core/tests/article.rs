@@ -159,6 +159,7 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
         "<html><body><h1>测试文章</h1><p>独特正文短语<script>alert(1)</script></p><iframe src=\"https://evil\"></iframe><form><input></form><p class=\"intro\" style=\"color:red\" onclick=\"x()\">段落</p><img src=\"{cover}\" onerror=\"alert(1)\"><img src=\"{inline}\" class=\"pic\"><img src=\"{missing}\"></body></html>"
     );
     CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: source(),
@@ -425,6 +426,7 @@ fn snapshot_background_failures_stay_out_of_body_hints() {
         ..Default::default()
     };
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: source(),
@@ -490,6 +492,7 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
 </div><script src="https://cdn.example/app.js"></script></body></html>"#
     );
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: source(),
@@ -568,6 +571,7 @@ fn image_capture_deduplicates_and_reports_404() {
     let cover = server.url("/cover.png");
     let missing = server.url("/missing.png");
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Images,
         source: source(),
@@ -632,6 +636,7 @@ fn image_capture_deduplicates_and_reports_404() {
 
     // 同图再捕获：按 sha256 去重。
     let only_cover = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Images,
         source: source(),
@@ -704,6 +709,7 @@ fn article_without_source_html_skips_snapshot_file() {
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -741,6 +747,7 @@ fn clear_failed_images_patch_clears_and_persists_after_reopen() {
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -986,6 +993,7 @@ fn fully_transparent_images_are_rejected_from_body_and_cover() {
         "<html><body><h1>透明占位图</h1><p>正文短语在这里。</p><img src=\"{placeholder}\"><img src=\"{half_alpha}\"><img src=\"{white}\"></body></html>"
     );
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: source(),
@@ -1039,6 +1047,7 @@ fn duplicate_refresh_updates_content_in_place_and_merges_tags() {
     let tmp = tempfile::tempdir().unwrap();
     let backend = Fullfold::open(tmp.path()).unwrap();
     let first = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: source(),

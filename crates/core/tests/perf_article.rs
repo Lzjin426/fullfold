@@ -19,6 +19,7 @@ fn perf_article_1mb() {
         markdown.pop();
     }
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {

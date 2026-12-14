@@ -61,6 +61,7 @@ impl Fixture {
         let image_id = report.imported_ids[0].clone();
 
         let payload = CapturePayload {
+            video: None,
             refresh: false,
             kind: CaptureKind::Article,
             source: CaptureSource {

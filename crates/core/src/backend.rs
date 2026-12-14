@@ -1741,7 +1741,7 @@ impl Fullfold {
         let tags = normalize_tags(&payload.tags);
         let folders = self.valid_capture_folders(&payload.folders)?;
         let note = payload.note.trim();
-        if tags.is_empty() && folders.is_empty() && note.is_empty() {
+        if tags.is_empty() && folders.is_empty() && note.is_empty() && payload.video.is_none() {
             return Ok(());
         }
         let located = self.locate(id)?;
@@ -1750,6 +1750,7 @@ impl Fullfold {
         }
         let mut item = read_item_json(&located.dir)?;
         let mut changed = false;
+        changed |= payload.video.is_some();
         for tag in tags {
             if !item.tags.contains(&tag) {
                 item.tags.push(tag);
@@ -1775,6 +1776,9 @@ impl Fullfold {
         }
         let _guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
+        if let Some(video) = &payload.video {
+            attach_video_metadata(&located.dir, &mut item, video)?;
+        }
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, false)?;
         self.finish_mutation(was_dirty)?;
@@ -1966,6 +1970,9 @@ impl Fullfold {
         }
         if let Some(published) = clean_option(payload.source.published_at.as_deref()) {
             item.published_at = Some(published);
+        }
+        if let Some(video) = &payload.video {
+            attach_video_metadata(&located.dir, &mut item, video)?;
         }
         // 调用方 save_capture 已持有写锁：这里不能再取一次（同进程互斥锁会死锁）。
         let was_dirty = self.mark_dirty()?;
@@ -2222,7 +2229,7 @@ impl Fullfold {
                 .filter(|url| !url.starts_with("data:"))
                 .collect();
 
-            let item = ItemJson {
+            let mut item = ItemJson {
                 schema_version: crate::model::ITEM_SCHEMA_VERSION,
                 id: id.clone(),
                 title: title.clone(),
@@ -2265,6 +2272,9 @@ impl Fullfold {
                 quiet_doc: None,
             };
 
+            if let Some(video) = &payload.video {
+                attach_video_metadata(&staging, &mut item, video)?;
+            }
             atomic_write(
                 &staging.join("files").join("content.md"),
                 rewritten.as_bytes(),
@@ -2311,6 +2321,17 @@ impl Fullfold {
         });
         Ok(report)
     }
+}
+
+fn attach_video_metadata(dir: &Path, item: &mut ItemJson, video: &crate::api::AttachedVideoPayload) -> Result<()> {
+    crate::util::atomic_write_json(&dir.join("video.json"), video)?;
+    item.platform = Some(video.platform.clone().filter(|s| !s.trim().is_empty())
+        .or_else(|| crate::video::detect_platform(&video.page_url))
+        .unwrap_or_else(|| "generic".to_string()));
+    item.media_url = video.media_url.clone();
+    if let Some(duration) = video.duration_ms { item.duration_ms = duration; }
+    if video.expected_bytes.is_some() { item.expected_bytes = video.expected_bytes; }
+    Ok(())
 }
 
 fn valid_folder_name(name: &str) -> Result<String> {

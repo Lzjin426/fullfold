@@ -297,14 +297,14 @@ pub(crate) fn parse_video_session(bytes: &[u8]) -> Result<VideoSessionCookies, V
     })
 }
 
-fn validate_url(error: &'static str, value: &str) -> Result<(), VideoWireError> {
+pub(crate) fn validate_url(error: &'static str, value: &str) -> Result<(), VideoWireError> {
     if !is_http_url(value) || value.chars().count() > MAX_URL_CHARS {
         return Err(VideoWireError::BadRequest(error));
     }
     Ok(())
 }
 
-fn normalize_optional_url(
+pub(crate) fn normalize_optional_url(
     error: &'static str,
     value: Option<String>,
 ) -> Result<Option<String>, VideoWireError> {

@@ -365,7 +365,7 @@ impl Fullfold {
     pub(crate) fn video_state_of(&self, id: &ItemId) -> crate::api::Result<VideoState> {
         let located = self.locate(id)?;
         let item = read_item_json(&located.dir)?;
-        if item.kind != crate::api::ItemKind::Video {
+        if item.kind != crate::api::ItemKind::Video && !(item.kind == crate::api::ItemKind::Article && item.platform.is_some()) {
             return Err(crate::api::CoreError::Unsupported(format!(
                 "条目 {id} 不是视频"
             )));
@@ -375,10 +375,11 @@ impl Fullfold {
             .as_deref()
             .map(|relative| located.dir.join(relative))
             .filter(|path| path.is_file());
+        let bytes = file.as_ref().and_then(|path| std::fs::metadata(path).ok()).map(|meta| meta.len()).unwrap_or(0);
         Ok(VideoState {
             ready: file.is_some(),
             file,
-            bytes: item.bytes,
+            bytes,
         })
     }
 
@@ -397,7 +398,7 @@ impl Fullfold {
             return Err(VideoError::Other("条目在回收站，先恢复再下载".to_string()));
         }
         let mut item = read_item_json(&located.dir)?;
-        if item.kind != crate::api::ItemKind::Video {
+        if item.kind != crate::api::ItemKind::Video && !(item.kind == crate::api::ItemKind::Article && item.platform.is_some()) {
             return Err(VideoError::Unsupported(format!("条目 {id} 不是视频")));
         }
         if !tools.yt_dlp.is_file() {
@@ -417,10 +418,15 @@ impl Fullfold {
         {
             let path = located.dir.join(relative);
             if path.is_file() {
+                let (bytes, sha256) = if item.kind == crate::api::ItemKind::Video {
+                    (item.bytes, item.sha256.clone())
+                } else {
+                    sha256_file(&path)?
+                };
                 return Ok(VideoDownloadSummary {
                     already_ready: true,
-                    bytes: item.bytes,
-                    sha256: item.sha256.clone(),
+                    bytes,
+                    sha256,
                     duration_ms: item.duration_ms,
                     width: item.width,
                     height: item.height,
@@ -429,9 +435,11 @@ impl Fullfold {
             }
         }
 
-        let page_url = item
+        let attached = std::fs::read(located.dir.join("video.json")).ok()
+            .and_then(|bytes| serde_json::from_slice::<crate::api::AttachedVideoPayload>(&bytes).ok());
+        let page_url = attached.as_ref().map(|video| video.page_url.as_str()).or(item
             .source_url
-            .as_deref()
+            .as_deref())
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
@@ -457,7 +465,12 @@ impl Fullfold {
 
         let result = (|| -> std::result::Result<VideoDownloadSummary, VideoError> {
             // 下载前先探测元数据：校验可用性（登录 / 地区 / DRM / 直播）并拿到体量与时长。
-            let probe = probe_url(tools, &page_url, options.cookie_header.as_deref())?;
+            let probe_url_value = if item.platform.as_deref() == Some("generic") {
+                &target_url
+            } else {
+                &page_url
+            };
+            let probe = probe_url(tools, probe_url_value, options.cookie_header.as_deref())?;
             if probe.is_live {
                 return Err(VideoError::Unsupported("直播视频暂不支持下载".to_string()));
             }
@@ -481,6 +494,7 @@ impl Fullfold {
                 .map_err(|error| VideoError::Other(format!("落盘失败：{error}")))?;
 
             let (bytes, sha256) = sha256_file(&final_path)?;
+            let extracted_cover = item.cover.is_none() && extract_video_cover(tools, &final_path, &files_dir);
             let duration_ms = if probe.duration_ms > 0 {
                 probe.duration_ms
             } else {
@@ -489,23 +503,30 @@ impl Fullfold {
             let width = if probe.width > 0 { probe.width } else { item.width };
             let height = if probe.height > 0 { probe.height } else { item.height };
 
+            let _guard = self.write_guard()?;
+            let was_dirty = self.mark_dirty()?;
+            // 下载可能持续很久；重新读取，保留期间修改的文章、高亮和标签。
+            item = read_item_json(&located.dir)?;
+            if extracted_cover && item.cover.is_none() {
+                item.cover = Some("files/cover.jpg".to_string());
+            }
             item.schema_version = crate::model::VIDEO_ITEM_SCHEMA_VERSION.max(item.schema_version);
-            item.bytes = bytes;
-            item.sha256 = sha256.clone();
-            item.ext = "mp4".to_string();
+            if item.kind == crate::api::ItemKind::Video {
+                item.bytes = bytes;
+                item.sha256 = sha256.clone();
+                item.ext = "mp4".to_string();
+            }
             item.video_file = Some("files/original.mp4".to_string());
             item.duration_ms = duration_ms;
             if probe.expected_bytes.is_some() {
                 item.expected_bytes = probe.expected_bytes;
             }
-            if width > 0 {
+            if width > 0 && item.kind == crate::api::ItemKind::Video {
                 item.width = width;
             }
-            if height > 0 {
+            if height > 0 && item.kind == crate::api::ItemKind::Video {
                 item.height = height;
             }
-            let _guard = self.write_guard()?;
-            let was_dirty = self.mark_dirty()?;
             write_item_json(&located.dir, &item)?;
             self.db()?.update_fields(&item, false)?;
             self.finish_mutation(was_dirty)?;
@@ -524,6 +545,26 @@ impl Fullfold {
         let _ = std::fs::remove_dir_all(&workdir);
         result
     }
+}
+
+/// 无封面时尽力抽取一帧；失败不影响视频下载结果。
+fn extract_video_cover(tools: &VideoToolset, input: &std::path::Path, files: &std::path::Path) -> bool {
+    let temp = files.join(".video-cover.tmp.jpg");
+    let cover = files.join("cover.jpg");
+    for position in ["1", "0"] {
+        let result = crate::util::child_command(&tools.ffmpeg)
+            .args(["-loglevel", "error", "-y", "-ss", position, "-i"])
+            .arg(input)
+            .args(["-frames:v", "1"])
+            .arg(&temp)
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if result && image::open(&temp).is_ok() && std::fs::rename(&temp, &cover).is_ok() {
+            return true;
+        }
+        let _ = std::fs::remove_file(&temp);
+    }
+    false
 }
 
 /// 抓封面：`data:` 内联图就地解码，`http(s)` 带来源页 Referer 下载。

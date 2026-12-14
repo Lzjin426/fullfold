@@ -499,6 +499,7 @@ fn to_base64(bytes: &[u8]) -> String {
 fn image_capture(folders: Vec<String>, color: [u8; 4]) -> CapturePayload {
     let cover = format!("data:image/png;base64,{}", to_base64(&png(color)));
     CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Images,
         source: CaptureSource {

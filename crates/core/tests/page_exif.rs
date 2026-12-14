@@ -40,6 +40,7 @@ fn to_base64(bytes: &[u8]) -> String {
 
 fn capture(backend: &Fullfold, url: &str, color: [u8; 4], exif: Option<Exif>) -> String {
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Images,
         source: CaptureSource {

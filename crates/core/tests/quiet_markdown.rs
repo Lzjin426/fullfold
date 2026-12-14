@@ -48,6 +48,7 @@ wiki 引用 [[不存在页面]] 结束
 
 fn rich_payload() -> CapturePayload {
     CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -217,6 +218,7 @@ fn quiet_markdown_falls_back_on_empty_body() {
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -260,6 +262,7 @@ fn quiet_xml_keeps_quiet_docxml_shapes() {
         "段落文字 ![图](https://cdn.example.com/b.png) 收尾\n"
     );
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -346,6 +349,7 @@ fn export_xml_for(markdown: &str) -> String {
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -570,6 +574,7 @@ fn quiet_xml_highlights_stay_inline_and_report_unplaced() {
     let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
     let markdown = "开头 黄色 与 **粗体绿** 和 [蓝链](https://example.com) 结尾。\n\n第二段 pink。\n\n```\ncode段\n```\n";
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
@@ -675,6 +680,7 @@ fn export_xml_with(
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
     let payload = CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {

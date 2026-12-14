@@ -847,6 +847,7 @@ fn gallery_payload(images: &[SeedImage]) -> CapturePayload {
         })
         .collect();
     CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Images,
         source,
@@ -1003,6 +1004,7 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
         });
     }
     CapturePayload {
+        video: None,
         refresh: false,
         kind: CaptureKind::Article,
         source: CaptureSource {
