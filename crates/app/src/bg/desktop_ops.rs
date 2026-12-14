@@ -250,7 +250,7 @@ impl Worker {
                                         (Some(md), snap)
                                     }
                                     #[cfg(target_family = "wasm")]
-                                    Ok(doc) => (Some(Ok(doc.text)), None),
+                                    Ok(doc) => (Some(Ok(doc.text)), doc.html_path),
                                     Err(e) => (Some(Err(err(e))), None),
                                 }
                             } else {

@@ -407,12 +407,13 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        // 直接归零：`scroll_to_item(0, Top)` 在首帧 0×0 视口下会被
+                        // 算成 Nearest 并残留 -800 偏移，网页 iframe 首屏尤其明显。
+                        let top = crate::masonry::top_offset();
                         if this.quiet_gallery_active() {
-                            this.quiet.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            this.quiet.scroll.set_offset(top);
                         } else {
-                            this.collection
-                                .list_handle
-                                .scroll_to_item(0, ScrollStrategy::Top);
+                            this.collection.list_handle.set_offset(top);
                         }
                         cx.notify();
                     }))
