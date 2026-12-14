@@ -79,7 +79,7 @@ impl AppView {
             Msg::QuietCliDone(res) => {
                 let ok = res.is_ok();
                 self.handle_quiet_cli_done(res);
-                // 导出成功后刷新当前阅读器条目的关联状态，Share 菜单立即显示「已在 Quiet 中」。
+                // 导出成功后刷新当前阅读器条目；单向导出模式下 Share 菜单始终只显示「导出到 Quiet」。
                 if ok {
                     if let Some(id) = self.clip_reader.as_ref().map(|clip| clip.id.clone()) {
                         self.bg.send(Job::Item {

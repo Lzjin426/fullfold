@@ -125,6 +125,55 @@ fn reader_more_entries(has_origin: bool, has_snapshot: bool) -> Vec<ReaderMoreEn
     entries
 }
 
+/// 阅读器「···」菜单里 Quiet 分区的展示方案。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuietMorePlan {
+    /// 主行标题与副标题。
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    /// 是否追加「Quiet 版本历史」入口（只有双向同步开启且已关联时才出现）。
+    pub show_versions: bool,
+}
+
+/// 双向同步关闭时，Quiet 只保留单向导出：主行永远是「导出到 Quiet」，
+/// 绝不出现「已在 Quiet 中 / 解除关联 / 版本历史」等双向同步入口。
+pub(crate) fn quiet_more_plan(
+    two_way_sync: bool,
+    linked: bool,
+    cli_missing: bool,
+) -> QuietMorePlan {
+    if !two_way_sync {
+        return QuietMorePlan {
+            title: "导出到 Quiet",
+            subtitle: if cli_missing {
+                "未找到 Quiet 连接组件 · 点击查看指引"
+            } else {
+                "富文本文档 · 本地知识库"
+            },
+            show_versions: false,
+        };
+    }
+    if linked {
+        QuietMorePlan {
+            title: "已在 Quiet 中",
+            subtitle: "打开 Quiet 文档 · 解除关联",
+            show_versions: true,
+        }
+    } else if cli_missing {
+        QuietMorePlan {
+            title: "导出到 Quiet",
+            subtitle: "未找到 Quiet 连接组件 · 点击查看指引",
+            show_versions: false,
+        }
+    } else {
+        QuietMorePlan {
+            title: "导出到 Quiet",
+            subtitle: "富文本文档 · 本地知识库",
+            show_versions: false,
+        }
+    }
+}
+
 /// 卡片站点行图标：有采集到的站点图标时用图片，否则回退地球字形。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SiteRowIcon {
@@ -240,6 +289,30 @@ mod tests {
                 ReaderMoreEntry::CopyHtml
             ]
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn reader_more_menu_quiet_section_keeps_only_one_way_export() {
+        // 双向同步关闭：无论是否已关联，都只保留单向「导出到 Quiet」，绝不出现版本历史。
+        assert_eq!(
+            quiet_more_plan(false, false, false),
+            QuietMorePlan {
+                title: "导出到 Quiet",
+                subtitle: "富文本文档 · 本地知识库",
+                show_versions: false,
+            }
+        );
+        assert_eq!(
+            quiet_more_plan(false, true, false),
+            quiet_more_plan(false, false, false)
+        );
+        let missing = quiet_more_plan(false, true, true);
+        assert_eq!(missing.title, "导出到 Quiet");
+        assert!(!missing.show_versions);
+        // 开关打开后「已关联」与版本历史才恢复（底层能力未被删除）。
+        let linked = quiet_more_plan(true, true, false);
+        assert_eq!(linked.title, "已在 Quiet 中");
+        assert!(linked.show_versions);
     }
 
     #[::core::prelude::v1::test]

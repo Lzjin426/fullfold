@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// 阅读器顶部提示条的类型；`Hidden` 表示完全不渲染。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuietBannerKind {
+    Hidden,
+    Lost,
+    Pending,
+    Remote,
+}
+
+/// 提示条的唯一决策：双向同步关闭时，无论失联 / 待重试 / 远端新改动都返回 `Hidden`，
+/// 单向导出不产生任何同步提示。
+pub(crate) fn quiet_banner_kind(
+    two_way_sync: bool,
+    lost: bool,
+    pending: usize,
+    remote_visible: bool,
+) -> QuietBannerKind {
+    if !two_way_sync {
+        return QuietBannerKind::Hidden;
+    }
+    if lost {
+        QuietBannerKind::Lost
+    } else if pending > 0 {
+        QuietBannerKind::Pending
+    } else if remote_visible {
+        QuietBannerKind::Remote
+    } else {
+        QuietBannerKind::Hidden
+    }
+}
+
 impl AppView {
     /// 失联 → 错误条；批注推送失败 → 重试条；Quiet 有新改动 → 更新提示条。
     /// 其余情况返回 `None`，阅读区保持 100% 纯净。
@@ -14,6 +45,22 @@ impl AppView {
         let p = self.palette;
         let lost = self.quiet_integration.quiet_lost.contains(&item.id);
         let pending = doc.pending.len();
+        let remote_rev = doc.pending_remote_rev.clone();
+        let remote_visible = !remote_rev.is_empty()
+            && self
+                .quiet_integration
+                .quiet_remote_dismissed
+                .get(&item.id)
+                != Some(&remote_rev);
+        if quiet_banner_kind(
+            crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED,
+            lost,
+            pending,
+            remote_visible,
+        ) == QuietBannerKind::Hidden
+        {
+            return None;
+        }
         let amber: Hsla = rgb(0xB45309).into();
         if lost {
             let relink_id = item.id.clone();
@@ -142,16 +189,6 @@ impl AppView {
                     )
                     .into_any_element(),
             );
-        }
-        let remote_rev = doc.pending_remote_rev.clone();
-        let remote_visible = !remote_rev.is_empty()
-            && self
-                .quiet_integration
-                .quiet_remote_dismissed
-                .get(&item.id)
-                != Some(&remote_rev);
-        if !remote_visible {
-            return None;
         }
         let apply_id = item.id.clone();
         let applying = self

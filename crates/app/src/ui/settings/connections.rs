@@ -88,7 +88,7 @@ impl AppView {
                                             .text_size(px(10.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(p.accent)
-                                            .child("可选联动 · 不用 Quiet 可忽略"),
+                                            .child("可选联动 · 单向导出与外部仓库"),
                                     ),
                             )
                             .child(
@@ -348,7 +348,7 @@ impl AppView {
                                 this.quiet_bin_cache = None;
                                 this.cli_bin_cache = None;
                                 // 重新检测后立即解除「Quiet CLI 不可用」的旧结论，
-                                // 让同步入口与提示条按真实探测结果恢复。
+                                // 让单向导出与外部仓库入口按真实探测结果恢复。
                                 this.quiet_integration.quiet_cli_missing = false;
                                 this.show_notice("已重新检测 Quiet 连接组件".to_string());
                                 cx.notify();

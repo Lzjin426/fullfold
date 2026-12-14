@@ -494,13 +494,13 @@ impl AppView {
                         .as_ref()
                         .and_then(|c| c.item.as_ref())
                         .and_then(|item| item.quiet_doc.clone());
-                    let (title, subtitle) = match &linked {
-                        Some(_) => ("已在 Quiet 中", "打开 Quiet 文档 · 解除关联"),
-                        None if self.quiet_integration.quiet_cli_missing => {
-                            ("导出到 Quiet", "未找到 Quiet 连接组件 · 点击查看指引")
-                        }
-                        None => ("导出到 Quiet", "富文本文档 · 本地知识库"),
-                    };
+                    // 双向同步关闭时只留单向导出：不出现「已在 Quiet 中 / 解除关联 / 版本历史」。
+                    let plan = quiet_more_plan(
+                        crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED,
+                        linked.is_some(),
+                        self.quiet_integration.quiet_cli_missing,
+                    );
+                    let (title, subtitle) = (plan.title, plan.subtitle);
                     let row = div()
                         .id(key.clone())
                         .h(px(40.))
@@ -543,8 +543,8 @@ impl AppView {
                             },
                         ));
                     menu.push(row, 40.0);
-                    // 已关联：追加 Quiet 版本历史入口（只读快照列表）。
-                    if linked.is_some() {
+                    // 已关联且双向同步开启：追加 Quiet 版本历史入口（只读快照列表）。
+                    if plan.show_versions {
                         if let Some(id) = self.clip_reader.as_ref().map(|c| c.id.clone()) {
                             let key = "pop:share:quiet-versions".to_string();
                             let hover = self.hover_value(&key);

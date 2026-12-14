@@ -299,7 +299,7 @@ impl AppView {
             ));
         }
 
-        // Quiet 提示条：默认隐藏，只有失联 / 推送失败 / 有新改动时才浮出。
+        // Quiet 提示条：默认隐藏；双向同步关闭时恒不渲染，开启后也只在失联 / 推送失败 / 有新改动时浮出。
         if let Some(banner) = self.render_quiet_banner(item, cx) {
             head_box = head_box.child(banner);
         }

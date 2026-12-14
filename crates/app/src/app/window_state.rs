@@ -333,6 +333,10 @@ impl AppView {
         prev: &[crate::api::Highlight],
         cx: &mut Context<Self>,
     ) {
+        // 双向同步关闭：批注只留在本地，绝不自动回推 Quiet。
+        if !crate::state::quiet_integration::auto_note_push_enabled() {
+            return;
+        }
         let Some(doc) = item.quiet_doc.as_ref() else {
             return;
         };

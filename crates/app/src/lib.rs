@@ -521,3 +521,7 @@ mod folder_color_tests;
 #[cfg(test)]
 #[path = "../tests/unit/lib_conditions_tests.rs"]
 mod conditions_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/ui_quiet_two_way_gate_tests.rs"]
+mod quiet_two_way_gate_tests;
