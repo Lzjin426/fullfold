@@ -12,6 +12,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <title>Fullfold · 网页剪藏与本地图库</title>
   <link rel="icon" type="image/webp" href="assets/fullfold.webp">
+  <link rel="preload" as="font" type="font/woff2" href="assets/instrument-serif-italic-anything.woff2" crossorigin>
   <link rel="modulepreload" href="demo/pkg/fullfold_web.js?v=5a02ebb8e5">
   <link rel="preload" as="fetch" crossorigin href="demo/pkg/fullfold_web_bg.wasm?v=5a02ebb8e5">
   <script>
@@ -25,7 +26,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=mac05">
+  <link rel="stylesheet" href="style.css?v=mac06">
   <script src="app.js?v=mac05" defer></script>
 </head>
 <body>
@@ -80,7 +81,7 @@
       </div>
 
       <div class="hero-head">
-        <h1 id="headline" data-en="Save anything, effortlessly.">轻松存下 anything</h1>
+        <h1 id="headline" data-en="Save <span class='hero-accent'>anything</span>, effortlessly.">轻松存下 <span class="hero-accent">anything</span></h1>
         <p class="hero-sub" data-en="Native Rust + GPUI · Zero Electron">Rust + GPUI 原生构建 · 零 Electron</p>
 
         <div class="hero-actions" id="downloads">

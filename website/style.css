@@ -1,4 +1,13 @@
 /* Fullfold — Original Compact Architectural Landing Page */
+@font-face {
+  font-family: "Fullfold Accent";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("assets/instrument-serif-italic-anything.woff2") format("woff2");
+  unicode-range: U+61, U+67-69, U+6e, U+74, U+79;
+}
+
 :root {
   color-scheme: light;
   --bg: #f5f7fa;
@@ -310,6 +319,22 @@ main,
   line-height: 1.16;
   letter-spacing: -0.032em;
   color: var(--text);
+}
+
+.hero-accent {
+  font-family: "Fullfold Accent", "Instrument Serif", Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  font-size: 1.32em;
+  letter-spacing: -0.01em;
+  color: #1d4ed8;
+  display: inline-block;
+  margin: 0 0.04em;
+  line-height: 0.96;
+}
+
+:root[data-theme="dark"] .hero-accent {
+  color: #93c5fd;
 }
 
 .hero-sub {
