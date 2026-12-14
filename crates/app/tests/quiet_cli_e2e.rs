@@ -1024,6 +1024,9 @@ fn write_quiet_probe_mock(base: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let py = base.join("probe_quiet.py");
     let script = format!(
         r#"import sys, pathlib
+# 英文 Windows 管道默认 cp1252；显式 UTF-8 + LF，和真实 quiet CLI 的输出保持一致。
+sys.stdout.reconfigure(encoding='utf-8', newline='\n')
+sys.stderr.reconfigure(encoding='utf-8', newline='\n')
 state = pathlib.Path(r'{base}')
 args = sys.argv[1:]
 with open(r'{args_log}', 'a', encoding='utf-8') as f:
@@ -1048,7 +1051,7 @@ else:
     #[cfg(windows)]
     let bin = {
         let path = base.join("probe-quiet.cmd");
-        std::fs::write(&path, format!("@echo off\r\npython \"{}\" %*\r\n", py.display())).unwrap();
+        std::fs::write(&path, format!("@echo off\r\npython -X utf8 \"{}\" %*\r\n", py.display())).unwrap();
         path
     };
     #[cfg(unix)]

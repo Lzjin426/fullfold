@@ -119,6 +119,10 @@ fn write_mock_quiet(base: &std::path::Path, old: bool) -> (std::path::PathBuf, s
     let script = format!(
         r#"import sys, os, json, re, pathlib, time
 import xml.etree.ElementTree as ET
+# 英文 Windows 的控制台/管道默认走 cp1252，PYTHONIOENCODING 还会覆盖 -X utf8；
+# 显式重置为 UTF-8 + LF，保证中文输出与换行在三端一致。
+sys.stdout.reconfigure(encoding='utf-8', newline='\n')
+sys.stderr.reconfigure(encoding='utf-8', newline='\n')
 state = pathlib.Path(r'{base}')
 args = sys.argv[1:]
 with open(r'{args_log}', 'a', encoding='utf-8') as f:
@@ -159,7 +163,8 @@ if cmd == 'import':
     dest = state / 'docs' / target
     dest.mkdir(parents=True, exist_ok=True)
     out = dest / (title + '.xml')
-    out.write_text(xml, encoding='utf-8')
+    # 按原始字节写 UTF-8：Windows 文本模式的 newline=None 会把 '\n' 转成 '\r\n'。
+    out.write_bytes(xml.encode('utf-8'))
     root = ET.fromstring('<root>' + xml + '</root>')
     blocks = []
     top = 0
@@ -197,10 +202,13 @@ elif cmd == 'read':
     if (state / 'read_fail').exists():
         print('error[io]: read failed by mock', file=sys.stderr); sys.exit(1)
     data = state / 'read.md'
-    sys.stdout.write(data.read_text(encoding='utf-8') if data.exists() else '# mock\\n')
+    # 直接写原始字节：UTF-8 且 LF，不受控制台代码页与 Windows 文本模式换行转换影响。
+    sys.stdout.buffer.write((data.read_text(encoding='utf-8') if data.exists() else '# mock\n').encode('utf-8'))
+    sys.stdout.buffer.flush()
 elif cmd == 'comments':
     data = state / 'comments.json'
-    print(data.read_text(encoding='utf-8') if data.exists() else '{{"comments": []}}')
+    sys.stdout.buffer.write((data.read_text(encoding='utf-8') if data.exists() else '{{"comments": []}}').encode('utf-8'))
+    sys.stdout.buffer.flush()
 elif cmd == 'comment' and len(args) > 1 and args[1] == 'edit':
     sub_opts, sub_pos = parse_cli(args[2:])
     doc, cid, note = sub_pos[0], sub_pos[1], sub_pos[2]
@@ -256,7 +264,8 @@ elif cmd == 'run':
         print('error: run failed by mock', file=sys.stderr); sys.exit(1)
     m = re.search(r'd\.prepend\(("(?:\\.|[^"\\])*")\);', raw)
     if m:
-        (state / 'read.md').write_text(json.loads(m.group(1)), encoding='utf-8')
+        # 正文必须原样落成 UTF-8 + LF，不能触发 Windows 的 CRLF 转换。
+        (state / 'read.md').write_bytes(json.loads(m.group(1)).encode('utf-8'))
     (state / 'rev.txt').write_text('rev-restore', encoding='utf-8')
     print(json.dumps({{'ok': True}}))
 elif cmd == 'find':
@@ -292,7 +301,7 @@ else:
         let path = base.join("quiet.cmd");
         std::fs::write(
             &path,
-            format!("@echo off\r\npython \"{}\" %*\r\n", py.display()),
+            format!("@echo off\r\npython -X utf8 \"{}\" %*\r\n", py.display()),
         )
         .unwrap();
         path
