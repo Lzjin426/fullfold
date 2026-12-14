@@ -13,6 +13,8 @@ version = "0.0.5"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-only"
+homepage = "https://fullfold.xyz"
+repository = "https://github.com/Lzjin426/fullfold"
 
 # GPUI 渲染路径在未优化依赖下会明显掉帧；开发构建也用优化后的依赖，保证滚动性能可测。
 [profile.dev]
