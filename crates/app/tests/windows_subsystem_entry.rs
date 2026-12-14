@@ -1,7 +1,7 @@
 //! 防回退：Windows release 的桌面二进制必须是 GUI 子系统，否则双击会先弹一个控制台黑窗。
 //!
 //! Rust 的 crate 级 `windows_subsystem` inner attribute 只对**二进制 crate 入口**生效；
-//! 写进 `lib.rs` 会被静默忽略。v0.1.0 正是因为它被留在 `lib.rs`、`main.rs` 里漏掉，
+//! 写进 `lib.rs` 会被静默忽略。历史上曾因它被留在 `lib.rs`、`main.rs` 里漏掉，
 //! 导致 Windows 产物仍是 `IMAGE_SUBSYSTEM_WINDOWS_CUI (3)`。这里用纯文本断言把它钉住，
 //! 任何平台跑 `cargo test -p fullfold-app` 都会拦住回退。
 

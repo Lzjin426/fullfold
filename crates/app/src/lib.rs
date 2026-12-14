@@ -1,7 +1,7 @@
 #![recursion_limit = "2048"]
 
 // 注意：Windows 的 GUI 子系统属性只对二进制 crate 入口生效，必须写在 `main.rs`，
-// 写在这里完全无效（v0.1.0 的 Windows 产物因此仍是控制台子系统，双击弹黑窗）。
+// 写在这里完全无效（历史上曾因此导致 Windows 产物仍是控制台子系统，双击弹黑窗）。
 
 //! Fullfold（tuxia）界面。
 //!
