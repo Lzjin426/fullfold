@@ -106,6 +106,7 @@ def wasm_target_installed() -> bool:
             [rustup, "target", "list", "--installed"],
             capture_output=True,
             text=True,
+            cwd=ROOT,
         )
     except OSError:
         return False

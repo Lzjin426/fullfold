@@ -55,22 +55,30 @@ def log(message: str) -> None:
 
 def source_candidates() -> list[Path]:
     """按「显式参数 > 环境变量 > 常见位置」列候选，全部基于 home 推导，不写死用户名。"""
-    out: list[Path] = []
     env = os.environ.get("FULLFOLD_SHOWCASE_KIT", "").strip()
     if env:
+        # 环境变量优先且短路：不再探测桌面等可能触发 macOS TCC 的位置。
         p = Path(env).expanduser()
-        out.append(p / "library" if (p / "library").is_dir() else p)
+        return [p / "library" if (p / "library").is_dir() else p]
+    out: list[Path] = []
     home = Path.home()
     out.append(home / "Desktop" / "fullfold-showcase-kit" / "library")
     out.append(home / "fullfold-showcase-kit" / "library")
     out.append(ROOT.parent / "fullfold-showcase-kit" / "library")
     # 常见布局：桌面下的项目目录里带一份素材库（不写死任何个人目录名）。
-    desktop = home / "Desktop"
-    if desktop.is_dir():
-        for child in sorted(desktop.iterdir()):
-            candidate = child / "fullfold-showcase-kit" / "library"
-            if candidate.is_dir():
-                out.append(candidate)
+    # macOS 的桌面可能被 TCC 限制：遍历失败只跳过，不让整个脚本崩掉。
+    try:
+        desktop = home / "Desktop"
+        if desktop.is_dir():
+            for child in sorted(desktop.iterdir()):
+                candidate = child / "fullfold-showcase-kit" / "library"
+                try:
+                    if candidate.is_dir():
+                        out.append(candidate)
+                except OSError:
+                    continue
+    except OSError:
+        pass
     return out
 
 
@@ -137,6 +145,9 @@ def assert_dest_is_safe(dest: Path, source: Path, force: bool) -> None:
     real_dest = dest.resolve()
     if real_dest == source or is_within(real_dest, source) or is_within(source, real_dest):
         raise SystemExit(f"目标目录与素材库重叠，拒绝执行：{real_dest}")
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    if real_dest == temp_root or real_dest == real_dest.parent:
+        raise SystemExit(f"目标目录不能是临时目录根或文件系统根：{real_dest}")
     for special in special_dirs():
         if real_dest == special.resolve():
             raise SystemExit(f"目标目录不能是 {special}：请放在独立子目录里")
@@ -150,7 +161,6 @@ def assert_dest_is_safe(dest: Path, source: Path, force: bool) -> None:
     has_content = any(dest.iterdir())
     if not has_content:
         return
-    temp_root = Path(tempfile.gettempdir()).resolve()
     if force and is_within(real_dest, temp_root):
         return
     raise SystemExit(
@@ -236,6 +246,15 @@ def try_quiet_cli(sample_dir: Path, images: list[Path]) -> bool:
     env = os.environ.copy()
     env["HOME"] = str(home)
     env["XDG_CONFIG_HOME"] = str(home / ".config")
+    if os.name == "nt":
+        # Windows 没有 HOME 语义：QUIET 与多数 CLI 认 USERPROFILE / APPDATA。
+        appdata = home / "AppData" / "Roaming"
+        localappdata = home / "AppData" / "Local"
+        appdata.mkdir(parents=True, exist_ok=True)
+        localappdata.mkdir(parents=True, exist_ok=True)
+        env["USERPROFILE"] = str(home)
+        env["APPDATA"] = str(appdata)
+        env["LOCALAPPDATA"] = str(localappdata)
     env.pop("QUIET_LIBRARY", None)
     assets = sample_dir / ".assets"
     assets.mkdir(parents=True, exist_ok=True)

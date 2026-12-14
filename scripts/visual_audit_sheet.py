@@ -379,6 +379,10 @@ def compose_with_pillow(images: list[Path], out: Path, cols: int = 2) -> bool:
 def compose_with_ffmpeg(images: list[Path], out: Path, cols: int = 2) -> bool:
     if shutil.which("ffmpeg") is None:
         return False
+    if len(images) == 1:
+        # xstack 至少需要两路输入：单场景直接复制原图，保持原始分辨率。
+        shutil.copy2(images[0], out)
+        return out.is_file()
     tile_w, tile_h, pad = 960, 600, 10
     rows = (len(images) + cols - 1) // cols
     inputs: list[str] = []

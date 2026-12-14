@@ -190,8 +190,11 @@ impl Worker {
             job @ Job::QuietVersions(..) => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietVersionRead { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietVersionRestore { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietSearchDocs { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietLinkDoc { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietExport { .. } => self.run_desktop_ops(job),
