@@ -232,7 +232,7 @@ pub(crate) struct AppView {
     /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
     pub quiet_bin_cache: Option<Option<PathBuf>>,
     pub cli_bin_cache: Option<Option<PathBuf>>,
-    /// 设置 → 连接 → 网络代理的手动地址输入框（懒创建，避免每帧重建输入状态）。
+    /// 设置 → 高级 → 网络代理的手动地址输入框（懒创建，避免每帧重建输入状态）。
     pub proxy_input: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
 
     subscriptions: Vec<Subscription>,

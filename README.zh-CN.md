@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://fullfold.xyz"><b>官网与在线体验</b></a> ·
   <a href="README.md">English</a> · 简体中文
 </p>
 
@@ -109,7 +110,7 @@ Fullfold 的产品形态与交互细节参考并致敬了以下优秀软件与�
 
 ### 方式一：从 GitHub Releases 直接下载安装（推荐）
 
-前往 [GitHub Releases](https://github.com/Lzjin426/fullfold/releases) 下载对应安装包：
+前往 [Fullfold 官网](https://fullfold.xyz) 或 [GitHub Releases](https://github.com/Lzjin426/fullfold/releases) 下载对应安装包：
 
 1. **桌面应用**：
    - **Windows（x64）**：运行 `Fullfold-v*-windows-x64-setup.exe` 一键安装（免管理员权限，自动创建开始菜单与桌面快捷方式，卸载绝不删除本地资料库）；如需免安装也可下载 `Fullfold-v*-windows-x64.zip`。

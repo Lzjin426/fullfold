@@ -558,6 +558,19 @@ impl AppView {
         cx.notify();
     }
 
+    fn apply_palette_color(&mut self, id: String, color: Option<String>, quiet: bool, cx: &mut Context<Self>) {
+        if quiet {
+            self.navigation.context_menu = None;
+            if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == id) {
+                repo.color = color;
+                self.persist_quiet_repos();
+            }
+            cx.notify();
+        } else {
+            self.apply_folder_color(id, color, cx);
+        }
+    }
+
     /// 「文件夹颜色」区块：标题行（含「恢复默认」）+ 8 色色板。
     ///
     /// 右键菜单的 `MenuEntry::FolderColor` 与左键图标色板浮层共用同一套 UI；
@@ -568,12 +581,20 @@ impl AppView {
         id: &str,
         cx: &mut Context<Self>,
     ) {
+        self.push_color_section(panel, id, false, cx);
+    }
+
+    pub(super) fn push_quiet_color_section(&mut self, panel: &mut MenuPanel, id: &str, cx: &mut Context<Self>) {
+        self.push_color_section(panel, id, true, cx);
+    }
+
+    fn push_color_section(&mut self, panel: &mut MenuPanel, id: &str, quiet: bool, cx: &mut Context<Self>) {
         let p = self.palette;
-        let current = self
-            .collection.folders
-            .iter()
-            .find(|f| f.id == id)
-            .and_then(|f| f.color.clone());
+        let current = if quiet {
+            self.quiet.repos.iter().find(|r| r.id == id).and_then(|r| r.color.clone())
+        } else {
+            self.collection.folders.iter().find(|f| f.id == id).and_then(|f| f.color.clone())
+        };
         // 标题行右侧放「恢复默认」，把整行宽度留给下方 8 个色块。
         let reset_key = "ctx:f:color:default";
         let reset_hover = self.hover_value(reset_key);
@@ -590,7 +611,7 @@ impl AppView {
                         .text_size(px(menu_metrics::SECTION_FONT))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.text_tertiary)
-                        .child("文件夹颜色"),
+                        .child(if quiet { "图标颜色" } else { "文件夹颜色" }),
                 )
                 .child(
                     div()
@@ -609,7 +630,7 @@ impl AppView {
                         }))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            this.apply_folder_color(id_reset.clone(), None, cx);
+                            this.apply_palette_color(id_reset.clone(), None, quiet, cx);
                         })),
                 ),
             menu_metrics::SECTION_H,
@@ -644,11 +665,7 @@ impl AppView {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            this.apply_folder_color(
-                                id_click.clone(),
-                                Some(value_click.clone()),
-                                cx,
-                            );
+                            this.apply_palette_color(id_click.clone(), Some(value_click.clone()), quiet, cx);
                         },
                     )),
             );

@@ -12,7 +12,8 @@
   <meta name="twitter:card" content="summary_large_image">
   <title>Fullfold · 网页剪藏与本地图库</title>
   <link rel="icon" type="image/webp" href="assets/fullfold.webp">
-  <link rel="preload" as="image" href="assets/gallery.webp?v=mac04">
+  <link rel="modulepreload" href="demo/pkg/fullfold_web.js?v=5a02ebb8e5">
+  <link rel="preload" as="fetch" crossorigin href="demo/pkg/fullfold_web_bg.wasm?v=5a02ebb8e5">
   <script>
     (function () {
       try {
@@ -24,8 +25,8 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="style.css?v=mac04">
-  <script src="app.js?v=mac04" defer></script>
+  <link rel="stylesheet" href="style.css?v=mac05">
+  <script src="app.js?v=mac05" defer></script>
 </head>
 <body>
   <div class="ambient-wash" aria-hidden="true"></div>
@@ -111,7 +112,24 @@
       <figure class="hero-stage" id="heroStage" data-view="gallery" data-demo="idle">
         <div class="window-shell" id="heroWindowShell">
           <div class="window-frame" id="heroWindowFrame">
-            <img class="window-slide active" data-s="gallery" data-light="assets/gallery.webp?v=mac04" data-dark="assets/gallery-dark.webp?v=mac04" src="assets/gallery.webp?v=mac04" width="1440" height="900" alt="Fullfold 本地视觉图库与右侧主色信息栏" data-en="Fullfold local visual gallery and color inspector" fetchpriority="high">
+            <div class="window-skeleton" aria-hidden="true">
+              <div class="wsk-sidebar">
+                <div class="wsk-lights"><i></i><i></i><i></i></div>
+                <div class="wsk-seg"></div>
+                <div class="wsk-rows">
+                  <span style="width:74%"></span>
+                  <span style="width:58%"></span>
+                  <span style="width:66%"></span>
+                </div>
+              </div>
+              <div class="wsk-main">
+                <div class="wsk-loader">
+                  <img src="assets/fullfold.webp" alt="" width="34" height="34">
+                  <div class="wsk-bar"><span></span></div>
+                </div>
+              </div>
+            </div>
+            <img class="window-slide active" data-s="gallery" data-light="assets/gallery.webp?v=mac04" data-dark="assets/gallery-dark.webp?v=mac04" src="assets/gallery.webp?v=mac04" width="1440" height="900" alt="Fullfold 本地视觉图库与右侧主色信息栏" data-en="Fullfold local visual gallery and color inspector" loading="lazy">
             <img class="window-slide" data-s="clips" data-light="assets/clips.webp?v=mac04" data-dark="assets/clips-dark.webp?v=mac04" src="assets/clips.webp?v=mac04" width="1440" height="900" alt="Fullfold 网页剪藏与三栏纯净阅读" data-en="Fullfold three-pane web clipper and clean Markdown reader" loading="lazy">
             <iframe class="demo-frame" id="liveDemoFrame" title="Fullfold 浏览器在线试玩 / Fullfold live browser demo" allow="clipboard-write"></iframe>
           </div>

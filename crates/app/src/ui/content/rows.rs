@@ -141,7 +141,7 @@ impl AppView {
         let video_dl = self
             .video.downloads
             .get(&id)
-            .map(|dl| (dl.percent(), dl.phase, dl.cancelling));
+            .map(|dl| (dl.percent(), dl.phase, dl.cancelling, dl.downloaded, dl.total));
         let video_fail = self.video.failures.contains_key(&id);
         let cover_bg = item
             .palette
@@ -278,7 +278,7 @@ impl AppView {
 
             if is_video {
                 // 下载进度线：紧贴封面底边，不挤压布局。
-                if let Some((Some(percent), _, _)) = video_dl {
+                if let Some((Some(percent), _, _, _, _)) = video_dl {
                     cover = cover.child(
                         div()
                             .absolute()
@@ -308,17 +308,16 @@ impl AppView {
                 let stop_down = cx.listener(|_, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                 });
-                let badge = if let Some((percent, phase, cancelling)) = video_dl {
+                let badge = if let Some((_, phase, cancelling, downloaded, total)) = video_dl {
                     // 下载中：百分比胶囊，点击取消（不打开卡片）。
                     let label = if cancelling {
                         "取消中".to_string()
                     } else if phase == "remux" {
                         "转码".to_string()
+                    } else if phase == "retry" {
+                        "重试中…".to_string()
                     } else {
-                        match percent {
-                            Some(value) => format!("{value}%"),
-                            None => "下载中".to_string(),
-                        }
+                        crate::video_intake::download_progress_label(downloaded, total)
                     };
                     let cancel_id = id.clone();
                     badge_base()

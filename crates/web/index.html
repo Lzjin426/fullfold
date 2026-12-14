@@ -139,8 +139,9 @@
       backdrop-filter: blur(10px) saturate(1.25);
       -webkit-backdrop-filter: blur(10px) saturate(1.25);
     }
-    /* ?embed=1：隐藏浮标，避免遮挡检查器底部的尺寸/大小文字。 */
-    html[data-embed="1"] #fullfold-badge { display: none; }
+    /* ?embed=1：隐藏浮标与内置加载层（由官网父容器的原生窗口骨架承接加载态），避免双重重叠。 */
+    html[data-embed="1"] #fullfold-badge,
+    html[data-embed="1"] #fullfold-loader { display: none; }
   </style>
 </head>
 <body>
@@ -178,7 +179,7 @@
           const resources = performance.getEntriesByType('resource');
           const fontLoaded = resources.some((r) => r.name.includes('/fonts/') && r.responseEnd > 0);
           if ((canvas && canvas.width > 0 && fontLoaded) || Date.now() >= deadline) {
-            requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 420)));
+            requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 120)));
             return;
           }
           setTimeout(check, 80);
@@ -191,6 +192,7 @@
     } catch (error) {
       console.error(error);
       showError(String(error && error.message ? error.message : error));
+      try { window.parent.postMessage({ type: 'fullfold-demo-error' }, '*'); } catch {}
     }
 
     window.addEventListener('error', (event) => {

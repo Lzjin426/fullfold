@@ -37,13 +37,17 @@ impl AppView {
             }
             let entering_ext =
                 tab == SettingsTab::Extension && self.window_controls.settings_tab != Some(SettingsTab::Extension);
+            if tab == SettingsTab::Connections
+                && self.window_controls.settings_tab != Some(SettingsTab::Connections)
+            {
+                self.quiet_bin_cache = None;
+                self.cli_bin_cache = None;
+                self.quiet_bin_probe();
+                self.fullfold_cli_probe();
+            }
             if tab == SettingsTab::Advanced
                 && self.window_controls.settings_tab != Some(SettingsTab::Advanced)
             {
-                // 每次切入高级页只探测一次 CLI，不在渲染循环里扫 PATH。
-                self.quiet_bin_cache = None;
-                self.cli_bin_cache = None;
-                // 视频引擎同样只检测一次（本地文件检查，不联网）。
                 self.request_video_engines_status();
             }
             // 配对码只在自然过期、配对成功或用户点「重新生成」时变化：
@@ -128,6 +132,7 @@ impl AppView {
                 SettingsTab::General => "set:tab:gen",
                 SettingsTab::Reader => "set:tab:reader",
                 SettingsTab::Storage => "set:tab:storage",
+                SettingsTab::Connections => "set:tab:conn",
                 SettingsTab::Advanced => "set:tab:adv",
             };
             let hover = self.hover_value(key);
@@ -194,6 +199,7 @@ impl AppView {
             SettingsTab::General => self.render_settings_general(window, cx),
             SettingsTab::Reader => self.render_settings_reader(cx),
             SettingsTab::Storage => self.render_settings_storage(cx),
+            SettingsTab::Connections => self.render_settings_connections(cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
         };
 

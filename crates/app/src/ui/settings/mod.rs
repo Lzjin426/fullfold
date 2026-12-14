@@ -1,9 +1,10 @@
-//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），固定 5 栏：
+//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），固定 6 栏：
 //! - 通用：主题 / 透明效果 / 工作空间 / 分栏 / 快捷键速查 / 全局粘贴热键 / 软件更新
 //! - 阅读器：字体（黑体/宋体/楷体/圆体）、首行缩进、字号、行距、版心宽度
 //! - 浏览器插件：本地桥状态、6 位配对码、各浏览器版本
 //! - 存储与数据：当前储存库、打开文件夹、切换/新建、重新扫描、缓存占用与清理、日志
-//! - 扩展与高级：视频下载引擎、Quiet 可选联动、默认折叠的开发者与 AI 工具接入
+//! - 连接：Quiet 可选联动与 AI 工具接入
+//! - 高级：网络代理与视频下载引擎
 
 use std::path::{Path, PathBuf};
 use web_time::Instant;
@@ -26,6 +27,7 @@ pub(crate) enum SettingsTab {
     Reader,
     Extension,
     Storage,
+    Connections,
     Advanced,
 }
 
@@ -36,7 +38,8 @@ impl SettingsTab {
             SettingsTab::Reader => "阅读器",
             SettingsTab::Extension => "浏览器插件",
             SettingsTab::Storage => "存储与数据",
-            SettingsTab::Advanced => "扩展与高级",
+            SettingsTab::Connections => "连接",
+            SettingsTab::Advanced => "高级",
         }
     }
 
@@ -46,7 +49,8 @@ impl SettingsTab {
             SettingsTab::Reader => "字体、字号、行距与版心宽度",
             SettingsTab::Extension => "连接 Chrome / Edge / Arc 插件，捕获网页文章与防盗链图片",
             SettingsTab::Storage => "当前储存库位置、缓存占用与本地文件安心承诺",
-            SettingsTab::Advanced => "视频下载引擎、网络代理、Quiet 联动与开发者工具",
+            SettingsTab::Connections => "Quiet.md 联动、AI 工具与其他外部连接",
+            SettingsTab::Advanced => "网络代理与视频离线下载组件",
         }
     }
 
@@ -56,16 +60,18 @@ impl SettingsTab {
             SettingsTab::Reader => IconName::BookOpen,
             SettingsTab::Extension => IconName::Globe,
             SettingsTab::Storage => IconName::HardDrive,
+            SettingsTab::Connections => IconName::Link,
             SettingsTab::Advanced => IconName::Wrench,
         }
     }
 }
 
-const SETTINGS_TABS: [SettingsTab; 5] = [
+const SETTINGS_TABS: [SettingsTab; 6] = [
     SettingsTab::General,
     SettingsTab::Reader,
     SettingsTab::Extension,
     SettingsTab::Storage,
+    SettingsTab::Connections,
     SettingsTab::Advanced,
 ];
 

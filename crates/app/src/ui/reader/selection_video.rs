@@ -445,25 +445,15 @@ impl AppView {
                 if embedded { "已下载，可用系统播放器打开" } else { "当前平台暂不支持内置播放，可用系统播放器打开" },
                 false,
             ));
-        } else if let Some((percent, phase, cancelling, downloaded, total)) = dl_state {
+        } else if let Some((_, phase, cancelling, downloaded, total)) = dl_state {
             let text = if cancelling {
                 "正在取消…".to_string()
             } else if phase == "remux" {
                 "封装转码中…".to_string()
+            } else if phase == "retry" {
+                "重试中…".to_string()
             } else {
-                match percent {
-                    Some(percent) => format!(
-                        "{percent}% · {} / {}",
-                        crate::video_intake::bytes_label(downloaded),
-                        total
-                            .map(crate::video_intake::bytes_label)
-                            .unwrap_or_else(|| "未知大小".to_string())
-                    ),
-                    None => format!(
-                        "下载中 · {}",
-                        crate::video_intake::bytes_label(downloaded)
-                    ),
-                }
+                crate::video_intake::download_progress_label(downloaded, total)
             };
             player = player.child(video_scrim_text(&p, &text, false));
         } else {
@@ -503,28 +493,15 @@ impl AppView {
         col = col.child(player);
 
         // ---------- 状态条：左状态文本，右动作 ----------
-        let status_text = if let Some((percent, phase, cancelling, downloaded, total)) = dl_state {
+        let status_text = if let Some((_, phase, cancelling, downloaded, total)) = dl_state {
             if cancelling {
                 "正在取消下载…".to_string()
             } else if phase == "remux" {
                 "下载完成，正在封装转码…".to_string()
+            } else if phase == "retry" {
+                "重试中…".to_string()
             } else {
-                match percent {
-                    Some(percent) => format!(
-                        "下载中 {percent}% · {}{}",
-                        crate::video_intake::bytes_label(downloaded),
-                        total
-                            .map(|total| format!(
-                                " / {}",
-                                crate::video_intake::bytes_label(total)
-                            ))
-                            .unwrap_or_default()
-                    ),
-                    None => format!(
-                        "下载中 · {}",
-                        crate::video_intake::bytes_label(downloaded)
-                    ),
-                }
+                crate::video_intake::download_progress_label(downloaded, total)
             }
         } else if ready {
             "已下载，可离线播放".to_string()

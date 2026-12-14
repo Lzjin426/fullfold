@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://fullfold.xyz"><b>Website &amp; Live Demo</b></a> ·
   English · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -109,7 +110,7 @@ Fullfold stands on the shoulders of great desktop tools and open-source projects
 
 ### Option A: Install from GitHub Releases (Recommended)
 
-Download the latest packages from [GitHub Releases](https://github.com/Lzjin426/fullfold/releases):
+Download the latest packages from the [Fullfold website](https://fullfold.xyz) or [GitHub Releases](https://github.com/Lzjin426/fullfold/releases):
 
 1. **Desktop App**:
    - **Windows (x64)**: Run `Fullfold-v*-windows-x64-setup.exe` for a per-user one-click install (no admin prompt; creates Start Menu & Desktop shortcuts; uninstall never touches your local library). A portable `Fullfold-v*-windows-x64.zip` is also available.

@@ -333,58 +333,50 @@ impl AppView {
                 }
             }
             ContextMenuKind::QuietRepo { id, name, path } => {
-                // 仓库条目右键：只允许移除引用，绝不触碰 Quiet 文件。
                 menu.block();
-                menu.push(
-                    v_flex()
-                        .px(px(menu_metrics::ROW_PAD_X))
-                        .py(px(4.))
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(px(menu_metrics::FONT))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text)
-                                .child(name.clone()),
-                        )
-                        .child(
-                            div()
-                                .max_w(px(200.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(10.5))
-                                .text_color(p.text_tertiary)
-                                .child(path.clone()),
-                        ),
-                    menu_metrics::SECTION_H + 22.0,
-                );
-                menu.block();
-                let key = "ctx:quiet-repo:remove";
-                let hover = self.hover_value(key);
-                let id_for_click = id.clone();
-                let mut remove_item =
-                    menu_item(key, IconName::Trash, "移除此仓库", None, true, &p, hover, cx)
+                self.push_quiet_color_section(&mut menu, &id, cx);
+                if !is_folder_color_popover_name(&name) {
+                    menu.block();
+                    let scan_id = id.clone();
+                    let key = "ctx:quiet-repo:scan";
+                    let scan = menu_item(key, IconName::RefreshCw, "重新扫描", None, false, &p, self.hover_value(key), cx)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.navigation.context_menu = None;
-                            this.remove_quiet_repo(&id_for_click, window, cx);
+                            if !matches!(&this.navigation.nav, NavSel::QuietRepo(active) if active == &scan_id) {
+                                this.set_nav(NavSel::QuietRepo(scan_id.clone()), window, cx);
+                            }
+                            if this.quiet.loaded_repo.as_deref() != Some(scan_id.as_str()) || !this.quiet.pending {
+                                this.request_quiet_repo_scan(&scan_id);
+                            }
+                            this.show_notice("正在刷新 Quiet 仓库…".into());
+                            cx.notify();
                         }));
-                #[cfg(feature = "devtools")]
-                {
-                    remove_item = remove_item.child(crate::devtools::rect_probe(
-                        self.devtools_hub.rects.quiet_repo_remove_item.clone(),
-                    ));
+                    menu.push(scan, menu_metrics::ROW_H);
+                    let key = "ctx:quiet-repo:reveal";
+                    let reveal = menu_item(key, IconName::FolderOpen, crate::platform::caps().reveal_in_file_manager_label, None, false, &p, self.hover_value(key), cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.navigation.context_menu = None;
+                            if crate::platform::shell::reveal_in_file_manager(std::path::Path::new(&path)).is_err() {
+                                this.show_notice("无法在文件管理器中显示仓库".into());
+                            }
+                            cx.notify();
+                        }));
+                    menu.push(reveal, menu_metrics::ROW_H);
+                    menu.block();
+                    let key = "ctx:quiet-repo:remove";
+                    let mut remove_item = menu_item(key, IconName::Trash, "移除此仓库", None, true, &p, self.hover_value(key), cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.navigation.context_menu = None;
+                            this.remove_quiet_repo(&id, window, cx);
+                        }));
+                    #[cfg(feature = "devtools")]
+                    {
+                        remove_item = remove_item.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.quiet_repo_remove_item.clone(),
+                        ));
+                    }
+                    menu.push(remove_item, menu_metrics::ROW_H);
                 }
-                menu.push(remove_item, menu_metrics::ROW_H);
-                menu.push(
-                    div()
-                        .px(px(menu_metrics::ROW_PAD_X))
-                        .pt(px(2.))
-                        .text_size(px(10.5))
-                        .text_color(p.text_tertiary)
-                        .child("仅移除侧栏引用，不删除 Quiet 库文件"),
-                    26.0,
-                );
             }
         }
 

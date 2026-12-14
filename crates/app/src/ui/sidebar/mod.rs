@@ -212,23 +212,6 @@ impl AppView {
                 .shadow(pill_shadow(p.is_dark))
                 .child(import_btn)
                 .child(
-                    self.capsule_icon_btn("side:search-panel", IconName::Search, false)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("side:search-panel", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_search_panel(window, cx);
-                        }))
-                        .when(self.hover_value("side:search-panel") > 0.001, |d| {
-                            d.child(icon_hover_tip(
-                                &p,
-                                "全局搜索",
-                                Some(&crate::ui::shortcuts::current_combo_label("K")),
-                            ))
-                        }),
-                )
-                .child(
                     self.capsule_icon_btn("side:collapse", IconName::PanelLeft, false)
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("side:collapse", if *h { 1. } else { 0. });

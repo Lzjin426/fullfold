@@ -1,4 +1,4 @@
-//! 设置 → 连接：视频下载引擎卡片。
+//! 设置 → 高级：视频下载引擎卡片。
 
 use super::*;
 
@@ -6,7 +6,7 @@ use fullfold_core::video::{EngineTool, InstalledKind};
 
 impl AppView {
 
-    /// 设置 → 连接：「视频下载引擎」卡（检测 / 引导安装 / 本地导入 / 路径状态）。
+    /// 设置 → 高级：「视频下载引擎」卡（检测 / 引导安装 / 本地导入 / 路径状态）。
     ///
     /// 进入页面检测一次，安装进度由后台消息就地更新；全程无轮询。
     pub(super) fn render_video_engines_card(

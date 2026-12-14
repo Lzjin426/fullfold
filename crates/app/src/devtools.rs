@@ -333,7 +333,8 @@ fn settings_tab(name: &str) -> Option<crate::ui::settings_modal::SettingsTab> {
         "extension" | "ext" | "browser" | "browsers" => Some(SettingsTab::Extension),
         "general" | "appearance" => Some(SettingsTab::General),
         "reader" | "reading" => Some(SettingsTab::Reader),
-        "connections" | "conn" | "quiet" | "advanced" | "adv" => Some(SettingsTab::Advanced),
+        "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
+        "advanced" | "adv" => Some(SettingsTab::Advanced),
         "storage" | "data" => Some(SettingsTab::Storage),
         _ => None,
     }
@@ -346,6 +347,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::General => "general",
         SettingsTab::Reader => "reader",
         SettingsTab::Storage => "storage",
+        SettingsTab::Connections => "connections",
         SettingsTab::Advanced => "advanced",
     }
 }

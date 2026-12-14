@@ -292,6 +292,7 @@ impl AppView {
             .map(|repo| settings::QuietRepoSettings {
                 name: repo.name.clone(),
                 path: repo.path.clone(),
+                color: repo.color.clone(),
             })
             .collect();
         self.save_preferences();

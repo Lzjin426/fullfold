@@ -70,12 +70,28 @@ pub fn bytes_label(bytes: u64) -> String {
 /// 下载确实需要网站权限时的提示，供阅读器识别并提供原网页入口。
 pub(crate) const VIDEO_LOGIN_REQUIRED_HINT: &str = "这条视频需要登录该网站才能下载，请先在浏览器登录并重新点一次「剪藏网页」后再试。";
 
+/// 下载进度文案：收到首个字节前显示连接状态。
+pub(crate) fn download_progress_label(downloaded: u64, total: Option<u64>) -> String {
+    if downloaded == 0 {
+        return "连接中…".to_string();
+    }
+    let size = bytes_label(downloaded);
+    match total.filter(|value| *value > 0) {
+        Some(total) => format!(
+            "下载中 {}% · {size} / {}",
+            (downloaded.saturating_mul(100) / total).min(100),
+            bytes_label(total)
+        ),
+        None => format!("下载中 · {size}"),
+    }
+}
+
 /// 下载失败的用户可读文案：中文人话 + 下一步动作，不把 yt-dlp 原始报错直接抛给界面。
 pub fn download_error_text(error: &fullfold_core::video::VideoError) -> String {
     use fullfold_core::video::VideoError as E;
     match error {
         E::EngineMissing(_) => {
-            "视频引擎未安装：到 设置 → 连接 → 视频下载引擎 一键安装，或从本地文件导入后重试。"
+            "视频引擎未安装：到 设置 → 高级 → 视频下载引擎 一键安装，或从本地文件导入后重试。"
                 .to_string()
         }
         E::LoginRequired(_) => {
@@ -200,6 +216,13 @@ mod tests {
         assert!(!is_direct_media("https://example.com"));
         assert!(!is_direct_media("https://clip.mp4.example.com/page"), "只看路径不看域名");
         assert!(!is_direct_media("not a url"));
+    }
+
+    #[test]
+    fn progress_label_distinguishes_connecting_from_download() {
+        assert_eq!(super::download_progress_label(0, Some(100)), "连接中…");
+        assert_eq!(super::download_progress_label(512, None), "下载中 · 512 B");
+        assert_eq!(super::download_progress_label(512, Some(1024)), "下载中 50% · 512 B / 1.0 KB");
     }
 
     #[test]
