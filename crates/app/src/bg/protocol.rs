@@ -114,11 +114,15 @@ pub enum Job {
     },
     /// Quiet CLI：探测 CLI 并列出所有 Quiet 库。
     QuietLoadLibraries,
-    /// Quiet 图库：增量扫描指定仓库根（只读；结果按仓库 id 归属）。
+    /// Obsidian：从本机 `obsidian.json` 自动发现已登记且存在的库。
+    ObsidianLoadVaults,
+    /// 外部图库：扫描指定仓库根（只读；结果按仓库 id 归属）。
     QuietGalleryScan {
         repo_id: String,
         root: PathBuf,
         cache: PathBuf,
+        /// 仓库类型：Quiet 走文档映射，Obsidian / 本机文件夹走通用图片目录扫描。
+        kind: fullfold_core::config::settings::ExternalRepoKind,
         /// 取消标志：置 true 后扫描尽快返回 `CoreError::Canceled`。
         cancel: Arc<std::sync::atomic::AtomicBool>,
     },
@@ -166,6 +170,26 @@ pub enum Job {
         cli_library: Option<PathBuf>,
         /// 失联后重新关联：允许覆盖旧关联指针，新建文档并重绑。
         relink: bool,
+    },
+    /// Obsidian 导出：优先官方 CLI，失败/缺失自动回退安全直写。
+    ObsidianExport {
+        ids: Vec<ItemId>,
+        vault_root: PathBuf,
+        note_folder: String,
+        include_highlights: bool,
+        open_after: bool,
+        /// 单篇导出时弹窗里编辑过的标题（已清洗为安全文件名）。
+        title_override: Option<String>,
+    },
+    /// Obsidian 导出：列出库内可存放的子文件夹（只读）。
+    ObsidianLoadFolders {
+        vault_root: PathBuf,
+    },
+    /// Obsidian 导出：在库内新建子文件夹。
+    ObsidianCreateFolder {
+        vault_root: PathBuf,
+        parent: String,
+        name: String,
     },
     /// 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
     QuietSyncScan {
@@ -389,6 +413,8 @@ pub enum Msg {
     /// 写出的 xml 路径。
     QuietDone(std::result::Result<PathBuf, String>),
     QuietLibraries(std::result::Result<(PathBuf, Vec<QuietLibrary>), String>),
+    /// Obsidian 自动发现的库列表（只含当前存在的目录）。
+    ObsidianVaults(Vec<fullfold_core::external_source::ObsidianVault>),
     /// Quiet 图库扫描结果：携带仓库 id，界面侧据此丢弃切走后返回的旧结果。
     QuietGalleryScanned {
         repo_id: String,
@@ -420,6 +446,24 @@ pub enum Msg {
         result: std::result::Result<String, String>,
     },
     QuietCliDone(std::result::Result<String, String>),
+    /// Obsidian 导出进度：已处理 / 总数 / 当前标题。
+    ObsidianExportProgress {
+        done: usize,
+        total: usize,
+        title: String,
+    },
+    /// Obsidian 导出完成：成功提示或错误文本。
+    ObsidianExportDone(std::result::Result<String, String>),
+    /// Obsidian 库内子文件夹列表。
+    ObsidianFolders {
+        vault_root: PathBuf,
+        result: std::result::Result<Vec<String>, String>,
+    },
+    /// Obsidian 库内新建子文件夹结果（返回库内相对路径）。
+    ObsidianFolderCreated {
+        vault_root: PathBuf,
+        result: std::result::Result<String, String>,
+    },
     /// 启动扫描的单项结果：失联标记、新版本、推送计数、错误与刷新后的条目。
     QuietSyncItem {
         sync_gen: u64,

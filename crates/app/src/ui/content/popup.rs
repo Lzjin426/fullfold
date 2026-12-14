@@ -16,11 +16,12 @@ impl AppView {
         let is_gallery = self.space == AppSpace::Gallery;
         let panel_w = match kind {
             PopupKind::ImportMenu => menu_metrics::WIDTH,
+            PopupKind::ExternalRepoAdd => 264.0,
             PopupKind::Filter => super::filter_popup::FILTER_PANEL_W,
             PopupKind::ReaderMore => 248.0,
         };
         let is_reader_menu = matches!(kind, PopupKind::ReaderMore);
-        let top_y = if is_reader_menu { 54.0 } else { 48.0 };
+        let mut top_y = if is_reader_menu { 54.0 } else { 48.0 };
         // 只有预估内容超过可用高度才限高滚动；短弹层保持自然高度，绝不留白。
         // 上限给足（720），让图库筛选这类中长弹层在常见窗口高度下完整展开；
         // 真正超高时由 MenuPanel 在保留圆角外壳的前提下滚动内容。
@@ -31,6 +32,128 @@ impl AppView {
         menu.set_max_height(Some(max_h));
 
         match kind {
+            PopupKind::ExternalRepoAdd => {
+                menu.block();
+                menu.push(
+                    v_flex()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .pt(px(2.))
+                        .pb(px(4.))
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(menu_metrics::FONT))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.text)
+                                .child("接入外部图库"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(p.text_tertiary)
+                                .child("只读，不动原文件"),
+                        ),
+                    34.0,
+                );
+                use fullfold_core::config::settings::ExternalRepoKind;
+                let options = [
+                    (
+                        "ext:add:quiet",
+                        ExternalRepoKind::Quiet,
+                        "Quiet 仓库",
+                        "自动发现或选择本机 Quiet 笔记库",
+                    ),
+                    (
+                        "ext:add:obsidian",
+                        ExternalRepoKind::Obsidian,
+                        "Obsidian 仓库",
+                        "自动定位库内默认素材/附件目录",
+                    ),
+                    (
+                        "ext:add:folder",
+                        ExternalRepoKind::Folder,
+                        "本机文件夹",
+                        "任选电脑目录直接浏览里面的图片",
+                    ),
+                ];
+                for (key, kind, title, subtitle) in options {
+                    let hover = self.hover_value(key);
+                    let tint =
+                        crate::ui::quiet_gallery_view::external_repo_color(kind, None, key);
+                    let icon = crate::ui::quiet_gallery_view::external_repo_icon(
+                        kind,
+                        menu_metrics::ICON + 1.0,
+                        if kind == ExternalRepoKind::Quiet {
+                            p.text_secondary
+                        } else {
+                            tint
+                        },
+                        0.0,
+                    );
+                    let row = h_flex()
+                        .id(key)
+                        .h(px(46.))
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .gap(px(9.))
+                        .rounded(px(menu_metrics::ROW_RADIUS))
+                        .bg(alpha_mul(p.hover, hover))
+                        .items_center()
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(28.))
+                                .h(px(28.))
+                                .rounded(px(7.))
+                                .bg(p.subtle)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon),
+                        )
+                        .child(
+                            v_flex()
+                                .min_w(px(0.))
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .text_size(px(menu_metrics::FONT))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(p.text_tertiary)
+                                        .child(subtitle),
+                                ),
+                        )
+                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                            this.set_hover_target(key, if *h { 1. } else { 0. });
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.close_popup();
+                            match kind {
+                                ExternalRepoKind::Quiet => this.open_quiet_repo_picker(cx),
+                                ExternalRepoKind::Obsidian => this.open_obsidian_picker(cx),
+                                ExternalRepoKind::Folder => this.pick_local_folder_and_mount(cx),
+                            }
+                            cx.notify();
+                        }));
+                    menu.push(row, 46.0);
+                }
+                menu.push(
+                    div()
+                        .px(px(menu_metrics::ROW_PAD_X))
+                        .pt(px(2.))
+                        .text_size(px(10.5))
+                        .text_color(p.text_tertiary)
+                        .child("挂载后只读浏览，绝不写入或删除源文件"),
+                    22.0,
+                );
+            }
             PopupKind::Filter => {
                 self.fill_filter_popup(&mut menu, window, cx, is_gallery);
             }
@@ -246,6 +369,54 @@ impl AppView {
                             },
                         ));
                     menu.push(row, 40.0);
+                    {
+                        let key = "pop:share:obsidian".to_string();
+                        let hover = self.hover_value(&key);
+                        let id = self.clip_reader.as_ref().map(|c| c.id.clone());
+                        let obsidian_color: gpui_kit::Hsla = gpui_kit::rgb(0x8b5cf6).into();
+                        let row = div()
+                            .id(key.clone())
+                            .h(px(40.))
+                            .flex_shrink_0()
+                            .px(px(menu_metrics::ROW_PAD_X))
+                            .rounded(px(menu_metrics::ROW_RADIUS))
+                            .bg(alpha_mul(p.hover, hover))
+                            .flex()
+                            .items_center()
+                            .gap(px(menu_metrics::ROW_PAD_X))
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Gem, menu_metrics::ICON, obsidian_color))
+                            .child(
+                                v_flex()
+                                    .gap(px(metrics::SPACE_2))
+                                    .child(
+                                        div()
+                                            .text_size(px(menu_metrics::FONT))
+                                            .text_color(p.text)
+                                            .child("导出到 Obsidian"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(p.text_tertiary)
+                                            .child("Markdown · 写入 Obsidian 仓库"),
+                                    ),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    this.close_popup();
+                                    if let Some(id) = id.clone() {
+                                        this.open_obsidian_export_dialog(vec![id], window, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                        menu.push(row, 40.0);
+                    }
                     // 已关联且双向同步开启：追加 Quiet 版本历史入口（只读快照列表）。
                     if plan.show_versions {
                         if let Some(id) = self.clip_reader.as_ref().map(|c| c.id.clone()) {
@@ -317,7 +488,20 @@ impl AppView {
         } else {
             sb + self.collection.content_w - panel_w - 10.0
         };
-        let x = desired_x.clamp(10.0, (self.viewport_w - panel_w - 10.0).max(10.0));
+        let max_x = (self.viewport_w - panel_w - 10.0).max(10.0);
+        let x = if let Some((ax, ay)) = self
+            .navigation
+            .popup_anchor
+            .filter(|_| matches!(kind, PopupKind::ExternalRepoAdd))
+        {
+            // 外部仓库 `+` 菜单贴着按钮右缘向下展开；夹紧到窗口内，绝不出界。
+            let est_h = menu.est_height();
+            top_y = (ay + 6.0)
+                .clamp(10.0, (self.viewport_h - est_h - 10.0).max(10.0));
+            (ax - panel_w + 18.0).clamp(10.0, max_x)
+        } else {
+            desired_x.clamp(10.0, max_x)
+        };
 
         let card = menu.render(&p);
 

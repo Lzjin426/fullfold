@@ -1,6 +1,21 @@
 //! Search panel rendering.
+//!
+//! 对齐 `fullfold-search-oil-pro-v1.html`：540px 同心大圆角浮层、52px 纯净顶栏、
+//! 空态自动收成单行；只有存在命中时才展开结果列表与极简底栏。
 
 use super::*;
+use gpui_kit::prelude::FluentBuilder;
+
+/// 浮层统一大圆角；与顶栏、结果行形成递进层级。
+const SPOTLIGHT_RADIUS: f32 = 15.0;
+/// 顶行输入栏高度：空态就是这个高度，下面不渲染任何空白区。
+const SPOTLIGHT_HEADER_H: f32 = 52.0;
+/// 结果行 / 悬停高亮圆角。
+const RESULT_ROW_RADIUS: f32 = 9.0;
+/// 缩略图与文档小图标边长。
+const RESULT_ICON_SIZE: f32 = 30.0;
+/// 缩略图圆角。
+const RESULT_ICON_RADIUS: f32 = 6.0;
 
 impl AppView {
     /// 面板渲染：遮罩 + 居中浮层；None 表示未打开。
@@ -13,264 +28,145 @@ impl AppView {
         let panel = self.navigation.search_panel.as_ref()?;
         let prog = panel.anim.value.clamp(0.0, 1.0);
         let frame = overlay_frame(prog);
-        // 空态判定与作用域芯片取「当前输入」的实时解析，不等去抖后的查询快照，避免闪回提示。
-        let (scope, live_text) = parse_panel_query(&panel.query);
+        // 空态判定与范围开关取「当前输入」的实时解析，不等去抖后的查询快照。
+        let (scope, live_text) = effective_panel_query(&panel.query, panel.scope);
         let query_text = live_text.trim().to_string();
         let has_text = !query_text.is_empty();
-        let rows = panel.flat_rows();
-        let selected = panel.selected.min(rows.saturating_sub(1));
-        let title_len = panel.title_shown();
-        let body_len = panel.body_shown();
-        let title_total = panel.title_total;
-        let body_total = panel.body_total;
+        let raw_has_text = !panel.query.trim().is_empty();
+        let searching = has_text && query_text != panel.queried_text;
         let error = panel.error.clone();
-        let recents = self.navigation.panel_recents.clone();
+        let title_hits = panel.title_hits.clone();
+        let title_shown = panel.title_shown();
+        let body_hits = panel.body_hits.clone();
+        let body_shown = panel.body_shown();
+        let order = panel.ordered_title_indices();
+        let selected = panel.selected.min(panel.flat_rows().saturating_sub(1));
         let input = panel.input.clone();
         let ime = panel.ime_key_consumed.clone();
+        let view = panel_view_state(
+            has_text,
+            searching,
+            error.is_some(),
+            title_shown + body_shown,
+        );
+
         let mut base_style = window.text_style();
         base_style.color = p.text;
         let accent = p.accent;
         let text_color = p.text;
-        let width = 560.0f32.min((self.viewport_w - 48.0).max(320.0));
+        let width = 540.0f32.min((self.viewport_w - 24.0).max(240.0));
         let panel_left = ((self.viewport_w - width) * 0.5).max(12.0);
         let panel_top = 88.0 + frame.translate_y;
-        let max_body_h = (self.viewport_h - 240.0).max(160.0);
+        let body_max_h = (self.viewport_h - panel_top - 118.0).max(120.0);
 
-        let mut body = v_flex().w_full().min_w(px(0.));
+        let body: Option<Div> = match view {
+            PanelViewState::Empty => None,
+            PanelViewState::Searching => Some(spotlight_message("搜索中…".into(), p.text_tertiary)),
+            PanelViewState::NoResults => Some(spotlight_message(
+                format!("未找到「{query_text}」"),
+                p.text_tertiary,
+            )),
+            PanelViewState::Error => Some(spotlight_message(
+                format!("搜索暂不可用：{}", error.as_deref().unwrap_or("未知错误")),
+                p.text_secondary,
+            )),
+            PanelViewState::Results => Some(self.search_results_body(
+                &p,
+                &base_style,
+                &query_text,
+                &title_hits,
+                &body_hits,
+                &order,
+                title_shown,
+                body_shown,
+                selected,
+                text_color,
+                accent,
+                cx,
+            )),
+        };
 
-        if error.is_none() && !has_text {
-            // 空态：会话内最近搜索；没有记录时给安静的两行提示。
-            if recents.is_empty() {
-                body = body
-                    .child(
-                        div()
-                            .px(px(16.))
-                            .pt(px(10.))
-                            .text_size(px(12.5))
-                            .text_color(p.text_secondary)
-                            .child("输入关键词，搜索标题与正文。"),
-                    )
-                    .child(
-                        div()
-                            .px(px(16.))
-                            .pt(px(4.))
-                            .pb(px(12.))
-                            .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
-                            .child("前缀「图:」只看图像，「集:」只看剪藏。"),
-                    );
-            } else {
-                body = body.child(group_header("最近搜索", None, &p));
-                for (ix, recent) in recents.iter().enumerate() {
-                    let key = format!("sp:recent:{ix}");
-                    let hover = self.hover_value(&key);
-                    let value = recent.clone();
-                    body = body.child(
-                        h_flex()
-                            .id(key.clone())
-                            .mx(px(6.))
-                            .px(px(10.))
-                            .h(px(32.))
-                            .gap(px(10.))
-                            .rounded(px(8.))
-                            .bg(alpha_mul(p.hover, hover))
-                            .items_center()
-                            .cursor_pointer()
-                            .child(icon_el(IconName::Search, 13., p.text_tertiary))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .text_size(px(12.5))
-                                    .text_color(p.text_secondary)
-                                    .text_ellipsis()
-                                    .child(recent.clone()),
-                            )
-                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                                this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.search_panel_set_query(&value, window, cx);
-                            })),
-                    );
-                }
-                body = body.child(div().h(px(8.)));
-            }
-        } else if error.is_none() && query_text != panel.queried_text {
-            body = body.child(
-                div()
-                    .px(px(16.))
-                    .py(px(12.))
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .child("搜索中…"),
-            );
-        } else if error.is_none() && title_len + body_len == 0 {
-            body = body
-                .child(
-                    div()
-                        .px(px(16.))
-                        .pt(px(14.))
-                        .text_size(px(13.))
-                        .text_color(p.text_secondary)
-                        .child(format!("没有找到“{query_text}”")),
-                )
-                .child(
-                    div()
-                        .px(px(16.))
-                        .pt(px(4.))
-                        .pb(px(14.))
-                        .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
-                        .child("换个关键词，或试试更长、更具体的词；已有条件条上的筛选也会影响就地结果。"),
-                );
-        } else if let Some(err) = &error {
-            body = body.child(
-                div()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .text_size(px(12.5))
-                    .text_color(p.text_secondary)
-                    .child(format!("搜索暂不可用：{err}")),
-            );
-        } else {
-            let mut flat = 0usize;
-            if title_len > 0 {
-                body = body.child(group_header("标题命中", Some(title_total), &p));
-                for (ix, item) in panel.title_hits.iter().take(title_len).enumerate() {
-                    let row_key = format!("sp:hit:{ix}");
-                    let row = panel_row(
-                        &p,
-                        &base_style,
-                        &row_key,
-                        item,
-                        &query_text,
-                        selected == flat,
-                        self.hover_value(&row_key),
-                        accent,
-                        text_color,
-                    );
-                    let row = row.on_hover(cx.listener({
-                        let key = format!("sp:hit:{ix}");
-                        move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }
-                    }));
-                    let flat_hit = flat;
-                    let row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.panel_open_hit(flat_hit, window, cx);
-                    }));
-                    body = body.child(row);
-                    flat += 1;
-                }
-            }
-            if body_len > 0 {
-                body = body.child(group_header("正文命中", Some(body_total), &p));
-                for (ix, hit) in panel.body_hits.iter().take(body_len).enumerate() {
-                    let flat_hit = flat;
-                    let body_key = format!("sp:body:{ix}");
-                    let row = panel_body_row(
-                        &p,
-                        &base_style,
-                        &body_key,
-                        hit,
-                        selected == flat_hit,
-                        self.hover_value(&body_key),
-                        accent,
-                        text_color,
-                    );
-                    let row = row.on_hover(cx.listener({
-                        let key = format!("sp:body:{ix}");
-                        move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }
-                    }));
-                    let row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.panel_open_hit(flat_hit, window, cx);
-                    }));
-                    body = body.child(row);
-                    flat += 1;
-                }
-            }
-            // 末行「查看全部」：落到就地过滤。
-            {
-                let key = "sp:view-all".to_string();
-                let hover = self.hover_value(&key);
-                let is_sel = selected == title_len + body_len;
-                let dest = match scope {
-                    PanelScope::All => "在当前列表继续筛选",
-                    PanelScope::Images => "在图像中继续筛选",
-                    PanelScope::Clips => "在剪藏中继续筛选",
-                };
-                body = body.child(div().mx(px(6.)).my(px(3.)).h(px(1.)).bg(p.divider));
-                body = body.child(
-                    h_flex()
-                        .id(key.clone())
-                        .mx(px(6.))
-                        .px(px(10.))
-                        .h(px(34.))
-                        .gap(px(10.))
-                        .rounded(px(8.))
-                        .bg(if is_sel {
-                            alpha_mul(p.hover, 1.0)
-                        } else {
-                            alpha_mul(p.hover, hover)
-                        })
-                        .items_center()
-                        .cursor_pointer()
-                        .child(icon_el(IconName::ListFilter, 13., p.text_secondary))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(12.5))
-                                .text_color(p.text_secondary)
-                                .text_ellipsis()
-                                .child("查看全部结果"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.text_tertiary)
-                                .child(dest),
-                        )
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target("sp:view-all", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.panel_view_all_click(window, cx);
-                        })),
-                );
-                body = body.child(div().h(px(6.)));
-            }
-        }
-
-        // 输入行。
-        let scope_chip = scope.label().map(|label| {
+        // 输入行：放大镜 + 极简输入框 + 轻量清除 + 无槽范围开关。
+        let clear_hover = self.hover_value("sp:clear");
+        let clear = raw_has_text.then(|| {
             div()
+                .id("sp:clear")
+                .w(px(20.))
+                .h(px(20.))
                 .flex_shrink_0()
-                .px(px(7.))
-                .h(px(18.))
-                .rounded(px(9.))
-                .bg(p.accent_soft)
+                .rounded(px(10.))
                 .flex()
                 .items_center()
-                .text_size(px(10.5))
-                .text_color(p.accent)
-                .child(label)
+                .justify_center()
+                .cursor_pointer()
+                .bg(if clear_hover > 0.001 {
+                    alpha_mul(p.hover, clear_hover)
+                } else {
+                    p.subtle
+                })
+                .child(icon_el(
+                    IconName::X,
+                    11.,
+                    mix(p.text_tertiary, p.text, clear_hover),
+                ))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.set_hover_target("sp:clear", if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.clear_search_panel_query(window, cx);
+                }))
         });
+
+        let mut scopes = h_flex().flex_shrink_0().gap(px(2.)).items_center();
+        for target in [PanelScope::All, PanelScope::Images, PanelScope::Clips] {
+            let key = match target {
+                PanelScope::All => "sp:scope:all",
+                PanelScope::Images => "sp:scope:images",
+                PanelScope::Clips => "sp:scope:clips",
+            };
+            let hover = self.hover_value(key);
+            let active = scope == target;
+            scopes = scopes.child(
+                div()
+                    .id(key)
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active {
+                        p.accent
+                    } else {
+                        mix(p.text_tertiary, p.text, hover)
+                    })
+                    .bg(if active {
+                        p.accent_soft
+                    } else {
+                        alpha_mul(p.hover, hover)
+                    })
+                    .child(target.label())
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.set_hover_target(key, if *hovered { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_search_panel_scope(target, window, cx);
+                    })),
+            );
+        }
+
         let header = h_flex()
-            .h(px(50.))
-            .px(px(14.))
+            .h(px(SPOTLIGHT_HEADER_H))
+            .pl(px(16.))
+            .pr(px(14.))
             .gap(px(10.))
             .items_center()
-            .border_b_1()
-            .border_color(alpha_mul(p.divider, 0.7))
-            .child(icon_el(IconName::Search, 15., p.accent))
+            .child(icon_el(IconName::Search, 16., p.text_tertiary))
             .child(
                 div()
                     .flex_1()
@@ -278,47 +174,30 @@ impl AppView {
                     .h_full()
                     .flex()
                     .items_center()
-                    .child(Input::new(&input).appearance(false)),
+                    .child(
+                        Input::new(&input)
+                            .appearance(false)
+                            .px(px(0.))
+                            .text_size(px(15.)),
+                    ),
             )
-            .children(scope_chip)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(5.))
-                    .h(px(18.))
-                    .rounded(px(4.))
-                    .bg(p.subtle)
-                    .flex()
-                    .items_center()
-                    .text_size(px(10.))
-                    .text_color(p.text_tertiary)
-                    .child("Esc"),
-            );
+            .children(clear)
+            .child(scopes);
 
-        let footer = h_flex()
-            .h(px(30.))
-            .px(px(14.))
-            .gap(px(12.))
-            .items_center()
-            .border_t_1()
-            .border_color(alpha_mul(p.divider, 0.7))
-            .text_size(px(10.5))
-            .text_color(p.text_tertiary)
-            .child("↑↓ 选择")
-            .child("Enter 打开")
-            .child("图: / 集: 限定空间");
+        let footer =
+            (view == PanelViewState::Results).then(|| self.search_footer(&p, scope, accent, cx));
 
-        let shell = v_flex()
+        let mut shell = v_flex()
             .absolute()
             .left(px(panel_left))
             .top(px(panel_top))
             .w(px(width))
-            .max_h(px((self.viewport_h - 96.0).max(220.0)))
-            .rounded(px(RADIUS_DIALOG))
+            .max_h(px((self.viewport_h - panel_top - 24.0).max(220.0)))
+            .rounded(px(SPOTLIGHT_RADIUS))
             .overflow_hidden()
             .bg(p.raised)
             .border_1()
-            .border_color(p.border)
+            .border_color(alpha_mul(p.border, 0.85))
             .shadow(popup_shadow(p.is_dark))
             .occlude()
             .opacity(frame.alpha)
@@ -348,15 +227,22 @@ impl AppView {
                     cx.stop_propagation();
                 }
             }))
-            .child(header)
-            .child(
+            .child(header);
+
+        if let Some(body) = body {
+            shell = shell.child(
                 v_flex()
                     .w_full()
-                    .max_h(px(max_body_h))
+                    .max_h(px(body_max_h))
                     .overflow_y_scrollbar()
+                    .border_t_1()
+                    .border_color(alpha_mul(p.divider, 0.8))
                     .child(body),
-            )
-            .child(footer);
+            );
+        }
+        if let Some(footer) = footer {
+            shell = shell.child(footer);
+        }
 
         Some(
             div()
@@ -376,44 +262,445 @@ impl AppView {
         )
     }
 
+    /// 结果列表：图像命中在前、剪藏命中（含正文摘要）在后，行高紧凑可滚动。
+    #[allow(clippy::too_many_arguments)]
+    fn search_results_body(
+        &mut self,
+        p: &crate::palette::Palette,
+        base_style: &TextStyle,
+        query: &str,
+        title_hits: &[ItemSummary],
+        body_hits: &[BodyHit],
+        order: &[usize],
+        title_shown: usize,
+        body_shown: usize,
+        selected: usize,
+        text_color: Hsla,
+        accent: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let thumb_paths: Vec<Option<PathBuf>> = title_hits
+            .iter()
+            .take(title_shown)
+            .map(|item| {
+                if item.kind == ItemKind::Image {
+                    self.thumb_for(&item.id, 256)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let image_count = order
+            .iter()
+            .take_while(|&&ix| title_hits[ix].kind == ItemKind::Image)
+            .count();
+
+        let mut list = v_flex().w_full().px(px(6.)).py(px(5.));
+        if image_count > 0 {
+            list = list.child(group_header("图像", image_count, p));
+        }
+        for (flat, &ix) in order.iter().enumerate() {
+            if flat == image_count && order.len() > image_count {
+                let clip_count = order.len() - image_count + body_shown;
+                list = list.child(group_header("剪藏", clip_count, p));
+            }
+            let key = format!("sp:row:{flat}");
+            let hover = self.hover_value(&key);
+            let item = &title_hits[ix];
+            let row = item_row(
+                p,
+                base_style,
+                &key,
+                item,
+                thumb_paths[ix].as_deref(),
+                query,
+                selected == flat,
+                hover,
+                text_color,
+                accent,
+            );
+            let row = row.on_hover(cx.listener({
+                let key = key.clone();
+                move |this, hovered: &bool, _, cx| {
+                    this.set_hover_target(&key, if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }
+            }));
+            let row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.panel_open_hit(flat, window, cx);
+            }));
+            list = list.child(row);
+        }
+        if body_shown > 0 && order.len() == image_count {
+            list = list.child(group_header("剪藏", body_shown, p));
+        }
+        for (ix, hit) in body_hits.iter().take(body_shown).enumerate() {
+            let flat = order.len() + ix;
+            let key = format!("sp:row:{flat}");
+            let hover = self.hover_value(&key);
+            let row = body_row(
+                p,
+                base_style,
+                &key,
+                hit,
+                query,
+                selected == flat,
+                hover,
+                text_color,
+                accent,
+            );
+            let row = row.on_hover(cx.listener({
+                let key = key.clone();
+                move |this, hovered: &bool, _, cx| {
+                    this.set_hover_target(&key, if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }
+            }));
+            let row = row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.panel_open_hit(flat, window, cx);
+            }));
+            list = list.child(row);
+        }
+        list
+    }
+
+    /// 极简底栏：仅在有结果时出现，只留键帽与「筛选全部」。
+    fn search_footer(
+        &mut self,
+        p: &crate::palette::Palette,
+        scope: PanelScope,
+        accent: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let keycap = |label: &str| {
+            div()
+                .h(px(17.))
+                .min_w(px(18.))
+                .px(px(4.))
+                .rounded(px(4.))
+                .bg(p.subtle)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.))
+                .text_color(p.text_secondary)
+                .child(label.to_string())
+        };
+        let enter_key = div()
+            .h(px(17.))
+            .min_w(px(18.))
+            .px(px(4.))
+            .rounded(px(4.))
+            .bg(p.subtle)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon_el(IconName::CornerDownLeft, 10., p.text_secondary));
+        let hints = h_flex()
+            .gap(px(10.))
+            .items_center()
+            .text_size(px(11.))
+            .text_color(p.text_tertiary)
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(keycap("↑↓"))
+                    .child("选择"),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(enter_key)
+                    .child("打开"),
+            )
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(keycap("Esc"))
+                    .child("关闭"),
+            );
+
+        let view_all_key = "sp:view-all";
+        let hover = self.hover_value(view_all_key);
+        let dest = match scope {
+            PanelScope::All => "在列表中筛选全部",
+            PanelScope::Images => "在图像中筛选全部",
+            PanelScope::Clips => "在剪藏中筛选全部",
+        };
+        let view_all = h_flex()
+            .id(view_all_key)
+            .gap(px(2.))
+            .items_center()
+            .cursor_pointer()
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(mix(accent, p.text, hover * 0.2))
+            .child(dest)
+            .child(icon_el(IconName::ChevronRight, 10.5, accent))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.set_hover_target("sp:view-all", if *hovered { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.panel_view_all_click(window, cx);
+            }));
+
+        h_flex()
+            .w_full()
+            .h(px(30.))
+            .px(px(14.))
+            .items_center()
+            .justify_between()
+            .border_t_1()
+            .border_color(alpha_mul(p.divider, 0.8))
+            .child(hints)
+            .child(view_all)
+    }
 }
 
-fn group_header(label: &str, count: Option<usize>, p: &crate::palette::Palette) -> Div {
-    let mut row = h_flex()
-        .h(px(26.))
+/// 展开态的极简单行提示（搜索中 / 无命中 / 错误），不撑大盒子。
+fn spotlight_message(text: String, color: Hsla) -> Div {
+    div()
+        .w_full()
         .px(px(16.))
-        .gap(px(6.))
+        .py(px(18.))
+        .flex()
+        .justify_center()
         .items_center()
-        .text_size(px(10.5))
+        .text_size(px(12.5))
+        .text_color(color)
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(text)
+}
+
+fn group_header(label: &str, count: usize, p: &crate::palette::Palette) -> Div {
+    h_flex()
+        .w_full()
+        .px(px(10.))
+        .pt(px(6.))
+        .pb(px(4.))
+        .items_center()
+        .justify_between()
+        .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text_tertiary)
-        .child(label.to_string());
-    if let Some(count) = count {
-        row = row.child(format!("· {count}"));
+        .child(label.to_string())
+        .child(count.to_string())
+}
+
+/// 结果行的共同外壳：30px 内容 + 两行文字 + 右侧极淡类型标记。
+fn result_row(p: &crate::palette::Palette, id: &str, selected: bool, hover: f32) -> Stateful<Div> {
+    h_flex()
+        .id(id.to_string())
+        .w_full()
+        .px(px(10.))
+        .py(px(7.))
+        .gap(px(10.))
+        .items_center()
+        .rounded(px(RESULT_ROW_RADIUS))
+        .bg(if selected {
+            p.hover
+        } else {
+            alpha_mul(p.hover, hover)
+        })
+        .cursor_pointer()
+}
+
+fn result_thumb(p: &crate::palette::Palette, item: &ItemSummary, path: Option<&Path>) -> Div {
+    let placeholder = item
+        .palette
+        .first()
+        .map(|hex| crate::palette::hex_to_hsla(hex))
+        .unwrap_or(p.subtle);
+    let mut thumb = div()
+        .w(px(RESULT_ICON_SIZE))
+        .h(px(RESULT_ICON_SIZE))
+        .flex_shrink_0()
+        .rounded(px(RESULT_ICON_RADIUS))
+        .border_1()
+        .border_color(p.divider)
+        .overflow_hidden()
+        .bg(placeholder);
+    if let Some(path) = path {
+        thumb = thumb.child(
+            crate::ui::widgets::asset_img(path)
+                .size_full()
+                .rounded(px(inner_border_radius(RESULT_ICON_RADIUS, 1.0)))
+                .object_fit(ObjectFit::Cover),
+        );
     }
-    row
+    thumb
+}
+
+fn result_doc_icon(p: &crate::palette::Palette, kind: ItemKind) -> Div {
+    let icon = if kind == ItemKind::Video {
+        IconName::Video
+    } else {
+        IconName::BookOpen
+    };
+    div()
+        .w(px(RESULT_ICON_SIZE))
+        .h(px(RESULT_ICON_SIZE))
+        .flex_shrink_0()
+        .rounded(px(RESULT_ICON_RADIUS))
+        .bg(p.subtle)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon_el(icon, 14., p.text_secondary))
+}
+
+fn item_subtitle(item: &ItemSummary) -> String {
+    if item.kind == ItemKind::Image {
+        let dims = format!("{} × {}", item.width, item.height);
+        let ext = item.ext.to_uppercase();
+        if ext.is_empty() {
+            dims
+        } else {
+            format!("{dims} · {ext}")
+        }
+    } else {
+        let site = crate::site_name(item.source_url.as_deref()).unwrap_or_default();
+        let excerpt = item.excerpt.as_deref().unwrap_or("").trim();
+        match (site.is_empty(), excerpt.is_empty()) {
+            (false, false) => format!("{site} · {excerpt}"),
+            (false, true) => site,
+            (true, false) => excerpt.to_string(),
+            (true, true) => String::new(),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn panel_row(
+fn item_row(
     p: &crate::palette::Palette,
     base_style: &TextStyle,
     id: &str,
     item: &ItemSummary,
+    thumb: Option<&Path>,
     query: &str,
     selected: bool,
     hover: f32,
-    accent: Hsla,
     text_color: Hsla,
+    accent: Hsla,
 ) -> Stateful<Div> {
-    let is_image = item.kind == ItemKind::Image;
-    let icon = if is_image {
-        IconName::Images
-    } else {
-        IconName::BookOpen
+    let mut title_style = TextStyle {
+        color: text_color,
+        ..base_style.clone()
     };
-    let spans = title_highlight_spans(&item.title, query);
-    let highlights = spans.into_iter().map(|(b, e)| {
+    title_style.font_size = px(13.).into();
+    title_style.font_weight = FontWeight::MEDIUM;
+    let highlights = title_highlight_spans(&item.title, query)
+        .into_iter()
+        .map(|(b, e)| {
+            (
+                b..e,
+                HighlightStyle {
+                    color: Some(accent),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )
+        });
+    let title =
+        StyledText::new(item.title.clone()).with_default_highlights(&title_style, highlights);
+    let subtitle = item_subtitle(item);
+    let marker = if item.kind == ItemKind::Image {
+        "图像"
+    } else {
+        "剪藏"
+    };
+    let media = if item.kind == ItemKind::Image {
+        result_thumb(p, item, thumb)
+    } else {
+        result_doc_icon(p, item.kind)
+    };
+
+    result_row(p, id, selected, hover)
+        .child(media)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(1.))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .line_height(relative(1.25))
+                        .child(title),
+                )
+                .when(!subtitle.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.3))
+                            .text_color(p.text_tertiary)
+                            .child(subtitle),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(10.5))
+                .text_color(p.text_tertiary)
+                .child(marker),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn body_row(
+    p: &crate::palette::Palette,
+    base_style: &TextStyle,
+    id: &str,
+    hit: &BodyHit,
+    query: &str,
+    selected: bool,
+    hover: f32,
+    text_color: Hsla,
+    accent: Hsla,
+) -> Stateful<Div> {
+    let mut title_style = TextStyle {
+        color: text_color,
+        ..base_style.clone()
+    };
+    title_style.font_size = px(13.).into();
+    title_style.font_weight = FontWeight::MEDIUM;
+    let title_highlights = title_highlight_spans(&hit.title, query)
+        .into_iter()
+        .map(|(b, e)| {
+            (
+                b..e,
+                HighlightStyle {
+                    color: Some(accent),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )
+        });
+    let title =
+        StyledText::new(hit.title.clone()).with_default_highlights(&title_style, title_highlights);
+
+    let (snippet, spans) = split_snippet(&hit.snippet);
+    let mut snippet_style = TextStyle {
+        color: p.text_tertiary,
+        ..base_style.clone()
+    };
+    snippet_style.font_size = px(11.5).into();
+    let snippet_highlights = spans.into_iter().map(|(b, e)| {
         (
             b..e,
             HighlightStyle {
@@ -423,51 +710,43 @@ fn panel_row(
             },
         )
     });
-    let title = StyledText::new(item.title.clone())
-        .with_default_highlights(base_style, highlights);
-    let meta = if is_image {
-        format!("{}×{}", item.width, item.height)
-    } else {
-        crate::site_name(item.source_url.as_deref()).unwrap_or_default()
-    };
-    h_flex()
-        .id(id.to_string())
-        .mx(px(6.))
-        .px(px(10.))
-        .h(px(34.))
-        .gap(px(10.))
-        .rounded(px(8.))
-        .bg(if selected {
-            alpha_mul(p.hover, 1.0)
-        } else if hover > 0.001 {
-            alpha_mul(p.hover, hover * 0.75)
-        } else {
-            crate::palette::transparent()
-        })
-        .items_center()
-        .cursor_pointer()
-        .child(icon_el(
-            icon,
-            13.,
-            if selected { p.accent } else { p.text_tertiary },
-        ))
+    let snippet =
+        StyledText::new(snippet).with_default_highlights(&snippet_style, snippet_highlights);
+
+    result_row(p, id, selected, hover)
+        .child(result_doc_icon(p, ItemKind::Article))
         .child(
-            div()
+            v_flex()
                 .flex_1()
                 .min_w(px(0.))
-                .overflow_hidden()
-                .text_size(px(12.5))
-                .text_color(text_color)
-                .line_height(relative(metrics::LH_BODY))
-                .text_ellipsis()
-                .child(title),
+                .gap(px(1.))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .line_height(relative(1.25))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .line_height(relative(1.3))
+                        .child(snippet),
+                ),
         )
         .child(
             div()
                 .flex_shrink_0()
                 .text_size(px(10.5))
                 .text_color(p.text_tertiary)
-                .child(meta),
+                .child("剪藏"),
         )
 }
 
@@ -486,88 +765,4 @@ pub fn split_snippet(snippet: &str) -> (String, Vec<(usize, usize)>) {
         }
     }
     (text, spans)
-}
-
-/// 正文命中行：标题 + 摘要（命中词描色打底），点击打开文章并定位。
-fn panel_body_row(
-    p: &crate::palette::Palette,
-    base_style: &TextStyle,
-    id: &str,
-    hit: &BodyHit,
-    selected: bool,
-    hover: f32,
-    accent: Hsla,
-    text_color: Hsla,
-) -> Stateful<Div> {
-    let title_style = TextStyle {
-        color: text_color,
-        ..base_style.clone()
-    };
-    let title = StyledText::new(hit.title.clone()).with_default_highlights(&title_style, []);
-    let (snippet, spans) = split_snippet(&hit.snippet);
-    let mut snippet_style = TextStyle {
-        color: p.text_secondary,
-        ..base_style.clone()
-    };
-    snippet_style.font_size = px(11.5).into();
-    let highlights = spans.into_iter().map(|(b, e)| {
-        (
-            b..e,
-            HighlightStyle {
-                color: Some(p.text),
-                background_color: Some(alpha_mul(accent, 0.16)),
-                font_weight: Some(FontWeight::MEDIUM),
-                ..Default::default()
-            },
-        )
-    });
-    let snippet = StyledText::new(snippet).with_default_highlights(&snippet_style, highlights);
-    v_flex()
-        .id(id.to_string())
-        .mx(px(6.))
-        .px(px(10.))
-        .py(px(6.))
-        .gap(px(2.))
-        .rounded(px(8.))
-        .bg(if selected {
-            alpha_mul(p.hover, 1.0)
-        } else if hover > 0.001 {
-            alpha_mul(p.hover, hover * 0.75)
-        } else {
-            crate::palette::transparent()
-        })
-        .cursor_pointer()
-        .child(
-            h_flex()
-                .gap(px(10.))
-                .items_center()
-                .child(icon_el(
-                    IconName::BookOpen,
-                    13.,
-                    if selected { p.accent } else { p.text_tertiary },
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .text_size(px(12.5))
-                        .text_color(text_color)
-                        .line_height(relative(metrics::LH_BODY))
-                        .text_ellipsis()
-                        .child(title),
-                ),
-        )
-        .child(
-            div()
-                .pl(px(23.))
-                .w_full()
-                .min_w(px(0.))
-                .overflow_hidden()
-                .text_size(px(11.5))
-                .text_color(p.text_secondary)
-                .line_height(relative(1.45))
-                .line_clamp(2)
-                .child(snippet),
-        )
 }

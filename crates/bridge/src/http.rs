@@ -106,7 +106,8 @@ enum ReadOutcome {
 }
 
 fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Result<()> {
-    // Windows 上 accept 出来的 socket 会继承 listener 的非阻塞标志；连接线程必须改回阻塞。
+    // macOS/BSD 与 Windows 上 accept 出来的 socket 都会继承 listener 的非阻塞标志；
+    // 连接线程必须改回阻塞。
     stream.set_nonblocking(false)?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));

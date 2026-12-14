@@ -31,10 +31,12 @@ mod image_cache;
 mod inspector_pref;
 mod logging;
 mod macos_reopen;
+mod masonry;
 mod math;
 mod media_sniff;
 mod motion;
 mod native_glass;
+mod obsidian_cli;
 mod color_space;
 mod overlay_pos;
 mod palette;
@@ -234,7 +236,6 @@ pub(crate) struct AppView {
     pub cache_usage: Option<CacheUsage>,
     pub cache_pending: bool,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
-    pub conn_quiet_open: bool,
     /// 连接页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
     pub quiet_bin_cache: Option<Option<PathBuf>>,
     pub cli_bin_cache: Option<Option<PathBuf>>,
@@ -280,6 +281,7 @@ fn demo_update_state() -> Option<update::State> {
         page_url: None,
     };
     match scene.trim().to_ascii_lowercase().as_str() {
+        "current" => Some(update::State::Current),
         "available" => Some(update::State::Available(offer)),
         "downloading" => Some(update::State::Downloading {
             offer,
@@ -325,8 +327,15 @@ impl AppView {
                 Msg::ArticleMeta { .. } |
                 Msg::ArticleDoc { .. } |
                 Msg::ArticleFull { .. }) => self.handle_library_message(msg, window, cx),
+            msg @ (Msg::ObsidianExportProgress { .. } |
+                Msg::ObsidianExportDone(..) |
+                Msg::ObsidianFolders { .. } |
+                Msg::ObsidianFolderCreated { .. }) => {
+                self.handle_obsidian_activity_message(msg, window, cx)
+            }
             msg @ (Msg::QuietDone(..) |
                 Msg::QuietLibraries(..) |
+                Msg::ObsidianVaults(..) |
                 Msg::QuietGalleryScanned { .. } |
                 Msg::QuietGalleryProgress { .. } |
                 Msg::QuietGalleryCanceled { .. } |

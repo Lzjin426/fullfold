@@ -16,7 +16,9 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
         .map(|entry| match entry {
             MenuEntry::Open(kind) => open_label(*kind).to_string(),
             MenuEntry::OpenUrl => "跳回原网页".into(),
-            MenuEntry::QuietExport(label) | MenuEntry::MediaExport(label) => label.clone(),
+            MenuEntry::QuietExport(label)
+            | MenuEntry::ObsidianExport(label)
+            | MenuEntry::MediaExport(label) => label.clone(),
             MenuEntry::Copy(label) => label.clone(),
             MenuEntry::CopyUrl => "复制原网页链接".into(),
             MenuEntry::Reveal => "在访达中显示".into(),
@@ -70,6 +72,7 @@ fn mixed_multi_select_menu_is_independent_of_primary_card() {
         labels(&primary_article),
         vec![
             "导出 3 项到 Quiet…",
+            "导出 3 项到 Obsidian…",
             "导出 2 张原图…",
             "复制 3 个文件路径",
             "将选中项归入文件夹",
@@ -113,6 +116,7 @@ fn item_menu_follows_frozen_section_order() {
             "预览大图",
             "跳回原网页",
             "导出到 Quiet…",
+            "导出到 Obsidian…",
             "导出原图…",
             "复制原图",
             "复制原网页链接",
@@ -155,7 +159,12 @@ fn video_item_menu_has_download_play_and_link_without_image_export() {
         ],
         "视频菜单必须是下载/播放/原网页/链接，绝不出现复制原图或导出原图"
     );
-    for banned in ["复制原图", "导出原图…", "导出到 Quiet…"] {
+    for banned in [
+        "复制原图",
+        "导出原图…",
+        "导出到 Quiet…",
+        "导出到 Obsidian…",
+    ] {
         assert!(!text.iter().any(|label| label == banned), "不得出现：{banned}");
     }
 
@@ -229,7 +238,7 @@ fn empty_organize_block_does_not_draw_an_extra_separator() {
         false,
     );
     let lens: Vec<usize> = plan.iter().map(Vec::len).collect();
-    assert_eq!(lens, vec![3, 3, 0, 1], "没有文件夹时整理组为空");
+    assert_eq!(lens, vec![4, 3, 0, 1], "没有文件夹时整理组为空");
     assert_eq!(
         panel_slots(&lens),
         vec![

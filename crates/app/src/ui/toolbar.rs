@@ -99,6 +99,36 @@ impl AppView {
         }
     }
 
+    /// 顶栏小图钉：系统级窗口置顶开关（未置顶低调、置顶时淡蓝底 + 蓝色图钉）。
+    /// 网页演示没有系统窗口，整枚按钮在 wasm 下不渲染。
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn always_on_top_btn(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = self.settings.always_on_top;
+        let key = "tb:pin";
+        let btn = self
+            .pill_inner_btn_tipped(
+                key,
+                IconName::Pin,
+                on,
+                true,
+                false,
+                crate::platform::always_on_top::label(on),
+                None,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("tb:pin", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle_always_on_top(window, cx);
+            }));
+        #[cfg(feature = "devtools")]
+        let btn = btn.child(crate::devtools::rect_probe(
+            self.devtools_hub.rects.toolbar_pin.clone(),
+        ));
+        btn
+    }
+
     /// 顶栏全局搜索入口（⌘K / Ctrl+K）：图标 + 搜索 + 键帽，一眼能看见。
     fn global_search_btn(&self, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
@@ -307,19 +337,30 @@ impl AppView {
                 NavSel::Tag(_) => (IconName::Hash, p.accent),
                 NavSel::Folder(id) => (IconName::Folder, crate::folder_tint_for(&self.collection.folders, id)),
                 NavSel::Trash => (IconName::Trash, p.text_secondary),
-                NavSel::QuietRepo(id) => (
-                    IconName::Moon,
-                    crate::palette::folder_tint(
-                        self.quiet.repos.iter().find(|r| &r.id == id).and_then(|r| r.color.as_deref()),
-                        id,
-                    ),
+                NavSel::QuietRepo(_) => (
+                    IconName::Folder,
+                    self.active_quiet_repo()
+                        .map(|repo| {
+                            crate::ui::quiet_gallery_view::external_repo_color(
+                                repo.kind,
+                                repo.color.as_deref(),
+                                &repo.id,
+                            )
+                        })
+                        .unwrap_or(p.text_secondary),
                 ),
             };
-            let icon_el: AnyElement = if is_quiet {
-                quiet_icon_el(metrics::ICON_TOOLBAR, title_icon_color).into_any_element()
-            } else {
-                crate::ui::widgets::icon_el(title_icon, metrics::ICON_TOOLBAR, title_icon_color)
-                    .into_any_element()
+            let icon_el: AnyElement = match self.active_quiet_repo().filter(|_| is_quiet) {
+                Some(repo) => crate::ui::quiet_gallery_view::external_repo_icon(
+                    repo.kind,
+                    metrics::ICON_TOOLBAR,
+                    title_icon_color,
+                    1.0,
+                ),
+                None => {
+                    crate::ui::widgets::icon_el(title_icon, metrics::ICON_TOOLBAR, title_icon_color)
+                        .into_any_element()
+                }
             };
             let total_label = if is_quiet {
                 format!("· {total}")
@@ -366,12 +407,13 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        // 直接归零：`scroll_to_item(0, Top)` 在首帧 0×0 视口下会被
+                        // 算成 Nearest 并残留 -800 偏移，网页 iframe 首屏尤其明显。
+                        let top = crate::masonry::top_offset();
                         if this.quiet_gallery_active() {
-                            this.quiet.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                            this.quiet.scroll.set_offset(top);
                         } else {
-                            this.collection
-                                .list_handle
-                                .scroll_to_item(0, ScrollStrategy::Top);
+                            this.collection.list_handle.set_offset(top);
                         }
                         cx.notify();
                     }))
@@ -446,6 +488,7 @@ impl AppView {
                     crate::ui::quiet_gallery_view::quiet_refresh_button(self, cx),
                     &p,
                     refresh_hover,
+                    TipPlacement::BelowRight,
                     "刷新外部仓库",
                     None,
                 );
@@ -459,34 +502,35 @@ impl AppView {
                     .flex_shrink_0()
                     .child(self.global_search_btn(false, cx))
                     .child(filter_btn);
-                let group2 = pill_group(&p)
-                    .flex_shrink_0()
-                    .child(
-                        self.pill_inner_btn_tipped(
-                            "tb:import",
-                            IconName::Plus,
-                            self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
-                            self.lib.is_some() && self.interaction.import.is_none(),
-                            false,
-                            "导入",
-                            Some(&crate::ui::shortcuts::current_combo_label("V")),
-                        )
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("tb:import", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            if this.lib.is_some() && this.interaction.import.is_none() {
-                                if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
-                                    this.close_popup();
-                                } else {
-                                    this.open_popup(PopupKind::ImportMenu, false);
-                                }
-                            }
-                            cx.notify();
-                        })),
+                let group2 = pill_group(&p).flex_shrink_0().child(
+                    self.pill_inner_btn_tipped(
+                        "tb:import",
+                        IconName::Plus,
+                        self.navigation.popup == Some(PopupKind::ImportMenu) && !self.navigation.popup_anchor_left,
+                        self.lib.is_some() && self.interaction.import.is_none(),
+                        false,
+                        "导入",
+                        Some(&crate::ui::shortcuts::current_combo_label("V")),
                     )
-                    .child(inspector_btn);
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("tb:import", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this.lib.is_some() && this.interaction.import.is_none() {
+                            if this.navigation.popup == Some(PopupKind::ImportMenu) && !this.navigation.popup_anchor_left {
+                                this.close_popup();
+                            } else {
+                                this.open_popup(PopupKind::ImportMenu, false);
+                            }
+                        }
+                        cx.notify();
+                    })),
+                );
+                // 小图钉插在「导入」与「信息栏」之间：既有按钮顺序与位置语义不变。
+                #[cfg(not(target_family = "wasm"))]
+                let group2 = group2.child(self.always_on_top_btn(cx));
+                let group2 = group2.child(inspector_btn);
                 bar = bar.child(group1).child(group2);
             }
         } else {
@@ -494,6 +538,8 @@ impl AppView {
                 .flex_shrink_0()
                 .child(self.global_search_btn(true, cx))
                 .child(filter_btn);
+            #[cfg(not(target_family = "wasm"))]
+            let merged = merged.child(self.always_on_top_btn(cx));
             bar = bar.child(merged);
         }
 

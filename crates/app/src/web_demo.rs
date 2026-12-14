@@ -81,6 +81,12 @@ struct DemoData {
     folders: Vec<DemoFolder>,
     /// 文章 Markdown 正文（与 `ArticleDoc.text` 同源）。
     markdown: HashMap<ItemId, String>,
+    /// 外置精选素材库的图片伪路径（`demo-assets/…`）；内置样本走 `IMAGES`。
+    asset_files: HashMap<ItemId, PathBuf>,
+    /// 外置素材库的 512px 缩略图伪路径；列表只解码小图，原图留给快看/详情。
+    thumb_files: HashMap<ItemId, PathBuf>,
+    /// 已本地化的离线快照伪路径；网页端没有内嵌 WebView 时退回浏览器新标签页。
+    snapshots: HashMap<ItemId, PathBuf>,
     extra_tags: [Vec<String>; 2],
     next_folder: u64,
 }
@@ -760,6 +766,11 @@ impl DemoBackend {
             .with(|b| b.borrow().clone())
             .unwrap_or_else(|| "/".to_string());
         let now = now_ms();
+        // 外置精选素材库优先：构建脚本把 63 图与精选剪藏转成静态资源与清单，
+        // wasm 只在运行时按需加载；没有清单或清单标记为内置样本时回退内置样本。
+        if let Some(manifest) = showcase::take() {
+            return showcase::backend(&manifest, &base, now);
+        }
         let mut markdown = HashMap::new();
         let mut items = build_image_items(now);
         items.extend(build_article_items(now, &base, &mut markdown));
@@ -774,6 +785,9 @@ impl DemoBackend {
                 items,
                 folders: build_folders(),
                 markdown,
+                asset_files: HashMap::new(),
+                thumb_files: HashMap::new(),
+                snapshots: HashMap::new(),
                 extra_tags,
                 next_folder: 7,
             }),
@@ -782,3 +796,4 @@ impl DemoBackend {
 }
 
 mod backend;
+pub(crate) mod showcase;

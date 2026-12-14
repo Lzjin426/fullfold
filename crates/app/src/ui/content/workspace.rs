@@ -2,24 +2,27 @@
 
 use super::*;
 
-/// 底部浮岛按钮的向上悬停说明（浮岛自身 `occlude`，气泡锚在按钮上方）。
-fn dock_hover_tip(p: &crate::palette::Palette, label: &str) -> Div {
-    div()
-        .absolute()
-        .bottom(px(32.))
-        .left(px(-6.))
-        .occlude()
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .bg(p.raised)
-        .border_1()
-        .border_color(p.border)
-        .shadow(pill_shadow(p.is_dark))
-        .whitespace_nowrap()
-        .text_size(px(11.))
-        .text_color(p.text_secondary)
-        .child(label.to_string())
+/// 底部浮岛按钮的向上悬停说明（浮岛自身 `occlude`，气泡锚在按钮上方并
+/// 提升到 deferred 根绘制层，不被中栏 `overflow_hidden` 或相邻层遮挡）。
+fn dock_hover_tip(p: &crate::palette::Palette, label: &str) -> Deferred {
+    hover_tip_layer(
+        div()
+            .absolute()
+            .bottom(px(32.))
+            .left(px(-6.))
+            .occlude()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(pill_shadow(p.is_dark))
+            .whitespace_nowrap()
+            .text_size(px(11.))
+            .text_color(p.text_secondary)
+            .child(label.to_string()),
+    )
 }
 
 impl AppView {

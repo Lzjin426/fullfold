@@ -17,6 +17,8 @@ pub(crate) struct QuietState {
     pub(crate) flat: Rc<Vec<fullfold_core::quiet_gallery::QuietImage>>,
     /// 仓库选择器弹窗（+ 菜单 → 导入 Quiet 仓库…）。
     pub(crate) repo_picker: Option<ui::quiet_repo_picker::QuietRepoPicker>,
+    /// Obsidian 库选择器弹窗（+ 菜单 → Obsidian 仓库）。
+    pub(crate) obsidian_picker: Option<ui::obsidian_picker::ObsidianPicker>,
     /// 最近一次扫描耗时与缓存命中（性能取证用）。
     pub(crate) scan_ms: u64,
     pub(crate) cache_used: bool,
@@ -61,6 +63,7 @@ impl QuietState {
         self.pending = false;
         self.loaded_repo = None;
         self.flat = Rc::new(Vec::new());
+        self.obsidian_picker = None;
         self.owners.clear();
         self.repo_counts.clear();
         self.cancel_auto = false;

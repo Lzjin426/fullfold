@@ -14,6 +14,7 @@ impl AppView {
         let exporting = q.exporting;
         let include_hl = q.include_highlights;
         let open_after = q.open_after;
+        let target = q.target;
 
         let mut section = v_flex().flex_shrink_0();
         section = section.child(
@@ -59,11 +60,17 @@ impl AppView {
                                 .text_ellipsis()
                                 .text_size(px(11.))
                                 .text_color(p.text_tertiary)
-                                .child(if QUIET_TWO_WAY_SYNC_ENABLED {
-                                    "嵌入正文对应段落，未匹配项汇总在文首；导出后仍保持关联同步"
-                                } else {
+                                .child(match (target, QUIET_TWO_WAY_SYNC_ENABLED) {
+                                    (ExportTarget::Obsidian, _) => {
+                                        "在文首汇总四色高亮引用与批注（Obsidian callout）"
+                                    }
+                                    (ExportTarget::Quiet, true) => {
+                                        "嵌入正文对应段落，未匹配项汇总在文首；导出后仍保持关联同步"
+                                    }
                                     // 单向导出：导出后不再保持任何同步关系。
-                                    "嵌入正文对应段落，未匹配项汇总在文首"
+                                    (ExportTarget::Quiet, false) => {
+                                        "嵌入正文对应段落，未匹配项汇总在文首"
+                                    }
                                 }),
                         ),
                 )
@@ -89,10 +96,11 @@ impl AppView {
         }
 
         let open_h = self.hover_value("qd:opt-open");
-        let open_sub = if batch {
-            "批量导出时自动打开最后成功的一篇"
-        } else {
-            "导入完成后自动打开"
+        let open_sub = match (batch, target) {
+            (true, ExportTarget::Quiet) => "批量导出时自动打开最后成功的一篇".to_string(),
+            (false, ExportTarget::Quiet) => "导入完成后自动打开".to_string(),
+            (true, ExportTarget::Obsidian) => "批量导出时自动打开最后成功的一篇".to_string(),
+            (false, ExportTarget::Obsidian) => "写入后自动打开该笔记".to_string(),
         };
         let row = h_flex()
             .id("qd:opt-open")
@@ -116,7 +124,10 @@ impl AppView {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child("导出后在 Quiet 中打开"),
+                            .child(match target {
+                                ExportTarget::Quiet => "导出后在 Quiet 中打开",
+                                ExportTarget::Obsidian => "导出后在 Obsidian 中打开",
+                            }),
                     )
                     .child(
                         div()

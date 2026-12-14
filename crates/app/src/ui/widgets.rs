@@ -441,65 +441,7 @@ pub(crate) fn pill_group(p: &Palette) -> Div {
         .occlude()
 }
 
-/// 纯图标按钮的向下悬停提示气泡（图标按钮自身必须 `relative`）。
-/// 只做「是什么 + 快捷键」，不承载动作；`shortcut` 为平台化组合键文案。
-///
-/// 气泡从按钮内部向下伸出顶栏带（顶栏 52px 高，气泡从 44px 起），会落进顶栏下方
-/// 横幅区域，因此调用方必须保证顶栏晚于横幅绘制（中栏见 `content_layer_order`）。
-pub(crate) fn icon_hover_tip(p: &Palette, label: &str, shortcut: Option<&str>) -> Div {
-    icon_hover_tip_aligned(p, label, shortcut, false)
-}
-
-pub(crate) fn icon_hover_tip_right(p: &Palette, label: &str, shortcut: Option<&str>) -> Div {
-    icon_hover_tip_aligned(p, label, shortcut, true)
-}
-
-fn icon_hover_tip_aligned(p: &Palette, label: &str, shortcut: Option<&str>, right: bool) -> Div {
-    let mut tip = div()
-        .absolute()
-        .top(px(32.))
-        .when(right, |d| d.right(px(0.)))
-        .when(!right, |d| d.left(px(-4.)))
-        .occlude()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .bg(p.raised)
-        .border_1()
-        .border_color(p.border)
-        .shadow(popup_shadow(p.is_dark))
-        .whitespace_nowrap()
-        .text_size(px(11.))
-        .text_color(p.text_secondary)
-        .child(label.to_string());
-    if let Some(shortcut) = shortcut.filter(|s| !s.is_empty()) {
-        tip = tip.child(
-            div()
-                .text_size(px(10.5))
-                .text_color(p.text_tertiary)
-                .child(shortcut.to_string()),
-        );
-    }
-    tip
-}
-
-/// 悬停中的图标按钮补一个提示气泡；未悬停原样返回。
-pub(crate) fn with_icon_tip(
-    btn: Stateful<Div>,
-    p: &Palette,
-    hover: f32,
-    label: &str,
-    shortcut: Option<&str>,
-) -> Stateful<Div> {
-    if hover <= 0.001 {
-        btn
-    } else {
-        btn.child(icon_hover_tip(p, label, shortcut))
-    }
-}
+pub(crate) use super::tooltip::*;
 
 /// 文字按钮的语义变体；主/次/危险与主界面对话框一致，全库不再出现第二种「主要动作」颜色。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -514,6 +456,8 @@ pub(crate) enum TextButtonKind {
     DangerSoft,
     /// 强调浅底 + `accent` 字（Toast 撤销、通知卡动作）。
     AccentSoft,
+    /// 无底无边的轻量文字按钮，悬停才浮出一层淡底（设置页「重新生成 / 本地导入」等）。
+    Ghost,
 }
 
 /// 返回文字按钮的（底色、前景色、描边色）；悬停由调用方的 HoverIntent 淡入值驱动。
@@ -543,6 +487,11 @@ pub(crate) fn text_button_style(
             None,
         ),
         TextButtonKind::AccentSoft => (mix(p.accent_soft, p.hover, h * 0.3), p.accent, None),
+        TextButtonKind::Ghost => (
+            alpha_mul(p.hover, h),
+            mix(p.text_secondary, p.text, h),
+            None,
+        ),
     }
 }
 
@@ -571,7 +520,9 @@ pub(crate) fn text_button(
             TextButtonKind::Primary | TextButtonKind::Danger | TextButtonKind::AccentSoft => {
                 FontWeight::MEDIUM
             }
-            TextButtonKind::Secondary | TextButtonKind::DangerSoft => FontWeight::NORMAL,
+            TextButtonKind::Secondary
+            | TextButtonKind::DangerSoft
+            | TextButtonKind::Ghost => FontWeight::NORMAL,
         })
         .text_color(fg);
     if let Some(border) = border {

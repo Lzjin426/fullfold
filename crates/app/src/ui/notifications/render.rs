@@ -408,7 +408,7 @@ impl AppView {
                                         this.open_settings(SettingsTab::Advanced, cx);
                                     }
                                     Some(NoticeAction::OpenUpdates) => {
-                                        this.open_settings(SettingsTab::General, cx);
+                                        this.open_settings(SettingsTab::About, cx);
                                     }
                                     Some(NoticeAction::OpenLogFolder) => {
                                         this.open_log_folder(cx);

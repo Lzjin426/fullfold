@@ -28,7 +28,8 @@ impl UpdateState {
             whats_new_open: false,
             whats_new_scroll: ScrollHandle::new(),
             whats_new_measured: false,
-            version_history_open: None,
+            // 默认展开最新一版亮点，其余版本点开查看。
+            version_history_open: crate::whats_new::RELEASES.first().map(|r| r.version),
         }
     }
 

@@ -2,6 +2,28 @@
 
 use crate::*;
 
+/// 外部仓库选择器的按键路由：弹窗打开时除 Esc 外一律吞掉，绝不穿透到主图库快捷键。
+///
+/// 返回 `true` 表示按键已被模态消费；`obsidian_open` / `repo_open` 会在 Esc 时置回
+/// `false`，调用方据此执行真实关闭。这样可以直接对状态做单元测试。
+pub(crate) fn apply_quiet_picker_key(
+    repo_open: &mut bool,
+    obsidian_open: &mut bool,
+    key: &str,
+) -> bool {
+    let open = if *obsidian_open {
+        obsidian_open
+    } else if *repo_open {
+        repo_open
+    } else {
+        return false;
+    };
+    if key == "escape" {
+        *open = false;
+    }
+    true
+}
+
 impl AppView {
     // ---------- 键盘快捷键 ----------
 
@@ -71,12 +93,20 @@ impl AppView {
             self.handle_quiet_dialog_key(key, cmd, window, cx);
             return;
         }
-        // 0.11 Quiet 仓库选择器：Esc 关闭，其余按键吞掉，不落到主界面快捷键。
-        if self.quiet.repo_picker.is_some() {
-            if key == "escape" {
-                self.close_quiet_repo_picker();
-                cx.notify();
+        // 0.11 外部仓库选择器（Quiet / Obsidian）：Esc 关闭，其余按键吞掉，
+        // 绝不让 Delete / Backspace / Space / Enter 穿透触发背后主图库操作。
+        let had_repo_picker = self.quiet.repo_picker.is_some();
+        let had_obsidian_picker = self.quiet.obsidian_picker.is_some();
+        let mut repo_picker_open = had_repo_picker;
+        let mut obsidian_picker_open = had_obsidian_picker;
+        if apply_quiet_picker_key(&mut repo_picker_open, &mut obsidian_picker_open, key) {
+            if had_obsidian_picker && !obsidian_picker_open {
+                self.close_obsidian_picker();
             }
+            if had_repo_picker && !repo_picker_open {
+                self.close_quiet_repo_picker();
+            }
+            cx.notify();
             return;
         }
         // 0.12 Quiet 版本历史弹窗：Esc 先退出只读查看，再关弹窗。
@@ -762,3 +792,7 @@ impl AppView {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/ui_external_vaults_keyboard_tests.rs"]
+mod external_vaults_keyboard_tests;

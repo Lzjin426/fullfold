@@ -24,6 +24,13 @@ impl AppView {
                     cx.notify();
                 }
             }
+            Msg::ObsidianVaults(vaults) => {
+                self.handle_obsidian_vaults(vaults.clone());
+                if self.quiet_integration.quiet_dialog.is_some() {
+                    self.handle_export_obsidian_vaults(vaults);
+                }
+                cx.notify();
+            }
             Msg::QuietGalleryScanned { repo_id, result } => {
                 self.apply_quiet_gallery_scan(repo_id, result, window, cx);
             }
@@ -771,6 +778,7 @@ impl AppView {
                 self.request_query(false);
                 self.refresh_stats();
                 // 扫描会重建索引并清空正文副表：同会话内立即补一次后台回填。
+                #[cfg(not(target_family = "wasm"))]
                 if !self.fake_backend {
                     self.bg.send(Job::BodyBackfill);
                 }

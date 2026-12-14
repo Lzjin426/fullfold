@@ -33,6 +33,32 @@ impl AppView {
         settings::save(&self.settings);
     }
 
+    /// 顶栏小图钉：切换系统级窗口置顶。原生调用成功后才改偏好并落盘，
+    /// 避免界面点亮而窗口层级没变的「假置顶」。
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn toggle_always_on_top(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::platform::always_on_top;
+        let next = always_on_top::next_state(self.settings.always_on_top);
+        if !always_on_top::apply(window, next) {
+            self.show_notice("当前系统不支持窗口置顶".to_string());
+            cx.notify();
+            return;
+        }
+        self.settings.always_on_top = next;
+        if !self.is_fake {
+            settings::save(&self.settings);
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
     /// 立即把窗口矩形写进设置并落盘（防抖到期或关闭窗口时用）。
     pub(crate) fn persist_window_bounds(&mut self, bounds: window_state::SavedBounds) {
         if self.is_fake || !bounds.is_valid() {

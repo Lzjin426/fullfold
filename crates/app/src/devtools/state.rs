@@ -31,6 +31,7 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
                 "name": repo.name,
                 "path": repo.path,
                 "available": repo.available,
+                "kind": repo.kind.as_str(),
                 "count": app.quiet.repo_counts.get(&repo.id),
             })
         })
@@ -91,6 +92,10 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
         obj.insert(
             "picker_open".into(),
             serde_json::json!(app.quiet.repo_picker.is_some()),
+        );
+        obj.insert(
+            "obsidian_picker_open".into(),
+            serde_json::json!(app.quiet.obsidian_picker.is_some()),
         );
         obj.insert(
             "preview".into(),
@@ -207,6 +212,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "version": crate::version::display(),
         "space": app.space.as_str(),
         "theme": app.theme_pref.as_str(),
+        "always_on_top": app.settings.always_on_top,
         "settings_tab": app.window_controls.settings_tab.map(settings_tab_name),
         "dev_samples": app.dev_samples_state,
         "reader_line_height": app.settings.reader_line_height,
@@ -385,6 +391,63 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .quiet_integration.quiet_dialog
             .as_ref()
             .and_then(|q| q.error.clone()),
+        "export_open": app.quiet_integration.quiet_dialog.is_some(),
+        "export_target": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.target.as_str()),
+        "obsidian_vault": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.selected_vault_root.clone()),
+        "obsidian_vaults": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| {
+                q.obsidian
+                    .vaults
+                    .iter()
+                    .map(|v| {
+                        serde_json::json!({
+                            "name": v.name,
+                            "root": v.root.display().to_string(),
+                            "attachment": v.attachment_folder,
+                            "attachment_rel": v.attachment_rel(),
+                            "missing": v.attachment_missing,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+        "obsidian_folder": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.selected_folder.clone()),
+        "obsidian_folders": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.folders.clone())
+            .unwrap_or_default(),
+        "obsidian_folder_picker": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.folder_picker_open),
+        "obsidian_new_folder_open": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.obsidian.new_folder_input.is_some()),
+        "obsidian_error": app
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .and_then(|q| q.obsidian.error.clone()),
         "counts": {
             "all": counts.all,
             "inbox": counts.inbox,
@@ -405,6 +468,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "sidebar_tag_first": rect_json(&rects.sidebar_tag_first),
             "chip_clear_all": rect_json(&rects.chip_clear_all),
             "toolbar_search": rect_json(&rects.toolbar_search),
+            "toolbar_pin": rect_json(&rects.toolbar_pin),
             "sidebar_title": rect_json(&rects.sidebar_title),
             "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),
             "reader_header": rect_json(&rects.reader_header),

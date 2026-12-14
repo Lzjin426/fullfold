@@ -27,7 +27,7 @@ impl AppView {
             QuietGalleryPhase::Hidden => quiet_center_state(
                 IconName::FolderSearch,
                 "还没有挂载外部仓库",
-                "点侧栏「外部仓库」右侧的 +，选一个本机 Quiet 库作为只读图库来源。",
+                "点侧栏「外部仓库」右侧的 +，选择 Quiet 仓库、Obsidian 仓库或本机文件夹。",
                 &p,
             ),
             QuietGalleryPhase::Loading => self.render_quiet_loading(cx),
@@ -40,12 +40,21 @@ impl AppView {
             ),
             QuietGalleryPhase::Ready(gallery) => {
                 if self.quiet.flat.is_empty() {
-                    quiet_center_state(
-                        IconName::Images,
-                        "这个外部仓库里还没有图片",
-                        "在 Quiet 文档里插入图片后，点右上角刷新。",
-                        &p,
-                    )
+                    let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
+                        Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
+                            "这个外部仓库里还没有图片",
+                            "在 Quiet 文档里插入图片后，点右上角刷新。",
+                        ),
+                        Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => (
+                            "这个 Obsidian 库里还没有图片",
+                            "素材/附件目录或库内暂未发现图片；换一个库或点右上角刷新。",
+                        ),
+                        _ => (
+                            "这个文件夹里还没有图片",
+                            "换一个含图片的目录，或点右上角刷新重新扫描。",
+                        ),
+                    };
+                    quiet_center_state(IconName::Images, hint, detail, &p)
                 } else {
                     let _ = gallery;
                     self.render_quiet_grid(cx)
@@ -96,7 +105,15 @@ impl AppView {
                 )
             }
             Some(_) => "正在整理结果…".to_string(),
-            None => "只读取 Quiet 库里的文档与图片，不会写入 Quiet 库。".to_string(),
+            None => match self.active_quiet_repo().map(|repo| repo.kind) {
+                Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => {
+                    "只读取 Quiet 库里的文档与图片，不会写入 Quiet 库。".to_string()
+                }
+                Some(fullfold_core::config::settings::ExternalRepoKind::Obsidian) => {
+                    "只读取库内图片（优先默认素材/附件目录），不会写入或修改库文件。".to_string()
+                }
+                _ => "只读取目录里的图片，不会写入、修改或删除原文件。".to_string(),
+            },
         };
         let cancel_hover = self.hover_value("qg:cancel-scan");
         let cancel = text_button(&p, "qg:cancel-scan", TextButtonKind::Secondary, cancel_hover)

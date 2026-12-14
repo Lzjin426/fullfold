@@ -502,6 +502,10 @@ impl LocalServer {
             while !stop_thread.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // macOS/BSD 上 accept() 出来的连接会继承 listener 的 O_NONBLOCK，
+                        // 必须显式切回阻塞态，否则紧接着的 read() 在高并发下立刻 WouldBlock，
+                        // 请求行被当成空串回退为 "/" 并返回 404。
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
                         let mut buf = [0u8; 8192];
                         let mut used = 0usize;
@@ -514,6 +518,13 @@ impl LocalServer {
                                         break;
                                     }
                                 }
+                                Err(ref error)
+                                    if error.kind() == std::io::ErrorKind::Interrupted =>
+                                {
+                                    continue;
+                                }
+                                // 读超时（WouldBlock）或连接异常：按不完整请求收尾，
+                                // 继续回到 accept 循环，绝不让服务线程退出。
                                 Err(_) => break,
                             }
                         }
@@ -539,6 +550,7 @@ impl LocalServer {
                     Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(20));
                     }
+                    Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
@@ -1134,6 +1146,39 @@ mod tests {
         .expect("server");
         let page = fetch_page(&server.url("/p/x")).expect("page");
         assert!(page.contains("<html>ok</html>"));
+        assert!(fetch_page(&server.url("/p/missing")).is_none());
+    }
+
+    #[test]
+    fn local_server_serves_repeated_concurrent_requests_without_404() {
+        // 回归：macOS/BSD 上 accept() 继承 O_NONBLOCK 时，并发请求会有部分 read()
+        // 立刻 WouldBlock 导致 path 落回 "/" 误报 404。连发多轮并发请求必须全部 200。
+        let server = LocalServer::start(vec![PageRoute {
+            path: "/p/x".to_string(),
+            body: b"<html>ok</html>".to_vec(),
+            content_type: "text/html; charset=utf-8",
+        }])
+        .expect("server");
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let base = server.base.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        let url = format!("{base}/p/x");
+                        let page = fetch_page(&url).expect("concurrent page");
+                        assert!(page.contains("<html>ok</html>"));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("request thread");
+        }
+        // 串行连发同样稳定 200。
+        for _ in 0..8 {
+            let page = fetch_page(&server.url("/p/x")).expect("sequential page");
+            assert!(page.contains("<html>ok</html>"));
+        }
         assert!(fetch_page(&server.url("/p/missing")).is_none());
     }
 
