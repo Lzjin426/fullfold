@@ -374,7 +374,7 @@ impl AppView {
             section = section.child(
                 v_flex()
                     .w_full()
-                    .h(px(FOLDER_LIST_H))
+                    .h(px(120.))
                     .rounded(px(RADIUS_CARD))
                     .bg(p.canvas)
                     .border_1()
@@ -609,7 +609,7 @@ impl AppView {
             let loading = v_flex()
                 .relative()
                 .w_full()
-                .h(px(FOLDER_LIST_H))
+                .h(px(120.))
                 .rounded(px(RADIUS_CARD))
                 .bg(p.canvas)
                 .border_1()
@@ -634,7 +634,7 @@ impl AppView {
             let empty = v_flex()
                 .relative()
                 .w_full()
-                .h(px(FOLDER_LIST_H))
+                .h(px(120.))
                 .rounded(px(RADIUS_CARD))
                 .bg(p.canvas)
                 .border_1()
@@ -752,9 +752,10 @@ impl AppView {
                 );
             }
 
+            let list_h = (row_count as f32 * FOLDER_ROW_H + 12.0).clamp(64.0, FOLDER_LIST_H);
             let list_box = div()
                 .relative()
-                .h(px(FOLDER_LIST_H))
+                .h(px(list_h))
                 .w_full()
                 .rounded(px(RADIUS_CARD))
                 .bg(p.canvas)

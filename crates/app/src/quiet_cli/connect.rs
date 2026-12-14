@@ -32,6 +32,17 @@ fn saved_quiet_bin() -> Option<PathBuf> {
 /// 探测本机 `quiet` CLI 路径；先看用户手动选择，再查 PATH 与常见安装位置。
 #[cfg(not(target_family = "wasm"))]
 pub fn find_quiet_bin() -> Option<PathBuf> {
+    if let Some(override_val) = std::env::var_os("FULLFOLD_QUIET_CLI") {
+        let text = override_val.to_string_lossy().trim().to_string();
+        let lower = text.to_ascii_lowercase();
+        if matches!(lower.as_str(), "off" | "0" | "false" | "none" | "disabled") {
+            return None;
+        }
+        if !text.is_empty() {
+            let path = PathBuf::from(&text);
+            return path.is_file().then_some(path);
+        }
+    }
     if let Some(saved) = saved_quiet_bin() {
         return Some(saved);
     }

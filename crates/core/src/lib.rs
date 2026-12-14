@@ -41,6 +41,8 @@ mod meta;
 #[cfg(not(target_family = "wasm"))]
 mod model;
 #[cfg(not(target_family = "wasm"))]
+pub mod obsidian_export;
+#[cfg(not(target_family = "wasm"))]
 mod palette;
 #[cfg(not(target_family = "wasm"))]
 mod quiet_md;

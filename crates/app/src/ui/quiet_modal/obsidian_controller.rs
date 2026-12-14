@@ -1,0 +1,381 @@
+//! 统一导出弹窗的 Obsidian 控制器。
+
+use super::*;
+use fullfold_core::external_source::{vault_from_root, ObsidianVault};
+
+impl AppView {
+    // ---------- 控制器 ----------
+
+    pub(crate) fn select_export_obsidian_vault(
+        &mut self,
+        root: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        if q.exporting {
+            return;
+        }
+        q.obsidian.vault_menu_open = false;
+        q.obsidian.folder_picker_open = false;
+        q.obsidian.error = None;
+        if q.obsidian.selected_vault_root == root {
+            return;
+        }
+        q.obsidian.selected_vault_root = root.clone();
+        q.obsidian.selected_folder.clear();
+        q.obsidian.new_folder_input = None;
+        q.obsidian.creating_folder = false;
+        q.obsidian.folders.clear();
+        q.obsidian.loading_folders = true;
+        self.settings.obsidian_vault = Some(root.clone());
+        self.settings.obsidian_folder = None;
+        self.save_preferences();
+        self.bg.send(Job::ObsidianLoadFolders {
+            vault_root: PathBuf::from(root),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn pick_obsidian_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        if q.exporting {
+            return;
+        }
+        q.obsidian.selected_folder = folder;
+        q.obsidian.folder_picker_open = false;
+        q.obsidian.new_folder_input = None;
+        q.obsidian.vault_menu_open = false;
+        q.obsidian.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn reload_obsidian_vaults(&mut self, cx: &mut Context<Self>) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        q.obsidian.loading_vaults = true;
+        q.obsidian.error = None;
+        q.obsidian.vaults.clear();
+        q.obsidian.vault_menu_open = false;
+        self.bg.send(Job::ObsidianLoadVaults);
+        cx.notify();
+    }
+
+    pub(crate) fn pick_obsidian_vault_for_export(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(path) = crate::pick::folder("选择 Obsidian 库文件夹").await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, _window, cx| {
+                let vault = vault_from_root(path);
+                let root = vault.root.to_string_lossy().into_owned();
+                if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                    if q.exporting {
+                        return;
+                    }
+                    if !q
+                        .obsidian
+                        .vaults
+                        .iter()
+                        .any(|v| v.root == vault.root)
+                    {
+                        q.obsidian.vaults.push(vault);
+                    }
+                    q.obsidian.loading_vaults = false;
+                    q.obsidian.selected_vault_root = root.clone();
+                    q.obsidian.selected_folder.clear();
+                    q.obsidian.folder_picker_open = false;
+                    q.obsidian.vault_menu_open = false;
+                    q.obsidian.error = None;
+                    q.obsidian.loading_folders = true;
+                    q.obsidian.folders.clear();
+                    this.settings.obsidian_vault = Some(root.clone());
+                    this.settings.obsidian_folder = None;
+                    this.save_preferences();
+                    this.bg.send(Job::ObsidianLoadFolders {
+                        vault_root: PathBuf::from(root),
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn handle_export_obsidian_vaults(
+        &mut self,
+        vaults: Vec<ObsidianVault>,
+    ) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        q.obsidian.loading_vaults = false;
+        q.obsidian.vaults = vaults;
+        if q.obsidian.selected_vault_root.is_empty()
+            && !self.settings.obsidian_vault.as_deref().unwrap_or("").is_empty()
+        {
+            q.obsidian.selected_vault_root = self.settings.obsidian_vault.clone().unwrap_or_default();
+        }
+        let chosen = q
+            .obsidian
+            .selected_vault()
+            .map(|v| v.root.clone())
+            .or_else(|| q.obsidian.vaults.first().map(|v| v.root.clone()));
+        let root = match chosen {
+            Some(root) => root,
+            None => {
+                q.obsidian.selected_vault_root.clear();
+                q.obsidian.folders.clear();
+                q.obsidian.selected_folder.clear();
+                return;
+            }
+        };
+        let root_text = root.to_string_lossy().into_owned();
+        let changed = q.obsidian.selected_vault_root != root_text;
+        q.obsidian.selected_vault_root = root_text.clone();
+        if changed {
+            q.obsidian.selected_folder.clear();
+        }
+        if let Some(pref) = self.settings.obsidian_folder.clone() {
+            if q.obsidian.selected_folder.is_empty() {
+                q.obsidian.selected_folder = pref;
+            }
+        }
+        q.obsidian.loading_folders = true;
+        q.obsidian.error = None;
+        self.bg.send(Job::ObsidianLoadFolders { vault_root: root });
+    }
+
+    pub(crate) fn handle_obsidian_folders(
+        &mut self,
+        vault_root: PathBuf,
+        result: std::result::Result<Vec<String>, String>,
+    ) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        if q.obsidian.selected_vault_root != vault_root.to_string_lossy() {
+            return;
+        }
+        q.obsidian.loading_folders = false;
+        match result {
+            Ok(folders) => {
+                let valid = q.obsidian.selected_folder.is_empty()
+                    || folders.iter().any(|f| f == &q.obsidian.selected_folder);
+                if !valid {
+                    q.obsidian.selected_folder.clear();
+                }
+                q.obsidian.folders = folders;
+            }
+            Err(e) => q.obsidian.error = Some(e),
+        }
+    }
+
+    pub(crate) fn start_obsidian_new_folder_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(q) = self.quiet_integration.quiet_dialog.as_ref() else {
+            return;
+        };
+        if q.exporting || q.obsidian.creating_folder {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("新子文件夹名，Enter 创建"));
+        let fh = input.read(cx).focus_handle(cx);
+        fh.focus(window, cx);
+        let sub = cx.subscribe_in(&input, window, |this, ent, ev: &InputEvent, _, cx| {
+            if !matches!(ev, InputEvent::PressEnter { .. }) {
+                return;
+            }
+            let name = ent.read(cx).value().trim().to_string();
+            if name.is_empty() {
+                return;
+            }
+            if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                q.obsidian.pending_new_folder_name = Some(name);
+            }
+            this.submit_obsidian_new_folder(cx);
+        });
+        if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+            q.obsidian.new_folder_input = Some((input, sub));
+            q.obsidian.creating_folder = false;
+            q.obsidian.folder_picker_open = true;
+            q.obsidian.vault_menu_open = false;
+            q.obsidian.error = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_obsidian_new_folder(&mut self) {
+        if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+            q.obsidian.new_folder_input = None;
+            q.obsidian.creating_folder = false;
+            q.obsidian.pending_new_folder_name = None;
+        }
+    }
+
+    pub(crate) fn submit_obsidian_new_folder(&mut self, cx: &mut Context<Self>) {
+        let name = self.quiet_integration.quiet_dialog.as_mut().and_then(|q| {
+            if let Some(name) = q.obsidian.pending_new_folder_name.take() {
+                return Some(name);
+            }
+            let (input, _) = q.obsidian.new_folder_input.as_ref()?;
+            let text = input.read(cx).value().trim().to_string();
+            (!text.is_empty()).then_some(text)
+        });
+        let Some(name) = name else {
+            return;
+        };
+        let job = self.quiet_integration.quiet_dialog.as_mut().and_then(|q| {
+            if q.exporting || q.obsidian.creating_folder {
+                return None;
+            }
+            let root = q.obsidian.selected_vault_root.clone();
+            if root.is_empty() {
+                return None;
+            }
+            q.obsidian.creating_folder = true;
+            q.obsidian.error = None;
+            Some(Job::ObsidianCreateFolder {
+                vault_root: PathBuf::from(root),
+                parent: q.obsidian.selected_folder.clone(),
+                name,
+            })
+        });
+        if let Some(job) = job {
+            self.bg.send(job);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn handle_obsidian_folder_created(
+        &mut self,
+        vault_root: PathBuf,
+        result: std::result::Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+            return;
+        };
+        if q.obsidian.selected_vault_root != vault_root.to_string_lossy() {
+            return;
+        }
+        q.obsidian.creating_folder = false;
+        match result {
+            Ok(created) => {
+                q.obsidian.new_folder_input = None;
+                q.obsidian.pending_new_folder_name = None;
+                q.obsidian.error = None;
+                q.obsidian.selected_folder = created;
+                q.obsidian.search_text.clear();
+                let input = q.obsidian.search_input.clone();
+                input.update(cx, |st, cx| st.set_value("", window, cx));
+                q.obsidian.loading_folders = true;
+                self.bg.send(Job::ObsidianLoadFolders { vault_root });
+            }
+            Err(e) => q.obsidian.error = Some(e),
+        }
+    }
+
+    pub(crate) fn submit_obsidian_export(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_highlight_note(cx);
+        let kinds = self.quiet_selection_kinds();
+        let all_images = selection_all_images(&kinds);
+        let title_val = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|qd| qd.title_input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let job = self.quiet_integration.quiet_dialog.as_mut().and_then(|qd| {
+            if qd.linked.is_some()
+                || qd.exporting
+                || qd.obsidian.creating_folder
+                || qd.obsidian.new_folder_input.is_some()
+                || qd.obsidian.loading_vaults
+                || qd.obsidian.loading_folders
+            {
+                return None;
+            }
+            let root = qd.obsidian.selected_vault_root.clone();
+            if root.is_empty() {
+                qd.obsidian.error = Some("请先选择 Obsidian 目标仓库".to_string());
+                return None;
+            }
+            let single = qd.ids.len() == 1;
+            let title_override = if single {
+                Some(sanitize_export_title(title_val.trim()))
+            } else {
+                None
+            };
+            qd.exporting = true;
+            qd.error = None;
+            qd.obsidian.error = None;
+            qd.export_done = 0;
+            qd.export_total = qd.ids.len();
+            qd.export_current.clear();
+            Some(Job::ObsidianExport {
+                ids: qd.ids.clone(),
+                vault_root: PathBuf::from(root),
+                note_folder: qd.obsidian.selected_folder.clone(),
+                include_highlights: qd.include_highlights && !all_images,
+                open_after: qd.open_after,
+                title_override,
+            })
+        });
+        if let Some(job) = job {
+            self.bg.send(job);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn handle_obsidian_export_done(
+        &mut self,
+        result: std::result::Result<String, String>,
+    ) {
+        if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+            q.export_done = 0;
+            q.export_total = 0;
+            q.export_current.clear();
+        }
+        match result {
+            Ok(msg) => {
+                if let Some(q) = &self.quiet_integration.quiet_dialog {
+                    self.settings.obsidian_vault = Some(q.obsidian.selected_vault_root.clone());
+                    self.settings.obsidian_folder = Some(q.obsidian.selected_folder.clone());
+                    self.settings.export_target = Some(ExportTarget::Obsidian.as_str().to_string());
+                    self.settings.quiet_include_highlights = q.include_highlights;
+                    self.save_preferences();
+                }
+                self.quiet_integration.quiet_dialog = None;
+                self.show_notice(msg);
+            }
+            Err(e) => {
+                if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+                    q.exporting = false;
+                    q.obsidian.error = Some(e.clone());
+                    q.error = Some(e);
+                } else {
+                    self.notify_important(
+                        "obsidian-export",
+                        "导出到 Obsidian 失败",
+                        e,
+                        true,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+}

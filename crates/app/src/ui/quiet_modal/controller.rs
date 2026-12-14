@@ -9,6 +9,26 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_export_dialog(ids, ExportTarget::Quiet, window, cx);
+    }
+
+    /// 直达 Obsidian 目标预设的同一套导出弹窗。
+    pub fn open_obsidian_export_dialog(
+        &mut self,
+        ids: Vec<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_export_dialog(ids, ExportTarget::Obsidian, window, cx);
+    }
+
+    pub fn open_export_dialog(
+        &mut self,
+        ids: Vec<ItemId>,
+        target: ExportTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if ids.is_empty() {
             return;
         }
@@ -37,7 +57,10 @@ impl AppView {
             st
         });
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("筛选 Quiet 文件夹（支持关键词）…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索库内文件夹（支持关键词）…"));
+        let obsidian_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索库内子文件夹（支持关键词）…")
+        });
         let title_sub = cx.subscribe_in(&title_input, window, |this, _ent, ev: &InputEvent, _, cx| {
             let focused = match ev {
                 InputEvent::Focus => true,
@@ -66,17 +89,44 @@ impl AppView {
             }
             cx.notify();
         });
+        let obsidian_sub = cx.subscribe_in(
+            &obsidian_search_input,
+            window,
+            |this, ent, ev: &InputEvent, _, cx| {
+                let Some(q) = &mut this.quiet_integration.quiet_dialog else {
+                    return;
+                };
+                match ev {
+                    InputEvent::Change => {
+                        if !q.exporting {
+                            q.obsidian.search_text = ent.read(cx).value().to_string();
+                        }
+                    }
+                    InputEvent::Focus => q.obsidian.search_focused = true,
+                    InputEvent::Blur => q.obsidian.search_focused = false,
+                    _ => return,
+                }
+                cx.notify();
+            },
+        );
+
+        let mut obsidian = ObsidianExportState::new(obsidian_search_input);
+        obsidian.selected_vault_root = self.settings.obsidian_vault.clone().unwrap_or_default();
+        obsidian.selected_folder = self.settings.obsidian_folder.clone().unwrap_or_default();
+        obsidian.loading_vaults = target == ExportTarget::Obsidian;
 
         self.quiet_integration.quiet_dialog = Some(QuietExportDialog {
             ids: ids.clone(),
+            target,
+            obsidian,
             title_input,
             search_input,
             search_text: String::new(),
             title_focused: false,
             search_focused: false,
-            _subs: vec![title_sub, search_sub],
+            _subs: vec![title_sub, search_sub, obsidian_sub],
             cli_bin: crate::quiet_cli::find_quiet_bin(),
-            loading_libs: true,
+            loading_libs: target == ExportTarget::Quiet,
             loading_folders: false,
             exporting: false,
             creating_folder: false,
@@ -106,7 +156,7 @@ impl AppView {
         });
         // 单篇「已关联」文章：直接进状态卡，不需要库列表；失联状态显示「重新关联」。
         // 双向同步关闭时不走状态卡：历史关联指针不拦截单向导出，后续按新建文档导出。
-        if ids.len() == 1 && QUIET_TWO_WAY_SYNC_ENABLED {
+        if target == ExportTarget::Quiet && ids.len() == 1 && QUIET_TWO_WAY_SYNC_ENABLED {
             let item = self
                 .clip_reader
                 .as_ref()
@@ -126,8 +176,83 @@ impl AppView {
                 }
             }
         }
-        self.bg.send(Job::QuietLoadLibraries);
+        match target {
+            ExportTarget::Quiet => self.bg.send(Job::QuietLoadLibraries),
+            ExportTarget::Obsidian => self.bg.send(Job::ObsidianLoadVaults),
+        }
         cx.notify();
+    }
+
+    /// 顶部极轻目标切换：Quiet ↔ Obsidian 共享同一个弹窗与导出内容。
+    pub fn switch_export_target(&mut self, target: ExportTarget, cx: &mut Context<Self>) {
+        let mut send_quiet = false;
+        let mut send_vaults = false;
+        let mut folders_root: Option<PathBuf> = None;
+        {
+            let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+                return;
+            };
+            if q.exporting || q.target == target {
+                return;
+            }
+            q.target = target;
+            q.obsidian.folder_picker_open = false;
+            q.obsidian.vault_menu_open = false;
+            q.obsidian.new_folder_input = None;
+            q.obsidian.creating_folder = false;
+            q.lib_menu_open = false;
+            q.new_folder_input = None;
+            q.error = None;
+            match target {
+                ExportTarget::Quiet => {
+                    if q.cli_bin.is_none() {
+                        q.cli_bin = crate::quiet_cli::find_quiet_bin();
+                    }
+                    if q.libraries.is_empty() && !q.loading_libs {
+                        q.loading_libs = true;
+                        send_quiet = true;
+                    }
+                }
+                ExportTarget::Obsidian => {
+                    if q.obsidian.vaults.is_empty() && !q.obsidian.loading_vaults {
+                        q.obsidian.loading_vaults = true;
+                        send_vaults = true;
+                    } else if !q.obsidian.selected_vault_root.is_empty()
+                        && q.obsidian.folders.is_empty()
+                        && !q.obsidian.loading_folders
+                    {
+                        q.obsidian.loading_folders = true;
+                        folders_root = Some(PathBuf::from(q.obsidian.selected_vault_root.clone()));
+                    }
+                }
+            }
+        }
+        self.settings.export_target = Some(target.as_str().to_string());
+        self.save_preferences();
+        if send_quiet {
+            self.bg.send(Job::QuietLoadLibraries);
+        }
+        if send_vaults {
+            self.bg.send(Job::ObsidianLoadVaults);
+        }
+        if let Some(vault_root) = folders_root {
+            self.bg.send(Job::ObsidianLoadFolders { vault_root });
+        }
+        cx.notify();
+    }
+
+    /// 统一提交入口：按当前目标路由到 Quiet 或 Obsidian。
+    pub fn submit_active_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .map(|q| q.target);
+        match target {
+            Some(ExportTarget::Quiet) => self.submit_quiet_export(window, cx),
+            Some(ExportTarget::Obsidian) => self.submit_obsidian_export(window, cx),
+            None => {}
+        }
     }
 
     /// 在 Quiet 中打开已关联文档。
@@ -192,8 +317,8 @@ impl AppView {
         }
     }
 
-    /// 分层键盘处理：`escape` 关内联输入 / 关弹窗；`enter` 按 `enter_submits` 规则提交。
-    /// 返回 `true` 表示按键已被弹窗消费（捕获阶段据此停掉冒泡）。
+    /// 分层键盘处理：`escape` 逐层收起/关闭；`enter` 按 `enter_submits` 提交；无输入框聚焦时
+    /// 吞掉 Delete / Backspace / Space / Enter，禁止穿透到背后列表/阅读器。返回 `true` 表示已消费。
     pub fn handle_quiet_dialog_key(
         &mut self,
         key: &str,
@@ -201,26 +326,49 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((exporting, new_folder_open, lib_menu_open, input_focused)) =
-            self.quiet_integration.quiet_dialog.as_ref().map(|q| {
-                (
-                    q.exporting,
-                    q.new_folder_input.is_some(),
-                    q.lib_menu_open,
-                    q.title_focused || q.search_focused,
-                )
-            })
+        let Some((
+            exporting,
+            new_folder_open,
+            lib_menu_open,
+            folder_picker_open,
+            vault_menu_open,
+            input_focused,
+        )) = self.quiet_integration.quiet_dialog.as_ref().map(|q| {
+            (
+                q.exporting,
+                q.new_folder_input.is_some() || q.obsidian.new_folder_input.is_some(),
+                q.lib_menu_open,
+                q.obsidian.folder_picker_open,
+                q.obsidian.vault_menu_open,
+                q.title_focused || q.search_focused || q.obsidian.search_focused,
+            )
+        })
         else {
             return false;
         };
         match key {
             "escape" => {
-                match esc_action(exporting, new_folder_open, lib_menu_open) {
+                match esc_action_full(
+                    exporting,
+                    new_folder_open,
+                    lib_menu_open,
+                    folder_picker_open,
+                    vault_menu_open,
+                ) {
                     EscAction::Ignore => {}
-                    EscAction::CancelNewFolder => self.cancel_quiet_new_folder(),
+                    EscAction::CancelNewFolder => {
+                        self.cancel_quiet_new_folder();
+                        if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+                            q.obsidian.new_folder_input = None;
+                            q.obsidian.creating_folder = false;
+                            q.obsidian.pending_new_folder_name = None;
+                        }
+                    }
                     EscAction::CloseLibMenu => {
                         if let Some(q) = &mut self.quiet_integration.quiet_dialog {
                             q.lib_menu_open = false;
+                            q.obsidian.vault_menu_open = false;
+                            q.obsidian.folder_picker_open = false;
                         }
                     }
                     EscAction::Close => self.close_quiet_export_dialog(),
@@ -230,14 +378,14 @@ impl AppView {
             }
             "enter" => {
                 if enter_submits(cmd, input_focused, exporting, new_folder_open) {
-                    self.submit_quiet_export(window, cx);
+                    self.submit_active_export(window, cx);
                     true
                 } else {
                     // 交给输入框自己处理（中文输入法选词、内联新建目录的 Enter）。
                     false
                 }
             }
-            _ => false,
+            _ => should_swallow_key(key, input_focused),
         }
     }
 

@@ -79,7 +79,22 @@ pub(crate) fn run_capture(
     stdin_data: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<CapturedOutput, CaptureError> {
+    run_capture_in(None, program, args, stdin_data, timeout)
+}
+
+/// 同 [`run_capture`]，可指定子进程工作目录（Obsidian CLI 用库根目录定位目标库）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_capture_in(
+    cwd: Option<&std::path::Path>,
+    program: impl AsRef<OsStr>,
+    args: &[&str],
+    stdin_data: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<CapturedOutput, CaptureError> {
     let mut cmd = new_command(program);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     cmd.args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

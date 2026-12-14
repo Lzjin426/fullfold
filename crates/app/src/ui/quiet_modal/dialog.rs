@@ -1,19 +1,78 @@
-//! Quiet export dialog.
+//! Unified Quiet / Obsidian export dialog shell.
 
 use super::*;
+
+/// 目标切换按钮（极轻无槽文字轻选）。
+pub(crate) fn target_switch_button(
+    p: &Palette,
+    key: &str,
+    target: ExportTarget,
+    active: bool,
+    hover: f32,
+) -> Stateful<Div> {
+    let obsidian_color: gpui_kit::Hsla = gpui_kit::rgb(0x8b5cf6).into();
+    let color = match target {
+        ExportTarget::Quiet => {
+            if active {
+                p.accent
+            } else {
+                p.text_secondary
+            }
+        }
+        ExportTarget::Obsidian => {
+            if active {
+                obsidian_color
+            } else if hover > 0.01 {
+                p.text_secondary
+            } else {
+                p.text_tertiary
+            }
+        }
+    };
+    let icon: AnyElement = match target {
+        ExportTarget::Quiet => quiet_icon_el(14., color).into_any_element(),
+        ExportTarget::Obsidian => icon_el(IconName::Gem, 13., color).into_any_element(),
+    };
+    let bg = if active {
+        p.accent_soft
+    } else {
+        alpha_mul(p.hover, hover)
+    };
+    h_flex()
+        .id(key.to_string())
+        .h(px(28.))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(bg)
+        .items_center()
+        .cursor_pointer()
+        .child(icon)
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active { p.text } else { p.text_secondary })
+                .child(target.label()),
+        )
+}
 
 impl AppView {
     pub fn render_quiet_export_dialog(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        // 已关联：状态卡（在 Quiet 打开 / 解除关联 / 失联时重新关联）。
-        // 双向同步关闭时状态卡整体隐藏，直接走下面的普通单向导出表单。
+        // 已关联：状态卡（仅 Quiet 目标；双向同步关闭时直接走普通单向导出表单）。
         let linked_doc = self
             .quiet_integration
             .quiet_dialog
             .as_ref()
+            .filter(|q| q.target == ExportTarget::Quiet)
             .and_then(|q| q.linked.clone());
         if quiet_linked_status_visible(QUIET_TWO_WAY_SYNC_ENABLED, linked_doc.is_some()) {
             if let Some(doc) = linked_doc {
@@ -26,15 +85,19 @@ impl AppView {
         let ids = q.ids.clone();
         let single = ids.len() == 1;
         let batch = !single;
+        let target = q.target;
         let title_input = q.title_input.clone();
-        let loading = q.loading_libs || q.loading_folders;
+        let loading_quiet = q.loading_libs || q.loading_folders;
+        let loading_ob = q.obsidian.loading_vaults || q.obsidian.loading_folders;
         let exporting = q.exporting;
-        let creating = q.creating_folder;
+        let creating = q.creating_folder || q.obsidian.creating_folder;
         let has_cli = q.cli_bin.is_some();
         let error = q.error.clone();
         let selected_lib = q.selected_lib.clone();
         let selected_folder = q.selected_folder.clone();
-        let new_folder_open = q.new_folder_input.is_some();
+        let new_folder_open =
+            q.new_folder_input.is_some() || q.obsidian.new_folder_input.is_some();
+        let ob_vault = q.obsidian.selected_vault_root.clone();
         let locked = exporting;
 
         let kinds = self.quiet_selection_kinds();
@@ -48,7 +111,6 @@ impl AppView {
             .and_then(|id| self.collection.items.iter().find(|item| &item.id == id))
             .cloned();
 
-        // ---- 导出内容：一行卡片，标题 + 来源/时长全部弱化 ----
         let content_meta = if single {
             first_item
                 .as_ref()
@@ -63,17 +125,156 @@ impl AppView {
             }
             meta
         };
-        let mut content_row = h_flex()
-            .h(px(42.))
-            .px(px(12.))
-            .gap(px(12.))
+
+        // ---- 顶部：极轻无槽目标切换 + 关闭 ----
+        let close_hover = self.hover_value("qd:close");
+        let header = h_flex()
+            .flex_shrink_0()
+            .px(px(18.))
+            .pt(px(14.))
+            .pb(px(10.))
+            .gap(px(8.))
             .items_center()
-            .rounded(px(RADIUS_CARD))
+            .justify_between()
+            .child({
+                let q_hover = self.hover_value("qd:target:quiet");
+                let o_hover = self.hover_value("qd:target:obsidian");
+                let mut switch = h_flex().gap(px(2.)).items_center();
+                for (key, kind) in [
+                    ("qd:target:quiet", ExportTarget::Quiet),
+                    ("qd:target:obsidian", ExportTarget::Obsidian),
+                ] {
+                    let active = target == kind;
+                    let hover = if kind == ExportTarget::Quiet {
+                        q_hover
+                    } else {
+                        o_hover
+                    };
+                    let btn = target_switch_button(&p, key, kind, active, hover)
+                        .when(!locked && !active, |d| {
+                            d.on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.switch_export_target(kind, cx);
+                            }))
+                        });
+                    switch = switch.child(btn);
+                }
+                switch
+            })
+            .child({
+                let close = div()
+                    .id("qd:close")
+                    .relative()
+                    .w(px(26.))
+                    .h(px(26.))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(alpha_mul(p.hover, close_hover))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!locked, |d| d.cursor_pointer())
+                    .child(icon_el(
+                        IconName::X,
+                        14.,
+                        if locked {
+                            p.text_tertiary
+                        } else {
+                            p.text_secondary
+                        },
+                    ))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qd:close", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.close_quiet_export_dialog();
+                        cx.notify();
+                    }));
+                #[cfg(feature = "devtools")]
+                let close = close.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.quiet_close.clone(),
+                ));
+                close
+            });
+
+        // ---- 正文 ----
+        let mut body = v_flex()
+            .id("qd:body")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scrollbar()
+            .px(px(18.))
+            .pt(px(2.))
+            .pb(px(14.))
+            .gap(px(12.));
+
+        let show_error = if target == ExportTarget::Obsidian || has_cli {
+            error
+        } else {
+            None
+        };
+        if let Some(err) = show_error {
+            body = body.child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_start()
+                    .p(px(10.))
+                    .rounded(px(RADIUS_CARD))
+                    .bg(alpha_mul(p.danger, 0.10))
+                    .border_1()
+                    .border_color(alpha_mul(p.danger, 0.32))
+                    .child(icon_el(IconName::CircleAlert, 14., p.danger))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(11.5))
+                            .line_height(relative(1.5))
+                            .text_color(p.danger)
+                            .child(err),
+                    ),
+            );
+        }
+
+        // 文档标题 / 批量摘要。
+        let mut content = v_flex().flex_shrink_0().gap(px(6.));
+        content = content.child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_tertiary)
+                        .child(if single { "文档标题" } else { "导出内容" }),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.))
+                        .text_color(p.text_tertiary)
+                        .child(content_meta),
+                ),
+        );
+        let mut content_row = h_flex()
+            .h(px(38.))
+            .px(px(11.))
+            .gap(px(10.))
+            .items_center()
+            .rounded(px(RADIUS_CONTROL))
             .bg(p.subtle)
             .border_1()
             .border_color(p.divider);
         if single {
-            // 导出进行中锁定标题框：只读展示已提交的标题，避免中途改动造成误解。
             if exporting {
                 let title_now = title_input.read(cx).value().to_string();
                 content_row = content_row.child(
@@ -110,108 +311,76 @@ impl AppView {
                     .child(format!("批量导出 {} 条", ids.len())),
             );
         }
-        content_row = content_row.child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(p.text_tertiary)
-                .child(content_meta),
-        );
-        let content_section = v_flex()
-            .flex_shrink_0()
-            .gap(px(6.))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_tertiary)
-                    .child("导出内容"),
-            )
-            .child(content_row);
+        content = content.child(content_row);
+        body = body.child(content);
 
-        // ---- 正文 ----
-        let mut body = v_flex()
-            .id("qd:body")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scrollbar()
-            .px(px(24.))
-            .pt(px(14.))
-            .pb(px(18.))
-            .gap(px(14.));
-
-        if let Some(err) = error.filter(|_| has_cli) {
-            body = body.child(
-                h_flex()
-                    .w_full()
-                    .gap(px(8.))
-                    .items_start()
-                    .p(px(10.))
-                    .rounded(px(RADIUS_CARD))
-                    .bg(alpha_mul(p.danger, 0.10))
-                    .border_1()
-                    .border_color(alpha_mul(p.danger, 0.32))
-                    .child(icon_el(IconName::CircleAlert, 14., p.danger))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(11.5))
-                            .line_height(relative(1.5))
-                            .text_color(p.danger)
-                            .child(err),
-                    ),
-            );
-        }
-
-        body = body.child(content_section);
-        if let Some(target) = self.render_quiet_target_card(cx) {
-            body = body.child(target);
+        match target {
+            ExportTarget::Quiet => {
+                if let Some(card) = self.render_quiet_target_card(cx) {
+                    body = body.child(card);
+                }
+            }
+            ExportTarget::Obsidian => {
+                if let Some(card) = self.render_obsidian_target_card(cx) {
+                    body = body.child(card);
+                }
+            }
         }
         if let Some(options) = self.render_quiet_options_card(show_highlights, batch, cx) {
             body = body.child(options);
         }
 
-        // ---- 固定底栏 ----
-        let can_export = has_cli
-            && !selected_lib.is_empty()
-            && !selected_folder.is_empty()
-            && !loading
-            && !locked
-            && !creating
-            && !new_folder_open;
+        // ---- 底栏：极简方式提示 + 取消 / 导出 ----
+        let can_export = match target {
+            ExportTarget::Quiet => {
+                has_cli
+                    && !selected_lib.is_empty()
+                    && !selected_folder.is_empty()
+                    && !loading_quiet
+                    && !locked
+                    && !creating
+                    && !new_folder_open
+            }
+            ExportTarget::Obsidian => {
+                !ob_vault.is_empty()
+                    && !loading_ob
+                    && !locked
+                    && !creating
+                    && !new_folder_open
+            }
+        };
         let submit_hover = self.hover_value("qd:submit");
         let cancel_hover = self.hover_value("qd:cancel");
-        let xml_hover = self.hover_value("qd:xml");
-        let close_hover = self.hover_value("qd:close");
-
-        let mut footer_left = h_flex().items_center();
-        if exporting && export_total > 0 {
-            footer_left = footer_left.child(
-                div()
-                    .max_w(px(300.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child(format!(
-                        "第 {export_done} / {export_total} 篇 · {export_current}"
-                    )),
-            );
-        }
-        if show_xml_fallback(ids.len(), &kinds) {
+        let hint = match target {
+            ExportTarget::Obsidian => "优先通过 Obsidian 官方 CLI 写入，未开启时自动直写仓库",
+            ExportTarget::Quiet => "以富文本文档导入到本地 Quiet 知识库",
+        };
+        let mut footer_left = v_flex().min_w(px(0.)).flex_1().gap(px(2.)).child(
+            div()
+                .max_w(px(330.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(10.8))
+                .text_color(p.text_tertiary)
+                .child(if exporting && export_total > 0 {
+                    format!("第 {export_done} / {export_total} 篇 · {export_current}")
+                } else {
+                    hint.to_string()
+                }),
+        );
+        if target == ExportTarget::Quiet && show_xml_fallback(ids.len(), &kinds) {
             let fid = ids[0].clone();
+            let xml_hover = self.hover_value("qd:xml");
             let xml_link = div()
                 .id("qd:xml")
                 .relative()
-                .h(px(30.))
-                .px(px(2.))
+                .h(px(20.))
                 .rounded(px(RADIUS_CONTROL))
                 .bg(alpha_mul(p.hover, xml_hover))
                 .flex()
                 .items_center()
-                .text_size(px(11.5))
+                .text_size(px(10.8))
                 .text_color(if locked {
                     p.text_tertiary
                 } else if xml_hover > 0.01 {
@@ -226,7 +395,12 @@ impl AppView {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if this.quiet_integration.quiet_dialog.as_ref().is_some_and(|q| q.exporting) {
+                    if this
+                        .quiet_integration
+                        .quiet_dialog
+                        .as_ref()
+                        .is_some_and(|q| q.exporting)
+                    {
                         return;
                     }
                     this.close_quiet_export_dialog();
@@ -241,7 +415,7 @@ impl AppView {
 
         let footer = h_flex()
             .flex_shrink_0()
-            .px(px(24.))
+            .px(px(18.))
             .py(px(12.))
             .border_t_1()
             .border_color(p.divider)
@@ -251,6 +425,7 @@ impl AppView {
             .child(footer_left)
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap(px(8.))
                     .items_center()
                     .child({
@@ -270,7 +445,8 @@ impl AppView {
                         }))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if this
-                                .quiet_integration.quiet_dialog
+                                .quiet_integration
+                                .quiet_dialog
                                 .as_ref()
                                 .is_some_and(|q| q.exporting)
                             {
@@ -294,8 +470,8 @@ impl AppView {
                         )
                         .relative()
                         .px(px(16.))
-                        .when(can_export, |d| d.cursor_pointer())
-                        .when(!can_export, |d| {
+                        .when(can_export || exporting, |d| d.cursor_pointer())
+                        .when(!can_export && !exporting, |d| {
                             d.bg(p.hover)
                                 .border_color(p.hover)
                                 .text_color(p.text_tertiary)
@@ -305,19 +481,19 @@ impl AppView {
                         })
                         .child(if exporting {
                             if export_total > 0 {
-                                format!("正在导入 {export_done} / {export_total}…")
+                                format!("正在导出 {export_done} / {export_total}…")
                             } else {
-                                "正在导入 Quiet…".to_string()
+                                "正在导出…".to_string()
                             }
                         } else {
-                            "导出到 Quiet".to_string()
+                            "导出".to_string()
                         })
                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
                             this.set_hover_target("qd:submit", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.submit_quiet_export(window, cx);
+                            this.submit_active_export(window, cx);
                         }));
                         #[cfg(feature = "devtools")]
                         let submit = submit.child(crate::devtools::rect_probe(
@@ -327,79 +503,14 @@ impl AppView {
                     }),
             );
 
-        // ---- 壳层：圆角 20 + 固定顶栏 + 滚动正文 + 固定底栏 ----
-        let shell_w = DIALOG_W.min((self.viewport_w - 32.0).max(320.0));
-        let shell_h = (self.viewport_h - 48.0).clamp(DIALOG_MIN_H, DIALOG_H);
-
-        let header = h_flex()
-            .flex_shrink_0()
-            .px(px(24.))
-            .pt(px(16.))
-            .pb(px(12.))
-            .gap(px(12.))
-            .items_start()
-            .justify_between()
-            .border_b_1()
-            .border_color(p.divider)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child("导出到 Quiet"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
-                            .child("以富文本文档导入到本地 Quiet 知识库"),
-                    ),
-            )
-            .child({
-                let close = div()
-                    .id("qd:close")
-                    .relative()
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .bg(alpha_mul(p.hover, close_hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(icon_el(
-                        IconName::X,
-                        14.,
-                        if locked {
-                            p.text_tertiary
-                        } else {
-                            p.text_secondary
-                        },
-                    ))
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("qd:close", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_quiet_export_dialog();
-                        cx.notify();
-                    }));
-                #[cfg(feature = "devtools")]
-                let close = close.child(crate::devtools::rect_probe(
-                    self.devtools_hub.rects.quiet_close.clone(),
-                ));
-                close
-            });
+        // ---- 壳层 ----
+        let shell_w = 460.0_f32.min((self.viewport_w - 32.0).max(320.0));
+        let shell_h = (self.viewport_h - 56.0).clamp(340.0, 680.0);
 
         let mut shell = v_flex()
             .relative()
             .w(px(shell_w))
-            .h(px(shell_h))
+            .max_h(px(shell_h))
             .rounded(px(RADIUS_DIALOG))
             .overflow_hidden()
             .bg(p.raised)
@@ -438,10 +549,7 @@ impl AppView {
                     }),
                 )
                 .child(crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0.04, 0.48)))
-                .child(
-                    crate::ui::shared::modal_shell::centered()
-                        .child(shell),
-                ),
+                .child(crate::ui::shared::modal_shell::centered().child(shell)),
         )
     }
 }

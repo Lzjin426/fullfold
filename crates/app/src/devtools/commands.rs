@@ -426,6 +426,20 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
+            // 统一导出弹窗验证：`export_submit=1` 走真实提交入口（隔离环境可关掉打开后）。
+            "export_submit" => {
+                if matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                ) && app.quiet_integration.quiet_dialog.is_some()
+                {
+                    if let Some(q) = &mut app.quiet_integration.quiet_dialog {
+                        q.open_after = false;
+                    }
+                    app.submit_active_export(window, cx);
+                    acted = true;
+                }
+            }
             // 预览层切换验证：`preview=quicklook|detail|close`（作用于第一张图片）。
             "preview" => {
                 match value.to_ascii_lowercase().as_str() {

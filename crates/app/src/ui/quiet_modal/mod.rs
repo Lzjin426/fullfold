@@ -25,10 +25,6 @@ use crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED;
 use crate::ui::widgets::*;
 use crate::AppView;
 
-const DIALOG_W: f32 = 620.0;
-/// 固定顶栏 + 滚动正文 + 固定底栏：小窗口下底栏也绝不裁切。
-const DIALOG_H: f32 = 720.0;
-const DIALOG_MIN_H: f32 = 360.0;
 const FOLDER_LIST_H: f32 = 280.0;
 const FOLDER_ROW_H: f32 = 30.0;
 /// 库下拉菜单相对「目标位置」分区的顶部偏移（11px 标签 + 8px 间距 + 32px 选择行 + 4px）。
@@ -38,6 +34,10 @@ const CLI_MISSING_HELP: &str = crate::platform::caps().quiet_cli_missing_help;
 
 pub(crate) struct QuietExportDialog {
     pub ids: Vec<ItemId>,
+    /// 当前导出目标：Quiet 或 Obsidian（同一套弹窗状态与外壳）。
+    pub target: ExportTarget,
+    /// Obsidian 目标专属状态（库、子文件夹、搜索与新建）。
+    pub obsidian: ObsidianExportState,
     pub title_input: Entity<InputState>,
     pub search_input: Entity<InputState>,
     pub search_text: String,
@@ -103,6 +103,7 @@ pub(crate) enum EscAction {
 }
 
 /// 分层 Esc：先关内联输入 / 库菜单，再关弹窗；导出中一律忽略。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn esc_action(
     exporting: bool,
     new_folder_open: bool,
@@ -439,16 +440,55 @@ mod relink;
 mod targets;
 mod options;
 mod dialog;
+mod obsidian;
+mod obsidian_controller;
+pub(crate) use obsidian::{sanitize_export_title, ExportTarget, ObsidianExportState};
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_export_modal_tests.rs"]
+mod extra_tests;
+
+/// 模态弹窗内禁止穿透到背后列表/阅读器的按键判定（无输入框聚焦时吞掉）。
+pub(crate) fn should_swallow_key(key: &str, input_focused: bool) -> bool {
+    if input_focused {
+        return false;
+    }
+    matches!(
+        key,
+        "delete" | "backspace" | "space" | "enter" | "escape"
+    )
+}
+
+/// 分层 Esc：内联新建 / 库下拉菜单 / 文件夹选择器 / 库选择菜单依次先收。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn esc_action_full(
+    exporting: bool,
+    new_folder_open: bool,
+    lib_menu_open: bool,
+    folder_picker_open: bool,
+    vault_menu_open: bool,
+) -> EscAction {
+    if exporting {
+        EscAction::Ignore
+    } else if new_folder_open {
+        EscAction::CancelNewFolder
+    } else if folder_picker_open || lib_menu_open || vault_menu_open {
+        EscAction::CloseLibMenu
+    } else {
+        EscAction::Close
+    }
+}
 
 
 #[cfg(test)]
 mod tests {
     // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
     use super::{
-        batch_summary, begin_library_switch, can_close, count_kinds, enter_submits, esc_action,
-        filtered_folder_indices, pick_default_library, relative_folder, root_matches,
-        selection_all_images, show_highlight_option, show_xml_fallback, source_label, EscAction,
-        QuietFolder, QuietLibrary,
+        batch_summary, begin_library_switch, can_close, count_kinds, enter_submits,
+        esc_action, filtered_folder_indices, pick_default_library,
+        relative_folder, root_matches, selection_all_images,
+        show_highlight_option, show_xml_fallback, source_label, EscAction, QuietFolder,
+        QuietLibrary,
     };
     use crate::api::ItemKind;
 
