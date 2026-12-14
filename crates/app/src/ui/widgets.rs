@@ -313,6 +313,78 @@ pub(crate) fn seg_label_tint(
     mix(active, inactive, (ix as f32 - k).abs().clamp(0., 1.))
 }
 
+/// 极轻无槽文字轻选的容器：无灰槽、无描边、无投影，只横向排列选项。
+///
+/// 立体凹槽瓷片滑块（`seg_trough_shell` + `seg_slide_thumb`）只留给主导航
+/// 与主模式切换；设置页、排版浮层等信息密集区一律用本原语，避免连着铺满厚重灰槽。
+pub(crate) fn ghost_seg() -> Div {
+    h_flex().relative().gap(px(2.)).items_center()
+}
+
+/// 无槽轻选的选项配色：选中项极轻 `accent_soft` 底 + `accent` 字；
+/// 未选中项平时全透明，悬停按 `hover` 淡入 `p.hover` 并把弱文字提到正文色。
+pub(crate) fn ghost_seg_option_colors(p: &Palette, active: bool, hover: f32) -> (Hsla, Hsla) {
+    let h = hover.clamp(0., 1.);
+    if active {
+        (p.accent_soft, p.accent)
+    } else {
+        (alpha_mul(p.hover, h), mix(p.text_tertiary, p.text, h))
+    }
+}
+
+/// 无槽轻选的一个选项：高 24 / 圆角 `RADIUS_CHIP` / 12px 字，轻盈通透。
+///
+/// `key` 同时作为元素 ID 与调用方悬停键；点击与悬停监听由调用方挂载。
+pub(crate) fn ghost_seg_option(
+    p: &Palette,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    active: bool,
+    hover: f32,
+) -> Stateful<Div> {
+    let (bg, fg) = ghost_seg_option_colors(p, active, hover);
+    div()
+        .id(key.into())
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(px(crate::palette::RADIUS_CHIP))
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(px(metrics::TEXT_CAPTION))
+        .font_weight(if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(fg)
+        .child(label.into())
+}
+
+/// 极轻步进器按钮（`A-` / `A+`、`−` / `+`）：无描边方框，悬停才浮出一层淡底。
+pub(crate) fn ghost_step_button(
+    p: &Palette,
+    key: impl Into<String>,
+    label: impl Into<String>,
+) -> Stateful<Div> {
+    div()
+        .id(key.into())
+        .w(px(26.))
+        .h(px(24.))
+        .rounded(px(crate::palette::RADIUS_CHIP))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(px(metrics::TEXT_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.text_secondary)
+        .hover(|s| s.bg(p.hover).text_color(p.text))
+        .child(label.into())
+}
+
 /// 浮层 / 搜索框 / 对话框的大弥散阴影。
 pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
     let (a1, a2) = if is_dark { (0.35, 0.45) } else { (0.06, 0.14) };    vec![
@@ -586,7 +658,10 @@ pub(crate) fn nat_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::{mix, nat_cmp, seg_label_tint, seg_thumb_offset, text_button_style, Hsla, TextButtonKind};
+    use super::{
+        ghost_seg_option_colors, mix, nat_cmp, seg_label_tint, seg_thumb_offset, text_button_style,
+        Hsla, TextButtonKind,
+    };
     use crate::palette::Palette;
 
     #[test]
@@ -608,6 +683,30 @@ mod tests {
             assert!(text_button_style(&palette, TextButtonKind::Secondary, 0.).2.is_some());
             assert!(text_button_style(&palette, TextButtonKind::DangerSoft, 0.).2.is_none());
             assert!(text_button_style(&palette, TextButtonKind::AccentSoft, 0.).2.is_none());
+        }
+    }
+
+    #[test]
+    fn ghost_seg_option_keeps_idle_transparent_and_active_accented() {
+        for p in [Palette::light(), Palette::dark()] {
+            // 选中项：极轻 accent 底 + accent 字，不依赖悬停。
+            let (bg, fg) = ghost_seg_option_colors(&p, true, 0.0);
+            assert_eq!((bg, fg), (p.accent_soft, p.accent));
+
+            // 未选中且未悬停：完全透明、弱文字。
+            let (bg, fg) = ghost_seg_option_colors(&p, false, 0.0);
+            assert_eq!(bg.a, 0.0);
+            assert_eq!(fg, p.text_tertiary);
+
+            // 悬停：淡入 hover 底并提亮到正文色，不出现白块或强阴影。
+            let (bg, fg) = ghost_seg_option_colors(&p, false, 1.0);
+            assert!((bg.a - p.hover.a).abs() < 1e-6);
+            assert!(
+                (fg.h - p.text.h).abs() < 1e-3
+                    && (fg.s - p.text.s).abs() < 1e-3
+                    && (fg.l - p.text.l).abs() < 1e-3
+                    && (fg.a - p.text.a).abs() < 1e-3
+            );
         }
     }
 

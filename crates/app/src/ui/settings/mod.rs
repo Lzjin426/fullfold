@@ -15,7 +15,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::palette::{alpha_mul, inner_border_radius, transparent, Palette};
+use crate::palette::{alpha_mul, inner_border_radius, transparent};
 use crate::ui::shortcuts::current_combo_label;
 use crate::ui::widgets::*;
 use crate::update::{self, State as UpdateState};

@@ -8,65 +8,31 @@ impl AppView {
         let current_theme = self.theme_pref;
         let current_space = self.space;
 
-        // 1. 主题模式（统一凹槽 + 瓷片共享滑块，等宽三段）
-        let theme_slide = self.presentation.settings_theme_slide.value(Instant::now());
-        let mut theme_seg = seg_trough_shell(&p);
+        // 1. 主题模式（无槽文字轻选：只有当前项一层极轻蓝底，平时全透明）
+        let mut theme_seg = ghost_seg();
         #[cfg(feature = "devtools")]
         {
             theme_seg = theme_seg.child(crate::devtools::rect_probe(
                 self.devtools_hub.rects.settings_theme_seg.clone(),
             ));
         }
-        for (ix, (label, pref, id)) in [
+        for (label, pref, id) in [
             ("浅色", ThemePref::Light, "set:theme:light"),
             ("深色", ThemePref::Dark, "set:theme:dark"),
             ("跟随系统", ThemePref::System, "set:theme:system"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ] {
             let active = current_theme == pref;
-            // 等宽分段：段宽取最长标签（跟随系统 4 字 48 + 两侧 12 内边距）。
-            // flex_1 在内容宽槽里不会均分（basis 0 只分配剩余空间），必须显式定宽。
-            let mut tab = div()
-                .id(id)
-                .relative()
-                .w(px(72.))
-                .h(px(26.))
-                .rounded(px(crate::palette::concentric_radius(
-                    crate::palette::RADIUS_TROUGH,
-                    2.0,
-                )))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_size(px(12.))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(seg_label_tint(
-                    p.text,
-                    p.text_secondary,
-                    ix,
-                    theme_slide,
-                    3,
-                ));
-            if ix == 0 {
-                tab = tab.child(seg_slide_thumb(
-                    &p,
-                    theme_slide,
-                    3,
-                    2.0,
-                    crate::palette::RADIUS_TROUGH,
-                ));
-            }
-            tab = tab.child(label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.set_theme_pref(pref, cx);
-            }));
-            theme_seg = theme_seg.child(tab);
+            let hover = self.hover_value(id);
+            theme_seg = theme_seg.child(
+                ghost_seg_option(&p, id, label, active, hover)
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(id, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_theme_pref(pref, cx);
+                    })),
+            );
         }
 
         let theme_card = v_flex()
@@ -80,8 +46,11 @@ impl AppView {
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
@@ -97,7 +66,7 @@ impl AppView {
                                     .child("切换浅色、深色或自动跟随系统"),
                             ),
                     )
-                    .child(theme_seg),
+                    .child(theme_seg.flex_shrink_0()),
             )
             // 透明玻璃效果：macOS 原生液态玻璃的用户开关
             .child(sep(&p))
@@ -106,9 +75,12 @@ impl AppView {
                     .id("set:general:glass")
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .cursor_pointer()
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
@@ -139,8 +111,11 @@ impl AppView {
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
@@ -157,64 +132,34 @@ impl AppView {
                             ),
                     )
                     .child({
-                        // 统一凹槽 + 瓷片共享滑块（等宽两段）：与侧栏空间切换同源。
-                        let space_slide = self.presentation.settings_space_slide.value(Instant::now());
-                        let mut seg = seg_trough_shell(&p);
+                        // 无槽文字轻选：与侧栏空间切换同源，但这里不铺立体凹槽。
+                        let mut seg = ghost_seg().flex_shrink_0();
                         #[cfg(feature = "devtools")]
                         {
                             seg = seg.child(crate::devtools::rect_probe(
                                 self.devtools_hub.rects.settings_space_seg.clone(),
                             ));
                         }
-                        for (ix, (label, sp, id)) in [
+                        for (label, sp, id) in [
                             ("剪藏", AppSpace::Clips, "set:space:clips"),
                             ("图像", AppSpace::Gallery, "set:space:gallery"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
+                        ] {
                             let active = current_space == sp;
-                            let mut tab = div()
-                                .id(id)
-                                .relative()
-                                .w(px(52.))
-                                .h(px(26.))
-                                .rounded(px(crate::palette::concentric_radius(
-                                    crate::palette::RADIUS_TROUGH,
-                                    2.0,
-                                )))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .font_weight(if active {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(seg_label_tint(
-                                    p.text,
-                                    p.text_secondary,
-                                    ix,
-                                    space_slide,
-                                    2,
-                                ));
-                            if ix == 0 {
-                                tab = tab.child(seg_slide_thumb(
-                                    &p,
-                                    space_slide,
-                                    2,
-                                    2.0,
-                                    crate::palette::RADIUS_TROUGH,
-                                ));
-                            }
-                            tab = tab.child(label).on_click(cx.listener(
-                                move |this, _: &ClickEvent, w, cx| {
-                                    this.set_space(sp, w, cx);
-                                },
-                            ));
-                            seg = seg.child(tab);
+                            let hover = self.hover_value(id);
+                            seg = seg.child(
+                                ghost_seg_option(&p, id, label, active, hover)
+                                    .on_hover(cx.listener(
+                                        move |this, h: &bool, _, cx| {
+                                            this.set_hover_target(id, if *h { 1. } else { 0. });
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, w, cx| {
+                                            this.set_space(sp, w, cx);
+                                        },
+                                    )),
+                            );
                         }
                         let _ = window;
                         seg
@@ -230,8 +175,11 @@ impl AppView {
             .p(px(14.))
             .items_center()
             .justify_between()
+            .gap(px(12.))
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
                     .gap(px(2.))
                     .child(
                         div()
@@ -255,6 +203,7 @@ impl AppView {
             )
             .child(
                 text_button(&p, "set:layout:reset", TextButtonKind::Secondary, reset_hover)
+                    .flex_shrink_0()
                     .h(px(28.))
                     .px(px(11.))
                     .text_size(px(12.))
@@ -305,6 +254,7 @@ impl AppView {
                     .id("set:general:hotkey")
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .when(windows, |d| d.cursor_pointer())
                     .child(
                         v_flex()
@@ -355,8 +305,11 @@ impl AppView {
             .p(px(14.))
             .items_center()
             .justify_between()
+            .gap(px(12.))
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
                     .gap(px(2.))
                     .child(
                         div()
@@ -374,6 +327,7 @@ impl AppView {
             )
             .child(
                 text_button(&p, "set:shortcuts:open", TextButtonKind::Secondary, hover)
+                    .flex_shrink_0()
                     .h(px(28.))
                     .px(px(11.))
                     .text_size(px(12.))

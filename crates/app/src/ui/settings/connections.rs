@@ -53,6 +53,7 @@ impl AppView {
                     .id("set:conn:quiet-head")
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .cursor_pointer()
                     .rounded(px(crate::palette::RADIUS_CONTROL))
                     .bg(alpha_mul(p.hover, head_hover))
@@ -146,9 +147,11 @@ impl AppView {
                         h_flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(10.))
+                            .gap(px(12.))
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
                                     .gap(px(2.))
                                     .child(
                                         div()
@@ -174,6 +177,7 @@ impl AppView {
                                         TextButtonKind::Secondary,
                                         clear_hover,
                                     )
+                                    .flex_shrink_0()
                                     .h(px(26.))
                                     .px(px(10.))
                                     .text_size(px(11.5))
@@ -204,9 +208,12 @@ impl AppView {
                             .id("set:conn:quiet-hl")
                             .items_center()
                             .justify_between()
+                            .gap(px(12.))
                             .cursor_pointer()
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
                                     .gap(px(2.))
                                     .child(
                                         div()
@@ -249,9 +256,12 @@ impl AppView {
                     .id("set:conn:cli-toggle")
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .cursor_pointer()
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
@@ -278,7 +288,7 @@ impl AppView {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(12.))
                     .child(
                         v_flex()
                             .flex_1()
@@ -358,7 +368,7 @@ impl AppView {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(12.))
                     .rounded(px(8.))
                     .bg(p.raised)
                     .border_1()
@@ -375,6 +385,7 @@ impl AppView {
                     .child(
                         h_flex()
                             .id("set:conn:copy-skill")
+                            .flex_shrink_0()
                             .h(px(24.))
                             .px(px(9.))
                             .rounded(px(6.))
@@ -429,10 +440,13 @@ impl AppView {
                     .py(px(10.))
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .cursor_pointer()
                     .bg(alpha_mul(p.hover, dev_toggle_hover))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
@@ -454,6 +468,7 @@ impl AppView {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
                             .child(if dev_open { "收起 ▴" } else { "展开 ▾" }),

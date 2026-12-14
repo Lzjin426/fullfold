@@ -78,64 +78,30 @@ impl AppView {
                     ),
             );
 
-        let proxy_slide = self.presentation.settings_proxy_slide.value(Instant::now());
-        let mut modes = seg_trough_shell(&p).w_full();
-        for (ix, (value, label)) in [
+        // 无槽文字轻选：代理模式不再铺满一条厚重灰槽。
+        let mut modes = ghost_seg();
+        for (value, label) in [
             (ProxyMode::System, "跟随系统"),
             (ProxyMode::Manual, "手动"),
             (ProxyMode::Direct, "直连"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ] {
             let active = mode == value;
             let key = match value {
                 ProxyMode::System => "set:proxy:system",
                 ProxyMode::Manual => "set:proxy:manual",
                 ProxyMode::Direct => "set:proxy:direct",
             };
-            let mut tab = div()
-                .id(key)
-                .relative()
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(26.))
-                .rounded(px(crate::palette::concentric_radius(
-                    crate::palette::RADIUS_TROUGH,
-                    2.0,
-                )))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_size(px(12.))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(seg_label_tint(
-                    p.text,
-                    p.text_secondary,
-                    ix,
-                    proxy_slide,
-                    3,
-                ));
-            if ix == 0 {
-                tab = tab.child(seg_slide_thumb(
-                    &p,
-                    proxy_slide,
-                    3,
-                    2.0,
-                    crate::palette::RADIUS_TROUGH,
-                ));
-            }
-            tab = tab
-                .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.apply_proxy_mode(value, cx);
-                }));
-            modes = modes.child(tab);
+            let hover = self.hover_value(key);
+            modes = modes.child(
+                ghost_seg_option(&p, key, label, active, hover)
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.apply_proxy_mode(value, cx);
+                    })),
+            );
         }
         card = card.child(modes);
 
@@ -148,7 +114,7 @@ impl AppView {
             card = card.child(
                 h_flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(12.))
                     .child(
                         div()
                             .flex_1()
@@ -166,9 +132,10 @@ impl AppView {
                     .child(
                         div()
                             .id("set:proxy:save")
+                            .flex_shrink_0()
                             .h(px(26.))
                             .px(px(10.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::palette::RADIUS_CONTROL))
                             .bg(if save_hover > 0.01 { p.active } else { p.raised })
                             .border_1()
                             .border_color(p.border)
@@ -195,9 +162,10 @@ impl AppView {
                     .child(
                         div()
                             .id("set:proxy:test")
+                            .flex_shrink_0()
                             .h(px(26.))
                             .px(px(10.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::palette::RADIUS_CONTROL))
                             .bg(if test_hover > 0.01 { p.active } else { p.raised })
                             .border_1()
                             .border_color(p.border)
@@ -239,7 +207,7 @@ impl AppView {
                 card = card.child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(12.))
                         .child(
                             div()
                                 .flex_1()
@@ -251,9 +219,10 @@ impl AppView {
                         .child(
                             div()
                                 .id("set:proxy:probe")
+                                .flex_shrink_0()
                                 .h(px(26.))
                                 .px(px(10.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::palette::RADIUS_CONTROL))
                                 .bg(alpha_mul(p.hover, self.hover_value("set:proxy:probe")))
                                 .flex()
                                 .items_center()

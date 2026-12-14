@@ -280,9 +280,12 @@ impl AppView {
                     .id("set:upd:auto")
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .when(!dev, |d| d.cursor_pointer())
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .gap(px(2.))
                             .child(
                                 div()
@@ -294,6 +297,7 @@ impl AppView {
                             .child(
                                 div()
                                     .text_size(px(11.))
+                                    .line_height(relative(1.5))
                                     .text_color(p.text_tertiary)
                                     .child(if dev {
                                         "开发版固定关闭自动更新；正式版安装包不会被下载或覆盖本机".to_string()
@@ -302,7 +306,7 @@ impl AppView {
                                     }),
                             ),
                     )
-                    .child(toggle_switch(&p, auto && !dev))
+                    .child(toggle_switch(&p, auto && !dev).flex_shrink_0())
                     .when(!dev, |d| {
                         d.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             let next = !this.settings.auto_check_updates;

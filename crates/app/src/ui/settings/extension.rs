@@ -93,7 +93,7 @@ impl AppView {
                         .items_center()
                         .gap(px(12.))
                         .py(px(5.))
-                        .child(row)
+                        .child(row.flex_1().min_w(px(0.)))
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -148,8 +148,11 @@ impl AppView {
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w(px(0.))
                             .items_center()
                             .gap(px(8.))
                             .child(div().w(px(8.)).h(px(8.)).rounded(px(4.)).bg(status_dot))
@@ -167,6 +170,7 @@ impl AppView {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px(px(8.))
                             .py(px(2.))
                             .rounded(px(crate::palette::RADIUS_PILL))
@@ -191,8 +195,11 @@ impl AppView {
                         h_flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(12.))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.))
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text_secondary)
@@ -200,6 +207,7 @@ impl AppView {
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
                                     .child(format!("{} 个浏览器上报过版本", reports.len())),
@@ -338,8 +346,11 @@ impl AppView {
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_secondary)
@@ -347,6 +358,7 @@ impl AppView {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(11.))
                             .text_color(p.text_tertiary)
                             .child(countdown),
@@ -366,6 +378,7 @@ impl AppView {
                     )
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .gap(px(8.))
                             .child({
                                 let (_, fg, _) =
@@ -444,8 +457,11 @@ impl AppView {
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.))
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
@@ -461,6 +477,7 @@ impl AppView {
                                 TextButtonKind::Secondary,
                                 ext_open_hover,
                             )
+                            .flex_shrink_0()
                             .h(px(26.))
                             .px(px(9.))
                             .gap(px(5.))

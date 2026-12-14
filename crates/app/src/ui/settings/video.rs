@@ -79,14 +79,14 @@ impl AppView {
                         .child(
                             div()
                                 .id("set:conn:vg-recheck")
-                                .h(px(22.))
-                                .px(px(7.))
-                                .rounded(px(6.))
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(crate::palette::RADIUS_CONTROL))
                                 .bg(if detect_hover > 0.01 { p.hover } else { transparent() })
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
-                                .text_size(px(10.5))
+                                .text_size(px(11.))
                                 .text_color(p.text_secondary)
                                 .child("重新检测")
                                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -170,9 +170,9 @@ impl AppView {
                             action = action.child(
                                 div()
                                     .id("set:conn:vg-cancel")
-                                    .h(px(24.))
-                                    .px(px(8.))
-                                    .rounded(px(6.))
+                                    .h(px(26.))
+                                    .px(px(9.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(if cancel_hover > 0.01 {
                                         p.hover
                                     } else {
@@ -181,7 +181,7 @@ impl AppView {
                                     .flex()
                                     .items_center()
                                     .cursor_pointer()
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.))
                                     .text_color(p.text_secondary)
                                     .child("取消")
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -227,16 +227,16 @@ impl AppView {
                         action = action.child(
                             div()
                                 .id(key)
-                                .h(px(24.))
-                                .px(px(9.))
-                                .rounded(px(6.))
+                                .h(px(28.))
+                                .px(px(11.))
+                                .rounded(px(crate::palette::RADIUS_CONTROL))
                                 .bg(if button_hover > 0.01 { p.active } else { p.raised })
                                 .border_1()
                                 .border_color(p.border)
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(p.text)
                                 .child("安装")
                                 .on_hover(cx.listener(move |this, h: &bool, _, cx| {
@@ -257,9 +257,9 @@ impl AppView {
                         action = action.child(
                             div()
                                 .id(import_key)
-                                .h(px(24.))
-                                .px(px(9.))
-                                .rounded(px(6.))
+                                .h(px(28.))
+                                .px(px(11.))
+                                .rounded(px(crate::palette::RADIUS_CONTROL))
                                 .bg(if import_hover > 0.01 {
                                     p.active
                                 } else {
@@ -268,7 +268,7 @@ impl AppView {
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
-                                .text_size(px(10.5))
+                                .text_size(px(11.5))
                                 .text_color(p.text_secondary)
                                 .child(if self.video.importing {
                                     "导入中…"
@@ -297,6 +297,8 @@ impl AppView {
                                     h_flex()
                                         .items_center()
                                         .gap(px(7.))
+                                        .flex_1()
+                                        .min_w(px(0.))
                                         .child(
                                             div()
                                                 .w(px(7.))
@@ -311,13 +313,20 @@ impl AppView {
                                         )
                                         .child(
                                             div()
+                                                .flex_shrink_0()
                                                 .text_size(px(11.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(p.text)
                                                 .child(row.tool.label()),
                                         )
                                         .child(
+                                            // 长版本号 / 路径说明只在本行内省略，绝不吃进右侧按钮区。
                                             div()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
                                                 .text_size(px(10.5))
                                                 .text_color(
                                                     if row.installed || row.system_path.is_some() {
@@ -387,9 +396,9 @@ impl AppView {
                             .child(
                                 div()
                                     .id("set:conn:vg-retry")
-                                    .h(px(24.))
-                                    .px(px(9.))
-                                    .rounded(px(6.))
+                                    .h(px(28.))
+                                    .px(px(11.))
+                                    .rounded(px(crate::palette::RADIUS_CONTROL))
                                     .bg(if retry_hover > 0.01 {
                                         p.active
                                     } else {
@@ -400,7 +409,7 @@ impl AppView {
                                     .flex()
                                     .items_center()
                                     .cursor_pointer()
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(p.text)
                                     .child("一键重试")
                                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -443,7 +452,7 @@ impl AppView {
                     h_flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(px(12.))
                         .child(
                             div()
                                 .flex_1()
@@ -462,9 +471,9 @@ impl AppView {
                                 .child(
                                     div()
                                         .id("set:conn:vg-open")
-                                        .h(px(22.))
-                                        .px(px(7.))
-                                        .rounded(px(6.))
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .rounded(px(crate::palette::RADIUS_CONTROL))
                                         .bg(if open_hover > 0.01 {
                                             p.hover
                                         } else {
@@ -473,7 +482,7 @@ impl AppView {
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
-                                        .text_size(px(10.5))
+                                        .text_size(px(11.))
                                         .text_color(p.text_tertiary)
                                         .child("打开文件夹")
                                         .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -499,9 +508,9 @@ impl AppView {
                                 .child(
                                     div()
                                         .id("set:conn:vg-recheck")
-                                        .h(px(22.))
-                                        .px(px(7.))
-                                        .rounded(px(6.))
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .rounded(px(crate::palette::RADIUS_CONTROL))
                                         .bg(if detect_hover > 0.01 {
                                             p.hover
                                         } else {
@@ -510,7 +519,7 @@ impl AppView {
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
-                                        .text_size(px(10.5))
+                                        .text_size(px(11.))
                                         .text_color(p.text_tertiary)
                                         .child("重新检测")
                                         .on_hover(cx.listener(|this, h: &bool, _, cx| {

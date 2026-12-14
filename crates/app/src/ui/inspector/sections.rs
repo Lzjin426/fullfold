@@ -229,10 +229,11 @@ impl AppView {
                 .p(px(metrics::menu::PANEL_PAD))
                 .gap(px(metrics::menu::ITEM_GAP))
                 .rounded(px(metrics::menu::PANEL_RADIUS))
-                .bg(p.raised)
+                // 顺着右侧微灰信息栏同色微沉，与备注 / 来源链接输入框同一色阶；
+                // 绝不再贴刺眼纯白亮卡或强投影。
+                .bg(p.subtle)
                 .border_1()
-                .border_color(p.divider)
-                .shadow(pill_shadow(p.is_dark));
+                .border_color(p.divider);
 
             let tag_editing =
                 matches!(self.interaction.editing.as_ref().map(|e| e.field), Some(EditField::Tag));
@@ -540,10 +541,11 @@ impl AppView {
                 .p(px(metrics::menu::PANEL_PAD))
                 .gap(px(metrics::menu::ITEM_GAP))
                 .rounded(px(metrics::menu::PANEL_RADIUS))
-                .bg(p.raised)
+                // 顺着右侧微灰信息栏同色微沉，与备注 / 来源链接输入框同一色阶；
+                // 绝不再贴刺眼纯白亮卡或强投影。
+                .bg(p.subtle)
                 .border_1()
-                .border_color(p.divider)
-                .shadow(pill_shadow(p.is_dark));
+                .border_color(p.divider);
 
             if tree.is_empty() {
                 picker = picker.child(
