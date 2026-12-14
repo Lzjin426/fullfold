@@ -292,4 +292,26 @@ describe('B 站视频页（/video/BV*）', () => {
       delete win.__INITIAL_STATE__;
     }
   });
+
+  it('SPA 已切到新视频但主世界仍是旧 videoData：bvid 不一致就丢弃旧数据，退回活 DOM', () => {
+    document.head.innerHTML = '<title>新视频页</title>';
+    document.body.innerHTML = `
+      <h1 class="video-title">新视频标题</h1>
+      <div class="up-info--name">新 UP 主</div>
+      <div class="desc-info-text">新视频简介</div>`;
+    const result = renderBiliArticle(
+      document,
+      'https://www.bilibili.com/video/BV1NEW000001',
+      'video',
+      { video: VIDEO_STATE.videoData },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // 旧代码会直接用上一条视频的标题/UP 主/封面，剪藏内容整体错位。
+    expect(result.article.title).toBe('新视频标题');
+    expect(result.article.author).toBe('新 UP 主');
+    expect(result.article.videos?.[0]?.pageUrl).toBe(
+      'https://www.bilibili.com/video/BV1NEW000001',
+    );
+  });
 });

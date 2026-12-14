@@ -12,6 +12,17 @@ import type { AttachedVideoItem, VideoPlatform } from './types';
 /** canvas 截帧封面上限：512 KiB（按 data URL 字符数近似，base64 无多字节问题）。 */
 export const MAX_POSTER_DATA_CHARS = 512 * 1024;
 
+/**
+ * 单篇正文原位视频上限：超过 24 个的视频不再生成标签、也不进载荷，
+ * 保证 Markdown 里的 `<video data-ff-id>` 与 `videos[]` 永远一一对应。
+ */
+export const MAX_ARTICLE_VIDEOS = 24;
+
+/** 去掉会破坏 Markdown/HTML 属性与日志的控制字符（\0、CR、LF）。 */
+export function stripControlChars(value: string): string {
+  return value.replace(/[\0\r\n]/g, '');
+}
+
 /** 提取层内部表示（camelCase）；写载荷时映射为 `AttachedVideoItem`（snake_case）。 */
 export interface ExtractedVideo {
   /** 条目内唯一编号：v1、v2…… */
@@ -44,7 +55,7 @@ export function isPosterDataUrl(value: unknown): value is string {
 }
 
 function escapeTagAttr(value: string): string {
-  return value.replace(/"/g, '%22').replace(/</g, '%3C').replace(/>/g, '%3E');
+  return stripControlChars(value).replace(/"/g, '%22').replace(/</g, '%3C').replace(/>/g, '%3E');
 }
 
 /** 生成正文原位标签：封面只在是 http(s) 时才写进 poster。 */
@@ -55,13 +66,15 @@ export function videoTag(video: { id: string; poster?: string | null }): string 
   return `<video data-ff-id="${escapeTagAttr(video.id)}"${poster}></video>`;
 }
 
-/** 提取层 → 载荷：非 http(s) 直链/封面与超大 base64 封面一律剥离。 */
+/** 提取层 → 载荷：非 http(s) 直链/封面与超大 base64 封面一律剥离，最多 24 条。 */
 export function toAttachedVideoItems(videos: readonly ExtractedVideo[]): AttachedVideoItem[] {
-  return videos.map((video) => ({
-    id: video.id,
-    page_url: video.pageUrl,
-    ...(isHttpMediaUrl(video.mediaUrl) ? { media_url: video.mediaUrl.trim() } : {}),
-    ...(isHttpMediaUrl(video.poster) ? { poster: video.poster.trim() } : {}),
+  return videos.slice(0, MAX_ARTICLE_VIDEOS).map((video) => ({
+    id: stripControlChars(video.id),
+    page_url: stripControlChars(video.pageUrl),
+    ...(isHttpMediaUrl(video.mediaUrl)
+      ? { media_url: stripControlChars(video.mediaUrl.trim()) }
+      : {}),
+    ...(isHttpMediaUrl(video.poster) ? { poster: stripControlChars(video.poster.trim()) } : {}),
     ...(isPosterDataUrl(video.posterDataBase64)
       ? { poster_data_base64: video.posterDataBase64 }
       : {}),

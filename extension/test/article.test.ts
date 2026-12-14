@@ -10,8 +10,10 @@ import {
   htmlToText,
   hydrateLazyImagesInHtml,
   normalizeMarkdownImageUrls,
+  restoreInlineVideoPlaceholders,
   type ExtractedArticle,
 } from '../src/lib/article';
+import { MAX_ARTICLE_VIDEOS } from '../src/lib/inlineVideo';
 import { refererForImage, upgradeImageUrl } from '../src/lib/imageFetch';
 
 const ARTICLE_HTML = `<!doctype html>
@@ -1082,5 +1084,111 @@ describe('普通网页正文视频', () => {
     if (!res.ok) return;
     expect(res.article.markdown).not.toContain('<video');
     expect(res.article.videos ?? []).toHaveLength(0);
+  });
+
+  it('相对 video src 按页面地址补全成 http(s) 直链', () => {
+    document.title = '相对路径视频';
+    document.body.innerHTML = `
+      <main><article>
+        <h1>相对路径视频</h1>
+        <p>${longText}</p>
+        <video src="/media/clip.mp4" poster="/img/cover.jpg"></video>
+        <p>${longText}</p>
+      </article></main>`;
+    const res = extractArticleFromLiveDocument(document, window);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const video = res.article.videos?.[0];
+    // 旧实现直接读 src 属性，相对路径不是 http(s) 就被丢掉，视频变成「没有直链」。
+    expect(video?.mediaUrl).toMatch(/^https?:\/\/.+\/media\/clip\.mp4$/);
+    expect(res.article.markdown).toContain(`poster="${video?.poster}"`);
+  });
+
+  it('GitHub Issue 主帖的 .comment-body.markdown-body 是正文，视频绝不当评论区噪声误杀', () => {    document.title = 'Issue #79：主帖视频';
+    document.body.innerHTML = `
+      <main><article>
+        <h1>Issue #79：主帖视频</h1>
+        <div class="comment-body markdown-body">
+          <p>${longText}</p>
+          <video src="https://github.com/user-attachments/assets/1111-2222"></video>
+          <p>${longText}</p>
+        </div>
+        <div class="timeline-comment"><div class="comment-body markdown-body">
+          <video src="https://github.com/user-attachments/assets/3333-4444"></video>
+        </div></div>
+      </article></main>`;
+    const res = extractArticleFromLiveDocument(document, window);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    // 主帖视频保留；.timeline-comment 里的评论区视频被精确剔除。
+    expect(res.article.markdown).toContain(
+      '<video data-ff-id="v1"></video>',
+    );
+    expect(res.article.videos?.map((video) => video.mediaUrl)).toEqual([
+      'https://github.com/user-attachments/assets/1111-2222',
+    ]);
+  });
+});
+
+/* 工单 #79 复核对：正文视频还原的上限、$ 注入与独立成段                 */
+
+describe('正文视频还原：上限、$ 注入与独立成段', () => {
+  const candidate = (index: number, poster?: string) => ({
+    placeholder: `https://fullfold.invalid/inline-video/${index}`,
+    video: {
+      pageUrl: 'https://example.com/post',
+      ...(poster ? { poster } : {}),
+      platform: 'generic' as const,
+    },
+  });
+
+  it('超过 24 个视频时不再生成标签，Markdown 与 videos[] 严格对齐', () => {
+    const candidates = Array.from({ length: MAX_ARTICLE_VIDEOS + 3 }, (_, i) =>
+      candidate(i + 1, `https://example.com/poster-${i + 1}.jpg`),
+    );
+    const placeholderHtml = (value: { placeholder: string }): string =>
+      `<video src="${value.placeholder}"></video>`;
+    const restored = restoreInlineVideoPlaceholders(
+      candidates.map(placeholderHtml).join(''),
+      candidates.map(placeholderHtml).join('\n\n'),
+      candidates,
+    );
+    expect(restored.videos).toHaveLength(MAX_ARTICLE_VIDEOS);
+    expect(restored.markdown).toContain('data-ff-id="v24"');
+    // 第 25 个占位必须彻底消失：绝不留没有 videos[] 条目的孤立标签。
+    expect(restored.markdown).not.toContain('data-ff-id="v25"');
+    expect(restored.html).not.toContain(candidates[MAX_ARTICLE_VIDEOS].placeholder);
+    expect(restored.markdown).not.toContain(candidates[MAX_ARTICLE_VIDEOS].placeholder);
+  });
+
+  it('poster 含 $& / $$ / $\' 时按字面写回，绝不当替换模板展开', () => {
+    const poster = "https://example.com/cover.jpg?x=$&y=$$z=$'";
+    const placeholder = '<video src="https://fullfold.invalid/inline-video/1"></video>';
+    const restored = restoreInlineVideoPlaceholders(placeholder, placeholder, [
+      candidate(1, poster),
+    ]);
+    const expected = `<video data-ff-id="v1" poster="${poster}"></video>`;
+    expect(restored.videos).toHaveLength(1);
+    expect(restored.markdown).toContain(expected);
+    expect(restored.html).toContain(expected);
+  });
+
+  it('<p>文字 <video> 文字</p> 拆出独立视频段落，前后严格空行', () => {
+    const placeholder = '<video src="https://fullfold.invalid/inline-video/1"></video>';
+    const restored = restoreInlineVideoPlaceholders(
+      `<p>前文 ${placeholder} 后文</p>`,
+      `<p>前文 ${placeholder} 后文</p>`,
+      [candidate(1, 'https://example.com/p.jpg')],
+    );
+    const lines = restored.markdown.split('\n');
+    const at = lines.findIndex((line) => line.includes('data-ff-id="v1"'));
+    expect(at).toBeGreaterThan(0);
+    expect(lines[at - 1]).toBe('');
+    expect(lines[at + 1]).toBe('');
+    expect(lines[at]).toBe(
+      '<video data-ff-id="v1" poster="https://example.com/p.jpg"></video>',
+    );
+    expect(restored.markdown).toContain('前文');
+    expect(restored.markdown).toContain('后文');
   });
 });

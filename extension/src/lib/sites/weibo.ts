@@ -463,7 +463,7 @@ export const weiboSiteAdapter: SiteAdapter = {
   probe: (doc, url): SiteProbeResult | null => {
     if (!weiboDetailUrl(url)) return null;
     const post = parseWeiboPost(doc, url);
-    if (!post || (!post.text && post.images.length === 0)) {
+    if (!post || (!post.text && post.images.length === 0 && post.videos.length === 0)) {
       return {
         siteId: 'weibo',
         siteLabel: '微博',

@@ -554,6 +554,36 @@ describe('小红书离线快照', () => {
     expectImagesListed(html, result.article.inlineImages);
   });
 
+  it('纯视频笔记（无标题 / 无正文 / 无配图）仍产出封面卡快照，不返回 null', () => {
+    const doc = loadPage(`<!doctype html><html><head><title>小红书</title></head><body>
+      <div id="noteContainer"><div class="note-container">
+        <div class="media-container"><div class="player-container">
+          <video poster="https://sns-webpic-qc.xhscdn.com/vcover.jpg"></video>
+        </div></div>
+      </div></div></body></html>`);
+    const snapshot = buildXhsSnapshotDocument(doc, XHS_URL, {
+      noteId: XHS_NOTE_ID,
+      title: '',
+      desc: '',
+      author: null,
+      publishedAt: null,
+      tags: [],
+      images: [],
+      isVideo: true,
+      video: {
+        mediaUrl: 'https://sns-video-hw.xhscdn.com/stream/1.mp4',
+        poster: 'https://sns-webpic-qc.xhscdn.com/vcover.jpg',
+        durationMs: null,
+        width: null,
+        height: null,
+      },
+    });
+    // 旧代码把纯视频笔记当空内容直接返回 null，整篇没有快照。
+    expect(snapshot).not.toBeNull();
+    expect(snapshot!.html).toContain('data-fullfold-video="1"');
+    expect(snapshot!.html).toContain('https://sns-webpic-qc.xhscdn.com/vcover.jpg');
+  });
+
   it('标题被站点搬到容器外时逐块补齐，不重复也不丢正文', () => {
     const doc = loadPage(`<!doctype html><html><head><title>缺标题</title></head><body>
       <div id="noteContainer"><div class="note-container">

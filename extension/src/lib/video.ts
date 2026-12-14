@@ -125,6 +125,11 @@ export function checkVideoPayloadSize(payload: VideoCapturePayload): string | nu
   return null;
 }
 
+/** 去掉 CR/LF/NUL：Cookie 名值混入这些字符会污染 header 与日志。 */
+function stripCookieControlChars(value: string): string {
+  return value.replace(/[\0\r\n]/g, '');
+}
+
 /** 当前站点 Cookie → `name=value; name=value`；超过上限即截断，空名跳过。 */
 export function buildCookieHeader(cookies: Array<{ name?: string; value?: string }>): string {
   const parts: string[] = [];
@@ -132,7 +137,9 @@ export function buildCookieHeader(cookies: Array<{ name?: string; value?: string
   for (const cookie of cookies) {
     if (typeof cookie.name !== 'string' || cookie.name.length === 0) continue;
     if (typeof cookie.value !== 'string') continue;
-    const part = `${cookie.name}=${cookie.value}`;
+    const name = stripCookieControlChars(cookie.name);
+    if (name.length === 0) continue;
+    const part = `${name}=${stripCookieControlChars(cookie.value)}`;
     const size = new TextEncoder().encode(part).byteLength + (parts.length > 0 ? 2 : 0);
     if (bytes + size > MAX_COOKIE_HEADER_BYTES) break;
     parts.push(part);
@@ -211,15 +218,15 @@ export function buildPrioritizedCookieHeader(
 
 function toStructuredCookie(cookie: CookieLike): StructuredCookie {
   return {
-    domain: cookie.domain ?? '',
+    domain: stripCookieControlChars(cookie.domain ?? ''),
     host_only: cookie.hostOnly === true,
-    path: cookie.path || '/',
+    path: stripCookieControlChars(cookie.path || '/'),
     secure: cookie.secure === true,
     ...(Number.isFinite(cookie.expirationDate)
       ? { expiration_date: cookie.expirationDate as number }
       : {}),
-    name: cookie.name as string,
-    value: cookie.value as string,
+    name: stripCookieControlChars(cookie.name as string),
+    value: stripCookieControlChars(cookie.value as string),
   };
 }
 
@@ -237,7 +244,9 @@ export function buildStructuredCookies(
   for (const cookie of sorted) {
     if (out.length >= MAX_SESSION_COOKIES) break;
     const item = toStructuredCookie(cookie);
-    const size = JSON.stringify(item).length + (out.length > 0 ? 1 : 0);
+    // 限额按 UTF-8 字节算：JSON.stringify().length 只是 UTF-16 码元数，中文/emoji 会低估。
+    const size =
+      new TextEncoder().encode(JSON.stringify(item)).byteLength + (out.length > 0 ? 1 : 0);
     if (bytes + size > MAX_SESSION_COOKIES_BYTES) continue;
     out.push(item);
     bytes += size;

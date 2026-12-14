@@ -43,6 +43,32 @@ export function cleanBiliImage(raw: string): string {
   }
 }
 
+/** 从 `/video/BV…` 链接里取 bvid（小写归一）；非 BV 链接返回 null。 */
+export function biliBvidFromUrl(url: string): string | null {
+  try {
+    const match = new URL(url).pathname.match(/^\/video\/(BV[0-9A-Za-z]+)/i);
+    return match ? match[1].toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * SPA 在站内切换视频时 `__INITIAL_STATE__.videoData` 可能仍是上一条：
+ * URL 的 bvid 与主世界不一致就整包作废，退回活 DOM，绝不把旧视频写进新剪藏。
+ */
+function freshBiliVideoData(
+  url: string,
+  mainWorld?: Record<string, unknown> | null,
+): Record<string, unknown> | undefined {
+  const data = mainWorld?.video as Record<string, unknown> | undefined;
+  if (!data) return undefined;
+  const expected = biliBvidFromUrl(url);
+  if (!expected) return data;
+  const actual = String(data.bvid ?? '').trim().toLowerCase();
+  return actual === expected ? data : undefined;
+}
+
 function unixDate(value: unknown): string | null {
   const sec = Number(value);
   if (!Number.isFinite(sec) || sec <= 0) return null;
@@ -256,7 +282,7 @@ function renderVideoPage(
   url: string,
   mainWorld?: Record<string, unknown> | null,
 ): ExtractedArticle | null {
-  const data = mainWorld?.video as Record<string, unknown> | undefined;
+  const data = freshBiliVideoData(url, mainWorld);
   // 兼容两种形状：mainWorld 精简后的扁平字段，或直接注入的原始 videoData。
   const owner = data?.owner as Record<string, unknown> | undefined;
   const dimension = data?.dimension as Record<string, unknown> | undefined;

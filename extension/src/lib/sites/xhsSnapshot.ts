@@ -173,7 +173,7 @@ export function buildXhsSnapshotDocument(
   pageUrl: string,
   note: XhsNote,
 ): SnapshotDocument | null {
-  if (!note.title && !note.desc && note.images.length === 0) return null;
+  if (!note.title && !note.desc && note.images.length === 0 && !note.video) return null;
   // 详情页的笔记主体优先；列表页的 .note-container 卡片绝不能拿来冒充当前笔记。
   const scope =
     doc.querySelector(

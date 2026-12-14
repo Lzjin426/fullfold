@@ -72,7 +72,7 @@ export function buildWeiboSnapshotDocument(
   pageUrl: string,
   post: WeiboPost,
 ): SnapshotDocument | null {
-  if (!post.text && post.images.length === 0) return null;
+  if (!post.text && post.images.length === 0 && post.videos.length === 0) return null;
   const base = doc.baseURI || pageUrl;
   let bodyInner = '';
 
@@ -89,6 +89,8 @@ export function buildWeiboSnapshotDocument(
     });
     // 图集逐张换成 orj 原图；页面自带的懒加载壳属性一并去掉。
     for (const img of Array.from(clone.querySelectorAll('img'))) {
+      // 视频封面卡里的封面图已按高清地址写好，绝不能再走图集清洗（weibocdn 封面会被误删）。
+      if (img.closest('figure[data-fullfold-video]')) continue;
       const url = weiboImageUrl(img, base);
       if (!url) {
         img.remove();

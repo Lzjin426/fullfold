@@ -889,6 +889,26 @@ describe('R2 虚拟滚动下的长串采集', () => {
     expect(collected.tweets).toHaveLength(30);
     expect(collected.truncated).toBe(false);
   });
+
+  it('主帖卸载后首条是同作者回复网友时立即截断，绝不跳进评论区拼接', async () => {
+    const doc = parse(
+      `<main id="tl">${articleHtml({ id: '1', text: '主帖' })}${articleHtml({ id: '2', text: '续帖' })}</main>`,
+    );
+    const tl = doc.querySelector('#tl')!;
+    const env = scrollEnv(doc, (round) => {
+      if (round !== 1) return;
+      // 主帖已被虚拟滚动卸载；首条虽仍是 @alice，但正文是在回复 @bob（评论区散帖）。
+      tl.innerHTML =
+        articleHtml({ id: '9', text: '回复 @bob 你说得对' }) +
+        articleHtml({ id: '10', text: '另一条回复' });
+    });
+    const collected = await collectXThreadLive(doc, 'https://x.com/alice/status/1', env, {
+      expandThread: true,
+    });
+    // 旧代码会把 articles[0] 当新主帖继续收，正文被评论区污染。
+    expect(collected.tweets.map((tweet) => tweet.id)).toEqual(['1', '2']);
+    expect(collected.tweets.some((tweet) => tweet.text.includes('你说得对'))).toBe(false);
+  });
 });
 
 describe('R2 卡片域名与引用内卡片', () => {
@@ -980,6 +1000,45 @@ describe('X 长文章裸媒体链接', () => {
     expect(cleaned).not.toContain('cover.jpg');
     expect(cleaned).not.toContain('dup.jpg');
     expect(cleaned).not.toContain('dup2.jpg');
+  });
+
+  it('正文原位视频标签整块保护：poster 的 twimg 封面绝不被当裸媒体 URL 清空', () => {
+    const input = [
+      '第一段',
+      '',
+      '<video data-ff-id="v1" poster="https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/q.jpg"></video>',
+      '',
+      'https://pbs.twimg.com/ext_tw_video_thumb/2/pu/img/naked.jpg',
+    ].join('\n');
+    const cleaned = stripNakedXMediaUrls(input);
+    // 旧代码先把 poster 地址删成空串，视频封面因此丢失。
+    expect(cleaned).toContain(
+      '<video data-ff-id="v1" poster="https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/q.jpg"></video>',
+    );
+    expect(cleaned).not.toContain('naked.jpg');
+  });
+
+  it('parseXArticle 文内视频块保留 poster 并写入 videos[]', () => {
+    const doc = parse(`
+      <div data-testid="twitterArticleReadView">
+        <h1 data-testid="twitter-article-title">带视频的长文</h1>
+        <div data-testid="longformRichTextComponent">
+          <div data-block="true"><p>正文第一段，讲讲这个视频。</p></div>
+          <div data-block="true">
+            <div data-testid="videoPlayer">
+              <video src="https://video.twimg.com/ext_tw_video/7/pu/vid/p.mp4" poster="https://pbs.twimg.com/ext_tw_video_thumb/7/pu/img/p.jpg"></video>
+            </div>
+          </div>
+        </div>
+      </div>`);
+    const article = parseXArticle(doc, 'https://x.com/alice/article/42')!;
+    expect(article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://pbs.twimg.com/ext_tw_video_thumb/7/pu/img/p.jpg"></video>',
+    );
+    expect(article.videos).toHaveLength(1);
+    expect(article.videos?.[0]?.poster).toBe(
+      'https://pbs.twimg.com/ext_tw_video_thumb/7/pu/img/p.jpg',
+    );
   });
 });
 
@@ -1205,7 +1264,9 @@ describe('X 原位视频采集', () => {
     expect(tweet.quote?.publishedAt).toBe('2026-12-05T08:00:00Z');
 
     const article = extractXFromDocument('https://x.com/alice/status/300', 'Alice / X', doc)!;
-    expect(article.markdown).toContain('> **引用 Bob (@bob)** · [查看原帖](https://x.com/bob/status/299)');
+    expect(article.markdown).toContain(
+      '> **引用 Bob (@bob)** · 2026-12-05 · [查看原帖](https://x.com/bob/status/299)',
+    );
     expect(article.markdown).toContain(
       '> <video data-ff-id="v1" poster="https://pbs.twimg.com/ext_tw_video_thumb/3/pu/img/q.jpg"></video>',
     );

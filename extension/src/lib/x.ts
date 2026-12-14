@@ -9,7 +9,7 @@
  * - X 长文章与普通帖共用同一套推文解析，但长文章永远先走 `parseXArticle`，绝不去滚评论区。
  */
 import type { ExtractedArticle } from './article';
-import { videoTag, type ExtractedVideo } from './inlineVideo';
+import { MAX_ARTICLE_VIDEOS, videoTag, type ExtractedVideo } from './inlineVideo';
 
 /** 同作者长串一次最多收多少条（含主帖）。 */
 export const X_MAX_THREAD = 30;
@@ -597,7 +597,7 @@ function findQuoteRoot(article: Element): Element | null {
     const hasText = Boolean(candidate.querySelector('[data-testid="tweetText"]'));
     const hasMedia = Boolean(
       candidate.querySelector('img[src*="pbs.twimg.com/media/"]') ??
-        candidate.querySelector('[data-testid="videoPlayer"], video'),
+        candidate.querySelector(X_VIDEO_CONTAINER_SELECTOR),
     );
     const hasCard = Boolean(candidate.querySelector('[data-testid="card.wrapper"]'));
     if (!hasText && !hasMedia && !hasCard) continue;
@@ -939,6 +939,8 @@ export function createXVideoRenderState(): XVideoRenderState {
 }
 
 function renderXVideo(video: XVideo, state: XVideoRenderState): string {
+  // 超过单篇上限的视频不再生成标签：Markdown 与 videos[] 必须一一对应，绝不留孤立 v25。
+  if (state.videos.length >= MAX_ARTICLE_VIDEOS) return '';
   const id = `v${state.next}`;
   state.next += 1;
   state.videos.push({
@@ -975,12 +977,24 @@ function renderTweetMedia(
   });
   return items
     .sort((a, b) => a.order - b.order || a.index - b.index)
-    .map((item) => item.md);
+    .map((item) => item.md)
+    .filter(Boolean);
+}
+
+/** 把 ISO 时间格式化成读者可读的日期（拿不到或非法时返回空串）。 */
+function formatQuoteTime(raw: string | null): string {
+  if (!raw) return '';
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw.slice(0, 10);
+  return date.toISOString().slice(0, 10);
 }
 
 function renderQuote(quote: XQuotedTweet, state: XVideoRenderState): string {
   const lines: string[] = [];
-  const original = quote.url ? ` · [查看原帖](${quote.url})` : '';
+  const meta = [formatQuoteTime(quote.publishedAt), quote.url ? `[查看原帖](${quote.url})` : '']
+    .filter(Boolean)
+    .join(' · ');
+  const original = meta ? ` · ${meta}` : '';
   lines.push(`> **引用${quote.author ? ` ${quote.author}` : '推文'}**${original}`);
   if (quote.text) {
     lines.push('>');
@@ -1225,6 +1239,12 @@ export function stripNakedXMediaUrls(markdown: string): string {
 
   // 代码块与行内代码优先保护：里面缩进/示例 URL 必须逐字保留。
   let text = markdown.replace(/```[\s\S]*?```|`[^`\n]*`/g, (match) => protect(match));
+  // 正文原位视频标签整块保护：poster 就是 twimg 视频封面地址，
+  // 不先保护会被 X_MEDIA_TEXT_RE 当成裸媒体 URL 删成 poster=""。
+  text = text.replace(
+    /<video\b[^>]*\/>|<video\b[^>]*>[\s\S]*?<\/video>/gi,
+    (match) => protect(match),
+  );
   // 真实插图优先保护，避免把图片地址当裸文本删掉。
   text = text.replace(/!\[[^\]]*\]\((?:[^()]|\([^)]*\))*\)/g, (match) => protect(match));
   // 普通链接：媒体 URL 作为链接文字时视为重复媒体链接，整条删除；其它链接保护。
@@ -1620,7 +1640,13 @@ function threadSlice(
   if (mainIndex < 0) {
     // 主帖已被虚拟滚动卸载：只信外层锁定的作者，绝不按 articles[0] 重新推断。
     // 如果连当前首条都不是同作者，说明已经滑进评论区，立刻收束。
-    if (!sameAuthor(authorOfArticle(articles[0]), expectedHandle)) {
+    const first = articles[0];
+    if (!sameAuthor(authorOfArticle(first), expectedHandle)) {
+      return { elements: [], boundary: true };
+    }
+    // 同作者也可能是在评论区回复网友：非自回复提示同样立即截断，绝不越界拼接。
+    const firstReply = text(first).match(X_REPLY_TO_RE);
+    if (firstReply && !sameAuthor(`@${firstReply[1]}`, expectedHandle)) {
       return { elements: [], boundary: true };
     }
     mainIndex = 0;

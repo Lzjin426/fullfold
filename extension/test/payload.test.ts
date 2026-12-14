@@ -13,6 +13,7 @@ import {
   sourceFromPage,
 } from '../src/lib/payload';
 import type { CollectedPageImage } from '../src/lib/collect';
+import { MAX_ARTICLE_VIDEOS } from '../src/lib/inlineVideo';
 
 describe('capture 载荷构建', () => {
   it('sourceFromPage 提取站点域名并保留空元数据', () => {
@@ -295,5 +296,28 @@ describe('正文原位视频载荷（契约 #78）', () => {
       ],
     });
     expect(payload.images[0]).toEqual({ url: 'https://pbs.twimg.com/poster.jpg', role: 'cover' });
+  });
+
+  it('videos[] 上限 24：构建时截断，超限载荷被 checkPayloadLimits 拦下', () => {
+    const videos = Array.from({ length: MAX_ARTICLE_VIDEOS + 1 }, (_, i) => ({
+      id: `v${i + 1}`,
+      pageUrl: 'https://example.com/post',
+      platform: 'generic' as const,
+    }));
+    const payload = buildArticlePayload(source, {
+      markdown: '正文',
+      html: '',
+      text: '正文',
+      cover: null,
+      inlineImages: [],
+      videos,
+    });
+    expect(payload.videos).toHaveLength(MAX_ARTICLE_VIDEOS);
+    // 手动构造越界载荷（旧代码没有这条预检，必须红）。
+    payload.videos = Array.from({ length: MAX_ARTICLE_VIDEOS + 1 }, (_, i) => ({
+      id: `v${i + 1}`,
+      page_url: 'https://example.com/post',
+    }));
+    expect(checkPayloadLimits(payload)).toContain(String(MAX_ARTICLE_VIDEOS));
   });
 });

@@ -297,12 +297,21 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
 
   const report = delivered.report;
   // 直接复用刚成功投递的端口与令牌：剪藏成功后不再二次 probeBridge。
-  const videoPlatform: VideoPlatform | null =
-    payload.videos?.[0]?.platform ?? payload.video?.platform ?? null;
-  if (videoPlatform && VIDEO_SESSION_PLATFORMS.includes(videoPlatform) && delivered.port && delivered.token) {
+  // 一篇文章可能混排多个平台的视频（例如 B 站 + YouTube），按平台去重后逐个转交登录态。
+  const videoPlatforms = new Set<VideoPlatform>();
+  for (const video of payload.videos ?? []) {
+    if (video.platform) videoPlatforms.add(video.platform);
+  }
+  if (payload.video?.platform) videoPlatforms.add(payload.video.platform);
+  const sessionPlatforms = [...videoPlatforms].filter((platform) =>
+    VIDEO_SESSION_PLATFORMS.includes(platform),
+  );
+  if (sessionPlatforms.length > 0 && delivered.port && delivered.token) {
     const settings = await chrome.storage.local.get(VIDEO_AUTO_SESSION_KEY).catch(() => ({}));
     if ((settings as Record<string, unknown>)[VIDEO_AUTO_SESSION_KEY] !== false) {
-      await transferVideoSession(delivered.port, delivered.token, task.pageUrl, videoPlatform);
+      for (const platform of sessionPlatforms) {
+        await transferVideoSession(delivered.port, delivered.token, task.pageUrl, platform);
+      }
     }
   }
   const duplicate = report.accepted === 0 && report.duplicates > 0;

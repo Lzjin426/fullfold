@@ -32,7 +32,13 @@ import {
 import { LIVE_SVG_INDEX_ATTR, rasterizeInlineSvgs, type SvgRasterizer } from './inlineSvg';
 import { upgradeImageUrl } from './imageFetch';
 import { isJunkImageUrl } from './imageJunk';
-import { isPosterDataUrl, isHttpMediaUrl, videoTag, type ExtractedVideo } from './inlineVideo';
+import {
+  MAX_ARTICLE_VIDEOS,
+  isHttpMediaUrl,
+  isPosterDataUrl,
+  videoTag,
+  type ExtractedVideo,
+} from './inlineVideo';
 import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
 import { platformFromUrl } from './video';
 import { buildSnapshotDocument } from './snapshot';
@@ -198,7 +204,11 @@ export interface InlineVideoCandidate {
 
 /** 正文视频占位主机：保留 TLD `.invalid`，永远不会被真正请求。 */
 const INLINE_VIDEO_PLACEHOLDER_BASE = 'https://fullfold.invalid/inline-video';
-/** 明显不是正文的容器：侧栏、广告、推荐、评论、登录弹窗等里的视频一律不采。 */
+/**
+ * 明显不是正文的容器：侧栏、广告、推荐、登录弹窗等里的视频一律不采。
+ * 评论区必须用**精确选择器**：GitHub Issue/PR 主帖就是 `.comment-body.markdown-body`，
+ * 绝不能因为类名含 comment 就把正文主帖的视频误杀。
+ */
 const INLINE_VIDEO_NOISE_SELECTOR = [
   'nav',
   'aside',
@@ -214,11 +224,29 @@ const INLINE_VIDEO_NOISE_SELECTOR = [
   '[class*="adsbygoogle"]',
   '[class*="recommend"]',
   '[class*="related-"]',
-  '[class*="comment"]',
   '[class*="cookie"]',
   '[class*="modal"]',
   '[class*="popup"]',
-  '[id*="comment"]',
+  '#comments',
+  '#comment',
+  '.comments',
+  '.comments-area',
+  '.comment',
+  '.comment-list',
+  '.comment-thread',
+  '.comment-item',
+  '.comment-replies',
+  '.comment-container',
+  '.comment-wrapper',
+  '.comment-box',
+  '.js-comment',
+  '.js-comment-container',
+  '.timeline-comment',
+  '[data-testid*="comment"]',
+  '[class*="comment-section"]',
+  '[class*="comments-"]',
+  '[class*="commentBox"]',
+  '[class*="comment-box"]',
 ].join(',');
 
 function isNoiseVideoContext(el: Element): boolean {
@@ -248,14 +276,16 @@ function captureVideoFramePoster(video: HTMLVideoElement): string | null {
   }
 }
 
-function firstVideoMediaUrl(video: HTMLVideoElement): string | null {
+function firstVideoMediaUrl(video: HTMLVideoElement, pageUrl: string): string | null {
   const candidates: Array<string | null | undefined> = [
     video.currentSrc,
     video.getAttribute('src'),
     ...Array.from(video.querySelectorAll('source')).map((source) => source.getAttribute('src')),
   ];
   for (const raw of candidates) {
-    if (isHttpMediaUrl(raw)) return raw.trim();
+    // 相对路径按页面地址补全，GitHub 的无后缀 assets 直链也照常保留。
+    const absolute = absolutize(raw, pageUrl);
+    if (absolute) return absolute;
   }
   return null;
 }
@@ -273,8 +303,9 @@ function prepareInlineVideo(
   if (rect && rect.width > 0 && rect.height > 0 && (rect.width < 80 || rect.height < 45)) {
     return null;
   }
-  const mediaUrl = firstVideoMediaUrl(live);
-  const poster = isHttpMediaUrl(live.poster) ? live.poster.trim() : null;
+  const mediaUrl = firstVideoMediaUrl(live, pageUrl);
+  const rawPoster = absolutize(live.poster, pageUrl);
+  const poster = isHttpMediaUrl(rawPoster) ? rawPoster.trim() : null;
   const posterDataBase64 = poster ? null : captureVideoFramePoster(live);
   const duration = Number(live.duration);
   const placeholder = `${INLINE_VIDEO_PLACEHOLDER_BASE}/${index + 1}`;
@@ -710,8 +741,9 @@ export async function extractArticleFromLiveDocumentAsync(
     if (siteAdapter.id === 'wechat' && probe?.pageKind === 'article') {
       await warmPageForSnapshot(liveDoc, win);
     }
-    // B 站专栏与图文动态靠懒加载出图，快照前静默扫一遍才能拍到全部配图。
-    if (siteAdapter.id === 'bilibili') {
+    // B 站专栏与图文动态靠懒加载出图，快照前静默扫一遍才能拍到全部配图；
+    // 视频页正文只有原位视频标签 + 简介，整页扫页纯属浪费，直接跳过。
+    if (siteAdapter.id === 'bilibili' && probe?.pageKind !== 'video') {
       await warmPageForSnapshot(liveDoc, win);
     }
     // Pinterest 图板是无限滚动网格：扫一遍尽量把已进入视口附近的 pin 图补齐。
@@ -1390,6 +1422,61 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** 正文原位视频标签（契约格式，属性不含换行）。 */
+const INLINE_VIDEO_TAG_RE = /<video\b[^>]*><\/video>/gi;
+
+/**
+ * 保证每个 `<video data-ff-id>` 在 Markdown 里前后各有空行、独立成段；
+ * 原始 HTML 是 `<p>文字 <video> 文字</p>` 时也能拆开。围栏代码块原样保留。
+ */
+export function ensureVideoBlocks(markdown: string): string {
+  if (!markdown || !/<\s*video\b/i.test(markdown)) return markdown;
+  const out: string[] = [];
+  let fence: string | null = null;
+  const pushBlank = (): void => {
+    if (out.length > 0 && out[out.length - 1] !== '') out.push('');
+  };
+  for (const raw of markdown.split('\n')) {
+    const trimmed = raw.trimStart();
+    if (fence) {
+      out.push(raw);
+      if (trimmed.startsWith(fence)) fence = null;
+      continue;
+    }
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      fence = trimmed.slice(0, 3);
+      out.push(raw);
+      continue;
+    }
+    if (trimmed === '') {
+      // 保留原有空行数量，只补视频段落必要的空行，不做无关的排版归一。
+      out.push(raw);
+      continue;
+    }
+    if (!/<\s*video\b/i.test(raw)) {
+      out.push(raw);
+      continue;
+    }
+    const segments: string[] = [];
+    let last = 0;
+    INLINE_VIDEO_TAG_RE.lastIndex = 0;
+    for (const match of raw.matchAll(INLINE_VIDEO_TAG_RE)) {
+      const before = raw.slice(last, match.index).trim();
+      if (before) segments.push(before);
+      segments.push(match[0]);
+      last = (match.index ?? 0) + match[0].length;
+    }
+    const after = raw.slice(last).trim();
+    if (after) segments.push(after);
+    for (const segment of segments) {
+      pushBlank();
+      out.push(segment);
+      pushBlank();
+    }
+  }
+  return out.join('\n').trim();
+}
+
 /**
  * 把正文里的视频占位标签还原成统一契约：
  * `<video data-ff-id="v1" poster="https://…"></video>`（无 http 封面时省略 poster）。
@@ -1415,14 +1502,23 @@ export function restoreInlineVideoPlaceholders(
     const inMarkdown = pattern.test(outMarkdown);
     pattern.lastIndex = 0;
     if (!inHtml && !inMarkdown) continue;
+    // 超过单篇上限的占位直接移除，绝不在 Markdown 留下没有 videos[] 条目的孤立标签。
+    if (videos.length >= MAX_ARTICLE_VIDEOS) {
+      outHtml = outHtml.replace(pattern, '');
+      pattern.lastIndex = 0;
+      outMarkdown = outMarkdown.replace(pattern, '');
+      continue;
+    }
     const id = `v${videos.length + 1}`;
     const video: ExtractedVideo = { id, ...candidate.video };
     videos.push(video);
     const tag = videoTag({ id, poster: video.poster });
-    outHtml = outHtml.replace(pattern, tag);
-    outMarkdown = outMarkdown.replace(pattern, tag);
+    // 函数替换：poster URL 里的 `$&` / `$$` / `$'` 绝不能被当成替换模板展开。
+    outHtml = outHtml.replace(pattern, () => tag);
+    pattern.lastIndex = 0;
+    outMarkdown = outMarkdown.replace(pattern, () => tag);
   }
-  return { html: outHtml, markdown: outMarkdown, videos };
+  return { html: outHtml, markdown: ensureVideoBlocks(outMarkdown), videos };
 }
 
 /**

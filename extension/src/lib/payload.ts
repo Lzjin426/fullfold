@@ -10,7 +10,7 @@ import type {
 import type { CollectedPageImage } from './collect';
 import type { ExtractedArticle as PageArticle } from './article';
 import type { ExtractedVideo } from './inlineVideo';
-import { isHttpMediaUrl, toAttachedVideoItems } from './inlineVideo';
+import { MAX_ARTICLE_VIDEOS, isHttpMediaUrl, toAttachedVideoItems } from './inlineVideo';
 
 export const MAX_PAGE_IMAGES = 50;
 export const MAX_ARTICLE_IMAGES = 500;
@@ -218,6 +218,9 @@ export function checkPayloadLimits(payload: CapturePayload): string | null {
   }
   if (payload.kind === 'article' && payload.images.length > MAX_ARTICLE_IMAGES) {
     return `单篇最多 ${MAX_ARTICLE_IMAGES} 张图片。`;
+  }
+  if (payload.kind === 'article' && (payload.videos?.length ?? 0) > MAX_ARTICLE_VIDEOS) {
+    return `单篇最多 ${MAX_ARTICLE_VIDEOS} 个视频。`;
   }
   if (payload.kind === 'article') {
     if (utf8Bytes(payload.article.markdown) > MAX_MARKDOWN_BYTES) {

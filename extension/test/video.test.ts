@@ -122,6 +122,12 @@ describe('Cookie header 组装', () => {
     expect(big.startsWith('k1=')).toBe(true);
     expect(big.includes('k2=')).toBe(false);
   });
+
+  it('Cookie 名值里的 CR / LF / NUL 被剔除，不能污染 header', () => {
+    expect(
+      buildCookieHeader([{ name: 'a\r\nInjected', value: 'x\ny\0z' }]),
+    ).toBe('aInjected=xyz');
+  });
 });
 
 describe('能力位门控右键菜单', () => {
@@ -371,6 +377,32 @@ describe('结构化 Cookie（契约 #78）', () => {
       'weibo',
     );
     expect(structured[0]?.name).toBe('SUB');
+  });
+
+  it('限额按 UTF-8 字节计算：中文值不会被 .length 低估后超限', () => {
+    const cookies = Array.from({ length: MAX_SESSION_COOKIES }, (_, index) => ({
+      name: `k${index}`,
+      // 200 个汉字：UTF-8 600 字节，UTF-16 length 只有 200。
+      value: '中'.repeat(200),
+      domain: '.bilibili.com',
+      path: '/',
+      secure: true,
+    }));
+    const structured = buildStructuredCookies(cookies, 'bilibili');
+    const bytes = new TextEncoder().encode(JSON.stringify(structured)).byteLength;
+    // 旧实现按 .length 累计，会把 128 条全装进来，实际序列化超过 56 KiB。
+    expect(bytes).toBeLessThanOrEqual(MAX_SESSION_COOKIES_BYTES);
+    expect(structured.length).toBeLessThan(MAX_SESSION_COOKIES);
+  });
+
+  it('结构化 Cookie 的 name / value / domain 同样剔除 CR / LF / NUL', () => {
+    const structured = buildStructuredCookies(
+      [{ name: 'SESS\r\nDATA', value: 'to\0ken\n', domain: '.bili\nbili.com', path: '/' }],
+      'bilibili',
+    );
+    expect(structured[0]?.name).toBe('SESSDATA');
+    expect(structured[0]?.value).toBe('token');
+    expect(structured[0]?.domain).toBe('.bilibili.com');
   });
 });
 

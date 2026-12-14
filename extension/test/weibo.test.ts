@@ -206,4 +206,36 @@ describe('微博视频只认主帖作用域', () => {
     expect(result.article.markdown).not.toContain('<video');
     expect(result.article.videos ?? []).toHaveLength(0);
   });
+
+  it('纯视频帖（无文字、无配图）仍识别为视频帖，快照保留 weibo CDN 封面不被洗掉', async () => {
+    document.body.innerHTML = `
+      <div class="card9">
+        <div class="weibo-top"><span class="m-text-cut">视频博主</span><span class="time">2024-05-01 12:00</span></div>
+        <div class="m-video"><span class="m-video-time">00:12</span>
+          <video src="https://f.video.weibocdn.com/o0/abc.mp4" poster="https://video.weibo.com/media/cover.jpg"></video>
+        </div>
+      </div>`;
+    const post = parseWeiboPost(document, MOBILE_URL);
+    expect(post).not.toBeNull();
+    expect(post?.text).toBe('');
+    expect(post?.images).toEqual([]);
+    expect(post?.videos).toHaveLength(1);
+    expect(post?.videos[0]?.poster).toBe('https://video.weibo.com/media/cover.jpg');
+
+    // 旧代码把「无文字 + 无配图」当没加载完，probe 不给视频帖档位。
+    const probe = weiboSiteAdapter.probe(document, MOBILE_URL);
+    expect(probe?.pageKind).toBe('video');
+    expect(probe?.description ?? '').not.toContain('还没读取到');
+
+    const result = await weiboSiteAdapter.extractArticle(document, window, MOBILE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const snapshot = result.article.snapshotHtml ?? '';
+    expect(snapshot).toContain('data-fullfold-video="1"');
+    // 旧代码：weiboImageUrl 只认 sinaimg 图床，非 sinaimg 封面会被图集清洗整张移除。
+    expect(snapshot).toContain('https://video.weibo.com/media/cover.jpg');
+    expect(result.article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://video.weibo.com/media/cover.jpg"></video>',
+    );
+  });
 });
