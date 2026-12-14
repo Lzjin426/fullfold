@@ -183,12 +183,9 @@ impl AppView {
                     MenuEntry::ObsidianExport(label) => {
                         let ids = sel_ids.clone();
                         let key = "ctx:obsidian";
-                        let item = menu_item(
+                        let item = crate::ui::menu::menu_item_obsidian(
                             key,
-                            IconName::Gem,
                             label,
-                            None,
-                            false,
                             &p,
                             self.hover_value(key),
                             cx,

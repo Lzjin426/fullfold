@@ -210,12 +210,16 @@ impl AppView {
         let repo = self.quiet.repos.remove(ix);
         self.persist_quiet_repos();
         self.quiet.repo_counts.remove(id);
+        // 同步丢弃该仓库的常驻内存快照，避免之后误命中已移除仓库。
+        self.quiet.forget_repo(id);
         if self.quiet.loaded_repo.as_deref() == Some(id) {
             self.quiet.loaded_repo = None;
             self.quiet.pending = false;
             self.quiet.phase = QuietGalleryPhase::Hidden;
             self.quiet.root = None;
             self.quiet.flat = Rc::new(Vec::new());
+            self.quiet.owners = Rc::new(std::collections::HashMap::new());
+            self.quiet.pending_scroll_y = None;
             self.quiet.thumbs.clear();
             self.quiet.epoch += 1;
             self.quiet.layout_key = (0, 0, self.quiet.epoch, 0);

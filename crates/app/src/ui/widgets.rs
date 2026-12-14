@@ -41,6 +41,22 @@ pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElemen
 /// `upright` 为 0..=1 的转正进度（0 = 歪头，1 = 正面）。
 pub(crate) const QUIET_HIPPO_SVG: &[u8] = include_bytes!("../../../../assets/icons/quiet-hippo.svg");
 
+/// Obsidian 仓库图标：不对称多面切割的黑曜石晶体线稿（与河马同一套 24px / 1.8 笔触）。
+pub(crate) const OBSIDIAN_SVG: &[u8] = include_bytes!("../../../../assets/icons/obsidian.svg");
+
+pub(crate) fn obsidian_icon(size: f32, color: Hsla) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .w(px(size))
+        .h(px(size))
+        .child(
+            gpui_kit::component::Icon::default()
+                .data(OBSIDIAN_SVG)
+                .text_color(color)
+                .size(px(size)),
+        )
+}
+
 pub(crate) fn quiet_hippo_icon(size: f32, color: Hsla, upright: f32) -> impl IntoElement {
     let angle = crate::motion::quiet_hippo_angle(upright);
     div()

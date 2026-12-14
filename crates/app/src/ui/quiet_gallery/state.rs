@@ -17,7 +17,8 @@ impl AppView {
         self.quiet.repos.iter().find(|repo| &repo.id == id)
     }
 
-    /// 进入某个仓库 / 手动刷新后走这里：后台增量扫描该仓库（只读，缓存可随时重建）。
+    /// 进入某个仓库 / 手动刷新后走这里：首帧尽量直接从内存或磁盘缓存铺满画面，
+    /// 随后在后台静默增量扫描（只读，缓存可随时重建）。
     ///
     /// 结果只落到发起请求的仓库：用户切走后返回的旧结果由调用方丢弃。
     pub(crate) fn request_quiet_repo_scan(&mut self, repo_id: &str) {
@@ -33,6 +34,8 @@ impl AppView {
             self.quiet.pending = false;
             self.quiet.loaded_repo = None;
             self.quiet.flat = Rc::new(Vec::new());
+            self.quiet.owners = Rc::new(HashMap::new());
+            self.quiet.memory.remove(repo_id);
             return;
         };
         if self.lib.is_none() || self.is_fake {
@@ -41,29 +44,12 @@ impl AppView {
             self.quiet.pending = false;
             return;
         }
-        // 同一仓库已有结果时保留画面（刷新不闪空态）；切换仓库先回到加载态。
-        if self.quiet.loaded_repo.as_deref() != Some(repo_id)
-            || !matches!(
-                self.quiet.phase,
-                QuietGalleryPhase::Ready(_) | QuietGalleryPhase::Paused
-            )
-        {
-            self.quiet.phase = QuietGalleryPhase::Loading;
-        }
-        self.quiet.pending = true;
-        self.quiet.loaded_repo = Some(repo_id.to_string());
-        self.quiet.scan_progress = None;
         let Some(lib) = &self.lib else {
             return;
         };
         let cache = fullfold_core::meta_dir(&lib.root)
             .join("cache")
             .join(quiet_repo_cache_name(repo_id));
-        // 同一时刻只保留一条扫描：新请求先取消还在跑的旧任务。
-        self.quiet.cancel_auto = false;
-        self.cancel_quiet_scan();
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.quiet.scan_cancel = Some((repo_id.to_string(), cancel.clone()));
         // Obsidian 每次扫描前重新解析默认附件目录：目录被移动/删除时自动回退整库，
         // 不把过期子目录写进设置，也不碰库里的任何文件。
         let scan_root = match repo.kind {
@@ -72,6 +58,29 @@ impl AppView {
             }
             _ => PathBuf::from(&repo.path),
         };
+        // 同一仓库已有结果（手动刷新）时保留当前画面，只给轻柔刷新态；
+        // 切换仓库优先命中内存快照，其次读磁盘缓存，只有全新且无缓存才进骨架态。
+        let keep_current = self.quiet.loaded_repo.as_deref() == Some(repo_id)
+            && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_));
+        if !keep_current {
+            let disk = if self.quiet.has_snapshot(repo_id) {
+                None
+            } else {
+                fullfold_core::quiet_gallery::load_cached_gallery(&cache, &scan_root)
+            };
+            self.quiet.begin_repo(repo_id, disk);
+        } else {
+            // 滚动位置随内存快照一起保鲜；后台无差异扫描不会重置它。
+            self.quiet.remember_active_snapshot();
+            self.quiet.pending = true;
+            self.quiet.scan_progress = None;
+        }
+        self.quiet.loaded_repo = Some(repo_id.to_string());
+        // 同一时刻只保留一条扫描：新请求先取消还在跑的旧任务。
+        self.quiet.cancel_auto = false;
+        self.cancel_quiet_scan();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.quiet.scan_cancel = Some((repo_id.to_string(), cancel.clone()));
         self.bg.send(Job::QuietGalleryScan {
             repo_id: repo_id.to_string(),
             root: scan_root,
@@ -97,20 +106,8 @@ impl AppView {
         self.quiet.phase = QuietGalleryPhase::Paused;
     }
 
-    /// 平铺顺序图片 → 所属文档（rel → 文档相对路径），只读信息栏与菜单用。
-    pub(crate) fn rebuild_quiet_owners(&mut self, gallery: &QuietGallery) {
-        let mut owners = HashMap::new();
-        for group in &gallery.groups {
-            for image in &group.images {
-                owners
-                    .entry(image.rel.clone())
-                    .or_insert_with(|| group.doc_rel.clone());
-            }
-        }
-        self.quiet.owners = owners;
-    }
-
-    /// 扫描结果落地：重建平铺模型、复位滚动，侧栏计数与失联态随之更新。
+    /// 扫描结果落地：无差异时保持原画面与滚动位置；有差异时平滑更新列表，
+    /// 并只失效发生变化的缩略图（绝不清空整屏）。
     pub(crate) fn apply_quiet_gallery_scan(
         &mut self,
         repo_id: String,
@@ -133,31 +130,33 @@ impl AppView {
                 self.quiet
                     .repo_counts
                     .insert(repo_id.clone(), outcome.gallery.total_images);
-                self.quiet.root = Some(outcome.root);
-                self.quiet.flat = Rc::new(flatten_quiet_images(&outcome.gallery));
-                self.rebuild_quiet_owners(&outcome.gallery);
-                self.quiet.phase = QuietGalleryPhase::Ready(outcome.gallery);
                 self.quiet.scan_ms = outcome.scan_ms;
                 self.quiet.cache_used = outcome.cache_used;
-                // 每次扫描落地都清一次缩略图缓存：Quiet 侧图片被替换后手动刷新能立即生效
-                //（缓存键不带 mtime，靠清理避免同会话显示旧图）。
-                self.quiet.thumbs.clear();
-                self.quiet.clamp_selection();
-                self.quiet.epoch += 1;
-                self.quiet.layout_key = (0, 0, self.quiet.epoch, 0);
-                self.quiet.scroll.set_offset(point(px(0.), px(0.)));
+                // 无真实差异：不重排、不重建布局、不重置滚动（后台静默核对的关键）。
+                self.quiet
+                    .commit_scan(&repo_id, outcome.root, outcome.gallery);
             }
             Err(message) => {
                 // 目录被移动/删除：侧栏行转为失联态，可右键移除引用。
+                let mut available = true;
                 if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == repo_id) {
                     repo.available = quiet_repo_available(&repo.path);
+                    available = repo.available;
                 }
-                self.quiet.root = None;
-                self.quiet.flat = Rc::new(Vec::new());
-                self.quiet.selection.clear();
-                self.quiet.phase = QuietGalleryPhase::Error(message);
-                self.quiet.epoch += 1;
-                self.quiet.layout_key = (0, 0, self.quiet.epoch, 0);
+                // 目录仍在时，手动刷新失败保留正在看的画面，只给柔和提示；
+                // 目录本身已失联或首帧失败才落错误态，绝不把已删除仓库的旧画面留在屏上。
+                if available && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)) {
+                    self.show_notice(format!("刷新外部仓库失败：{message}"));
+                } else {
+                    self.quiet.root = None;
+                    self.quiet.flat = Rc::new(Vec::new());
+                    self.quiet.owners = Rc::new(HashMap::new());
+                    self.quiet.selection.clear();
+                    self.quiet.anchor_rel = None;
+                    self.quiet.phase = QuietGalleryPhase::Error(message);
+                    self.quiet.epoch += 1;
+                    self.quiet.layout_key = (0, 0, self.quiet.epoch, 0);
+                }
             }
         }
         cx.notify();
@@ -468,5 +467,13 @@ impl AppView {
         let _ = BOTTOM_SAFE_H;
         self.quiet.rows = Rc::new(rows);
         self.quiet.sizes = Rc::new(sizes);
+        // 新布局落地后再恢复滚动：内存快照 / 扫描刷新都走这里，画面不会先跳到顶部。
+        if let Some(y) = self.quiet.pending_scroll_y.take() {
+            if y.is_finite() && y > 1.0 {
+                self.quiet.scroll.set_offset(point(px(0.), px(-y)));
+            } else {
+                self.quiet.scroll.set_offset(point(px(0.), px(0.)));
+            }
+        }
     }
 }

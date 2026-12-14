@@ -439,6 +439,32 @@ pub(super) fn apply_command(
                     acted = true;
                 }
             }
+            // 视觉巡检：直接打开统一导出弹窗并预设目标（`export=obsidian|quiet`），
+            // 用于截取弹窗顶部与仓库下拉里的目标图标；取当前选中条目或首条。
+            "export" => {
+                let ids = if app.collection.selection.is_empty() {
+                    app.collection
+                        .items
+                        .first()
+                        .map(|item| vec![item.id.clone()])
+                        .unwrap_or_default()
+                } else {
+                    app.collection.selection.clone()
+                };
+                if !ids.is_empty() {
+                    match value.trim().to_ascii_lowercase().as_str() {
+                        "obsidian" | "ob" => {
+                            app.open_obsidian_export_dialog(ids, window, cx);
+                            acted = true;
+                        }
+                        "quiet" => {
+                            app.open_quiet_export_dialog(ids, window, cx);
+                            acted = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             // 统一导出弹窗验证：`export_submit=1` 走真实提交入口（隔离环境可关掉打开后）。
             "export_submit" => {
                 if matches!(

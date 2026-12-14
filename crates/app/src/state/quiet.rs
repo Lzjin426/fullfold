@@ -1,10 +1,43 @@
 //! Quiet gallery state scoped to the main window.
 
+use std::collections::{HashMap, HashSet};
+
+use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
+
+use crate::ui::quiet_gallery_view::{
+    flatten_quiet_images, quiet_owners, QuietGalleryPhase,
+};
 use crate::*;
+
+/// 外部仓库常驻内存快照：切回该仓库时 0ms 恢复原画面与上次滚动位置。
+///
+/// 内部全部是 `Rc`，克隆/恢复只移动指针；扫描结果落地后仍以最新画面为准。
+#[derive(Clone)]
+pub(crate) struct QuietRepoSnapshot {
+    pub(crate) root: PathBuf,
+    pub(crate) gallery: Rc<QuietGallery>,
+    pub(crate) flat: Rc<Vec<QuietImage>>,
+    pub(crate) owners: Rc<HashMap<String, String>>,
+    /// 上次离开时的滚动距离（像素，>= 0）。
+    pub(crate) scroll_y: f32,
+    pub(crate) scan_ms: u64,
+    pub(crate) cache_used: bool,
+}
+
+/// 进入仓库时首帧画面的来源（测试与 devtools 诊断用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuietEntry {
+    /// 内存快照命中：直接原画面 + 原滚动位置。
+    Memory,
+    /// 磁盘缓存预热：完全无白屏，后台再核对差异。
+    Disk,
+    /// 首次全新接入且磁盘无缓存：柔和骨架占位。
+    Skeleton,
+}
 
 pub(crate) struct QuietState {
     /// Quiet 图库：已导入仓库列表（侧栏条目来源）、当前所处仓库、行模型与缩略图缓存。
-    pub(crate) phase: ui::quiet_gallery_view::QuietGalleryPhase,
+    pub(crate) phase: QuietGalleryPhase,
     pub(crate) root: Option<PathBuf>,
     pub(crate) pending: bool,
     /// 已导入侧栏的 Quiet 仓库（与 settings.quiet_repos 同步持久化）。
@@ -29,7 +62,11 @@ pub(crate) struct QuietState {
     /// 扫描进度（仅扫描期间有意义，后台 150ms 节流上报）。
     pub(crate) scan_progress: Option<fullfold_core::quiet_gallery::ScanProgress>,
     /// 平铺顺序图片 → 所属文档（rel → 文档相对路径；未归类不在此表）。
-    pub(crate) owners: HashMap<String, String>,
+    pub(crate) owners: Rc<HashMap<String, String>>,
+    /// 按仓库 id 常驻的画面快照：多仓库来回切换不进入 Loading、不丢滚动位置。
+    pub(crate) memory: HashMap<String, QuietRepoSnapshot>,
+    /// 布局重建完成后要恢复的滚动距离（由 `sync_quiet_layout` 消费）。
+    pub(crate) pending_scroll_y: Option<f32>,
     pub(crate) epoch: u64,
     /// Quiet 布局键：(视图模式, 列数, 世代, tile 宽度×2)。
     pub(crate) layout_key: (u8, usize, u64, u32),
@@ -58,13 +95,15 @@ impl QuietState {
         self.thumbs.clear();
         self.epoch += 1;
         self.layout_key = (0, 0, self.epoch, 0);
-        self.phase = ui::quiet_gallery_view::QuietGalleryPhase::Hidden;
+        self.phase = QuietGalleryPhase::Hidden;
         self.root = None;
         self.pending = false;
         self.loaded_repo = None;
         self.flat = Rc::new(Vec::new());
         self.obsidian_picker = None;
-        self.owners.clear();
+        self.owners = Rc::new(HashMap::new());
+        self.memory.clear();
+        self.pending_scroll_y = None;
         self.repo_counts.clear();
         self.cancel_auto = false;
         self.selection.clear();
@@ -72,6 +111,199 @@ impl QuietState {
         self.hovered = None;
         self.marquee = None;
         self.marquee_anchor = None;
+    }
+
+    /// 当前 Quiet 网格的滚动距离（像素，向上为正）；滚动句柄用负 y 表示向下滚动。
+    pub(crate) fn scroll_top(&self) -> f32 {
+        let y = -self.scroll.offset().y.as_f32();
+        if y.is_finite() { y.max(0.0) } else { 0.0 }
+    }
+
+    /// 把当前已扫描完成的画面存进按仓库索引的内存缓存（滚动位置一起记住）。
+    pub(crate) fn remember_active_snapshot(&mut self) {
+        let Some(repo_id) = self.loaded_repo.clone() else {
+            return;
+        };
+        let QuietGalleryPhase::Ready(gallery) = &self.phase else {
+            return;
+        };
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let snapshot = QuietRepoSnapshot {
+            root,
+            gallery: gallery.clone(),
+            flat: self.flat.clone(),
+            owners: self.owners.clone(),
+            scroll_y: self.scroll_top(),
+            scan_ms: self.scan_ms,
+            cache_used: self.cache_used,
+        };
+        self.memory.insert(repo_id, snapshot);
+    }
+
+    pub(crate) fn has_snapshot(&self, repo_id: &str) -> bool {
+        self.memory.contains_key(repo_id)
+    }
+
+    /// 仓库被移除 / 换库时同步清理内存缓存，避免下次误命中已失效仓库。
+    pub(crate) fn forget_repo(&mut self, repo_id: &str) {
+        self.memory.remove(repo_id);
+    }
+
+    /// 内存快照命中：直接回到 Ready 原画面，绝不经过 Loading。
+    pub(crate) fn restore_snapshot(&mut self, repo_id: &str) -> bool {
+        let Some(snapshot) = self.memory.get(repo_id).cloned() else {
+            return false;
+        };
+        self.loaded_repo = Some(repo_id.to_string());
+        self.root = Some(snapshot.root);
+        self.flat = snapshot.flat;
+        self.owners = snapshot.owners;
+        self.phase = QuietGalleryPhase::Ready(snapshot.gallery);
+        self.scan_ms = snapshot.scan_ms;
+        self.cache_used = snapshot.cache_used;
+        self.pending = true;
+        self.pending_scroll_y = Some(snapshot.scroll_y);
+        self.bump_layout();
+        self.clamp_selection();
+        true
+    }
+
+    /// 磁盘缓存预热：用上次落盘的索引立即铺满画面（不遍历文件系统、不进入 Loading）。
+    pub(crate) fn show_cached_gallery(
+        &mut self,
+        repo_id: &str,
+        root: PathBuf,
+        gallery: QuietGallery,
+    ) {
+        let gallery = Rc::new(gallery);
+        self.loaded_repo = Some(repo_id.to_string());
+        self.root = Some(root);
+        self.flat = Rc::new(flatten_quiet_images(&gallery));
+        self.owners = Rc::new(quiet_owners(&gallery));
+        self.phase = QuietGalleryPhase::Ready(gallery);
+        self.scan_ms = 0;
+        self.cache_used = true;
+        self.pending = true;
+        self.pending_scroll_y = Some(0.0);
+        self.bump_layout();
+        self.clamp_selection();
+    }
+
+    /// 进入某个仓库的首帧：内存快照 → 磁盘缓存 → 柔和骨架。
+    ///
+    /// 无论走哪条路都会置 `pending = true`，调用方随后派发后台静默增量扫描。
+    pub(crate) fn begin_repo(
+        &mut self,
+        repo_id: &str,
+        disk: Option<(PathBuf, QuietGallery)>,
+    ) -> QuietEntry {
+        self.remember_active_snapshot();
+        // 切到另一个仓库时旧选区不再有意义；同一仓库来回切换则保留选择。
+        if self.loaded_repo.as_deref() != Some(repo_id) {
+            self.selection.clear();
+            self.anchor_rel = None;
+        }
+        self.pending = true;
+        self.scan_progress = None;
+        if self.restore_snapshot(repo_id) {
+            return QuietEntry::Memory;
+        }
+        if let Some((root, gallery)) = disk {
+            self.show_cached_gallery(repo_id, root, gallery);
+            return QuietEntry::Disk;
+        }
+        self.loaded_repo = Some(repo_id.to_string());
+        self.phase = QuietGalleryPhase::Loading;
+        self.root = None;
+        self.flat = Rc::new(Vec::new());
+        self.owners = Rc::new(HashMap::new());
+        self.selection.clear();
+        self.anchor_rel = None;
+        self.pending_scroll_y = None;
+        self.bump_layout();
+        QuietEntry::Skeleton
+    }
+
+    /// 扫描结果落地。返回 `true` 表示画面确实发生了变化。
+    ///
+    /// 无差异时什么都不动（不重排、不重建布局、不重置滚动）；有差异时也保留用户
+    /// 当前滚动位置，只平滑替换列表与失效图片的缩略图。
+    pub(crate) fn commit_scan(
+        &mut self,
+        repo_id: &str,
+        root: PathBuf,
+        gallery: QuietGallery,
+    ) -> bool {
+        let unchanged = self.loaded_repo.as_deref() == Some(repo_id)
+            && self.root.as_deref() == Some(root.as_path())
+            && matches!(&self.phase, QuietGalleryPhase::Ready(old) if **old == gallery);
+        if unchanged {
+            return false;
+        }
+        let changed = self.changed_thumb_paths(&root, &gallery);
+        self.thumbs.invalidate_paths(&changed);
+        let scroll_y = self.scroll_top();
+        let gallery = Rc::new(gallery);
+        self.root = Some(root);
+        self.flat = Rc::new(flatten_quiet_images(&gallery));
+        self.owners = Rc::new(quiet_owners(&gallery));
+        self.phase = QuietGalleryPhase::Ready(gallery);
+        self.pending_scroll_y = Some(scroll_y);
+        self.bump_layout();
+        self.clamp_selection();
+        true
+    }
+
+    fn bump_layout(&mut self) {
+        self.epoch += 1;
+        self.layout_key = (0, 0, self.epoch, 0);
+    }
+
+    /// 新旧图库对比：mtime / 大小变化或增删的图片路径（缩略图需要失效）。
+    fn changed_thumb_paths(
+        &self,
+        root: &std::path::Path,
+        gallery: &QuietGallery,
+    ) -> HashSet<std::path::PathBuf> {
+        let QuietGalleryPhase::Ready(old) = &self.phase else {
+            return HashSet::new();
+        };
+        let old_images: HashMap<&str, &QuietImage> = old
+            .groups
+            .iter()
+            .flat_map(|group| group.images.iter())
+            .chain(old.uncategorized.iter())
+            .map(|image| (image.rel.as_str(), image))
+            .collect();
+        let mut changed = HashSet::new();
+        for image in gallery
+            .groups
+            .iter()
+            .flat_map(|group| group.images.iter())
+            .chain(gallery.uncategorized.iter())
+        {
+            match old_images.get(image.rel.as_str()) {
+                Some(previous) if previous.mtime == image.mtime && previous.size == image.size => {}
+                _ => {
+                    changed.insert(quiet_abs_path(root, &image.rel));
+                }
+            }
+        }
+        let new_rels: HashSet<&str> = gallery
+            .groups
+            .iter()
+            .flat_map(|group| group.images.iter())
+            .chain(gallery.uncategorized.iter())
+            .map(|image| image.rel.as_str())
+            .collect();
+        for rel in old_images.keys() {
+            if !new_rels.contains(rel) {
+                changed.insert(quiet_abs_path(root, rel));
+            }
+        }
+        changed
     }
 
     /// 选中集合里第一张的平铺下标（用于空格 / 回车目标）。
@@ -85,8 +317,7 @@ impl QuietState {
         if self.selection.is_empty() {
             return;
         }
-        let alive: std::collections::HashSet<&str> =
-            self.flat.iter().map(|image| image.rel.as_str()).collect();
+        let alive: HashSet<&str> = self.flat.iter().map(|image| image.rel.as_str()).collect();
         self.selection.retain(|rel| alive.contains(rel.as_str()));
         if self
             .anchor_rel
@@ -96,4 +327,15 @@ impl QuietState {
             self.anchor_rel = None;
         }
     }
+}
+
+/// 库内相对路径 → 绝对路径（与核心 `QuietImage::abs_path` 同一口径）。
+fn quiet_abs_path(root: &std::path::Path, rel: &str) -> std::path::PathBuf {
+    let mut path = root.to_path_buf();
+    for part in rel.split('/') {
+        if !part.is_empty() && part != "." {
+            path.push(part);
+        }
+    }
+    path
 }

@@ -325,6 +325,12 @@ impl AppView {
                 self.request_quiet_repo_scan(&id.clone());
             }
         }
+        // 离开 Quiet 仓库视图时把画面与滚动位置存进内存快照：回来后 0ms 原样恢复。
+        if matches!(self.navigation.nav, NavSel::QuietRepo(_))
+            && !matches!(nav, NavSel::QuietRepo(_))
+        {
+            self.quiet.remember_active_snapshot();
+        }
         self.navigation.nav = nav;
         if !matches!(self.navigation.nav, NavSel::QuietRepo(_)) {
             // 离开视图触发的取消标记为「自动」：马上回来看不到 Ready 时应自动重扫。

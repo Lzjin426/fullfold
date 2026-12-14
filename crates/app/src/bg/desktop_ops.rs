@@ -597,9 +597,22 @@ impl Worker {
                 }
             },
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietOpenDoc { bin, library, doc } => {
+            Job::QuietOpenDoc {
+                bin,
+                library,
+                doc,
+                fallback_path,
+            } => {
                 if let Err(e) = quiet_cli::open_doc(&bin, &doc, library.as_deref()) {
-                    let _ = self.tx.send(Msg::Notice(format!("无法在 Quiet 中打开：{e}")));
+                    // 唤起失败也要有反应：定位到文档文件，并给出说人话的提示。
+                    let message = match fallback_path {
+                        Some(path) => {
+                            let _ = crate::platform::shell::reveal_in_file_manager(&path);
+                            format!("无法在 Quiet 中打开（{e}），已在文件夹中定位文档")
+                        }
+                        None => format!("无法在 Quiet 中打开：{e}"),
+                    };
+                    let _ = self.tx.send(Msg::Notice(message));
                 }
             }
             #[cfg(not(target_family = "wasm"))]

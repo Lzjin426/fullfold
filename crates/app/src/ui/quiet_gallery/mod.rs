@@ -141,6 +141,19 @@ pub(crate) fn flatten_quiet_images(gallery: &QuietGallery) -> Vec<QuietImage> {
     images
 }
 
+/// 平铺顺序图片 → 所属文档（rel → 文档相对路径）；同一图片被多篇文档引用时取第一篇。
+pub(crate) fn quiet_owners(gallery: &QuietGallery) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    for group in &gallery.groups {
+        for image in &group.images {
+            owners
+                .entry(image.rel.clone())
+                .or_insert_with(|| group.doc_rel.clone());
+        }
+    }
+    owners
+}
+
 /// Quiet 图库入口的加载阶段；`Hidden` 表示入口整个不出现。
 #[derive(Clone, Default)]
 pub(crate) enum QuietGalleryPhase {
@@ -149,7 +162,7 @@ pub(crate) enum QuietGalleryPhase {
     Loading,
     /// 用户手动取消了扫描：显示专属「已暂停」态 + 重新扫描入口。
     Paused,
-    Ready(QuietGallery),
+    Ready(Rc<QuietGallery>),
     Error(String),
 }
 
@@ -222,6 +235,18 @@ impl QuietThumbCache {
         self.queue.clear();
         self.last_first_row = None;
         self.dir = 1;
+    }
+
+    /// 只淘汰指定图片的缩略图（文件被替换 / 删除时）。其余图片的缩略图原样保留，
+    /// 增量刷新不会因为一张新图而让整屏重新转场闪白。
+    pub(crate) fn invalidate_paths(&mut self, paths: &HashSet<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.entries.retain(|(path, _), _| !paths.contains(path));
+        self.order.retain(|(path, _)| !paths.contains(path));
+        self.queue.retain(|(path, _, _)| !paths.contains(path));
+        self.failed.retain(|(path, _)| !paths.contains(path));
     }
 
     pub(crate) fn get(&mut self, key: &(PathBuf, u32)) -> Option<PathBuf> {
@@ -431,7 +456,7 @@ pub(crate) fn external_repo_icon(
 ) -> AnyElement {
     match kind {
         ExternalRepoKind::Quiet => quiet_row_icon_el(size, color, upright).into_any_element(),
-        ExternalRepoKind::Obsidian => icon_el(IconName::Gem, size, color).into_any_element(),
+        ExternalRepoKind::Obsidian => obsidian_icon(size, color).into_any_element(),
         ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
     }
 }

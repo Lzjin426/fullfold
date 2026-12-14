@@ -196,6 +196,7 @@ impl AppView {
             bin,
             library,
             doc: path,
+            fallback_path: None,
         });
         cx.notify();
     }

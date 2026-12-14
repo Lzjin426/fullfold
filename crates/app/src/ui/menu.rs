@@ -10,7 +10,7 @@
 use crate::api::ItemKind;
 use crate::palette::{Palette, alpha_mul};
 use crate::ui::metrics::{self, menu as m};
-use crate::ui::widgets::{icon_el, popup_shadow, sep};
+use crate::ui::widgets::{icon_el, obsidian_icon, popup_shadow, sep};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
@@ -41,7 +41,16 @@ pub(crate) fn menu_item<V: MenuHost>(
     hover: f32,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
-    let item = menu_item_base(key, icon, label, danger, p, hover, cx);
+    let icon_fg = if danger { p.danger } else { p.text_secondary };
+    let item = menu_item_base(
+        key,
+        icon_el(icon, m::ICON, icon_fg).into_any_element(),
+        label,
+        danger,
+        p,
+        hover,
+        cx,
+    );
     item.children(shortcut.map(|sc| {
         div()
             .flex_shrink_0()
@@ -49,6 +58,25 @@ pub(crate) fn menu_item<V: MenuHost>(
             .text_color(p.text_tertiary)
             .child(sc.to_string())
     }))
+}
+
+/// Obsidian 导出菜单行：使用与导出弹窗 / 侧栏一致的黑曜石晶体线稿。
+pub(crate) fn menu_item_obsidian<V: MenuHost>(
+    key: &str,
+    label: impl Into<String>,
+    p: &Palette,
+    hover: f32,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    menu_item_base(
+        key,
+        obsidian_icon(m::ICON, p.text_secondary).into_any_element(),
+        label,
+        false,
+        p,
+        hover,
+        cx,
+    )
 }
 
 /// 带勾选标记的菜单行（右侧对勾），用于开关型菜单项。
@@ -61,9 +89,17 @@ pub(crate) fn menu_item_checked<V: MenuHost>(
     hover: f32,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
-    menu_item_base(key, icon, label, false, p, hover, cx).when(checked, |d| {
-        d.child(icon_el(IconName::Check, 13., p.accent))
-    })
+    let icon_fg = p.text_secondary;
+    menu_item_base(
+        key,
+        icon_el(icon, m::ICON, icon_fg).into_any_element(),
+        label,
+        false,
+        p,
+        hover,
+        cx,
+    )
+    .when(checked, |d| d.child(icon_el(IconName::Check, 13., p.accent)))
 }
 
 /// 无图标的单选行（排序方式等），右侧显示当前选中对勾。
@@ -108,7 +144,7 @@ pub(crate) fn menu_choice_item<V: MenuHost>(
 
 fn menu_item_base<V: MenuHost>(
     key: &str,
-    icon: IconName,
+    icon: AnyElement,
     label: impl Into<String>,
     danger: bool,
     p: &Palette,
@@ -116,7 +152,6 @@ fn menu_item_base<V: MenuHost>(
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
     let fg = if danger { p.danger } else { p.text };
-    let icon_fg = if danger { p.danger } else { p.text_secondary };
     let bg = if danger {
         alpha_mul(p.danger, 0.12 * hover)
     } else {
@@ -133,7 +168,7 @@ fn menu_item_base<V: MenuHost>(
         .bg(bg)
         .items_center()
         .cursor_pointer()
-        .child(icon_el(icon, m::ICON, icon_fg))
+        .child(icon)
         .child(
             div()
                 .flex_1()

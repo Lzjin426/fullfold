@@ -65,6 +65,19 @@ impl AppView {
         body = body.child(self.render_view_dock(cx));
         area = area.child(body).child(toolbar);
 
+        // 手动刷新 / 后台核对中的轻柔刷新态：只加一条极淡的顶部进度线，绝不清空画面。
+        if self.quiet.pending && matches!(self.quiet.phase, QuietGalleryPhase::Ready(_)) {
+            area = area.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.5))
+                    .bg(crate::palette::alpha_mul(p.accent, 0.35)),
+            );
+        }
+
         // 多选浮动操作条：批量导入所选图片。
         if self.quiet_gallery_active() && self.quiet.selection.len() > 1 {
             area = area.child(self.render_quiet_batch_bar(cx));
@@ -127,29 +140,61 @@ impl AppView {
                 this.pause_quiet_scan();
                 cx.notify();
             }));
+        // 只有「首次全新接入且磁盘上还没有任何缓存」才会走到这里：
+        // 用与真实瀑布流同尺寸的柔和骨架铺满，而不是整屏留白等扫描结束。
+        let content_w = (self.collection.content_w - GRID_PAD_X * 2.0).max(240.0);
+        let (_, cols, _) =
+            quiet_layout_metrics(self.collection.content_w, 0, self.navigation.tile_scale);
+        let gap = QUIET_CARD_GAP;
+        let tile_w =
+            ((content_w - gap * cols.saturating_sub(1) as f32) / cols.max(1) as f32).max(72.0);
+        let ratios = [0.78f32, 1.32, 0.92, 1.55, 0.7, 1.12, 0.86, 1.45];
+        let mut grid = v_flex().gap(px(gap)).pt(px(10.));
+        for row_ix in 0..7 {
+            let mut row = h_flex().gap(px(gap)).items_start();
+            for col_ix in 0..cols {
+                let ratio = ratios[(row_ix * cols + col_ix) % ratios.len()];
+                let h = (tile_w * ratio).clamp(72., 420.);
+                row = row.child(skeleton::skeleton_block(
+                    &p,
+                    tile_w,
+                    h,
+                    crate::palette::RADIUS_CARD,
+                    0.35,
+                ));
+            }
+            grid = grid.child(row);
+        }
         v_flex()
             .flex_1()
-            .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .child(icon_el(IconName::Loader, 28., p.text_tertiary))
+            .min_h(px(0.))
+            .overflow_hidden()
             .child(
-                div()
-                    .text_size(px(metrics::TEXT_TITLE_M))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
-                    .child("正在扫描外部仓库…"),
+                h_flex()
+                    .h(px(46.))
+                    .px(px(4.))
+                    .gap(px(8.))
+                    .items_center()
+                    .child(icon_el(IconName::Loader, 14., p.text_tertiary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(metrics::TEXT_CAPTION))
+                            .text_color(p.text_tertiary)
+                            .text_ellipsis()
+                            .child(hint),
+                    )
+                    .child(cancel),
             )
             .child(
                 div()
-                    .max_w(px(430.))
-                    .text_center()
-                    .text_size(px(metrics::TEXT_CAPTION))
-                    .line_height(relative(metrics::LH_BODY))
-                    .text_color(p.text_tertiary)
-                    .child(hint),
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_hidden()
+                    .px(px(GRID_PAD_X))
+                    .child(grid),
             )
-            .child(cancel)
     }
 
     /// 手动取消扫描后的专属态：不误报「没有可用的仓库」，直接给重新扫描。

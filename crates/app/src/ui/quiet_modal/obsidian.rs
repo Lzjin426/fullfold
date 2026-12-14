@@ -224,8 +224,7 @@ impl AppView {
             .border_color(p.border)
             .items_center()
             .when(can_open_vault, |d| d.cursor_pointer())
-            .child(icon_el(
-                IconName::Gem,
+            .child(obsidian_icon(
                 13.,
                 if selected_vault.is_some() {
                     gpui_kit::rgb(0x8b5cf6).into()

@@ -216,6 +216,8 @@ pub enum Job {
         bin: PathBuf,
         library: Option<PathBuf>,
         doc: String,
+        /// 唤起失败时兜底在文件管理器中定位的本地文档路径（无则只报错）。
+        fallback_path: Option<PathBuf>,
     },
     /// 解除 Quiet 关联（不动 Quiet 文档与已存版本）。
     QuietUnlink {

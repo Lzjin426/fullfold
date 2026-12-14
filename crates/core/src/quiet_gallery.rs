@@ -306,18 +306,39 @@ pub fn scan_with_progress(
     }) {
         return Err(CoreError::Canceled);
     }
+    let gallery = assemble_gallery(&assets, &doc_refs, docs_total);
     // 取消检查之后再落缓存：任何取消路径都不留半成品缓存。
+    // 缓存同时保存资产元信息（rel/name/mtime/size/宽高）：下次启动首次进入仓库时
+    // 可以不经文件系统遍历直接重建图库画面，后台再静默核对真实差异。
     if let Some(path) = cache_path {
         let file = CacheFile {
             version: CACHE_VERSION,
             root: root.to_string_lossy().into_owned(),
             docs: new_docs,
+            assets,
         };
         let _ = crate::util::atomic_write_json(path, &file);
     }
+
+    Ok(QuietScan {
+        gallery,
+        stats: QuietScanStats {
+            docs_parsed,
+            cache_loaded,
+        },
+    })
+}
+
+/// 由资产表与文档引用组装分组 / 未归类（纯函数；全量扫描与磁盘缓存预热共用）。
+#[cfg(not(target_family = "wasm"))]
+fn assemble_gallery(
+    assets: &BTreeMap<String, QuietImage>,
+    doc_refs: &[(String, Vec<String>)],
+    docs_total: usize,
+) -> QuietGallery {
     let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut groups: Vec<QuietDocGroup> = Vec::new();
-    for (doc_rel, refs) in &doc_refs {
+    for (doc_rel, refs) in doc_refs {
         if refs.is_empty() {
             continue;
         }
@@ -363,19 +384,21 @@ pub fn scan_with_progress(
         .collect::<std::collections::HashSet<_>>()
         .len()
         + uncategorized.len();
+    QuietGallery {
+        groups,
+        uncategorized,
+        total_images,
+        docs_total,
+    }
+}
 
-    Ok(QuietScan {
-        gallery: QuietGallery {
-            groups,
-            uncategorized,
-            total_images,
-            docs_total,
-        },
-        stats: QuietScanStats {
-            docs_parsed,
-            cache_loaded,
-        },
-    })
+/// 网页演示没有本机文件系统缓存：始终视为无缓存（首帧走骨架）。
+#[cfg(target_family = "wasm")]
+pub fn load_cached_gallery(
+    _cache_path: &Path,
+    _expected_root: &Path,
+) -> Option<(PathBuf, QuietGallery)> {
+    None
 }
 
 /// 从 DocxXML 文本提取所有 `<img src="…">` 的引用（保持出现顺序）。
@@ -535,10 +558,14 @@ struct CacheFile {
     version: u32,
     root: String,
     docs: BTreeMap<String, CachedDoc>,
+    /// 上次扫描的资产元信息：启动后首次进入仓库时据此直接重建画面，
+    /// 不必等待完整文件系统遍历。缺失时视为旧缓存（版本号同时兜底）。
+    #[serde(default)]
+    assets: BTreeMap<String, QuietImage>,
 }
 
 #[cfg(not(target_family = "wasm"))]
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Serialize, Deserialize, Clone)]
@@ -548,15 +575,57 @@ struct CachedDoc {
     refs: Vec<String>,
 }
 
+/// 缓存库根比较用的规范文本：先尽量取真实路径（消除 Windows 8.3 短路径差异），
+/// 再剥 verbatim 前缀、统一 `/`、Windows 忽略大小写。
+#[cfg(not(target_family = "wasm"))]
+fn normalize_root_text(path: &Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = strip_verbatim_text(&canonical.to_string_lossy()).replace('\\', "/");
+    let text = text.trim_end_matches('/');
+    if cfg!(windows) {
+        text.to_ascii_lowercase()
+    } else {
+        text.to_string()
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn load_cache(path: Option<&Path>, root: &Path) -> Option<BTreeMap<String, CachedDoc>> {
     let path = path?;
     let bytes = std::fs::read(path).ok()?;
     let file: CacheFile = serde_json::from_slice(&bytes).ok()?;
-    if file.version != CACHE_VERSION || file.root != root.to_string_lossy() {
+    if file.version != CACHE_VERSION
+        || normalize_root_text(Path::new(&file.root)) != normalize_root_text(root)
+    {
         return None;
     }
     Some(file.docs)
+}
+
+/// 直接读取上次落盘的索引缓存，重建可立即渲染的图库（**不遍历文件系统**）。
+///
+/// 这是「启动后首次进入仓库秒开」的快速通道：缓存里已经存有资产元信息与文档引用，
+/// 重建结果是纯内存组装；真实差异交给随后的后台增量扫描静默核对。
+/// 缓存不存在、版本不认识或库根不一致时返回 `None`（调用方展示克制的骨架占位）。
+#[cfg(not(target_family = "wasm"))]
+pub fn load_cached_gallery(
+    cache_path: &Path,
+    expected_root: &Path,
+) -> Option<(PathBuf, QuietGallery)> {
+    let bytes = std::fs::read(cache_path).ok()?;
+    let file: CacheFile = serde_json::from_slice(&bytes).ok()?;
+    if file.version != CACHE_VERSION
+        || normalize_root_text(Path::new(&file.root)) != normalize_root_text(expected_root)
+    {
+        return None;
+    }
+    let doc_refs: Vec<(String, Vec<String>)> = file
+        .docs
+        .iter()
+        .map(|(rel, doc)| (rel.clone(), doc.refs.clone()))
+        .collect();
+    let gallery = assemble_gallery(&file.assets, &doc_refs, file.docs.len());
+    Some((PathBuf::from(file.root), gallery))
 }
 
 /// 解析单篇文档的图片引用，并解析成库内资产相对路径（去重、保序）。
@@ -1136,6 +1205,46 @@ mod tests {
         assert_eq!(third.gallery.uncategorized[0].rel, ".assets/sub/b.jpg");
         assert_eq!(third.gallery.groups[0].images[0].rel, ".assets/unused.gif");
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cached_gallery_rebuilds_for_instant_paint_and_checks_root() {
+        let base = std::env::temp_dir().join(format!("fullfold_qg_preheat_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("lib");
+        let cache = base.join("cache/quiet-gallery.json");
+        write(&root.join(".assets/a.png"), b"a");
+        write(&root.join(".assets/b.jpg"), b"b");
+        write(&root.join(".assets/unused.gif"), b"g");
+        write(
+            &root.join("folder/doc.xml"),
+            br#"<doc><img src="../.assets/a.png"/></doc>"#,
+        );
+        write(&root.join("doc.md"), b"![b](.assets/b.jpg)\n");
+
+        let scanned = scan(&root, Some(&cache)).unwrap();
+        assert!(scanned.stats.cache_loaded == false);
+        // 磁盘缓存预热：完全等价于本次扫描结果，且不需要再遍历库目录。
+        let (cached_root, cached) = load_cached_gallery(&cache, &root).expect("应命中磁盘缓存");
+        assert_eq!(cached, scanned.gallery);
+        assert!(
+            cached_root.ends_with("lib"),
+            "缓存应回传实际扫描根：{}",
+            cached_root.display()
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        let (_, after_delete) =
+            load_cached_gallery(&cache, &cached_root).expect("目录消失也能先从缓存铺画面");
+        assert_eq!(after_delete, scanned.gallery, "预热不应触碰文件系统遍历");
+
+        // 库根不一致 / 未知版本：都按无缓存处理（首帧回骨架）。
+        assert!(load_cached_gallery(&cache, &base.join("other")).is_none());
+        let text = std::fs::read_to_string(&cache).unwrap();
+        let old = text.replacen("\"version\": 2", "\"version\": 1", 1);
+        assert_ne!(text, old, "测试应真的改到版本号");
+        std::fs::write(&cache, old).unwrap();
+        assert!(load_cached_gallery(&cache, &cached_root).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 
