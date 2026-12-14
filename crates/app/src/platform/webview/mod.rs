@@ -58,7 +58,9 @@ pub(crate) trait NativeWebView {
         size: (f64, f64),
         scale: f32,
     ) -> Result<(), String>;
-    fn set_corner_radius(&self, radius: Option<u32>) -> Result<(), String>;
+    /// `radius` 为逻辑点、`scale` 为显示器缩放：Windows 后端自己乘 scale 转物理像素，
+    /// macOS 后端直接把逻辑点交给 `CALayer.cornerRadius`（不乘 scale）。
+    fn set_corner_radius(&self, radius: Option<f32>, scale: f32) -> Result<(), String>;
     fn set_visible(&self, visible: bool) -> Result<(), String>;
     fn focus_parent(&self) -> Result<(), String>;
     fn focus_webview(&self) -> Result<(), String>;
@@ -86,6 +88,10 @@ pub(crate) fn video_webview_supported() -> bool {
 
 /// 视频播放框的圆角（逻辑像素，与阅读区播放容器的 `.rounded()` 同源）。
 pub(crate) const PLAYER_CORNER_RADIUS: f32 = 12.0;
+
+/// 播放框内缘圆角（外圆角减去 1px 描边）：内嵌原生播放器、封面垫图与圆角外框严格同心。
+pub(crate) const PLAYER_INNER_RADIUS: f32 =
+    crate::palette::inner_border_radius(PLAYER_CORNER_RADIUS, 1.0);
 
 /// 内嵌快照的宿主状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -382,15 +388,17 @@ impl SnapshotHost {
             }
 
             let physical = physical_rect(rect, scale);
-            let radius =
-                video_mode.then(|| (PLAYER_CORNER_RADIUS * scale).round().max(0.0) as u32);
+            // 圆角始终以逻辑点为源：Windows 转物理像素，macOS 直接用逻辑点；
+            // 物理值只用于差分，scale 变化时会重新下发一次。
+            let logical_radius = video_mode.then_some(PLAYER_INNER_RADIUS);
+            let physical_radius = freeze::physical_corner_radius(logical_radius, scale);
             let (set_rect, set_visible, set_radius) =
-                self.applied.plan(physical, effective_visible, radius);
+                self.applied.plan(physical, effective_visible, physical_radius);
             if set_rect {
                 let _ = live.set_rect((rect.0, rect.1), (rect.2, rect.3), scale);
             }
             if set_radius {
-                let _ = live.set_corner_radius(radius);
+                let _ = live.set_corner_radius(logical_radius, scale);
             }
             if set_visible {
                 trace(format!(
@@ -570,6 +578,7 @@ pub(crate) fn create(_raw: (), job: &CreateJob) -> Result<active::Live, String> 
 
 #[cfg(test)]
 mod tests {
+    use super::freeze::{macos_layer_radius, physical_corner_radius, AppliedState};
     use super::{stub, CreateJob, NativeWebView};
     use std::sync::{Arc, RwLock};
 
@@ -577,8 +586,8 @@ mod tests {
     fn stub_backend_satisfies_native_webview_contract() {
         let live: &dyn NativeWebView = &stub::Live;
         assert!(live.set_rect((0.0, 0.0), (800.0, 600.0), 2.0).is_ok());
-        assert!(live.set_corner_radius(Some(12)).is_ok());
-        assert!(live.set_corner_radius(None).is_ok());
+        assert!(live.set_corner_radius(Some(11.0), 2.0).is_ok());
+        assert!(live.set_corner_radius(None, 1.0).is_ok());
         assert!(live.set_visible(true).is_ok());
         assert!(live.set_visible(false).is_ok());
         assert!(live.focus_parent().is_ok());
@@ -602,5 +611,35 @@ mod tests {
             ipc,
         };
         assert!(stub::create_stub(&job).is_err());
+    }
+
+    #[test]
+    fn corner_radius_converts_logical_points_per_platform() {
+        // Windows 用物理像素：11 逻辑点 @2x = 22 物理像素。
+        assert_eq!(physical_corner_radius(Some(11.0), 2.0), Some(22));
+        assert_eq!(physical_corner_radius(Some(11.0), 1.5), Some(17));
+        assert_eq!(physical_corner_radius(Some(11.0), 1.0), Some(11));
+        // 非法 scale 按 1x 处理，非法/负圆角归零，None 保持方角。
+        assert_eq!(physical_corner_radius(Some(11.0), f32::NAN), Some(11));
+        assert_eq!(physical_corner_radius(Some(-3.0), 2.0), Some(0));
+        assert_eq!(physical_corner_radius(None, 2.0), None);
+        // macOS 直接用逻辑点：@2x 仍是 11，绝不放大成 22。
+        assert_eq!(macos_layer_radius(Some(11.0)), Some(11.0));
+        assert_eq!(macos_layer_radius(Some(-1.0)), Some(0.0));
+        assert_eq!(macos_layer_radius(None), None);
+    }
+
+    #[test]
+    fn applied_plan_toggles_corner_radius_only_on_change() {
+        let mut applied = AppliedState::default();
+        let physical = (0, 0, 800, 452);
+        assert_eq!(applied.plan(physical, true, Some(22)), (true, true, true));
+        // 同一帧状态不变：三项都不重复下发。
+        assert_eq!(applied.plan(physical, true, Some(22)), (false, false, false));
+        // 切回快照（方角）：只下发一次关圆角。
+        assert_eq!(applied.plan(physical, true, None), (false, false, true));
+        assert_eq!(applied.plan(physical, true, None), (false, false, false));
+        // 再开圆角：重新下发。
+        assert_eq!(applied.plan(physical, true, Some(22)), (false, false, true));
     }
 }

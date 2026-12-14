@@ -418,21 +418,44 @@ impl AppView {
                 menu.block();
                 let clip = self.clip_reader.as_ref();
                 let snapshot = clip.and_then(|c| c.snapshot.clone());
-                for entry in reader_more_entries(snapshot.is_some()) {
-                    let (key, icon, label) = match entry {
+                let origin_url = clip
+                    .and_then(|c| c.item.as_ref())
+                    .and_then(|item| item.source_url.clone());
+                let origin_shortcut = crate::ui::shortcuts::current_combo_label("O");
+                for entry in reader_more_entries(origin_url.is_some(), snapshot.is_some()) {
+                    let (key, icon, label, shortcut) = match entry {
+                        ReaderMoreEntry::OpenOrigin => (
+                            "pop:reader:origin",
+                            IconName::ExternalLink,
+                            "在浏览器打开原网页",
+                            Some(origin_shortcut.as_str()),
+                        ),
                         ReaderMoreEntry::Snapshot => {
-                            ("pop:reader:snapshot", IconName::Globe, "打开离线网页快照")
+                            ("pop:reader:snapshot", IconName::Globe, "打开离线网页快照", None)
                         }
                         ReaderMoreEntry::CopyMarkdown => {
-                            ("pop:reader:copy-md", IconName::Copy, "复制 Markdown")
+                            ("pop:reader:copy-md", IconName::Copy, "复制 Markdown", None)
                         }
-                        ReaderMoreEntry::CopyHtml => {
-                            ("pop:reader:copy-html", IconName::ClipboardPaste, "复制 HTML")
-                        }
+                        ReaderMoreEntry::CopyHtml => (
+                            "pop:reader:copy-html",
+                            IconName::ClipboardPaste,
+                            "复制 HTML",
+                            None,
+                        ),
                     };
                     let hover = self.hover_value(key);
-                    let row = menu_item(key, icon, label, None, false, &p, hover, cx);
+                    let row = menu_item(key, icon, label, shortcut, false, &p, hover, cx);
                     let row = match entry {
+                        ReaderMoreEntry::OpenOrigin => {
+                            let Some(url) = origin_url.clone() else {
+                                continue;
+                            };
+                            row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                this.bg.send(Job::OpenUrl(url.clone()));
+                                cx.notify();
+                            }))
+                        }
                         ReaderMoreEntry::Snapshot => {
                             let Some(path) = snapshot.clone() else {
                                 continue;

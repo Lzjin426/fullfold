@@ -382,10 +382,7 @@ impl AppView {
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .rounded(px(crate::palette::inner_border_radius(
-                        crate::snapshot_webview::PLAYER_CORNER_RADIUS,
-                        1.0,
-                    )))
+                    .rounded(px(crate::snapshot_webview::PLAYER_INNER_RADIUS))
                     .object_fit(ObjectFit::Cover),
             );
         } else {

@@ -324,20 +324,19 @@ fn hl(id: &str) -> Highlight {
 
 #[::core::prelude::v1::test]
 fn reader_tool_slots_skip_absent_typography_buttons() {
-    // 分享 / 导出已并入「更多」，右侧只保留原文 / 排版 / 批注 / 归档 / 更多 / 信息面板。
+    // 原文 / 分享导出 / 复制都已并入「更多」，右侧只保留
+    // 排版 / 批注 / 归档 / 更多 / 信息面板（视图切换是带文字的分段控件，不算图标槽位）。
     assert_eq!(
-        visible_reader_tools(false, false),
+        visible_reader_tools(false),
         vec!["rp:archive", "rp:more", "rp:inspector"]
     );
-    assert_eq!(
-        visible_reader_tools(true, false),
-        vec!["rp:origin", "rp:archive", "rp:more", "rp:inspector"]
-    );
-    let full = visible_reader_tools(true, true);
-    assert_eq!(full.len(), 6);
-    assert_eq!(full[3], "rp:archive");
-    assert_eq!(full[4], "rp:more");
-    assert_eq!(full[5], "rp:inspector");
+    let full = visible_reader_tools(true);
+    assert_eq!(full.len(), 5);
+    assert_eq!(full[0], "rp:typo");
+    assert_eq!(full[1], "rp:anno");
+    assert_eq!(full[2], "rp:archive");
+    assert_eq!(full[3], "rp:more");
+    assert_eq!(full[4], "rp:inspector");
 }
 
 #[::core::prelude::v1::test]

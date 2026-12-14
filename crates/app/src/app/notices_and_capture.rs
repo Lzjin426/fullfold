@@ -398,9 +398,10 @@ impl AppView {
             return;
         }
         if crate::video_extras::resolved_toolset().is_err() {
+            // 记住这条待下载：用户去设置装好组件后自动续下，不必回来重点一次。
+            self.video.pending_download = Some(id.clone());
             self.show_notice(
-                "视频下载引擎未安装：先在 设置 → 高级 → 视频下载引擎 安装或从本地导入"
-                    .into(),
+                "视频下载引擎未安装：先在 设置 → 高级 → 视频下载引擎 安装或从本地导入".into(),
             );
             self.open_settings(ui::settings_modal::SettingsTab::Advanced, cx);
             self.request_video_engines_status();
@@ -465,6 +466,10 @@ impl AppView {
                 .map(|session| session.cookie_header)
         });
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if self.video.pending_download.as_deref() == Some(id.as_str()) {
+            // 用户已在引擎就绪后手动重试：挂起随之消费，避免之后重复续下。
+            self.video.pending_download = None;
+        }
         self.video.failures.remove(&id);
         self.video.downloads.insert(
             id.clone(),
@@ -488,11 +493,48 @@ impl AppView {
 
     /// 取消正在进行的视频下载：置旗标后等后台回包确认，界面显示「取消中」。
     pub fn cancel_video_download(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if self.video.pending_download.as_deref() == Some(id.as_str()) {
+            // 用户手动取消：挂起的自动续下不再保留。
+            self.video.pending_download = None;
+        }
         if let Some(dl) = self.video.downloads.get_mut(id) {
             dl.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             dl.cancelling = true;
             cx.notify();
+        }
+    }
+
+    /// 引擎组件安装成功后的收尾：若此前有被缺失引擎挡下的下载且引擎已齐备，
+    /// 自动续下那一条，并给一条温和提示；条目已下载完成则只清挂起。
+    pub(crate) fn resume_pending_video_download(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.video.pending_download.clone() else {
+            return;
+        };
+        let item_ready = self
+            .collection
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.video_ready)
+            .or_else(|| {
+                self.clip_reader
+                    .as_ref()
+                    .filter(|clip| clip.id == id)
+                    .and_then(|clip| clip.video.as_ref().map(|video| video.ready))
+            })
+            .unwrap_or(false);
+        let engines_ready = crate::video_extras::resolved_toolset().is_ok();
+        let Some(id) = self
+            .video
+            .resume_after_engine_install(true, engines_ready, item_ready)
+        else {
+            return;
+        };
+        self.start_video_download(id.clone(), cx);
+        // 真正开跑了才报「自动续下」；磁盘不足等前置失败保留各自的原提示。
+        if self.video.downloads.contains_key(&id) {
+            self.show_notice("视频组件已就绪，正在自动继续下载刚才的视频".into());
         }
     }
 

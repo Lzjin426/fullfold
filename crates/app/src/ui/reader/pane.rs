@@ -56,7 +56,6 @@ impl AppView {
             .as_ref()
             .map(|i| i.status == ItemStatus::Archived)
             .unwrap_or(false);
-        let source_url = item_opt.as_ref().and_then(|i| i.source_url.clone());
         let focus_mode = self.clip_focus_mode;
         let typo_open = self
             .clip_reader
@@ -83,7 +82,6 @@ impl AppView {
         let mac = platform.is_macos;
         let k = platform.mod_key_prefix;
         let focus_tip = format!("专注阅读（{k}⇧F）");
-        let origin_tip = format!("打开原文（{k}O）");
         let typo_tip = format!("排版与字号（{k}= / {k}-）");
         let anno_tip = format!("批注与高亮（{k}⇧H）");
         // `E` 是全软件统一的归档 / 取消归档；`⌘⇧A` 保留为兼容快捷键。
@@ -150,11 +148,6 @@ impl AppView {
             })),
         );
 
-        // 左二：纯净阅读 | 网页快照（仅文章且存在离线快照时出现）。
-        if is_article && has_snapshot {
-            header = header.child(self.reader_view_mode_toggle(cx));
-        }
-
         // 中间空白区可拖窗
         header = header.child(
             div()
@@ -163,35 +156,10 @@ impl AppView {
                 .window_control_area(WindowControlArea::Drag),
         );
 
-        // 右：高频 4 项 —— 原文 / 排版 / 批注 / 归档，分享与导出一并收进「更多」。
-        if let Some(url) = source_url.clone() {
-            header = header.child(
-                self.reader_tool_btn(
-                    "rp:origin",
-                    IconName::ExternalLink,
-                    &origin_tip,
-                    false,
-                    None,
-                    None,
-                )
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("rp:origin", if *h { 1. } else { 0. });
-                    if *h {
-                        this.tip_enter("reader-top", "rp:origin");
-                    } else {
-                        this.tip_leave("reader-top", "rp:origin");
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.tip_press("reader-top", "rp:origin");
-                    cx.notify();
-                }))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.bg.send(Job::OpenUrl(url.clone()));
-                    cx.notify();
-                })),
-            );
+        // 右：高频入口 —— 视图切换 / 排版 / 批注 / 归档 / 更多 / 信息面板。
+        // 原文、复制、分享导出一律收进「更多」，每种功能与快捷键保持原样。
+        if is_article && has_snapshot {
+            header = header.child(self.reader_view_mode_toggle(cx));
         }
 
         if is_article {
@@ -409,20 +377,16 @@ impl AppView {
                     hover_tip = Some((focus_tip.clone(), 10.0, true));
                 } else {
                     // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
-                    let tools: Vec<(&str, &String)> = visible_reader_tools(
-                        source_url.is_some(),
-                        is_article,
-                    )
-                    .into_iter()
-                    .map(|key| match key {
-                        "rp:origin" => (key, &origin_tip),
-                        "rp:typo" => (key, &typo_tip),
-                        "rp:anno" => (key, &anno_tip),
-                        "rp:archive" => (key, &archive_tip),
-                        "rp:inspector" => (key, &inspector_tip),
-                        _ => (key, &more_tip),
-                    })
-                    .collect();
+                    let tools: Vec<(&str, &String)> = visible_reader_tools(is_article)
+                        .into_iter()
+                        .map(|key| match key {
+                            "rp:typo" => (key, &typo_tip),
+                            "rp:anno" => (key, &anno_tip),
+                            "rp:archive" => (key, &archive_tip),
+                            "rp:inspector" => (key, &inspector_tip),
+                            _ => (key, &more_tip),
+                        })
+                        .collect();
                     let last = tools.len().saturating_sub(1);
                     if let Some((idx, (_, text))) =
                         tools.iter().enumerate().find(|(_, (key, _))| *key == open_key)
@@ -602,7 +566,7 @@ impl AppView {
 
         // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------
         if archive_confirm_open && !is_archived {
-            let tools = visible_reader_tools(source_url.is_some(), is_article);
+            let tools = visible_reader_tools(is_article);
             let slot = tools.len().saturating_sub(1)
                 - tools
                     .iter()

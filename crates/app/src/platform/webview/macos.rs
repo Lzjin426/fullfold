@@ -33,7 +33,38 @@ impl NativeWebView for Live {
             .map_err(|e| e.to_string())
     }
 
-    fn set_corner_radius(&self, _radius: Option<u32>) -> Result<(), String> {
+    #[allow(unexpected_cfgs)] // objc 宏内部的 `cfg(feature = "cargo-clippy")` 不是本 crate 的 feature
+    fn set_corner_radius(&self, radius: Option<f32>, _scale: f32) -> Result<(), String> {
+        use objc::runtime::{Object, BOOL, YES};
+        use objc::{class, msg_send, sel, sel_impl};
+        use wry::WebViewExtMacOS;
+
+        // `CALayer.cornerRadius` 的单位是逻辑点：这里直接使用逻辑圆角，绝不乘 scale。
+        let points = super::freeze::macos_layer_radius(radius).unwrap_or(0.0);
+        let wk = self.webview.webview();
+        // SAFETY: `wk` 是本实例持有、当前正挂在窗口上的 WKWebView，生命周期覆盖本调用；
+        // 下面全是 NSView / CALayer 的标准消息，且本方法只在 UI 线程被调用。
+        unsafe {
+            let view: *mut Object = &*wk as *const _ as *mut _;
+            let _: () = msg_send![view, setWantsLayer: YES];
+            let layer: *mut Object = msg_send![view, layer];
+            if layer.is_null() {
+                trace("set_corner_radius: WKWebView layer 尚未就绪");
+                return Err("WKWebView 图层尚未就绪，无法应用圆角".to_string());
+            }
+            let _: () = msg_send![layer, setMasksToBounds: YES];
+            let _: () = msg_send![layer, setCornerRadius: points];
+            // 连续圆角曲线（macOS 10.12.2+）：老系统没有该方法就保持默认曲线。
+            let set_curve = sel!(setCornerCurve:);
+            let responds: BOOL = msg_send![layer, respondsToSelector: set_curve];
+            if responds == YES {
+                let name = b"continuous\0";
+                let curve: *mut Object =
+                    msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+                let _: () = msg_send![layer, setCornerCurve: curve];
+            }
+        }
+        trace(format!("set_corner_radius points={points}"));
         Ok(())
     }
 
