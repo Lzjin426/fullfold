@@ -21,10 +21,46 @@ impl AppView {
             )
         };
         let dir = self.reader.as_ref().and_then(|rd| rd.dir.clone());
+        let source_url = self.reader.as_ref().and_then(|rd| rd.source_url.clone());
         let _ = closing;
 
         let panel_w = (self.viewport_w - 160.0).clamp(420.0, 880.0);
         let panel_h = (self.viewport_h - 120.0).max(360.0);
+        let content_w = (panel_w - 72.0).max(240.0);
+        let resolver = crate::reader_images::ReaderImageResolver::new(
+            dir.clone(),
+            std::collections::HashMap::new(),
+        );
+        let click_resolver = resolver.clone();
+        let weak = cx.weak_entity();
+        let on_click: crate::reader_images::ImageClickFn =
+            std::sync::Arc::new(move |dest: &str, _window: &mut Window, cx: &mut App| {
+                let ext = std::path::Path::new(dest)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("");
+                let Some(path) = crate::reader_images::clickable_image_path(&click_resolver, dest)
+                else {
+                    return;
+                };
+                if !path.to_string_lossy().contains("://")
+                    && crate::media_sniff::is_animated_image_file(&path, ext)
+                {
+                    return;
+                }
+                let _ = weak.update(cx, |app, cx| {
+                    app.open_overlay_reader_image_preview(path, cx)
+                });
+            });
+        let extensions = crate::math::extensions().plugin(
+            crate::ui::reader_pane::CenteredImagePlugin::new(
+                std::collections::HashMap::new(),
+                content_w,
+                resolver,
+                source_url,
+                Some(on_click),
+            ),
+        );
 
         let body: AnyElement = if let Some(text) = markdown {
             let image_dir = dir.clone();
@@ -41,6 +77,7 @@ impl AppView {
                         SharedString::from(text),
                     )
                     .selectable(true)
+                    .markdown_extensions(extensions)
                     .image_source(move |uri: &SharedUri| {
                         let dest = uri.to_string();
                         if dest.contains("://") {

@@ -1,48 +1,27 @@
 //! Main-window preview coordination.
 
+use crate::ui::shortcuts::current_combo_label;
 use crate::*;
 
 impl AppView {
     /// 快照正文图片灯箱：与图库快看同款的遮罩 + 卡片 + 缩放/拖动/双击交互（单图、无切图）。
     pub(crate) fn render_image_preview(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let now = Instant::now();
-        let (path, zoom, pan, actual, prog, img_size) = {
+        let (path, prog) = {
             let st = self.modal.image_preview.as_ref()?;
-            (
-                st.path.clone(),
-                st.zoom,
-                st.pan,
-                st.actual,
-                st.anim.value(now).clamp(0.0, 1.0),
-                st.img_size,
-            )
+            (st.path.clone(), st.anim.value(now).clamp(0.0, 1.0))
         };
         let p = self.palette;
         let frame = crate::motion::overlay_frame(prog);
         let (_, _, card_w, card_h) =
             crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
         let header_h = 44.0;
-        let body_h = (card_h - header_h).max(120.0);
-        let max_w = (card_w - 24.0).max(120.0);
-        let max_h = (body_h - 24.0).max(100.0);
-        let (img_w, img_h, fit, has_size) = match img_size {
-            Some((w, h)) => {
-                let fit = (max_w / w).min(max_h / h).max(0.001);
-                (w, h, fit, true)
-            }
-            // SVG 等解不出像素尺寸：按适配框等比展示，zoom 相对适配比例。
-            None => (max_w, max_h, 1.0, false),
-        };
-        let actual_mode = actual && has_size;
-        let scale = if actual_mode { zoom } else { fit * zoom };
-        let block_w = (img_w * scale).max(40.0);
-        let block_h = (img_h * scale).max(40.0);
-        let can_pan = block_w > card_w - 0.5 || block_h > body_h - 0.5;
-        let zoom_text = crate::ui::detail_view::zoom_label(actual_mode, zoom, fit);
+        let actual_mode = self.image_preview_is_actual();
+        let zoom_text = self.image_preview_zoom_text();
         let fit_label = format!(
             "{} ({})",
             if actual_mode { "适应窗口" } else { "实际大小" },
-            crate::ui::shortcuts::combo_label("0", cfg!(target_os = "macos"))
+            current_combo_label("0")
         );
         let title = path
             .file_name()
@@ -75,175 +54,91 @@ impl AppView {
                     ),
             );
         let header = header.child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap(px(3.))
-                    .items_center()
-                    .child(
-                        self.snapshot_preview_icon_button("sp:zoom-out", IconName::ZoomOut, cx)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.image_preview_zoom_step(false);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("sp:zoom-pill")
-                            .h(px(28.))
-                            .px(px(6.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(p.text_secondary)
-                            .child(zoom_text)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.image_preview_reset_fit();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        self.snapshot_preview_icon_button("sp:zoom-in", IconName::ZoomIn, cx)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.image_preview_zoom_step(true);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("sp:fit")
-                            .h(px(28.))
-                            .px(px(6.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(p.text_secondary)
-                            .child(fit_label)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.image_preview_toggle_actual();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        self.snapshot_preview_icon_button("sp:close", IconName::X, cx)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.close_image_preview();
-                                cx.notify();
-                            })),
-                    ),
-            );
+            h_flex()
+                .flex_shrink_0()
+                .gap(px(3.))
+                .items_center()
+                .child(
+                    self.snapshot_preview_icon_button("sp:zoom-out", IconName::ZoomOut, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.image_preview_zoom_step(false);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("sp:zoom-pill")
+                        .h(px(28.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(p.text_secondary)
+                        .child(zoom_text)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.image_preview_reset_fit();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    self.snapshot_preview_icon_button("sp:zoom-in", IconName::ZoomIn, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.image_preview_zoom_step(true);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("sp:fit")
+                        .h(px(28.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(p.text_secondary)
+                        .child(fit_label)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.image_preview_toggle_actual();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    self.snapshot_preview_icon_button("sp:close", IconName::X, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.close_image_preview();
+                            cx.notify();
+                        })),
+                ),
+        );
 
         let body_bg = if p.is_dark {
             crate::palette::mix(p.canvas, p.raised, 0.55)
         } else {
             p.canvas
         };
-        let image_box = div()
-            .id("sp:img")
-            .relative()
-            .w(px(block_w))
-            .h(px(block_h))
-            .left(pan.x)
-            .top(pan.y)
-            .rounded(px(8.))
-            .overflow_hidden()
-            .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
-            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                if ev.click_count() >= 2 {
-                    this.image_preview_double_click();
-                    cx.notify();
-                }
-            }))
-            .child(
-                img(path)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded(px(8.))
-                    .object_fit(ObjectFit::Contain)
-                    .image_cache(&self.library.image_cache),
-            );
-
-        let mut body = div()
-            .relative()
+        let viewer = crate::ui::image_viewer::ImageViewerCanvas {
+            id: "sp:canvas",
+            surface: crate::ui::image_viewer::ViewerSurface::ImagePreview,
+            asset: crate::ui::image_viewer::ViewerAsset::Path(path),
+            image_radius: 8.0,
+            image_border: None,
+            image_shadow: true,
+            reveal: None,
+            placeholder_colors: (p.subtle, p.subtle),
+            body_bg,
+        };
+        let body = self
+            .render_image_viewer_canvas(viewer, cx)
             .flex_1()
             .min_h(px(0.))
-            .overflow_hidden()
             .rounded_b(px(crate::palette::inner_border_radius(
                 crate::palette::RADIUS_DIALOG,
                 1.0,
-            )))
-            .bg(body_bg)
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                let delta = ev.delta.pixel_delta(px(40.));
-                let zoom_modifier = ev.modifiers.control || ev.modifiers.platform;
-                this.image_preview_scroll(
-                    (delta.x.as_f32(), delta.y.as_f32()),
-                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
-                    zoom_modifier,
-                );
-                cx.notify();
-            }))
-            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
-                this.image_preview_pinch(
-                    ev.delta,
-                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
-                );
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if !can_pan {
-                        return;
-                    }
-                    if let Some(st) = &mut this.modal.image_preview {
-                        st.drag = Some(ev.position);
-                        st.dragged = false;
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if !can_pan {
-                    return;
-                }
-                let Some(last) = this.modal.image_preview.as_ref().and_then(|st| st.drag) else {
-                    return;
-                };
-                let dx = ev.position.x - last.x;
-                let dy = ev.position.y - last.y;
-                if let Some(st) = &mut this.modal.image_preview {
-                    if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
-                        st.dragged = true;
-                    }
-                    st.drag = Some(ev.position);
-                }
-                this.image_preview_pan_drag((dx.as_f32(), dy.as_f32()));
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(st) = &mut this.modal.image_preview {
-                        st.drag = None;
-                    }
-                    cx.notify();
-                }),
-            );
-        body = body.child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(image_box),
-        );
+            )));
 
         let card = v_flex()
             .id("sp:card")
@@ -274,21 +169,20 @@ impl AppView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
                     if let Some(st) = &mut this.modal.image_preview {
-                        st.drag = None;
-                        st.dragged = false;
+                        st.viewer.cancel_drag();
                     }
                     cx.notify();
                 }),
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 let dragged = this
-                    .modal.image_preview
+                    .modal
+                    .image_preview
                     .as_ref()
-                    .map(|st| st.dragged)
+                    .map(|st| st.viewer.dragged)
                     .unwrap_or(false);
                 if let Some(st) = &mut this.modal.image_preview {
-                    st.drag = None;
-                    st.dragged = false;
+                    st.viewer.cancel_drag();
                 }
                 if !dragged {
                     this.close_image_preview();
@@ -310,17 +204,13 @@ impl AppView {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        if let Some(st) = &mut this.modal.image_preview {
-                            st.drag = None;
-                        }
-                        cx.notify();
-                    }),
-                )
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if let Some(st) = &mut this.modal.image_preview {
+                        st.viewer.drag_end();
+                    }
+                    cx.notify();
+                }))
                 .child(scrim),
         )
     }
-
 }

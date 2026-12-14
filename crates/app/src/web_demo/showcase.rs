@@ -420,3 +420,12 @@ fn build(manifest: &Manifest, base: &str, now: i64) -> DemoData {
         snapshots,
     }
 }
+
+/// 同源演示素材 URL 判定：正文插图经页面基址改写为 `demo-assets/...` 完整 URL。
+pub(crate) fn is_demo_asset_url(url: &str) -> bool {
+    super::PAGE_BASE.with(|b| {
+        b.borrow()
+            .as_deref()
+            .is_some_and(|base| url.starts_with(&format!("{base}{}", super::PREFIX)))
+    })
+}

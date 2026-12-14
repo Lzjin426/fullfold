@@ -12,15 +12,9 @@ impl AppView {
             return None;
         }
         let now = Instant::now();
-        let (prog, index, zoom, pan, actual) = {
+        let (prog, index) = {
             let ov = self.modal.overlay.as_ref()?;
-            (
-                ov.anim.value(now).clamp(0.0, 1.0),
-                ov.index,
-                ov.zoom,
-                ov.pan,
-                ov.actual,
-            )
+            (ov.anim.value(now).clamp(0.0, 1.0), ov.index)
         };
         let p = self.palette;
         let total = self.preview_len();
@@ -31,25 +25,19 @@ impl AppView {
         let title = self.preview_title(index);
         let counter = format!("{} / {}", index + 1, total);
         let (c0, c1) = self.preview_placeholder_colors(index);
-        let (img_w, img_h) = self.preview_dims(index);
         let reveal = self.preview_reveal_target(index);
 
         let (_, _, card_w, card_h) = quicklook_card_rect(self.viewport_w, self.viewport_h);
         let header_h = 44.0;
-        let body_h = (card_h - header_h).max(120.0);
 
         let asset = self.preview_asset_state(index);
+        let actual = self.overlay_is_actual();
         let fit_label = format!(
             "{} ({})",
             if actual { "适应窗口" } else { "实际大小" },
             current_combo_label("0")
         );
-        // 「适应」模式的倍率是相对适配比例，不是真实像素百分比：
-        // 药丸在适应态显示「适应」（或真实像素比），1:1 才显示 100%。
-        let max_w = (card_w - 24.0).max(120.0);
-        let max_h = (body_h - 24.0).max(100.0);
-        let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
-        let zoom_text = zoom_label(actual, zoom, fit);
+        let zoom_text = self.overlay_zoom_text();
         let close_key = "ql:close";
         let expand_key = "ql:expand";
         let prev_key = "ql:prev";
@@ -134,7 +122,7 @@ impl AppView {
                             .text_color(p.text_secondary)
                             .child(fit_label)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.toggle_preview_actual();
+                                this.overlay_toggle_actual();
                                 cx.notify();
                             })),
                     )
@@ -172,114 +160,22 @@ impl AppView {
         } else {
             p.canvas
         };
-        // 只有图片放大溢出时才允许拖拽。
-        let can_pan = {
-            let scale = if actual { zoom } else { fit * zoom };
-            img_w * scale > card_w + 0.5 || img_h * scale > body_h + 0.5
+        let viewer = crate::ui::image_viewer::ImageViewerCanvas {
+            id: "ql:canvas",
+            surface: crate::ui::image_viewer::ViewerSurface::Overlay,
+            asset: crate::ui::image_viewer::ViewerAsset::Preview(asset),
+            image_radius: 8.0,
+            image_border: None,
+            image_shadow: true,
+            reveal: reveal.clone(),
+            placeholder_colors: (c0, c1),
+            body_bg,
         };
-        let mut body = div()
-            .relative()
+        let mut body = self
+            .render_image_viewer_canvas(viewer, cx)
             .flex_1()
             .min_h(px(0.))
-            .overflow_hidden()
-            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)))
-            .bg(body_bg)
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                let delta = ev.delta.pixel_delta(px(40.));
-                let zoom_modifier = ev.modifiers.control || ev.modifiers.platform;
-                this.overlay_scroll(
-                    (delta.x.as_f32(), delta.y.as_f32()),
-                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
-                    zoom_modifier,
-                );
-                cx.notify();
-            }))
-            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
-                this.overlay_pinch(
-                    ev.delta,
-                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
-                );
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if !can_pan {
-                        return;
-                    }
-                    if let Some(ov) = &mut this.modal.overlay {
-                        ov.drag = Some(ev.position);
-                        ov.dragged = false;
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if !can_pan {
-                    return;
-                }
-                let Some(last) = this.modal.overlay.as_ref().and_then(|ov| ov.drag) else {
-                    return;
-                };
-                let dx = ev.position.x - last.x;
-                let dy = ev.position.y - last.y;
-                if let Some(ov) = &mut this.modal.overlay {
-                    if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
-                        ov.dragged = true;
-                    }
-                    ov.drag = Some(ev.position);
-                }
-                this.overlay_pan_drag((dx.as_f32(), dy.as_f32()));
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(ov) = &mut this.modal.overlay {
-                        ov.drag = None;
-                    }
-                    cx.notify();
-                }),
-            );
-
-        let scale = if actual { zoom } else { fit * zoom };
-        let block_w = (img_w * scale).max(40.0);
-        let block_h = (img_h * scale).max(40.0);
-        // 只有非 Ready 态才铺占位底色；真实图片自己就是整块内容，
-        // 外层再垫直角底色会在圆角外缘渗出四角。
-        let image_bg = if matches!(&asset, crate::PreviewAssetState::Ready { .. }) {
-            crate::palette::transparent()
-        } else {
-            mix(c0, c1, 0.25)
-        };
-        let mut image_box = div()
-            .id("ql:img")
-            .relative()
-            .w(px(block_w))
-            .h(px(block_h))
-            .left(pan.x)
-            .top(pan.y)
-            .rounded(px(8.))
-            .bg(image_bg)
-            .overflow_hidden()
-            .shadow(popup_shadow(p.is_dark))
-            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                if ev.click_count() >= 2 {
-                    this.overlay_double_click();
-                    cx.notify();
-                }
-            }));
-        image_box = image_box.child(self.preview_asset_card(asset, 8.0, reveal.clone(), cx));
-        body = body.child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(image_box),
-        );
+            .rounded_b(px(inner_border_radius(RADIUS_DIALOG, 1.0)));
         body = body
             .child(
                 div()
@@ -354,21 +250,22 @@ impl AppView {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 // 新一次点遮罩开始：清掉上一次拖拽标记，下一次点击即可正常关闭。
                 if let Some(ov) = &mut this.modal.overlay {
-                    ov.drag = None;
-                    ov.dragged = false;
+                    ov.viewer.drag = None;
+                    ov.viewer.dragged = false;
                 }
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 // 从图片拖出到遮罩松手时不要误关快看。
                 let dragged = this
-                    .modal.overlay
+                    .modal
+                    .overlay
                     .as_ref()
-                    .map(|ov| ov.dragged)
+                    .map(|ov| ov.viewer.dragged)
                     .unwrap_or(false);
                 if let Some(ov) = &mut this.modal.overlay {
-                    ov.drag = None;
-                    ov.dragged = false;
+                    ov.viewer.drag = None;
+                    ov.viewer.dragged = false;
                 }
                 if !dragged {
                     this.close_preview();
@@ -394,7 +291,7 @@ impl AppView {
                 .occlude()
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     if let Some(ov) = &mut this.modal.overlay {
-                        ov.drag = None;
+                        ov.viewer.drag = None;
                     }
                     cx.notify();
                 }))

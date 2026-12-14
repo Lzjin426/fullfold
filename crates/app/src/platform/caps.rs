@@ -9,6 +9,10 @@ pub(crate) struct PlatformCaps {
     pub is_macos: bool,
     /// 是否 Windows（大小写不敏感路径、`.exe` 可执行名、`;` 分隔 `PATH`）。
     pub is_windows: bool,
+    /// 是否 Linux（Wayland 触控板像素流无 TouchPhase，需要静音间隔分界）。
+    pub is_linux: bool,
+    /// 是否网页演示（wasm32：鼠标滚轮与触控板同为像素流，需要启发式分类）。
+    pub is_wasm: bool,
     /// 窗口控制按钮（最小化/最大化/关闭）是否位于标题栏右侧（Windows / Linux 为 true）。
     pub window_controls_on_right: bool,
     /// 平台主修饰键键帽文字（macOS `"⌘"` / 其他 `"Ctrl"`）。
@@ -37,6 +41,19 @@ impl PlatformCaps {
         Self::for_target(is_macos, is_windows, false)
     }
 
+    /// 三分平台能力快照（含 Linux / wasm 手势环境标记）。
+    pub(crate) const fn for_target_full(
+        is_macos: bool,
+        is_windows: bool,
+        is_linux: bool,
+        is_wasm: bool,
+    ) -> Self {
+        let mut caps = Self::for_target(is_macos, is_windows, is_wasm);
+        caps.is_linux = is_linux;
+        caps.is_wasm = is_wasm;
+        caps
+    }
+
     /// 按给定编译目标构造能力快照。
     ///
     /// 网页演示（wasm）沿用 macOS 的左上角红黄绿圆点外观，右上角没有最小化/关闭
@@ -46,6 +63,8 @@ impl PlatformCaps {
         Self {
             is_macos,
             is_windows,
+            is_linux: false,
+            is_wasm,
             window_controls_on_right: !is_macos && !is_wasm,
             mod_key_cap: if is_macos { "⌘" } else { "Ctrl" },
             mod_key_prefix: if is_macos { "⌘" } else { "Ctrl+" },
@@ -82,9 +101,10 @@ impl PlatformCaps {
 
 /// 返回当前编译目标的平台能力快照。
 pub(crate) const fn caps() -> PlatformCaps {
-    PlatformCaps::for_target(
+    PlatformCaps::for_target_full(
         cfg!(target_os = "macos"),
         cfg!(target_os = "windows"),
+        cfg!(target_os = "linux"),
         cfg!(target_family = "wasm"),
     )
 }
@@ -308,6 +328,10 @@ mod tests {
         let wasm = PlatformCaps::for_target(false, false, true);
         assert!(!wasm.is_macos && !wasm.is_windows);
         assert!(!wasm.window_controls_on_right);
+        assert!(wasm.is_wasm);
         assert_eq!(wasm.mod_key_prefix, "Ctrl+");
+
+        let linux_full = PlatformCaps::for_target_full(false, false, true, false);
+        assert!(linux_full.is_linux && !linux_full.is_wasm);
     }
 }

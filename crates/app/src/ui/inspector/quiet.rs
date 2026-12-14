@@ -130,6 +130,7 @@ impl AppView {
                 .thumbs
                 .thumb(image, flat_ix, &root, &self.bg, 512);
             let mut preview = div()
+                .id("qi:preview")
                 .relative()
                 .w_full()
                 .h(px(160.))
@@ -137,7 +138,11 @@ impl AppView {
                 .overflow_hidden()
                 .border_1()
                 .border_color(p.card_border)
-                .when(thumb.is_none(), |d| d.bg(skeleton::skeleton_base(&p)));
+                .cursor_pointer()
+                .when(thumb.is_none(), |d| d.bg(skeleton::skeleton_base(&p)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.open_quiet_quicklook(flat_ix, window, cx);
+                }));
             if let Some(path) = thumb {
                 preview = preview.child(
                     img(path.as_path())

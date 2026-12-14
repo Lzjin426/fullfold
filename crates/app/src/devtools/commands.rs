@@ -476,9 +476,26 @@ pub(super) fn apply_command(
                     _ => {}
                 }
             }
+            // 阅读器插图单图灯箱：`imagepreview=reader` 打开当前剪藏正文第一张内联图。
+            "imagepreview" => {
+                let target = app.clip_reader.as_ref().and_then(|clip| {
+                    let item = clip.item.as_ref()?;
+                    let dir = clip.dir.as_ref()?;
+                    let first = item.inline_images.first()?;
+                    let path = crate::reader_frames::safe_local_join(dir, &first.path)?;
+                    Some((path, first.path.clone()))
+                });
+                if let Some((path, dest)) = target {
+                    if let Some(clip) = &mut app.clip_reader {
+                        clip.view_mode = crate::ui::reader_pane::ReaderViewMode::Clean;
+                    }
+                    app.open_clean_image_preview(path, &dest, cx);
+                    acted = true;
+                }
+            }
             // 缩放手势验证：`zoom=in|out|reset|double|fit`、`wheel=<dy>[:zoom]`、
-            // `pinch=<delta>`；作用于当前打开的预览层（快看/详情优先，否则单图灯箱）。
-            "zoom" | "wheel" | "pinch" => {
+            // `pinch=<delta>`、`pan=<dx>:<dy>`；作用于当前打开的预览层（快看/详情优先，否则单图灯箱）。
+            "zoom" | "wheel" | "pinch" | "pan" => {
                 if app.apply_zoom_command(key.as_str(), value) {
                     cx.notify();
                     acted = true;

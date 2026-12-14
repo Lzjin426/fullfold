@@ -444,8 +444,8 @@ fn inline_code_chip_style(p: &crate::palette::Palette) -> StyleRefinement {
         .py(px(1.))
 }
 
-/// 正文图片点击 → 单图灯箱：只接管本地静态图（动图保持静态首帧展示，不打开）。
-fn reader_image_click_handler(
+/// 正文图片点击 → 单图灯箱：只接管本地静态图与演示版同源素材（动图保持静态首帧展示）。
+pub(crate) fn reader_image_click_handler(
     weak: WeakEntity<AppView>,
     resolver: crate::reader_images::ReaderImageResolver,
 ) -> crate::reader_images::ImageClickFn {
@@ -454,14 +454,17 @@ fn reader_image_click_handler(
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
-        let crate::reader_images::ResolvedImage::Local(path) = resolver.resolve(dest) else {
+        let Some(path) = crate::reader_images::clickable_image_path(&resolver, dest) else {
             return;
         };
-        // 按文件头判断真动图：静态 WebP / AVIF 也要能打开灯箱。
-        if crate::media_sniff::is_animated_image_file(&path, ext) {
+        // 按文件头判断真动图：静态 WebP / AVIF 也要能打开灯箱；URL 素材跳过本地嗅探。
+        let is_url = path.to_string_lossy().contains("://");
+        if !is_url && crate::media_sniff::is_animated_image_file(&path, ext) {
             return;
         }
-        let _ = weak.update(cx, |app, cx| app.open_clean_image_preview(path, cx));
+        let _ = weak.update(cx, |app, cx| {
+            app.open_clean_image_preview(path, dest, cx)
+        });
     })
 }
 

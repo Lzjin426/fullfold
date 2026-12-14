@@ -1,0 +1,34 @@
+use super::{
+    preview_copy_allowed, preview_should_consume, preview_zoom_key, PreviewZoomKey,
+};
+use crate::PreviewSource;
+
+#[::core::prelude::v1::test]
+fn external_vault_preview_copy_never_targets_gallery_items() {
+    assert!(preview_copy_allowed(PreviewSource::Gallery));
+    assert!(!preview_copy_allowed(PreviewSource::Quiet));
+}
+
+#[::core::prelude::v1::test]
+fn closing_fade_does_not_consume_keys() {
+    assert!(preview_should_consume(false));
+    assert!(!preview_should_consume(true));
+}
+
+#[::core::prelude::v1::test]
+fn zoom_shortcuts_support_cmd_equals_minus_and_actual_key_everywhere() {
+    // Cmd/Ctrl + = / - 必须生效（三处入口统一走这张映射表）。
+    assert_eq!(preview_zoom_key("=", true), Some(PreviewZoomKey::In));
+    assert_eq!(preview_zoom_key("+", true), Some(PreviewZoomKey::In));
+    assert_eq!(preview_zoom_key("-", true), Some(PreviewZoomKey::Out));
+    assert_eq!(preview_zoom_key("_", true), Some(PreviewZoomKey::Out));
+    // 裸键同样支持。
+    assert_eq!(preview_zoom_key("=", false), Some(PreviewZoomKey::In));
+    assert_eq!(preview_zoom_key("-", false), Some(PreviewZoomKey::Out));
+    // 1 切 1:1，0 复位适应，Cmd+0 切换。
+    assert_eq!(preview_zoom_key("1", false), Some(PreviewZoomKey::Actual));
+    assert_eq!(preview_zoom_key("1", true), Some(PreviewZoomKey::Actual));
+    assert_eq!(preview_zoom_key("0", false), Some(PreviewZoomKey::ResetFit));
+    assert_eq!(preview_zoom_key("0", true), Some(PreviewZoomKey::ToggleActual));
+    assert_eq!(preview_zoom_key("escape", false), None);
+}

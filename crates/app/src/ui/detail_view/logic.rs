@@ -87,15 +87,64 @@ pub(crate) fn filmstrip_window(len: usize, current: usize, radius: usize) -> Ran
     start..start + count
 }
 
-/// 缩放药丸文案：适应模式不再把「相对适配比例的倍率」冒充像素百分比——
-/// 基准倍率显示「适应」，手动缩放后显示相对原图的真实像素比；
-/// 只有 1:1 模式才显示真实倍率（zoom = 1.0 → 100%）。
-pub(crate) fn zoom_label(actual: bool, zoom: f32, fit: f32) -> String {
-    if actual {
-        format!("{}%", (zoom * 100.0).round().max(1.0) as u32)
-    } else if (zoom - 1.0).abs() <= 0.005 {
-        "适应".to_string()
-    } else {
-        format!("{}%", (fit * zoom * 100.0).round().max(1.0) as u32)
+/// 胶片条滚轮/触控板累积节流状态：防止触控板轻扫单次翻过数十张。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FilmstripScrollState {
+    accum: f32,
+    latched: bool,
+    last_at: Option<web_time::Instant>,
+    started: bool,
+}
+
+/// 胶片条像素累积阈值与手势冷却（与图片横滑切图同一套惯性防护口径）。
+pub(crate) const FILMSTRIP_PIXEL_STEP: f32 = 48.0;
+const FILMSTRIP_SILENCE_MS: u64 = 220;
+
+/// 纯函数：把一次 `ScrollEvent` 换算成胶片条切图步进（-1 / +1 / 不切）。
+///
+/// - 鼠标滚轮 `Lines`：每个离散档位切一张；
+/// - 触控板 `Pixels`：按主轴累积到位移阈值，单手势只触发一次，静默 220ms
+///   或新的 `Started` 才解锁，惯性尾流不会连续穿透。
+pub(crate) fn filmstrip_scroll_step(
+    ev: &gpui_kit::ScrollEvent,
+    state: &mut FilmstripScrollState,
+    now: web_time::Instant,
+) -> Option<isize> {
+    use gpui_kit::{ScrollDelta, TouchPhase};
+    let silent = state.last_at.is_none_or(|last| {
+        now.saturating_duration_since(last)
+            >= std::time::Duration::from_millis(FILMSTRIP_SILENCE_MS)
+    });
+    if silent {
+        state.accum = 0.0;
+        state.latched = false;
+        state.started = false;
+    }
+    state.last_at = Some(now);
+    match ev.delta {
+        ScrollDelta::Lines(d) => {
+            let delta = if d.x.abs() >= d.y.abs() { d.x } else { d.y };
+            (delta.abs() > 0.01).then_some(if delta > 0.0 { 1 } else { -1 })
+        }
+        ScrollDelta::Pixels(d) => {
+            let (dx, dy) = (d.x.as_f32(), d.y.as_f32());
+            let delta = if dx.abs() >= dy.abs() { dx } else { dy };
+            if ev.touch_phase == TouchPhase::Started {
+                state.started = true;
+                state.accum = 0.0;
+                state.latched = false;
+            }
+            if state.latched || delta.abs() < 0.001 {
+                return None;
+            }
+            state.accum += delta;
+            if state.accum.abs() < FILMSTRIP_PIXEL_STEP {
+                return None;
+            }
+            let direction = if state.accum > 0.0 { 1 } else { -1 };
+            state.accum = 0.0;
+            state.latched = true;
+            Some(direction)
+        }
     }
 }

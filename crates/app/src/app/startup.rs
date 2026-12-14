@@ -374,6 +374,10 @@ impl AppView {
             if this.navigation.filter_picker.drag.is_some() {
                 this.filter_picker_end_drag(window, cx);
             }
+            // 图片查看器：拖拽/手势状态随失活全量清理，回来绝不粘手。
+            if !window.is_window_active() {
+                this.cancel_viewer_interactions();
+            }
             if crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED {
                 this.check_quiet_on_focus(window, cx);
             }

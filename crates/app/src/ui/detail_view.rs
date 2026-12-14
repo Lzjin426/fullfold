@@ -33,9 +33,9 @@ impl AppView {
         match state {
             PreviewAssetState::Ready { path, underlay } => {
                 let mut card = div().relative().size_full();
-                // 原图纹理解码出第一帧前，先放大显示 512 缩略图占位；
-                // 原图就绪后盖住它，点开大图立即有画面，随后变清晰。
-                if let Some(underlay) = underlay {
+                // 仅 JPEG/BMP 等不透明格式在解码前保留 512 缩略图底垫；
+                // PNG/WebP 等透明图不再常驻底垫，避免原图就绪后透出模糊底（P2-1）。
+                if let Some(underlay) = crate::underlay_visible(&path, underlay) {
                     card = card.child(
                         crate::ui::widgets::asset_img(underlay)
                             .absolute()
@@ -156,14 +156,16 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let source = self.preview_source();
-        let Some((index, zoom, pan, actual)) = self
-            .modal.overlay
+        let Some(index) = self
+            .modal
+            .overlay
             .as_ref()
             .filter(|ov| ov.mode == PreviewMode::Detail)
-            .map(|ov| (ov.index, ov.zoom, ov.pan, ov.actual))
+            .map(|ov| ov.index)
         else {
             return div();
         };
+        let actual = self.overlay_is_actual();
         let total = self.preview_len();
         if total == 0 {
             self.modal.overlay = None;
@@ -174,7 +176,6 @@ impl AppView {
             ov.index = index;
         }
         let title = self.preview_title(index);
-        let (img_w, img_h) = self.preview_dims(index);
         let (c0, c1) = self.preview_placeholder_colors(index);
         let reveal = self.preview_reveal_target(index);
         let item_id = if source == PreviewSource::Gallery {
@@ -226,11 +227,7 @@ impl AppView {
             .detail_text_button("detail:actual", "1:1", actual, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 // 1:1 是幂等动作，重复点击不会切回「适应」。
-                if let Some(ov) = &mut this.modal.overlay {
-                    ov.actual = true;
-                    ov.zoom = 1.0;
-                    ov.pan = point(px(0.), px(0.));
-                }
+                this.overlay_set_actual();
                 cx.notify();
             }));
         // 主图库专有动作（复制/删除）只在图库来源出现；Quiet 是只读源。
@@ -267,11 +264,7 @@ impl AppView {
 
         let detail_h = self.viewport_h.max(300.0);
         let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
-        let canvas_w = (self.collection.content_w - 1.0).max(240.0);
-        let max_w = (canvas_w - 112.0).max(120.0);
-        let max_h = (canvas_h - 72.0).max(100.0);
-        let fit = (max_w / img_w).min(max_h / img_h).max(0.001);
-        let zoom_text = zoom_label(actual, zoom, fit);
+        let zoom_text = self.overlay_zoom_text();
         let zoom_out = self
             .detail_icon_button("detail:zoom-out", IconName::ZoomOut, false, false, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -374,122 +367,24 @@ impl AppView {
         } else {
             p.canvas
         };
-        // 只有放大到超过画布才允许拖拽。
-        let can_pan = {
-            let scale = if actual { zoom } else { fit * zoom };
-            img_w * scale > canvas_w + 0.5 || img_h * scale > canvas_h + 0.5
+        let asset = self.preview_asset_state(index);
+        let reveal_card = reveal.clone();
+        let viewer = crate::ui::image_viewer::ImageViewerCanvas {
+            id: "detail:canvas",
+            surface: crate::ui::image_viewer::ViewerSurface::Overlay,
+            asset: crate::ui::image_viewer::ViewerAsset::Preview(asset),
+            image_radius: 6.0,
+            image_border: Some(p.card_border),
+            image_shadow: true,
+            reveal: reveal_card,
+            placeholder_colors: (c0, c1),
+            body_bg: stage_bg,
         };
-        let mut canvas = div()
-            .relative()
+        let mut canvas = self
+            .render_image_viewer_canvas(viewer, cx)
             .h(px(canvas_h))
             .min_h(px(0.))
-            .overflow_hidden()
-            .bg(stage_bg)
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                let delta = ev.delta.pixel_delta(px(40.));
-                let zoom_modifier = ev.modifiers.control || ev.modifiers.platform;
-                this.overlay_scroll(
-                    (delta.x.as_f32(), delta.y.as_f32()),
-                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
-                    zoom_modifier,
-                );
-                cx.notify();
-            }))
-            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
-                this.overlay_pinch(
-                    ev.delta,
-                    (ev.position.x.as_f32(), ev.position.y.as_f32()),
-                );
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if !can_pan {
-                        return;
-                    }
-                    if let Some(ov) = &mut this.modal.overlay {
-                        ov.drag = Some(ev.position);
-                        ov.dragged = false;
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if !can_pan {
-                    return;
-                }
-                let Some(last) = this.modal.overlay.as_ref().and_then(|ov| ov.drag) else {
-                    return;
-                };
-                let dx = ev.position.x - last.x;
-                let dy = ev.position.y - last.y;
-                if let Some(ov) = &mut this.modal.overlay {
-                    if dx.as_f32().abs() > 2.0 || dy.as_f32().abs() > 2.0 {
-                        ov.dragged = true;
-                    }
-                    ov.drag = Some(ev.position);
-                }
-                this.overlay_pan_drag((dx.as_f32(), dy.as_f32()));
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(ov) = &mut this.modal.overlay {
-                        ov.drag = None;
-                    }
-                    cx.notify();
-                }),
-            );
-
-        let scale = if actual { zoom } else { fit * zoom };
-        let block_w = (img_w * scale).max(40.0);
-        let block_h = (img_h * scale).max(40.0);
-        let asset = self.preview_asset_state(index);
-        // 真实图片自己铺满整块；只有加载/缺失/示范态才需要占位底色，
-        // 否则外层直角底色会从图片圆角外缘透出来。
-        let image_bg = if matches!(&asset, PreviewAssetState::Ready { .. }) {
-            crate::palette::transparent()
-        } else {
-            mix(c0, c1, 0.25)
-        };
-        let mut image_box = div()
-            .relative()
-            .w(px(block_w))
-            .h(px(block_h))
-            .left(pan.x)
-            .top(pan.y)
-            .rounded(px(6.))
-            .bg(image_bg)
-            .id("detail:image")
-            .border_1()
-            .border_color(p.card_border)
-            .shadow(popup_shadow(p.is_dark))
-            .overflow_hidden()
-            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                if ev.click_count() >= 2 {
-                    // 双击在 1x 与 2x 之间切换，不改变「适应/实际大小」。
-                    this.overlay_double_click();
-                    cx.notify();
-                }
-            }));
-        image_box = image_box.child(self.preview_asset_card(
-            asset,
-            inner_border_radius(6.0, 1.0),
-            reveal.clone(),
-            cx,
-        ));
-        canvas = canvas
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(image_box),
-            );
+            .w_full();
 
         let mut nav_btn = |id: &'static str, icon: IconName, delta: isize| {
             self.detail_icon_button(id, icon, false, false, cx)
@@ -561,14 +456,13 @@ impl AppView {
             .border_color(p.divider)
             .overflow_hidden()
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                let delta = match ev.delta {
-                    ScrollDelta::Lines(d) if d.x.abs() >= d.y.abs() => d.x,
-                    ScrollDelta::Lines(d) => d.y,
-                    ScrollDelta::Pixels(d) if d.x.abs() >= d.y.abs() => d.x.as_f32() / 40.0,
-                    ScrollDelta::Pixels(d) => d.y.as_f32() / 40.0,
+                let step = if let Some(ov) = &mut this.modal.overlay {
+                    filmstrip_scroll_step(ev, &mut ov.filmstrip, Instant::now())
+                } else {
+                    None
                 };
-                if delta.abs() > 0.01 {
-                    this.preview_step(if delta > 0.0 { 1 } else { -1 }, cx);
+                if let Some(step) = step {
+                    this.preview_step(step, cx);
                     cx.notify();
                 }
             }));
@@ -611,12 +505,6 @@ impl AppView {
             .min_w(px(0.))
             .h(px(detail_h))
             .bg(p.canvas)
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                if let Some(ov) = &mut this.modal.overlay {
-                    ov.drag = None;
-                }
-                cx.notify();
-            }))
             .child(toolbar)
             .child(canvas)
             .child(strip)

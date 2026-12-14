@@ -1,8 +1,9 @@
 
 use super::{
-    detail_toolbar_pads, filmstrip_window, space_press_action, space_release_action, zoom_label,
-    SpacePress, SpaceRelease,
+    detail_toolbar_pads, filmstrip_window, space_press_action, space_release_action, SpacePress,
+    SpaceRelease,
 };
+use crate::ui::image_viewer::{zoom_label, ViewerRect, ViewerViewport};
 use crate::PreviewMode;
 use std::time::Duration;
 use web_time::Instant;
@@ -76,13 +77,16 @@ fn detail_toolbar_avoids_window_controls() {
 
 #[test]
 fn zoom_label_distinguishes_fit_from_actual_pixels() {
-    // 适应态：基准倍率显示「适应」，不再冒充 100%；手动缩放显示真实像素比。
-    assert_eq!(zoom_label(false, 1.0, 0.31), "适应");
-    assert_eq!(zoom_label(false, 2.0, 0.31), "62%");
-    // 只有 1:1 模式才显示真实倍率百分比。
-    assert_eq!(zoom_label(true, 1.0, 0.31), "100%");
-    assert_eq!(zoom_label(true, 2.0, 0.31), "200%");
-    assert_eq!(zoom_label(true, 0.9, 0.31), "90%");
+    let vp = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 960.0, 576.0),
+        Some((3000.0, 2000.0)),
+    );
+    // 适应基准倍率显示「适应」；手动缩放显示相对真实像素的百分比。
+    assert_eq!(zoom_label(&vp, vp.base_scale()), "适应");
+    assert_eq!(zoom_label(&vp, 0.62), "62%");
+    assert_eq!(zoom_label(&vp, 1.0), "100%");
+    assert_eq!(zoom_label(&vp, 2.0), "200%");
+    assert_eq!(zoom_label(&vp, 0.9), "90%");
 }
 
 #[test]

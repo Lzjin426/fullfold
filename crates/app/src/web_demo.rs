@@ -797,3 +797,4 @@ impl DemoBackend {
 
 mod backend;
 pub(crate) mod showcase;
+pub(crate) use showcase::is_demo_asset_url;
