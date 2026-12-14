@@ -153,6 +153,7 @@ impl AppView {
             tile_scale,
             popup: None,
             popup_anchor_left: false,
+            popup_anchor: None,
             popup_anim: Tween::new(0.0),
             context_menu: None,
             filter_picker: state::nav_filter::FilterPickerState::default(),
@@ -266,6 +267,7 @@ impl AppView {
                         name: repo.name.clone(),
                         path: repo.path.clone(),
                         color: repo.color.clone(),
+                        kind: repo.kind,
                     });
                 }
                 repos
@@ -274,6 +276,7 @@ impl AppView {
                 loaded_repo: None,
                 flat: Rc::new(Vec::new()),
                 repo_picker: None,
+                obsidian_picker: None,
                 scan_ms: 0,
                 cache_used: false,
                 scan_cancel: None,
@@ -301,7 +304,6 @@ impl AppView {
             bridge_error: None,
             window_controls: state::window_controls::WindowControlsState {
             settings_tab: None,
-            settings_dev_tools_open: false,
             shortcuts_open: false,
             shortcut_query: String::new(),
             shortcut_search,
@@ -345,7 +347,6 @@ impl AppView {
             updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)),
             cache_usage: None,
             cache_pending: false,
-            conn_quiet_open: false,
             quiet_bin_cache: None,
             cli_bin_cache: None,
             proxy_input: None,
@@ -384,6 +385,12 @@ impl AppView {
             async {}
         }));
         app.subscriptions = subs;
+        // 启动恢复「始终置顶」：偏好为 true 时立刻交给原生窗口层级；
+        // 失败（如 Linux no-op）时把偏好拉回关闭，避免按钮点亮但窗口没置顶。
+        #[cfg(not(target_family = "wasm"))]
+        if app.settings.always_on_top && !crate::platform::always_on_top::apply(window, true) {
+            app.settings.always_on_top = false;
+        }
         // 关闭窗口前把最终位置/尺寸落盘（最大化/全屏时保留上一次窗口态）。
         {
             let entity = cx.entity();
@@ -408,7 +415,7 @@ impl AppView {
                         update_install::PendingOutcome::Installed { version } => {
                             update_install::clear_install_state();
                             app.updates.status = update::State::Current;
-                            app.show_notice(format!("已自动更新到 v{version}"));
+                            app.show_notice(format!("已更新到 v{version}"));
                         }
                         update_install::PendingOutcome::Failed {
                             version,

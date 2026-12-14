@@ -231,6 +231,9 @@ impl AppView {
                                             Some("storage") => {
                                                 ui::settings_modal::SettingsTab::Storage
                                             }
+                                            Some("about") => {
+                                                ui::settings_modal::SettingsTab::About
+                                            }
                                             _ => ui::settings_modal::SettingsTab::Extension,
                                         };
                                         self.open_settings(tab, cx);

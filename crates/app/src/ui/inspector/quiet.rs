@@ -175,47 +175,68 @@ impl AppView {
                 "大小",
                 value_style(crate::fake::fmt_size(image.size)).into_any_element(),
             ));
-            let owner = self.quiet.owners.get(&image.rel).cloned();
-            let owner_value = match owner.as_deref() {
-                Some(doc) => {
-                    let title = std::path::Path::new(doc)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| doc.to_string());
-                    let doc = doc.to_string();
-                    let hover = self.hover_value("qi:owner");
-                    div()
-                        .id("qi:owner")
-                        .min_w(px(0.))
-                        .rounded(px(5.))
-                        .px(px(4.))
-                        .mx(px(-4.))
-                        .cursor_pointer()
-                        .bg(crate::palette::alpha_mul(p.hover, hover))
-                        .text_size(px(metrics::TEXT_CAPTION))
-                        .text_color(p.accent)
-                        .child(title)
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("qi:owner", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(root) = this.quiet.root.clone() {
-                                let mut path = root;
-                                for part in doc.split('/') {
-                                    if !part.is_empty() {
-                                        path.push(part);
+            // Quiet 仓库按「图片 → 所属文档」展示；Obsidian / 本机文件夹没有文档语义，
+            // 只说明来源类型，避免误导成「未归类文档」。
+            let source_kind = self
+                .active_quiet_repo()
+                .map(|repo| repo.kind)
+                .unwrap_or(fullfold_core::config::settings::ExternalRepoKind::Quiet);
+            if source_kind == fullfold_core::config::settings::ExternalRepoKind::Quiet {
+                let owner = self.quiet.owners.get(&image.rel).cloned();
+                let owner_value = match owner.as_deref() {
+                    Some(doc) => {
+                        let title = std::path::Path::new(doc)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| doc.to_string());
+                        let doc = doc.to_string();
+                        let hover = self.hover_value("qi:owner");
+                        div()
+                            .id("qi:owner")
+                            .min_w(px(0.))
+                            .rounded(px(5.))
+                            .px(px(4.))
+                            .mx(px(-4.))
+                            .cursor_pointer()
+                            .bg(crate::palette::alpha_mul(p.hover, hover))
+                            .text_size(px(metrics::TEXT_CAPTION))
+                            .text_color(p.accent)
+                            .child(title)
+                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                                this.set_hover_target("qi:owner", if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(root) = this.quiet.root.clone() {
+                                    let mut path = root;
+                                    for part in doc.split('/') {
+                                        if !part.is_empty() {
+                                            path.push(part);
+                                        }
                                     }
+                                    this.bg.send(Job::RevealPath { path });
                                 }
-                                this.bg.send(Job::RevealPath { path });
-                            }
-                        }))
-                        .into_any_element()
-                }
-                None => value_style("未归类（没有文档引用）".to_string()).into_any_element(),
-            };
-            col = col.child(row("所在文档", owner_value));
+                            }))
+                            .into_any_element()
+                    }
+                    None => {
+                        value_style("未归类（没有文档引用）".to_string()).into_any_element()
+                    }
+                };
+                col = col.child(row("所在文档", owner_value));
+            } else {
+                let source = match source_kind {
+                    fullfold_core::config::settings::ExternalRepoKind::Obsidian => {
+                        "Obsidian 仓库（默认素材/附件目录）"
+                    }
+                    _ => "本机文件夹（只读）",
+                };
+                col = col.child(row(
+                    "来源",
+                    value_style(source.to_string()).into_any_element(),
+                ));
+            }
             let abs = if root.as_os_str().is_empty() {
                 String::new()
             } else {

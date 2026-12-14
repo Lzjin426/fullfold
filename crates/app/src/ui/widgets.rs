@@ -456,6 +456,8 @@ pub(crate) enum TextButtonKind {
     DangerSoft,
     /// 强调浅底 + `accent` 字（Toast 撤销、通知卡动作）。
     AccentSoft,
+    /// 无底无边的轻量文字按钮，悬停才浮出一层淡底（设置页「重新生成 / 本地导入」等）。
+    Ghost,
 }
 
 /// 返回文字按钮的（底色、前景色、描边色）；悬停由调用方的 HoverIntent 淡入值驱动。
@@ -485,6 +487,11 @@ pub(crate) fn text_button_style(
             None,
         ),
         TextButtonKind::AccentSoft => (mix(p.accent_soft, p.hover, h * 0.3), p.accent, None),
+        TextButtonKind::Ghost => (
+            alpha_mul(p.hover, h),
+            mix(p.text_secondary, p.text, h),
+            None,
+        ),
     }
 }
 
@@ -513,7 +520,9 @@ pub(crate) fn text_button(
             TextButtonKind::Primary | TextButtonKind::Danger | TextButtonKind::AccentSoft => {
                 FontWeight::MEDIUM
             }
-            TextButtonKind::Secondary | TextButtonKind::DangerSoft => FontWeight::NORMAL,
+            TextButtonKind::Secondary
+            | TextButtonKind::DangerSoft
+            | TextButtonKind::Ghost => FontWeight::NORMAL,
         })
         .text_color(fg);
     if let Some(border) = border {

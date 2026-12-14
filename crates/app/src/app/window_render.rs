@@ -149,6 +149,8 @@ impl Render for AppView {
             window.on_next_frame(move |_, _| boot_perf::article_open_emit(started, bytes));
         }
         self.sync_layout();
+        #[cfg(target_family = "wasm")]
+        crate::web_scene::publish_layout_probe(self);
 
         let is_clips = self.space == AppSpace::Clips;
         let sidebar = if is_clips && self.clip_focus_mode {
@@ -175,6 +177,7 @@ impl Render for AppView {
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
         let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
+        let obsidian_picker = self.render_obsidian_picker(window, cx);
         let dialog = self.render_dialog(window, cx);
         let search_panel = self.render_search_panel(window, cx);
         let welcome = self.render_welcome(window, cx);
@@ -383,6 +386,7 @@ impl Render for AppView {
                 .children(quiet_dlg)
                 .children(quiet_versions_dlg)
                 .children(quiet_repo_picker)
+                .children(obsidian_picker)
                 .children(welcome)
                 .children(notice_layers)
                 .children(window_controls);
@@ -406,6 +410,7 @@ impl Render for AppView {
             .children(quiet_dlg)
             .children(quiet_versions_dlg)
             .children(quiet_repo_picker)
+            .children(obsidian_picker)
             .children(welcome)
             .children(notice_layers)
             .children(window_controls)

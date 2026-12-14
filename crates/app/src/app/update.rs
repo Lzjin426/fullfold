@@ -3,11 +3,12 @@
 use crate::*;
 
 impl AppView {
-    /// 启动时自动检查：开发版永远跳过；性能基准模式 / 关闭开关 / 10 分钟防抖未到期也跳过。
+    /// 启动时静默检查一次新版本（仅在软件内温和提醒，绝不静默下载或安装）：
+    /// 开发版永远跳过；性能基准模式 / 10 分钟防抖未到期也跳过。
     pub fn schedule_auto_update_check(&mut self, cx: &mut Context<Self>) {
         if self.perf_on
             || update::perf_mode()
-            || !crate::edition::current().auto_update_enabled(self.settings.auto_check_updates)
+            || crate::edition::current().is_dev()
         {
             return;
         }
@@ -54,7 +55,7 @@ impl AppView {
         let Some(target) = update::Target::current() else {
             // 自动检查遇到不支持的平台保持 Idle，不打扰；仅手动检查给出原因。
             if manual {
-                self.updates.status = update::State::Failed("当前平台暂不支持自动更新".into());
+                self.updates.status = update::State::Failed("当前平台暂不支持应用内更新".into());
                 cx.notify();
             }
             return;
@@ -110,10 +111,8 @@ impl AppView {
 
         let api = update::api_url();
         let current = env!("CARGO_PKG_VERSION").to_string();
-        // 开启「自动更新」时：发现新版直接后台下载 + 校验 + 静默安装，无需用户点击；
-        // 关闭时只提示，胶囊右侧「更新」作为手动入口。
-        let auto_download =
-            crate::edition::current().auto_update_enabled(self.settings.auto_check_updates);
+        // 发现新版本只在软件内温和提醒；下载与安装必须由用户点击才触发。
+        // 仅用户显式「重试安装」且安装包已被清理时（force_download）才自动续下。
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let _ = tx.send_blocking(update::check(&api, &current, target));
@@ -138,24 +137,7 @@ impl AppView {
                             if !same_blocked {
                                 update_install::clear_install_state();
                             }
-                            let can_auto_install = std::env::current_exe()
-                                .map(|exe| {
-                                    !matches!(
-                                        update_install::plan_auto_install(
-                                            std::path::Path::new(&offer.asset.name),
-                                            &exe
-                                        ),
-                                        update_install::AutoInstallPlan::Unsupported(_)
-                                    )
-                                })
-                                .unwrap_or(false);
-                            let download = force_download
-                                || (auto_download
-                                    && update::auto_download_allowed(
-                                        can_auto_install,
-                                        same_blocked,
-                                        force_download,
-                                    ));
+                            let download = force_download;
                             this.updates.status = update::State::Available(offer);
                             if download {
                                 this.download_update(cx);

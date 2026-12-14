@@ -296,6 +296,7 @@ impl AppView {
                 name: repo.name.clone(),
                 path: repo.path.clone(),
                 color: repo.color.clone(),
+                kind: repo.kind,
             })
             .collect();
         self.save_preferences();

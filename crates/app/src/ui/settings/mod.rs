@@ -1,10 +1,11 @@
-//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），固定 6 栏：
-//! - 通用：主题 / 透明效果 / 工作空间 / 分栏 / 快捷键速查 / 全局粘贴热键 / 软件更新
-//! - 阅读器：字体（黑体/宋体/楷体/圆体）、首行缩进、字号、行距、版心宽度
-//! - 浏览器插件：本地桥状态、6 位配对码、各浏览器版本
-//! - 存储与数据：当前储存库、打开文件夹、切换/新建、重新扫描、缓存占用与清理、日志
-//! - 连接：Quiet 可选联动与 AI 工具接入
-//! - 高级：网络代理与视频下载引擎
+//! Fullfold 统一「设置」弹窗（`⌘,` 或侧栏左下角 ⚙ 按钮打开），分为 7 页：
+//! - 通用：外观（主题 / 侧栏透明玻璃）、工作区（启动默认进入 / 分栏宽度）、快捷键
+//! - 阅读器：排版（字号 / 行距 / 版心宽度 / 字体 / 首行缩进）与预览
+//! - 浏览器插件：连接状态、6 位配对码、安装步骤与管理
+//! - 存储与数据：当前储存库、缓存占用与清理、日志
+//! - 连接：笔记软件导出（Quiet.md）与 AI / 命令行接入
+//! - 高级：网络代理与视频离线组件
+//! - 关于与更新：当前版本、手动更新与版本历史
 
 use std::path::{Path, PathBuf};
 use web_time::Instant;
@@ -15,7 +16,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::palette::{alpha_mul, inner_border_radius, transparent};
+use crate::palette::{Palette, alpha_mul, inner_border_radius};
 use crate::ui::shortcuts::current_combo_label;
 use crate::ui::widgets::*;
 use crate::update::{self, State as UpdateState};
@@ -29,6 +30,7 @@ pub(crate) enum SettingsTab {
     Storage,
     Connections,
     Advanced,
+    About,
 }
 
 impl SettingsTab {
@@ -40,17 +42,7 @@ impl SettingsTab {
             SettingsTab::Storage => "存储与数据",
             SettingsTab::Connections => "连接",
             SettingsTab::Advanced => "高级",
-        }
-    }
-
-    fn subtitle(self) -> &'static str {
-        match self {
-            SettingsTab::General => "主题外观、工作空间、快捷键与软件更新",
-            SettingsTab::Reader => "字体、字号、行距与版心宽度",
-            SettingsTab::Extension => "连接 Chrome / Edge / Arc 插件，捕获网页文章与防盗链图片",
-            SettingsTab::Storage => "当前储存库位置、缓存占用与本地文件安心承诺",
-            SettingsTab::Connections => "Quiet.md 联动、AI 工具与其他外部连接",
-            SettingsTab::Advanced => "网络代理与视频离线下载组件",
+            SettingsTab::About => "关于与更新",
         }
     }
 
@@ -62,6 +54,7 @@ impl SettingsTab {
             SettingsTab::Storage => IconName::HardDrive,
             SettingsTab::Connections => IconName::Link,
             SettingsTab::Advanced => IconName::Wrench,
+            SettingsTab::About => IconName::Info,
         }
     }
 }
@@ -168,16 +161,16 @@ fn find_fullfold_cli() -> Option<PathBuf> {
     crate::platform::caps::find_fullfold_cli()
 }
 
-mod shell;
+mod about;
+mod connections;
 mod extension;
 mod general;
-mod updates_tab;
+mod proxy;
 mod reader;
-mod connections;
+mod rows;
+mod shell;
 mod storage;
 mod video;
-mod proxy;
-
 
 #[cfg(test)]
 mod tests {

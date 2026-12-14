@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use fullfold_core::config::settings::ExternalRepoKind;
 use fullfold_core::quiet_gallery::{QuietGallery, QuietImage};
 
 use crate::palette::inner_border_radius;
@@ -22,17 +23,19 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-/// 已导入侧栏的 Quiet 仓库（只读图库来源）。
+/// 已导入侧栏的外部只读仓库（Quiet / Obsidian / 本机文件夹共用同一套看图管线）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuietRepo {
     /// 稳定 id：库根路径的规范化写法（Windows 小写、`/` 分隔）。
     pub id: String,
-    /// 显示名（quiet 库名；同名不同路径的仓库可同时挂载）。
+    /// 显示名（仓库名；同名不同路径的仓库可同时挂载）。
     pub name: String,
-    /// 库根路径（原样保留，供展示与启动校验）。
+    /// 仓库根路径（Obsidian 为库根，扫描时才解析默认附件目录）。
     pub path: String,
     /// 用户选择的图标颜色。
     pub color: Option<String>,
+    /// 外部仓库类型：决定图标、扫描方式与默认色。
+    pub kind: ExternalRepoKind,
     /// 目录当前是否存在（启动 / 导入 / 扫描后校验；失效行可右键移除）。
     pub available: bool,
 }
@@ -63,6 +66,7 @@ pub(crate) fn quiet_repo_available(path: &str) -> bool {
 /// 追加仓库：仅按路径（id）去重，同名不同路径允许同时挂载。
 pub(crate) fn push_quiet_repo(
     repos: &mut Vec<QuietRepo>,
+    kind: ExternalRepoKind,
     name: &str,
     path: &str,
 ) -> (usize, bool) {
@@ -72,7 +76,7 @@ pub(crate) fn push_quiet_repo(
         name = Path::new(&path)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Quiet".to_string());
+            .unwrap_or_else(|| kind.as_str().to_string());
     }
     let id = quiet_repo_id(&path);
     if let Some(ix) = repos.iter().position(|r| r.id == id) {
@@ -84,6 +88,7 @@ pub(crate) fn push_quiet_repo(
         name,
         path,
         color: None,
+        kind,
     });
     (repos.len() - 1, true)
 }
@@ -396,6 +401,38 @@ pub(crate) fn quiet_icon_upright(selected: bool, hover_progress: f32) -> f32 {
         1.0
     } else {
         hover_progress.clamp(0.0, 1.0)
+    }
+}
+
+/// 外部仓库图标色：自定义颜色优先；Obsidian 默认淡紫，本机文件夹默认暖琥珀，
+/// Quiet 保持既有石板灰/自定义色。
+pub(crate) fn external_repo_color(
+    kind: ExternalRepoKind,
+    custom: Option<&str>,
+    id: &str,
+) -> Hsla {
+    match kind {
+        ExternalRepoKind::Quiet => crate::palette::folder_tint(custom, id),
+        ExternalRepoKind::Obsidian => custom
+            .map(crate::palette::hex_to_hsla)
+            .unwrap_or_else(|| crate::palette::hex_to_hsla("#8B5CF6")),
+        ExternalRepoKind::Folder => custom
+            .map(crate::palette::hex_to_hsla)
+            .unwrap_or_else(|| crate::palette::hex_to_hsla("#F59E0B")),
+    }
+}
+
+/// 三类外部仓库对应的线稿图标：Quiet 河马（保持歪头/转正动效）、Obsidian 晶石、文件夹。
+pub(crate) fn external_repo_icon(
+    kind: ExternalRepoKind,
+    size: f32,
+    color: Hsla,
+    upright: f32,
+) -> AnyElement {
+    match kind {
+        ExternalRepoKind::Quiet => quiet_row_icon_el(size, color, upright).into_any_element(),
+        ExternalRepoKind::Obsidian => icon_el(IconName::Gem, size, color).into_any_element(),
+        ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
     }
 }
 

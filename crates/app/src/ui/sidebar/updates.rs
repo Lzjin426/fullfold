@@ -54,7 +54,7 @@ impl AppView {
                         update::PillAction::RestartNow => this.restart_update_now(cx),
                         update::PillAction::OpenSettings => {
                             this.open_settings(
-                                crate::ui::settings_modal::SettingsTab::General,
+                                crate::ui::settings_modal::SettingsTab::About,
                                 cx,
                             );
                         }

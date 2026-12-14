@@ -302,17 +302,17 @@ fn push_quiet_repo_dedupes_by_path_and_allows_same_name() {
     std::fs::create_dir_all(&lib_b).unwrap();
 
     let mut repos: Vec<QuietRepo> = Vec::new();
-    let (ix, added) = push_quiet_repo(&mut repos, "doc", &lib_a.display().to_string());
+    let (ix, added) = push_quiet_repo(&mut repos, fullfold_core::config::settings::ExternalRepoKind::Quiet, "doc", &lib_a.display().to_string());
     assert!(added);
     assert_eq!(ix, 0);
     assert!(repos[0].available, "已存在的目录应可用");
 
     // 同一路径再导入：命中已有条目，不重复。
-    let (ix2, added2) = push_quiet_repo(&mut repos, "别名", &lib_a.display().to_string());
+    let (ix2, added2) = push_quiet_repo(&mut repos, fullfold_core::config::settings::ExternalRepoKind::Quiet, "别名", &lib_a.display().to_string());
     assert!(!added2);
     assert_eq!(ix2, 0);
     // 同名不同路径：允许同时挂载（Quiet 里两个库可以同名）。
-    let (ix3, added3) = push_quiet_repo(&mut repos, "doc", &lib_b.display().to_string());
+    let (ix3, added3) = push_quiet_repo(&mut repos, fullfold_core::config::settings::ExternalRepoKind::Quiet, "doc", &lib_b.display().to_string());
     assert!(added3);
     assert_eq!(ix3, 1);
     assert_eq!(repos.len(), 2);
@@ -322,7 +322,7 @@ fn push_quiet_repo_dedupes_by_path_and_allows_same_name() {
     // 不存在的目录：条目仍可创建，但标记为失联。
     let missing = base.join("missing");
     let mut repos2 = Vec::new();
-    push_quiet_repo(&mut repos2, "lost", &missing.display().to_string());
+    push_quiet_repo(&mut repos2, fullfold_core::config::settings::ExternalRepoKind::Quiet, "lost", &missing.display().to_string());
     assert!(!repos2[0].available);
     assert!(!quiet_repo_available(&missing.display().to_string()));
     assert!(quiet_repo_available(&lib_a.display().to_string()));

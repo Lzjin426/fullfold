@@ -114,11 +114,15 @@ pub enum Job {
     },
     /// Quiet CLI：探测 CLI 并列出所有 Quiet 库。
     QuietLoadLibraries,
-    /// Quiet 图库：增量扫描指定仓库根（只读；结果按仓库 id 归属）。
+    /// Obsidian：从本机 `obsidian.json` 自动发现已登记且存在的库。
+    ObsidianLoadVaults,
+    /// 外部图库：扫描指定仓库根（只读；结果按仓库 id 归属）。
     QuietGalleryScan {
         repo_id: String,
         root: PathBuf,
         cache: PathBuf,
+        /// 仓库类型：Quiet 走文档映射，Obsidian / 本机文件夹走通用图片目录扫描。
+        kind: fullfold_core::config::settings::ExternalRepoKind,
         /// 取消标志：置 true 后扫描尽快返回 `CoreError::Canceled`。
         cancel: Arc<std::sync::atomic::AtomicBool>,
     },
@@ -384,6 +388,8 @@ pub enum Msg {
     /// 写出的 xml 路径。
     QuietDone(std::result::Result<PathBuf, String>),
     QuietLibraries(std::result::Result<(PathBuf, Vec<QuietLibrary>), String>),
+    /// Obsidian 自动发现的库列表（只含当前存在的目录）。
+    ObsidianVaults(Vec<fullfold_core::external_source::ObsidianVault>),
     /// Quiet 图库扫描结果：携带仓库 id，界面侧据此丢弃切走后返回的旧结果。
     QuietGalleryScanned {
         repo_id: String,

@@ -1,26 +1,35 @@
 #!/usr/bin/env bash
 # 一键构建 Fullfold 网页在线演示包（WASM + 静态资源）。
 #
-# 产出：dist/web-demo/
+# 产出：website/demo/（已被 .gitignore 忽略，线上由官网同目录托管）
 #   index.html            页面与启动胶水
 #   pkg/                  wasm-bindgen 生成的 JS 胶水与 .wasm
 #   fonts/                Inter / JetBrains Mono（OFL）
 #   assets/icons/         界面用到的图标子集（gpui-kit-assets）
-#   demo-assets/showcase/ 演示图库原图（内存演示库直接引用）
+#   demo-assets/showcase/ 内置 24 图样本；若本机存在官方演示素材库
+#                         （FULLFOLD_SHOWCASE_KIT 或系统盘临时目录下的
+#                         fullfold-showcase-kit），额外生成 63 图 WebP、
+#                         精选剪藏与 manifest.json，运行时按需加载。
 #
 # 用法：
 #   scripts/build_web_demo.sh            # 构建并组装
+#   FULLFOLD_SHOWCASE_KIT=/path/to/kit scripts/build_web_demo.sh
 #   WASM_BINDGEN=/path/to/wasm-bindgen scripts/build_web_demo.sh
 #
 # 依赖：rustup target（wasm32-unknown-unknown）、wasm-bindgen CLI（版本需与
 # Cargo.lock 里的 wasm-bindgen crate 一致，当前为 0.2.x 匹配 0.2.130）。
+# 外置演示素材库需要 Pillow；没有外置库时不会导入 Pillow，CI 照常出包。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TARGET=wasm32-unknown-unknown
 PROFILE=web
-OUT=dist/web-demo
-WASM="target/$TARGET/$PROFILE/fullfold_web.wasm"
+OUT=website/demo
+# Cargo 的 target 目录可能被全局 config.toml 重定向（本仓文档也推荐 sccache + 共享
+# target-dir）；以 `cargo metadata` 的真相源定位 wasm，避免写死 target/。
+TARGET_DIR="$(cargo metadata --format-version 1 --no-deps \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"].replace("\\", "/"))')"
+WASM="$TARGET_DIR/$TARGET/$PROFILE/fullfold_web.wasm"
 
 if ! rustup target list --installed | grep -qx "$TARGET"; then
   echo "缺少 wasm 目标，先执行：rustup target add $TARGET" >&2
@@ -39,7 +48,7 @@ if [[ -z "$BINDGEN" || ! -x "$BINDGEN" ]]; then
 fi
 
 echo "==> cargo build -p fullfold-web ($PROFILE, $TARGET)"
-cargo build -p fullfold-web --lib --target "$TARGET" --profile "$PROFILE"
+cargo build -p fullfold-web --lib --target "$TARGET" --profile "$PROFILE" --locked
 
 echo "==> wasm-bindgen"
 rm -rf "$OUT"
@@ -53,6 +62,7 @@ mkdir -p "$OUT"
 echo "==> 静态资源"
 cp crates/web/index.html "$OUT/index.html"
 python3 scripts/web_demo_assets.py "$OUT"
+python3 scripts/web_demo_showcase.py "$OUT"
 
 # 体积优化：binaryen 的 wasm-opt 在 wasm-bindgen 之后运行（不影响特性探测），
 # -Oz + 去调试/名称段通常能再小 6–8 MB。没装 binaryen 时跳过并照常出包。

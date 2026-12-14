@@ -21,14 +21,15 @@
 //! 真实交互 E2E 额外能力（`--profile real`，见 `scripts/smoke_gui.py`）：
 //! - 状态文件扩展 `counts` / `folders` / `reader_view` / `snapshot_state` /
 //!   `scale_factor` / `viewport` / `search` / `search_open` / `welcome_open` /
-//!   `welcome_can_cancel` / `rects`（逻辑 px 的 `inspector_toggle`、
+//!   `welcome_can_cancel` / `always_on_top` / `rects`（逻辑 px 的 `inspector_toggle`、
 //!   `inspector_panel`、`sidebar_inbox_row`、`sidebar_title`、
-//!   `sidebar_add_btn`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
+//!   `sidebar_add_btn`、`toolbar_pin`、`reader_header`、`reader_pane`、`reader_seg`、`clip_card_first`、
 //!   `drag_ghost`）；
 //! - 任意状态变化后 80ms 节流重写 `phase="live"`，供 Python 轮询点击后的最新状态；
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
 //!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean` /
 //!   `welcome=switch|close` / `theme=light|dark|system` /
+//!   `panel_query=<词>` / `panel_scope=all|images|clips` / `panel_clear=1` /
 //!   `anno=open|close|toggle` / `focus=toggle` / `notice=dismiss` /
 //!   `preview=quicklook|detail|close` /
 //!   `zoom=in|out|reset|double|fit` / `wheel=<dy>[:zoom]` / `pinch=<delta>`
@@ -38,9 +39,7 @@
 //! 示例：
 //! `FULLFOLD_DEVTOOLS="space=gallery;open=first;overlay=quicklook;state=<temp>/fullfold-state.json"`
 
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -48,102 +47,6 @@ use gpui_kit::*;
 
 use crate::api::ItemKind;
 use crate::{AppSpace, AppView, ContextMenu, ContextMenuKind, PopupKind, PreviewMode, ThemePref};
-
-/// 逻辑像素矩形探针槽：`[x, y, w, h]`，未测量为 `None`。
-pub(crate) type RectSlot = Rc<Cell<Option<[f32; 4]>>>;
-
-/// 当前 E2E 需要量化的界面矩形；由各处 canvas prepaint 探针实时回填。
-#[derive(Clone, Default)]
-pub(crate) struct RectSlots {
-    pub inspector_toggle: RectSlot,
-    pub inspector_panel: RectSlot,
-    pub sidebar_inbox_row: RectSlot,
-    /// 侧栏第一个文件夹 / 标签行；搜索 P1 真机点击证据用。
-    pub sidebar_folder_first: RectSlot,
-    pub sidebar_tag_first: RectSlot,
-    /// 条件条上唯一的「清除筛选」。
-    pub chip_clear_all: RectSlot,
-    /// 顶栏全局搜索入口；悬停气泡层级截图与真机悬停证据用。
-    pub toolbar_search: RectSlot,
-    /// 侧栏左上角图库名称文字节点；长库名应在此节点内省略截断。
-    pub sidebar_title: RectSlot,
-    /// 侧栏左上角 `+` 导入按钮；与标题之间必须保持间距、绝不重叠。
-    pub sidebar_add_btn: RectSlot,
-    pub reader_header: RectSlot,
-    pub reader_pane: RectSlot,
-    /// 阅读器「纯净 / 快照」分段槽（含内边距）；共享滑块逐帧取证用。
-    pub reader_seg: RectSlot,
-    /// 设置弹窗四处分段槽（主题/默认空间/行距/版心宽度）；共享滑块取证用。
-    pub settings_theme_seg: RectSlot,
-    pub settings_space_seg: RectSlot,
-    pub settings_lh_seg: RectSlot,
-    pub settings_rw_seg: RectSlot,
-    /// 信息栏内的封面预览块；文章无封面时不渲染，槽位保持 None。
-    pub inspector_preview: RectSlot,
-    /// 图库专属色板区块；剪藏文章不渲染，槽位保持 None。
-    pub inspector_palette: RectSlot,
-
-    /// 阅读区浮动目录面板整体。
-    pub toc_panel: RectSlot,
-    /// 左缘刻度条（收起态）。
-    pub toc_rail: RectSlot,
-    /// 阅读区正文列的内容盒宽度（标题区同宽，用于核验可读下限）。
-    pub reader_article_col: RectSlot,
-    /// 右侧划词标注抽屉整体（开合、宽度恒定与并排/浮层取证）。
-    pub reader_anno_drawer: RectSlot,
-    /// 浮动目录第一条标题行（用于真实点击跳转）。
-    pub toc_first_item: RectSlot,
-    /// 图库第一张卡片（用于真实拖拽框选）。
-    pub gallery_tile_first: RectSlot,
-    /// Quiet 图库第一张图片卡片；E2E 点开灯箱用。
-    pub quiet_card_first: RectSlot,
-    /// Quiet 图库右键菜单「收件箱」行与第一个文件夹行；E2E 真点导入用。
-    pub quiet_import_inbox_row: RectSlot,
-    pub quiet_import_folder_first: RectSlot,
-    /// 侧栏「文件夹 +」按钮、「新建文件夹 / 导入 Quiet 仓库…」两行：E2E 真点走导入流程。
-    pub sidebar_folder_add: RectSlot,
-    pub folder_add_new: RectSlot,
-    pub folder_add_quiet: RectSlot,
-    /// Quiet 仓库选择器外壳与第一个库行；E2E 真点选库导入。
-    pub quiet_repo_picker: RectSlot,
-    pub quiet_repo_picker_first: RectSlot,
-    /// 侧栏第一个 Quiet 仓库条目；E2E 右键「移除此仓库」用。
-    pub sidebar_quiet_repo_first: RectSlot,
-    /// Quiet 仓库右键菜单「移除此仓库」行。
-    pub quiet_repo_remove_item: RectSlot,
-
-    /// Quiet 视图底部浮岛：三种视图模式与密度缩放按钮；E2E 真点验证布局生效。
-    pub dock_view_waterfall: RectSlot,
-    pub dock_view_rows: RectSlot,
-    pub dock_view_list: RectSlot,
-    pub dock_zoom_out: RectSlot,
-    pub dock_zoom_in: RectSlot,
-    /// Quiet 灯箱上一张/下一张与信息栏开关按钮。
-    pub quiet_prev: RectSlot,
-    pub quiet_next: RectSlot,
-    pub quiet_info: RectSlot,
-
-    /// 剪藏列表第一张卡片（用于真实拖拽幽灵取证）。
-    pub clip_card_first: RectSlot,
-
-    /// 「导出到 Quiet」弹窗外壳与关键控件：供真实点击 E2E 使用。
-    pub quiet_dialog: RectSlot,
-    pub quiet_lib_select: RectSlot,
-    pub quiet_search: RectSlot,
-    pub quiet_new_folder: RectSlot,
-    pub quiet_folder_list: RectSlot,
-    pub quiet_opt_hl: RectSlot,
-    pub quiet_opt_open: RectSlot,
-    pub quiet_submit: RectSlot,
-    pub quiet_cancel: RectSlot,
-    pub quiet_xml: RectSlot,
-    pub quiet_close: RectSlot,
-
-    /// 通知卡的「动作」与关闭按钮（真实点击 E2E）。探针跟随当前最上面一张
-    /// 卡片、与 key 无关；卡片全部关闭后槽位清空，状态文件读回 `null`。
-    pub notice_action: RectSlot,
-    pub notice_close: RectSlot,
-}
 
 /// devtools 运行时枢纽：状态文件、命令文件、矩形探针与节流写盘状态。
 pub(crate) struct DevHub {
@@ -168,73 +71,6 @@ impl Default for DevHub {
             write_wanted: false,
         }
     }
-}
-
-/// 不可见矩形探针：铺满父元素，在 prepaint 时把逻辑像素 bounds 写入共享槽。
-///
-/// 只接收坐标，不绘制、不拦截输入；父元素需要 `.relative()` 才能让绝对定位
-/// 落在自身内容盒上（仓库内快照宿主也是同一套 canvas 探针模式）。
-pub(crate) fn rect_probe(slot: RectSlot) -> impl IntoElement {
-    canvas(
-        move |bounds, _window, _cx| {
-            let next = [
-                bounds.origin.x.as_f32(),
-                bounds.origin.y.as_f32(),
-                bounds.size.width.as_f32(),
-                bounds.size.height.as_f32(),
-            ];
-            if slot.get() != Some(next) {
-                slot.set(Some(next));
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
-fn rect_json(slot: &RectSlot) -> serde_json::Value {
-    match slot.get() {
-        Some([x, y, w, h]) => serde_json::json!([x, y, w, h]),
-        None => serde_json::Value::Null,
-    }
-}
-
-/// 内容盒宽度探针：作为普通流内 0 高子元素，量到的是父元素去掉内边距后的宽度
-/// （rect_probe 走绝对定位、量到的是含内边距的整盒，不能用于正文列宽）。
-pub(crate) fn content_width_probe(slot: RectSlot) -> impl IntoElement {
-    canvas(
-        move |bounds, _window, _cx| {
-            let next = [
-                bounds.origin.x.as_f32(),
-                bounds.origin.y.as_f32(),
-                bounds.size.width.as_f32(),
-                bounds.size.height.as_f32(),
-            ];
-            if slot.get() != Some(next) {
-                slot.set(Some(next));
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .w_full()
-    .h(px(0.))
-}
-
-thread_local! {
-    /// 拖拽预览是独立于根元素树的浮层，无法从 AppView 树内探针取到；
-    /// 由幽灵视图自身 prepaint 回填窗口坐标，供 E2E 核验「幽灵跟手」。
-    static DRAG_GHOST: RectSlot = Rc::new(Cell::new(None));
-}
-
-pub(crate) fn drag_ghost_slot() -> RectSlot {
-    DRAG_GHOST.with(Rc::clone)
-}
-
-pub(crate) fn drag_ghost_probe() -> impl IntoElement {
-    rect_probe(drag_ghost_slot())
 }
 
 /// 状态文件在真实交互后节流重写：80ms 内的连续变化合并为一次落盘，
@@ -327,6 +163,7 @@ fn popup_name(kind: PopupKind) -> &'static str {
     match kind {
         PopupKind::Filter => "filter",
         PopupKind::ImportMenu => "import",
+        PopupKind::ExternalRepoAdd => "external-add",
         PopupKind::ReaderMore => "more",
     }
 }
@@ -341,6 +178,7 @@ fn settings_tab(name: &str) -> Option<crate::ui::settings_modal::SettingsTab> {
         "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
         "advanced" | "adv" => Some(SettingsTab::Advanced),
         "storage" | "data" => Some(SettingsTab::Storage),
+        "about" | "update" | "updates" => Some(SettingsTab::About),
         _ => None,
     }
 }
@@ -354,6 +192,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Storage => "storage",
         SettingsTab::Connections => "connections",
         SettingsTab::Advanced => "advanced",
+        SettingsTab::About => "about",
     }
 }
 
@@ -479,6 +318,14 @@ pub(crate) fn apply_after_list(
             app.open_search_panel(window, cx);
             if let Some(q) = value(&spec, "panel_query") {
                 app.search_panel_set_query(&q, window, cx);
+            }
+            if let Some(scope) = value(&spec, "panel_scope") {
+                let scope = match scope.to_ascii_lowercase().as_str() {
+                    "images" | "image" | "图" => crate::ui::search_panel::PanelScope::Images,
+                    "clips" | "clip" | "集" => crate::ui::search_panel::PanelScope::Clips,
+                    _ => crate::ui::search_panel::PanelScope::All,
+                };
+                app.set_search_panel_scope(scope, window, cx);
             }
             if let Some(n) = value(&spec, "panel_select").and_then(|v| v.parse::<i32>().ok()) {
                 for _ in 0..n.max(0) {
@@ -759,8 +606,12 @@ fn start_command_watch(window: &mut Window, cx: &mut Context<AppView>) {
 
 /// 执行一条命令文件指令；动作全部走真实界面路径（与用户点击同一条链路）。
 mod commands;
+mod rects;
 mod state;
 use commands::apply_command;
+pub(crate) use rects::{
+    RectSlots, content_width_probe, drag_ghost_probe, drag_ghost_slot, rect_json, rect_probe,
+};
 use state::{first_quiet_image, write_state_at};
 pub(crate) use state::{startup_space, startup_theme};
 

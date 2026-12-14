@@ -31,6 +31,7 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
                 "name": repo.name,
                 "path": repo.path,
                 "available": repo.available,
+                "kind": repo.kind.as_str(),
                 "count": app.quiet.repo_counts.get(&repo.id),
             })
         })
@@ -91,6 +92,10 @@ fn quiet_gallery_json(app: &crate::AppView) -> serde_json::Value {
         obj.insert(
             "picker_open".into(),
             serde_json::json!(app.quiet.repo_picker.is_some()),
+        );
+        obj.insert(
+            "obsidian_picker_open".into(),
+            serde_json::json!(app.quiet.obsidian_picker.is_some()),
         );
         obj.insert(
             "preview".into(),
@@ -207,6 +212,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "version": crate::version::display(),
         "space": app.space.as_str(),
         "theme": app.theme_pref.as_str(),
+        "always_on_top": app.settings.always_on_top,
         "settings_tab": app.window_controls.settings_tab.map(settings_tab_name),
         "dev_samples": app.dev_samples_state,
         "reader_line_height": app.settings.reader_line_height,
@@ -405,6 +411,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "sidebar_tag_first": rect_json(&rects.sidebar_tag_first),
             "chip_clear_all": rect_json(&rects.chip_clear_all),
             "toolbar_search": rect_json(&rects.toolbar_search),
+            "toolbar_pin": rect_json(&rects.toolbar_pin),
             "sidebar_title": rect_json(&rects.sidebar_title),
             "sidebar_add_btn": rect_json(&rects.sidebar_add_btn),
             "reader_header": rect_json(&rects.reader_header),

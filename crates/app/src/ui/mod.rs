@@ -14,6 +14,7 @@ pub mod overlay;
 #[path = "quiet_gallery/mod.rs"]
 pub mod quiet_gallery_view;
 pub mod quiet_modal;
+pub mod obsidian_picker;
 pub mod quiet_repo_picker;
 pub mod quiet_versions_modal;
 pub mod reader_blocks;
