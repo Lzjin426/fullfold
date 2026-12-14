@@ -12,12 +12,15 @@
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import type { XhsNote } from './xiaohongshu';
+import { upgradeXiaohongshuImageUrl } from './xiaohongshu';
 import {
   SOCIAL_SNAPSHOT_FALLBACK_CSS,
   absolutizeSnapshotLinks,
   buildSnapshotShell,
   escapeSnapshotHtml,
   removeSnapshotNodes,
+  replaceSnapshotVideoPlayers,
+  videoPosterFigure,
 } from './socialSnapshot';
 
 /** 笔记主体之外的噪音：登录弹窗、侧栏、推荐流、评论、底部互动条。 */
@@ -50,10 +53,14 @@ export const XHS_SNAPSHOT_NOISE = [
   '.ad-container',
   '.advertise',
   '.swiper-slide-duplicate',
+];
+
+/** 视频笔记的播放器容器：不直接删，统一换成高清视频封面卡，避免视频位置留白。 */
+const XHS_VIDEO_CAPTION = '视频笔记为在线播放，请打开原链接查看';
+const XHS_PLAYER_SELECTORS = [
   '.player-container',
   '.video-player',
   '.xg-video-container',
-  'video',
 ];
 
 /** 轮播容器：优先整个媒体区替换，找不到时退回 swiper 本体。 */
@@ -180,12 +187,34 @@ export function buildXhsSnapshotDocument(
   if (scope) {
     const clone = scope.cloneNode(true) as Element;
     removeSnapshotNodes(clone, XHS_SNAPSHOT_NOISE);
+    // 视频笔记：先把播放器换成高清封面卡（含壳层撑高清理），再决定轮播区去留。
+    if (note.video) {
+      replaceSnapshotVideoPlayers(clone, pageUrl, upgradeXiaohongshuImageUrl, {
+        caption: XHS_VIDEO_CAPTION,
+        href: pageUrl,
+        extraSelectors: XHS_PLAYER_SELECTORS,
+      });
+    }
     const carousel = firstCarousel(clone);
     const gallery = images.length > 0 ? galleryHtml(images) : '';
+    const videoFigure = note.video
+      ? videoPosterFigure(note.video.poster, { caption: XHS_VIDEO_CAPTION, href: pageUrl })
+      : '';
     if (carousel) {
-      // 视频笔记的轮播区就是播放器容器，整段移除；图文笔记按全图竖排展开。
-      if (gallery) carousel.outerHTML = gallery;
-      else carousel.remove();
+      if (note.video) {
+        // 视频笔记的轮播区整段换成高清封面卡：封面帧绝不冒充普通轮播图。
+        carousel.outerHTML = videoFigure;
+      } else if (gallery) {
+        carousel.outerHTML = gallery;
+      } else {
+        carousel.remove();
+      }
+    } else if (note.video) {
+      if (!clone.querySelector('figure[data-fullfold-video]')) {
+        const host = clone.querySelector('#detail-title, #detail-desc, .author-wrapper') ?? clone;
+        if (host === clone) host.insertAdjacentHTML('afterbegin', videoFigure);
+        else host.insertAdjacentHTML('beforebegin', videoFigure);
+      }
     } else if (gallery) {
       // 没有轮播容器（老版页面 / 已渲染成单图）时把全图插在正文之前。
       // 注意必须插在 host 之前而不是内部：塞进 .author-wrapper 会套用 40×40 圆头像样式，
@@ -193,6 +222,11 @@ export function buildXhsSnapshotDocument(
       const host = clone.querySelector('#detail-title, #detail-desc, .author-wrapper') ?? clone;
       if (host === clone) host.insertAdjacentHTML('afterbegin', gallery);
       else host.insertAdjacentHTML('beforebegin', gallery);
+    }
+    // 视频笔记只保留一张封面卡：播放器壳与轮播帧可能各留下一张，统一去重。
+    if (note.video) {
+      const figures = Array.from(clone.querySelectorAll('figure[data-fullfold-video]'));
+      for (const extra of figures.slice(1)) extra.remove();
     }
     // 站点原 DOM 可能给每个话题都写了同一个 id；id 只保留给 CSS 时用 class 就够。
     for (const tag of Array.from(clone.querySelectorAll('a#hash-tag'))) tag.removeAttribute('id');
@@ -207,7 +241,10 @@ export function buildXhsSnapshotDocument(
   }
 
   if (!bodyInner.trim()) {
-    bodyInner = `<div class="note-container">${noteTextHtml(note)}${
+    const videoBlock = note.video
+      ? videoPosterFigure(note.video.poster, { caption: XHS_VIDEO_CAPTION, href: pageUrl })
+      : '';
+    bodyInner = `<div class="note-container">${noteTextHtml(note)}${videoBlock}${
       images.length > 0 ? galleryHtml(images) : ''
     }</div>`;
   }

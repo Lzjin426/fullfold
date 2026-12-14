@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   attachSnapshotDocument,
   cleanupBrokenMarkdownBreaks,
@@ -986,5 +986,101 @@ describe('误报杂图过滤', () => {
       'https://pbs.twimg.com/media/Main.jpg?name=orig',
       'https://pbs.twimg.com/media/Quote.jpg?name=orig',
     ]);
+  });
+});
+
+/* ================================================================== */
+/* 工单 #79：普通网页正文原位视频（GitHub 无后缀直链 / canvas 截帧封面）    */
+/* ================================================================== */
+
+describe('普通网页正文视频', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.title = '';
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  const longText =
+    '这是一段足够长的正文，用来确保 Defuddle 能稳定识别文章主体，不会把整页判定为空内容或导航页。';
+
+  it('GitHub 无后缀 <video src> 保留直链并原位输出 <video data-ff-id>', () => {
+    document.title = 'Issue #79';
+    document.body.innerHTML = `
+      <main><article>
+        <h1>Issue #79</h1>
+        <p>${longText}</p>
+        <video src="https://github.com/user-attachments/assets/9f0c1e2a-aaaa-bbbb-cccc-ddddeeeeffff"></video>
+        <p>${longText}</p>
+      </article></main>`;
+    const res = extractArticleFromLiveDocument(document, window);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.article.markdown).toContain('<video data-ff-id="v1"></video>');
+    expect(res.article.markdown).not.toContain('fullfold.invalid');
+    expect(res.article.videos).toEqual([
+      expect.objectContaining({
+        id: 'v1',
+        pageUrl: expect.any(String),
+        mediaUrl: 'https://github.com/user-attachments/assets/9f0c1e2a-aaaa-bbbb-cccc-ddddeeeeffff',
+        platform: 'generic',
+      }),
+    ]);
+  });
+
+  it('blob: 视频无 poster 时用 canvas 首帧作为 poster_data_base64', () => {
+    document.title = 'Blob 视频页';
+    document.body.innerHTML = `
+      <main><article>
+        <h1>Blob 视频页</h1>
+        <p>${longText}</p>
+        <video src="blob:https://example.com/stream/1"></video>
+        <p>${longText}</p>
+      </article></main>`;
+    const video = document.querySelector('video')!;
+    Object.defineProperties(video, {
+      readyState: { value: 2, configurable: true },
+      videoWidth: { value: 1280, configurable: true },
+      videoHeight: { value: 720, configurable: true },
+    });
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
+      'data:image/jpeg;base64,YQ==',
+    );
+
+    const res = extractArticleFromLiveDocument(document, window);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(drawImage).toHaveBeenCalledOnce();
+    expect(res.article.markdown).toContain('<video data-ff-id="v1"></video>');
+    expect(res.article.videos?.[0]).toEqual(
+      expect.objectContaining({
+        id: 'v1',
+        posterDataBase64: 'data:image/jpeg;base64,YQ==',
+        width: 1280,
+        height: 720,
+      }),
+    );
+    // blob: 是页面临时地址，绝不当作可下载直链写进载荷。
+    expect(res.article.videos?.[0]?.mediaUrl).toBeUndefined();
+  });
+
+  it('侧栏/广告容器里的视频不进入正文', () => {
+    document.title = '带侧栏视频的文章';
+    document.body.innerHTML = `
+      <aside class="sidebar"><video src="https://example.com/side.mp4"></video></aside>
+      <main><article>
+        <h1>带侧栏视频的文章</h1>
+        <p>${longText}</p>
+        <p>${longText}</p>
+      </article></main>`;
+    const res = extractArticleFromLiveDocument(document, window);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.article.markdown).not.toContain('<video');
+    expect(res.article.videos ?? []).toHaveLength(0);
   });
 });

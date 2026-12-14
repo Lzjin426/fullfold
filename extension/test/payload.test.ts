@@ -210,3 +210,90 @@ describe('capture 载荷构建', () => {
     expect(plain.site_icon).toBeUndefined();
   });
 });
+
+describe('正文原位视频载荷（契约 #78）', () => {
+  const source = sourceFromPage('https://x.com/alice/status/1', 'X 推文');
+
+  it('videos[] 与 Markdown 一一对应，封面并入 images 的 inline 角色', () => {
+    const payload = buildArticlePayload(source, {
+      markdown: '正文\n\n<video data-ff-id="v1" poster="https://pbs.twimg.com/poster.jpg"></video>',
+      html: '',
+      text: '正文',
+      cover: null,
+      inlineImages: [],
+      videos: [
+        {
+          id: 'v1',
+          pageUrl: 'https://x.com/alice/status/1',
+          mediaUrl: 'https://video.twimg.com/tweet_video/a.mp4',
+          poster: 'https://pbs.twimg.com/poster.jpg',
+          platform: 'x',
+          durationMs: 12000,
+          isGif: true,
+        },
+      ],
+    });
+    expect(payload.videos).toEqual([
+      {
+        id: 'v1',
+        page_url: 'https://x.com/alice/status/1',
+        media_url: 'https://video.twimg.com/tweet_video/a.mp4',
+        poster: 'https://pbs.twimg.com/poster.jpg',
+        platform: 'x',
+        duration_ms: 12000,
+        is_gif: true,
+      },
+    ]);
+    // 兼容旧桥：videos[0] 剥离 canvas 截帧后写进 video。
+    expect(payload.video).toEqual({
+      page_url: 'https://x.com/alice/status/1',
+      media_url: 'https://video.twimg.com/tweet_video/a.mp4',
+      poster: 'https://pbs.twimg.com/poster.jpg',
+      platform: 'x',
+      duration_ms: 12000,
+    });
+    expect(payload.images).toEqual([
+      { url: 'https://pbs.twimg.com/poster.jpg', role: 'inline' },
+    ]);
+  });
+
+  it('canvas 截帧封面只走 poster_data_base64，不混进 images 与兼容 video', () => {
+    const payload = buildArticlePayload(source, {
+      markdown: '正文\n\n<video data-ff-id="v1"></video>',
+      html: '',
+      text: '正文',
+      cover: null,
+      inlineImages: [],
+      videos: [
+        {
+          id: 'v1',
+          pageUrl: 'https://example.com/post',
+          posterDataBase64: 'data:image/jpeg;base64,YQ==',
+          platform: 'generic',
+        },
+      ],
+    });
+    expect(payload.videos?.[0]?.poster_data_base64).toBe('data:image/jpeg;base64,YQ==');
+    expect(payload.video).toEqual({ page_url: 'https://example.com/post', platform: 'generic' });
+    expect(payload.images).toEqual([]);
+  });
+
+  it('纯视频无配图时封面用视频封面兜底', () => {
+    const payload = buildArticlePayload(source, {
+      markdown: '<video data-ff-id="v1" poster="https://pbs.twimg.com/poster.jpg"></video>',
+      html: '',
+      text: '',
+      cover: 'https://pbs.twimg.com/poster.jpg',
+      inlineImages: [],
+      videos: [
+        {
+          id: 'v1',
+          pageUrl: 'https://x.com/alice/status/1',
+          poster: 'https://pbs.twimg.com/poster.jpg',
+          platform: 'x',
+        },
+      ],
+    });
+    expect(payload.images[0]).toEqual({ url: 'https://pbs.twimg.com/poster.jpg', role: 'cover' });
+  });
+});

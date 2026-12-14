@@ -91,6 +91,7 @@ describe('B1 跨主题根节点重置', () => {
       tags: [],
       images: ['https://sns-webpic-qc.xhscdn.com/one.jpg'],
       isVideo: false,
+      video: null,
     });
     expect(snapshot).not.toBeNull();
     const parsed = parse(snapshot!.html);
@@ -165,6 +166,7 @@ describe('B3 小红书无轮播容器时画廊位置', () => {
       tags: [],
       images,
       isVideo: false,
+      video: null,
     });
     expect(snapshot).not.toBeNull();
     const parsed = parse(snapshot!.html);
@@ -270,6 +272,7 @@ describe('M2 配图后加载也触发重切片', () => {
       publishedAt: '2026-12-06T09:00:00Z',
       text: '正文长度不变',
       images: [],
+      videos: [],
       quote: null,
       card: null,
     });
@@ -336,6 +339,7 @@ describe('M4 链接绝对化 / 话题 id / B 站内嵌视频与噪音', () => {
       tags: ['露营', '徒步'],
       images: ['https://sns-webpic-qc.xhscdn.com/a.jpg'],
       isVideo: false,
+      video: null,
     });
     expect(snapshot).not.toBeNull();
     const parsed = parse(snapshot!.html);

@@ -131,6 +131,7 @@ describe('虚拟滚动累积与上限', () => {
     publishedAt: null,
     text: `第 ${id} 条`,
     images: [],
+    videos: [],
     quote: null,
     card: null,
   });
@@ -315,6 +316,7 @@ describe('X 头像与 UI 图标过滤', () => {
           { url: 'https://pbs.twimg.com/profile_images/1/author_x96.jpg', alt: '' },
           { url: media, alt: '正文配图' },
         ],
+        videos: [],
         quote: null,
         card: null,
       },
@@ -358,7 +360,7 @@ describe('X 长文章', () => {
     expect(article.author).toBe('sida (@s1dashu)');
     expect(article.published_at).toBe('2026-12-06T09:12:33.000Z');
     expect(article.cover).toBe('https://pbs.twimg.com/media/Cover?format=jpg&name=orig');
-    expect(article.markdown.startsWith('![封面](https://pbs.twimg.com/media/Cover?format=jpg&name=orig)')).toBe(true);
+    expect(article.markdown.startsWith('![](https://pbs.twimg.com/media/Cover?format=jpg&name=orig)')).toBe(true);
   });
 
   it('小标题、列表、代码块、行内图与文内嵌推按原位置还原', () => {
@@ -512,6 +514,7 @@ describe('B2 展开后的完整正文必须保留', () => {
       publishedAt: null,
       text: '第二条开头…',
       images: [],
+      videos: [],
       quote: null,
       card: null,
     };
@@ -1071,5 +1074,263 @@ describe('R9 图片查看页（/photo/1）', () => {
     expect(article).not.toBeNull();
     expect(article!.inlineImages).toEqual([]);
     expect(article!.markdown).not.toContain('HERO1');
+  });
+});
+
+/* ================================================================== */
+/* 工单 #79：正文原位视频、纯视频推文、长串硬边界与长文章 UI 清理          */
+/* ================================================================== */
+
+describe('X 原位视频采集', () => {
+  const videoPlayer = (input: {
+    src?: string;
+    poster?: string;
+    cover?: string;
+    badge?: string;
+  }): string => `
+    <div data-testid="videoPlayer"><div data-testid="videoComponent">
+      <video${input.src ? ` src="${input.src}"` : ''}${input.poster ? ` poster="${input.poster}"` : ''}></video>
+      ${input.cover ? `<img src="${input.cover}" alt="视频封面">` : ''}
+      ${input.badge ? `<span>${input.badge}</span>` : ''}
+    </div></div>`;
+
+  it('单条视频：封面优先 <video poster>，GIF 直链保留，原位输出 <video data-ff-id>', () => {
+    const doc = parse(
+      tweetHtml({
+        id: '100',
+        handle: '@alice',
+        text: '带 GIF 的推文',
+        extra: videoPlayer({
+          src: 'https://video.twimg.com/tweet_video/abc123.mp4',
+          poster: 'https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/poster.jpg',
+          cover: 'https://pbs.twimg.com/amplify_video_thumb/9/img/cover.jpg',
+        }),
+      }),
+    );
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alice/status/100')!;
+    expect(tweet.videos).toHaveLength(1);
+    expect(tweet.videos[0]?.mediaUrl).toBe('https://video.twimg.com/tweet_video/abc123.mp4');
+    expect(tweet.videos[0]?.posterUrl).toBe('https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/poster.jpg');
+    expect(tweet.videos[0]?.isGif).toBe(true);
+    // 视频封面绝不当普通正文配图。
+    expect(tweet.images).toEqual([]);
+
+    const article = extractXFromDocument('https://x.com/alice/status/100', 'Alice / X', doc)!;
+    expect(article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/poster.jpg"></video>',
+    );
+    expect(article.markdown).not.toContain('amplify_video_thumb');
+    expect(article.videos).toEqual([
+      expect.objectContaining({
+        id: 'v1',
+        pageUrl: 'https://x.com/alice/status/100',
+        mediaUrl: 'https://video.twimg.com/tweet_video/abc123.mp4',
+        platform: 'x',
+        isGif: true,
+      }),
+    ]);
+  });
+
+  it('纯视频推文（没有正文）绝不返回 null，按单帖保存', () => {
+    const doc = parse(
+      tweetHtml({
+        id: '101',
+        handle: '@alice',
+        text: '',
+        extra: videoPlayer({ src: 'https://video.twimg.com/ext_tw_video/1/pu/vid/a.mp4' }),
+      }),
+    );
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alice/status/101');
+    expect(tweet).not.toBeNull();
+    expect(tweet?.videos).toHaveLength(1);
+    const article = extractXFromDocument('https://x.com/alice/status/101', 'Alice / X', doc);
+    expect(article).not.toBeNull();
+    expect(article!.markdown).toContain('<video data-ff-id="v1"></video>');
+    expect(article!.videos?.[0]?.mediaUrl).toBe('https://video.twimg.com/ext_tw_video/1/pu/vid/a.mp4');
+  });
+
+  it('长串多条视频按推文顺序编号，page_url 精确到各自子推文', () => {
+    const doc = parse(`<main>
+      ${tweetHtml({
+        id: '201',
+        handle: '@alice',
+        text: '第一条',
+        extra: videoPlayer({ src: 'https://video.twimg.com/ext_tw_video/2/pu/vid/one.mp4' }),
+      })}
+      ${tweetHtml({
+        id: '202',
+        handle: '@alice',
+        text: '第二条',
+        extra: videoPlayer({ src: 'https://video.twimg.com/ext_tw_video/2/pu/vid/two.mp4' }),
+      })}
+    </main>`);
+    const article = extractXFromDocument('https://x.com/alice/status/201', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('<video data-ff-id="v1"></video>');
+    expect(article.markdown).toContain('<video data-ff-id="v2"></video>');
+    expect(article.videos?.map((video) => [video.id, video.pageUrl, video.mediaUrl])).toEqual([
+      ['v1', 'https://x.com/alice/status/201', 'https://video.twimg.com/ext_tw_video/2/pu/vid/one.mp4'],
+      ['v2', 'https://x.com/alice/status/202', 'https://video.twimg.com/ext_tw_video/2/pu/vid/two.mp4'],
+    ]);
+  });
+
+  it('GIF 角标（非 tweet_video 直链）同样标记 is_gif', () => {
+    const doc = parse(
+      tweetHtml({
+        id: '102',
+        handle: '@alice',
+        text: '看这个动图',
+        extra: videoPlayer({ src: 'https://video.twimg.com/amplify_video/9/vid/a.mp4', badge: 'GIF' }),
+      }),
+    );
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alice/status/102')!;
+    expect(tweet.videos[0]?.isGif).toBe(true);
+  });
+
+  it('纯视频引用推保留，并带原帖链接与时间', () => {
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+        <a href="/alice/status/300"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
+        <div data-testid="tweetText">看这条引用</div>
+        <div role="link" data-testid="quoteTweet">
+          <div data-testid="User-Name"><span>Bob</span><span>@bob</span></div>
+          <a href="/bob/status/299"><time datetime="2026-12-05T08:00:00Z">12月5日</time></a>
+          <div data-testid="videoPlayer"><video src="https://video.twimg.com/ext_tw_video/3/pu/vid/q.mp4" poster="https://pbs.twimg.com/ext_tw_video_thumb/3/pu/img/q.jpg"></video></div>
+        </div>
+      </article>`);
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alice/status/300')!;
+    expect(tweet.quote).not.toBeNull();
+    expect(tweet.quote?.videos).toHaveLength(1);
+    expect(tweet.quote?.url).toBe('https://x.com/bob/status/299');
+    expect(tweet.quote?.publishedAt).toBe('2026-12-05T08:00:00Z');
+
+    const article = extractXFromDocument('https://x.com/alice/status/300', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('> **引用 Bob (@bob)** · [查看原帖](https://x.com/bob/status/299)');
+    expect(article.markdown).toContain(
+      '> <video data-ff-id="v1" poster="https://pbs.twimg.com/ext_tw_video_thumb/3/pu/img/q.jpg"></video>',
+    );
+    expect(article.videos?.[0]?.pageUrl).toBe('https://x.com/bob/status/299');
+  });
+});
+
+describe('X 长串硬边界', () => {
+  const articleHtml = (id: string, handle: string, text: string, extra = ''): string => `
+    <article data-testid="tweet">
+      <div data-testid="User-Name"><span>${handle}</span><span>@${handle}</span></div>
+      <a href="/${handle}/status/${id}"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
+      <div data-testid="tweetText">${text}</div>
+      ${extra}
+    </article>`;
+
+  it('推文查询严格限定 primaryColumn：侧栏同作者推文绝不拼进长串', () => {
+    const doc = parse(`
+      <div data-testid="primaryColumn">${articleHtml('1', 'alice', '主栏正文')}</div>
+      <div data-testid="sidebarColumn">${articleHtml('2', 'alice', '侧栏推荐长串')}</div>`);
+    const article = extractXFromDocument('https://x.com/alice/status/1', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('主栏正文');
+    expect(article.markdown).not.toContain('侧栏推荐长串');
+    expect(article.videos ?? []).toHaveLength(0);
+  });
+
+  it('Discover more 分隔块立即截断，不把推荐流拼进长串', () => {
+    const doc = parse(`<main>
+      ${articleHtml('1', 'alice', '第一段')}
+      ${articleHtml('2', 'alice', '第二段')}
+      <div role="heading">Discover more</div>
+      ${articleHtml('3', 'alice', '推荐流里的同作者帖')}
+    </main>`);
+    const article = extractXFromDocument('https://x.com/alice/status/1', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('第一段');
+    expect(article.markdown).toContain('第二段');
+    expect(article.markdown).not.toContain('推荐流里的同作者帖');
+  });
+
+  it('作者在评论区回复别人（Replying to @other）时不越界', () => {
+    const doc = parse(`<main>
+      ${articleHtml('1', 'alice', '主帖')}
+      ${articleHtml('2', 'alice', '自回复续帖', '<div>Replying to @alice</div>')}
+      ${articleHtml('9', 'alice', '评论区回复网友', '<div>Replying to @bob</div>')}
+    </main>`);
+    const article = extractXFromDocument('https://x.com/alice/status/1', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('自回复续帖');
+    expect(article.markdown).not.toContain('评论区回复网友');
+  });
+
+  it('相关推文分隔块同样硬停止', () => {
+    const doc = parse(`<main>
+      ${articleHtml('1', 'alice', '正文段落')}
+      <section><h2>相关推文</h2></section>
+      ${articleHtml('3', 'alice', '相关推荐帖')}
+    </main>`);
+    const article = extractXFromDocument('https://x.com/alice/status/1', 'Alice / X', doc)!;
+    expect(article.markdown).not.toContain('相关推荐帖');
+  });
+});
+
+describe('X 长文章 UI 清理', () => {
+  it('标题只作为条目元信息，正文不重复 h1', () => {
+    const doc = parse(`
+      <div data-testid="twitterArticleReadView">
+        <h1>文章标题</h1>
+        <div data-block="true"><p>正文第一段。</p></div>
+      </div>`);
+    const body = parseXArticle(doc, 'https://x.com/i/articles/1')!;
+    expect(body.title).toBe('文章标题');
+    expect(body.markdown).not.toContain('# 文章标题');
+    expect(body.markdown).toContain('正文第一段。');
+  });
+
+  it('标题容器只包住 h1 时也不重复输出', () => {
+    const doc = parse(`
+      <div data-testid="twitterArticleReadView">
+        <div data-testid="twitter-article-title"><h1>文章标题</h1></div>
+        <div data-block="true"><p>正文第二段。</p></div>
+      </div>`);
+    const body = parseXArticle(doc, 'https://x.com/i/articles/3')!;
+    expect(body.title).toBe('文章标题');
+    expect(body.markdown).not.toContain('# 文章标题');
+    expect(body.markdown).toContain('正文第二段。');
+  });
+
+  it('代码块剥离 Copy 按钮文字', () => {
+    const doc = parse(`
+      <div data-testid="twitterArticleReadView">
+        <div data-testid="longformRichTextComponent">
+          <div data-block="true"><pre><code class="language-js">const a = 1;<span role="button">Copy</span></code></pre></div>
+        </div>
+      </div>`);
+    const body = parseXArticle(doc, 'https://x.com/i/articles/2')!;
+    expect(body.markdown).toContain('```js');
+    expect(body.markdown).toContain('const a = 1;');
+    expect(body.markdown).not.toContain('Copy');
+  });
+});
+
+describe('X 外链卡片：无 <a> 的 div[role=link] 回退', () => {
+  it('用展示域名兜底成原站链接，并过滤 From domain 角标噪音', () => {
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+        <a href="/alice/status/400"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
+        <div data-testid="tweetText">看这个项目</div>
+        <div data-testid="card.wrapper" role="link">
+          <div>From github.com</div>
+          <div>github.com</div>
+          <div>Fullfold — 本地优先的网页剪藏</div>
+          <div>项目简介。</div>
+          <div><img src="https://pbs.twimg.com/card_img/9/cover?format=jpg&amp;name=small" alt=""></div>
+        </div>
+      </article>`);
+    const tweet = parseXTweet(doc.querySelector('article')!, 'https://x.com/alice/status/400')!;
+    expect(tweet.card).toMatchObject({
+      url: 'https://github.com',
+      domain: 'github.com',
+      title: 'Fullfold — 本地优先的网页剪藏',
+      description: '项目简介。',
+    });
+    expect(tweet.card?.title).not.toContain('From');
+    const article = extractXFromDocument('https://x.com/alice/status/400', 'Alice / X', doc)!;
+    expect(article.markdown).toContain('> **[Fullfold — 本地优先的网页剪藏](https://github.com)**');
+    expect(article.markdown).not.toContain('From github.com');
   });
 });

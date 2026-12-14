@@ -1,6 +1,7 @@
 import type {
   ArticleCapturePayload,
   ArticlePayloadImage,
+  AttachedVideoItem,
   CapturePayload,
   CaptureSource,
   ImageRole,
@@ -8,6 +9,8 @@ import type {
 } from './types';
 import type { CollectedPageImage } from './collect';
 import type { ExtractedArticle as PageArticle } from './article';
+import type { ExtractedVideo } from './inlineVideo';
+import { isHttpMediaUrl, toAttachedVideoItems } from './inlineVideo';
 
 export const MAX_PAGE_IMAGES = 50;
 export const MAX_ARTICLE_IMAGES = 500;
@@ -83,6 +86,8 @@ export interface ExtractedArticle {
   inlineImages: string[];
   /** 快照样式背景装饰图；随载荷尝试下载，失败不计入正文缺图。 */
   snapshotBackgroundImages?: string[];
+  /** 正文原位视频；封面（http(s)）会并入载荷图片，供浏览器登录态本地化。 */
+  videos?: ExtractedVideo[];
 }
 
 /** 文章图片候选计划：先封面后正文图，去重后截断到单篇上限。 */
@@ -106,6 +111,11 @@ export function planArticleImages(extracted: ExtractedArticle): ArticleImagePlan
 
   if (extracted.cover) add(extracted.cover, 'cover');
   for (const url of extracted.inlineImages) add(url, 'inline');
+  // 视频封面按正文内联图下载：浏览器登录态直拉字节，后端落盘后重写 `<video poster>`。
+  // 纯视频无配图时第一张封面就是条目封面；已经有配图文章绝不被视频封面顶替。
+  for (const video of extracted.videos ?? []) {
+    if (isHttpMediaUrl(video.poster)) add(video.poster, 'inline');
+  }
   // 快照样式背景图排最后：需要时留给快照视图保真，失败只算快照装饰缺失。
   for (const url of extracted.snapshotBackgroundImages ?? []) add(url, 'snapshot');
   return { all, kept: all.slice(0, MAX_ARTICLE_IMAGES) };
@@ -147,6 +157,20 @@ export function buildArticlePayload(
     },
     images,
   };
+  const videos: AttachedVideoItem[] = toAttachedVideoItems(extracted.videos ?? []);
+  if (videos.length > 0) {
+    payload.videos = videos;
+    // 兼容旧桥与既有测试：`videos[0]` 剥离 canvas 截帧后写进单视频字段。
+    const first = videos[0];
+    payload.video = {
+      page_url: first.page_url,
+      ...(first.media_url ? { media_url: first.media_url } : {}),
+      ...(first.poster ? { poster: first.poster } : {}),
+      ...(first.platform ? { platform: first.platform } : {}),
+      ...(first.duration_ms ? { duration_ms: first.duration_ms } : {}),
+      ...(first.expected_bytes ? { expected_bytes: first.expected_bytes } : {}),
+    };
+  }
   applyOptions(payload, options);
   return payload;
 }

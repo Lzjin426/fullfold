@@ -797,7 +797,7 @@ describe('正文封面同款图去重', () => {
     document.head.innerHTML = '';
   });
 
-  it('用户变体：3 处封面同款图被删，hero 补到正文开头，正文零残留', () => {
+  it('用户变体：封面同款图只保留正文首图，hero 补到正文开头', () => {
     document.head.innerHTML = `<title>Kimi Code</title><meta property="og:image" content="${COVER_URL}">`;
     document.body.innerHTML = `${articleHtml(
       [1, 2, 3]
@@ -808,14 +808,14 @@ describe('正文封面同款图去重', () => {
     stubRect(document.getElementById('hero')!, 1000, 535);
 
     const article = extractLive();
-    // 3 个封面同款引用全部删除（markdown 与 html 两条输出都要干净）
-    expect(article.markdown).not.toContain(COVER_URL);
-    expect(article.html).not.toContain(COVER_URL);
-    // 正文零图后 hero 补到开头，且只出现一次
+    // 阅读器头部不渲染 item.cover：正文首图必须留给读者，只清掉重复的两处。
+    expect(article.markdown.split(COVER_URL).length - 1).toBe(1);
+    expect(article.html.split(COVER_URL).length - 1).toBe(1);
+    // 剩下的小尺寸占位图不算内容图，hero 补到开头且只出现一次。
     expect(article.markdown.startsWith(`![](${KIMI_HERO_URL})`)).toBe(true);
     expect(article.markdown.split(KIMI_HERO_URL).length - 1).toBe(1);
     expect(article.html).toContain(`src="${KIMI_HERO_URL}"`);
-    expect(article.markdown.match(/!\[[^\]]*\]\(/g) ?? []).toHaveLength(1);
+    expect(article.markdown.match(/!\[[^\]]*\]\(/g) ?? []).toHaveLength(2);
     // 删图不能吞掉段落之间的空行（原有空行必须保留）。
     expect((article.markdown.match(/\n\n/g) ?? []).length).toBeGreaterThanOrEqual(2);
     // 快照仍会保留整页（含占位图），正文下载清单以 hero 打头；占位图由核心落库时兜底丢弃。
@@ -834,8 +834,9 @@ describe('正文封面同款图去重', () => {
     stubRect(document.getElementById('hero')!, 1000, 535);
 
     const article = extractLive();
-    expect(article.markdown).not.toContain(COVER_URL);
-    expect(article.html).not.toContain(COVER_URL);
+    // 封面同款首图保留（读者能看到），只删重复引用。
+    expect(article.markdown.split(COVER_URL).length - 1).toBe(1);
+    expect(article.html.split(COVER_URL).length - 1).toBe(1);
     expect(article.markdown).toContain(INLINE_URL);
     expect(article.html).toContain(INLINE_URL);
     expect(article.inlineImages).toContain(INLINE_URL);

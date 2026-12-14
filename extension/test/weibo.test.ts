@@ -120,26 +120,33 @@ describe('微博适配', () => {
     expect(probe?.imageCountHint).toBe(3);
   });
 
-  it('视频帖保留文字和独立配图，快照不留播放器', async () => {
+  it('视频帖原位输出 <video> 标签，快照换封面卡不留播放器', async () => {
     document.body.innerHTML = `
       <div class="card9">
         <div class="weibo-top"><span class="m-text-cut">视频博主</span></div>
         <div class="weibo-text">视频文案仍然保留</div>
-        <div class="m-video"><img src="https://wx1.sinaimg.cn/large/video-cover.jpg"></div>
+        <div style="padding-bottom: 56.25%"><div class="m-video"><img src="https://wx1.sinaimg.cn/large/video-cover.jpg"></div></div>
         <img src="https://wx1.sinaimg.cn/large/photo.jpg">
         <video poster="https://wx1.sinaimg.cn/large/video-poster.jpg"></video>
       </div>`;
     const post = parseWeiboPost(document, MOBILE_URL);
     expect(post?.kind).toBe('video');
     expect(post?.images).toEqual(['https://wx1.sinaimg.cn/large/photo.jpg']);
+    expect(post?.videos).toHaveLength(1);
+    expect(post?.videos[0]?.poster).toBe('https://wx1.sinaimg.cn/large/video-poster.jpg');
     const result = await weiboSiteAdapter.extractArticle(document, window, MOBILE_URL, {});
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.article.markdown).toContain('视频文案仍然保留');
-    expect(result.article.markdown).not.toContain('video-cover');
-    expect(result.article.inlineImages).toHaveLength(1);
-    expect(result.article.snapshotHtml ?? '').not.toContain('video-cover');
+    expect(result.article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://wx1.sinaimg.cn/large/video-poster.jpg"></video>',
+    );
+    expect(result.article.inlineImages).toContain('https://wx1.sinaimg.cn/large/photo.jpg');
+    expect(result.article.inlineImages).toContain('https://wx1.sinaimg.cn/large/video-poster.jpg');
+    expect(result.article.snapshotHtml ?? '').toContain('data-fullfold-video="1"');
+    expect(result.article.snapshotHtml ?? '').toContain('video-poster.jpg');
     expect(result.article.snapshotHtml ?? '').not.toContain('<video');
+    expect(result.article.snapshotHtml ?? '').not.toContain('padding-bottom: 56.25%');
   });
 
   it('桌面端 weibo.com 详情页：正文与 large 原图可用', async () => {
@@ -179,5 +186,24 @@ describe('微博适配', () => {
     );
     const avatar = document.querySelector('.m-img-box img[src*="tva1"]');
     expect(weiboImageUrl(avatar!, 'https://m.weibo.cn/')).toBeNull();
+  });
+});
+
+describe('微博视频只认主帖作用域', () => {
+  it('评论区 / 推荐流里的视频绝不进入正文与载荷', async () => {
+    document.body.innerHTML = `
+      <div class="card9">
+        <div class="weibo-top"><span class="m-text-cut">主帖作者</span></div>
+        <div class="weibo-text">主帖文字</div>
+        <div class="card-comment"><div class="m-video"><img src="https://wx1.sinaimg.cn/large/comment-cover.jpg"></div></div>
+        <div class="card-comment"><video poster="https://wx1.sinaimg.cn/large/comment-poster.jpg"></video></div>
+      </div>`;
+    const post = parseWeiboPost(document, MOBILE_URL);
+    expect(post?.videos).toHaveLength(0);
+    const result = await weiboSiteAdapter.extractArticle(document, window, MOBILE_URL, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.markdown).not.toContain('<video');
+    expect(result.article.videos ?? []).toHaveLength(0);
   });
 });

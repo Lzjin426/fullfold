@@ -5,7 +5,7 @@
  * 由桌面端（video-core）在用户手动下载时自行解析。
  */
 
-import type { VideoCapturePayload, VideoPlatform } from './types';
+import type { StructuredCookie, VideoCapturePayload, VideoPlatform } from './types';
 
 /**
  * 视频元数据请求体上限 16KB。
@@ -15,6 +15,9 @@ import type { VideoCapturePayload, VideoPlatform } from './types';
 export const MAX_VIDEO_BYTES = 16 * 1024;
 /** 一次性 Cookie header 上限，与桥侧一致。 */
 export const MAX_COOKIE_HEADER_BYTES = 8 * 1024;
+/** 结构化 Cookie 条数与序列化字节上限（契约 #78）。 */
+export const MAX_SESSION_COOKIES = 128;
+export const MAX_SESSION_COOKIES_BYTES = 56 * 1024;
 /** 同意一次性转交小红书登录态的本地标记（chrome.storage.local）。 */
 export const VIDEO_COOKIE_CONSENT_KEY = 'Fullfold.videoCookieConsent';
 
@@ -24,6 +27,38 @@ const PLATFORM_DOMAINS: ReadonlyArray<readonly [VideoPlatform, readonly string[]
   ['xiaohongshu', ['xiaohongshu.com', 'xhslink.com']],
   ['bilibili', ['bilibili.com', 'b23.tv']],
 ];
+
+/**
+ * 结构化 Cookie 采集用的平台主域集合（契约 #78）。
+ * `chrome.cookies.getAll({ domain })` 会连同子域一起返回，避免逐个 host 猜测。
+ */
+export const PLATFORM_COOKIE_DOMAINS: Readonly<Record<VideoPlatform, readonly string[]>> = {
+  x: ['x.com', 'twitter.com'],
+  weibo: ['weibo.com', 'weibo.cn'],
+  xiaohongshu: ['xiaohongshu.com'],
+  bilibili: ['bilibili.com'],
+  generic: [],
+};
+
+/**
+ * 核心鉴权 Cookie 白名单：排序时永远排在前面，截断时绝不切掉登录态。
+ * 名字大小写按站点真实下发为准（如小红书的 `webId`）。
+ */
+export const PLATFORM_AUTH_COOKIE_NAMES: Readonly<Record<VideoPlatform, readonly string[]>> = {
+  x: ['auth_token', 'ct0', 'twid', 'kdt'],
+  weibo: ['SUB', 'SUBP', 'XSRF-TOKEN', 'ALF', 'SSOLoginState'],
+  xiaohongshu: ['web_session', 'a1', 'webId', 'gid', 'xsecappid'],
+  bilibili: [
+    'SESSDATA',
+    'bili_jct',
+    'DedeUserID',
+    'DedeUserID__ckMd5',
+    'buvid3',
+    'buvid4',
+    'b_nut',
+  ],
+  generic: [],
+};
 
 /** 按页面 hostname 判别平台；未列出的域名归 `generic`。 */
 export function platformFromUrl(rawUrl: string): VideoPlatform {
@@ -106,6 +141,110 @@ export function buildCookieHeader(cookies: Array<{ name?: string; value?: string
   return parts.join('; ');
 }
 
+/** chrome.cookies.Cookie 的最小公共形状（单测可注入普通对象）。 */
+export interface CookieLike {
+  name?: string;
+  value?: string;
+  domain?: string;
+  hostOnly?: boolean;
+  path?: string;
+  secure?: boolean;
+  expirationDate?: number;
+}
+
+function authRank(platform: VideoPlatform, name: string): number {
+  const index = PLATFORM_AUTH_COOKIE_NAMES[platform].indexOf(name);
+  return index === -1 ? PLATFORM_AUTH_COOKIE_NAMES[platform].length : index;
+}
+
+/**
+ * 去重（domain + path + name）后按核心鉴权白名单优先排序。
+ * 使用稳定排序：同优先级保持 `chrome.cookies.getAll` 的原始顺序，行为可预测。
+ */
+export function sortCookiesForPlatform<T extends CookieLike>(
+  cookies: readonly T[],
+  platform: VideoPlatform,
+): T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const cookie of cookies) {
+    if (typeof cookie.name !== 'string' || cookie.name.length === 0) continue;
+    if (typeof cookie.value !== 'string') continue;
+    const key = `${cookie.domain ?? ''}|${cookie.path ?? '/'}|${cookie.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(cookie);
+  }
+  return unique
+    .map((cookie, index) => ({ cookie, index, rank: authRank(platform, cookie.name as string) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.cookie);
+}
+
+/**
+ * 按平台主域族读取 Cookie（含子域）：`chrome.cookies.getAll({ domain })` 一次覆盖
+ * `x.com` 与 `twitter.com` 等主域。非扩展环境或缺少 cookies 权限时返回空数组。
+ */
+export async function collectPlatformCookies(
+  platform: VideoPlatform,
+  pageUrl: string,
+): Promise<CookieLike[]> {
+  const cookieApi = typeof chrome !== 'undefined' ? chrome.cookies : undefined;
+  if (!cookieApi?.getAll) return [];
+  const domains = PLATFORM_COOKIE_DOMAINS[platform] ?? [];
+  if (domains.length === 0) {
+    return await cookieApi.getAll({ url: pageUrl }).catch(() => [] as CookieLike[]);
+  }
+  const groups = await Promise.all(
+    domains.map((domain) => cookieApi.getAll({ domain }).catch(() => [] as CookieLike[])),
+  );
+  return groups.flat();
+}
+
+/** 白名单优先的 Cookie header：核心登录态永远排在最前，截断只切尾部普通 Cookie。 */
+export function buildPrioritizedCookieHeader(
+  cookies: readonly CookieLike[],
+  platform: VideoPlatform,
+): string {
+  return buildCookieHeader(sortCookiesForPlatform(cookies, platform));
+}
+
+function toStructuredCookie(cookie: CookieLike): StructuredCookie {
+  return {
+    domain: cookie.domain ?? '',
+    host_only: cookie.hostOnly === true,
+    path: cookie.path || '/',
+    secure: cookie.secure === true,
+    ...(Number.isFinite(cookie.expirationDate)
+      ? { expiration_date: cookie.expirationDate as number }
+      : {}),
+    name: cookie.name as string,
+    value: cookie.value as string,
+  };
+}
+
+/**
+ * 结构化 Cookie 清单：白名单优先、最多 128 条、序列化 ≤ 56 KiB。
+ * 单条超限时跳过该条继续装后面的小 Cookie；白名单永远在前，不会被截掉。
+ */
+export function buildStructuredCookies(
+  cookies: readonly CookieLike[],
+  platform: VideoPlatform,
+): StructuredCookie[] {
+  const sorted = sortCookiesForPlatform(cookies, platform);
+  const out: StructuredCookie[] = [];
+  let bytes = 2; // JSON 数组的 []
+  for (const cookie of sorted) {
+    if (out.length >= MAX_SESSION_COOKIES) break;
+    const item = toStructuredCookie(cookie);
+    const size = JSON.stringify(item).length + (out.length > 0 ? 1 : 0);
+    if (bytes + size > MAX_SESSION_COOKIES_BYTES) continue;
+    out.push(item);
+    bytes += size;
+  }
+  return out;
+}
+
 export interface PageVideoInfo {
   hasVideo: boolean;
   durationMs: number | null;
@@ -147,7 +286,9 @@ export function collectPageVideo(): PageVideoInfo {
   let scopedPoster: string | null = null;
   let scopedPlayer = false;
   if (statusId) {
-    const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
+    // 推文查询严格限定在 X 主栏：侧栏/悬浮层里的推文绝不参与主帖范围推断。
+    const root = document.querySelector('[data-testid="primaryColumn"]') ?? document;
+    const articles = Array.from(root.querySelectorAll('article[data-testid="tweet"]'));
     // 引用推也在主帖 article 里；匹配 status 链接时先排除引用块，避免把引用当成主帖。
     const quoteOf = (article: Element): Element | null => {
       const mainName = article.querySelector('[data-testid="User-Name"]');

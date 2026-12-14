@@ -8,11 +8,24 @@
  */
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
+import type { ExtractedVideo } from '../inlineVideo';
+import { isHttpMediaUrl, videoTag } from '../inlineVideo';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildXhsSnapshotDocument } from './xhsSnapshot';
 
 export type XhsPageKind = 'note' | 'list';
+
+/** 小红书视频笔记（主世界 `note.video` 或活 DOM 播放器）。 */
+export interface XhsVideo {
+  /** H.264 无水印 `masterUrl` 等 http(s) 直链；拿不到时缺省。 */
+  mediaUrl: string | null;
+  /** 高清封面（`imageList[0]` 或 `<video poster>`）。 */
+  poster: string | null;
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
+}
 
 export interface XhsNote {
   noteId: string;
@@ -23,6 +36,8 @@ export interface XhsNote {
   tags: string[];
   images: string[];
   isVideo: boolean;
+  /** 视频笔记的原位视频；图文笔记为 null。 */
+  video: XhsVideo | null;
 }
 
 const NOTE_ID_RE = /(?:explore|discovery\/item)\/([0-9a-f]{16,32})|\/user\/profile\/[^/]+\/([0-9a-f]{16,32})/i;
@@ -116,6 +131,36 @@ function tagsFromState(note: Record<string, unknown>): string[] {
   return Array.from(new Set(out));
 }
 
+/** 主世界采样出的简化视频信息（见 `mainWorld.ts` 的 `readMainWorldState`）。 */
+function videoFromMainWorld(
+  mainWorld: Record<string, unknown> | null | undefined,
+  note: Record<string, unknown>,
+  cover: string | null,
+): XhsVideo | null {
+  const compact = mainWorld?.video as Record<string, unknown> | undefined;
+  const rawVideo = note.video as Record<string, unknown> | undefined;
+  // 主世界没给简化结构时（旧页面 / 单测直接注入 note.video），退到原始字段。
+  const media = rawVideo?.media as Record<string, unknown> | undefined;
+  const stream = media?.stream as Record<string, unknown> | undefined;
+  const h264 = Array.isArray(stream?.h264) ? (stream?.h264[0] as Record<string, unknown>) : undefined;
+  const direct = media?.video as Record<string, unknown> | undefined;
+  const capa = rawVideo?.capa as Record<string, unknown> | undefined;
+  const masterUrl =
+    compact?.masterUrl ?? h264?.masterUrl ?? direct?.masterUrl ?? null;
+  const durationSeconds = Number(compact?.duration ?? capa?.duration ?? direct?.duration ?? h264?.duration);
+  const width = Number(compact?.width ?? direct?.width ?? h264?.width ?? 0);
+  const height = Number(compact?.height ?? direct?.height ?? h264?.height ?? 0);
+  return {
+    mediaUrl: isHttpMediaUrl(masterUrl) ? masterUrl.trim() : null,
+    poster: cover,
+    durationMs: Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? Math.round(durationSeconds * 1000)
+      : null,
+    width: width > 0 ? Math.round(width) : null,
+    height: height > 0 ? Math.round(height) : null,
+  };
+}
+
 /** 解析主世界状态；ID 不匹配返回 null，调用方降级 DOM。 */
 export function noteFromMainWorld(
   pageUrl: string,
@@ -130,7 +175,10 @@ export function noteFromMainWorld(
   if (entryNoteId && entryNoteId !== urlNoteId) return null;
   const title = String(entry.title ?? '').trim();
   const desc = cleanDesc(String(entry.desc ?? ''));
-  if (!title && !desc && imagesFromState(entry).length === 0) return null;
+  const rawImages = imagesFromState(entry);
+  if (!title && !desc && rawImages.length === 0) return null;
+  const isVideo = String(entry.type ?? '').toLowerCase() === 'video' || Boolean(entry.video);
+  const video = isVideo ? videoFromMainWorld(mainWorld, entry, rawImages[0] ?? null) : null;
   return {
     noteId: urlNoteId,
     title,
@@ -138,8 +186,11 @@ export function noteFromMainWorld(
     author: String((entry.user as Record<string, unknown>)?.nickname ?? '').trim() || null,
     publishedAt: dateFromMs(entry.time),
     tags: tagsFromState(entry),
-    images: imagesFromState(entry),
-    isVideo: String(entry.type ?? '').toLowerCase() === 'video',
+    // 视频笔记的 cover 帧不再冒充轮播图，原位交给 `<video poster>`；
+    // 图文笔记仍按原样输出全部高清轮播图。
+    images: isVideo ? [] : rawImages,
+    isVideo,
+    video,
   };
 }
 
@@ -213,6 +264,29 @@ function domFallbackNote(doc: Document, pageUrl: string): XhsNote | null {
     .map((a) => textOf(a).replace(/^#/, '').trim())
     .filter(Boolean);
   if (!title && !desc && images.length === 0) return null;
+  // 视频笔记：播放器容器或 <video> 本身就是视频信号，封面优先 <video poster>。
+  const videoEl = Array.from(scope.querySelectorAll('video')).find((node) => !insideExcluded(node)) ?? null;
+  const isVideo = Boolean(
+    videoEl ?? scope.querySelector('.player-container, .video-player, .xg-video-container'),
+  );
+  let video: XhsVideo | null = null;
+  if (isVideo) {
+    const rawPoster = videoEl?.getAttribute('poster') ?? '';
+    const poster = isHttpMediaUrl(rawPoster)
+      ? upgradeXiaohongshuImageUrl(rawPoster)
+      : images[0] ?? null;
+    const rawMedia = (videoEl as HTMLVideoElement | null)?.currentSrc || videoEl?.getAttribute('src') || '';
+    const duration = Number((videoEl as HTMLVideoElement | null)?.duration);
+    const width = Number((videoEl as HTMLVideoElement | null)?.videoWidth ?? 0);
+    const height = Number((videoEl as HTMLVideoElement | null)?.videoHeight ?? 0);
+    video = {
+      mediaUrl: isHttpMediaUrl(rawMedia) ? rawMedia.trim() : null,
+      poster,
+      durationMs: Number.isFinite(duration) && duration > 0 ? Math.round(duration * 1000) : null,
+      width: width > 0 ? Math.round(width) : null,
+      height: height > 0 ? Math.round(height) : null,
+    };
+  }
   let publishedAt: string | null = null;
   const dateMatch = dateText.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   if (dateMatch) {
@@ -227,8 +301,9 @@ function domFallbackNote(doc: Document, pageUrl: string): XhsNote | null {
     author: author || null,
     publishedAt,
     tags: Array.from(new Set(tags)),
-    images,
-    isVideo: false,
+    images: isVideo ? [] : images,
+    isVideo,
+    video,
   };
 }
 
@@ -256,20 +331,39 @@ function renderNote(note: XhsNote, sourceUrl: string): ExtractedArticle {
   const parts: string[] = [];
   if (note.desc) parts.push(note.desc, '');
   const images = note.images;
+  // 视频原位输出：封面走 `<video poster>`，绝不再冒充普通轮播图。
+  const videoTagMarkdown = note.video ? videoTag({ id: 'v1', poster: note.video.poster }) : '';
+  if (videoTagMarkdown) parts.push(videoTagMarkdown, '');
   for (const url of images) parts.push(`![](${url})`, '');
   if (note.tags.length > 0) parts.push(note.tags.map((tag) => `#${tag}`).join(' '));
   const markdown = parts.join('\n').trim();
+  const videos: ExtractedVideo[] | undefined = note.video
+    ? [
+        {
+          id: 'v1',
+          pageUrl: cleanSourceUrl(sourceUrl),
+          ...(note.video.mediaUrl ? { mediaUrl: note.video.mediaUrl } : {}),
+          ...(note.video.poster ? { poster: note.video.poster } : {}),
+          platform: 'xiaohongshu',
+          ...(note.video.durationMs ? { durationMs: note.video.durationMs } : {}),
+          ...(note.video.width ? { width: note.video.width } : {}),
+          ...(note.video.height ? { height: note.video.height } : {}),
+        },
+      ]
+    : undefined;
   return {
     title: note.title || note.desc.slice(0, 40) || '小红书笔记',
     author: note.author,
     published_at: note.publishedAt,
     excerpt: note.desc.slice(0, 120) || null,
     site: 'xiaohongshu.com',
-    cover: images[0] ?? null,
+    // 图文笔记封面仍取第一张轮播图；纯视频笔记用视频封面兜底。
+    cover: images[0] ?? note.video?.poster ?? null,
     markdown,
     html: '',
     text: markdown,
     inlineImages: images,
+    ...(videos ? { videos } : {}),
     wordCount: markdown.length,
     sourceUrl: cleanSourceUrl(sourceUrl),
   };

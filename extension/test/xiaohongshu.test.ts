@@ -159,22 +159,69 @@ describe('小红书适配', () => {
     expect(xhsNoteId('https://www.xiaohongshu.com/user/profile/u1/' + NOTE_ID)).toBe(NOTE_ID);
   });
 
-  it('视频笔记保留文案、话题与图片', async () => {
+  it('视频笔记：原位输出 <video> 标签，封面不再冒充轮播图', async () => {
     const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, {
       mainWorld: noteState({
         type: 'video',
         desc: '文案仍然保留',
         imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/video-cover.jpg' }],
+        video: {
+          media: {
+            stream: {
+              h264: [{ masterUrl: 'https://sns-video.xhscdn.com/stream/master.mp4', duration: 12 }],
+            },
+          },
+          capa: { duration: 12 },
+        },
       }),
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.article.markdown).toContain('文案仍然保留');
     expect(result.article.markdown).toContain('#露营');
-    expect(result.article.markdown).toContain('video-cover.jpg');
+    expect(result.article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://sns-webpic-qc.xhscdn.com/video-cover.jpg"></video>',
+    );
+    expect(result.article.markdown).not.toContain('![](https://sns-webpic-qc.xhscdn.com/video-cover.jpg)');
     expect(result.article.markdown).not.toContain('这是一篇视频笔记');
     expect(result.article.cover).toContain('video-cover.jpg');
-    expect(result.article.inlineImages).toHaveLength(1);
-    expect(result.article.snapshotHtml ?? '').not.toContain('data-fullfold-video');
+    expect(result.article.inlineImages).toEqual([
+      'https://sns-webpic-qc.xhscdn.com/video-cover.jpg',
+    ]);
+    expect(result.article.videos?.[0]?.mediaUrl).toBe('https://sns-video.xhscdn.com/stream/master.mp4');
+    expect(result.article.videos?.[0]?.durationMs).toBe(12000);
+    expect(result.article.snapshotHtml ?? '').toContain('data-fullfold-video="1"');
+    expect(result.article.snapshotHtml ?? '').not.toContain('<video');
+  });
+});
+
+describe('小红书视频笔记主世界字段', () => {
+  it('主世界精简 video（masterUrl / 时长 / 宽高）直接进入 ExtractedVideo', () => {
+    const note = noteFromMainWorld(URL, {
+      noteId: NOTE_ID,
+      entry: {
+        title: '视频笔记',
+        desc: '正文',
+        type: 'video',
+        user: { nickname: '阿岚' },
+        imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/cover.jpg' }],
+      },
+      video: {
+        masterUrl: 'https://sns-video.xhscdn.com/stream/master-h264.mp4',
+        duration: 18,
+        width: 1080,
+        height: 1920,
+      },
+    });
+    expect(note?.isVideo).toBe(true);
+    expect(note?.video).toEqual({
+      mediaUrl: 'https://sns-video.xhscdn.com/stream/master-h264.mp4',
+      poster: 'https://sns-webpic-qc.xhscdn.com/cover.jpg',
+      durationMs: 18000,
+      width: 1080,
+      height: 1920,
+    });
+    // 视频封面不再作为普通轮播图。
+    expect(note?.images).toEqual([]);
   });
 });

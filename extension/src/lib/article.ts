@@ -32,7 +32,9 @@ import {
 import { LIVE_SVG_INDEX_ATTR, rasterizeInlineSvgs, type SvgRasterizer } from './inlineSvg';
 import { upgradeImageUrl } from './imageFetch';
 import { isJunkImageUrl } from './imageJunk';
+import { isPosterDataUrl, isHttpMediaUrl, videoTag, type ExtractedVideo } from './inlineVideo';
 import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
+import { platformFromUrl } from './video';
 import { buildSnapshotDocument } from './snapshot';
 import { warmPageForSnapshot } from './snapshotSweep';
 import { findAdapter } from './sites/registry';
@@ -53,6 +55,7 @@ import {
   xEmptyStateMessage,
   xStatusIdFromUrl,
   xTweetKey,
+  xTweetRoot,
   type XMeta,
   type XPageKind,
   type XProgress,
@@ -85,6 +88,8 @@ export interface ExtractedArticle {
   snapshotHtml?: string;
   /** X 专项提取的识别结果（长文章 / 长串 / 单帖与截断提示）。 */
   xMeta?: XMeta;
+  /** 正文原位视频（与 Markdown 里的 `<video data-ff-id>` 一一对应）。 */
+  videos?: ExtractedVideo[];
   /** 站点适配器给出的干净规范链接（去 tracking / 回跳参数），用于查重与来源展示。 */
   sourceUrl?: string;
 }
@@ -170,16 +175,137 @@ export function prepareLiveDocumentClone(
 }
 
 /**
- * 预处理结果：克隆文档 + 背景图候选（含尺寸与是否已插入）。
+ * 预处理结果：克隆文档 + 背景图候选（含尺寸与是否已插入）+ 正文视频候选。
  * `heroImage` 是刻意不插入克隆文档的页首主视觉，Defuddle 后正文无图时补到开头。
  */
 export interface PreparedLiveDocument {
   doc: Document;
   bgImages: BgImagePromotion[];
   heroImage: BgImagePromotion | null;
+  /** 正文主容器里的 `<video>`：真实元数据留在扩展侧，克隆里只放占位地址过 Defuddle。 */
+  videos: InlineVideoCandidate[];
 }
 
-/** 同 `prepareLiveDocumentClone`，但额外带出背景图候选，供无图文章补页首主视觉。 */
+/**
+ * 普通网页正文视频候选：克隆 DOM 里写一个 `.invalid` 占位直链，
+ * Defuddle 原样保留 `<video>`（会洗掉 poster 与自定义属性），转换后再精准还原。
+ */
+export interface InlineVideoCandidate {
+  /** `https://fullfold.invalid/inline-video/N`；只在本地流转，绝不进载荷。 */
+  placeholder: string;
+  video: Omit<ExtractedVideo, 'id'>;
+}
+
+/** 正文视频占位主机：保留 TLD `.invalid`，永远不会被真正请求。 */
+const INLINE_VIDEO_PLACEHOLDER_BASE = 'https://fullfold.invalid/inline-video';
+/** 明显不是正文的容器：侧栏、广告、推荐、评论、登录弹窗等里的视频一律不采。 */
+const INLINE_VIDEO_NOISE_SELECTOR = [
+  'nav',
+  'aside',
+  'footer',
+  'header',
+  '[role="navigation"]',
+  '[role="banner"]',
+  '[role="complementary"]',
+  '[class*="sidebar"]',
+  '[class*="advert"]',
+  '[class*="ads-"]',
+  '[class*="ad-slot"]',
+  '[class*="adsbygoogle"]',
+  '[class*="recommend"]',
+  '[class*="related-"]',
+  '[class*="comment"]',
+  '[class*="cookie"]',
+  '[class*="modal"]',
+  '[class*="popup"]',
+  '[id*="comment"]',
+].join(',');
+
+function isNoiseVideoContext(el: Element): boolean {
+  try {
+    return el.closest(INLINE_VIDEO_NOISE_SELECTOR) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** 视频封面截帧：无 poster 但已解码时用 canvas 截首帧（跨域污染静默忽略）。 */
+function captureVideoFramePoster(video: HTMLVideoElement): string | null {
+  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+  try {
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 1280 / video.videoWidth);
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+    return isPosterDataUrl(dataUrl) ? dataUrl : null;
+  } catch {
+    // 跨域视频画布被污染：静默放弃，交给页面 poster / 桌面端兜底。
+    return null;
+  }
+}
+
+function firstVideoMediaUrl(video: HTMLVideoElement): string | null {
+  const candidates: Array<string | null | undefined> = [
+    video.currentSrc,
+    video.getAttribute('src'),
+    ...Array.from(video.querySelectorAll('source')).map((source) => source.getAttribute('src')),
+  ];
+  for (const raw of candidates) {
+    if (isHttpMediaUrl(raw)) return raw.trim();
+  }
+  return null;
+}
+
+/** 采集一个正文视频的真实元数据；克隆节点改写成占位直链交给 Defuddle。 */
+function prepareInlineVideo(
+  live: HTMLVideoElement,
+  clone: Element,
+  pageUrl: string,
+  index: number,
+): InlineVideoCandidate | null {
+  if (isNoiseVideoContext(live)) return null;
+  const rect = safeRect(live);
+  // 有布局信息时要求真的可见；jsdom 等无布局环境不做面积判断，避免真机/单测分叉。
+  if (rect && rect.width > 0 && rect.height > 0 && (rect.width < 80 || rect.height < 45)) {
+    return null;
+  }
+  const mediaUrl = firstVideoMediaUrl(live);
+  const poster = isHttpMediaUrl(live.poster) ? live.poster.trim() : null;
+  const posterDataBase64 = poster ? null : captureVideoFramePoster(live);
+  const duration = Number(live.duration);
+  const placeholder = `${INLINE_VIDEO_PLACEHOLDER_BASE}/${index + 1}`;
+  const width = Math.round(live.videoWidth || 0);
+  const height = Math.round(live.videoHeight || 0);
+
+  // 克隆里只留占位直链：Defuddle 会保留 src，却会洗掉 poster 与自定义属性。
+  clone.setAttribute('src', placeholder);
+  clone.removeAttribute('poster');
+  for (const source of Array.from(clone.querySelectorAll('source'))) source.remove();
+  if (width > 0 && height > 0) {
+    clone.setAttribute('width', String(width));
+    clone.setAttribute('height', String(height));
+  }
+
+  return {
+    placeholder,
+    video: {
+      pageUrl,
+      ...(mediaUrl ? { mediaUrl } : {}),
+      ...(poster ? { poster } : {}),
+      ...(posterDataBase64 ? { posterDataBase64 } : {}),
+      platform: platformFromUrl(pageUrl),
+      ...(Number.isFinite(duration) && duration > 0 ? { durationMs: Math.round(duration * 1000) } : {}),
+      ...(width > 0 ? { width } : {}),
+      ...(height > 0 ? { height } : {}),
+    },
+  };
+}
+
+/** 同 `prepareLiveDocumentClone`，但额外带出背景图候选与正文视频候选，供无图文章补页首主视觉。 */
 export function prepareLiveDocument(
   liveDoc: Document,
   win: Window,
@@ -190,6 +316,7 @@ export function prepareLiveDocument(
   const cloneBody = cloneDoc.body;
   const bgImages: BgImagePromotion[] = [];
   let heroImage: BgImagePromotion | null = null;
+  const videos: InlineVideoCandidate[] = [];
 
   if (origBody && cloneBody) {
     const origEls = Array.from(origBody.querySelectorAll('*'));
@@ -231,6 +358,12 @@ export function prepareLiveDocument(
       if (style && isHiddenByComputedStyle(origEl, style)) {
         hiddenEls.push(cloneEl);
         continue;
+      }
+
+      // 2.1 正文视频：真实元数据留在扩展侧，克隆里换成占位直链过 Defuddle。
+      if (tag === 'video') {
+        const candidate = prepareInlineVideo(origEl as HTMLVideoElement, cloneEl, pageUrl, videos.length);
+        if (candidate) videos.push(candidate);
       }
 
       // 3. 收集可提升的大尺寸 CSS 背景图候选：Defuddle 只认 <img>，背景图容器会被整块丢掉。
@@ -339,7 +472,7 @@ export function prepareLiveDocument(
     // 某些环境不允许覆盖只读属性，静默跳过即可
   }
 
-  return { doc: cloneDoc, bgImages, heroImage };
+  return { doc: cloneDoc, bgImages, heroImage, videos };
 }
 
 interface BgImageInsertion {
@@ -486,7 +619,7 @@ function xStaticSnapshotSlices(
     const html = captureXArticleSlice(liveDoc, pageUrl);
     return { slices: html ? [html] : [], kind: 'article' };
   }
-  const articles = Array.from(liveDoc.querySelectorAll('article[data-testid="tweet"]'));
+  const articles = Array.from(xTweetRoot(liveDoc).querySelectorAll('article[data-testid="tweet"]'));
   if (articles.length === 0) return { slices: [], kind: 'post' };
   const { entries, mainIndex } = orderXThread(articles, xStatusIdFromUrl(pageUrl), X_MAX_THREAD);
   const ordered = isXDetailUrl(pageUrl) ? entries : [articles[Math.max(mainIndex, 0)]];
@@ -633,6 +766,7 @@ export async function extractArticleFromLiveDocumentAsync(
         liveDoc.title || '',
         replacements,
         prepared.heroImage,
+        prepared.videos,
       );
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -663,7 +797,7 @@ export async function extractArticleFromLiveDocumentAsync(
     articlePage ||
     !detailPage ||
     options.expandThread === false ||
-    !liveDoc.querySelector('article[data-testid="tweet"]')
+    !xTweetRoot(liveDoc).querySelector('article[data-testid="tweet"]')
   ) {
     return staticResult();
   }
@@ -840,12 +974,28 @@ function comparableImageUrl(raw: string | null | undefined, baseUrl: string): st
  * 删除正文 HTML 中与指定图片 URL 完全相同的 `<img>`（封面同款图不再重复进正文）。
  * 删空的 `<p>` / `<figure>` 一并清理，避免阅读器里留下空行。
  */
-export function stripHtmlImagesByUrl(html: string, url: string, baseUrl: string): string {
+export interface CoverDedupeOptions {
+  /** 保留正文里的第一处同款图（阅读器不渲染 item.cover，首图必须留给读者）。 */
+  keepFirst?: boolean;
+}
+
+export function stripHtmlImagesByUrl(
+  html: string,
+  url: string,
+  baseUrl: string,
+  options: CoverDedupeOptions = {},
+): string {
   const target = comparableImageUrl(url, baseUrl);
   if (!target) return html;
-  let out = html.replace(/<img\b[^>]*>/gi, (tag) =>
-    htmlImgTagMatches(tag, target, baseUrl) ? '' : tag,
-  );
+  let kept = false;
+  let out = html.replace(/<img\b[^>]*>/gi, (tag) => {
+    if (!htmlImgTagMatches(tag, target, baseUrl)) return tag;
+    if (options.keepFirst && !kept) {
+      kept = true;
+      return tag;
+    }
+    return '';
+  });
   if (out === html) return html;
   for (let i = 0; i < 3; i += 1) {
     const next = out
@@ -868,11 +1018,17 @@ function htmlImgTagMatches(tag: string, target: string, baseUrl: string): boolea
  * 删除正文 Markdown 中目标地址与指定图片 URL 完全相同的图片引用。
  * 围栏代码块与行内代码原样保留；删除后整行变空的直接丢掉。
  */
-export function stripMarkdownImagesByUrl(markdown: string, url: string, baseUrl: string): string {
+export function stripMarkdownImagesByUrl(
+  markdown: string,
+  url: string,
+  baseUrl: string,
+  options: CoverDedupeOptions = {},
+): string {
   const target = comparableImageUrl(url, baseUrl);
   if (!target) return markdown;
   const lines = markdown.split('\n');
   let fence: { ch: string; len: number } | null = null;
+  const keptFirst = { keepFirst: options.keepFirst === true, kept: false };
   const out: string[] = [];
   for (const rawLine of lines) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
@@ -888,7 +1044,7 @@ export function stripMarkdownImagesByUrl(markdown: string, url: string, baseUrl:
       out.push(rawLine);
       continue;
     }
-    const stripped = stripImageSyntaxInLine(line, target, baseUrl);
+    const stripped = stripImageSyntaxInLine(line, target, baseUrl, keptFirst);
     // 只丢弃「本来有内容、删掉图片后空了」的行；原有空行（段落分隔）必须保留。
     if (stripped !== line && stripped.trim() === '') continue;
     out.push(rawLine.endsWith('\r') ? `${stripped}\r` : stripped);
@@ -896,7 +1052,12 @@ export function stripMarkdownImagesByUrl(markdown: string, url: string, baseUrl:
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function stripImageSyntaxInLine(line: string, target: string, baseUrl: string): string {
+function stripImageSyntaxInLine(
+  line: string,
+  target: string,
+  baseUrl: string,
+  keptFirst: { keepFirst: boolean; kept: boolean } = { keepFirst: false, kept: false },
+): string {
   let out = '';
   let i = 0;
   while (i < line.length) {
@@ -924,6 +1085,10 @@ function stripImageSyntaxInLine(line: string, target: string, baseUrl: string): 
       if (parsed) {
         const dest = line.slice(parsed.destStart, parsed.destEnd);
         if (comparableImageUrl(dest, baseUrl) === target) {
+          if (keptFirst.keepFirst && !keptFirst.kept) {
+            keptFirst.kept = true;
+            out += line.slice(i, parsed.end);
+          }
           i = parsed.end;
           continue;
         }
@@ -1095,6 +1260,7 @@ export function extractArticleFromLiveDocument(
       pageTitle,
       undefined,
       prepared.heroImage,
+      prepared.videos,
     );
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -1110,8 +1276,9 @@ function extractFromPreparedDocument(
   pageTitle: string,
   replacements?: ReadonlyMap<string, string>,
   heroImage?: BgImagePromotion | null,
+  videos?: readonly InlineVideoCandidate[],
 ): ArticleExtraction {
-  const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements, heroImage);
+  const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements, heroImage, videos);
   if (result.ok) attachSnapshot(result.article, liveDoc, pageUrl);
   return result;
 }
@@ -1218,8 +1385,45 @@ export function attachSnapshotDocument(
   return article;
 }
 
-/** 落地页救援的词数门槛：首次提取内容够多时不让 partial selectors 全部放行。 */
-const LANDING_RELAX_MAX_WORDS = 200;
+/** 正则元字符转义：占位直链里有点号，必须逐字匹配。 */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 把正文里的视频占位标签还原成统一契约：
+ * `<video data-ff-id="v1" poster="https://…"></video>`（无 http 封面时省略 poster）。
+ * 只有真正留在 Defuddle 结果里的占位才算正文视频，侧栏/推荐里的候选自然被丢弃。
+ */
+export function restoreInlineVideoPlaceholders(
+  html: string,
+  markdown: string,
+  candidates: readonly InlineVideoCandidate[],
+): { html: string; markdown: string; videos: ExtractedVideo[] } {
+  if (candidates.length === 0) return { html, markdown, videos: [] };
+  const videos: ExtractedVideo[] = [];
+  let outHtml = html;
+  let outMarkdown = markdown;
+  for (const candidate of candidates) {
+    const escaped = escapeRegExp(candidate.placeholder);
+    const pattern = new RegExp(
+      `<video\\b[^>]*\\bsrc="${escaped}"[^>]*>(?:[\\s\\S]*?</video>)?`,
+      'gi',
+    );
+    const inHtml = pattern.test(outHtml);
+    pattern.lastIndex = 0;
+    const inMarkdown = pattern.test(outMarkdown);
+    pattern.lastIndex = 0;
+    if (!inHtml && !inMarkdown) continue;
+    const id = `v${videos.length + 1}`;
+    const video: ExtractedVideo = { id, ...candidate.video };
+    videos.push(video);
+    const tag = videoTag({ id, poster: video.poster });
+    outHtml = outHtml.replace(pattern, tag);
+    outMarkdown = outMarkdown.replace(pattern, tag);
+  }
+  return { html: outHtml, markdown: outMarkdown, videos };
+}
 
 /**
  * 语义正文容器：命中任意一个说明页面有真正的文章结构，
@@ -1227,6 +1431,9 @@ const LANDING_RELAX_MAX_WORDS = 200;
  */
 const SEMANTIC_CONTENT_CONTAINER_SELECTOR =
   'article, main, [role="article"], [role="main"], .post-content, .entry-content, .markdown-body, #content, .article-body';
+
+/** 落地页救援的词数门槛：首次提取内容够多时不让 partial selectors 全部放行。 */
+const LANDING_RELAX_MAX_WORDS = 200;
 
 /**
  * 是否是「落地页形态」且首次提取结果偏少：多个 section 拼装、没有语义正文容器、
@@ -1263,17 +1470,73 @@ function hasLargeContentImage(html: string, markdown: string): boolean {
   return false;
 }
 
+/**
+ * Defuddle 会无条件把正文里与 og:image 同款的**第一张**图当封面删掉，但阅读器头部
+ * 并不渲染 `item.cover`，读者能看到的只有正文：删掉就真的缺了第一张图。
+ * 这里在 Defuddle 之前把这张图换成 `.invalid` 占位（保留 srcset 之外的真实尺寸），
+ * 解析完成后再换回原地址，既保住正文首图，也不影响封面元数据。
+ */
+interface CoverImageGuard {
+  placeholder: string;
+  url: string;
+}
+
+const COVER_IMAGE_PLACEHOLDER = 'https://fullfold.invalid/cover-image/1';
+
+function protectCoverImageForDefuddle(doc: Document, pageUrl: string): CoverImageGuard | null {
+  const meta =
+    doc.querySelector('meta[property="og:image"], meta[property="og:image:url"], meta[name="twitter:image"]')
+      ?.getAttribute('content') ?? '';
+  const cover = comparableImageUrl(meta, pageUrl);
+  if (!cover) return null;
+  const findIn = (root: ParentNode): Element | null => {
+    for (const img of Array.from(root.querySelectorAll('img'))) {
+      const raw = img.getAttribute('src');
+      if (!raw || comparableImageUrl(raw, pageUrl) !== cover) continue;
+      // Defuddle 对带 figcaption 的 figure 本来就不删，无需替换。
+      const figure = img.closest('figure');
+      if (figure && figure.querySelector('figcaption')) return null;
+      return img;
+    }
+    return null;
+  };
+  // 正文容器优先：页头 logo 与 og:image 同址时，不应把保护名额浪费在装饰图上。
+  const target =
+    (doc.querySelector('main') ? findIn(doc.querySelector('main') as Element) : null) ??
+    (doc.querySelector('article') ? findIn(doc.querySelector('article') as Element) : null) ??
+    findIn(doc);
+  if (!target) return null;
+  target.setAttribute('src', COVER_IMAGE_PLACEHOLDER);
+  target.removeAttribute('srcset');
+  target.removeAttribute('sizes');
+  return { placeholder: COVER_IMAGE_PLACEHOLDER, url: cover };
+}
+
+function restoreCoverImageGuard(html: string, markdown: string, guard: CoverImageGuard | null): {
+  html: string;
+  markdown: string;
+} {
+  if (!guard) return { html, markdown };
+  return {
+    html: html.split(guard.placeholder).join(guard.url),
+    markdown: markdown.split(guard.placeholder).join(guard.url),
+  };
+}
+
 function runDefuddleOnDocument(
   doc: Document,
   pageUrl: string,
   pageTitle: string,
   replacements?: ReadonlyMap<string, string>,
   pageHeroImage?: BgImagePromotion | null,
+  videoCandidates: readonly InlineVideoCandidate[] = [],
 ): ArticleExtraction {
   // 在 Defuddle 之前解析文档基准 URL 并采集 <main> 内紧跟主 </article> 的文末相关推荐/延伸阅读块，
   // 避免 Defuddle 只保留 <article> 时遗漏 “You might also enjoy / 您可能也会喜欢” 等延伸阅读列表。
   const resolvedBaseUrl = resolveDocumentBaseUrl(doc, pageUrl);
   const trailingRelated = extractTrailingRelatedBlock(doc, pageUrl);
+  // 正文首图保护必须在 Defuddle 之前：它会把与 og:image 同款的第一张图当封面删掉。
+  const coverGuard = protectCoverImageForDefuddle(doc, pageUrl);
 
   const defuddleOptions = {
     url: pageUrl,
@@ -1303,6 +1566,10 @@ function runDefuddleOnDocument(
   let text = htmlToText(html);
   const rawMarkdown = (result.contentMarkdown ?? '').trim() || text;
   let markdown = normalizeMarkdownImageUrls(cleanupBrokenMarkdownBreaks(rawMarkdown), pageUrl);
+  // 换回正文首图原地址（Defuddle 不再把它当封面删掉，读者能看到第一张图）。
+  const restoredCover = restoreCoverImageGuard(html, markdown, coverGuard);
+  html = restoredCover.html;
+  markdown = restoredCover.markdown;
 
   // 内联 SVG 先以占位 URL 过 Defuddle（data URL 会被 removeSmallImages 剔除），
   // 解析完成后换回 PNG data URL，正文与 HTML 都能拿到真实图片。
@@ -1315,21 +1582,26 @@ function runDefuddleOnDocument(
   }
   let wordCount = typeof result.wordCount === 'number' ? result.wordCount : 0;
 
-  // 封面已在阅读器头部展示，正文里再引用同一张图没有意义：
-  // 页面变体常把同一张占位/纹理图在正文重复多次（kimi.com/code 用户变体就是
-  // 3 处与 og:image 同 URL 的透明占位图），Defuddle 自带的封面去重只删第一处。
-  // 这里按 URL 精确相等（absolutize + upgradeImageUrl，与正文图片归一化同一口径）
-  // 把剩余同款引用一并删掉，再让后面的「正文无图才补 hero」基于过滤结果判断。
-  // 封面为空时不删任何图，与封面不同的正常配图原样保留。
+  // 正文视频占位还原：Defuddle 保留 `<video src=占位>`，这里换回契约标签并收集载荷条目。
+  // 只有真正留在正文里的占位才计入（侧栏/推荐视频的候选自然被淘汰）。
+  const restored = restoreInlineVideoPlaceholders(html, markdown, videoCandidates);
+  html = restored.html;
+  markdown = restored.markdown;
+  const videos = restored.videos;
+
+  // 阅读器头部**不渲染** `item.cover`，读者能看到的只有正文里的图：
+  // 因此不能仅仅因为 `img.src === og:image` 就把正文首图删掉（文章会缺第一张图）。
+  // 这里只清理同一张封面在正文里的**重复**引用（页面变体常把占位/纹理图重复多次），
+  // 首图永远保留；封面为空时不删任何图，与封面不同的正常配图原样保留。
   const coverImageUrl = absolutize(result.image, pageUrl);
   if (coverImageUrl) {
     const normalizedCover = upgradeImageUrl(coverImageUrl);
-    const filteredHtml = stripHtmlImagesByUrl(html, normalizedCover, pageUrl);
+    const filteredHtml = stripHtmlImagesByUrl(html, normalizedCover, pageUrl, { keepFirst: true });
     if (filteredHtml !== html) {
       html = filteredHtml;
       text = htmlToText(html);
     }
-    markdown = stripMarkdownImagesByUrl(markdown, normalizedCover, pageUrl);
+    markdown = stripMarkdownImagesByUrl(markdown, normalizedCover, pageUrl, { keepFirst: true });
   }
 
   if (
@@ -1359,7 +1631,11 @@ function runDefuddleOnDocument(
     inlineImages.push(heroImage.url);
   }
   const cover =
-    absolutize(result.image, pageUrl) ?? heroImage?.url ?? inlineImages[0] ?? null;
+    absolutize(result.image, pageUrl) ??
+    heroImage?.url ??
+    inlineImages[0] ??
+    videos.find((video) => video.poster)?.poster ??
+    null;
 
   return {
     ok: true,
@@ -1371,6 +1647,7 @@ function runDefuddleOnDocument(
       html,
       text,
       inlineImages,
+      videos,
       wordCount,
     },
   };

@@ -18,13 +18,13 @@ describe('哔哩哔哩档位 A', () => {
     document.body.innerHTML = '';
   });
 
-  it('视频 / 番剧页不再被 B 站适配器接管，回退通用提取', () => {
-    expect(biliPageKind(VIDEO_URL)).toBeNull();
+  it('视频页被精准接管，番剧页仍回退通用提取', () => {
+    expect(biliPageKind(VIDEO_URL)).toBe('video');
     expect(biliPageKind(BANGUMI_URL)).toBeNull();
-    expect(bilibiliSiteAdapter.matchUrl(VIDEO_URL)).toBe(false);
+    expect(bilibiliSiteAdapter.matchUrl(VIDEO_URL)).toBe(true);
     expect(bilibiliSiteAdapter.matchUrl(BANGUMI_URL)).toBe(false);
-    expect(bilibiliSiteAdapter.probe(document, VIDEO_URL)).toBeNull();
-    expect(findAdapter(VIDEO_URL)).toBeNull();
+    expect(bilibiliSiteAdapter.probe(document, VIDEO_URL)?.pageKind).toBe('video');
+    expect(findAdapter(VIDEO_URL)?.id).toBe('bilibili');
     expect(findAdapter(BANGUMI_URL)).toBeNull();
   });
 
@@ -208,6 +208,86 @@ describe('B 站专栏 / 动态真页保真回归', () => {
     try {
       const state = readMainWorldState('bilibili');
       expect(state?.opusPubTs).toBe('1794706813');
+    } finally {
+      delete win.__INITIAL_STATE__;
+    }
+  });
+});
+
+describe('B 站视频页（/video/BV*）', () => {
+  const VIDEO_STATE = {
+    videoData: {
+      bvid: 'BV1xx411c7mD',
+      title: '真正的视频标题',
+      pic: 'https://i0.hdslb.com/bfs/archive/cover.jpg@1280w_720h.webp',
+      desc: '视频简介第一段。',
+      pubdate: 1794706813,
+      duration: 754,
+      dimension: { width: 1920, height: 1080, rotate: 0 },
+      owner: { mid: 1, name: '示例UP主' },
+    },
+  };
+
+  it('主世界 videoData：标题、UP 主、简介、高清封面与尺寸齐全，正文原位输出 <video>', () => {
+    document.body.innerHTML = '<div id="app"></div>';
+    const result = renderBiliArticle(document, VIDEO_URL, 'video', { video: VIDEO_STATE.videoData });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const article = result.article;
+    expect(article.title).toBe('真正的视频标题');
+    expect(article.author).toBe('示例UP主');
+    expect(article.published_at).toBe('2026-11-15');
+    expect(article.cover).toBe('https://i0.hdslb.com/bfs/archive/cover.jpg');
+    expect(article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://i0.hdslb.com/bfs/archive/cover.jpg"></video>',
+    );
+    expect(article.markdown).toContain('视频简介第一段。');
+    expect(article.videos).toEqual([
+      expect.objectContaining({
+        id: 'v1',
+        pageUrl: 'https://www.bilibili.com/video/BV1xx411c7mD',
+        platform: 'bilibili',
+        poster: 'https://i0.hdslb.com/bfs/archive/cover.jpg',
+        durationMs: 754000,
+        width: 1920,
+        height: 1080,
+      }),
+    ]);
+    // 快照里的播放器换成封面卡，绝不留黑块或播放器壳。
+    expect(article.snapshotHtml ?? '').not.toContain('<video');
+  });
+
+  it('主世界缺失时退回活 DOM 与 og:image，不落入通用 Defuddle', () => {
+    document.head.innerHTML =
+      '<meta property="og:image" content="https://i0.hdslb.com/bfs/archive/fallback.jpg"><title>视频页</title>';
+    document.body.innerHTML = `
+      <h1 class="video-title">DOM 标题</h1>
+      <div class="up-info--name">DOM UP 主</div>
+      <div class="desc-info-text">DOM 简介</div>`;
+    const result = renderBiliArticle(document, VIDEO_URL, 'video', null);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.title).toBe('DOM 标题');
+    expect(result.article.author).toBe('DOM UP 主');
+    expect(result.article.markdown).toContain('DOM 简介');
+    expect(result.article.markdown).toContain('fallback.jpg');
+  });
+
+  it('readMainWorldState 只回传 videoData 的纯字段', () => {
+    const win = window as unknown as Record<string, unknown>;
+    win.__INITIAL_STATE__ = { videoData: { ...VIDEO_STATE.videoData, pages: [{ cid: 1 }] }, huge: { a: 1 } };
+    try {
+      const state = readMainWorldState('bilibili');
+      const video = state?.video as Record<string, unknown>;
+      expect(video).toMatchObject({
+        bvid: 'BV1xx411c7mD',
+        title: '真正的视频标题',
+        author: '示例UP主',
+        duration: 754,
+        width: 1920,
+        height: 1080,
+      });
+      expect(video).not.toHaveProperty('pages');
     } finally {
       delete win.__INITIAL_STATE__;
     }

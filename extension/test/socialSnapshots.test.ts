@@ -128,10 +128,10 @@ describe('X 单帖离线快照', () => {
       <main>${tweetMarkup({
         id: '100',
         text: '一条带视频的推文',
-        extra: `<div data-testid="videoPlayer"><div data-testid="videoComponent">
+        extra: `<div style="padding-bottom: 56.25%"><div data-testid="videoPlayer"><div data-testid="videoComponent">
             <video poster="https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/poster.jpg"></video>
             <img src="https://pbs.twimg.com/amplify_video_thumb/9/img/cover.jpg" alt="视频封面">
-          </div></div>`,
+          </div></div></div>`,
       })}</main>`);
     const page = await extractArticleFromLiveDocumentAsync(doc, fakeXWindow(X_URL), {
       expandThread: false,
@@ -147,10 +147,18 @@ describe('X 单帖离线快照', () => {
     expect(html).toContain('https://pbs.twimg.com/amplify_video_thumb/9/img/cover.jpg');
     expect(html).not.toContain('<video');
     expect(html).not.toContain('data-testid="videoPlayer"');
+    // 播放器壳的 padding-bottom 撑高必须清掉，离线快照不留一条空白。
+    expect(html).not.toContain('padding-bottom: 56.25%');
     expect(page.article.inlineImages).toContain(
       'https://pbs.twimg.com/amplify_video_thumb/9/img/cover.jpg',
     );
-    expect(page.article.markdown).not.toContain('_video_thumb');
+    // 新契约：视频原位输出 `<video data-ff-id>`，封面走 poster；不再伪装成普通配图。
+    expect(page.article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://pbs.twimg.com/ext_tw_video_thumb/9/pu/img/poster.jpg"></video>',
+    );
+    expect(page.article.markdown).not.toMatch(/!\[[^\]]*\]\([^)]*_video_thumb/);
+    expect(page.article.videos).toHaveLength(1);
+    expect(page.article.videos?.[0]?.pageUrl).toBe(X_URL);
     expectImagesListed(html, page.article.inlineImages);
   });
 
@@ -436,7 +444,7 @@ function xhsPage(state: XhsState): Document {
 </head><body>
 <div id="app"><div class="side-bar">侧边导航</div>
   <div id="noteContainer"><div class="note-container">
-    <div class="media-container"><div class="swiper"><div class="swiper-wrapper">
+    <div class="media-container" style="padding-bottom: 75%"><div class="swiper"><div class="swiper-wrapper">
       <div class="swiper-slide" data-swiper-slide-index="0"><img src="${state.images[0]}"></div>
       <div class="swiper-slide swiper-slide-duplicate"><img src="${state.images[0]}"></div>
       ${state.images[1] ? `<div class="swiper-slide" data-swiper-slide-index="1"><img src="${state.images[1]}"></div>` : ''}
@@ -508,7 +516,7 @@ describe('小红书离线快照', () => {
     expect(parsed.querySelectorAll('.fullfold-xhs-gallery img')).toHaveLength(3);
   });
 
-  it('视频笔记的视频位置直接留空：不留播放器、封面占位与提示，文案照常保留', async () => {
+  it('视频笔记：播放器换高清封面卡，原位输出 <video> 标签，正文照常保留', async () => {
     const doc = xhsPage({
       title: '视频笔记标题',
       desc: '视频笔记正文',
@@ -528,17 +536,21 @@ describe('小红书离线快照', () => {
     const html = result.article.snapshotHtml ?? '';
     expect(html).not.toContain('<video');
     expect(html).not.toContain('player-container');
-    expect(html).not.toContain('data-fullfold-video="1"');
-    expect(html).not.toContain('视频笔记为在线播放');
+    expect(html).toContain('data-fullfold-video="1"');
+    expect(html).toContain('fullfold-video-poster');
+    // 视频位置 1:1 还原成高清封面卡：不留播放器、不留壳层撑高空白。
+    expect(html).not.toContain('padding-bottom: 75%');
     expect(html).toContain('sns-webpic-qc.xhscdn.com/cover.jpg');
     expect(html).toContain('视频笔记标题');
     expect(html).toContain('视频笔记正文');
-    // 视频笔记的图片与正文都应保留。
-    expect(result.article.inlineImages.some((url) => url.includes('cover.jpg'))).toBe(true);
+    // 正文原位标签：封面走 poster，不再冒充普通轮播图。
+    expect(result.article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://sns-webpic-qc.xhscdn.com/cover.jpg"></video>',
+    );
+    expect(result.article.markdown).not.toContain('![](https://sns-webpic-qc.xhscdn.com/cover.jpg)');
     expect(result.article.cover).toContain('cover.jpg');
-    expect(result.article.markdown).toContain('cover.jpg');
-    expect(result.article.markdown).not.toContain('视频笔记为在线播放');
-    expect(result.article.markdown).toContain('视频笔记正文');
+    expect(result.article.inlineImages).toContain('https://sns-webpic-qc.xhscdn.com/cover.jpg');
+    expect(result.article.videos?.[0]?.poster).toContain('cover.jpg');
     expectImagesListed(html, result.article.inlineImages);
   });
 
@@ -558,6 +570,7 @@ describe('小红书离线快照', () => {
       tags: ['露营'],
       images: ['https://sns-webpic-qc.xhscdn.com/one.jpg'],
       isVideo: false,
+      video: null,
     });
     expect(snapshot).not.toBeNull();
     const parsed = new DOMParser().parseFromString(snapshot!.html, 'text/html');
@@ -578,6 +591,7 @@ describe('小红书离线快照', () => {
       tags: ['露营'],
       images: ['https://sns-webpic-qc.xhscdn.com/a.jpg'],
       isVideo: false,
+      video: null,
     });
     expect(snapshot).not.toBeNull();
     expect(snapshot!.html).toContain('兜底标题');

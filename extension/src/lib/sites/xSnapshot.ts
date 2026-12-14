@@ -18,10 +18,9 @@ import {
   absolutizeSnapshotImages,
   buildSnapshotShell,
   escapeSnapshotHtml,
-  posterFromMedia,
   removeSnapshotNodes,
+  replaceSnapshotVideoPlayers,
   safeSnapshotUrl,
-  videoPosterFigure,
 } from './socialSnapshot';
 
 /** 滚动过程中捕获的一条推文 DOM 切片。 */
@@ -79,9 +78,6 @@ const X_SLICE_SELECTORS = [
   '[data-testid="audioSpace"]',
 ];
 
-/** 播放器容器：X 用 videoPlayer 包 videoComponent，取最外层替换一次即可。 */
-const X_VIDEO_SELECTORS = '[data-testid="videoPlayer"], [data-testid="videoComponent"]';
-
 /**
  * X 的头像（`profile_images`）与表情图是页面装饰，不是正文配图：
  * 一律从快照切片里剔除，避免进入 `inlineImages` 与下载清单。
@@ -92,10 +88,6 @@ function dropNonContentImages(root: ParentNode): void {
     const src = `${img.getAttribute('src') ?? ''} ${img.getAttribute('data-src') ?? ''}`;
     if (/\/profile_images\//i.test(src) || /\/emoji\//i.test(src)) img.remove();
   }
-}
-
-function topmost(elements: Element[]): Element[] {
-  return elements.filter((el) => !elements.some((other) => other !== el && other.contains(el)));
 }
 
 /**
@@ -119,15 +111,7 @@ function upgradeXBackgrounds(root: ParentNode, base: string): void {
 const X_VIDEO_CAPTION = '原网页视频（可在纯净阅读中下载播放）';
 
 function replaceVideoPlayers(root: ParentNode, base: string): void {
-  for (const player of topmost(Array.from(root.querySelectorAll(X_VIDEO_SELECTORS)))) {
-    const poster = posterFromMedia(player, base, upgradeXImageUrl);
-    player.outerHTML = videoPosterFigure(poster, { caption: X_VIDEO_CAPTION });
-  }
-  // GIF / 文章内嵌视频不走 videoPlayer 容器：同样换成封面占位，别留空。
-  for (const video of topmost(Array.from(root.querySelectorAll('video')))) {
-    const poster = posterFromMedia(video, base, upgradeXImageUrl);
-    video.outerHTML = videoPosterFigure(poster, { caption: X_VIDEO_CAPTION });
-  }
+  replaceSnapshotVideoPlayers(root, base, upgradeXImageUrl, { caption: X_VIDEO_CAPTION });
 }
 
 /** 去掉互动条后剩下的空壳分组（没有文字也没有图）一并清掉。 */

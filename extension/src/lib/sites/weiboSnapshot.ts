@@ -13,6 +13,7 @@ import {
   buildSnapshotShell,
   escapeSnapshotHtml,
   removeSnapshotNodes,
+  replaceSnapshotVideoPlayers,
 } from './socialSnapshot';
 
 const WEIBO_SNAPSHOT_NOISE = [
@@ -28,14 +29,17 @@ const WEIBO_SNAPSHOT_NOISE = [
   '.m-ad',
   '.follow-btn',
   '[class*="followBtn"]',
-  // 视频容器不留封面与播放器壳。
-  'video',
+  'noscript',
+];
+
+/** 视频播放器容器：统一换成高清封面卡，不删成空白。 */
+const WEIBO_VIDEO_CAPTION = '原微博视频（可在纯净阅读中下载播放）';
+const WEIBO_PLAYER_SELECTORS = [
   '[class*="m-video"]',
   '[class*="videoPlayer"]',
   '[class*="video-container"]',
   '[class*="wbpro-video"]',
   '[class*="player-container"]',
-  'noscript',
 ];
 
 const WEIBO_SNAPSHOT_EXTRA_CSS = `
@@ -75,6 +79,14 @@ export function buildWeiboSnapshotDocument(
   if (post.scope) {
     const clone = post.scope.cloneNode(true) as Element;
     removeSnapshotNodes(clone, WEIBO_SNAPSHOT_NOISE);
+    // 视频播放器换高清封面卡（封面取容器内大图或 <video poster>），并清掉撑高留白。
+    replaceSnapshotVideoPlayers(clone, base, upgradeWeiboImageUrl, {
+      caption: WEIBO_VIDEO_CAPTION,
+      href: pageUrl,
+      extraSelectors: WEIBO_PLAYER_SELECTORS,
+      // 一条微博最多一个视频：播放器 + 裸 <video> 只留一张封面卡。
+      limit: 1,
+    });
     // 图集逐张换成 orj 原图；页面自带的懒加载壳属性一并去掉。
     for (const img of Array.from(clone.querySelectorAll('img'))) {
       const url = weiboImageUrl(img, base);
