@@ -340,6 +340,18 @@ pub(crate) fn preview_underlay(path: &std::path::Path, thumb: Option<PathBuf>) -
     thumb.filter(|thumb| thumb != path)
 }
 
+/// 透明敏感格式（PNG/WebP/动图等）不常驻缩略图底垫，避免原图就绪后透出模糊底；
+/// 仅 JPEG/BMP 这类确认不透明的格式保留解码前底垫（P2-1）。
+pub(crate) fn underlay_visible(path: &std::path::Path, underlay: Option<PathBuf>) -> Option<PathBuf> {
+    let underlay = underlay?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "jpg" | "jpeg" | "bmp" | "jfif").then_some(underlay)
+}
+
 /// 预览缺图时的「定位文件」目标：图库条目或 Quiet 绝对路径。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PreviewReveal {
@@ -387,12 +399,10 @@ pub(crate) struct PreviewState {
     pub index: usize,
     /// 当前预览条目的稳定 ID；列表刷新后按 ID 找回新下标。
     pub item_id: Option<ItemId>,
-    pub zoom: f32,
-    pub pan: Point<Pixels>,
-    pub drag: Option<Point<Pixels>>,
-    pub dragged: bool,
-    /// Ctrl/Cmd+0 的「实际大小」状态；false = 适应窗口。
-    pub actual: bool,
+    /// 统一图片查看器状态（缩放/平移/拖拽/手势与实测视口）。
+    pub viewer: crate::ui::image_viewer::ImageViewerState,
+    /// 底部胶片条滚轮/触控板累积节流状态。
+    pub filmstrip: crate::ui::detail_view::FilmstripScrollState,
     pub anim: Tween,
     pub closing: bool,
 }
@@ -405,6 +415,8 @@ pub(crate) enum ImagePreviewAnchor {
         item_id: ItemId,
         mode: ui::reader_pane::ReaderViewMode,
     },
+    /// 旧版文章阅读叠层（`self.reader`）正文图片。
+    ReaderOverlay { item_id: ItemId },
 }
 
 /// 单图灯箱状态（点图打开；缩放/拖动/Esc 关闭；不做上一张/下一张）。
@@ -415,12 +427,8 @@ pub(crate) struct ImagePreview {
     pub path: PathBuf,
     /// 打开时读出的原始像素宽高；SVG 等解不出尺寸时按适配框等比展示。
     pub img_size: Option<(f32, f32)>,
-    pub zoom: f32,
-    pub pan: Point<Pixels>,
-    pub drag: Option<Point<Pixels>>,
-    pub dragged: bool,
-    /// Ctrl/Cmd+0 的「实际大小」状态；false = 适应窗口。
-    pub actual: bool,
+    /// 统一图片查看器状态（缩放/平移/拖拽/手势与实测视口）。
+    pub viewer: crate::ui::image_viewer::ImageViewerState,
     pub anim: Tween,
     pub closing: bool,
 }

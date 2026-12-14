@@ -10,6 +10,7 @@ mod messages_obsidian;
 mod messages_quiet;
 mod notices_and_capture;
 mod preview;
+mod preview_keyboard;
 mod preview_navigation;
 mod preview_zoom;
 mod reader_navigation;

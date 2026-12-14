@@ -37,7 +37,9 @@ pub(crate) fn clickable_image(
     dest: &str,
 ) -> Option<ImageClickFn> {
     let handler = handler.as_ref()?;
-    if dest.contains("://") || dest.starts_with("//") {
+    let remote = dest.contains("://") || dest.starts_with("//");
+    let demo_asset = is_demo_asset_dest(dest);
+    if remote && !demo_asset {
         return None;
     }
     let ext = std::path::Path::new(dest)
@@ -49,6 +51,31 @@ pub(crate) fn clickable_image(
     }
     match resolver.resolve(dest) {
         ResolvedImage::Local(_) => Some(handler.clone()),
+        ResolvedImage::Raw(_) => demo_asset.then(|| handler.clone()),
+    }
+}
+
+/// 演示版（wasm32）同源 `demo-assets/` 插图 URL 放行判定；桌面端永远为 false。
+pub(crate) fn is_demo_asset_dest(dest: &str) -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        crate::web_demo::is_demo_asset_url(dest)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = dest;
+        false
+    }
+}
+
+/// 点击图片目标解析为可加载路径：本地静态文件，或 wasm 演示版同源 URL。
+pub(crate) fn clickable_image_path(
+    resolver: &ReaderImageResolver,
+    dest: &str,
+) -> Option<PathBuf> {
+    match resolver.resolve(dest) {
+        ResolvedImage::Local(path) => Some(path),
+        ResolvedImage::Raw(raw) if is_demo_asset_dest(&raw) => Some(PathBuf::from(raw)),
         ResolvedImage::Raw(_) => None,
     }
 }

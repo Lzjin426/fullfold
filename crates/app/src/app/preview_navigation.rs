@@ -19,7 +19,7 @@ impl AppView {
         self.open_preview(idx);
         if let Some(ov) = &mut self.modal.overlay {
             ov.mode = PreviewMode::Detail;
-            ov.actual = false;
+            ov.viewer.reset_all();
         }
         self.collection.space_hold_opened_at = None;
         self.select_index(idx, false, cx);
@@ -214,11 +214,7 @@ impl AppView {
 
     /// Ctrl/Cmd+0：在适应窗口与实际大小之间切换。
     pub(crate) fn toggle_preview_actual(&mut self) {
-        if let Some(ov) = &mut self.modal.overlay {
-            ov.actual = !ov.actual;
-            ov.zoom = 1.0;
-            ov.pan = point(px(0.), px(0.));
-        }
+        self.overlay_toggle_actual();
     }
 
     /// Quiet 图片预览资源：静态格式直接用原图，动图与 GPUI 不一定能解码的格式用静态缩略图。
@@ -428,11 +424,8 @@ impl AppView {
             source: PreviewSource::Quiet,
             index: ix,
             item_id: None,
-            zoom: 1.0,
-            pan: point(px(0.), px(0.)),
-            drag: None,
-            dragged: false,
-            actual: false,
+            viewer: crate::ui::image_viewer::ImageViewerState::new(),
+            filmstrip: Default::default(),
             anim: Tween::new(0.0),
             closing: false,
         };
@@ -455,9 +448,7 @@ impl AppView {
             let step = if delta >= 0 { 1isize } else { -1isize };
             let next = if let Some(ov) = &mut self.modal.overlay {
                 ov.index = ((ov.index as isize + step).rem_euclid(n as isize)) as usize;
-                ov.zoom = 1.0;
-                ov.actual = false;
-                ov.pan = point(px(0.), px(0.));
+                ov.viewer.reset_for_step();
                 ov.index
             } else {
                 return;
@@ -485,9 +476,7 @@ impl AppView {
                 }
             }
             ov.index = candidate;
-            ov.zoom = 1.0;
-            ov.actual = false;
-            ov.pan = point(px(0.), px(0.));
+            ov.viewer.reset_for_step();
             candidate
         } else {
             return;
@@ -505,8 +494,7 @@ impl AppView {
         if let Some(it) = self.collection.items.get(new_idx).cloned() {
             let id = it.id.clone();
             if let Some(ov) = &mut self.modal.overlay {
-                ov.zoom = 1.0;
-                ov.pan = point(px(0.), px(0.));
+                ov.viewer.reset_for_step();
             }
             // 真动图（按扩展名恒动图）不取原图；WebP/AVIF 取原图后按文件头定夺。
             if !crate::media_sniff::ext_is_always_animated(&it.ext) {
@@ -585,6 +573,7 @@ impl AppView {
                 self.release_preview_image(idx);
             }
         } else if let Some(ov) = &mut self.modal.overlay {
+            ov.viewer.cancel_interaction();
             ov.closing = true;
             let now = Instant::now();
             ov.anim.retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);

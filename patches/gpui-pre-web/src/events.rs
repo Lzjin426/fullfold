@@ -1,11 +1,11 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui::{
     Capslock, ClipboardEntry, ClipboardItem, ClipboardString, DispatchEventResult, GestureTuning,
     Image, ImageFormat, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection,
-    Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchEvent, TouchId,
-    TouchPhase, point, px,
+    PinchEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchEvent,
+    TouchId, TouchPhase, point, px,
 };
 use wasm_bindgen::prelude::*;
 
@@ -168,6 +168,7 @@ impl WebWindowInner {
             self.register_blur(),
             self.register_pointer_enter(),
         ];
+        handles.extend(self.register_safari_gesture_pinch());
         handles.extend(self.register_selection_change());
         handles.extend(self.register_visibility_change());
         handles.extend(self.register_appearance_change());
@@ -645,6 +646,56 @@ impl WebWindowInner {
                 |callback| callback(false),
             );
         })
+    }
+
+    /// Safari 触控板捏合会发送非标准 `gesturestart/gesturechange/gestureend` 并缩放整页。
+    /// 非被动监听拦截默认行为，并用 `Reflect` 读取 `scale` 派发 `PlatformInput::Pinch`；
+    /// Chrome/Firefox 永不触发这些事件，注册本身无害，零新依赖。
+    fn register_safari_gesture_pinch(self: &Rc<Self>) -> Vec<EventListenerHandle> {
+        let last_scale = Rc::new(Cell::new(1.0_f64));
+        let mut handles = Vec::with_capacity(3);
+        for event_name in ["gesturestart", "gesturechange", "gestureend"] {
+            let this = Rc::clone(self);
+            let last_scale = Rc::clone(&last_scale);
+            handles.push(self.listen_non_passive(event_name, move |event: JsValue| {
+                let js_event: web_sys::Event = event.unchecked_into();
+                js_event.prevent_default();
+
+                let scale = js_sys::Reflect::get(&js_event, &"scale".into())
+                    .ok()
+                    .and_then(|value| value.as_f64())
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(1.0);
+                let previous = last_scale.replace(scale);
+                let delta = match event_name {
+                    "gesturestart" => 0.0,
+                    "gestureend" => 0.0,
+                    _ => {
+                        if previous > 0.0 {
+                            (scale / previous - 1.0) as f32
+                        } else {
+                            0.0
+                        }
+                    }
+                };
+                let phase = match event_name {
+                    "gesturestart" => TouchPhase::Started,
+                    "gestureend" => TouchPhase::Ended,
+                    _ => TouchPhase::Moved,
+                };
+                let (position, modifiers) = {
+                    let state = this.state.borrow();
+                    (state.mouse_position, state.modifiers)
+                };
+                this.dispatch_input(PlatformInput::Pinch(PinchEvent {
+                    position,
+                    delta,
+                    modifiers,
+                    phase,
+                }));
+            }));
+        }
+        handles
     }
 
     fn register_wheel(self: &Rc<Self>) -> EventListenerHandle {

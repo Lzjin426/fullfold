@@ -64,11 +64,8 @@ impl AppView {
             source: PreviewSource::Gallery,
             index: idx,
             item_id: None,
-            zoom: 1.0,
-            pan: point(px(0.), px(0.)),
-            drag: None,
-            dragged: false,
-            actual: false,
+            viewer: crate::ui::image_viewer::ImageViewerState::new(),
+            filmstrip: Default::default(),
             anim: Tween::new(0.0),
             closing: false,
         };
@@ -117,31 +114,58 @@ impl AppView {
         let Some(path) = crate::snapshot_webview::preview_path_for(&mount, src) else {
             return false;
         };
+        let img_size = preview_pixel_size(&path);
+        let anchor = ImagePreviewAnchor::Reader {
+            item_id: item.id.clone(),
+            mode: ui::reader_pane::ReaderViewMode::Snapshot,
+        };
+        self.open_image_preview_state(anchor, path, img_size, true);
+        true
+    }
+
+    fn open_image_preview_state(
+        &mut self,
+        anchor: ImagePreviewAnchor,
+        path: PathBuf,
+        img_size: Option<(f32, f32)>,
+        focus_pending: bool,
+    ) {
         let mut st = ImagePreview {
-            anchor: ImagePreviewAnchor::Reader {
-                item_id: item.id.clone(),
-                mode: ui::reader_pane::ReaderViewMode::Snapshot,
-            },
-            img_size: preview_pixel_size(&path),
+            anchor,
+            img_size,
             path,
-            zoom: 1.0,
-            pan: point(px(0.), px(0.)),
-            drag: None,
-            dragged: false,
-            actual: false,
+            viewer: crate::ui::image_viewer::ImageViewerState::new(),
             anim: Tween::new(0.0),
             closing: false,
         };
         st.anim
             .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
         self.modal.image_preview = Some(st);
-        // WebView 隐藏后键盘焦点必须回到 GPUI，否则 Esc 关不掉灯箱。
-        self.snapshot_preview_focus_pending = true;
+        if focus_pending {
+            // WebView 隐藏后键盘焦点必须回到 GPUI，否则 Esc 关不掉灯箱。
+            self.snapshot_preview_focus_pending = true;
+        }
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
         }
-        true
+    }
+
+    /// 从文章 `inline_images` / 阅读器探测尺寸表查已知像素尺寸，避免主线程同步读盘。
+    pub(crate) fn clean_image_dims_for_dest(&self, dest: &str) -> Option<(f32, f32)> {
+        let clip = self.clip_reader.as_ref()?;
+        let key = dest.trim();
+        if let Some(&(w, h)) = clip.image_dimensions.get(key) {
+            if w > 0 && h > 0 {
+                return Some((w as f32, h as f32));
+            }
+        }
+        let item = clip.item.as_ref()?;
+        item.inline_images
+            .iter()
+            .find(|image| image.path.trim() == key)
+            .filter(|image| image.width > 0 && image.height > 0)
+            .map(|image| (image.width as f32, image.height as f32))
     }
 
     /// 纯净阅读正文图片灯箱入口：与快照共用同一套单图预览（缩放/拖动/Esc），
@@ -149,6 +173,7 @@ impl AppView {
     pub(crate) fn open_clean_image_preview(
         &mut self,
         path: PathBuf,
+        dest: &str,
         cx: &mut Context<Self>,
     ) {
         let Some(clip) = &self.clip_reader else {
@@ -157,38 +182,65 @@ impl AppView {
         if clip.view_mode != ui::reader_pane::ReaderViewMode::Clean {
             return;
         }
-        let Some(item) = clip.item.as_ref() else {
+        let Some(item_id) = clip.item.as_ref().map(|item| item.id.clone()) else {
             return;
         };
-        let mut st = ImagePreview {
-            anchor: ImagePreviewAnchor::Reader {
-                item_id: item.id.clone(),
+        let known = self.clean_image_dims_for_dest(dest);
+        self.open_reader_image_preview_state(
+            ImagePreviewAnchor::Reader {
+                item_id,
                 mode: ui::reader_pane::ReaderViewMode::Clean,
             },
-            img_size: preview_pixel_size(&path),
             path,
-            zoom: 1.0,
-            pan: point(px(0.), px(0.)),
-            drag: None,
-            dragged: false,
-            actual: false,
-            anim: Tween::new(0.0),
-            closing: false,
+            known,
+            cx,
+        );
+    }
+
+    /// 旧版文章阅读叠层（`self.reader`）正文插图点击入口。
+    pub(crate) fn open_overlay_reader_image_preview(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item_id) = self.reader.as_ref().map(|rd| rd.id.clone()) else {
+            return;
         };
-        st.anim
-            .retarget(1.0, OVERLAY_IN_MS, Curve::EaseOut, Instant::now());
-        self.modal.image_preview = Some(st);
-        self.snapshot_preview_focus_pending = true;
+        let known = if cfg!(not(target_family = "wasm")) {
+            preview_pixel_size(&path)
+        } else {
+            None
+        };
+        self.open_reader_image_preview_state(
+            ImagePreviewAnchor::ReaderOverlay { item_id },
+            path,
+            known,
+            cx,
+        );
+    }
+
+    fn open_reader_image_preview_state(
+        &mut self,
+        anchor: ImagePreviewAnchor,
+        path: PathBuf,
+        known: Option<(f32, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        let img_size = known.or_else(|| {
+            if cfg!(target_family = "wasm") {
+                None
+            } else {
+                preview_pixel_size(&path)
+            }
+        });
+        self.open_image_preview_state(anchor, path, img_size, true);
         cx.notify();
-        #[cfg(feature = "devtools")]
-        {
-            self.dev_dirty = true;
-        }
     }
 
     /// 关闭图片灯箱：淡出后由 `tick_animations` 收尾，WebView 随遮挡解除自动复显。
     pub(crate) fn close_image_preview(&mut self) {
         if let Some(st) = &mut self.modal.image_preview {
+            st.viewer.cancel_interaction();
             st.closing = true;
             st.anim
                 .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, Instant::now());

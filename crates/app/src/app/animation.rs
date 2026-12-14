@@ -212,6 +212,10 @@ impl AppView {
                             })
                             .unwrap_or(false)
                 }
+                ImagePreviewAnchor::ReaderOverlay { item_id } => self
+                    .reader
+                    .as_ref()
+                    .is_some_and(|rd| &rd.id == item_id),
             };
             if !still_valid {
                 self.modal.image_preview = None;

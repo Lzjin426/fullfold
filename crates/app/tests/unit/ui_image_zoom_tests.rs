@@ -1,232 +1,909 @@
 use super::*;
+use gpui_kit::{
+    point, px, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
+};
+use std::time::Duration;
+use web_time::Instant;
 
-/// 快看版式：960×620 卡片，44px 头，2000×1000 原图。
-fn lightbox_ctx() -> ZoomCtx {
-    let (card_w, card_h, header): (f32, f32, f32) = (960.0, 620.0, 44.0);
-    let body_h = card_h - header;
-    let max_w = card_w - 24.0;
-    let max_h = body_h - 24.0;
-    ZoomCtx {
-        fit: (max_w / 2000.0).min(max_h / 1000.0),
-        img: (2000.0, 1000.0),
-        viewport: (card_w, body_h),
-        center: (480.0, 44.0 + body_h * 0.5),
+/// 快看灯箱版式：960×576 画布（100,80 起点），居中。
+fn lightbox(img: (f32, f32)) -> ViewerViewport {
+    ViewerViewport::new(ViewerRect::new(100.0, 80.0, 960.0, 576.0), Some(img))
+}
+
+fn desktop_env() -> ScrollEnv {
+    ScrollEnv {
+        is_linux: false,
+        is_wasm: false,
     }
 }
 
-/// 详情版式：940×730 画布，1000×2000 竖图，画布中心在不同屏幕位置。
-fn detail_ctx() -> ZoomCtx {
-    let (canvas_w, canvas_h): (f32, f32) = (940.0, 730.0);
-    let max_w = canvas_w - 112.0;
-    let max_h = canvas_h - 72.0;
-    ZoomCtx {
-        fit: (max_w / 1000.0).min(max_h / 2000.0),
-        img: (1000.0, 2000.0),
-        viewport: (canvas_w, canvas_h),
-        center: (224.0 + canvas_w * 0.5, 52.0 + canvas_h * 0.5),
+fn web_env() -> ScrollEnv {
+    ScrollEnv {
+        is_linux: false,
+        is_wasm: true,
     }
 }
 
-fn approx(a: (f32, f32), b: (f32, f32)) {
-    assert!(
-        (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01,
-        "{a:?} != {b:?}"
-    );
-}
-
-#[test]
-fn pinch_zoom_increments_accumulate_for_both_surfaces() {
-    for ctx in [lightbox_ctx(), detail_ctx()] {
-        let mut view = ZoomView::new(1.0, false, (0.0, 0.0));
-        view.pinch(&ctx, 0.25, ctx.center);
-        approx((view.pan_x, view.pan_y), (0.0, 0.0));
-        assert!((view.zoom - 1.25).abs() < 1e-4, "zoom={}", view.zoom);
-        view.pinch(&ctx, 0.25, ctx.center);
-        assert!((view.zoom - 1.5625).abs() < 1e-3, "zoom={}", view.zoom);
-        // 捏合缩小回到基准以下同样生效。
-        view.pinch(&ctx, -0.5, ctx.center);
-        assert!((view.zoom - 0.78125).abs() < 1e-3, "zoom={}", view.zoom);
+fn line_event(dx_lines: f32, dy_lines: f32) -> ScrollEvent {
+    ScrollEvent {
+        position: point(px(580.0), px(368.0)),
+        delta: ScrollDelta::Lines(point(dx_lines, dy_lines)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
     }
 }
 
-#[test]
-fn pinch_zoom_factor_is_finite_and_guarded() {
-    assert_eq!(pinch_zoom_factor(0.0), 1.0);
-    assert!((pinch_zoom_factor(0.1) - 1.1).abs() < 1e-6);
-    assert_eq!(pinch_zoom_factor(f32::NAN), 1.0);
-    assert_eq!(pinch_zoom_factor(-5.0), 0.05);
-}
-
-#[test]
-fn zoom_about_keeps_pointer_anchored_content_fixed() {
-    for ctx in [lightbox_ctx(), detail_ctx()] {
-        let mut view = ZoomView::new(1.0, false, (0.0, 0.0));
-        // 先放大到两轴都充分溢出，确保锚点解的平移量不会先被边界钳制。
-        view.zoom_about(&ctx, 3.0, ctx.center);
-        let pointer = (ctx.center.0 + 120.0, ctx.center.1 - 80.0);
-        let before = {
-            let offset = ctx.pointer_offset(pointer);
-            let scale = ctx.scale(view);
-            (
-                (offset.0 - view.pan_x) / scale,
-                (offset.1 - view.pan_y) / scale,
-            )
-        };
-        view.zoom_about(&ctx, 1.2, pointer);
-        let after = {
-            let offset = ctx.pointer_offset(pointer);
-            let scale = ctx.scale(view);
-            (
-                (offset.0 - view.pan_x) / scale,
-                (offset.1 - view.pan_y) / scale,
-            )
-        };
-        assert!(
-            (before.0 - after.0).abs() < 0.5,
-            "{before:?} vs {after:?}"
-        );
-        assert!(
-            (before.1 - after.1).abs() < 0.5,
-            "{before:?} vs {after:?}"
-        );
-        // 指针内容仍然停在原地：屏幕坐标不动。
-        let offset = ctx.pointer_offset(pointer);
-        let scale = ctx.scale(view);
-        let screen = (
-            view.pan_x + after.0 * scale,
-            view.pan_y + after.1 * scale,
-        );
-        assert!((screen.0 - offset.0).abs() < 0.5 && (screen.1 - offset.1).abs() < 0.5);
+fn pixel_event(dx: f32, dy: f32, phase: TouchPhase, ctrl: bool) -> ScrollEvent {
+    let mut modifiers = Modifiers::default();
+    modifiers.control = ctrl;
+    ScrollEvent {
+        position: point(px(580.0), px(368.0)),
+        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+        modifiers,
+        touch_phase: phase,
+        source: ScrollSource::Pointer,
     }
 }
 
-#[test]
-fn zoom_is_clamped_to_min_and_max() {
-    for ctx in [lightbox_ctx(), detail_ctx()] {
-        let mut view = ZoomView::new(1.0, false, (0.0, 0.0));
-        for _ in 0..80 {
-            view.zoom_about(&ctx, 1.5, ctx.center);
-        }
-        assert_eq!(view.zoom, ZOOM_MAX);
-        for _ in 0..160 {
-            view.zoom_about(&ctx, 0.8, ctx.center);
-        }
-        assert_eq!(view.zoom, ZOOM_MIN);
+fn approx(a: f32, b: f32, eps: f32) {
+    assert!((a - b).abs() <= eps, "{a} != {b} (eps {eps})");
+}
+
+// ---------- 1. 滚轮绝不叛变与回缩 ----------
+
+#[::core::prelude::v1::test]
+fn wheel_never_turns_into_pan_and_reverses_immediately() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let mut now = Instant::now();
+    // 离中心的光标，放大后 pan 会移动；到达上限后继续上滚 pan 必须严格不变。
+    let mut ev = line_event(0.0, 3.0);
+    ev.position = point(px(640.0), px(300.0));
+    let max = vp.max_scale();
+    for _ in 0..80 {
+        now += Duration::from_millis(20);
+        state.handle_scroll(&vp, &ev, now, desktop_env(), true);
     }
-}
-
-#[test]
-fn scroll_zooms_when_fit_and_pans_when_overflowing() {
-    for ctx in [lightbox_ctx(), detail_ctx()] {
-        let mut view = ZoomView::new(1.0, false, (0.0, 0.0));
-        assert!(!ctx.can_pan(view), "fit view must not pan");
-        // 未放大：双指滑动 = 缩放，且以指针为中心、不留平移。
-        view.scroll(&ctx, (0.0, 40.0), ctx.center, false);
-        assert!((view.zoom - 1.08).abs() < 1e-4);
-        approx((view.pan_x, view.pan_y), (0.0, 0.0));
-        // 放大到溢出后：双指滑动 = 平移，倍率不变。
-        view.zoom_about(&ctx, 2.5, ctx.center);
-        assert!(ctx.can_pan(view));
-        let zoom_before = view.zoom;
-        let pan_before = (view.pan_x, view.pan_y);
-        view.scroll(&ctx, (30.0, -20.0), ctx.center, false);
-        assert_eq!(view.zoom, zoom_before);
-        approx(
-            (view.pan_x, view.pan_y),
-            ctx.clamp_pan(view, (pan_before.0 + 30.0, pan_before.1 - 20.0)),
-        );
-        // Cmd/Ctrl + 滑动：始终缩放，不因溢出而变成平移。
-        view.scroll(&ctx, (0.0, 40.0), ctx.center, true);
-        assert!((view.zoom - zoom_before * 1.08).abs() < 1e-4);
+    approx(state.scale, max, 1e-4);
+    let pan_at_max = state.pan;
+    for _ in 0..5 {
+        now += Duration::from_millis(20);
+        let outcome = state.handle_scroll(&vp, &ev, now, desktop_env(), true);
+        assert_eq!(outcome, ScrollOutcome::Handled);
     }
+    assert_eq!(state.pan, pan_at_max, "到上限继续上滚 pan 必须纹丝不动");
+    approx(state.scale, max, 1e-4);
+
+    // 立刻反滚一格：必须马上缩小，而不是继续平移。
+    let down = line_event(0.0, -3.0);
+    now += Duration::from_millis(20);
+    state.handle_scroll(&vp, &down, now, desktop_env(), true);
+    assert!(state.scale < max - 1e-4, "反滚必须立刻缩小");
 }
 
-#[test]
-fn pan_is_clamped_to_image_edges() {
-    let ctx = detail_ctx();
-    let mut view = ZoomView::new(1.0, false, (0.0, 0.0));
-    view.zoom_about(&ctx, 2.0, ctx.center);
-    let (w, h) = ctx.content(view);
-    let limit = |content: f32, viewport: f32| ((content - viewport) * 0.5).max(0.0);
-    view.pan_by(&ctx, (10_000.0, 10_000.0));
-    approx(
-        (view.pan_x, view.pan_y),
-        (limit(w, ctx.viewport.0), limit(h, ctx.viewport.1)),
-    );
-    view.pan_by(&ctx, (-10_000.0, -10_000.0));
-    approx(
-        (view.pan_x, view.pan_y),
-        (-limit(w, ctx.viewport.0), -limit(h, ctx.viewport.1)),
-    );
-    // 未溢出的轴始终居中。
-    view.zoom_about(&ctx, 0.01, ctx.center);
-    approx((view.pan_x, view.pan_y), (0.0, 0.0));
+#[::core::prelude::v1::test]
+fn single_axis_overflow_vertical_wheel_still_zooms() {
+    // 2000×600 宽图：放大后仅水平溢出，垂直轴不溢出。
+    let vp = lightbox((2000.0, 600.0));
+    let mut state = ImageViewerState::new();
+    let center = vp.center();
+    state.zoom_to_about(&vp, 0.7, center);
+    assert!(vp.can_pan(state.scale), "水平溢出应可平移");
+    let (_, h) = vp.content_size(state.scale);
+    assert!(h <= vp.rect.h + 0.5, "垂直轴未溢出");
+    let before = state.scale;
+    let now = Instant::now();
+    state.handle_scroll(&vp, &line_event(0.0, 3.0), now, desktop_env(), true);
+    assert!(state.scale > before + 1e-4, "宽图单轴溢出时竖滚仍须缩放（无死轮）");
+    approx(state.pan.1, 0.0, 0.01);
+    // Shift+滚轮被系统投到 delta.x：不误响应、不意外平移。
+    let scale_before = state.scale;
+    let pan_before = state.pan;
+    state.handle_scroll(&vp, &line_event(3.0, 0.0), now, desktop_env(), true);
+    assert_eq!(state.scale, scale_before);
+    assert_eq!(state.pan, pan_before);
 }
 
-#[test]
-fn pan_clamp_keeps_single_axis_overflow_centered_on_the_other_axis() {
-    let ctx = lightbox_ctx(); // 2000×1000 宽图：放大 1.2× 后仅水平溢出
-    let mut view = ZoomView::new(1.0, false, (0.0, 0.0));
-    view.zoom_about(&ctx, 1.2, ctx.center);
-    let (w, h) = ctx.content(view);
-    assert!(w > ctx.viewport.0 && h <= ctx.viewport.1 + 0.5);
-    view.pan_by(&ctx, (500.0, 500.0));
-    approx((view.pan_x, view.pan_y), ((w - ctx.viewport.0) * 0.5, 0.0));
-}
+// ---------- 2. 指数对称性与锚点精度 ----------
 
-#[test]
-fn wheel_factor_matches_existing_feel() {
-    assert!((wheel_zoom_factor(40.0) - 1.08).abs() < 1e-6);
-    assert!((wheel_zoom_factor(-40.0) - 0.92).abs() < 1e-6);
+#[::core::prelude::v1::test]
+fn exponential_wheel_is_symmetric_and_guards_extremes() {
+    let up = wheel_zoom_factor(120.0);
+    let down = wheel_zoom_factor(-120.0);
+    approx(up * down, 1.0, 1e-5);
+    let extreme = wheel_zoom_factor(-100_000.0);
+    assert!(extreme.is_finite() && extreme > 0.0, "极端负脉冲不得 NaN/反转");
     assert_eq!(wheel_zoom_factor(f32::NAN), 1.0);
-    assert_eq!(wheel_zoom_factor(-100_000.0), 0.05);
+    assert_eq!(wheel_zoom_factor_with_rate(40.0, f32::NAN), 1.0);
 }
 
-#[test]
-fn double_click_toggles_between_fit_and_two_x() {
-    let mut view = ZoomView::new(1.0, false, (120.0, -60.0));
-    view.double_click();
-    assert_eq!(view.zoom, DOUBLE_CLICK_ZOOM);
-    approx((view.pan_x, view.pan_y), (0.0, 0.0));
-    // 临界值内仍视为基准态；超过死区回到 1×。
-    view.zoom = 1.1;
-    view.double_click();
-    assert_eq!(view.zoom, DOUBLE_CLICK_ZOOM);
-    view.zoom = 1.5;
-    view.double_click();
-    assert_eq!(view.zoom, 1.0);
-    assert!(!view.actual);
-}
-
-#[test]
-fn reset_and_toggle_actual_return_to_baseline() {
-    for ctx in [lightbox_ctx(), detail_ctx()] {
-        let mut view = ZoomView::new(2.4, false, (33.0, 44.0));
-        view.reset_fit();
-        assert_eq!(view.zoom, 1.0);
-        assert!(!view.actual);
-        approx((view.pan_x, view.pan_y), (0.0, 0.0));
-
-        view.toggle_actual();
-        assert!(view.actual);
-        view.zoom_step(&ctx, true);
-        assert!(view.actual, "1:1 步进不改变模式");
-        assert!((view.zoom - ZOOM_STEP_IN).abs() < 1e-4);
-        view.toggle_actual();
-        assert!(!view.actual);
-        assert_eq!(view.zoom, 1.0);
-        approx((view.pan_x, view.pan_y), (0.0, 0.0));
+#[::core::prelude::v1::test]
+fn zoom_about_keeps_pointer_texture_fixed_and_reverses_symmetrically() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let center = vp.center();
+    state.zoom_to_about(&vp, 1.0, center);
+    let pointer = (center.0 + 180.0, center.1 - 90.0);
+    let offset = vp.pointer_offset(pointer);
+    let uv_before = (
+        (offset.0 - state.pan.0) / state.scale,
+        (offset.1 - state.pan.1) / state.scale,
+    );
+    for _ in 0..10 {
+        state.zoom_wheel_px(&vp, 8.0, pointer, WHEEL_RATE);
     }
+    for _ in 0..10 {
+        state.zoom_wheel_px(&vp, -8.0, pointer, WHEEL_RATE);
+    }
+    approx(state.scale, 1.0, 1e-4);
+    let uv_after = (
+        (offset.0 - state.pan.0) / state.scale,
+        (offset.1 - state.pan.1) / state.scale,
+    );
+    let drift_x = (uv_after.0 - uv_before.0).abs() * state.scale;
+    let drift_y = (uv_after.1 - uv_before.1).abs() * state.scale;
+    assert!(drift_x < 0.5 && drift_y < 0.5, "锚点漂移 {drift_x}px / {drift_y}px");
+
+    // 极端负脉冲安全下钳到适应基准，不 NaN、不反转。
+    state.zoom_wheel_px(&vp, -10_000.0, pointer, WHEEL_RATE);
+    assert!(state.scale.is_finite());
+    approx(state.scale, vp.base_scale(), 1e-5);
+    approx(state.pan.0, 0.0, 0.01);
+    approx(state.pan.1, 0.0, 0.01);
 }
 
-#[test]
-fn zoom_step_keeps_view_center_anchor() {
-    let ctx = lightbox_ctx();
-    let mut view = ZoomView::new(1.0, false, (0.0, 0.0));
-    view.zoom_step(&ctx, true);
-    assert!((view.zoom - ZOOM_STEP_IN).abs() < 1e-4);
-    approx((view.pan_x, view.pan_y), (0.0, 0.0));
-    // 步进沿用工具条既有手感：放大 ×1.1、缩小 ×0.9。
-    view.zoom_step(&ctx, false);
-    assert!((view.zoom - ZOOM_STEP_IN * ZOOM_STEP_OUT).abs() < 1e-4);
+// ---------- 3. 高分辨率与小图边界 / 智能双击 ----------
+
+#[::core::prelude::v1::test]
+fn high_resolution_can_exceed_actual_and_shrink_back_to_fit() {
+    let vp = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 900.0, 576.0),
+        Some((4000.0, 3000.0)),
+    );
+    assert!(vp.base_scale() < 0.2);
+    assert!(vp.max_scale() >= 8.0);
+    let mut state = ImageViewerState::new();
+    let now = Instant::now();
+    for _ in 0..40 {
+        state.handle_scroll(&vp, &line_event(0.0, 3.0), now, desktop_env(), true);
+        if state.scale >= 1.0 {
+            break;
+        }
+    }
+    assert!(state.scale >= 1.0 - 1e-4, "4K 图必须能放大到 1:1 以上，scale={}", state.scale);
+    // 切 1:1 后可顺滑缩回适应窗口。
+    state.set_actual(&vp);
+    approx(state.scale, 1.0, 1e-4);
+    for _ in 0..80 {
+        state.handle_scroll(&vp, &line_event(0.0, -3.0), now, desktop_env(), true);
+    }
+    approx(state.scale, vp.base_scale(), 1e-5);
+    assert!(state.is_fit(&vp));
+}
+
+#[::core::prelude::v1::test]
+fn small_icon_defaults_to_one_to_one_and_double_click_smart_zoom() {
+    let vp = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 900.0, 576.0),
+        Some((120.0, 120.0)),
+    );
+    assert!(vp.fit_scale() > 1.0);
+    approx(vp.base_scale(), 1.0, 1e-5);
+    let mut state = ImageViewerState::new();
+    state.sync_viewport(&vp);
+    approx(state.scale, 1.0, 1e-5);
+    assert_eq!(vp.content_size(state.scale), (120.0, 120.0));
+    let center = vp.center();
+    state.double_click(&vp, (center.0 + 30.0, center.1 + 20.0));
+    approx(state.scale, 2.0, 1e-4);
+    state.double_click(&vp, center);
+    approx(state.scale, 1.0, 1e-4);
+    approx(state.pan.0, 0.0, 0.01);
+    approx(state.pan.1, 0.0, 0.01);
+}
+
+#[::core::prelude::v1::test]
+fn double_click_large_image_zooms_to_actual_anchored_and_resets() {
+    let vp = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 900.0, 576.0),
+        Some((4000.0, 3000.0)),
+    );
+    let mut state = ImageViewerState::new();
+    state.sync_viewport(&vp);
+    let center = vp.center();
+    let pointer = (center.0 + 120.0, center.1 - 80.0);
+    let offset = vp.pointer_offset(pointer);
+    let uv = (
+        (offset.0 - state.pan.0) / state.scale,
+        (offset.1 - state.pan.1) / state.scale,
+    );
+    state.double_click(&vp, pointer);
+    approx(state.scale, 1.0, 1e-4);
+    let screen_x = center.0 + state.pan.0 + uv.0 * state.scale;
+    let screen_y = center.1 + state.pan.1 + uv.1 * state.scale;
+    assert!((screen_x - pointer.0).abs() < 0.5 && (screen_y - pointer.1).abs() < 0.5);
+    // 放大态再次双击：一键复位适应并居中。
+    state.double_click(&vp, pointer);
+    approx(state.scale, vp.base_scale(), 1e-5);
+    approx(state.pan.0, 0.0, 0.01);
+    approx(state.pan.1, 0.0, 0.01);
+}
+
+// ---------- 4. 触控板手势与防惯性穿透 ----------
+
+#[::core::prelude::v1::test]
+fn pinch_factors_cover_mac_linux_and_extremes() {
+    approx(pinch_zoom_factor(0.1, false), 1.1, 1e-6);
+    assert_eq!(pinch_zoom_factor(f32::NAN, false), 1.0);
+    approx(pinch_zoom_factor(-5.0, false), 0.2, 1e-6);
+    // Linux 线性差温和钳制在 ±0.4。
+    approx(pinch_zoom_factor(5.0, true), 1.4, 1e-6);
+    approx(pinch_zoom_factor(-5.0, true), 0.6, 1e-6);
+}
+
+#[::core::prelude::v1::test]
+fn pinch_zooms_anchored_about_pointer() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let center = vp.center();
+    state.zoom_to_about(&vp, 1.0, center);
+    let pointer = (center.0 + 120.0, center.1 - 70.0);
+    let offset = vp.pointer_offset(pointer);
+    let uv_before = (
+        (offset.0 - state.pan.0) / state.scale,
+        (offset.1 - state.pan.1) / state.scale,
+    );
+    state.pinch(&vp, 0.25, pointer, false);
+    let uv_after = (
+        (offset.0 - state.pan.0) / state.scale,
+        (offset.1 - state.pan.1) / state.scale,
+    );
+    assert!((uv_after.0 - uv_before.0).abs() < 0.5);
+    assert!((uv_after.1 - uv_before.1).abs() < 0.5);
+    approx(state.scale, 1.25, 1e-4);
+}
+
+#[::core::prelude::v1::test]
+fn trackpad_zoomed_pans_smoothly_and_clamps_without_swiping() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let center = vp.center();
+    state.zoom_to_about(&vp, 1.0, center);
+    let t0 = Instant::now();
+    let env = desktop_env();
+    assert_eq!(
+        state.handle_scroll(
+            &vp,
+            &pixel_event(0.0, 0.0, TouchPhase::Started, false),
+            t0,
+            env,
+            true
+        ),
+        ScrollOutcome::Handled
+    );
+    state.handle_scroll(
+        &vp,
+        &pixel_event(30.0, -20.0, TouchPhase::Moved, false),
+        t0 + Duration::from_millis(8),
+        env,
+        true,
+    );
+    approx(state.pan.0, 30.0, 0.01);
+    approx(state.pan.1, -20.0, 0.01);
+    state.handle_scroll(
+        &vp,
+        &pixel_event(-10.0, 5.0, TouchPhase::Moved, false),
+        t0 + Duration::from_millis(16),
+        env,
+        true,
+    );
+    approx(state.pan.0, 20.0, 0.01);
+    approx(state.pan.1, -15.0, 0.01);
+    // 顶到左右边缘：钳制稳住，绝不穿透切图。
+    let outcome = state.handle_scroll(
+        &vp,
+        &pixel_event(100_000.0, 100_000.0, TouchPhase::Moved, false),
+        t0 + Duration::from_millis(24),
+        env,
+        true,
+    );
+    assert_eq!(outcome, ScrollOutcome::Handled);
+    let (limit_x, limit_y) = vp.clamp_pan(state.scale, (100_000.0, 100_000.0));
+    approx(state.pan.0, limit_x, 0.01);
+    approx(state.pan.1, limit_y, 0.01);
+    let outcome = state.handle_scroll(
+        &vp,
+        &pixel_event(-100_000.0, 0.0, TouchPhase::Moved, false),
+        t0 + Duration::from_millis(32),
+        env,
+        true,
+    );
+    assert_eq!(outcome, ScrollOutcome::Handled);
+    approx(state.pan.0, -limit_x, 0.01);
+}
+
+#[::core::prelude::v1::test]
+fn trackpad_fit_ignores_vertical_and_swipes_once_with_inertia_lock() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let t0 = Instant::now();
+    // 未放大：竖向双指滑动完全忽略，不误放大。
+    state.handle_scroll(&vp, &pixel_event(0.0, 0.0, TouchPhase::Started, false), t0, env, true);
+    for k in 1..=5 {
+        state.handle_scroll(
+            &vp,
+            &pixel_event(0.0, 100.0, TouchPhase::Moved, false),
+            t0 + Duration::from_millis(k * 8),
+            env,
+            true,
+        );
+    }
+    approx(state.scale, vp.base_scale(), 1e-5);
+    approx(state.pan.0, 0.0, 0.01);
+    approx(state.pan.1, 0.0, 0.01);
+
+    // 水平轻扫达到阈值：单次触发切下一张。
+    let mut t = t0 + Duration::from_millis(60);
+    state.handle_scroll(&vp, &pixel_event(0.0, 0.0, TouchPhase::Started, false), t, env, true);
+    let mut navigated = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if let ScrollOutcome::Navigate(delta) = state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) {
+            assert_eq!(delta, 1);
+            navigated += 1;
+        }
+    }
+    assert_eq!(navigated, 1, "同手势只触发一次切图");
+
+    // 同手势剩余帧 + Ended 后 30 帧惯性 Moved 全部被吞掉，绝不连切第 2 张。
+    for _ in 0..10 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(120.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled);
+    }
+    t += Duration::from_millis(8);
+    state.handle_scroll(&vp, &pixel_event(0.0, 0.0, TouchPhase::Ended, false), t, env, true);
+    for _ in 0..30 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(100.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled, "惯性尾流不得连切");
+    }
+
+    // 新 Started 解锁，可再次切图。
+    t += Duration::from_millis(400);
+    state.handle_scroll(&vp, &pixel_event(0.0, 0.0, TouchPhase::Started, false), t, env, true);
+    let mut nav2 = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if let ScrollOutcome::Navigate(_) = state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) {
+            nav2 += 1;
+        }
+    }
+    assert_eq!(nav2, 1);
+}
+
+#[::core::prelude::v1::test]
+fn swipe_latch_unlocks_after_silence_timeout() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let mut t = Instant::now();
+    state.handle_scroll(&vp, &pixel_event(0.0, 0.0, TouchPhase::Started, false), t, env, true);
+    let mut nav = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(&vp, &pixel_event(20.0, 0.0, TouchPhase::Moved, false), t, env, true)
+            == ScrollOutcome::Navigate(1)
+        {
+            nav += 1;
+        }
+    }
+    assert_eq!(nav, 1);
+    // 静默 300ms（未超过触控板会话 500ms 超时）后再次横滑可重新触发。
+    t += Duration::from_millis(300);
+    let outcome = state.handle_scroll(&vp, &pixel_event(80.0, 0.0, TouchPhase::Moved, false), t, env, true);
+    assert_eq!(outcome, ScrollOutcome::Navigate(1));
+}
+
+#[::core::prelude::v1::test]
+fn single_image_lightbox_swallow_swipe() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let t0 = Instant::now();
+    state.handle_scroll(&vp, &pixel_event(0.0, 0.0, TouchPhase::Started, false), t0, env, false);
+    let outcome = state.handle_scroll(
+        &vp,
+        &pixel_event(100.0, 0.0, TouchPhase::Moved, false),
+        t0 + Duration::from_millis(8),
+        env,
+        false,
+    );
+    assert_eq!(outcome, ScrollOutcome::Handled, "单图灯箱直接忽略横滑切图");
+}
+
+#[::core::prelude::v1::test]
+fn windows_pinch_leading_scroll_frames_do_not_swipe_or_jump() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let t0 = Instant::now();
+    let mut t = t0;
+    for _ in 0..2 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(0.0, 1.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled);
+    }
+    approx(state.pan.0, 0.0, 0.01);
+    approx(state.pan.1, 0.0, 0.01);
+    let before = state.scale;
+    state.pinch(&vp, 0.1, vp.center(), false);
+    assert!(state.scale > before);
+    approx(state.pan.0, 0.0, 0.01);
+    approx(state.pan.1, 0.0, 0.01);
+}
+
+// ---------- 5. macOS 平滑鼠标识别 ----------
+
+#[::core::prelude::v1::test]
+fn macos_smooth_mouse_pixels_always_zoom_never_pan() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let mut t = Instant::now();
+    for _ in 0..5 {
+        t += Duration::from_millis(16);
+        // Mos / LinearMouse：Pixels 流但从未收到 TouchPhase::Started。
+        let outcome = state.handle_scroll(&vp, &pixel_event(0.0, 40.0, TouchPhase::Moved, false), t, env, true);
+        assert_eq!(outcome, ScrollOutcome::Handled);
+    }
+    let zoomed = state.scale;
+    assert!(zoomed > vp.base_scale() + 1e-4, "平滑鼠标应稳定走缩放");
+    approx(state.pan.0, 0.0, 0.01);
+    approx(state.pan.1, 0.0, 0.01);
+    // 已放大（可平移）后仍继续缩放，绝不叛变平移。
+    state.zoom_to_about(&vp, 2.0, vp.center());
+    let before = state.scale;
+    t += Duration::from_millis(16);
+    state.handle_scroll(&vp, &pixel_event(0.0, 40.0, TouchPhase::Moved, false), t, env, true);
+    assert!(state.scale > before);
+    approx(state.pan.0, 0.0, 0.01);
+    // 反滚立刻缩小。
+    t += Duration::from_millis(16);
+    let mid = state.scale;
+    state.handle_scroll(&vp, &pixel_event(0.0, -40.0, TouchPhase::Moved, false), t, env, true);
+    assert!(state.scale < mid);
+}
+
+// ---------- 6. Web 启发式分类 ----------
+
+#[::core::prelude::v1::test]
+fn web_heuristic_classifies_mouse_and_trackpad() {
+    assert_eq!(classify_web_pixels(0.0, 100.0, None), WebScrollKind::Mouse);
+    assert_eq!(classify_web_pixels(0.0, -120.0, Some(20.0)), WebScrollKind::Mouse);
+    assert_eq!(classify_web_pixels(4.0, 2.0, Some(16.0)), WebScrollKind::Trackpad);
+    assert_eq!(classify_web_pixels(0.0, 10.0, Some(16.0)), WebScrollKind::Trackpad);
+    assert_eq!(classify_web_pixels(0.0, 10.0, Some(100.0)), WebScrollKind::Trackpad);
+}
+
+#[::core::prelude::v1::test]
+fn web_web_session_lock_and_ctrl_pinch_rate() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = web_env();
+    let t0 = Instant::now();
+    // 第一帧纯 Y 大步长 = 鼠标滚轮。
+    state.handle_scroll(&vp, &pixel_event(0.0, 100.0, TouchPhase::Moved, false), t0, env, true);
+    let s1 = state.scale;
+    assert!(s1 > vp.base_scale() + 1e-4);
+    // 250ms 会话锁内即便出现 X 分量，仍沿用鼠标缩放，不抖成触控板。
+    state.handle_scroll(
+        &vp,
+        &pixel_event(5.0, 20.0, TouchPhase::Moved, false),
+        t0 + Duration::from_millis(80),
+        env,
+        true,
+    );
+    assert!(state.scale > s1 + 1e-4, "会话锁内应继续缩放");
+    // 锁定过期后重新分类：小脉冲带 X 分量 = 触控板，未放大竖滑忽略。
+    let s2 = state.scale;
+    state.handle_scroll(
+        &vp,
+        &pixel_event(5.0, 20.0, TouchPhase::Moved, false),
+        t0 + Duration::from_millis(400),
+        env,
+        true,
+    );
+    approx(state.scale, s2, 1e-6);
+
+    // ctrlKey 捏合单独校准灵敏度。
+    let mut pinch_state = ImageViewerState::new();
+    pinch_state.sync_viewport(&vp);
+    let base = pinch_state.scale;
+    pinch_state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 5.0, TouchPhase::Moved, true),
+        t0,
+        env,
+        true,
+    );
+    approx(
+        pinch_state.scale / base,
+        (WEB_CTRL_ZOOM_RATE * 5.0).exp(),
+        1e-4,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn web_trackpad_pans_when_zoomed() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    state.zoom_to_about(&vp, 1.0, vp.center());
+    let env = web_env();
+    let t0 = Instant::now();
+    state.handle_scroll(&vp, &pixel_event(10.0, 20.0, TouchPhase::Moved, false), t0, env, true);
+    approx(state.pan.0, 10.0, 0.01);
+    approx(state.pan.1, 20.0, 0.01);
+}
+
+// ---------- 7. 拖拽不粘手与生命周期 ----------
+
+#[::core::prelude::v1::test]
+fn drag_keeps_panning_outside_and_self_heals_when_button_released() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let center = vp.center();
+    // 未放大不可拖拽。
+    assert!(!state.drag_start(&vp, center));
+    state.zoom_to_about(&vp, 1.0, center);
+    assert!(state.drag_start(&vp, center));
+    // 微小抖动不置 dragged。
+    assert!(state.drag_move(&vp, (center.0 + 1.0, center.1 + 1.0), true));
+    assert!(!state.dragged, "位移未超过阈值不应置 dragged");
+    // 移动到画布外仍持续平移。
+    let outside = (vp.rect.x - 500.0, vp.rect.y - 500.0);
+    assert!(state.drag_move(&vp, outside, true));
+    assert!(state.dragged);
+    let pan_before = state.pan;
+    // 收到 Button::Left 已松开：立即自愈取消拖拽。
+    assert!(state.drag_move(&vp, outside, false));
+    assert!(state.drag.is_none(), "自愈后不得残留拖拽状态");
+    // 后续移动不再平移。
+    assert!(!state.drag_move(&vp, (outside.0 + 50.0, outside.1 + 50.0), true));
+    assert_eq!(state.pan, pan_before);
+    // 生命周期清理清空拖拽与手势。
+    state.drag_start(&vp, center);
+    state.cancel_interaction();
+    assert!(state.drag.is_none());
+    assert!(!state.dragged);
+}
+
+#[::core::prelude::v1::test]
+fn reset_clears_zoom_pan_and_drag_for_next_image() {
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    state.zoom_to_about(&vp, 2.0, vp.center());
+    state.drag_start(&vp, vp.center());
+    state.reset_all();
+    assert_eq!(state.scale, 0.0);
+    assert_eq!(state.pan, (0.0, 0.0));
+    assert!(state.drag.is_none());
+    assert!(state.fit_locked);
+    state.sync_viewport(&vp);
+    approx(state.scale, vp.base_scale(), 1e-5);
+}
+
+#[::core::prelude::v1::test]
+fn preview_step_reset_for_step_keeps_gesture_lock_desktop() {
+    // 回归：横滑触发 Navigate -> preview_step 调用 reset_for_step 后，同手势后续帧与
+    // 惯性 Moved 绝不能二次切图，也绝不能因平滑鼠标分支把新图误缩放/平移。
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let mut t = Instant::now();
+    state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 0.0, TouchPhase::Started, false),
+        t,
+        env,
+        true,
+    );
+    let mut navigated = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) == ScrollOutcome::Navigate(1)
+        {
+            navigated += 1;
+        }
+    }
+    assert_eq!(navigated, 1);
+    // 模拟 preview_step 切到新图：清缩放/平移/拖拽，但保留手势会话与单手势锁。
+    state.zoom_to_about(&vp, 2.0, vp.center());
+    state.drag_start(&vp, vp.center());
+    state.reset_for_step();
+    assert_eq!(state.scale, 0.0);
+    assert_eq!(state.pan, (0.0, 0.0));
+    assert!(state.drag.is_none());
+    assert!(!state.dragged);
+    for _ in 0..30 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(100.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled, "reset_for_step 后惯性帧不得再次切图");
+        approx(state.scale, vp.base_scale(), 1e-5);
+        approx(state.pan.0, 0.0, 0.01);
+        approx(state.pan.1, 0.0, 0.01);
+    }
+    // 同一会话静默 >220ms 后解锁 swipe 锁（未收到 Ended，触控板会话仍在）。
+    t += Duration::from_millis(260);
+    let outcome = state.handle_scroll(
+        &vp,
+        &pixel_event(80.0, 0.0, TouchPhase::Moved, false),
+        t,
+        env,
+        true,
+    );
+    assert_eq!(outcome, ScrollOutcome::Navigate(1));
+}
+
+#[::core::prelude::v1::test]
+fn preview_step_reset_for_step_keeps_inertia_tail_until_new_started_desktop() {
+    // 回归：Ended 后的惯性尾流在 reset_for_step 后仍被吞掉，直到新 Started 才解锁。
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = desktop_env();
+    let mut t = Instant::now();
+    state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 0.0, TouchPhase::Started, false),
+        t,
+        env,
+        true,
+    );
+    let mut navigated = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) == ScrollOutcome::Navigate(1)
+        {
+            navigated += 1;
+        }
+    }
+    assert_eq!(navigated, 1);
+    state.reset_for_step();
+    t += Duration::from_millis(8);
+    state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 0.0, TouchPhase::Ended, false),
+        t,
+        env,
+        true,
+    );
+    for _ in 0..30 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(100.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled, "惯性尾流不得穿透切图");
+        approx(state.scale, vp.base_scale(), 1e-5);
+        approx(state.pan.0, 0.0, 0.01);
+        approx(state.pan.1, 0.0, 0.01);
+    }
+    // 新 Started 解锁新一次性手势。
+    t += Duration::from_millis(8);
+    state.handle_scroll(
+        &vp,
+        &pixel_event(0.0, 0.0, TouchPhase::Started, false),
+        t,
+        env,
+        true,
+    );
+    let mut unlocked = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) == ScrollOutcome::Navigate(1)
+        {
+            unlocked += 1;
+        }
+    }
+    assert_eq!(unlocked, 1);
+}
+
+#[::core::prelude::v1::test]
+fn preview_step_reset_for_step_keeps_lock_web() {
+    // 回归：Web 端 reset_for_step 后惯性帧不得重新累计 72px 连切，也不得缩放/平移新图。
+    let vp = lightbox((2000.0, 1000.0));
+    let mut state = ImageViewerState::new();
+    let env = web_env();
+    let mut t = Instant::now();
+    let mut navigated = 0;
+    for _ in 0..4 {
+        t += Duration::from_millis(8);
+        if state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        ) == ScrollOutcome::Navigate(1)
+        {
+            navigated += 1;
+        }
+    }
+    assert_eq!(navigated, 1);
+    state.zoom_to_about(&vp, 2.0, vp.center());
+    state.reset_for_step();
+    for _ in 0..30 {
+        t += Duration::from_millis(8);
+        let outcome = state.handle_scroll(
+            &vp,
+            &pixel_event(20.0, 0.0, TouchPhase::Moved, false),
+            t,
+            env,
+            true,
+        );
+        assert_eq!(outcome, ScrollOutcome::Handled, "Web 单手势惯性不得二次 Navigate");
+        approx(state.scale, vp.base_scale(), 1e-5);
+        approx(state.pan.0, 0.0, 0.01);
+        approx(state.pan.1, 0.0, 0.01);
+    }
+    // 静默超过 Web 会话锁 250ms 且超过惯性冷却 220ms 后解锁。
+    t += Duration::from_millis(300);
+    let outcome = state.handle_scroll(
+        &vp,
+        &pixel_event(80.0, 0.0, TouchPhase::Moved, false),
+        t,
+        env,
+        true,
+    );
+    assert_eq!(outcome, ScrollOutcome::Navigate(1));
+}
+
+// ---------- 8. 视口变化重钳制 ----------
+
+#[::core::prelude::v1::test]
+fn viewport_resize_reclamps_pan_and_tracks_fit_mode() {
+    let small = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 640.0, 400.0),
+        Some((2000.0, 1000.0)),
+    );
+    let mut state = ImageViewerState::new();
+    state.zoom_to_about(&small, 2.0, small.center());
+    state.pan_by(&small, (100_000.0, 100_000.0));
+    let (old_x, old_y) = state.pan;
+    let larger = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 1200.0, 1000.0),
+        Some((2000.0, 1000.0)),
+    );
+    state.sync_viewport(&larger);
+    let expected = larger.clamp_pan(state.scale, (old_x, old_y));
+    approx(state.pan.0, expected.0, 0.01);
+    approx(state.pan.1, expected.1, 0.01);
+    assert!(state.pan.0 < old_x || state.pan.1 < old_y, "视口变化必须重钳制");
+
+    // 适应态随视口变化保持完整适应并居中。
+    let mut fit_state = ImageViewerState::new();
+    fit_state.sync_viewport(&small);
+    approx(fit_state.scale, small.base_scale(), 1e-5);
+    fit_state.sync_viewport(&larger);
+    approx(fit_state.scale, larger.base_scale(), 1e-5);
+    assert_eq!(fit_state.pan, (0.0, 0.0));
+}
+
+// ---------- 9. 胶片条节流 ----------
+
+#[::core::prelude::v1::test]
+fn filmstrip_scroll_throttles_trackpad_frames_and_keeps_wheel_steps() {
+    use crate::ui::detail_view::{filmstrip_scroll_step, FilmstripScrollState};
+    let mut strip = FilmstripScrollState::default();
+    let t0 = Instant::now();
+    let mut steps = 0;
+    let mut t = t0;
+    for _ in 0..30 {
+        t += Duration::from_millis(8);
+        let ev = ScrollEvent {
+            position: point(px(0.0), px(0.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(4.0))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        };
+        if let Some(step) = filmstrip_scroll_step(&ev, &mut strip, t) {
+            assert_eq!(step, 1);
+            steps += 1;
+        }
+    }
+    assert!((1..=2).contains(&steps), "30 帧小像素滚动仅切图 1~2 次，实际 {steps}");
+    // 静默冷却后新手势可再切一次。
+    t += Duration::from_millis(300);
+    let start_ev = ScrollEvent {
+        position: point(px(0.0), px(0.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Started,
+        source: ScrollSource::Pointer,
+    };
+    let _ = filmstrip_scroll_step(&start_ev, &mut strip, t);
+    let move_ev = ScrollEvent {
+        position: point(px(0.0), px(0.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(10.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    };
+    let mut more = 0;
+    for _ in 0..10 {
+        t += Duration::from_millis(8);
+        if filmstrip_scroll_step(&move_ev, &mut strip, t).is_some() {
+            more += 1;
+        }
+    }
+    assert_eq!(more, 1);
+    // 鼠标滚轮离散档位：每档切一张。
+    let wheel = ScrollEvent {
+        position: point(px(0.0), px(0.0)),
+        delta: ScrollDelta::Lines(point(0.0, -3.0)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    };
+    assert_eq!(filmstrip_scroll_step(&wheel, &mut strip, t + Duration::from_millis(16)), Some(-1));
 }

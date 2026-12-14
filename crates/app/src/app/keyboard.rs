@@ -240,130 +240,10 @@ impl AppView {
             return;
         }
 
-        // 0.85 快照正文图片灯箱：Esc 关闭；单键吞掉，避免落到正文/列表。
-        if self.modal.image_preview.is_some() {
-            match key {
-                "escape" => self.close_image_preview(),
-                "0" if cmd => self.image_preview_toggle_actual(),
-                "0" => self.image_preview_reset_fit(),
-                "+" | "=" if !cmd => self.image_preview_zoom_step(true),
-                "-" | "_" if !cmd => self.image_preview_zoom_step(false),
-                _ => {}
-            }
-            cx.stop_propagation();
+        // 0.85 预览层（单图灯箱 / 快看 / 详情）统一快捷键路由。
+        if self.handle_preview_key(key, mods, cmd, ev, window, cx) {
             cx.notify();
             return;
-        }
-
-        // 0.9 预览层级快捷键：QuickLook / Detail 分流。
-        if self.modal.overlay.is_some() {
-            let mode = self.modal.overlay.as_ref().map(|ov| ov.mode);
-            // 空格统一走纯状态机：按住/长按连发吞掉；快看图片再按关闭。
-            // 预览层的空格一律消费：GPUI 未消费的可打印键会落到 macOS 输入上下文，
-            // 触发系统提示音（详情层不响应动作，但同样要吞掉事件）。
-            if key == "space" && matches!(mode, Some(PreviewMode::Detail | PreviewMode::QuickLook)) {
-                let action = crate::ui::detail_view::space_press_action(
-                    mode,
-                    None,
-                    None,
-                    self.collection.items.len(),
-                    ev.is_held,
-                    self.collection.space_hold_opened_at.is_some(),
-                );
-                if let crate::ui::detail_view::SpacePress::CloseQuickLook = action {
-                    self.close_preview();
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            match mode {
-                Some(PreviewMode::Detail) => {
-                    match key {
-                        "escape" => self.close_preview(),
-                        "left" => self.preview_step(-1, cx),
-                        "right" => self.preview_step(1, cx),
-                        "f" if !cmd => {
-                            // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
-                        }
-                        "c" if cmd => {
-                            if let Some(id) = self
-                                .modal.overlay
-                                .as_ref()
-                                .and_then(|ov| self.collection.items.get(ov.index))
-                                .map(|i| i.id.clone())
-                            {
-                                self.bg.send(Job::CopyItems(vec![id]));
-                            }
-                        }
-                        "delete" | "backspace" => {
-                            if self.preview_source() == PreviewSource::Gallery {
-                                self.delete_current_preview_item(cx);
-                            }
-                        }
-                        "0" if cmd => self.toggle_preview_actual(),
-                        "0" => self.overlay_reset_fit(),
-                        "+" | "=" if !cmd => self.overlay_zoom_step(true),
-                        "-" | "_" if !cmd => self.overlay_zoom_step(false),
-                        "i" if cmd => self.toggle_inspector(),
-                        "?" if !cmd => self.open_shortcuts(window, cx),
-                        _ => {}
-                    }
-                    cx.notify();
-                    return;
-                }
-                Some(PreviewMode::QuickLook) => {
-                    match key {
-                        "escape" => self.close_preview(),
-                        "left" => self.preview_step(-1, cx),
-                        "right" => self.preview_step(1, cx),
-                        "enter" | "return" => {
-                            if let Some(ix) = self.modal.overlay.as_ref().map(|ov| ov.index) {
-                                if self.preview_source() == PreviewSource::Quiet {
-                                    self.open_quiet_detail(ix, cx);
-                                } else {
-                                    self.open_detail(ix, cx);
-                                }
-                            }
-                        }
-                        "0" if cmd => self.toggle_preview_actual(),
-                        "0" => self.overlay_reset_fit(),
-                        "+" | "=" if !cmd => self.overlay_zoom_step(true),
-                        "-" | "_" if !cmd => self.overlay_zoom_step(false),
-                        "1" => {
-                            if let Some(ov) = &mut self.modal.overlay {
-                                ov.actual = true;
-                                ov.zoom = 1.0;
-                                ov.pan = point(px(0.), px(0.));
-                            }
-                        }
-                        "f" if !cmd => {
-                            // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
-                        }
-                        "c" if cmd => {
-                            if let Some(id) = self
-                                .modal.overlay
-                                .as_ref()
-                                .and_then(|ov| self.collection.items.get(ov.index))
-                                .map(|i| i.id.clone())
-                            {
-                                self.bg.send(Job::CopyItems(vec![id]));
-                            }
-                        }
-                        "delete" | "backspace" => {
-                            if self.preview_source() == PreviewSource::Gallery {
-                                self.delete_current_preview_item(cx);
-                            }
-                        }
-                        "i" if cmd => self.toggle_inspector(),
-                        "?" if !cmd => self.open_shortcuts(window, cx),
-                        _ => {}
-                    }
-                    cx.notify();
-                    return;
-                }
-                _ => {}
-            }
         }
 
         // 0.4 阅读页叠层快捷键
@@ -498,75 +378,8 @@ impl AppView {
             }
         }
 
-        // 5.7 图库空格：优先已选，其次当前悬停卡片；短按/长按由 key_up 收尾。
-        // 空格属于预览交互，无论最终是否打开快看（无目标、长按连发等）都由应用消费：
-        // GPUI 未消费的可打印键会落到 macOS 输入上下文，触发系统提示音。
-        // Quiet 只读仓库走同一条透明毛玻璃快看，但目标来自 Quiet 选中/悬停。
-        if self.space == AppSpace::Gallery
-            && self.quiet_gallery_active()
-            && key == "space"
-            && self.modal.overlay.is_none()
-            && !cmd
-            && !mods.shift
-            && !mods.alt
-        {
-            cx.stop_propagation();
-            if !ev.is_held {
-                let selected = self.quiet.selected_flat_index();
-                if let crate::ui::detail_view::SpacePress::Open(ix) =
-                    crate::ui::detail_view::space_press_action(
-                        None,
-                        selected,
-                        self.quiet.hovered,
-                        self.quiet.flat.len(),
-                        ev.is_held,
-                        self.collection.space_hold_opened_at.is_some(),
-                    )
-                {
-                    self.open_quiet_quicklook(ix, window, cx);
-                    cx.notify();
-                }
-            }
-            return;
-        }
-        if self.space == AppSpace::Gallery
-            && !matches!(self.navigation.nav, NavSel::QuietRepo(_))
-            && key == "space"
-            && self.modal.overlay.is_none()
-            && !cmd
-            && !mods.shift
-            && !mods.alt
-        {
-            cx.stop_propagation();
-            if !ev.is_held {
-                let selected = self
-                    .collection.selection
-                    .first()
-                    .and_then(|id| self.collection.items.iter().position(|item| &item.id == id));
-                if let crate::ui::detail_view::SpacePress::Open(ix) =
-                    crate::ui::detail_view::space_press_action(
-                        None,
-                        selected,
-                        self.collection.hovered_gallery_item,
-                        self.collection.items.len(),
-                        ev.is_held,
-                        self.collection.space_hold_opened_at.is_some(),
-                    )
-                {
-                    // 视频没有图片灯箱：Space 直接进阅读栏/播放器。
-                    if self
-                        .collection
-                        .items
-                        .get(ix)
-                        .is_some_and(|item| item.kind == crate::api::ItemKind::Video)
-                    {
-                        self.open_any(ix, window, cx);
-                    } else {
-                        self.open_quicklook_from_gallery(ix, window, cx);
-                    }
-                    cx.notify();
-                }
-            }
+        // 5.7 图库 / 外部仓库空格快看（独立模块，与预览层共用同一套状态机）。
+        if self.handle_gallery_preview_space_key(key, mods, cmd, ev, window, cx) {
             return;
         }
 
@@ -641,7 +454,10 @@ impl AppView {
             }
             "enter" | "return" => {
                 if self.quiet_gallery_active() {
-                    // Quiet 图库是只读浏览视图：Enter 不打开图库条目，也不产生隐藏选中。
+                    // 外部仓库与主图库对称：Enter 进入同源详情工作区。
+                    if let Some(ix) = self.quiet_detail_target_index() {
+                        self.open_quiet_detail(ix, cx);
+                    }
                 } else if self.space == AppSpace::Gallery {
                     if let Some(ix) = self.gallery_target_index() {
                         self.open_gallery_item(ix, window, cx);

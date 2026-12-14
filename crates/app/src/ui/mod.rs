@@ -3,7 +3,7 @@ pub mod content;
 pub mod detail_view;
 pub mod dialog;
 pub mod empty_state;
-pub mod image_zoom;
+pub mod image_viewer;
 pub mod skeleton;
 pub mod inspector;
 pub mod menu;

@@ -1,0 +1,209 @@
+//! 全仓唯一图片画布原语：空格快看、详情大图、阅读器/快照单图灯箱共用。
+//!
+//! - 图像块使用 `.absolute()` 精确坐标定位，彻底规避 Flexbox `flex_shrink` 压扁；
+//! - 画布 `canvas` 探针回写实测 `Bounds<Pixels>`，视口变化自动重钳制；
+//! - 窗口级 `on_mouse_event(Move/Up)` + `pressed_button` 实时自愈，拖出视口不粘手；
+//! - 统一 `on_scroll` / `on_pinch` / 全画布双击 / 抓手光标；
+//! - 统一走 `asset_img`（兼容 wasm32），放大溢出时收敛圆角与阴影。
+
+use std::path::PathBuf;
+
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::palette::{inner_border_radius, mix};
+use crate::{AppView, PreviewAssetState, PreviewReveal};
+
+use super::state::ViewerSurface;
+
+/// 画布内容来源：图库/Quiet 预览资源，或单图灯箱本地路径/URL。
+pub(crate) enum ViewerAsset {
+    Preview(PreviewAssetState),
+    Path(PathBuf),
+}
+
+/// 一次画布渲染的配置（由各入口按自身卡片/容器语义填充）。
+pub(crate) struct ImageViewerCanvas {
+    pub id: &'static str,
+    pub surface: ViewerSurface,
+    pub asset: ViewerAsset,
+    pub image_radius: f32,
+    pub image_border: Option<Hsla>,
+    pub image_shadow: bool,
+    pub reveal: Option<PreviewReveal>,
+    pub placeholder_colors: (Hsla, Hsla),
+    pub body_bg: Hsla,
+}
+
+impl AppView {
+    /// 全仓统一图片画布原语。调用方负责给返回值设置尺寸/圆角（如 `.flex_1()` 或 `.h(px(..))`）。
+    pub(crate) fn render_image_viewer_canvas(
+        &mut self,
+        config: ImageViewerCanvas,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let surface = config.surface;
+        let Some(vp) = self.viewer_viewport(surface) else {
+            return div().id(format!("{}:missing", config.id));
+        };
+        let scale = self.viewer_scale(surface, &vp);
+        let pan = self.viewer_pan(surface);
+        let dragging = self.viewer_dragging(surface);
+        let can_pan = vp.can_pan(scale);
+        let (content_w, content_h) = vp.content_size(scale);
+        let overflowing = content_w > vp.rect.w + 0.5 || content_h > vp.rect.h + 0.5;
+        let oversized = content_w > 4096.0 || content_h > 4096.0
+            || content_w * content_h > 16_000_000.0;
+        let radius = if overflowing { 0.0 } else { config.image_radius };
+        let shadow = config.image_shadow && !overflowing && !oversized;
+
+        let image_bg = match &config.asset {
+            ViewerAsset::Preview(PreviewAssetState::Ready { .. }) | ViewerAsset::Path(_) => {
+                crate::palette::transparent()
+            }
+            ViewerAsset::Preview(_) => mix(config.placeholder_colors.0, config.placeholder_colors.1, 0.25),
+        };
+
+        // 绝对定位坐标：中心对齐 + pan，绝不进入 flex 主轴参与压缩。
+        let x = (vp.rect.w - content_w) * 0.5 + pan.0;
+        let y = (vp.rect.h - content_h) * 0.5 + pan.1;
+        let inner: AnyElement = match config.asset {
+            ViewerAsset::Preview(asset) => {
+                self.preview_asset_card(asset, radius, config.reveal.clone(), cx)
+                    .into_any_element()
+            }
+            ViewerAsset::Path(path) => ready_path_card(
+                path,
+                radius,
+                &self.library.image_cache,
+                cx,
+            )
+            .into_any_element(),
+        };
+
+        let image_box = div()
+            .id(format!("{}:box", config.id))
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(content_w))
+            .h(px(content_h))
+            .rounded(px(radius))
+            .bg(image_bg)
+            .overflow_hidden()
+            .when(shadow, |d| d.shadow(crate::ui::widgets::popup_shadow(p.is_dark)))
+            .when_some(config.image_border, |d, border| {
+                d.border_1().border_color(border)
+            })
+            .child(inner);
+
+        // 窗口级拖拽承接 + 实测 bounds 探针。
+        let weak = cx.weak_entity();
+        let bounds_slot = self.viewer_bounds_slot(surface);
+        let probe_weak = weak.clone();
+        let paint_weak = weak;
+        let probe = canvas(
+            move |bounds, _window, cx| {
+                let rect = super::ViewerRect::new(
+                    bounds.origin.x.as_f32(),
+                    bounds.origin.y.as_f32(),
+                    bounds.size.width.as_f32(),
+                    bounds.size.height.as_f32(),
+                );
+                if bounds_slot.get() != Some(rect) {
+                    bounds_slot.set(Some(rect));
+                    cx.defer(move |cx| {
+                        let _ = probe_weak.update(cx, |app, cx| {
+                            if app.sync_viewer_viewport(surface) {
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+            },
+            move |_bounds, _, window, _cx| {
+                let move_weak = paint_weak.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let pressed = ev.pressed_button == Some(MouseButton::Left);
+                    let pos = (ev.position.x.as_f32(), ev.position.y.as_f32());
+                    let _ = move_weak.update(cx, |app, cx| {
+                        if app.viewer_drag_move_window(surface, pos, pressed) {
+                            cx.notify();
+                        }
+                    });
+                });
+                let up_weak = paint_weak.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _window, cx| {
+                    if phase != DispatchPhase::Capture || ev.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = up_weak.update(cx, |app, cx| {
+                        if app.viewer_drag_end(surface) {
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let root = div()
+            .id(config.id)
+            .relative()
+            .overflow_hidden()
+            .bg(config.body_bg)
+            .when(dragging, |d| d.cursor(CursorStyle::ClosedHand))
+            .when(!dragging && can_pan, |d| d.cursor(CursorStyle::OpenHand))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                this.viewer_scroll(surface, ev, cx);
+                cx.notify();
+            }))
+            .on_pinch(cx.listener(move |this, ev: &PinchEvent, _, cx| {
+                this.viewer_pinch(surface, ev, cx);
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.click_count() >= 2 {
+                    let pointer = (ev.position().x.as_f32(), ev.position().y.as_f32());
+                    this.viewer_double_click(surface, pointer, cx);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let pointer = (ev.position.x.as_f32(), ev.position.y.as_f32());
+                    this.viewer_drag_start(surface, pointer);
+                    cx.notify();
+                }),
+            )
+            .child(probe)
+            .child(image_box);
+        root
+    }
+}
+
+/// 单图灯箱（阅读器/快照/URL）原图卡片：与图库 Ready 态一致的圆角与加载方式。
+fn ready_path_card(
+    path: PathBuf,
+    radius: f32,
+    cache: &Entity<crate::image_cache::BudgetedImageCache>,
+    _cx: &mut Context<AppView>,
+) -> Div {
+    div().relative().size_full().child(
+        crate::ui::widgets::asset_img(path)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .rounded(px(inner_border_radius(radius, 0.0)))
+            .object_fit(ObjectFit::Contain)
+            .image_cache(cache),
+    )
+}

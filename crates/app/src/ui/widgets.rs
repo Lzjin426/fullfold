@@ -18,6 +18,10 @@ pub(crate) fn asset_img(path: impl AsRef<std::path::Path>) -> gpui_kit::Img {
     #[cfg(target_family = "wasm")]
     {
         let path = path.as_ref();
+        let raw = path.to_string_lossy();
+        if raw.contains("://") {
+            return gpui_kit::img(raw.into_owned());
+        }
         match crate::web_demo::asset_url(path) {
             Some(url) => gpui_kit::img(url),
             None => gpui_kit::img(path),

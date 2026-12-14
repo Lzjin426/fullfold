@@ -1,0 +1,277 @@
+//! 预览层（单图灯箱 / 空格快看 / 内嵌详情）快捷键路由。
+//!
+//! 从 `keyboard.rs` 拆出以守住单文件体量红线，并统一修复：
+//! - 外部仓库预览 `Cmd/Ctrl+C` 只复制主图库条目（绝不错拷同下标条目）；
+//! - `Cmd/Ctrl + =/-` 三处入口全部生效；
+//! - `1` 键切 1:1 真实像素在快看、详情、单图灯箱全部可用；
+//! - 关闭淡出期（`closing == true`）不消费按键，避免误拦截后续操作。
+
+use crate::*;
+
+/// 外部仓库预览绝不错拷主图库条目的守卫。
+pub(crate) fn preview_copy_allowed(source: PreviewSource) -> bool {
+    source == PreviewSource::Gallery
+}
+
+/// 关闭淡出期不消费按键（避免误拦截后续操作）。
+pub(crate) fn preview_should_consume(closing: bool) -> bool {
+    !closing
+}
+
+/// 三处入口统一的缩放快捷键映射：含 Cmd/Ctrl+= / Cmd/Ctrl+- 与 `1` 键 1:1。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewZoomKey {
+    In,
+    Out,
+    ResetFit,
+    Actual,
+    ToggleActual,
+}
+
+pub(crate) fn preview_zoom_key(key: &str, cmd: bool) -> Option<PreviewZoomKey> {
+    match key {
+        "0" if cmd => Some(PreviewZoomKey::ToggleActual),
+        "0" => Some(PreviewZoomKey::ResetFit),
+        "1" => Some(PreviewZoomKey::Actual),
+        "+" | "=" => Some(PreviewZoomKey::In),
+        "-" | "_" => Some(PreviewZoomKey::Out),
+        _ => None,
+    }
+}
+
+impl AppView {
+    fn overlay_copy_target(&self) -> Option<ItemId> {
+        if !preview_copy_allowed(self.preview_source()) {
+            return None;
+        }
+        let ov = self.modal.overlay.as_ref()?;
+        self.collection.items.get(ov.index).map(|item| item.id.clone())
+    }
+
+    /// 单图灯箱与快看/详情统一按键路由；返回 true 表示已消费。
+    pub(crate) fn handle_preview_key(
+        &mut self,
+        key: &str,
+        _mods: Modifiers,
+        cmd: bool,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // 0.85 单图灯箱（阅读器 / 快照）
+        if let Some(st) = self.modal.image_preview.as_ref() {
+            if !preview_should_consume(st.closing) {
+                return false;
+            }
+            if let Some(action) = preview_zoom_key(key, cmd) {
+                match action {
+                    PreviewZoomKey::In => self.image_preview_zoom_step(true),
+                    PreviewZoomKey::Out => self.image_preview_zoom_step(false),
+                    PreviewZoomKey::ResetFit => self.image_preview_reset_fit(),
+                    PreviewZoomKey::Actual => self.image_preview_set_actual(),
+                    PreviewZoomKey::ToggleActual => self.image_preview_toggle_actual(),
+                }
+            } else if key == "escape" {
+                self.close_image_preview();
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+
+        // 0.9 快看 / 详情
+        let Some(ov) = self.modal.overlay.as_ref() else {
+            return false;
+        };
+        if !preview_should_consume(ov.closing) {
+            return false;
+        }
+        let mode = ov.mode;
+        // 空格统一走纯状态机：按住/长按连发吞掉；快看图片再按关闭。
+        if key == "space" && matches!(mode, PreviewMode::Detail | PreviewMode::QuickLook) {
+            let action = crate::ui::detail_view::space_press_action(
+                Some(mode),
+                None,
+                None,
+                self.collection.items.len(),
+                ev.is_held,
+                self.collection.space_hold_opened_at.is_some(),
+            );
+            if let crate::ui::detail_view::SpacePress::CloseQuickLook = action {
+                self.close_preview();
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        match mode {
+            PreviewMode::Detail => {
+                if let Some(action) = preview_zoom_key(key, cmd) {
+                    match action {
+                        PreviewZoomKey::In => self.overlay_zoom_step(true),
+                        PreviewZoomKey::Out => self.overlay_zoom_step(false),
+                        PreviewZoomKey::ResetFit => self.overlay_reset_fit(),
+                        PreviewZoomKey::Actual => self.overlay_set_actual(),
+                        PreviewZoomKey::ToggleActual => self.overlay_toggle_actual(),
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return true;
+                }
+                match key {
+                    "escape" => self.close_preview(),
+                    "left" => self.preview_step(-1, cx),
+                    "right" => self.preview_step(1, cx),
+                    "f" if !cmd => {
+                        // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
+                    }
+                    "c" if cmd => {
+                        if let Some(id) = self.overlay_copy_target() {
+                            self.bg.send(Job::CopyItems(vec![id]));
+                        }
+                    }
+                    "delete" | "backspace" => {
+                        if self.preview_source() == PreviewSource::Gallery {
+                            self.delete_current_preview_item(cx);
+                        }
+                    }
+                    "i" if cmd => self.toggle_inspector(),
+                    "?" if !cmd => self.open_shortcuts(window, cx),
+                    _ => {}
+                }
+                cx.stop_propagation();
+                cx.notify();
+                true
+            }
+            PreviewMode::QuickLook => {
+                if let Some(action) = preview_zoom_key(key, cmd) {
+                    match action {
+                        PreviewZoomKey::In => self.overlay_zoom_step(true),
+                        PreviewZoomKey::Out => self.overlay_zoom_step(false),
+                        PreviewZoomKey::ResetFit => self.overlay_reset_fit(),
+                        PreviewZoomKey::Actual => self.overlay_set_actual(),
+                        PreviewZoomKey::ToggleActual => self.overlay_toggle_actual(),
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return true;
+                }
+                match key {
+                    "escape" => self.close_preview(),
+                    "left" => self.preview_step(-1, cx),
+                    "right" => self.preview_step(1, cx),
+                    "enter" | "return" => {
+                        if let Some(ix) = self.modal.overlay.as_ref().map(|ov| ov.index) {
+                            if self.preview_source() == PreviewSource::Quiet {
+                                self.open_quiet_detail(ix, cx);
+                            } else {
+                                self.open_detail(ix, cx);
+                            }
+                        }
+                    }
+                    "f" if !cmd => {
+                        // 预留：不再有星标动作，吞掉裸 F 避免落到输入上下文。
+                    }
+                    "c" if cmd => {
+                        if let Some(id) = self.overlay_copy_target() {
+                            self.bg.send(Job::CopyItems(vec![id]));
+                        }
+                    }
+                    "delete" | "backspace" => {
+                        if self.preview_source() == PreviewSource::Gallery {
+                            self.delete_current_preview_item(cx);
+                        }
+                    }
+                    "i" if cmd => self.toggle_inspector(),
+                    "?" if !cmd => self.open_shortcuts(window, cx),
+                    _ => {}
+                }
+                cx.stop_propagation();
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    /// 图库 / 外部仓库空格快看：优先已选，其次悬停卡片；短按/长按由 key_up 收尾。
+    pub(crate) fn handle_gallery_preview_space_key(
+        &mut self,
+        key: &str,
+        mods: Modifiers,
+        cmd: bool,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !(self.space == AppSpace::Gallery
+            && key == "space"
+            && self.modal.overlay.is_none()
+            && !cmd
+            && !mods.shift
+            && !mods.alt)
+        {
+            return false;
+        }
+        cx.stop_propagation();
+        if !ev.is_held {
+            if self.quiet_gallery_active() {
+                let selected = self.quiet.selected_flat_index();
+                if let crate::ui::detail_view::SpacePress::Open(ix) =
+                    crate::ui::detail_view::space_press_action(
+                        None,
+                        selected,
+                        self.quiet.hovered,
+                        self.quiet.flat.len(),
+                        ev.is_held,
+                        self.collection.space_hold_opened_at.is_some(),
+                    )
+                {
+                    self.open_quiet_quicklook(ix, window, cx);
+                    cx.notify();
+                }
+            } else if !matches!(self.navigation.nav, NavSel::QuietRepo(_)) {
+                let selected = self
+                    .collection
+                    .selection
+                    .first()
+                    .and_then(|id| self.collection.items.iter().position(|item| &item.id == id));
+                if let crate::ui::detail_view::SpacePress::Open(ix) =
+                    crate::ui::detail_view::space_press_action(
+                        None,
+                        selected,
+                        self.collection.hovered_gallery_item,
+                        self.collection.items.len(),
+                        ev.is_held,
+                        self.collection.space_hold_opened_at.is_some(),
+                    )
+                {
+                    // 视频没有图片灯箱：Space 直接进阅读栏/播放器。
+                    if self
+                        .collection
+                        .items
+                        .get(ix)
+                        .is_some_and(|item| item.kind == crate::api::ItemKind::Video)
+                    {
+                        self.open_any(ix, window, cx);
+                    } else {
+                        self.open_quicklook_from_gallery(ix, window, cx);
+                    }
+                    cx.notify();
+                }
+            }
+        }
+        true
+    }
+
+    /// 外部仓库（Quiet / Obsidian / 本机文件夹）进入详情：优先选中项，其次悬停项。
+    pub(crate) fn quiet_detail_target_index(&self) -> Option<usize> {
+        self.quiet
+            .selected_flat_index()
+            .or(self.quiet.hovered)
+            .filter(|ix| *ix < self.quiet.flat.len())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/ui_preview_keyboard_tests.rs"]
+mod preview_keyboard_tests;

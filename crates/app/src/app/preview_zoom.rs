@@ -1,207 +1,365 @@
 //! 预览缩放/平移的手势落点：空格快看、详情大页、单图灯箱（含 Quiet）共用。
 //!
-//! 渲染层的事件闭包只负责把 `ScrollEvent` / `PinchEvent` 换算成像素增量后调用
-//! 这里；几何上下文（适配倍率、可视区、视口中心）统一由本模块按当前布局计算，
-//! 键盘、工具栏按钮与 devtools 验证命令走的是同一条状态路径。
+//! 状态机在 `ui::image_viewer::state`，画布原语在 `ui::image_viewer::canvas`；
+//! 本模块只做「路由 + 实测视口几何 + 事件落点」，键盘、工具栏与 devtools
+//! 验证命令走同一条状态路径。
 
-use crate::ui::image_zoom::{ZoomCtx, ZoomView};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::ui::image_viewer::{
+    zoom_label, ImageViewerState, ScrollEnv, ScrollOutcome, ViewerRect, ViewerSurface,
+    ViewerViewport,
+};
 use crate::*;
 
 impl AppView {
-    // ---------- 几何上下文 ----------
+    // ---------- 状态访问 ----------
 
-    /// 当前预览层（快看 / 详情，含 Quiet 只读源）的缩放几何；无预览时返回 None。
-    pub(crate) fn overlay_zoom_ctx(&self) -> Option<ZoomCtx> {
-        let ov = self.modal.overlay.as_ref()?;
-        let len = self.preview_len();
-        if len == 0 {
-            return None;
-        }
-        let img = self.preview_dims(ov.index.min(len - 1));
-        let (card_x, card_y, card_w, card_h) =
-            crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
-        if ov.mode == PreviewMode::QuickLook {
-            let header_h = 44.0;
-            let body_h = (card_h - header_h).max(120.0);
-            let max_w = (card_w - 24.0).max(120.0);
-            let max_h = (body_h - 24.0).max(100.0);
-            Some(ZoomCtx {
-                fit: (max_w / img.0).min(max_h / img.1).max(0.001),
-                img,
-                viewport: (card_w, body_h),
-                center: (card_x + card_w * 0.5, card_y + header_h + body_h * 0.5),
-            })
-        } else {
-            let detail_h = self.viewport_h.max(300.0);
-            let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
-            let canvas_w = (self.collection.content_w - 1.0).max(240.0);
-            let max_w = (canvas_w - 112.0).max(120.0);
-            let max_h = (canvas_h - 72.0).max(100.0);
-            let sidebar_w = self.chrome.sidebar_spring.value.max(0.0);
-            Some(ZoomCtx {
-                fit: (max_w / img.0).min(max_h / img.1).max(0.001),
-                img,
-                viewport: (canvas_w, canvas_h),
-                center: (sidebar_w + canvas_w * 0.5, 52.0 + canvas_h * 0.5),
-            })
+    fn viewer_ref(&self, surface: ViewerSurface) -> Option<&ImageViewerState> {
+        match surface {
+            ViewerSurface::Overlay => self.modal.overlay.as_ref().map(|ov| &ov.viewer),
+            ViewerSurface::ImagePreview => {
+                self.modal.image_preview.as_ref().map(|st| &st.viewer)
+            }
         }
     }
 
-    /// 单图灯箱（阅读器图片 / Quiet 图库图片）的缩放几何。
-    pub(crate) fn image_preview_zoom_ctx(&self) -> Option<ZoomCtx> {
-        let st = self.modal.image_preview.as_ref()?;
+    fn viewer_mut(&mut self, surface: ViewerSurface) -> Option<&mut ImageViewerState> {
+        match surface {
+            ViewerSurface::Overlay => self.modal.overlay.as_mut().map(|ov| &mut ov.viewer),
+            ViewerSurface::ImagePreview => {
+                self.modal.image_preview.as_mut().map(|st| &mut st.viewer)
+            }
+        }
+    }
+
+    pub(crate) fn viewer_bounds_slot(&self, surface: ViewerSurface) -> Rc<Cell<Option<ViewerRect>>> {
+        match surface {
+            ViewerSurface::Overlay => self
+                .modal
+                .overlay
+                .as_ref()
+                .map(|ov| ov.viewer.bounds.clone())
+                .unwrap_or_else(|| Rc::new(Cell::new(None))),
+            ViewerSurface::ImagePreview => self
+                .modal
+                .image_preview
+                .as_ref()
+                .map(|st| st.viewer.bounds.clone())
+                .unwrap_or_else(|| Rc::new(Cell::new(None))),
+        }
+    }
+
+    /// 快看/灯箱卡片正文区的「首帧未测量前」兜底矩形；实测 bounds 一旦回写立即优先。
+    fn lightbox_body_rect(&self) -> ViewerRect {
         let (card_x, card_y, card_w, card_h) =
             crate::ui::overlay::quicklook_card_rect(self.viewport_w, self.viewport_h);
         let header_h = 44.0;
         let body_h = (card_h - header_h).max(120.0);
-        let max_w = (card_w - 24.0).max(120.0);
-        let max_h = (body_h - 24.0).max(100.0);
-        let (img, fit) = match st.img_size {
-            Some((w, h)) if w >= 1.0 && h >= 1.0 => {
-                ((w, h), (max_w / w).min(max_h / h).max(0.001))
+        ViewerRect::new(card_x, card_y + header_h, card_w, body_h)
+    }
+
+    /// 详情画布未测量前的兜底矩形（首帧后由 canvas 探针回写真实 bounds）。
+    fn detail_canvas_rect(&self) -> ViewerRect {
+        let detail_h = self.viewport_h.max(300.0);
+        let canvas_h = (detail_h - 52.0 - 76.0).max(120.0);
+        let canvas_w = (self.collection.content_w - 1.0).max(240.0);
+        let sidebar_w = self.chrome.sidebar_spring.value.max(0.0);
+        ViewerRect::new(sidebar_w, 52.0, canvas_w, canvas_h)
+    }
+
+    /// 当前查看器视口的精确几何（优先使用 canvas 实测 bounds）。
+    pub(crate) fn viewer_viewport(&self, surface: ViewerSurface) -> Option<ViewerViewport> {
+        match surface {
+            ViewerSurface::Overlay => {
+                let ov = self.modal.overlay.as_ref()?;
+                let len = self.preview_len();
+                if len == 0 {
+                    return None;
+                }
+                let dims = self.preview_dims(ov.index.min(len - 1));
+                let rect = ov.viewer.bounds.get().unwrap_or_else(|| {
+                    if ov.mode == PreviewMode::QuickLook {
+                        self.lightbox_body_rect()
+                    } else {
+                        self.detail_canvas_rect()
+                    }
+                });
+                Some(ViewerViewport::new(rect, Some(dims)))
             }
-            // SVG 等解不出像素尺寸：按适配框等比展示，zoom 相对适配比例。
-            _ => ((max_w, max_h), 1.0),
+            ViewerSurface::ImagePreview => {
+                let st = self.modal.image_preview.as_ref()?;
+                let rect = st
+                    .viewer
+                    .bounds
+                    .get()
+                    .unwrap_or_else(|| self.lightbox_body_rect());
+                Some(ViewerViewport::new(rect, st.img_size))
+            }
+        }
+    }
+
+    /// 渲染用倍率：首帧尚未同步时按适应基准兜底。
+    pub(crate) fn viewer_scale(&self, surface: ViewerSurface, vp: &ViewerViewport) -> f32 {
+        match self.viewer_ref(surface) {
+            Some(viewer) if viewer.scale.is_finite() && viewer.scale > 0.0 => viewer.scale,
+            _ => vp.base_scale(),
+        }
+    }
+
+    pub(crate) fn viewer_pan(&self, surface: ViewerSurface) -> (f32, f32) {
+        self.viewer_ref(surface).map(|v| v.pan).unwrap_or((0.0, 0.0))
+    }
+
+    pub(crate) fn viewer_dragging(&self, surface: ViewerSurface) -> bool {
+        self.viewer_ref(surface).is_some_and(|v| v.drag.is_some())
+    }
+
+    /// canvas 探针回写实测 bounds 后调用：重新钳制 pan 并保持适应态同步。
+    pub(crate) fn sync_viewer_viewport(&mut self, surface: ViewerSurface) -> bool {
+        let Some(vp) = self.viewer_viewport(surface) else {
+            return false;
         };
-        Some(ZoomCtx {
-            fit,
-            img,
-            viewport: (card_w, body_h),
-            center: (card_x + card_w * 0.5, card_y + header_h + body_h * 0.5),
-        })
+        let Some(viewer) = self.viewer_mut(surface) else {
+            return false;
+        };
+        let before_scale = viewer.scale;
+        let before_pan = viewer.pan;
+        let had_drag = viewer.drag.is_some();
+        viewer.sync_viewport(&vp);
+        viewer.scale != before_scale
+            || viewer.pan != before_pan
+            || (had_drag && viewer.drag.is_none())
     }
 
-    // ---------- 状态投影 ----------
+    // ---------- 统一事件落点 ----------
 
-    fn overlay_zoom_view(&self) -> Option<ZoomView> {
-        let ov = self.modal.overlay.as_ref()?;
-        Some(ZoomView::new(
-            ov.zoom,
-            ov.actual,
-            (ov.pan.x.as_f32(), ov.pan.y.as_f32()),
-        ))
+    fn apply_viewer_scroll(&mut self, surface: ViewerSurface, ev: &ScrollEvent) -> Option<isize> {
+        let vp = self.viewer_viewport(surface)?;
+        let allow_swipe = surface == ViewerSurface::Overlay;
+        let viewer = self.viewer_mut(surface)?;
+        match viewer.handle_scroll(&vp, ev, Instant::now(), ScrollEnv::current(), allow_swipe) {
+            ScrollOutcome::Navigate(delta) => Some(delta),
+            ScrollOutcome::Handled => None,
+        }
     }
 
-    fn store_overlay_zoom(&mut self, view: ZoomView) {
+    pub(crate) fn viewer_scroll(
+        &mut self,
+        surface: ViewerSurface,
+        ev: &ScrollEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(delta) = self.apply_viewer_scroll(surface, ev) {
+            self.preview_step(delta, cx);
+        }
+    }
+
+    pub(crate) fn viewer_pinch(
+        &mut self,
+        surface: ViewerSurface,
+        ev: &PinchEvent,
+        _cx: &mut Context<Self>,
+    ) {
+        let Some(vp) = self.viewer_viewport(surface) else {
+            return;
+        };
+        let pointer = (ev.position.x.as_f32(), ev.position.y.as_f32());
+        let is_linux = ScrollEnv::current().is_linux;
+        if let Some(viewer) = self.viewer_mut(surface) {
+            viewer.pinch(&vp, ev.delta, pointer, is_linux);
+        }
+    }
+
+    pub(crate) fn viewer_double_click(
+        &mut self,
+        surface: ViewerSurface,
+        pointer: (f32, f32),
+        _cx: &mut Context<Self>,
+    ) {
+        let Some(vp) = self.viewer_viewport(surface) else {
+            return;
+        };
+        if let Some(viewer) = self.viewer_mut(surface) {
+            viewer.double_click(&vp, pointer);
+        }
+    }
+
+    pub(crate) fn viewer_drag_start(&mut self, surface: ViewerSurface, pointer: (f32, f32)) {
+        let Some(vp) = self.viewer_viewport(surface) else {
+            return;
+        };
+        if let Some(viewer) = self.viewer_mut(surface) {
+            viewer.drag_start(&vp, pointer);
+        }
+    }
+
+    /// 窗口级鼠标移动：拖出画布继续平移，`pressed_button != Left` 立即自愈取消。
+    pub(crate) fn viewer_drag_move_window(
+        &mut self,
+        surface: ViewerSurface,
+        pointer: (f32, f32),
+        pressed_left: bool,
+    ) -> bool {
+        if !pressed_left {
+            return self
+                .viewer_mut(surface)
+                .map(|viewer| {
+                    let had = viewer.drag.is_some();
+                    viewer.drag_end();
+                    had
+                })
+                .unwrap_or(false);
+        }
+        let active = self.viewer_ref(surface).is_some_and(|v| v.drag.is_some());
+        if !active {
+            return false;
+        }
+        let Some(vp) = self.viewer_viewport(surface) else {
+            return false;
+        };
+        self.viewer_mut(surface)
+            .map(|viewer| viewer.drag_move(&vp, pointer, true))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn viewer_drag_end(&mut self, surface: ViewerSurface) -> bool {
+        self.viewer_mut(surface)
+            .map(|viewer| {
+                let had = viewer.drag.is_some();
+                viewer.drag_end();
+                had
+            })
+            .unwrap_or(false)
+    }
+
+    /// 窗口失活/切图/关闭：全量清空拖拽与手势会话。
+    pub(crate) fn cancel_viewer_interactions(&mut self) {
         if let Some(ov) = &mut self.modal.overlay {
-            ov.zoom = view.zoom;
-            ov.actual = view.actual;
-            ov.pan = point(px(view.pan_x), px(view.pan_y));
+            ov.viewer.cancel_interaction();
         }
-    }
-
-    fn image_preview_view(&self) -> Option<ZoomView> {
-        let st = self.modal.image_preview.as_ref()?;
-        let has_size = st
-            .img_size
-            .map(|(w, h)| w >= 1.0 && h >= 1.0)
-            .unwrap_or(false);
-        Some(ZoomView::new(
-            st.zoom,
-            st.actual && has_size,
-            (st.pan.x.as_f32(), st.pan.y.as_f32()),
-        ))
-    }
-
-    fn store_image_preview_zoom(&mut self, view: ZoomView) {
         if let Some(st) = &mut self.modal.image_preview {
-            st.zoom = view.zoom;
-            st.actual = view.actual;
-            st.pan = point(px(view.pan_x), px(view.pan_y));
+            st.viewer.cancel_interaction();
         }
     }
 
-    fn mutate_overlay_zoom(&mut self, f: impl FnOnce(&ZoomCtx, &mut ZoomView)) {
-        let (Some(ctx), Some(mut view)) = (self.overlay_zoom_ctx(), self.overlay_zoom_view())
-        else {
-            return;
+    // ---------- 标签与工具栏动作：快看 / 详情 ----------
+
+    pub(crate) fn overlay_zoom_text(&self) -> String {
+        let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) else {
+            return "适应".to_string();
         };
-        f(&ctx, &mut view);
-        self.store_overlay_zoom(view);
+        zoom_label(&vp, self.viewer_scale(ViewerSurface::Overlay, &vp))
     }
 
-    fn mutate_image_preview_zoom(&mut self, f: impl FnOnce(&ZoomCtx, &mut ZoomView)) {
-        let (Some(ctx), Some(mut view)) =
-            (self.image_preview_zoom_ctx(), self.image_preview_view())
-        else {
-            return;
+    pub(crate) fn overlay_is_actual(&self) -> bool {
+        let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) else {
+            return false;
         };
-        f(&ctx, &mut view);
-        self.store_image_preview_zoom(view);
+        self.viewer_ref(ViewerSurface::Overlay)
+            .is_some_and(|viewer| viewer.is_actual(&vp))
     }
 
-    // ---------- 事件落点：快看 / 详情 ----------
-
-    /// 滚轮/双指滑动。`zoom_modifier` = Cmd/Ctrl 按住。
-    pub(crate) fn overlay_scroll(
-        &mut self,
-        delta_px: (f32, f32),
-        pointer: (f32, f32),
-        zoom_modifier: bool,
-    ) {
-        self.mutate_overlay_zoom(|ctx, view| view.scroll(ctx, delta_px, pointer, zoom_modifier));
-    }
-
-    /// 触控板双指捏合（macOS `magnifyWithEvent:`）。
-    pub(crate) fn overlay_pinch(&mut self, delta: f32, pointer: (f32, f32)) {
-        self.mutate_overlay_zoom(|ctx, view| view.pinch(ctx, delta, pointer));
-    }
-
-    /// 鼠标拖拽平移（位移已换算为窗口像素）。
-    pub(crate) fn overlay_pan_drag(&mut self, delta: (f32, f32)) {
-        self.mutate_overlay_zoom(|ctx, view| view.pan_by(ctx, delta));
-    }
-
-    /// 工具栏 +/- 与 `+`/`-` 快捷键。
     pub(crate) fn overlay_zoom_step(&mut self, zoom_in: bool) {
-        self.mutate_overlay_zoom(|ctx, view| view.zoom_step(ctx, zoom_in));
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) {
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::Overlay) {
+                viewer.zoom_step(&vp, zoom_in);
+            }
+        }
     }
 
-    /// 双击：适应 ↔ 2× 切换。
-    pub(crate) fn overlay_double_click(&mut self) {
-        self.mutate_overlay_zoom(|_, view| view.double_click());
-    }
-
-    /// 倍率胶囊 / 裸 `0`：回适应窗口并居中。
     pub(crate) fn overlay_reset_fit(&mut self) {
-        self.mutate_overlay_zoom(|_, view| view.reset_fit());
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) {
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::Overlay) {
+                viewer.reset_fit(&vp);
+            }
+        }
     }
 
-    // ---------- 事件落点：单图灯箱（阅读器 / Quiet） ----------
-
-    pub(crate) fn image_preview_scroll(
-        &mut self,
-        delta_px: (f32, f32),
-        pointer: (f32, f32),
-        zoom_modifier: bool,
-    ) {
-        self.mutate_image_preview_zoom(|ctx, view| {
-            view.scroll(ctx, delta_px, pointer, zoom_modifier)
-        });
+    pub(crate) fn overlay_double_click(&mut self) {
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) {
+            let center = vp.center();
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::Overlay) {
+                viewer.double_click(&vp, center);
+            }
+        }
     }
 
-    pub(crate) fn image_preview_pinch(&mut self, delta: f32, pointer: (f32, f32)) {
-        self.mutate_image_preview_zoom(|ctx, view| view.pinch(ctx, delta, pointer));
+    /// `1` 键：切 1:1 真实像素。
+    pub(crate) fn overlay_set_actual(&mut self) {
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) {
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::Overlay) {
+                viewer.set_actual(&vp);
+            }
+        }
     }
 
-    pub(crate) fn image_preview_pan_drag(&mut self, delta: (f32, f32)) {
-        self.mutate_image_preview_zoom(|ctx, view| view.pan_by(ctx, delta));
+    /// `Cmd/Ctrl+0`：适应 ↔ 1:1 切换。
+    pub(crate) fn overlay_toggle_actual(&mut self) {
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) {
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::Overlay) {
+                viewer.toggle_actual(&vp);
+            }
+        }
+    }
+
+    // ---------- 标签与工具栏动作：单图灯箱 ----------
+
+    pub(crate) fn image_preview_zoom_text(&self) -> String {
+        let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) else {
+            return "适应".to_string();
+        };
+        zoom_label(&vp, self.viewer_scale(ViewerSurface::ImagePreview, &vp))
+    }
+
+    pub(crate) fn image_preview_is_actual(&self) -> bool {
+        let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) else {
+            return false;
+        };
+        self.viewer_ref(ViewerSurface::ImagePreview)
+            .is_some_and(|viewer| viewer.is_actual(&vp))
     }
 
     pub(crate) fn image_preview_zoom_step(&mut self, zoom_in: bool) {
-        self.mutate_image_preview_zoom(|ctx, view| view.zoom_step(ctx, zoom_in));
-    }
-
-    pub(crate) fn image_preview_double_click(&mut self) {
-        self.mutate_image_preview_zoom(|_, view| view.double_click());
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) {
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::ImagePreview) {
+                viewer.zoom_step(&vp, zoom_in);
+            }
+        }
     }
 
     pub(crate) fn image_preview_reset_fit(&mut self) {
-        self.mutate_image_preview_zoom(|_, view| view.reset_fit());
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) {
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::ImagePreview) {
+                viewer.reset_fit(&vp);
+            }
+        }
+    }
+
+    pub(crate) fn image_preview_double_click(&mut self) {
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) {
+            let center = vp.center();
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::ImagePreview) {
+                viewer.double_click(&vp, center);
+            }
+        }
+    }
+
+    pub(crate) fn image_preview_set_actual(&mut self) {
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) {
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::ImagePreview) {
+                viewer.set_actual(&vp);
+            }
+        }
     }
 
     pub(crate) fn image_preview_toggle_actual(&mut self) {
-        self.mutate_image_preview_zoom(|_, view| view.toggle_actual());
+        if let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) {
+            if let Some(viewer) = self.viewer_mut(ViewerSurface::ImagePreview) {
+                viewer.toggle_actual(&vp);
+            }
+        }
     }
 
     // ---------- devtools 验证命令 ----------
@@ -213,58 +371,44 @@ impl AppView {
         if self.modal.overlay.is_none() && self.modal.image_preview.is_none() {
             return false;
         }
-        let overlay = self.modal.overlay.is_some();
-        let wheel = |app: &mut Self, dy: f32, zoom_modifier: bool| {
-            if overlay {
-                if let Some(ctx) = app.overlay_zoom_ctx() {
-                    app.overlay_scroll((0.0, dy), ctx.center, zoom_modifier);
-                }
-            } else if let Some(ctx) = app.image_preview_zoom_ctx() {
-                app.image_preview_scroll((0.0, dy), ctx.center, zoom_modifier);
-            }
-        };
-        let pinch = |app: &mut Self, delta: f32| {
-            if overlay {
-                if let Some(ctx) = app.overlay_zoom_ctx() {
-                    app.overlay_pinch(delta, ctx.center);
-                }
-            } else if let Some(ctx) = app.image_preview_zoom_ctx() {
-                app.image_preview_pinch(delta, ctx.center);
-            }
+        let surface = if self.modal.overlay.is_some() {
+            ViewerSurface::Overlay
+        } else {
+            ViewerSurface::ImagePreview
         };
         match key {
             "zoom" => match value.to_ascii_lowercase().as_str() {
                 "in" => {
-                    if overlay {
+                    if surface == ViewerSurface::Overlay {
                         self.overlay_zoom_step(true);
                     } else {
                         self.image_preview_zoom_step(true);
                     }
                 }
                 "out" => {
-                    if overlay {
+                    if surface == ViewerSurface::Overlay {
                         self.overlay_zoom_step(false);
                     } else {
                         self.image_preview_zoom_step(false);
                     }
                 }
                 "reset" => {
-                    if overlay {
+                    if surface == ViewerSurface::Overlay {
                         self.overlay_reset_fit();
                     } else {
                         self.image_preview_reset_fit();
                     }
                 }
                 "double" => {
-                    if overlay {
+                    if surface == ViewerSurface::Overlay {
                         self.overlay_double_click();
                     } else {
                         self.image_preview_double_click();
                     }
                 }
                 "fit" => {
-                    if overlay {
-                        self.toggle_preview_actual();
+                    if surface == ViewerSurface::Overlay {
+                        self.overlay_toggle_actual();
                     } else {
                         self.image_preview_toggle_actual();
                     }
@@ -273,7 +417,7 @@ impl AppView {
             },
             "wheel" => {
                 let raw = value.trim();
-                // `wheel=<dy>` = 普通双指滑动；`wheel=<dy>:zoom` 模拟 Cmd/Ctrl+滑动。
+                // `wheel=<dy>` = 普通鼠标滚轮（换算成 Lines）；`wheel=<dy>:zoom` 模拟 Cmd/Ctrl+滚轮。
                 let (dy_text, zoom_modifier) = match raw.rsplit_once(':') {
                     Some((dy, "zoom")) => (dy, true),
                     _ => (raw, false),
@@ -284,7 +428,20 @@ impl AppView {
                 if !dy.is_finite() {
                     return false;
                 }
-                wheel(self, dy, zoom_modifier);
+                let Some(vp) = self.viewer_viewport(surface) else {
+                    return false;
+                };
+                let (cx, cy) = vp.center();
+                let mut modifiers = Modifiers::default();
+                modifiers.control = zoom_modifier;
+                let ev = ScrollEvent {
+                    position: point(px(cx), px(cy)),
+                    delta: ScrollDelta::Lines(point(0.0, dy / crate::ui::image_viewer::WHEEL_LINE_PX)),
+                    modifiers,
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::Pointer,
+                };
+                let _ = self.apply_viewer_scroll(surface, &ev);
             }
             "pinch" => {
                 let Ok(delta) = value.trim().parse::<f32>() else {
@@ -293,9 +450,36 @@ impl AppView {
                 if !delta.is_finite() {
                     return false;
                 }
-                pinch(self, delta);
+                let Some(vp) = self.viewer_viewport(surface) else {
+                    return false;
+                };
+                let pointer = vp.center();
+                let is_linux = ScrollEnv::current().is_linux;
+                if let Some(viewer) = self.viewer_mut(surface) {
+                    viewer.pinch(&vp, delta, pointer, is_linux);
+                }
+            }
+            "pan" => {
+                // `pan=<dx>:<dy>`：模拟拖拽平移位移（逻辑像素）。
+                let Some((dx, dy)) = value.trim().split_once(':').and_then(|(x, y)| {
+                    Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))
+                }) else {
+                    return false;
+                };
+                if !dx.is_finite() || !dy.is_finite() {
+                    return false;
+                }
+                if let Some(vp) = self.viewer_viewport(surface) {
+                    if let Some(viewer) = self.viewer_mut(surface) {
+                        viewer.pan_by(&vp, (dx, dy));
+                    }
+                }
             }
             _ => return false,
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
         }
         true
     }

@@ -261,16 +261,27 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "scale_factor": app.dev_scale,
         "viewport": { "w": app.viewport_w, "h": app.viewport_h },
         "selection": app.collection.selection.len(),
-        "image_preview": app.modal.image_preview.as_ref().map(|p| serde_json::json!({
-            "open": true,
-            "path": p.path.display().to_string(),
-            "anchor": match &p.anchor {
-                crate::ImagePreviewAnchor::Reader { .. } => "reader",
-            },
-            "zoom": p.zoom,
-            "actual": p.actual,
-            "pan": [p.pan.x.as_f32(), p.pan.y.as_f32()],
-        })),
+        "image_preview": app.modal.image_preview.as_ref().map(|p| {
+            let vp = app.viewer_viewport(crate::ui::image_viewer::ViewerSurface::ImagePreview);
+            let scale = vp
+                .map(|v| app.viewer_scale(crate::ui::image_viewer::ViewerSurface::ImagePreview, &v))
+                .unwrap_or(1.0);
+            serde_json::json!({
+                "open": true,
+                "path": p.path.display().to_string(),
+                "anchor": match &p.anchor {
+                    crate::ImagePreviewAnchor::Reader { .. } => "reader",
+                    crate::ImagePreviewAnchor::ReaderOverlay { .. } => "reader_overlay",
+                },
+                "zoom": vp.map(|v| if v.fit_scale() > 0.0 { scale / v.fit_scale() } else { 1.0 }).unwrap_or(1.0),
+                "scale": scale,
+                "fit": vp.map(|v| v.fit_scale()),
+                "max": vp.map(|v| v.max_scale()),
+                "actual": vp.is_some_and(|v| p.viewer.is_actual(&v)),
+                "pan": [p.viewer.pan.0, p.viewer.pan.1],
+                "dragging": p.viewer.drag.is_some(),
+            })
+        }),
         "quiet_gallery": quiet_gallery_json(app),
         "quiet_motion": {
             "hover": app.presentation.quiet_motion_hold.hover.as_ref().map(|(_, p)| *p).unwrap_or_else(|| {
@@ -326,11 +337,27 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             PreviewMode::QuickLook => "quicklook",
             PreviewMode::Detail => "detail",
         }),
-        "overlay_zoom": overlay.map(|o| serde_json::json!({
-            "zoom": o.zoom,
-            "actual": o.actual,
-            "pan": [o.pan.x.as_f32(), o.pan.y.as_f32()],
-        })),
+        "overlay_zoom": overlay.map(|o| {
+            let vp = app.viewer_viewport(crate::ui::image_viewer::ViewerSurface::Overlay);
+            let scale = vp
+                .map(|v| app.viewer_scale(crate::ui::image_viewer::ViewerSurface::Overlay, &v))
+                .unwrap_or(1.0);
+            serde_json::json!({
+                "zoom": vp.map(|v| if v.fit_scale() > 0.0 { scale / v.fit_scale() } else { 1.0 }).unwrap_or(1.0),
+                "scale": scale,
+                "fit": vp.map(|v| v.fit_scale()),
+                "base": vp.map(|v| v.base_scale()),
+                "max": vp.map(|v| v.max_scale()),
+                "actual": vp.is_some_and(|v| o.viewer.is_actual(&v)),
+                "pan": [o.viewer.pan.0, o.viewer.pan.1],
+                "content": vp.map(|v| {
+                    let (w, h) = v.content_size(scale);
+                    [w, h]
+                }),
+                "dragging": o.viewer.drag.is_some(),
+                "viewport": vp.map(|v| [v.rect.x, v.rect.y, v.rect.w, v.rect.h]),
+            })
+        }),
         "overlay_item": overlay.and_then(|o| o.item_id.clone()),
         "popup": app.navigation.popup.map(popup_name),
         "filter_picker": {
