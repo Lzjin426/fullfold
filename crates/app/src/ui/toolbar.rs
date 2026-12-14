@@ -446,6 +446,7 @@ impl AppView {
                     crate::ui::quiet_gallery_view::quiet_refresh_button(self, cx),
                     &p,
                     refresh_hover,
+                    TipPlacement::BelowRight,
                     "刷新外部仓库",
                     None,
                 );

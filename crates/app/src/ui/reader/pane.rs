@@ -628,7 +628,7 @@ impl AppView {
                     bubble.left(px((pane_w - offset - est_w).max(8.0)))
                 }
             };
-            outer = outer.child(bubble);
+            outer = outer.child(hover_tip_layer(bubble));
         }
 
         // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------

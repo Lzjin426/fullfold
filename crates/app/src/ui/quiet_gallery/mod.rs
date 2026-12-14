@@ -409,6 +409,7 @@ pub(crate) fn quiet_refresh_button(
     let hover = app.hover_value("qg:refresh");
     div()
         .id("qg:refresh")
+        .relative()
         .flex_shrink_0()
         .w(px(28.))
         .h(px(28.))

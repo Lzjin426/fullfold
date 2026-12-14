@@ -31,6 +31,20 @@ pub(super) fn apply_command(
                     }
                 }
             }
+            // 视觉巡检：钉住某个悬停态（`hover=side:import` / `side:collapse`），
+            // 供真窗口截取悬停提示气泡；每次截图后可用 `hover=off` 清空。
+            "hover" => {
+                let key = value.trim();
+                if key.is_empty() || key == "off" || key == "clear" {
+                    app.presentation.hover.clear();
+                    cx.notify();
+                    acted = true;
+                } else {
+                    app.set_hover_target(key, 1.0);
+                    cx.notify();
+                    acted = true;
+                }
+            }
             // 视觉巡检：切空间（`space=gallery|clips`），与侧栏分段同一路径。
             "space" => {
                 let next = match value.to_ascii_lowercase().as_str() {

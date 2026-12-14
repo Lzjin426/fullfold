@@ -659,7 +659,7 @@ impl AppView {
             .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(p.divider))
             .child(close);
         if let Some(tip) = tip {
-            bar = bar.child(
+            bar = bar.child(hover_tip_layer(
                 div()
                     .absolute()
                     .top(px(40.))
@@ -675,7 +675,7 @@ impl AppView {
                     .line_height(relative(1.25))
                     .text_color(p.text)
                     .child(tip),
-            );
+            ));
         }
         Some(bar.into_any_element())
     }

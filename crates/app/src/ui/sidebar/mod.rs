@@ -547,7 +547,12 @@ impl AppView {
                                         cx.notify();
                                     }))
                                     .when(hover > 0.001, |d| {
-                                        d.child(icon_hover_tip(&p, "切换或新建储存库", None))
+                                        d.child(icon_hover_tip_at(
+                                            &p,
+                                            "切换或新建储存库",
+                                            None,
+                                            TipPlacement::AboveLeft,
+                                        ))
                                     }),
                             ),
                     )
@@ -587,7 +592,12 @@ impl AppView {
                                         }),
                                     )
                                     .when(theme_hover > 0.001, |d| {
-                                        d.child(icon_hover_tip(&p, "切换主题", None))
+                                        d.child(icon_hover_tip_at(
+                                            &p,
+                                            "切换主题",
+                                            None,
+                                            TipPlacement::AboveRight,
+                                        ))
                                     }),
                             )
                             .child(
@@ -621,10 +631,11 @@ impl AppView {
                                         );
                                     }))
                                     .when(settings_hover > 0.001, |d| {
-                                        d.child(icon_hover_tip(
+                                        d.child(icon_hover_tip_at(
                                             &p,
                                             "设置",
                                             Some(&crate::ui::shortcuts::current_combo_label(",")),
+                                            TipPlacement::AboveRight,
                                         ))
                                     }),
                             ),
