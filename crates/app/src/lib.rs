@@ -1,7 +1,7 @@
 #![recursion_limit = "2048"]
-// Windows release（含开发版 release 构建）必须用 GUI 子系统：否则双击会附带控制台黑窗。
-// debug/cargo run 保留控制台，方便本地看日志；CLI 不受影响。
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+// 注意：Windows 的 GUI 子系统属性只对二进制 crate 入口生效，必须写在 `main.rs`，
+// 写在这里完全无效（v0.1.0 的 Windows 产物因此仍是控制台子系统，双击弹黑窗）。
 
 //! Fullfold（tuxia）界面。
 //!
