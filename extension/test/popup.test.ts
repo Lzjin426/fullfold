@@ -180,7 +180,32 @@ function installChrome(control: Control): void {
         }
         if (source.includes('readMainWorldState')) return [{ result: null }];
         if (source.includes('extractCurrentPage')) {
-          if (!control.articleInlineImages) return [{ result: articleOutput }];
+          // 新链路：视频由正文提取原位产出（不再盲跑 collectPageVideo）。
+          const videos = control.videoInfo?.hasVideo
+            ? [
+                {
+                  id: 'v1',
+                  pageUrl: control.videoInfo.pageUrl,
+                  ...(control.videoInfo.mediaUrl ? { mediaUrl: control.videoInfo.mediaUrl } : {}),
+                  ...(control.videoInfo.poster ? { poster: control.videoInfo.poster } : {}),
+                  platform: 'x',
+                  ...(control.videoInfo.durationMs ? { durationMs: control.videoInfo.durationMs } : {}),
+                },
+              ]
+            : [];
+          if (!control.articleInlineImages) {
+            return [
+              {
+                result: {
+                  ...articleOutput,
+                  extraction: {
+                    ok: true as const,
+                    article: { ...articleOutput.extraction.article, videos },
+                  },
+                },
+              },
+            ];
+          }
           return [
             {
               result: {
@@ -190,6 +215,7 @@ function installChrome(control: Control): void {
                   article: {
                     ...articleOutput.extraction.article,
                     inlineImages: control.articleInlineImages,
+                    videos,
                   },
                 },
               },

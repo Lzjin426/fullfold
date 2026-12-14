@@ -1,12 +1,20 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startMockBridge, type MockBridge } from './mock-bridge.mjs';
 import { pairBridge, probeBridge, sendVideoCapture, sendVideoSession } from '../src/lib/bridge';
 import { installMenus, menuSpecs, videoCaptureEnabled, MENU_SAVE_VIDEO } from '../src/lib/menus';
 import type { MenuSpec } from '../src/lib/menus';
 import {
+  MAX_COOKIE_HEADER_BYTES,
+  MAX_SESSION_COOKIES,
+  MAX_SESSION_COOKIES_BYTES,
+  PLATFORM_AUTH_COOKIE_NAMES,
+  PLATFORM_COOKIE_DOMAINS,
   buildCookieHeader,
+  buildPrioritizedCookieHeader,
+  buildStructuredCookies,
   buildVideoPayload,
   checkVideoPayloadSize,
+  collectPlatformCookies,
   isHttpUrl,
   MAX_VIDEO_BYTES,
   platformFromUrl,
@@ -113,6 +121,12 @@ describe('Cookie header 组装', () => {
     expect(new TextEncoder().encode(big).byteLength).toBeLessThanOrEqual(8 * 1024);
     expect(big.startsWith('k1=')).toBe(true);
     expect(big.includes('k2=')).toBe(false);
+  });
+
+  it('Cookie 名值里的 CR / LF / NUL 被剔除，不能污染 header', () => {
+    expect(
+      buildCookieHeader([{ name: 'a\r\nInjected', value: 'x\ny\0z' }]),
+    ).toBe('aInjected=xyz');
   });
 });
 
@@ -286,5 +300,141 @@ describe('视频端点（对 mock 桥）', () => {
       expires_at: new Date().toISOString(),
     });
     expect(injected.ok).toBe(false);
+  });
+});
+
+describe('结构化 Cookie（契约 #78）', () => {
+  it('按平台主域族采集：X / 微博 / 小红书 / B 站各自的域名集合固定', () => {
+    expect(PLATFORM_COOKIE_DOMAINS.x).toEqual(['x.com', 'twitter.com']);
+    expect(PLATFORM_COOKIE_DOMAINS.bilibili).toEqual(['bilibili.com']);
+    expect(PLATFORM_COOKIE_DOMAINS.xiaohongshu).toEqual(['xiaohongshu.com']);
+    expect(PLATFORM_COOKIE_DOMAINS.weibo).toEqual(['weibo.com', 'weibo.cn']);
+    expect(PLATFORM_COOKIE_DOMAINS.generic).toEqual([]);
+    // 白名单覆盖各平台最关键的登录态。
+    expect(PLATFORM_AUTH_COOKIE_NAMES.x).toContain('auth_token');
+    expect(PLATFORM_AUTH_COOKIE_NAMES.bilibili).toContain('SESSDATA');
+    expect(PLATFORM_AUTH_COOKIE_NAMES.xiaohongshu).toContain('web_session');
+    expect(PLATFORM_AUTH_COOKIE_NAMES.weibo).toContain('SUB');
+  });
+
+  it('Cookie header 白名单优先：超长列表也绝不把核心登录态截掉', () => {
+    const filler = Array.from({ length: 400 }, (_, index) => ({
+      name: `filler_${index}`,
+      value: 'x'.repeat(120),
+      domain: 'x.com',
+      path: '/',
+    }));
+    const cookies = [
+      ...filler,
+      { name: 'ct0', value: 'csrf-token', domain: '.x.com', path: '/' },
+      { name: 'auth_token', value: 'login-token', domain: '.x.com', path: '/' },
+    ];
+    const header = buildPrioritizedCookieHeader(cookies, 'x');
+    expect(header.startsWith('auth_token=login-token; ct0=csrf-token')).toBe(true);
+    expect(new TextEncoder().encode(header).byteLength).toBeLessThanOrEqual(MAX_COOKIE_HEADER_BYTES);
+  });
+
+  it('结构化清单：去重、白名单优先、最多 128 条且序列化 ≤ 56 KiB', () => {
+    const filler = Array.from({ length: 300 }, (_, index) => ({
+      name: `filler_${index}`,
+      value: 'y'.repeat(300),
+      domain: '.bilibili.com',
+      path: '/',
+      secure: true,
+    }));
+    const cookies = [
+      ...filler,
+      { name: 'SESSDATA', value: 'session', domain: '.bilibili.com', path: '/', secure: true, hostOnly: false, expirationDate: 1893456000 },
+      // 同一 Cookie 重复下发只保留一条。
+      { name: 'SESSDATA', value: 'session', domain: '.bilibili.com', path: '/', secure: true },
+      { name: 'bili_jct', value: 'csrf', domain: '.bilibili.com', path: '/', secure: true },
+    ];
+    const structured = buildStructuredCookies(cookies, 'bilibili');
+    expect(structured[0]).toEqual({
+      domain: '.bilibili.com',
+      host_only: false,
+      path: '/',
+      secure: true,
+      expiration_date: 1893456000,
+      name: 'SESSDATA',
+      value: 'session',
+    });
+    expect(structured[1]?.name).toBe('bili_jct');
+    expect(structured.length).toBeLessThanOrEqual(MAX_SESSION_COOKIES);
+    expect(JSON.stringify(structured).length).toBeLessThanOrEqual(MAX_SESSION_COOKIES_BYTES);
+    expect(structured.filter((cookie) => cookie.name === 'SESSDATA')).toHaveLength(1);
+  });
+
+  it('结构化清单同样不因超大普通 Cookie 挤掉白名单', () => {
+    const huge = Array.from({ length: 128 }, (_, index) => ({
+      name: `junk_${index}`,
+      value: 'z'.repeat(2000),
+      domain: '.weibo.com',
+      path: '/',
+    }));
+    const structured = buildStructuredCookies(
+      [...huge, { name: 'SUB', value: 'weibo-session', domain: '.weibo.com', path: '/' }],
+      'weibo',
+    );
+    expect(structured[0]?.name).toBe('SUB');
+  });
+
+  it('限额按 UTF-8 字节计算：中文值不会被 .length 低估后超限', () => {
+    const cookies = Array.from({ length: MAX_SESSION_COOKIES }, (_, index) => ({
+      name: `k${index}`,
+      // 200 个汉字：UTF-8 600 字节，UTF-16 length 只有 200。
+      value: '中'.repeat(200),
+      domain: '.bilibili.com',
+      path: '/',
+      secure: true,
+    }));
+    const structured = buildStructuredCookies(cookies, 'bilibili');
+    const bytes = new TextEncoder().encode(JSON.stringify(structured)).byteLength;
+    // 旧实现按 .length 累计，会把 128 条全装进来，实际序列化超过 56 KiB。
+    expect(bytes).toBeLessThanOrEqual(MAX_SESSION_COOKIES_BYTES);
+    expect(structured.length).toBeLessThan(MAX_SESSION_COOKIES);
+  });
+
+  it('结构化 Cookie 的 name / value / domain 同样剔除 CR / LF / NUL', () => {
+    const structured = buildStructuredCookies(
+      [{ name: 'SESS\r\nDATA', value: 'to\0ken\n', domain: '.bili\nbili.com', path: '/' }],
+      'bilibili',
+    );
+    expect(structured[0]?.name).toBe('SESSDATA');
+    expect(structured[0]?.value).toBe('token');
+    expect(structured[0]?.domain).toBe('.bilibili.com');
+  });
+});
+
+describe('按平台主域族采集 Cookie', () => {
+  it('X 同时查 x.com 与 twitter.com；generic 退回页面 URL', async () => {
+    const calls: unknown[] = [];
+    vi.stubGlobal('chrome', {
+      cookies: {
+        getAll: async (filter: unknown) => {
+          calls.push(filter);
+          return [{ name: 'auth_token', value: 'x', domain: '.x.com', path: '/' }];
+        },
+      },
+    });
+    try {
+      const cookies = await collectPlatformCookies('x', 'https://x.com/alice/status/1');
+      expect(calls).toEqual([{ domain: 'x.com' }, { domain: 'twitter.com' }]);
+      expect(cookies).toHaveLength(2);
+      calls.length = 0;
+      await collectPlatformCookies('generic', 'https://example.com/post');
+      expect(calls).toEqual([{ url: 'https://example.com/post' }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('缺少 cookies 权限时安静返回空数组', async () => {
+    vi.stubGlobal('chrome', {});
+    try {
+      expect(await collectPlatformCookies('weibo', 'https://weibo.com/1/abc')).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
