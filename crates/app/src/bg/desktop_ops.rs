@@ -386,19 +386,51 @@ impl Worker {
                 let _ = self.tx.send(Msg::QuietThumb { source, px, path: result });
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietLoadFolders { bin, library } => {
-                let result = quiet_cli::list_folders(&bin, &library);
-                let _ = self.tx.send(Msg::QuietFolders { library, result });
+            Job::QuietLoadFolders {
+                bin,
+                library,
+                library_key,
+                cli_library,
+            } => {
+                let result = quiet_cli::list_folders_in(&bin, &library, cli_library.as_deref());
+                let _ = self.tx.send(Msg::QuietFolders {
+                    library_key,
+                    result,
+                });
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietCreateFolder {
                 bin,
                 library,
+                library_key,
+                cli_library,
                 parent_in,
                 name,
             } => {
-                let result = quiet_cli::create_folder(&bin, &parent_in, &name);
-                let _ = self.tx.send(Msg::QuietFolderCreated { library, result });
+                let result = quiet_cli::create_folder_in(
+                    &bin,
+                    cli_library.as_deref(),
+                    &parent_in,
+                    &name,
+                )
+                .map(|created| {
+                    if cli_library.is_some() && !library.is_empty() {
+                        let prefix = format!("{library}/");
+                        if created.starts_with(&prefix) {
+                            created
+                        } else {
+                            format!("{prefix}{}", created.trim_start_matches('/'))
+                        }
+                    } else {
+                        created
+                    }
+                });
+                let _ = self.tx.send(Msg::QuietFolderCreated {
+                    library,
+                    library_key,
+                    cli_library,
+                    result,
+                });
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietCliImport {
@@ -451,31 +483,41 @@ impl Worker {
                 }
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietSyncScan => match &self.backend {
+            Job::QuietSyncScan { sync_gen } => match &self.backend {
                 Some(b) => {
                     let backend = b.clone();
                     let tx = self.tx.clone();
                     let _ = thread::Builder::new()
                         .name("fullfold-quiet-scan".into())
-                        .spawn(move || quiet_sync_scan(&backend, &tx));
+                        .spawn(move || quiet_sync_scan(&backend, &tx, sync_gen));
                 }
                 None => {
                     let _ = self.tx.send(Msg::QuietScanDone {
+                        sync_gen,
+                        manual: false,
                         error: Some("尚未打开图库".into()),
                     });
                 }
             },
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietSyncDoc { id, manual } => match &self.backend {
+            Job::QuietSyncDoc {
+                id,
+                manual,
+                sync_gen,
+            } => match &self.backend {
                 Some(b) => {
                     let backend = b.clone();
                     let tx = self.tx.clone();
                     let _ = thread::Builder::new()
                         .name("fullfold-quiet-sync-doc".into())
-                        .spawn(move || quiet_sync::quiet_sync_doc(&backend, &tx, &id, manual));
+                        .spawn(move || {
+                            quiet_sync::quiet_sync_doc(&backend, &tx, &id, manual, sync_gen)
+                        });
                 }
                 None => {
                     let _ = self.tx.send(Msg::QuietScanDone {
+                        sync_gen,
+                        manual,
                         error: Some("尚未打开图库".into()),
                     });
                 }
@@ -552,13 +594,24 @@ impl Worker {
                 let _ = self.tx.send(Msg::QuietVersions { id, result });
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietVersionRestore { id, file } => {
-                let result = match &self.backend {
-                    Some(b) => quiet_sync::quiet_restore_version(b, &id, &file),
-                    None => Err("尚未打开图库".to_string()),
-                };
-                let _ = self.tx.send(Msg::QuietVersionRestored { id, result });
-            }
+            Job::QuietVersionRestore { id, file } => match &self.backend {
+                Some(b) => {
+                    let backend = b.clone();
+                    let tx = self.tx.clone();
+                    let _ = thread::Builder::new()
+                        .name("fullfold-quiet-restore".into())
+                        .spawn(move || {
+                            let result = quiet_sync::quiet_restore_version(&backend, &id, &file);
+                            let _ = tx.send(Msg::QuietVersionRestored { id, result });
+                        });
+                }
+                None => {
+                    let _ = self.tx.send(Msg::QuietVersionRestored {
+                        id,
+                        result: Err("尚未打开图库".to_string()),
+                    });
+                }
+            },
             #[cfg(not(target_family = "wasm"))]
             Job::QuietSearchDocs {
                 bin,
@@ -579,18 +632,38 @@ impl Worker {
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietLinkDoc { id, doc } => {
-                // 重连要把真实库根记回条目；文档可能跨库移动，或同名库不止一个。
+                // 重连要把真实库根记回条目；检测到多个同名库时优先按保存路径精确匹配，
+                // 缺失路径且存在冲突时明确报错引导选择，绝不盲取第一个库错绑。
                 let mut doc = doc;
                 doc.path = doc.path.replace('\\', "/");
+                let mut resolve_error: Option<String> = None;
                 if doc.library_path.is_empty() {
+                    let saved_root = self
+                        .backend
+                        .as_ref()
+                        .and_then(|b| b.item(&id).ok())
+                        .and_then(|item| item.quiet_doc)
+                        .filter(|prev| prev.library == doc.library && !prev.library_path.is_empty())
+                        .map(|prev| prev.library_path);
                     if let Some(bin) = quiet_cli::find_quiet_bin() {
                         match quiet_cli::list_libraries(&bin) {
                             Ok(libraries) => {
-                                let mut same_name = libraries
-                                    .iter()
-                                    .filter(|lib| lib.name == doc.library);
-                                if let Some(lib) = same_name.next() {
-                                    doc.library_path = lib.path.clone();
+                                match quiet_sync::resolve_relink_library_root(
+                                    &libraries,
+                                    &doc.library,
+                                    saved_root.as_deref(),
+                                ) {
+                                    Ok(Some(root)) => doc.library_path = root,
+                                    Ok(None) => {}
+                                    Err(candidates) => {
+                                        let paths: Vec<&str> =
+                                            candidates.iter().map(|c| c.path.as_str()).collect();
+                                        resolve_error = Some(format!(
+                                            "检测到多个名为「{}」的 Quiet 仓库，请先选择对应的目标仓库（{}）",
+                                            doc.library,
+                                            paths.join(" / ")
+                                        ));
+                                    }
                                 }
                             }
                             Err(e) => {
@@ -600,11 +673,17 @@ impl Worker {
                                 );
                             }
                         }
+                    } else if let Some(root) = saved_root {
+                        doc.library_path = root;
                     }
                 }
-                let result = match &self.backend {
-                    Some(b) => b.quiet_link(&id, doc).map_err(err),
-                    None => Err("尚未打开图库".into()),
+                let result = if let Some(err_msg) = resolve_error {
+                    Err(err_msg)
+                } else {
+                    match &self.backend {
+                        Some(b) => b.quiet_link(&id, doc).map_err(err),
+                        None => Err("尚未打开图库".into()),
+                    }
                 };
                 let _ = self.tx.send(Msg::QuietDocLinked { id, result });
             }

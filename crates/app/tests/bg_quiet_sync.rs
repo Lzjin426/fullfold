@@ -6,8 +6,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use fullfold_app::bg::quiet_sync::{
-    quiet_import, quiet_push_notes_with_bin, quiet_sync_scan_collect_for_test, replace_xml_title,
-    stage_xml_assets, summarize_quiet_import,
+    quiet_import, quiet_push_notes_with_bin, quiet_restore_version_with_bin,
+    quiet_sync_doc_collect_for_test, quiet_sync_scan_collect_for_test, replace_xml_title,
+    stage_xml_assets, summarize_quiet_import, version_body_for_test,
 };
 use fullfold_app::bg::{Msg, SharedBackend};
 use fullfold_app::quiet_cli;
@@ -116,22 +117,41 @@ fn write_mock_quiet(base: &std::path::Path, old: bool) -> (std::path::PathBuf, s
     let args_log = base.join("args.log");
     let py = base.join("mock_quiet.py");
     let script = format!(
-        r#"import sys, os, json, re, pathlib
+        r#"import sys, os, json, re, pathlib, time
 import xml.etree.ElementTree as ET
 state = pathlib.Path(r'{base}')
 args = sys.argv[1:]
 with open(r'{args_log}', 'a', encoding='utf-8') as f:
     f.write('\t'.join(args) + '\n')
+def parse_cli(argv):
+    opts = {{}}
+    pos = []
+    i = 0
+    after_dd = False
+    while i < len(argv):
+        a = argv[i]
+        if not after_dd and a == '--':
+            after_dd = True; i += 1; continue
+        if not after_dd and a.startswith('--'):
+            if '=' in a:
+                k, v = a.split('=', 1); opts[k] = v; i += 1; continue
+            if a in ('--library', '--in', '--quote', '--occurrence', '--author', '--reply', '--before', '--as', '--max-chars', '--status', '--limit', '--md', '--kind'):
+                opts[a] = argv[i + 1] if i + 1 < len(argv) else ''; i += 2; continue
+            opts[a] = True; i += 1; continue
+        pos.append(a); i += 1
+    return opts, pos
 if '--library' in args:
     i = args.index('--library'); lib = pathlib.Path(args[i+1]).name
     rest = args[:i] + args[i+2:]
-    target = rest[rest.index('--in') + 1] if '--in' in rest else ''
+    ropts, _ = parse_cli(rest)
+    target = ropts.get('--in', '')
     if target:
         print('error: no folder ' + target, file=sys.stderr); sys.exit(1)
     args = rest
 cmd = args[0]
+opts, pos = parse_cli(args[1:])
 if cmd == 'import':
-    src = pathlib.Path(args[1]); target = args[args.index('--in') + 1]
+    src = pathlib.Path(pos[0]); target = opts.get('--in', '')
     if target == 'fail':
         print('error: import failed by mock', file=sys.stderr); sys.exit(1)
     xml = src.read_text(encoding='utf-8')
@@ -166,12 +186,13 @@ elif cmd == 'blocks':
     data = state / 'blocks.json'
     print(data.read_text(encoding='utf-8') if data.exists() else '{{"blocks": []}}')
 elif cmd == 'info':
+    doc = pos[0] if pos else ''
     if (state / 'missing').exists():
-        print(json.dumps({{'error': {{'code': 'not_found', 'message': 'no document "' + args[1] + '"'}}}}), file=sys.stderr)
+        print(json.dumps({{'error': {{'code': 'not_found', 'message': 'no document "' + doc + '"'}}}}), file=sys.stderr)
         sys.exit(3)
     rev_path = state / 'rev.txt'
     rev = rev_path.read_text(encoding='utf-8').strip() if rev_path.exists() else 'rev-a'
-    print(json.dumps({{'path': args[1], 'title': 'mock', 'modified': '2026-12-12 22:00', 'size': 10, 'rev': rev}}))
+    print(json.dumps({{'path': doc, 'title': 'mock', 'modified': '2026-12-12 22:00', 'size': 10, 'rev': rev}}))
 elif cmd == 'read':
     if (state / 'read_fail').exists():
         print('error[io]: read failed by mock', file=sys.stderr); sys.exit(1)
@@ -181,32 +202,43 @@ elif cmd == 'comments':
     data = state / 'comments.json'
     print(data.read_text(encoding='utf-8') if data.exists() else '{{"comments": []}}')
 elif cmd == 'comment' and len(args) > 1 and args[1] == 'edit':
-    doc = args[2]; cid = args[3]
-    note = args[args.index('--reply') + 2]
+    sub_opts, sub_pos = parse_cli(args[2:])
+    doc, cid, note = sub_pos[0], sub_pos[1], sub_pos[2]
+    rid = sub_opts.get('--reply', '')
     with open(r'{calls}', 'a', encoding='utf-8') as f:
         f.write('\t'.join(args) + '\n')
     (state / 'rev.txt').write_text('rev-edit', encoding='utf-8')
-    print(json.dumps({{'comment': {{'id': cid, 'replies': [{{'id': args[args.index('--reply') + 1], 'text': note}}]}}, 'changes': [{{'rev': 'rev-edit'}}]}}))
+    print(json.dumps({{'comment': {{'id': cid, 'replies': [{{'id': rid, 'text': note}}]}}, 'changes': [{{'rev': 'rev-edit'}}]}}))
 elif cmd == 'comment' and len(args) > 1 and args[1] == 'delete':
-    doc = args[2]; cid = args[3]
+    sub_opts, sub_pos = parse_cli(args[2:])
+    doc, cid = sub_pos[0], sub_pos[1]
     with open(r'{calls}', 'a', encoding='utf-8') as f:
         f.write('\t'.join(args) + '\n')
     (state / 'rev.txt').write_text('rev-delete', encoding='utf-8')
     print(json.dumps({{'id': cid, 'deleted': True, 'changes': [{{'rev': 'rev-delete'}}]}}))
 elif cmd == 'comment':
-    target = args[1]; ref = target.split('#', 1)[1]
-    text = args[2]; quote = args[args.index('--quote') + 1]
-    occurrence = int(args[args.index('--occurrence') + 1])
+    target = pos[0]; ref = target.split('#', 1)[1]
+    text = pos[1]; quote = opts.get('--quote', '')
+    occurrence = int(opts.get('--occurrence', '1'))
     data = json.loads((state / 'blocks.json').read_text(encoding='utf-8'))
     block = next((b for b in data['blocks'] if b['ref'] == '#' + ref), None)
     if block is None:
         print('error: block not found ' + ref, file=sys.stderr); sys.exit(1)
-    count = block['text'].count(quote)
-    if count == 0 or occurrence > count:
-        print('error: quote not found / occurrence out of range', file=sys.stderr); sys.exit(1)
+    if quote:
+        count = block['text'].count(quote)
+        if count == 0 or occurrence > count:
+            print('error: quote not found / occurrence out of range', file=sys.stderr); sys.exit(1)
     with open(r'{calls}', 'a', encoding='utf-8') as f:
         f.write('\t'.join(args) + '\n')
     {comment_fail}
+    if (state / 'in_flight_barrier').exists():
+        (state / 'in_flight_started').write_text('1', encoding='utf-8')
+        deadline = time.time() + 5.0
+        while not (state / 'in_flight_continue').exists() and time.time() < deadline:
+            time.sleep(0.01)
+    if (state / 'comment_empty_id').exists():
+        print(json.dumps({{'changes': [{{'path': target, 'rev': 'rev-empty'}}]}}))
+        sys.exit(0)
     seq_path = state / 'comment_seq.txt'
     seq = int(seq_path.read_text(encoding='utf-8')) if seq_path.exists() else 0
     seq += 1
@@ -217,11 +249,14 @@ elif cmd == 'comment':
         {{'id': cid, 'status': 'open', 'quote': quote, 'author': 'Fullfold', 'at': 'now', 'replies': [{{'id': rid, 'author': 'Fullfold', 'at': 'now', 'text': text}}]}}
     ]}}), encoding='utf-8')
     (state / 'rev.txt').write_text('rev-comment', encoding='utf-8')
-    print(json.dumps({{'added': {{'id': cid, 'replies': [{{'id': rid}}]}}, 'changes': [{{'path': args[1], 'rev': 'rev-comment'}}]}}))
+    print(json.dumps({{'added': {{'id': cid, 'replies': [{{'id': rid}}]}}, 'changes': [{{'path': target, 'rev': 'rev-comment'}}]}}))
 elif cmd == 'run':
-    sys.stdin.buffer.read()
+    raw = sys.stdin.buffer.read().decode('utf-8', errors='replace')
     if (state / 'run_fail').exists():
         print('error: run failed by mock', file=sys.stderr); sys.exit(1)
+    m = re.search(r'd\.prepend\(("(?:\\.|[^"\\])*")\);', raw)
+    if m:
+        (state / 'read.md').write_text(json.loads(m.group(1)), encoding='utf-8')
     (state / 'rev.txt').write_text('rev-restore', encoding='utf-8')
     print(json.dumps({{'ok': True}}))
 elif cmd == 'find':
@@ -239,7 +274,7 @@ elif cmd == 'insert':
     # 中文会变成孤立代理字符，再按 UTF-8 写出即报错。
     (state / 'summary.md').write_bytes(sys.stdin.buffer.read())
     (state / 'rev.txt').write_text('rev-insert', encoding='utf-8')
-    print(json.dumps({{'changes': [{{'path': args[1], 'rev': 'rev-insert'}}]}}))
+    print(json.dumps({{'changes': [{{'path': pos[0] if pos else '', 'rev': 'rev-insert'}}]}}))
 elif cmd == 'open':
     pass
 else:
@@ -381,7 +416,11 @@ fn mock_new_quiet_gets_inline_highlights_and_native_comments() {
     let log = std::fs::read_to_string(&calls).unwrap();
     assert_eq!(log.lines().count(), 4, "纯高亮不应调用 comment：{log}");
     assert!(log.contains("黄批注"), "{log}");
-    assert!(log.contains("#3~b03\t黄二\t--quote\t黄色\t--occurrence\t1"), "跨块同词应各按块内 occurrence=1：{log}");
+    assert!(
+        log.lines()
+            .any(|line| line.contains("--quote=黄色\t--occurrence\t1") && line.contains("#3~b03\t黄二")),
+        "跨块同词应各按块内 occurrence=1：{log}"
+    );
     assert!(!base.join("summary.md").exists(), "全部挂上时不应写文首汇总");
 
     // 关闭「包含高亮批注」：正文零 span、零 comment、零汇总。
@@ -962,7 +1001,10 @@ fn quiet_push_anchors_quote_and_falls_back_to_summary() {
     assert_eq!(doc.last_rev, "rev-comment");
     let calls = std::fs::read_to_string(base.join("calls.log")).unwrap_or_default();
     assert!(calls.contains("comment"), "应调用 Quiet comment：{calls}");
-    assert!(calls.contains("--quote\t黄色"), "应带 quote 锚定：{calls}");
+    assert!(
+        calls.contains("--quote=黄色") || calls.contains("--quote\t黄色"),
+        "应带 quote 锚定：{calls}"
+    );
     assert!(calls.contains("--occurrence\t1"), "{calls}");
     // 真 CLI 只在 --json 下输出 changes[].rev；缺它会静默丢掉 rev 推进。
     assert!(calls.contains("--json"), "comment 必须带 --json：{calls}");
@@ -992,6 +1034,7 @@ fn quiet_push_anchors_quote_and_falls_back_to_summary() {
 #[test]
 fn quiet_push_keeps_queue_when_cli_fails() {
     let (base, _bin, backend, id) = mock_linked_article("push-fail", false);
+    add_note_highlight(&backend, &id, "hl_keep", "绝不能丢");
     let comment = QuietPendingComment {
         highlight_id: "hl_keep".into(),
         quote: "黄色".into(),
@@ -1079,6 +1122,7 @@ fn scan_with(backend: &SharedBackend, bin: &std::path::Path) -> Vec<Msg> {
 #[test]
 fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
     let (base, bin, backend, id) = mock_linked_article("scan", false);
+    add_note_highlight(&backend, &id, "hl_pending", "下次启动重推");
     // 模拟用户在 Quiet 改正文 + 留一条批注。
     std::fs::write(base.join("rev.txt"), "rev-b").unwrap();
     std::fs::write(base.join("read.md"), "# 新正文\n\n正文已被用户改过。\n").unwrap();
@@ -1136,7 +1180,7 @@ fn quiet_scan_saves_changed_doc_and_retries_pending_notes() {
                 assert_eq!(doc.pending_remote_rev, "rev-comment", "应标记最新待应用 rev");
                 saw_item = true;
             }
-            Msg::QuietScanDone { error } => {
+            Msg::QuietScanDone { error, .. } => {
                 assert!(error.is_none(), "{error:?}");
                 done = true;
             }
@@ -1448,4 +1492,422 @@ fn quiet_cli_args_keep_library_and_in_library_path() {
     let (library, path) = quiet_doc_cli_args_for_test(&doc);
     assert!(library.is_none());
     assert_eq!(path, "doc/inbox/测试.xml");
+}
+
+#[test]
+fn consecutive_delete_two_comments_executes_both_deletes_without_drop() {
+    use fullfold_core::QuietNoteOp;
+    let (base, bin, backend, id) = mock_linked_article("consec-del", false);
+    // 两条批注先推成功，分别记录 comment_id = c1 / c2（使用正文真实字节偏移）。
+    let md_path = {
+        let mut p = backend.original_path(&id).unwrap();
+        while let Some(parent) = p.parent() {
+            if parent.join("item.json").is_file() {
+                p = parent.to_path_buf();
+                break;
+            }
+            p = parent.to_path_buf();
+        }
+        p.join("files/content.md")
+    };
+    let md = std::fs::read_to_string(&md_path).unwrap();
+    let p1 = md.find("黄色").unwrap();
+    let p2 = md.find("蓝色").unwrap();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(vec![
+                    Highlight {
+                        id: "hl_1".into(),
+                        start: p1,
+                        end: p1 + "黄色".len(),
+                        quote: "黄色".into(),
+                        color: "yellow".into(),
+                        note: "批注一".into(),
+                        created_at: 1,
+                    },
+                    Highlight {
+                        id: "hl_2".into(),
+                        start: p2,
+                        end: p2 + "蓝色".len(),
+                        quote: "蓝色".into(),
+                        color: "blue".into(),
+                        note: "批注二".into(),
+                        created_at: 2,
+                    },
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let adds = vec![
+        QuietPendingComment {
+            highlight_id: "hl_1".into(),
+            quote: "黄色".into(),
+            note: "批注一".into(),
+            created_at: 1,
+            op: QuietNoteOp::Add,
+            comment_id: String::new(),
+        },
+        QuietPendingComment {
+            highlight_id: "hl_2".into(),
+            quote: "蓝色".into(),
+            note: "批注二".into(),
+            created_at: 2,
+            op: QuietNoteOp::Add,
+            comment_id: String::new(),
+        },
+    ];
+    let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, adds);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (2, 0));
+    let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    let cid1 = doc.comment_ids["hl_1"].comment_id.clone();
+    let cid2 = doc.comment_ids["hl_2"].comment_id.clone();
+
+    // 用户极速连续删除 hl_1 与 hl_2，磁盘 item.highlights 此时已清空。
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // 第一笔推送删除 hl_1：旧代码会顺手把 hl_2 从 comment_ids 剪掉，导致第二笔 Delete 静默丢失！
+    let del1 = QuietPendingComment {
+        highlight_id: "hl_1".into(),
+        quote: "黄色".into(),
+        note: String::new(),
+        created_at: 1,
+        op: QuietNoteOp::Delete,
+        comment_id: cid1.clone(),
+    };
+    let (_, pushed1, pending1, err1) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![del1]);
+    assert!(err1.is_none(), "{err1:?}");
+    assert_eq!((pushed1, pending1), (1, 0));
+    let mid_doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    assert!(mid_doc.comment_ids.contains_key("hl_2"), "hl_2 的 comment_id 绝不能被提前剪掉");
+
+    // 第二笔推送删除 hl_2：即使 comment_ids 已被外部移除，携带非空 comment_id 也必须执行删除。
+    let del2 = QuietPendingComment {
+        highlight_id: "hl_2".into(),
+        quote: "蓝色".into(),
+        note: String::new(),
+        created_at: 2,
+        op: QuietNoteOp::Delete,
+        comment_id: cid2.clone(),
+    };
+    let (_, pushed2, pending2, err2) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![del2]);
+    assert!(err2.is_none(), "{err2:?}");
+    assert_eq!((pushed2, pending2), (1, 0));
+    let calls = std::fs::read_to_string(base.join("calls.log")).unwrap_or_default();
+    assert!(calls.contains(&format!("delete\t--json\t--\t")) && calls.contains(&cid1), "{calls}");
+    assert!(calls.contains(&cid2), "第二条批注必须真正发往 Quiet 删除：{calls}");
+    let final_doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    assert!(final_doc.comment_ids.is_empty());
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn in_flight_add_immediately_deleted_cleans_up_orphan_comment() {
+    use fullfold_core::QuietNoteOp;
+    let (base, bin, backend, id) = mock_linked_article("inflight-del", false);
+    add_note_highlight(&backend, &id, "hl_race", "在途即删批注");
+    std::fs::write(base.join("in_flight_barrier"), "1").unwrap();
+
+    let bg_backend = backend.clone();
+    let bg_bin = bin.clone();
+    let bg_id = id.clone();
+    let handle = std::thread::spawn(move || {
+        let add = QuietPendingComment {
+            highlight_id: "hl_race".into(),
+            quote: "黄色".into(),
+            note: "在途即删批注".into(),
+            created_at: 1,
+            op: QuietNoteOp::Add,
+            comment_id: String::new(),
+        };
+        quiet_push_notes_with_bin(&bg_backend, &bg_bin, &bg_id, vec![add])
+    });
+
+    // 等 mock comment 真正进入在途状态。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !base.join("in_flight_started").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(base.join("in_flight_started").exists(), "mock 应已进入在途 Add");
+
+    // Add 尚未返回时，用户立即删除高亮！
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    std::fs::write(base.join("in_flight_continue"), "1").unwrap();
+
+    let (_, pushed, pending, error) = handle.join().unwrap();
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (0, 0), "在途被删的批注不应计为有效推送，也不应残留待推");
+    let calls = std::fs::read_to_string(base.join("calls.log")).unwrap_or_default();
+    assert!(calls.contains("comment\tdelete\t"), "Add 返回后必须立刻追删孤儿批注：{calls}");
+    let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    assert!(doc.comment_ids.is_empty(), "孤儿批注清理后不得残留 comment_ids");
+    assert!(doc.synced_note_ids.is_empty());
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn realtime_add_comment_anchors_exact_block_and_occurrence_for_duplicate_quotes() {
+    use fullfold_core::QuietNoteOp;
+    let base = std::env::temp_dir().join(format!("ff-dup-anchor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let backend: SharedBackend = Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+    // 两段含同一关键词，且第二段更长并包含两次「关键词」：
+    // 旧代码硬编码最短块 + occurrence=1，必错挂到第一段第 1 次！
+    let md = "短段 关键词。\n\n更长的一段里先出现 关键词 一次，后半句再次出现 关键词 结束。\n";
+    let id = mock_article(&backend, md);
+    let (bin, calls) = write_mock_quiet(&base, false);
+    run_quiet_import(
+        &backend,
+        &bin,
+        std::slice::from_ref(&id),
+        "inbox",
+        None,
+        false,
+        false,
+        Some(&base),
+        None,
+        false,
+    )
+    .unwrap();
+
+    // 精准选中第二段里的第 2 次「关键词」。
+    let all: Vec<usize> = md.match_indices("关键词").map(|(p, _)| p).collect();
+    assert_eq!(all.len(), 3);
+    let third_pos = all[2];
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(vec![Highlight {
+                    id: "hl_dup2".into(),
+                    start: third_pos,
+                    end: third_pos + "关键词".len(),
+                    quote: "关键词".into(),
+                    color: "yellow".into(),
+                    note: "挂在第二段第二次".into(),
+                    created_at: 5,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let add = QuietPendingComment {
+        highlight_id: "hl_dup2".into(),
+        quote: "关键词".into(),
+        note: "挂在第二段第二次".into(),
+        created_at: 5,
+        op: QuietNoteOp::Add,
+        comment_id: String::new(),
+    };
+    let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![add]);
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!((pushed, pending), (1, 0));
+
+    let blocks_json = std::fs::read_to_string(base.join("blocks.json")).unwrap();
+    let blocks: serde_json::Value = serde_json::from_str(&blocks_json).unwrap();
+    let second_ref = blocks["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["text"].as_str().unwrap_or("").contains("更长的一段"))
+        .unwrap()["ref"]
+        .as_str()
+        .unwrap();
+    let log = std::fs::read_to_string(&calls).unwrap();
+    assert!(
+        log.contains(second_ref),
+        "必须锚到第二段 {second_ref} 而非最短的第一段：{log}"
+    );
+    assert!(
+        log.contains("--occurrence\t2"),
+        "必须传精确 occurrence=2 而非硬编码 1：{log}"
+    );
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn empty_comment_id_is_rejected_and_fallback_failure_does_not_pollute_synced_ids() {
+    use fullfold_core::QuietNoteOp;
+    // 1) add_comment 未返回非空 comment_id：必须报错并保留待推队列，绝不插入空 comment_id。
+    let (base, bin, backend, id) = mock_linked_article("empty-cid", false);
+    add_note_highlight(&backend, &id, "hl_empty", "空 ID 异常");
+    std::fs::write(base.join("comment_empty_id"), "1").unwrap();
+    let add = QuietPendingComment {
+        highlight_id: "hl_empty".into(),
+        quote: "黄色".into(),
+        note: "空 ID 异常".into(),
+        created_at: 1,
+        op: QuietNoteOp::Add,
+        comment_id: String::new(),
+    };
+    let (_, pushed, pending, error) = quiet_push_notes_with_bin(&backend, &bin, &id, vec![add]);
+    assert!(error.is_some(), "空 comment_id 必须报同步异常");
+    assert_eq!((pushed, pending), (0, 1));
+    let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    assert!(doc.comment_ids.is_empty(), "绝不能插入空 comment_id：{:?}", doc.comment_ids);
+    assert_eq!(doc.pending.len(), 1);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+
+    // 2) 导出兜底失败时：失败批注不得污染 synced_note_ids。
+    let base2 = std::env::temp_dir().join(format!("ff-fallback-clean-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base2);
+    std::fs::create_dir_all(&base2).unwrap();
+    let backend2: SharedBackend = Arc::new(Fullfold::open(&base2.join("clip")).unwrap());
+    let id2 = mock_article(&backend2, "第一段有 黄色 高亮。\n");
+    add_note_highlight(&backend2, &id2, "hl_fail_sync", "兜底失败批注");
+    let (bin2, _) = write_mock_quiet(&base2, true);
+    std::fs::write(base2.join("insert_fail"), "1").unwrap();
+    let err = run_quiet_import(
+        &backend2,
+        &bin2,
+        std::slice::from_ref(&id2),
+        "inbox",
+        None,
+        true,
+        false,
+        Some(&base2),
+        None,
+        false,
+    )
+    .unwrap_err();
+    assert!(err.contains("批注兜底写入失败"), "{err}");
+    let doc2 = backend2.item(&id2).unwrap().quiet_doc.unwrap();
+    assert!(
+        !doc2.synced_note_ids.contains(&"hl_fail_sync".to_string()),
+        "失败批注不得污染 synced_note_ids：{:?}",
+        doc2.synced_note_ids
+    );
+    assert!(doc2.pending.iter().any(|p| p.highlight_id == "hl_fail_sync"));
+    drop(backend2);
+    let _ = std::fs::remove_dir_all(&base2);
+}
+
+#[test]
+fn quiet_restore_version_writes_back_local_body_and_version_body_uses_rfind() {
+    // 1) version_body 用 rfind 只剥离末尾批注清单，正文自身包含相同标记不被截断。
+    let snapshot = concat!(
+        "<!-- fullfold-quiet-version {\"rev\":\"rev-1\"} -->\n\n",
+        "第一段示例：\n---\n\n## Quiet 批注（示例引用）\n\n正文仍在继续。\n",
+        "\n---\n\n## Quiet 批注（1）\n\n1. **Alice** · now · open\n"
+    );
+    let stripped = version_body_for_test(snapshot);
+    assert!(stripped.contains("正文仍在继续"), "正文内引用标记不应被误截断：{stripped}");
+    assert!(!stripped.contains("1. **Alice**"), "末尾真实批注段应被剥离：{stripped}");
+
+    // 2) quiet_restore_version_with_bin：同时恢复 Quiet 与 Fullfold 本地 content.md + FTS + last_rev。
+    let (base, bin, backend, id) = mock_linked_article("restore-loop", false);
+    let saved = backend
+        .quiet_save_version(
+            &id,
+            "rev-old",
+            "docs/inbox/测试.xml",
+            1_700_000_100_000,
+            "# 历史版本一\n\n恢复专有检索短语。\n\n---\n\n## Quiet 批注（0）\n",
+            false,
+        )
+        .unwrap();
+    backend.quiet_mark_remote(&id, "rev-remote-dirty").unwrap();
+
+    let outcome = quiet_restore_version_with_bin(&backend, &bin, &id, &saved.file)
+        .expect("版本恢复应同时更新 Quiet 与本地正文");
+    let doc = outcome.item.quiet_doc.expect("应保持关联");
+    assert_eq!(doc.last_rev, "rev-restore");
+    assert!(doc.pending_remote_rev.is_empty(), "恢复后待应用标记应清空");
+
+    // 本地 content.md 与 Quiet 侧 read.md 双端完全一致。
+    let md_path = {
+        let mut p = backend.original_path(&id).unwrap();
+        while let Some(parent) = p.parent() {
+            if parent.join("item.json").is_file() {
+                p = parent.to_path_buf();
+                break;
+            }
+            p = parent.to_path_buf();
+        }
+        p.join("files/content.md")
+    };
+    let local_body = std::fs::read_to_string(&md_path).unwrap();
+    let quiet_body = std::fs::read_to_string(base.join("read.md")).unwrap();
+    assert_eq!(local_body, quiet_body, "恢复后两端正文必须 100% 一致");
+    assert!(local_body.contains("恢复专有检索短语"), "{local_body}");
+    let backup = backend.quiet_version_read(&id, &outcome.backup.file).unwrap();
+    assert!(backup.contains("第一段有 黄色 高亮"), "恢复前旧本地正文必须备份：{backup}");
+    let hits = backend.search_groups("恢复专有检索短语", None, 10).unwrap();
+    assert!(hits.body_hits.iter().any(|h| h.id == id), "恢复后 FTS 应立即可搜");
+
+    // 再次扫描不得判定为远端有改动。
+    let msgs = quiet_sync_scan_collect_for_test(&backend, &bin);
+    for msg in msgs {
+        if let Msg::QuietSyncItem {
+            version,
+            remote_pending,
+            ..
+        } = msg
+        {
+            assert!(version.is_none() && !remote_pending, "双端一致后不得再次触发远端改动");
+        }
+    }
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn quiet_sync_messages_tag_distinct_sync_gen_and_manual_origin() {
+    let (base, bin, backend, id) = mock_linked_article("sync-gen", false);
+    let auto_msgs = quiet_sync_scan_collect_for_test(&backend, &bin);
+    assert!(auto_msgs.iter().any(|m| matches!(
+        m,
+        Msg::QuietScanDone {
+            sync_gen: 1,
+            manual: false,
+            error: None
+        }
+    )));
+    let manual_msgs = quiet_sync_doc_collect_for_test(&backend, &bin, &id, true, 42);
+    assert!(manual_msgs.iter().any(|m| matches!(
+        m,
+        Msg::QuietSyncItem {
+            sync_gen: 42,
+            manual: true,
+            ..
+        }
+    )));
+    assert!(manual_msgs.iter().any(|m| matches!(
+        m,
+        Msg::QuietScanDone {
+            sync_gen: 42,
+            manual: true,
+            error: None
+        }
+    )));
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
 }

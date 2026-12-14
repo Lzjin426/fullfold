@@ -71,12 +71,19 @@ pub fn quiet_import(
             item.title.clone()
         };
         if item.kind != ItemKind::Article {
-            // 图片条目没有正文 XML：沿用 Markdown 导入。
+            // 图片条目没有正文 XML：沿用 Markdown 导入（同名库场景同样透传 cli_library）。
             let result = backend
                 .export_quiet_markdown(id, include_highlights)
                 .map_err(err)
                 .and_then(|exp| {
-                    quiet_cli::export_rich_doc(bin, &title, &exp.markdown, target_in, false)
+                    quiet_cli::export_rich_doc_impl(
+                        bin,
+                        cli_library,
+                        &title,
+                        &exp.markdown,
+                        target_in,
+                        false,
+                    )
                 });
             match result {
                 Ok(path) => {
@@ -150,26 +157,19 @@ pub fn quiet_import(
         let rev = quiet_cli::info(bin, cli_library, &doc)
             .map(|info| info.rev)
             .unwrap_or_default();
-        // 只有随本次导出真正推过批注（内联或汇总兜底）才记为已同步；
-        // 未勾选「包含高亮」时批注没进 Quiet，历史批注全部显式列为不推送，
-        // 以后任意改标签 / 标已读都不会偷偷把旧批注推走。
+        // 导出成功即建立双向关联；synced_note_ids 先留空，只有批注真正导出/汇总成功后才记入。
         let annotated_ids: Vec<String> = item
             .highlights
             .iter()
             .filter(|hl| !hl.note.trim().is_empty() && !hl.quote.trim().is_empty())
             .map(|hl| hl.id.clone())
             .collect();
-        let synced_note_ids: Vec<String> = if include_highlights {
-            annotated_ids.clone()
-        } else {
-            Vec::new()
-        };
         let excluded_note_ids: Vec<String> = if include_highlights {
             Vec::new()
         } else {
             annotated_ids
         };
-        let _ = backend.quiet_link(
+        if let Err(e) = backend.quiet_link(
             id,
             QuietDoc {
                 library: library_name,
@@ -179,13 +179,17 @@ pub fn quiet_import(
                 path: doc.clone(),
                 last_rev: rev.clone(),
                 last_synced_at: now_unix_ms(),
-                synced_note_ids,
+                synced_note_ids: Vec::new(),
                 pending: Vec::new(),
                 pending_remote_rev: String::new(),
                 comment_ids: std::collections::BTreeMap::new(),
                 excluded_note_ids,
             },
-        );
+        ) {
+            failed.push((title, format!("保存 Quiet 关联状态失败：{}", err(e))));
+            ok = ok.saturating_sub(1);
+            continue;
+        }
 
         if include_highlights && !item.highlights.is_empty() {
             let outcome = attach_quiet_comments(
@@ -197,6 +201,8 @@ pub fn quiet_import(
                 &export.blocks,
             );
             let comment_links = outcome.links;
+            let mut synced_ids: Vec<String> =
+                comment_links.iter().map(|(hid, _)| hid.clone()).collect();
             let mut fallback: Vec<usize> = outcome.failed;
             for ix in export.unplaced {
                 if !fallback.contains(&ix) {
@@ -223,7 +229,7 @@ pub fn quiet_import(
                         anchor.as_deref(),
                         &summary,
                     ) {
-                        // 汇总没写进 Quiet：把这些批注落进待推队列，下次启动继续推，绝不丢。
+                        // 汇总没写进 Quiet：只记已内联成功的 synced_ids，失败批注落进待推队列绝不污染。
                         let queued: Vec<QuietPendingComment> = fallback
                             .iter()
                             .filter_map(|ix| item.highlights.get(*ix))
@@ -239,43 +245,64 @@ pub fn quiet_import(
                                 comment_id: String::new(),
                             })
                             .collect();
-                        if !queued.is_empty() || !comment_links.is_empty() {
-                            let _ = backend.quiet_note_result(
+                        let final_rev = quiet_cli::info(bin, cli_library, &doc)
+                            .ok()
+                            .map(|info| info.rev)
+                            .filter(|r| !r.is_empty() && r != &rev);
+                        let mut detail = format!("批注兜底写入失败：{e}");
+                        if !queued.is_empty()
+                            || !comment_links.is_empty()
+                            || !synced_ids.is_empty()
+                            || final_rev.is_some()
+                        {
+                            if let Err(pe) = backend.quiet_note_result(
                                 id,
                                 crate::api::QuietNoteReport {
+                                    synced_ids,
                                     comment_links,
                                     pending: queued,
+                                    new_rev: final_rev,
                                     ..Default::default()
                                 },
-                            );
+                            ) {
+                                detail.push_str(&format!("；且回写待推队列失败：{}", err(pe)));
+                            }
                         }
-                        failed.push((title, format!("批注兜底写入失败：{e}")));
+                        failed.push((title, detail));
                         ok = ok.saturating_sub(1);
                         continue;
                     }
+                    for ix in &fallback {
+                        if let Some(hl) = item.highlights.get(*ix) {
+                            if !hl.note.trim().is_empty()
+                                && !hl.quote.trim().is_empty()
+                                && !synced_ids.contains(&hl.id)
+                            {
+                                synced_ids.push(hl.id.clone());
+                            }
+                        }
+                    }
                 }
             }
-            // P0：批注落进 Quiet 会推进文档 rev。导出时先写的 last_rev 已经是旧值，
-            // 不重新读取就会让下次启动扫描 100% 误判「Quiet 被改过」并生成假快照。
-            if let Ok(info) = quiet_cli::info(bin, cli_library, &doc) {
-                if info.rev != rev {
-                    let _ = backend.quiet_note_result(
-                        id,
-                        crate::api::QuietNoteReport {
-                            new_rev: Some(info.rev),
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
-            if !comment_links.is_empty() {
-                let _ = backend.quiet_note_result(
+            // P0：批注落进 Quiet 会推进文档 rev，一次回写最终 rev、已同步 ID 与线程映射。
+            let new_rev = quiet_cli::info(bin, cli_library, &doc)
+                .ok()
+                .map(|info| info.rev)
+                .filter(|r| !r.is_empty() && r != &rev);
+            if !synced_ids.is_empty() || !comment_links.is_empty() || new_rev.is_some() {
+                if let Err(e) = backend.quiet_note_result(
                     id,
                     crate::api::QuietNoteReport {
+                        synced_ids,
                         comment_links,
+                        new_rev,
                         ..Default::default()
                     },
-                );
+                ) {
+                    failed.push((title, format!("回写 Quiet 批注状态失败：{}", err(e))));
+                    ok = ok.saturating_sub(1);
+                    continue;
+                }
             }
         }
     }
@@ -423,11 +450,6 @@ struct CommentOutcome {
     links: Vec<(String, crate::api::QuietCommentSync)>,
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn normalized_block_text(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
-}
-
 /// 找到元信息块（作者/日期/标签/原文）的 ref，兜底汇总插在它后面。
 #[cfg(not(target_family = "wasm"))]
 fn summary_anchor(blocks: &[quiet_cli::QuietBlock], title: &str) -> Option<String> {
@@ -465,29 +487,6 @@ fn summary_anchor(blocks: &[quiet_cli::QuietBlock], title: &str) -> Option<Strin
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn block_occurrence(block: &QuietXmlBlock, hl: &crate::api::Highlight, quote: &str) -> usize {
-    let total = block.text.matches(quote).count();
-    if total <= 1 {
-        return 1;
-    }
-    let rel = hl
-        .start
-        .saturating_sub(block.start)
-        .min(block.source_text.len());
-    let before = block.source_text.get(..rel).unwrap_or("");
-    let count = before.matches(quote).count();
-    let source_total = block.source_text.matches(quote).count();
-    // 源码里 quote 的总次数与渲染文本一致时，count+1 对 0..total 全部精确。
-    if source_total == total {
-        return (count + 1).min(total);
-    }
-    // 源码被 Markdown 标记打断时按相对位置估算，仍保证落在块内第 1..=total 次。
-    let span = block.end.saturating_sub(block.start).max(1);
-    let ratio = (hl.start.saturating_sub(block.start) as f64 / span as f64).clamp(0.0, 0.999);
-    ((ratio * total as f64).floor() as usize + 1).min(total)
-}
-
-#[cfg(not(target_family = "wasm"))]
 fn attach_quiet_comments(
     bin: &std::path::Path,
     library: Option<&std::path::Path>,
@@ -513,35 +512,7 @@ fn attach_quiet_comments(
         }
     };
 
-    // 生成块 → Quiet ref：按文档顺序做文本匹配，跳过标题/元信息/备注块。
-    let mut refs: Vec<Option<String>> = vec![None; blocks.len()];
-    let mut cursor = 0usize;
-    for (bi, block) in blocks.iter().enumerate() {
-        let want = normalized_block_text(&block.text);
-        if want.is_empty() {
-            continue;
-        }
-        let mut found = None;
-        for (ci, cli) in cli_blocks.iter().enumerate().skip(cursor) {
-            let got = normalized_block_text(&cli.text);
-            let exact = got == want;
-            // 非可批注块只认精确文本；可批注正文才允许长文本包含，短中文绝不靠 contains 拉飞游标。
-            let contains = block.commentable
-                && want.chars().count() >= 8
-                && got.contains(&want);
-            if exact || contains {
-                found = Some(ci);
-                break;
-            }
-        }
-        if let Some(ci) = found {
-            if block.commentable {
-                refs[bi] = Some(cli_blocks[ci].reference.clone());
-            }
-            cursor = ci + 1;
-        }
-    }
-
+    let refs = notes::map_xml_blocks_to_cli_refs(blocks, &cli_blocks);
     let mut failed: Vec<usize> = Vec::new();
     let mut links: Vec<(String, crate::api::QuietCommentSync)> = Vec::new();
     let mut unsupported = false;
@@ -561,50 +532,14 @@ fn attach_quiet_comments(
             continue;
         }
         let quote = hl.quote.trim();
-        let mut candidates: Vec<usize> = blocks
-            .iter()
-            .enumerate()
-            .filter(|(bi, block)| {
-                block.commentable
-                    && block.text.contains(quote)
-                    && block.start <= hl.start
-                    && hl.start < block.end
-                    && refs[*bi].is_some()
-            })
-            .map(|(bi, _)| bi)
-            .collect();
-        if candidates.is_empty() {
-            // hl.start 明确落在标题/表格/代码块等不可批注块（或跨块）时，宁可兜底，
-            // 也不能全篇搜同词挂到无关正文段。
-            let inside_known = blocks.iter().any(|block| {
-                block.end > block.start && block.start <= hl.start && hl.start < block.end
-            });
-            if inside_known {
-                failed.push(ix);
-                continue;
-            }
-            candidates = blocks
-                .iter()
-                .enumerate()
-                .filter(|(_, block)| block.commentable && block.text.contains(quote))
-                .map(|(bi, _)| bi)
-                .filter(|bi| refs[*bi].is_some())
-                .collect();
-        }
-        // 嵌套块取最小范围（列表项里的段落等）。
-        candidates.sort_by_key(|bi| {
-            let b = &blocks[*bi];
-            (b.end.saturating_sub(b.start), b.start)
-        });
-        let Some(&bi) = candidates.first() else {
+        let notes::XmlAnchor::Found {
+            reference,
+            occurrence,
+        } = notes::resolve_xml_anchor(blocks, &refs, hl, quote)
+        else {
             failed.push(ix);
             continue;
         };
-        let Some(reference) = refs[bi].clone() else {
-            failed.push(ix);
-            continue;
-        };
-        let occurrence = block_occurrence(&blocks[bi], hl, quote);
         match quiet_cli::add_comment(
             bin,
             library,
@@ -742,7 +677,7 @@ fn now_unix_ms() -> i64 {
 }
 
 mod notes;
-pub(crate) use notes::quiet_doc_cli_args;
+pub(crate) use notes::{quiet_doc_cli_args, resolve_relink_library_root};
 /// 集成测试辅助：核对关联文档的 CLI 寻址（库根 + 库内相对路径）。
 #[doc(hidden)]
 pub fn quiet_doc_cli_args_for_test(doc: &QuietDoc) -> (Option<std::path::PathBuf>, String) {
@@ -752,5 +687,7 @@ pub(super) use notes::{
     quiet_apply_remote, quiet_push_notes, quiet_restore_version, quiet_sync_doc, quiet_sync_scan,
 };
 pub use notes::{
-    quiet_apply_remote_with_bin, quiet_push_notes_with_bin, quiet_sync_scan_collect_for_test,
+    quiet_apply_remote_with_bin, quiet_push_notes_with_bin, quiet_restore_version_with_bin,
+    quiet_sync_doc_collect_for_test, quiet_sync_scan_collect_for_test,
+    resolve_relink_library_root as resolve_relink_library_root_for_test, version_body_for_test,
 };

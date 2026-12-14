@@ -37,6 +37,7 @@ pub(super) struct PushOutcome {
 }
 
 /// 把一条新操作并入队列：同一高亮只留最后一条，已推送过的「新增」自动转「修改」。
+/// 当 `Delete` 已携带非空 `comment_id` 时，即使 `doc.comment_ids` 中已被移除也必须保留并执行删除。
 fn merge_pending_op(queue: &mut Vec<QuietPendingComment>, doc: &QuietDoc, mut op: QuietPendingComment) {
     let hid = op.highlight_id.clone();
     if doc.excluded_note_ids.contains(&hid) {
@@ -47,17 +48,22 @@ fn merge_pending_op(queue: &mut Vec<QuietPendingComment>, doc: &QuietDoc, mut op
             // 已经推送过：改成修改，防止重复评论。
             op.op = QuietNoteOp::Update;
             op.comment_id = link.comment_id.clone();
+        } else if op.op == QuietNoteOp::Delete && op.comment_id.is_empty() {
+            op.comment_id = link.comment_id.clone();
         }
     }
     queue.retain(|pending| pending.highlight_id != hid);
-    if op.op == QuietNoteOp::Delete && doc.comment_ids.get(&hid).is_none() {
-        // 从没推成功过：删掉本地待推新增即可，不需要任何 CLI 调用。
+    if op.op == QuietNoteOp::Delete
+        && op.comment_id.is_empty()
+        && doc.comment_ids.get(&hid).is_none()
+    {
+        // 既没有已知 comment_id 又从未推成功过：删掉本地待推新增即可，不需要任何 CLI 调用。
         return;
     }
     queue.push(op);
 }
 
-/// 用条目当前高亮校正队列：新增/修改带最新文字，删掉的高亮转删除操作。
+/// 用条目当前高亮校正队列：新增/修改带最新文字，删掉/清空的高亮取消新增或转删除操作。
 fn normalize_queue_ops(
     mut queue: Vec<QuietPendingComment>,
     doc: &QuietDoc,
@@ -66,12 +72,21 @@ fn normalize_queue_ops(
     for op in &mut queue {
         let current = highlights.iter().find(|hl| hl.id == op.highlight_id);
         match op.op {
-            QuietNoteOp::Add => {
-                if let Some(hl) = current {
+            QuietNoteOp::Add => match current {
+                Some(hl) if !hl.note.trim().is_empty() => {
                     op.quote = hl.quote.clone();
                     op.note = hl.note.clone();
                 }
-            }
+                _ => {
+                    if let Some(link) = doc.comment_ids.get(&op.highlight_id) {
+                        op.op = QuietNoteOp::Delete;
+                        op.comment_id = link.comment_id.clone();
+                    } else {
+                        // 高亮在推送前已被删除或批注已清空：放弃新增，避免产生孤儿批注。
+                        op.note.clear();
+                    }
+                }
+            },
             QuietNoteOp::Update => match current {
                 Some(hl) if !hl.note.trim().is_empty() => {
                     if let Some(link) = doc.comment_ids.get(&op.highlight_id) {
@@ -88,11 +103,13 @@ fn normalize_queue_ops(
                 }
                 _ => {
                     op.op = QuietNoteOp::Delete;
-                    op.comment_id = doc
-                        .comment_ids
-                        .get(&op.highlight_id)
-                        .map(|link| link.comment_id.clone())
-                        .unwrap_or_default();
+                    if op.comment_id.is_empty() {
+                        op.comment_id = doc
+                            .comment_ids
+                            .get(&op.highlight_id)
+                            .map(|link| link.comment_id.clone())
+                            .unwrap_or_default();
+                    }
                 }
             },
             QuietNoteOp::Delete => {
@@ -150,47 +167,58 @@ pub(super) fn push_pending_quiet_comments(
     }
     let queue = normalize_queue_ops(queue, &doc, &highlights);
     if queue.is_empty() {
+        let mut error = None;
         let wrote = if doc.pending.is_empty() {
             false
         } else {
             // 队列里的操作在本地已失效（高亮被删/文字清空）：清盘，避免每次启动重试。
-            backend
-                .quiet_note_result(
-                    id,
-                    QuietNoteReport {
-                        pending: Vec::new(),
-                        ..Default::default()
-                    },
-                )
-                .is_ok()
+            match backend.quiet_note_result(
+                id,
+                QuietNoteReport {
+                    pending: Vec::new(),
+                    ..Default::default()
+                },
+            ) {
+                Ok(()) => true,
+                Err(e) => {
+                    error = Some(format!("清理待推批注队列失败：{}", err(e)));
+                    false
+                }
+            }
         };
         return PushOutcome {
             pushed: 0,
             remaining: 0,
             wrote,
-            error: None,
+            error,
         };
     }
-    // 先落盘再调 CLI：进程中途退出也不丢待推操作。
-    let persisted = backend
-        .quiet_note_result(
-            id,
-            QuietNoteReport {
-                pending: queue.clone(),
-                ..Default::default()
-            },
-        )
-        .is_ok();
+    let mut errors: Vec<String> = Vec::new();
+    // 先落盘再调 CLI：进程中途退出也不丢待推操作；持久化失败也必须回传。
+    let persisted = match backend.quiet_note_result(
+        id,
+        QuietNoteReport {
+            pending: queue.clone(),
+            ..Default::default()
+        },
+    ) {
+        Ok(()) => true,
+        Err(e) => {
+            errors.push(format!("暂存待推批注失败：{}", err(e)));
+            false
+        }
+    };
     let (library, path) = quiet_doc_cli_args(&doc);
     let library = library.as_deref();
     let blocks = match quiet_cli::list_blocks(bin, &path, library) {
         Ok(blocks) => blocks,
         Err(e) => {
+            errors.push(format!("读取 Quiet 文档块失败：{e}"));
             return PushOutcome {
                 pushed: 0,
                 remaining: queue.len(),
                 wrote: persisted,
-                error: Some(format!("读取 Quiet 文档块失败：{e}")),
+                error: Some(errors.join("；")),
             };
         }
     };
@@ -202,7 +230,6 @@ pub(super) fn push_pending_quiet_comments(
     let mut forget_synced: Vec<String> = Vec::new();
     let mut new_rev: Option<String> = None;
     let mut unsupported = false;
-    let mut errors: Vec<String> = Vec::new();
     let mut pushed = 0usize;
     // 新增先推，再改，最后删；删除排在后面不会影响新增的锚定。
     let mut ordered = queue;
@@ -211,6 +238,22 @@ pub(super) fn push_pending_quiet_comments(
         QuietNoteOp::Update => 1,
         QuietNoteOp::Delete => 2,
     });
+    // 有新增批注时用正文源码块偏移做精准段落 + 精确 occurrence 锚定。
+    let has_add = ordered.iter().any(|op| op.op == QuietNoteOp::Add);
+    let xml_blocks = if has_add {
+        backend
+            .export_quiet_docxml(id, false)
+            .ok()
+            .map(|exp| exp.blocks)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let xml_refs = if xml_blocks.is_empty() {
+        Vec::new()
+    } else {
+        super::map_xml_blocks_to_cli_refs(&xml_blocks, &blocks)
+    };
     for comment in ordered {
         match comment.op {
             QuietNoteOp::Add => {
@@ -223,79 +266,133 @@ pub(super) fn push_pending_quiet_comments(
                     fallback.push(comment);
                     continue;
                 }
-                let mut candidates: Vec<&quiet_cli::QuietBlock> = blocks
+                let anchor = highlights
                     .iter()
-                    .filter(|block| !block.is_quote_root && block.text.contains(&quote))
-                    .collect();
-                candidates.sort_by_key(|block| block.text.chars().count());
-                let Some(block) = candidates.first() else {
-                    fallback.push(comment);
-                    continue;
+                    .find(|hl| hl.id == comment.highlight_id)
+                    .filter(|_| !xml_blocks.is_empty())
+                    .map(|hl| super::resolve_xml_anchor(&xml_blocks, &xml_refs, hl, &quote));
+                let (reference, occurrence) = match anchor {
+                    Some(super::XmlAnchor::Found {
+                        reference,
+                        occurrence,
+                    }) => (reference, occurrence),
+                    Some(super::XmlAnchor::Uncommentable) => {
+                        fallback.push(comment);
+                        continue;
+                    }
+                    Some(super::XmlAnchor::NotFound) | None => {
+                        let mut candidates: Vec<&quiet_cli::QuietBlock> = blocks
+                            .iter()
+                            .filter(|block| !block.is_quote_root && block.text.contains(&quote))
+                            .collect();
+                        candidates.sort_by_key(|block| block.text.chars().count());
+                        let Some(block) = candidates.first() else {
+                            fallback.push(comment);
+                            continue;
+                        };
+                        (block.reference.clone(), 1)
+                    }
                 };
-                match quiet_cli::add_comment(
+                let added = match quiet_cli::add_comment(
                     bin,
                     library,
                     &path,
-                    &block.reference,
+                    &reference,
                     &note,
                     &quote,
-                    1,
+                    occurrence,
                     "Fullfold",
                 ) {
-                    Ok(added) => {
-                        synced.push(comment.highlight_id.clone());
-                        links.push((
-                            comment.highlight_id.clone(),
-                            QuietCommentSync {
-                                comment_id: added.comment_id,
-                                reply_id: added.reply_id,
-                                note,
-                            },
-                        ));
-                        pushed += 1;
-                        if !added.rev.is_empty() {
-                            new_rev = Some(added.rev);
+                    Ok(added) => added,
+                    Err(e) if quiet_cli::quote_block_rejects_inline_quote(&e) => {
+                        match quiet_cli::add_block_comment(
+                            bin,
+                            library,
+                            &path,
+                            &reference,
+                            &note,
+                            "Fullfold",
+                        ) {
+                            Ok(added) => added,
+                            Err(e2) => {
+                                errors.push(format!("「{}」批注写入失败：{e2}", quote));
+                                fallback.push(comment);
+                                continue;
+                            }
                         }
+                    }
+                    Err(e) if quiet_cli::comment_unsupported(&e) => {
+                        unsupported = true;
+                        fallback.push(comment);
+                        continue;
                     }
                     Err(e) => {
-                        if quiet_cli::quote_block_rejects_inline_quote(&e) {
-                            match quiet_cli::add_block_comment(
-                                bin,
-                                library,
-                                &path,
-                                &block.reference,
-                                &note,
-                                "Fullfold",
-                            ) {
-                                Ok(added) => {
-                                    synced.push(comment.highlight_id.clone());
-                                    links.push((
-                                        comment.highlight_id.clone(),
-                                        QuietCommentSync {
-                                            comment_id: added.comment_id,
-                                            reply_id: added.reply_id,
-                                            note,
-                                        },
-                                    ));
-                                    pushed += 1;
-                                    if !added.rev.is_empty() {
-                                        new_rev = Some(added.rev);
-                                    }
-                                }
-                                Err(e2) => {
-                                    errors.push(format!("「{}」批注写入失败：{e2}", quote));
-                                    fallback.push(comment);
-                                }
+                        errors.push(format!("「{}」批注写入失败：{e}", quote));
+                        remaining.push(comment);
+                        continue;
+                    }
+                };
+                if added.comment_id.trim().is_empty() {
+                    errors.push(format!("「{}」批注同步异常：Quiet 未返回批注 ID", quote));
+                    remaining.push(comment);
+                    continue;
+                }
+                if !added.rev.is_empty() {
+                    new_rev = Some(added.rev.clone());
+                }
+                // 在途新增即删防护：Add 完成后立刻核对磁盘最新 item.highlights，
+                // 若高亮已被删除或批注已清空，紧跟删除刚创建的 Quiet 批注，绝不留孤儿。
+                let still_active = backend
+                    .item(id)
+                    .ok()
+                    .map(|latest| {
+                        latest
+                            .highlights
+                            .iter()
+                            .any(|hl| hl.id == comment.highlight_id && !hl.note.trim().is_empty())
+                    })
+                    .unwrap_or(true);
+                if !still_active {
+                    match quiet_cli::delete_comment(bin, library, &path, &added.comment_id) {
+                        Ok(del_rev) => {
+                            forget.push(comment.highlight_id.clone());
+                            forget_synced.push(comment.highlight_id.clone());
+                            if !del_rev.is_empty() {
+                                new_rev = Some(del_rev);
                             }
-                        } else if quiet_cli::comment_unsupported(&e) {
-                            unsupported = true;
-                            fallback.push(comment);
-                        } else {
-                            errors.push(format!("「{}」批注写入失败：{e}", quote));
-                            remaining.push(comment);
+                        }
+                        Err(del_err) => {
+                            errors.push(format!("清理已删除批注失败：{del_err}"));
+                            links.push((
+                                comment.highlight_id.clone(),
+                                QuietCommentSync {
+                                    comment_id: added.comment_id.clone(),
+                                    reply_id: added.reply_id,
+                                    note,
+                                },
+                            ));
+                            remaining.push(QuietPendingComment {
+                                highlight_id: comment.highlight_id,
+                                quote: comment.quote,
+                                note: String::new(),
+                                created_at: comment.created_at,
+                                op: QuietNoteOp::Delete,
+                                comment_id: added.comment_id,
+                            });
                         }
                     }
+                    continue;
                 }
+                synced.push(comment.highlight_id.clone());
+                links.push((
+                    comment.highlight_id.clone(),
+                    QuietCommentSync {
+                        comment_id: added.comment_id,
+                        reply_id: added.reply_id,
+                        note,
+                    },
+                ));
+                pushed += 1;
             }
             QuietNoteOp::Update => {
                 if unsupported {
@@ -382,6 +479,17 @@ pub(super) fn push_pending_quiet_comments(
         }
     }
     if !fallback.is_empty() {
+        // 兜底写入前也核对最新高亮，避免在途已删的高亮被写进汇总。
+        if let Ok(latest) = backend.item(id) {
+            fallback.retain(|comment| {
+                latest
+                    .highlights
+                    .iter()
+                    .any(|hl| hl.id == comment.highlight_id && !hl.note.trim().is_empty())
+            });
+        }
+    }
+    if !fallback.is_empty() {
         let summary = quiet_summary_markdown(&fallback);
         if summary.trim().is_empty() {
             for comment in fallback {
@@ -408,25 +516,28 @@ pub(super) fn push_pending_quiet_comments(
         }
     }
     let remaining_count = remaining.len();
+    let wrote = match backend.quiet_note_result(
+        id,
+        QuietNoteReport {
+            synced_ids: synced,
+            comment_links: links,
+            forget_links: forget,
+            forget_synced,
+            pending: remaining,
+            new_rev,
+        },
+    ) {
+        Ok(()) => true,
+        Err(e) => {
+            errors.push(format!("保存 Quiet 批注状态失败：{}", err(e)));
+            persisted
+        }
+    };
     let error = if errors.is_empty() {
         None
     } else {
         Some(errors.join("；"))
     };
-    let wrote = backend
-        .quiet_note_result(
-            id,
-            QuietNoteReport {
-                synced_ids: synced,
-                comment_links: links,
-                forget_links: forget,
-                forget_synced,
-                pending: remaining,
-                new_rev,
-            },
-        )
-        .is_ok()
-        || persisted;
     PushOutcome {
         pushed,
         remaining: remaining_count,

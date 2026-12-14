@@ -53,6 +53,8 @@ pub(crate) struct QuietExportDialog {
     pub error: Option<String>,
     pub libraries: Vec<QuietLibrary>,
     pub selected_lib: String,
+    /// 选中库的唯一标识（优先库根路径 `root`，同名库互不冲突）。
+    pub selected_lib_path: String,
     pub folders: Vec<QuietFolder>,
     pub selected_folder: String,
     pub include_highlights: bool,
@@ -73,6 +75,8 @@ pub(crate) struct QuietExportDialog {
     pub link_loading: bool,
     pub link_results: Vec<crate::quiet_cli::QuietDocHit>,
     pub link_error: Option<String>,
+    /// 重连命中多个同名仓库且缺失库根时，由用户显式选择目标仓库。
+    pub link_ambiguous: Option<(crate::quiet_cli::QuietDocHit, Vec<QuietLibrary>)>,
     /// 批量导出进度：已处理 / 总数 / 当前标题。
     pub export_done: usize,
     pub export_total: usize,
@@ -134,19 +138,107 @@ pub(crate) fn normalize_query(q: &str) -> String {
     q.trim().to_lowercase()
 }
 
+/// 库的唯一标识：优先使用物理路径 `root`，路径为空时退回库名。
+pub(crate) fn library_key(lib: &QuietLibrary) -> &str {
+    if !lib.path.is_empty() {
+        lib.path.as_str()
+    } else {
+        lib.name.as_str()
+    }
+}
+
+/// 是否存在多个同名的 Quiet 仓库。
+pub(crate) fn has_duplicate_library_name(libs: &[QuietLibrary], name: &str) -> bool {
+    libs.iter().filter(|l| l.name == name).count() > 1
+}
+
+/// 为同名仓库生成能彼此区分的简短路径尾段；非同名库返回 `None`。
+pub(crate) fn short_library_suffix(libs: &[QuietLibrary], lib: &QuietLibrary) -> Option<String> {
+    if !has_duplicate_library_name(libs, &lib.name) || lib.path.is_empty() {
+        return None;
+    }
+    let tail = |p: &str, depth: usize| -> String {
+        let norm = p.replace('\\', "/");
+        let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+        let start = parts.len().saturating_sub(depth);
+        parts[start..].join("/")
+    };
+    let peers: Vec<&QuietLibrary> = libs
+        .iter()
+        .filter(|other| other.name == lib.name && other.path != lib.path && !other.path.is_empty())
+        .collect();
+    for depth in 2..=4 {
+        let candidate = tail(&lib.path, depth);
+        if peers.iter().all(|other| tail(&other.path, depth) != candidate) {
+            return Some(candidate);
+        }
+    }
+    Some(lib.path.replace('\\', "/"))
+}
+
+/// 把 UI 层的 `<lib>/<sub...>` 文件夹路径折算为库内相对路径（库根返回空串）。
+pub(crate) fn in_library_folder(lib_name: &str, selected_folder: &str) -> String {
+    if selected_folder.is_empty() || selected_folder == lib_name {
+        return String::new();
+    }
+    selected_folder
+        .strip_prefix(&format!("{lib_name}/"))
+        .unwrap_or(selected_folder)
+        .to_string()
+}
+
+/// 解析导出/建目录的最终目标：`(library_root, cli_library, target_in)`。
+/// 存在同名库时必须传 `cli_library = Some(root)` 并把 `target_in` 折算为库内相对路径，
+/// 彻底避免 `quiet` CLI 因同名库报 `ambiguous`。
+pub(crate) fn resolve_export_target(
+    libs: &[QuietLibrary],
+    selected_key: &str,
+    selected_lib: &str,
+    selected_folder: &str,
+) -> (Option<PathBuf>, Option<PathBuf>, String) {
+    let chosen = libs
+        .iter()
+        .find(|l| !selected_key.is_empty() && library_key(l) == selected_key)
+        .or_else(|| libs.iter().find(|l| l.name == selected_lib));
+    let library_root = chosen
+        .map(|l| PathBuf::from(&l.path))
+        .filter(|p| !p.as_os_str().is_empty());
+    let duplicate = chosen.is_some_and(|l| has_duplicate_library_name(libs, &l.name));
+    if duplicate && library_root.is_some() {
+        let lib_name = chosen.map(|l| l.name.as_str()).unwrap_or(selected_lib);
+        (
+            library_root.clone(),
+            library_root,
+            in_library_folder(lib_name, selected_folder),
+        )
+    } else {
+        (library_root, None, selected_folder.to_string())
+    }
+}
+
+/// 只保留可用的库；优先按精确路径匹配偏好，其次兼容旧版按库名匹配。
+pub(crate) fn pick_default_library_entry<'a>(
+    libs: &'a [QuietLibrary],
+    preferred: Option<&str>,
+) -> Option<&'a QuietLibrary> {
+    if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = libs.iter().find(|l| l.available && l.path == pref) {
+            return Some(found);
+        }
+        if let Some(found) = libs.iter().find(|l| l.available && l.name == pref) {
+            return Some(found);
+        }
+    }
+    libs.iter().find(|l| l.available)
+}
+
 /// 只保留可用的库；不可用库仍渲染成禁用态，但不参与默认选择。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn pick_default_library(
     libs: &[QuietLibrary],
     preferred: Option<&str>,
 ) -> Option<String> {
-    if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
-        if libs.iter().any(|l| l.name == pref && l.available) {
-            return Some(pref.to_string());
-        }
-    }
-    libs.iter()
-        .find(|l| l.available)
-        .map(|l| l.name.clone())
+    pick_default_library_entry(libs, preferred).map(|l| l.name.clone())
 }
 
 /// 切换库：同步 `selected_lib`，清空陈旧报错与旧目录树，把选中目标落到新库根。

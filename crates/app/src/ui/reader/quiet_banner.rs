@@ -154,12 +154,49 @@ impl AppView {
             return None;
         }
         let apply_id = item.id.clone();
+        let applying = self
+            .quiet_integration
+            .quiet_applying_id
+            .as_ref()
+            == Some(&item.id);
         let versions_id = item.id.clone();
         let dismiss_id = item.id.clone();
         let dismiss_rev = remote_rev.clone();
-        let apply_h = self.hover_value("rp:quiet-apply");
+        let apply_h = if applying {
+            0.0
+        } else {
+            self.hover_value("rp:quiet-apply")
+        };
         let versions_h = self.hover_value("rp:quiet-remote-versions");
         let dismiss_h = self.hover_value("rp:quiet-dismiss");
+        let mut apply_btn = text_button(&p, "rp:quiet-apply", TextButtonKind::Primary, apply_h)
+            .h(px(22.))
+            .px(px(8.))
+            .child(if applying { "更新中…" } else { "更新到本文" });
+        if applying {
+            apply_btn = apply_btn
+                .bg(p.hover)
+                .border_color(p.hover)
+                .text_color(p.text_tertiary);
+        } else {
+            apply_btn = apply_btn
+                .cursor_pointer()
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("rp:quiet-apply", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.quiet_integration.quiet_applying_id.as_ref() == Some(&apply_id) {
+                        return;
+                    }
+                    this.quiet_integration.quiet_applying_id = Some(apply_id.clone());
+                    this.bg.send(Job::QuietApplyRemote {
+                        id: apply_id.clone(),
+                    });
+                    this.show_notice("正在把 Quiet 最新内容更新到本文…".into());
+                    cx.notify();
+                }));
+        }
         Some(
             h_flex()
                 .mt(px(4.))
@@ -175,24 +212,7 @@ impl AppView {
                         .text_color(p.accent)
                         .child("Quiet 中有新改动"),
                 )
-                .child(
-                    text_button(&p, "rp:quiet-apply", TextButtonKind::Primary, apply_h)
-                        .h(px(22.))
-                        .px(px(8.))
-                        .cursor_pointer()
-                        .child("更新到本文")
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("rp:quiet-apply", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.bg.send(Job::QuietApplyRemote {
-                                id: apply_id.clone(),
-                            });
-                            this.show_notice("正在把 Quiet 最新内容更新到本文…".into());
-                            cx.notify();
-                        })),
-                )
+                .child(apply_btn)
                 .child(
                     text_button(
                         &p,

@@ -64,9 +64,17 @@ impl AppView {
             Msg::QuietThumb { source, px, path } => {
                 self.apply_quiet_thumb(source, px, path, cx);
             }
-            Msg::QuietFolders { library, result } => self.handle_quiet_folders(library, result),
-            Msg::QuietFolderCreated { library, result } => {
-                self.handle_quiet_folder_created(library, result, window, cx);
+            Msg::QuietFolders {
+                library_key,
+                result,
+            } => self.handle_quiet_folders(library_key, result),
+            Msg::QuietFolderCreated {
+                library,
+                library_key,
+                cli_library,
+                result,
+            } => {
+                self.handle_quiet_folder_created(library, library_key, cli_library, result, window, cx);
             }
             Msg::QuietCliDone(res) => {
                 let ok = res.is_ok();

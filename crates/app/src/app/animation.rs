@@ -357,9 +357,11 @@ impl AppView {
             }
         }
         self.quiet_integration.last_focus_check = Some(now);
+        let sync_gen = self.quiet_integration.begin_sync(false);
         self.bg.send(crate::bg::Job::QuietSyncDoc {
             id,
             manual: false,
+            sync_gen,
         });
         cx.notify();
     }
