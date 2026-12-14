@@ -229,6 +229,13 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .map(|i| i.kind == crate::api::ItemKind::Article),
         "reader_ready": clip.and_then(|c| c.item.as_ref()).is_some(),
         "reader_pending_find": clip.and_then(|c| c.pending_find.clone()),
+        "reader_find": clip.map(|c| serde_json::json!({
+            "open": c.find.open,
+            "focus": c.find.focused,
+            "query": c.find.run.query,
+            "count": c.find.run.matches.len(),
+            "active": c.find.run.active,
+        })),
         "reader_scroll_top": clip.and_then(|c| c.last_scroll_top),
         "reader_has_snapshot": clip.map(|c| c.snapshot.is_some()).unwrap_or(false),
         "reader_view": clip.map(|c| match c.view_mode {

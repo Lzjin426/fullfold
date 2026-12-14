@@ -186,6 +186,15 @@ impl AppView {
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let opening = this
+                        .clip_reader
+                        .as_ref()
+                        .map(|c| !c.typography_open)
+                        .unwrap_or(false);
+                    // 排版弹层与查找条共享右上角，开排版时静默收起查找条，避免叠压。
+                    if opening {
+                        this.close_reader_find_silent(cx);
+                    }
                     if let Some(c) = &mut this.clip_reader {
                         c.typography_open = !c.typography_open;
                     }
@@ -261,8 +270,12 @@ impl AppView {
                 // 关闭走 Esc / 取消 / 点其他位置。
                 if is_archived {
                     this.toggle_clip_archive(cx);
-                } else if let Some(clip) = &mut this.clip_reader {
-                    clip.archive_confirm_open = true;
+                } else if this.clip_reader.is_some() {
+                    // 确认气泡与查找条同角显示：先静默收起查找条，避免叠压。
+                    this.close_reader_find_silent(cx);
+                    if let Some(clip) = &mut this.clip_reader {
+                        clip.archive_confirm_open = true;
+                    }
                     this.close_popup();
                     cx.notify();
                 }
@@ -288,6 +301,8 @@ impl AppView {
                     if this.navigation.popup == Some(crate::PopupKind::ReaderMore) {
                         this.close_popup();
                     } else {
+                        // 菜单弹层与查找条同在右上角：开弹层前静默收起查找条。
+                        this.close_reader_find_silent(cx);
                         this.open_popup(crate::PopupKind::ReaderMore, false);
                     }
                     cx.notify();
@@ -518,6 +533,11 @@ impl AppView {
         }
 
         outer = outer.child(main_row);
+
+        // 页内查找条：悬浮在阅读区右上角，绝对定位不挤动正文版面。
+        if let Some(find_bar) = self.render_reader_find_bar(cx) {
+            outer = outer.child(find_bar);
+        }
 
         // 切条目但仍在预处理图片时，保留上一篇正文并压一条 2px 进度线，
         // 让用户知道点击已生效；绝对定位不占布局高度，不会引发二次跳动。

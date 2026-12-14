@@ -133,6 +133,8 @@ impl AppView {
         self.collection.hovered_gallery_item = None;
         self.break_view_motion();
         self.space = next;
+        // 切空间（Clips ↔ Gallery）一律关闭页内查找并清空命中。
+        self.close_reader_find_silent(cx);
         // 分段滑块与空间同源：从当前动画位置接力到新目标（快速连点不闪跳）；
         // 系统要求减少动态效果时直接落位。
         let slide_target = if next == AppSpace::Clips { 0.0 } else { 1.0 };

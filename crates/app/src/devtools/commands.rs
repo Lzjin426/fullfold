@@ -2,7 +2,12 @@
 
 use super::*;
 
-pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &mut Context<AppView>) -> bool {
+pub(super) fn apply_command(
+    app: &mut AppView,
+    pairs: &[(String, String)],
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<AppView>,
+) -> bool {
     let mut acted = false;
     app.devtools_hub.action_error = None;
     for (key, value) in pairs {
@@ -40,6 +45,12 @@ pub(super) fn apply_command(app: &mut AppView, pairs: &[(String, String)], cx: &
                     _ => continue,
                 };
                 app.set_reader_view_mode(mode, cx);
+                acted = true;
+            }
+            // 打开纯净阅读页内查找并填入查询词（与 ⌘/Ctrl+F 同一条打开路径），
+            // 供真窗口截图核验查找条、计数与两级命中高亮。
+            "find" => {
+                app.open_reader_find_with_query(value, window, cx);
                 acted = true;
             }
             // 应用内切换库引导页（ASCII 整窗页）：`can_cancel=true` 允许 Esc / 返回关闭。

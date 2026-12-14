@@ -271,7 +271,7 @@ impl AppView {
         }
         let restore_clean_frac = (!from_clean && mode == ReaderViewMode::Clean)
             .then_some(self.presentation.snapshot_scroll_frac);
-        let Some(clip) = &mut self.clip_reader else {
+        let Some(clip) = &self.clip_reader else {
             return;
         };
         if clip.view_mode == mode {
@@ -280,6 +280,13 @@ impl AppView {
         if mode == ReaderViewMode::Snapshot && clip.snapshot.is_none() {
             return;
         }
+        // 网页快照没有页内查找语义：切过去时关闭并清空查找条。
+        if mode == ReaderViewMode::Snapshot {
+            self.close_reader_find_silent(cx);
+        }
+        let Some(clip) = &mut self.clip_reader else {
+            return;
+        };
         clip.view_mode = mode;
         // 切换渲染层时旧浮层一律作废：划词气泡/排版弹层/底部分组都不是快照页的元素，
         // 留着会被原生子窗口盖住或错位。

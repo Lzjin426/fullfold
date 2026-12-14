@@ -1,0 +1,581 @@
+//! 纯净阅读页内查找（⌘/Ctrl+F）：悬浮查找条 + 正文命中高亮 + 滚动定位。
+//!
+//! 查找命中只作为视图层叠加画在现有划词高亮之上（`sync_clip_highlights` 统一
+//! 合并两种 RangeHighlight），不写回条目数据；关闭查找条即恢复原样。
+
+use super::*;
+
+/// 查找条悬浮位置：顶栏（52px）下方 10px，距阅读区右缘 16px。
+const FIND_BAR_TOP: f32 = 62.0;
+const FIND_BAR_RIGHT: f32 = 16.0;
+const FIND_BAR_W: f32 = 332.0;
+const FIND_BAR_H: f32 = 36.0;
+
+/// 次级命中底色：柔和琥珀，只做定位提示。
+pub(crate) fn find_soft_hsla(is_dark: bool) -> Hsla {
+    let mut color: Hsla = rgb(0xFACC15).into();
+    color.a = if is_dark { 0.26 } else { 0.30 };
+    color
+}
+
+/// 当前激活命中：更饱和的橙色，深浅主题下都压得住次级底色。
+pub(crate) fn find_active_hsla(is_dark: bool) -> Hsla {
+    let mut color: Hsla = rgb(0xF97316).into();
+    color.a = if is_dark { 0.56 } else { 0.50 };
+    color
+}
+
+/// 单字符大小写不敏感比较：只认单字符小写展开，避免多字符展开（如 İ）错位。
+fn char_eq_ignore_case(a: char, b: char) -> bool {
+    if a == b {
+        return true;
+    }
+    let mut la = a.to_lowercase();
+    let mut lb = b.to_lowercase();
+    matches!(
+        (la.next(), la.next(), lb.next(), lb.next()),
+        (Some(x), None, Some(y), None) if x == y
+    )
+}
+
+/// 在正文渲染串里找出全部命中（英文大小写不敏感）。
+///
+/// 逐字符推进，返回的区间天然落在 UTF-8 字符边界上，绝不会切进多字节字符内部；
+/// 命中后跳过本段，避免重叠命中重复计数（如 "aaa" 里找 "aa" 只算 1 处）。
+pub(crate) fn find_all_matches(hay: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let query = query.trim();
+    if query.is_empty() || hay.is_empty() {
+        return Vec::new();
+    }
+    let needle: Vec<char> = query.chars().collect();
+    let mut out = Vec::new();
+    let mut iter = hay.char_indices().peekable();
+    while let Some((start, _)) = iter.next() {
+        let mut end = start;
+        let mut matched = true;
+        let mut cursor = hay[start..].char_indices();
+        for want in &needle {
+            match cursor.next() {
+                Some((off, ch)) if char_eq_ignore_case(*want, ch) => {
+                    end = start + off + ch.len_utf8();
+                }
+                _ => {
+                    matched = false;
+                    break;
+                }
+            }
+        }
+        if matched {
+            out.push(start..end);
+            while let Some(&(pos, _)) = iter.peek() {
+                if pos < end {
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 上一条 / 下一条：首尾循环；无命中返回 0。
+pub(crate) fn find_cycle(active: usize, total: usize, delta: i32) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    let total_i = total as i64;
+    let cur = active.min(total - 1) as i64;
+    (((cur + delta as i64) % total_i + total_i) % total_i) as usize
+}
+
+/// 判断一次「打开文章」是否需要清空页内查找：换文章才清，同一篇重贴保留。
+pub(crate) fn find_closes_on_open(current: Option<&ItemId>, next: &ItemId) -> bool {
+    current.is_some_and(|cur| cur != next)
+}
+
+/// 页内查找的运行数据（纯状态，可单测）：关键词、激活下标与当前命中区间。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FindRun {
+    pub(crate) query: String,
+    pub(crate) active: usize,
+    pub(crate) matches: Vec<std::ops::Range<usize>>,
+}
+
+impl FindRun {
+    pub(crate) fn has_query(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    /// 输入变化：回到第 1 条并清空旧命中，等下一次同步按新词重算。
+    pub(crate) fn set_query(&mut self, query: String) {
+        if self.query == query {
+            return;
+        }
+        self.query = query;
+        self.active = 0;
+        self.matches.clear();
+    }
+
+    /// 用最新渲染文本的命中替换旧集合，并把激活下标夹回有效范围。
+    pub(crate) fn set_matches(&mut self, matches: Vec<std::ops::Range<usize>>) {
+        self.matches = matches;
+        self.active = self.active.min(self.matches.len().saturating_sub(1));
+    }
+
+    pub(crate) fn step(&mut self, delta: i32) {
+        self.active = find_cycle(self.active, self.matches.len(), delta);
+    }
+
+    /// 计数文案：`2 / 14`；输入非空但 0 命中显示 `0 / 0`；空词不显示。
+    pub(crate) fn count_label(&self) -> Option<String> {
+        if !self.has_query() {
+            return None;
+        }
+        let total = self.matches.len();
+        let current = if total == 0 {
+            0
+        } else {
+            self.active.min(total - 1) + 1
+        };
+        Some(format!("{current} / {total}"))
+    }
+}
+
+/// 查找条 UI 状态：输入框实体 + 运行数据；`open=false` 时视为关闭。
+#[derive(Default)]
+pub(crate) struct ReaderFind {
+    pub(crate) open: bool,
+    pub(crate) input: Option<Entity<InputState>>,
+    /// 订阅句柄只为存活而持有（drop 即退订），不直接读取。
+    pub(crate) _sub: Option<Subscription>,
+    /// 输入实体观察句柄：逐键 / 输入法组字 / 程序化赋值都会通知实体，
+    /// 不依赖可能缺失的 `InputEvent::Change`。
+    pub(crate) _obs: Option<Subscription>,
+    pub(crate) run: FindRun,
+    /// 输入框是否聚焦（决定主快捷键处理器是否让键）。
+    pub(crate) focused: bool,
+    /// 当前悬停按钮的说明气泡文案。
+    pub(crate) tip: Option<&'static str>,
+}
+
+impl ReaderFind {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl ClipReaderState {
+    /// 切文章 / 切空间 / 进网页快照时调用：关闭并清空页内查找。
+    /// 返回是否确有查找条在开（调用方据此决定是否刷新高亮）。
+    pub(crate) fn dismiss_find(&mut self) -> bool {
+        let had = self.find.open;
+        self.find.reset();
+        had
+    }
+}
+
+impl AppView {
+    /// 页内查找只在「剪藏空间 + 已打开文章 + 纯净阅读」下接管 ⌘/Ctrl+F。
+    pub(crate) fn reader_find_available(&self) -> bool {
+        self.space == crate::AppSpace::Clips
+            && self.clip_reader.as_ref().is_some_and(|clip| {
+                clip.view_mode == ReaderViewMode::Clean
+                    && clip
+                        .item
+                        .as_ref()
+                        .is_some_and(|item| item.kind == ItemKind::Article)
+            })
+    }
+
+    fn focus_reader_find_input(&mut self, select_all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.find.input.clone())
+        else {
+            return;
+        };
+        let handle = input.read(cx).focus_handle(cx);
+        handle.focus(window, cx);
+        if select_all {
+            input.update(cx, |state, cx| state.select_all(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// ⌘/Ctrl+F：打开查找条并聚焦输入框；已打开则重新聚焦并全选，方便直接改词。
+    pub(crate) fn open_reader_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.reader_find_available() {
+            return;
+        }
+        if self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.find.open && clip.find.input.is_some())
+        {
+            self.focus_reader_find_input(true, window, cx);
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("在文章中查找…"));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+            InputEvent::Focus => {
+                if let Some(clip) = &mut this.clip_reader {
+                    clip.find.focused = true;
+                }
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                if let Some(clip) = &mut this.clip_reader {
+                    clip.find.focused = false;
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                // Enter 统一由主键盘处理器按「是否组字」分流，这里不重复处理。
+            }
+            InputEvent::Change => {
+                // 文本变化以实体观察为准（部分输入路径不派发 Change）。
+            }
+        });
+        // 观察输入实体而不是只订阅 Change：逐键、输入法组字与程序化赋值都能
+        // 实时驱动命中重算（速查卡搜索同款做法）。
+        let obs = cx.observe(&input, |this, ent, cx| {
+            let text = ent.read(cx).value().to_string();
+            this.reader_find_input_changed(text, cx);
+        });
+        if let Some(clip) = &mut self.clip_reader {
+            // 浮层互斥：排版弹层与归档确认气泡占据同一角落，打开查找条前先收起。
+            clip.typography_open = false;
+            clip.archive_confirm_open = false;
+            clip.find = ReaderFind {
+                open: true,
+                input: Some(input),
+                _sub: Some(sub),
+                _obs: Some(obs),
+                ..Default::default()
+            };
+        }
+        self.close_popup();
+        self.focus_reader_find_input(false, window, cx);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
+    /// ⌘/Ctrl+F 在输入框未聚焦时也要能落回输入框。
+    pub(crate) fn refocus_reader_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_reader_find_input(true, window, cx);
+    }
+
+    fn dismiss_reader_find(&mut self, cx: &mut Context<Self>) -> bool {
+        let had = self
+            .clip_reader
+            .as_mut()
+            .map(ClipReaderState::dismiss_find)
+            .unwrap_or(false);
+        if !had {
+            return false;
+        }
+        self.sync_clip_highlights(cx);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        true
+    }
+
+    /// Esc / ×：关闭查找条并把焦点归还主窗口（快捷键恢复可用）。
+    pub(crate) fn close_reader_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dismiss_reader_find(cx) {
+            return;
+        }
+        self.grid_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 切文章 / 切空间 / 进快照的静默关闭：不抢焦点、不弹提示。
+    pub(crate) fn close_reader_find_silent(&mut self, cx: &mut Context<Self>) {
+        if self.dismiss_reader_find(cx) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reader_find_input_changed(&mut self, text: String, cx: &mut Context<Self>) {
+        let changed = self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.find.open && clip.find.run.query != text);
+        if !changed {
+            return;
+        }
+        if let Some(find) = self.clip_reader.as_mut().map(|clip| &mut clip.find) {
+            find.run.set_query(text);
+        }
+        self.sync_clip_highlights(cx);
+        self.reveal_find_active(cx);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
+    /// 上一条 / 下一条（delta = -1 / 1），首尾循环并滚动到对应正文块。
+    pub(crate) fn reader_find_step(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let ready = self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.find.open && !clip.find.run.matches.is_empty());
+        if !ready {
+            return;
+        }
+        if let Some(find) = self.clip_reader.as_mut().map(|clip| &mut clip.find) {
+            find.run.step(delta);
+        }
+        self.sync_clip_highlights(cx);
+        self.reveal_find_active(cx);
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
+    /// 把当前激活命中滚进视口；TextView 自带的 reveal 会处理自身滚动容器偏移。
+    pub(super) fn reveal_find_active(&mut self, cx: &mut Context<Self>) {
+        let Some(clip) = &self.clip_reader else {
+            return;
+        };
+        let Some(range) = clip.find.run.matches.get(clip.find.run.active).cloned() else {
+            return;
+        };
+        let Some(tv) = clip.tv_state.clone() else {
+            return;
+        };
+        tv.update(cx, |state, cx| {
+            if range.end <= state.rendered_text().len() {
+                let _ = state.reveal_range(range, cx);
+            }
+        });
+    }
+
+    /// 正文解析就绪后的补定位：查找条开着就重新对齐当前命中。
+    pub(super) fn reveal_find_if_open(&mut self, cx: &mut Context<Self>) {
+        if self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.find.open && !clip.find.run.matches.is_empty())
+        {
+            self.reveal_find_active(cx);
+        }
+    }
+
+    /// devtools / E2E：打开查找条并直接填入查询词（跳过真实键入）。
+    pub(crate) fn open_reader_find_with_query(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.reader_find_available() {
+            return;
+        }
+        self.open_reader_find(window, cx);
+        let Some(input) = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.find.input.clone())
+        else {
+            return;
+        };
+        input.update(cx, |state, cx| state.set_value(query, window, cx));
+        self.reader_find_input_changed(query.to_string(), cx);
+    }
+
+    fn find_nav_btn(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        tip: &'static str,
+        delta: i32,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        let hover = if enabled { self.hover_value(id) } else { 0.0 };
+        let fg = if enabled {
+            p.text_secondary
+        } else {
+            alpha_mul(p.text_tertiary, 0.45)
+        };
+        let mut btn = div()
+            .id(id)
+            .w(px(24.))
+            .h(px(24.))
+            .flex_shrink_0()
+            .rounded(px(crate::palette::RADIUS_CHIP))
+            .bg(if hover > 0.001 {
+                alpha_mul(p.hover, hover)
+            } else {
+                transparent()
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon_el(icon, 15., fg));
+        if enabled {
+            btn = btn
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(id, if *h { 1. } else { 0. });
+                    if let Some(find) = this.clip_reader.as_mut().map(|clip| &mut clip.find) {
+                        find.tip = if *h { Some(tip) } else { None };
+                    }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.reader_find_step(delta, cx);
+                    // 点箭头不丢输入焦点：继续键入即可改词。
+                    this.refocus_reader_find(window, cx);
+                }));
+        }
+        btn
+    }
+
+    /// 悬浮查找条：搜索图标 + 输入框 + 命中计数 + 上/下一条 + 关闭。
+    pub(super) fn render_reader_find_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        let clip = self.clip_reader.as_ref()?;
+        if !clip.find.open {
+            return None;
+        }
+        let input = clip.find.input.clone()?;
+        let count_label = clip.find.run.count_label();
+        let tip = clip.find.tip;
+        let total = clip.find.run.matches.len();
+        let enabled = total > 0;
+
+        let prev = self.find_nav_btn(
+            "rfind:prev",
+            IconName::ChevronUp,
+            "上一条（Shift+Enter）",
+            -1,
+            enabled,
+            cx,
+        );
+        let next = self.find_nav_btn(
+            "rfind:next",
+            IconName::ChevronDown,
+            "下一条（Enter）",
+            1,
+            enabled,
+            cx,
+        );
+
+        let close_hover = self.hover_value("rfind:close");
+        let close = div()
+            .id("rfind:close")
+            .w(px(24.))
+            .h(px(24.))
+            .flex_shrink_0()
+            .rounded(px(crate::palette::RADIUS_CHIP))
+            .bg(if close_hover > 0.001 {
+                alpha_mul(p.hover, close_hover)
+            } else {
+                transparent()
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(icon_el(IconName::X, 14., p.text_secondary))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("rfind:close", if *h { 1. } else { 0. });
+                if let Some(find) = this.clip_reader.as_mut().map(|clip| &mut clip.find) {
+                    find.tip = if *h { Some("关闭（Esc）") } else { None };
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_reader_find(window, cx);
+            }));
+
+        let mut bar = h_flex()
+            .id("rfind:bar")
+            .absolute()
+            .top(px(FIND_BAR_TOP))
+            .right(px(FIND_BAR_RIGHT))
+            .w(px(FIND_BAR_W))
+            .h(px(FIND_BAR_H))
+            .px(px(10.))
+            .gap(px(5.))
+            .items_center()
+            .rounded(px(crate::palette::RADIUS_TROUGH))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.border)
+            .shadow(pill_shadow(p.is_dark))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                // 点查找条空白处聚焦回输入框，滚轮与点击都不穿透到正文。
+                cx.stop_propagation();
+                this.focus_reader_find_input(false, window, cx);
+            }))
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(icon_el(IconName::Search, 14., p.accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(Input::new(&input).appearance(false)),
+            );
+        match count_label {
+            Some(label) => {
+                bar = bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .min_w(px(48.))
+                        .text_size(px(11.5))
+                        .text_color(p.text_tertiary)
+                        .text_align(TextAlign::Right)
+                        .child(label),
+                );
+            }
+            None => {
+                bar = bar.child(div().flex_shrink_0().w(px(48.)));
+            }
+        }
+        bar = bar
+            .child(prev)
+            .child(next)
+            .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(p.divider))
+            .child(close);
+        if let Some(tip) = tip {
+            bar = bar.child(
+                div()
+                    .absolute()
+                    .top(px(40.))
+                    .right(px(6.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow(pill_shadow(p.is_dark))
+                    .text_size(px(11.))
+                    .line_height(relative(1.25))
+                    .text_color(p.text)
+                    .child(tip),
+            );
+        }
+        Some(bar.into_any_element())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_reader_find_tests.rs"]
+mod tests;
