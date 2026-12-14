@@ -279,7 +279,6 @@ pub(super) fn apply_command(
                     "open" | "1" | "true"
                 ) {
                     app.open_settings(crate::ui::settings_modal::SettingsTab::Connections, cx);
-                    app.conn_quiet_open = true;
                     acted = true;
                 }
             }

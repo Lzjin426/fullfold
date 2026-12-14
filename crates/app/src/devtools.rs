@@ -341,6 +341,7 @@ fn settings_tab(name: &str) -> Option<crate::ui::settings_modal::SettingsTab> {
         "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
         "advanced" | "adv" => Some(SettingsTab::Advanced),
         "storage" | "data" => Some(SettingsTab::Storage),
+        "about" | "update" | "updates" => Some(SettingsTab::About),
         _ => None,
     }
 }
@@ -354,6 +355,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Storage => "storage",
         SettingsTab::Connections => "connections",
         SettingsTab::Advanced => "advanced",
+        SettingsTab::About => "about",
     }
 }
 

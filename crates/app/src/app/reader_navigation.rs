@@ -581,15 +581,5 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn set_auto_check_updates(&mut self, on: bool, cx: &mut Context<Self>) {
-        // 开发版固定关闭自动更新：设置页已置灰，这里是防绕过兜底。
-        if on && crate::edition::current().is_dev() {
-            return;
-        }
-        self.settings.auto_check_updates = on;
-        self.save_preferences();
-        cx.notify();
-    }
-
 
 }

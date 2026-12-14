@@ -1,5 +1,6 @@
-//! 设置 → 高级：网络代理卡片。
+//! 设置 → 高级：网络代理分组。
 
+use super::rows::*;
 use super::*;
 
 use fullfold_core::net::ProxyMode;
@@ -42,8 +43,8 @@ impl AppView {
         cx.notify();
     }
 
-    /// 设置 → 高级：「网络代理」卡（跟随系统 / 手动地址 / 直连 + 连通测试）。
-    pub(super) fn render_proxy_card(
+    /// 设置 → 高级：「网络代理」分组（跟随系统 / 手动 / 直连 + 连通测试）。
+    pub(super) fn render_proxy_section(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -53,33 +54,17 @@ impl AppView {
         let config = self.settings.proxy_config();
         let resolved = fullfold_core::net::resolve(&config);
 
-        let mut card = v_flex()
-            .rounded(px(crate::palette::RADIUS_CARD))
-            .bg(p.subtle)
-            .border_1()
-            .border_color(p.divider)
-            .p(px(12.))
-            .gap(px(8.))
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text)
-                            .child("网络代理"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(p.text_tertiary)
-                            .child("视频下载、抓图与引擎下载都走这里；跟随系统会自动读取本机代理设置。"),
-                    ),
-            );
+        let desc = match mode {
+            ProxyMode::System => match resolved.ytdlp.as_deref() {
+                Some(url) => format!("已检测系统代理 {url}"),
+                None => "未检测到系统代理，将直连".to_string(),
+            },
+            ProxyMode::Manual => "手动填写代理地址".to_string(),
+            ProxyMode::Direct => "始终直连，不走任何代理".to_string(),
+        };
 
         // 无槽文字轻选：代理模式不再铺满一条厚重灰槽。
-        let mut modes = ghost_seg();
+        let mut modes = ghost_seg().flex_shrink_0();
         for (value, label) in [
             (ProxyMode::System, "跟随系统"),
             (ProxyMode::Manual, "手动"),
@@ -103,7 +88,10 @@ impl AppView {
                     })),
             );
         }
-        card = card.child(modes);
+
+        let has_result = self.video.proxy_result.is_some();
+        let mut rows: Vec<Div> = Vec::new();
+        rows.push(setting_row(&p, "代理模式", Some(desc), modes, false));
 
         if mode == ProxyMode::Manual {
             let input = self.ensure_proxy_input(window, cx);
@@ -111,172 +99,116 @@ impl AppView {
             let input_for_test = input.clone();
             let save_hover = self.hover_value("set:proxy:save");
             let test_hover = self.hover_value("set:proxy:test");
-            card = card.child(
-                h_flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h(px(28.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .bg(p.raised)
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .child(Input::new(&input).appearance(false)),
-                    )
-                    .child(
-                        div()
-                            .id("set:proxy:save")
-                            .flex_shrink_0()
-                            .h(px(26.))
-                            .px(px(10.))
-                            .rounded(px(crate::palette::RADIUS_CONTROL))
-                            .bg(if save_hover > 0.01 { p.active } else { p.raised })
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(p.text)
-                            .child("保存")
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("set:proxy:save", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let url = input_for_save.read(cx).value().trim().to_string();
-                                this.settings.proxy_mode = "manual".to_string();
-                                this.settings.proxy_url = url;
-                                this.video.proxy_result = None;
-                                this.save_preferences();
-                                this.show_notice("代理设置已保存".into());
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("set:proxy:test")
-                            .flex_shrink_0()
-                            .h(px(26.))
-                            .px(px(10.))
-                            .rounded(px(crate::palette::RADIUS_CONTROL))
-                            .bg(if test_hover > 0.01 { p.active } else { p.raised })
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(p.text)
-                            .child(if self.video.proxy_testing {
-                                "测试中…"
-                            } else {
-                                "测试连接"
-                            })
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("set:proxy:test", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                // 测试前先落盘：测试按钮本身就是「保存并验证」。
-                                let url = input_for_test.read(cx).value().trim().to_string();
-                                this.settings.proxy_mode = "manual".to_string();
-                                this.settings.proxy_url = url;
-                                this.save_preferences();
-                                this.test_proxy(cx);
-                            })),
-                    ),
-            );
-        } else {
-            // 跟随系统 / 直连：只给只读的「当前生效」提示。
-            let text = match mode {
-                ProxyMode::System => match resolved.ytdlp.as_deref() {
-                    Some(url) => format!("已检测到系统代理：{url}"),
-                    None => "未检测到系统代理，将直连（可切到「手动」填写地址）。".to_string(),
+            let save_btn = small_button(&p, "set:proxy:save", "保存", save_hover)
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("set:proxy:save", if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let url = input_for_save.read(cx).value().trim().to_string();
+                    this.settings.proxy_mode = "manual".to_string();
+                    this.settings.proxy_url = url;
+                    this.video.proxy_result = None;
+                    this.save_preferences();
+                    this.show_notice("代理设置已保存".into());
+                    cx.notify();
+                }));
+            let test_btn = small_button(
+                &p,
+                "set:proxy:test",
+                if self.video.proxy_testing {
+                    "测试中…"
+                } else {
+                    "测试连接"
                 },
-                ProxyMode::Direct => "始终直连，不走任何代理。".to_string(),
-                ProxyMode::Manual => String::new(),
-            };
-            if mode == ProxyMode::System {
-                card = card.child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .text_size(px(11.5))
-                                .text_color(p.text_secondary)
-                                .child(text),
-                        )
-                        .child(
-                            div()
-                                .id("set:proxy:probe")
-                                .flex_shrink_0()
-                                .h(px(26.))
-                                .px(px(10.))
-                                .rounded(px(crate::palette::RADIUS_CONTROL))
-                                .bg(alpha_mul(p.hover, self.hover_value("set:proxy:probe")))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(11.))
-                                .text_color(p.text_secondary)
-                                .child(if self.video.proxy_testing {
-                                    "测试中…"
-                                } else {
-                                    "测试连接"
-                                })
-                                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                    this.set_hover_target(
-                                        "set:proxy:probe",
-                                        if *h { 1. } else { 0. },
-                                    );
-                                    cx.notify();
-                                }))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.test_proxy(cx);
-                                })),
-                        ),
-                );
-            } else {
-                card = card.child(
+                test_hover,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:proxy:test", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // 测试前先落盘：测试按钮本身就是「保存并验证」。
+                let url = input_for_test.read(cx).value().trim().to_string();
+                this.settings.proxy_mode = "manual".to_string();
+                this.settings.proxy_url = url;
+                this.save_preferences();
+                this.test_proxy(cx);
+            }));
+            let manual_row = h_flex()
+                .items_center()
+                .gap(px(8.))
+                .py(px(11.))
+                .when(!has_result, |d| d.pb(px(2.)))
+                .when(has_result, |d| d.border_b_1().border_color(hairline(&p)))
+                .child(
                     div()
-                        .text_size(px(11.5))
-                        .text_color(p.text_secondary)
-                        .child(text),
-                );
-            }
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded(px(crate::palette::RADIUS_CONTROL))
+                        .bg(p.raised)
+                        .border_1()
+                        .border_color(p.border)
+                        .flex()
+                        .items_center()
+                        .child(Input::new(&input).appearance(false)),
+                )
+                .child(save_btn)
+                .child(test_btn);
+            rows.push(manual_row);
+        } else {
+            let probe_hover = self.hover_value("set:proxy:probe");
+            let test_btn = small_button(
+                &p,
+                "set:proxy:probe",
+                if self.video.proxy_testing {
+                    "测试中…"
+                } else {
+                    "测试连接"
+                },
+                probe_hover,
+            )
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("set:proxy:probe", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.test_proxy(cx);
+            }));
+            rows.push(setting_row(
+                &p,
+                "连通性测试",
+                None,
+                test_btn,
+                !has_result,
+            ));
         }
 
         if let Some(result) = self.video.proxy_result.clone() {
-            let green = hsla(142. / 360., 0.65, 0.38, 1.);
-            match result {
-                Ok(text) => {
-                    card = card.child(
-                        div().text_size(px(11.)).text_color(green).child(text),
-                    );
-                }
-                Err(reason) => {
-                    card = card.child(
+            let (text, color) = match result {
+                Ok(text) => (text, ok_text(&p)),
+                Err(reason) => (
+                    format!(
+                        "连接失败：{reason}。检查代理地址与网络后重试；也可以先切到「直连」。"
+                    ),
+                    p.danger,
+                ),
+            };
+            rows.push(
+                div()
+                    .pt(px(8.))
+                    .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(p.danger)
-                            .child(format!(
-                                "连接失败：{reason}。检查代理地址与网络后重试；也可以先切到「直连」。"
-                            )),
-                    );
-                }
-            }
+                            .line_height(relative(1.45))
+                            .text_color(color)
+                            .child(text),
+                    ),
+            );
         }
 
-        card
+        section("网络代理", &p, rows)
     }
 }

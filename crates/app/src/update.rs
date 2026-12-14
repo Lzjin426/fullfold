@@ -146,7 +146,7 @@ pub enum PillAction {
     CancelDownload,
     /// 用户确认后立即重启并完成更新。
     RestartNow,
-    /// 打开设置页「软件更新」卡片。
+    /// 打开「设置 → 关于与更新」。
     OpenSettings,
     /// 打开安装包所在文件夹（安装失败 / 需手动安装时的兜底）。
     Reveal(PathBuf),
