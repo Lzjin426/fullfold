@@ -12,7 +12,9 @@
 //!
 //! 读取超时固定 30s：弱网下连接能建立但数据不来时，绝不会假死到用户以为软件卡住。
 
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;

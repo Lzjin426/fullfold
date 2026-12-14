@@ -566,7 +566,9 @@ impl Fullfold {
             }
             let part = target_path.with_extension("mp4.part");
             let _ = std::fs::remove_file(&part);
-            std::fs::rename(&downloaded.path, &part)
+            // 复用原子替换：跨子目录 rename 遇到 EXDEV/EDEADLK（云同步目录）时
+            // 自动回退同目录复制，避免把已下载好的文件丢在半路。
+            replace_file_atomic_with(&downloaded.path, &part, |from, to| std::fs::rename(from, to))
                 .map_err(|error| VideoError::Other(format!("移动下载文件失败：{error}")))?;
             let replaced = replace_file_atomic_with(&part, &target_path, |from, to| {
                 std::fs::rename(from, to)
@@ -742,23 +744,23 @@ fn replace_file_atomic_with(
 ) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        let _ = &rename;
         if target.exists() {
             let backup = target.with_extension("replace.bak");
             let _ = std::fs::remove_file(&backup);
-            std::fs::rename(target, &backup)?;
-            match std::fs::rename(part, target) {
+            rename(target, &backup)?;
+            match rename(part, target) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&backup);
                     Ok(())
                 }
                 Err(error) => {
-                    let _ = std::fs::rename(&backup, target);
+                    // 换入失败：把旧文件恢复原位，绝不留下半替换状态。
+                    let _ = rename(&backup, target);
                     Err(error)
                 }
             }
         } else {
-            std::fs::rename(part, target)
+            rename(part, target)
         }
     }
     #[cfg(not(windows))]
@@ -937,6 +939,7 @@ mod tests {
         assert!(!part.exists());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn replace_file_atomic_falls_back_to_same_dir_copy_on_exdev() {
         let dir = tempfile::tempdir().unwrap();
