@@ -419,10 +419,13 @@ impl Backend for Fullfold {
             let overflow = doc.pending.len() - QUIET_PENDING_MAX;
             doc.pending.drain(..overflow);
         }
-        doc.synced_note_ids
-            .retain(|id| item.highlights.iter().any(|hl| &hl.id == id));
-        doc.comment_ids
-            .retain(|id, _| item.highlights.iter().any(|hl| &hl.id == id));
+        // 绝不盲目按当前 item.highlights 剪掉 comment_ids：连删批注或待删队列尚未推送成功时，
+        // 线程映射必须保留，直到对应 Delete 执行成功并经 forget_links 显式移除。
+        doc.synced_note_ids.retain(|id| {
+            item.highlights.iter().any(|hl| &hl.id == id)
+                || doc.pending.iter().any(|op| &op.highlight_id == id)
+                || doc.comment_ids.contains_key(id)
+        });
         if let Some(rev) = report.new_rev.filter(|rev| !rev.is_empty()) {
             // 推送批注也会推进 Quiet 的 rev。若正文基线之外还有未应用的远端改动，
             // 新 rev 同样带着那些改动：继续记为待应用，绝不能直接挪动 last_rev。
@@ -477,6 +480,11 @@ impl Backend for Fullfold {
         fs::create_dir_all(&files)?;
         let markdown_path = files.join("content.md");
         let old = fs::read_to_string(&markdown_path).unwrap_or_default();
+        if !old.trim().is_empty() && markdown.trim().is_empty() {
+            return Err(CoreError::Unsupported(
+                "远端正文为空，已拒绝覆盖本地正文".to_string(),
+            ));
+        }
 
         // 写回前先备份当前本地正文：误操作随时可从「版本历史」回退。
         let versions = located.dir.join("versions");
@@ -498,21 +506,9 @@ impl Backend for Fullfold {
         prune_quiet_versions(&versions);
 
         atomic_write(&markdown_path, markdown.as_bytes())?;
-        // 尽力按原文 quote 把既有高亮重锚到新正文；找不到的保持原偏移，
-        // 阅读器渲染会再按 quote 兜底一次，不会画错到无关段落。
-        for hl in &mut item.highlights {
-            let quote = hl.quote.trim();
-            if quote.is_empty() {
-                continue;
-            }
-            if let Some(pos) = markdown.find(quote) {
-                hl.start = pos;
-                hl.end = pos + quote.len();
-            } else if let Some(pos) = markdown.find(&hl.quote) {
-                hl.start = pos;
-                hl.end = pos + hl.quote.len();
-            }
-        }
+        // 结合旧正文上下文与原偏移就近重锚既有高亮（避开同引文前序已占用区间）；
+        // 找不到的保持原偏移，阅读器渲染会再按 quote 兜底一次，不会画错到无关段落。
+        reanchor_highlights(&old, markdown, &mut item.highlights);
         if let Some(doc) = item.quiet_doc.as_mut() {
             doc.last_rev = rev.to_string();
             doc.last_synced_at = synced_at;
@@ -3100,6 +3096,74 @@ fn set_mtime(path: &Path, mtime_ms: i64) {
         .set_accessed(modified)
         .set_modified(modified);
     let _ = file.set_times(times);
+}
+
+/// 重复引文重锚：按原偏移升序，优先比对旧正文前后文语境，其次按距离原 `start` 最近且
+/// 不与前序已占用区间重叠选取新偏移。
+fn reanchor_highlights(old: &str, markdown: &str, highlights: &mut [crate::api::Highlight]) {
+    let mut order: Vec<usize> = (0..highlights.len()).collect();
+    order.sort_by_key(|&ix| (highlights[ix].start, highlights[ix].end, ix));
+    let mut claimed: Vec<(usize, usize)> = Vec::new();
+    for ix in order {
+        let hl = &mut highlights[ix];
+        let trimmed = hl.quote.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut matches: Vec<(usize, usize)> = markdown
+            .match_indices(trimmed)
+            .map(|(pos, _)| (pos, pos + trimmed.len()))
+            .collect();
+        if matches.is_empty() && trimmed != hl.quote {
+            matches = markdown
+                .match_indices(&hl.quote)
+                .map(|(pos, _)| (pos, pos + hl.quote.len()))
+                .collect();
+        }
+        if matches.is_empty() {
+            continue;
+        }
+        let unclaimed: Vec<(usize, usize)> = matches
+            .iter()
+            .copied()
+            .filter(|&(s, e)| !claimed.iter().any(|&(cs, ce)| s < ce && cs < e))
+            .collect();
+        let pool = if unclaimed.is_empty() {
+            &matches
+        } else {
+            &unclaimed
+        };
+        let old_ctx = (hl.start <= hl.end
+            && hl.end <= old.len()
+            && old.is_char_boundary(hl.start)
+            && old.is_char_boundary(hl.end))
+        .then(|| (&old[..hl.start], &old[hl.end..]));
+        if let Some(&(best_start, best_end)) = pool.iter().min_by_key(|&&(pos, end)| {
+            let ctx_score = old_ctx
+                .map(|(old_pre, old_post)| {
+                    let pre = old_pre
+                        .chars()
+                        .rev()
+                        .zip(markdown[..pos].chars().rev())
+                        .take(24)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    let post = old_post
+                        .chars()
+                        .zip(markdown[end..].chars())
+                        .take(24)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    pre + post
+                })
+                .unwrap_or(0);
+            (std::cmp::Reverse(ctx_score), pos.abs_diff(hl.start), pos)
+        }) {
+            hl.start = best_start;
+            hl.end = best_end;
+            claimed.push((best_start, best_end));
+        }
+    }
 }
 
 /// 每个条目最多保留的待推批注数；只有 Quiet 长期不可用才可能触顶。

@@ -432,7 +432,7 @@ pub(crate) fn quiet_refresh_button(
             if !this.quiet.pending {
                 if let crate::NavSel::QuietRepo(id) = this.navigation.nav.clone() {
                     this.request_quiet_repo_scan(&id);
-                    this.show_notice("正在刷新 外部仓库…".into());
+                    this.show_notice("正在刷新外部仓库…".into());
                 }
             }
             cx.notify();

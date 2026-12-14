@@ -1,4 +1,13 @@
 /* Fullfold — Original Compact Architectural Landing Page */
+@font-face {
+  font-family: "Fullfold Accent";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("assets/instrument-serif-italic-anything.woff2") format("woff2");
+  unicode-range: U+61, U+67-69, U+6e, U+74, U+79;
+}
+
 :root {
   color-scheme: light;
   --bg: #f5f7fa;
@@ -282,19 +291,21 @@ main,
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 38% 46% at 14% 62%, rgba(255, 174, 96, 0.50) 0%, transparent 70%),
-    radial-gradient(ellipse 42% 52% at 78% 38%, rgba(84, 146, 255, 0.46) 0%, transparent 72%),
-    radial-gradient(ellipse 32% 38% at 46% 84%, rgba(96, 214, 176, 0.30) 0%, transparent 70%),
-    radial-gradient(ellipse 30% 32% at 92% 78%, rgba(255, 130, 178, 0.28) 0%, transparent 72%);
-  filter: blur(54px) saturate(128%);
+    radial-gradient(ellipse 40% 54% at 15% 56%, rgba(96, 165, 250, 0.28) 0%, transparent 72%),
+    radial-gradient(ellipse 34% 40% at 22% 24%, rgba(147, 197, 253, 0.20) 0%, transparent 70%),
+    radial-gradient(ellipse 36% 44% at 82% 40%, rgba(196, 181, 253, 0.16) 0%, transparent 72%),
+    radial-gradient(ellipse 34% 38% at 88% 78%, rgba(253, 186, 116, 0.16) 0%, transparent 72%),
+    radial-gradient(ellipse 32% 36% at 52% 88%, rgba(153, 246, 228, 0.14) 0%, transparent 70%);
+  filter: blur(58px) saturate(108%);
 }
 
 :root[data-theme="dark"] .hero::before {
   background:
-    radial-gradient(ellipse 38% 46% at 14% 62%, rgba(255, 148, 72, 0.30) 0%, transparent 70%),
-    radial-gradient(ellipse 42% 52% at 78% 38%, rgba(58, 116, 255, 0.34) 0%, transparent 72%),
-    radial-gradient(ellipse 32% 38% at 46% 84%, rgba(48, 186, 150, 0.20) 0%, transparent 70%),
-    radial-gradient(ellipse 30% 32% at 92% 78%, rgba(214, 78, 150, 0.22) 0%, transparent 72%);
+    radial-gradient(ellipse 40% 54% at 15% 56%, rgba(59, 130, 246, 0.26) 0%, transparent 72%),
+    radial-gradient(ellipse 34% 40% at 22% 24%, rgba(96, 165, 250, 0.18) 0%, transparent 70%),
+    radial-gradient(ellipse 36% 44% at 82% 40%, rgba(139, 92, 246, 0.16) 0%, transparent 72%),
+    radial-gradient(ellipse 34% 38% at 88% 78%, rgba(245, 158, 11, 0.14) 0%, transparent 72%),
+    radial-gradient(ellipse 32% 36% at 52% 88%, rgba(45, 212, 191, 0.12) 0%, transparent 70%);
 }
 
 .hero-head {
@@ -310,6 +321,22 @@ main,
   line-height: 1.16;
   letter-spacing: -0.032em;
   color: var(--text);
+}
+
+.hero-accent {
+  font-family: "Fullfold Accent", "Instrument Serif", Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  font-size: 1.32em;
+  letter-spacing: -0.01em;
+  color: #1d4ed8;
+  display: inline-block;
+  margin: 0 0.04em;
+  line-height: 0.96;
+}
+
+:root[data-theme="dark"] .hero-accent {
+  color: #93c5fd;
 }
 
 .hero-sub {

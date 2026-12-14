@@ -68,11 +68,36 @@ export interface ArticlePayloadImage {
   data_base64?: string;
 }
 
+/**
+ * 正文原位视频条目（契约 #78 `ArticleCapturePayload.videos[]`）。
+ * `id` 与正文里的 `<video data-ff-id="v1">` 一一对应；视频字节仍由桌面端按需下载。
+ */
+export interface AttachedVideoItem {
+  /** "v1", "v2", ...（条目内唯一）。 */
+  id: string;
+  /** 视频所在精确原页（X 长串可精确到对应子推文的 status URL）。 */
+  page_url: string;
+  /** 有效 http(s) 直链；页面临时地址（blob: 等）一律缺省。 */
+  media_url?: string;
+  /** 有效 http(s) 封面地址。 */
+  poster?: string;
+  /** 仅当无 http(s) 封面且 canvas 截首帧成功时提供（data:image/jpeg;base64,...，≤ 512 KiB）。 */
+  poster_data_base64?: string;
+  platform?: VideoPlatform;
+  duration_ms?: number;
+  width?: number;
+  height?: number;
+  expected_bytes?: number;
+  is_gif?: boolean;
+}
+
 export interface ArticleCapturePayload {
   kind: 'article';
   source: CaptureSource;
   article: CaptureArticle;
-  /** 附带视频的元信息；视频文件由桌面端按需下载。 */
+  /** 正文原位视频清单；与 Markdown 里的 `<video data-ff-id>` 严格对应。 */
+  videos?: AttachedVideoItem[];
+  /** 兼容旧桥的单视频字段：`videos[0]` 剥离 `poster_data_base64` 后写入。 */
   video?: {
     page_url: string;
     media_url?: string;
@@ -150,10 +175,24 @@ export interface VideoSubmitResult {
   needSession: string | null;
 }
 
+/** 结构化 Cookie（契约 #78）：桌面端按 domain/path/host_only 精确回放登录态。 */
+export interface StructuredCookie {
+  domain: string;
+  host_only: boolean;
+  path: string;
+  secure: boolean;
+  expiration_date?: number;
+  name: string;
+  value: string;
+}
+
 /** 一次性登录态转交载荷（`POST /v1/video/session-cookies`）。 */
 export interface VideoSessionPayload {
   platform: VideoPlatform;
-  cookie_header: string;
+  /** 兼容旧桥：`name=value; name=value`，白名单优先，≤ MAX_COOKIE_HEADER_BYTES。 */
+  cookie_header?: string;
+  /** 结构化 Cookie 清单（≤ 128 条、序列化 ≤ 56 KiB），新桥优先用它。 */
+  cookies?: StructuredCookie[];
   expires_at: string;
 }
 

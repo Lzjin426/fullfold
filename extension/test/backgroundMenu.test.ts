@@ -10,6 +10,15 @@ import { MENU_SAVE_ARTICLE } from '../src/lib/menus';
 
 const X_URL = 'https://x.com/alice/status/1876345801234567890';
 
+const videoItem = {
+  id: 'v1',
+  pageUrl: X_URL,
+  mediaUrl: 'https://video.twimg.com/ext_tw_video/1876345801234567890/pu/vid/1280x720/example.mp4',
+  poster: 'https://pbs.twimg.com/cover.jpg',
+  platform: 'x',
+  durationMs: 33000,
+};
+
 const articleOutput = {
   url: X_URL,
   title: '带视频的帖子',
@@ -22,12 +31,13 @@ const articleOutput = {
       author: 'alice',
       published_at: null,
       excerpt: '带视频的正文',
-      markdown: '# 带视频的帖子\n\n正文。',
+      markdown: '# 带视频的帖子\n\n正文。\n\n<video data-ff-id="v1" poster="https://pbs.twimg.com/cover.jpg"></video>',
       html: '<h1>带视频的帖子</h1><p>正文。</p>',
       snapshotHtml: '<!doctype html><html><body><p>正文。</p></body></html>',
       text: '带视频的帖子 正文。',
       cover: null,
       inlineImages: [],
+      videos: [videoItem],
     },
   },
 };
@@ -210,6 +220,9 @@ describe('后台右键菜单：文章剪藏走统一任务', () => {
     const body = await triggerMenu(control);
 
     expect(body.kind).toBe('article');
+    const videos = body.videos as Array<Record<string, unknown>>;
+    expect(videos).toHaveLength(1);
+    expect(videos[0]!.id).toBe('v1');
     const video = body.video as Record<string, unknown>;
     expect(video).toBeDefined();
     expect(video.page_url).toBe(X_URL);

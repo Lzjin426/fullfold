@@ -180,6 +180,91 @@ export function videoPosterFigure(
   )}" data-fullfold-video="1">${image}${note}</figure>`;
 }
 
+/** 只保留最外层元素：videoPlayer 包 videoComponent 包 video 时只替换一次。 */
+function topmostElements(elements: Element[]): Element[] {
+  return elements.filter((el) => !elements.some((other) => other !== el && other.contains(el)));
+}
+
+/**
+ * 播放器壳层常靠 `padding-bottom` / `aspect-ratio` 撑高；播放器换成封面卡（或被移除）后
+ * 这些内联样式会留下一条空白，必须按「只含播放器/封面卡的空壳」逐层清掉。
+ */
+function clearPlayerShellSpacing(start: Element | null, root: ParentNode): void {
+  let node: Element | null = start;
+  for (let depth = 0; depth < 5 && node; depth += 1) {
+    if (node === root || node === root.parentNode) break;
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'body' || tag === 'html' || tag === 'main' || tag === 'article') break;
+    const style = node.getAttribute('style') ?? '';
+    if (!/padding-(?:bottom|top)|aspect-ratio/i.test(style)) break;
+    const probe = node.cloneNode(true) as Element;
+    for (const el of Array.from(
+      probe.querySelectorAll('figure[data-fullfold-video], video, [data-testid="videoPlayer"], [data-testid="videoComponent"]'),
+    )) {
+      el.remove();
+    }
+    if ((probe.textContent ?? '').trim() !== '' || probe.querySelector('img, a')) break;
+    const next = style
+      .replace(/(?:^|;)\s*(?:padding-bottom|padding-top|aspect-ratio)\s*:[^;]*/gi, '')
+      .replace(/;;+/g, ';')
+      .trim();
+    if (next) node.setAttribute('style', next);
+    else node.removeAttribute('style');
+    node = node.parentElement;
+  }
+}
+
+/** 媒体播放器默认选择器（X 的 videoPlayer / videoComponent 与通用 video）。 */
+const SNAPSHOT_PLAYER_SELECTORS = [
+  'video',
+  '[data-testid="videoPlayer"]',
+  '[data-testid="videoComponent"]',
+];
+
+/**
+ * 把快照里的播放器容器统一换成高清封面卡：
+ * - 封面优先容器内的视频缩略图 / `<video poster>`，拿不到时保留提示卡（不删成空白）；
+ * - 替换后清掉播放器壳层残留的撑高留白；
+ * - 返回替换数量，便于单测断言。
+ */
+export function replaceSnapshotVideoPlayers(
+  root: ParentNode,
+  base: string,
+  upgrade: (url: string) => string,
+  options: { caption: string; href?: string | null; extraSelectors?: string[]; limit?: number },
+): number {
+  const selectors = [...SNAPSHOT_PLAYER_SELECTORS, ...(options.extraSelectors ?? [])];
+  const candidates: Element[] = [];
+  for (const selector of selectors) {
+    try {
+      candidates.push(...Array.from(root.querySelectorAll(selector)));
+    } catch {
+      // 单个选择器写错不影响其它选择器。
+    }
+  }
+  let replaced = 0;
+  for (const player of topmostElements(candidates)) {
+    // 单视频平台（微博）只保留一张封面卡，其余播放器壳直接移除，绝不重复占位。
+    if (options.limit !== undefined && replaced >= options.limit) {
+      const parent = player.parentElement;
+      player.remove();
+      clearPlayerShellSpacing(parent, root);
+      continue;
+    }
+    const poster = posterFromMedia(player, base, upgrade);
+    const doc = player.ownerDocument;
+    const holder = doc.createElement('div');
+    holder.innerHTML = videoPosterFigure(poster, { caption: options.caption, href: options.href });
+    const figure = holder.firstElementChild;
+    if (!figure) continue;
+    const parent = player.parentElement;
+    player.replaceWith(figure);
+    clearPlayerShellSpacing(figure.parentElement ?? parent, root);
+    replaced += 1;
+  }
+  return replaced;
+}
+
 /**
  * 主栏外壳：标题 / 作者 / 时间 / 原链接 + 正文插槽 + 版权脚注。
  * 外壳只负责结构，排版交给原页 CSS 与兜底样式。

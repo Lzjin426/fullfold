@@ -31,7 +31,7 @@ import {
   MENU_SAVE_VIDEO,
   installMenus,
 } from './lib/menus';
-import { buildCookieHeader, isHttpUrl, platformFromUrl } from './lib/video';
+import { buildPrioritizedCookieHeader, buildStructuredCookies, collectPlatformCookies, isHttpUrl, platformFromUrl } from './lib/video';
 import { isPermanentFailure, isRetryLater } from './lib/offlinePolicy';
 
 const OFFLINE_ALARM = 'fullfold-flush-offline';
@@ -523,10 +523,7 @@ async function flushVideoItem(
   return { ok: true as const };
 }
 
-/**
- * 读取当前站点的 Cookie 并一次性交给桌面端。
- * `chrome.cookies.getAll({url})` 天然限定在该页面所属站点；Cookie 内容不进日志、不落盘。
- */
+/** 一次性登录态转交：结构化 Cookie + 白名单优先的兼容 header，内容不进日志、不落盘。 */
 async function transferVideoSession(
   port: number,
   token: string,
@@ -534,14 +531,14 @@ async function transferVideoSession(
   platform: VideoPlatform,
 ): Promise<boolean> {
   if (!isHttpUrl(pageUrl)) return false;
-  const cookieApi = chrome.cookies;
-  if (!cookieApi?.getAll) return false;
-  const cookies = await cookieApi.getAll({ url: pageUrl }).catch(() => []);
-  const header = buildCookieHeader(cookies);
-  if (!header) return false;
+  const cookies = await collectPlatformCookies(platform, pageUrl);
+  const header = buildPrioritizedCookieHeader(cookies, platform);
+  const structured = buildStructuredCookies(cookies, platform);
+  if (!header && structured.length === 0) return false;
   const result = await sendVideoSession(port, token, {
     platform,
-    cookie_header: header,
+    ...(header ? { cookie_header: header } : {}),
+    ...(structured.length > 0 ? { cookies: structured } : {}),
     expires_at: new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString(),
   });
   return result.ok;

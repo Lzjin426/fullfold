@@ -8,6 +8,8 @@
  */
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
+import type { ExtractedVideo } from '../inlineVideo';
+import { isHttpMediaUrl, videoTag } from '../inlineVideo';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildWeiboSnapshotDocument } from './weiboSnapshot';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
@@ -114,17 +116,6 @@ function absoluteUrl(raw: string, base: string): string {
   } catch {
     return value;
   }
-}
-
-function dedupe(values: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const value of values) {
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    out.push(value);
-  }
-  return out;
 }
 
 const WEIBO_TEXT_SELECTORS = [
@@ -267,8 +258,81 @@ export interface WeiboPost {
   author: string | null;
   publishedAt: string | null;
   images: string[];
+  /** 主帖范围内的原位视频（评论区与推荐流永不读取）。 */
+  videos: WeiboVideo[];
+  /** 图片 / 视频在正文里的 DOM 出现顺序，用于原位混排。 */
+  mediaOrder: WeiboMediaOrder[];
   /** 主帖容器（活 DOM 节点，快照克隆用）。 */
   scope: Element | null;
+}
+
+export interface WeiboVideo {
+  mediaUrl: string | null;
+  poster: string | null;
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
+}
+
+export interface WeiboMediaOrder {
+  kind: 'image' | 'video';
+  index: number;
+  order: number;
+}
+
+/** 媒体元素在容器里的 DOM 顺序（img / video 同表）。 */
+function mediaOrderMap(root: Element): Map<Element, number> {
+  const map = new Map<Element, number>();
+  let index = 0;
+  for (const el of Array.from(root.querySelectorAll('img, video'))) {
+    map.set(el, index);
+    index += 1;
+  }
+  return map;
+}
+
+function topmost(elements: Element[]): Element[] {
+  return elements.filter((el) => !elements.some((other) => other !== el && other.contains(el)));
+}
+
+function containerOrder(container: Element, orderMap: Map<Element, number>): number {
+  const self = orderMap.get(container);
+  if (self !== undefined) return self;
+  for (const media of Array.from(container.querySelectorAll('img, video'))) {
+    const order = orderMap.get(media);
+    if (order !== undefined) return order;
+  }
+  return Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * 一条微博最多只有一个视频：把「播放器容器 + 裸 <video>」等散落节点合并成一条。
+ * 封面优先级：任意 `<video poster>` → 容器内大图（orj 原图）。
+ */
+function weiboVideoFromContainers(containers: readonly Element[], base: string): WeiboVideo {
+  const videoEl = containers
+    .map((container) =>
+      container.matches('video') ? container : container.querySelector('video'),
+    )
+    .find((video): video is HTMLVideoElement => Boolean(video));
+  const ownPoster = videoEl?.getAttribute('poster') ?? '';
+  const posterImage = containers
+    .flatMap((container) => Array.from(container.querySelectorAll('img')))
+    .map((img) => weiboImageUrl(img, base))
+    .find((url): url is string => Boolean(url));
+  const rawMedia = videoEl?.currentSrc || videoEl?.getAttribute('src') || '';
+  const duration = Number(videoEl?.duration);
+  const width = Math.round(Number(videoEl?.videoWidth ?? 0));
+  const height = Math.round(Number(videoEl?.videoHeight ?? 0));
+  return {
+    mediaUrl: isHttpMediaUrl(rawMedia) ? rawMedia.trim() : null,
+    poster: isHttpMediaUrl(ownPoster)
+      ? upgradeWeiboImageUrl(ownPoster.trim())
+      : posterImage ?? null,
+    durationMs: Number.isFinite(duration) && duration > 0 ? Math.round(duration * 1000) : null,
+    width: width > 0 ? width : null,
+    height: height > 0 ? height : null,
+  };
 }
 
 export function parseWeiboPost(doc: Document, pageUrl: string): WeiboPost | null {
@@ -276,24 +340,43 @@ export function parseWeiboPost(doc: Document, pageUrl: string): WeiboPost | null
   const scope = pickScope(doc);
   const textNode = scope ? pickTextNode(scope) : null;
   const text = textWithBreaks(textNode);
-  const isVideo = Boolean(
-    scope &&
-      Array.from(scope.querySelectorAll(WEIBO_VIDEO_SELECTORS.join(','))).some(
-        (node) => !node.closest(WEIBO_NOISE_SELECTORS.join(',')),
-      ),
-  );
+  const noiseSelector = WEIBO_NOISE_SELECTORS.join(',');
+  const videoSelector = WEIBO_VIDEO_SELECTORS.join(',');
+  const orderMap = scope ? mediaOrderMap(scope) : new Map<Element, number>();
+  const videoContainers = scope
+    ? topmost(
+        Array.from(scope.querySelectorAll(videoSelector)).filter(
+          (node) => !node.closest(noiseSelector),
+        ),
+      )
+    : [];
+  const videos =
+    videoContainers.length > 0
+      ? [weiboVideoFromContainers(videoContainers, doc.baseURI || pageUrl)]
+      : [];
+  const isVideo = videos.length > 0;
+  const mediaOrder: WeiboMediaOrder[] = [];
+  if (videos.length > 0) {
+    const order = Math.min(...videoContainers.map((container) => containerOrder(container, orderMap)));
+    mediaOrder.push({ kind: 'video', index: 0, order });
+  }
   const images: string[] = [];
+  const seenImages = new Set<string>();
   if (scope) {
     const base = doc.baseURI || pageUrl;
     for (const img of Array.from(scope.querySelectorAll('img'))) {
-      if (img.closest(WEIBO_NOISE_SELECTORS.join(','))) continue;
-      if (img.closest(WEIBO_VIDEO_SELECTORS.join(','))) continue;
+      if (img.closest(noiseSelector)) continue;
+      if (img.closest(videoSelector)) continue;
       if (img.closest('[class*="avatar"], .m-auto, .woo-avatar')) continue;
       const url = weiboImageUrl(img, base);
-      if (url) images.push(url);
+      if (!url || seenImages.has(url)) continue;
+      seenImages.add(url);
+      const at = images.length;
+      images.push(url);
+      mediaOrder.push({ kind: 'image', index: at, order: orderMap.get(img) ?? Number.MAX_SAFE_INTEGER });
     }
   }
-  if (!text && images.length === 0) return null;
+  if (!text && images.length === 0 && videos.length === 0) return null;
   const authorRaw =
     (scope ? textOf(scope.querySelector(WEIBO_AUTHOR_SELECTORS.join(', '))) : '') || '';
   const author = authorRaw.replace(/的微博$/, '').trim() || null;
@@ -304,7 +387,9 @@ export function parseWeiboPost(doc: Document, pageUrl: string): WeiboPost | null
     text,
     author,
     publishedAt: weiboDate(timeRaw),
-    images: dedupe(images),
+    images,
+    videos,
+    mediaOrder,
     scope,
   };
 }
@@ -327,8 +412,32 @@ export function cleanWeiboUrl(raw: string): string {
 function renderWeiboPost(post: WeiboPost, pageUrl: string): ExtractedArticle {
   const parts: string[] = [];
   if (post.text) parts.push(post.text, '');
-  for (const url of post.images) parts.push(`![](${url})`, '');
+  // 图文视频按 DOM 原位混排：视频输出 `<video data-ff-id>`，图片保持 Markdown 图。
+  const media = [...post.mediaOrder].sort(
+    (a, b) => a.order - b.order || (a.kind === b.kind ? a.index - b.index : a.kind === 'video' ? -1 : 1),
+  );
+  for (const entry of media) {
+    if (entry.kind === 'video') {
+      const video = post.videos[entry.index];
+      if (video) parts.push(videoTag({ id: `v${entry.index + 1}`, poster: video.poster }), '');
+    } else {
+      const url = post.images[entry.index];
+      if (url) parts.push(`![](${url})`, '');
+    }
+  }
   const markdown = parts.join('\n').trim();
+  const videos: ExtractedVideo[] | undefined = post.videos.length
+    ? post.videos.map((video, index) => ({
+        id: `v${index + 1}`,
+        pageUrl: cleanWeiboUrl(pageUrl),
+        ...(video.mediaUrl ? { mediaUrl: video.mediaUrl } : {}),
+        ...(video.poster ? { poster: video.poster } : {}),
+        platform: 'weibo',
+        ...(video.durationMs ? { durationMs: video.durationMs } : {}),
+        ...(video.width ? { width: video.width } : {}),
+        ...(video.height ? { height: video.height } : {}),
+      }))
+    : undefined;
   const title = post.text.replace(/\s+/g, ' ').trim().slice(0, 40) || '微博';
   return {
     title,
@@ -336,11 +445,12 @@ function renderWeiboPost(post: WeiboPost, pageUrl: string): ExtractedArticle {
     published_at: post.publishedAt,
     excerpt: post.text.replace(/\s+/g, ' ').slice(0, 120) || null,
     site: 'weibo.com',
-    cover: post.images[0] ?? null,
+    cover: post.images[0] ?? post.videos[0]?.poster ?? null,
     markdown,
     html: '',
     text: markdown,
     inlineImages: post.images,
+    ...(videos ? { videos } : {}),
     wordCount: markdown.length,
     sourceUrl: cleanWeiboUrl(pageUrl),
   };
@@ -353,7 +463,7 @@ export const weiboSiteAdapter: SiteAdapter = {
   probe: (doc, url): SiteProbeResult | null => {
     if (!weiboDetailUrl(url)) return null;
     const post = parseWeiboPost(doc, url);
-    if (!post || (!post.text && post.images.length === 0)) {
+    if (!post || (!post.text && post.images.length === 0 && post.videos.length === 0)) {
       return {
         siteId: 'weibo',
         siteLabel: '微博',

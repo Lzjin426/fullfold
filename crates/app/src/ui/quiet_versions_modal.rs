@@ -29,6 +29,8 @@ pub(crate) struct QuietVersionsDialog {
     pub confirm_restore: bool,
     /// 恢复请求进行中。
     pub restoring: bool,
+    /// 本弹窗发起的手动同步代次；用于屏蔽并发自动扫描回包。
+    pub sync_gen: Option<u64>,
 }
 
 impl QuietVersionsDialog {
@@ -39,6 +41,24 @@ impl QuietVersionsDialog {
         if let Some(err) = error {
             self.error = Some(err.to_string());
         }
+    }
+
+    /// 判断某条同步消息是否归属本弹窗发起的手动同步。
+    pub(crate) fn matches_sync(&self, sync_gen: u64, manual: bool) -> bool {
+        match self.sync_gen {
+            Some(want) => manual && sync_gen == want,
+            None => manual,
+        }
+    }
+
+    /// 只响应对应手动同步代次的回包；并发自动扫描绝不提前关掉 loading。
+    pub(crate) fn settle_sync_for(&mut self, sync_gen: u64, manual: bool, error: Option<&str>) -> bool {
+        if !self.matches_sync(sync_gen, manual) {
+            return false;
+        }
+        self.sync_gen = None;
+        self.settle_sync(error);
+        true
     }
 }
 
@@ -112,6 +132,7 @@ impl AppView {
             selected: None,
             confirm_restore: false,
             restoring: false,
+            sync_gen: None,
         });
         self.bg.send(Job::QuietVersions(id));
         cx.notify();
@@ -138,6 +159,7 @@ impl AppView {
     pub fn quiet_versions_back(&mut self) {
         if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
             dlg.selected = None;
+            dlg.confirm_restore = false;
         }
     }
 
@@ -155,6 +177,7 @@ impl AppView {
         dlg.loading = false;
         dlg.restoring = false;
         dlg.confirm_restore = false;
+        dlg.sync_gen = None;
         match result {
             Ok(versions) => {
                 dlg.error = None;
@@ -291,15 +314,17 @@ impl AppView {
                             .on_click(cx.listener({
                                 let id = dlg_id.clone();
                                 move |this, _: &ClickEvent, _, cx| {
+                                    let sync_gen = this.quiet_integration.begin_sync(true);
                                     if let Some(dlg) = &mut this.quiet_integration.quiet_versions {
                                         if dlg.id == id {
                                             dlg.loading = true;
+                                            dlg.sync_gen = Some(sync_gen);
                                         }
                                     }
-                                    this.quiet_integration.quiet_manual_sync = true;
                                     this.bg.send(Job::QuietSyncDoc {
                                         id: id.clone(),
                                         manual: true,
+                                        sync_gen,
                                     });
                                     this.show_notice("正在与 Quiet 同步…".to_string());
                                     cx.notify();
@@ -594,22 +619,12 @@ impl AppView {
         } else if versions.is_empty() {
             body = body.child(
                 v_flex()
-                    .w_full()
-                    .h(px(160.))
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
+                    .w_full().h(px(160.)).items_center().justify_center().gap(px(6.))
                     .child(icon_el(IconName::FileClock, 16., p.text_tertiary))
+                    .child(div().text_size(px(12.)).text_color(p.text_tertiary).child("还没有版本快照"))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(p.text_tertiary)
-                            .child("还没有版本快照"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(p.text_tertiary)
+                            .text_size(px(11.)).text_color(p.text_tertiary)
                             .child("点「立即同步」检查 Quiet 新改动；更新到本文前会自动备份旧正文"),
                     ),
             );
@@ -641,57 +656,27 @@ impl AppView {
                     .cursor_pointer()
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .w(px(24.))
-                            .h(px(24.))
-                            .rounded(px(RADIUS_CHIP))
-                            .bg(p.accent_soft)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.accent)
-                                    .child(format!("{}", versions.len() - ix)),
-                            ),
+                            .flex_shrink_0().w(px(24.)).h(px(24.))
+                            .rounded(px(RADIUS_CHIP)).bg(p.accent_soft)
+                            .flex().items_center().justify_center()
+                            .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(format!("{}", versions.len() - ix))),
                     )
                     .child(
                         v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(1.))
+                            .flex_1().min_w(px(0.)).gap(px(1.))
+                            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(fmt_stamp(version.synced_at)))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text)
-                                    .child(fmt_stamp(version.synced_at)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(format!(
-                                        "{} · {}",
-                                        version_label(versions.len() - ix),
-                                        crate::video_intake::bytes_label(version.bytes)
-                                    )),
+                                    .text_size(px(11.)).text_color(p.text_tertiary)
+                                    .overflow_hidden().whitespace_nowrap().text_ellipsis()
+                                    .child(format!("{} · {}", version_label(versions.len() - ix), crate::video_intake::bytes_label(version.bytes))),
                             ),
                     )
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .max_w(px(180.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(11.))
-                            .text_color(p.text_tertiary)
+                            .flex_shrink_0().max_w(px(180.))
+                            .overflow_hidden().whitespace_nowrap().text_ellipsis()
+                            .text_size(px(11.)).text_color(p.text_tertiary)
                             .child(version.doc.clone()),
                     )
                     .child(icon_el(IconName::ChevronRight, 12., p.text_tertiary))
@@ -773,7 +758,7 @@ mod tests {
 
     #[test]
     fn settle_sync_always_clears_loading() {
-        let dialog = |loading: bool| QuietVersionsDialog {
+        let dialog = |loading: bool, sync_gen: Option<u64>| QuietVersionsDialog {
             id: "item".into(),
             title: "t".into(),
             loading,
@@ -782,15 +767,23 @@ mod tests {
             selected: None,
             confirm_restore: false,
             restoring: loading,
+            sync_gen,
         };
         // 没有新版本：loading 归零，不报错。
-        let mut dlg = dialog(true);
-        dlg.settle_sync(None);
-        assert!(!dlg.loading && !dlg.restoring);
+        let mut dlg = dialog(true, Some(2));
+        // 并发自动扫描（manual=false, gen=1）绝不能提前关掉手动同步转圈！
+        assert!(!dlg.settle_sync_for(1, false, Some("自动扫描错误")));
+        assert!(dlg.loading && dlg.error.is_none() && dlg.sync_gen == Some(2));
+        // 旧代次手动同步也不能关掉新代次。
+        assert!(!dlg.settle_sync_for(1, true, None));
+        assert!(dlg.loading);
+        // 对应代次手动同步回包才收掉 loading。
+        assert!(dlg.settle_sync_for(2, true, None));
+        assert!(!dlg.loading && !dlg.restoring && dlg.sync_gen.is_none());
         assert!(dlg.error.is_none());
         // 同步失败：同样结束转圈，并把可读错误放进弹窗。
-        let mut dlg = dialog(true);
-        dlg.settle_sync(Some("Quiet 连接组件不可用"));
+        let mut dlg = dialog(true, Some(3));
+        assert!(dlg.settle_sync_for(3, true, Some("Quiet 连接组件不可用")));
         assert!(!dlg.loading && !dlg.restoring);
         assert_eq!(dlg.error.as_deref(), Some("Quiet 连接组件不可用"));
     }

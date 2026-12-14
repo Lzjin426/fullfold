@@ -29,9 +29,30 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
       const note = (entry?.note ?? null) as AnyRecord | null;
       // 状态里的 noteId 若存在且与 URL 不一致，宁可让调用方降级 DOM，也不串上一篇。
       if (note?.noteId && String(note.noteId) !== noteId) {
-        return clone({ noteId, entry: null }) as AnyRecord | null;
+        return clone({ noteId, entry: null, video: null }) as AnyRecord | null;
       }
-      return clone({ noteId, entry: note }) as AnyRecord | null;
+      // 视频笔记只回传少量纯字段：H.264 无水印 masterUrl、时长与尺寸。
+      // 绝不把整棵 media/stream 树复制给隔离世界，避免消息体随清晰度档位膨胀。
+      const rawVideo = note?.video as AnyRecord | undefined;
+      let video: AnyRecord | null = null;
+      if (rawVideo) {
+        const media = rawVideo.media as AnyRecord | undefined;
+        const stream = media?.stream as AnyRecord | undefined;
+        const pickStream = (codec: string): AnyRecord | undefined => {
+          const list = stream?.[codec];
+          return Array.isArray(list) ? (list[0] as AnyRecord | undefined) : undefined;
+        };
+        const h264 = pickStream('h264');
+        const direct = media?.video as AnyRecord | undefined;
+        const capa = rawVideo.capa as AnyRecord | undefined;
+        video = {
+          masterUrl: h264?.masterUrl ?? pickStream('h265')?.masterUrl ?? pickStream('av1')?.masterUrl ?? null,
+          duration: capa?.duration ?? direct?.duration ?? h264?.duration ?? null,
+          width: direct?.width ?? h264?.width ?? null,
+          height: direct?.height ?? h264?.height ?? null,
+        };
+      }
+      return clone({ noteId, entry: note, video }) as AnyRecord | null;
     }
     if (siteId === 'wechat') {
       // 公众号把元信息挂在 window 全局上（部分模板在 cgiData 里）。
@@ -73,9 +94,28 @@ export function readMainWorldState(siteId: SiteId): AnyRecord | null {
       // 老版专栏页把发布时间挂在 readInfo.publish_time。
       const readInfo = state?.readInfo as AnyRecord | undefined;
       const readPubTs = readInfo?.publish_time ?? readInfo?.publish_time_text ?? null;
+      // 视频页（/video/BV*）只回传卡片与正文需要的纯字段，绝不克隆整棵 videoData。
+      const videoData = state?.videoData as AnyRecord | undefined;
+      let video: AnyRecord | null = null;
+      if (videoData) {
+        const owner = videoData.owner as AnyRecord | undefined;
+        const dimension = videoData.dimension as AnyRecord | undefined;
+        video = {
+          bvid: videoData.bvid ?? null,
+          title: videoData.title ?? null,
+          pic: videoData.pic ?? null,
+          desc: videoData.desc ?? null,
+          pubdate: videoData.pubdate ?? null,
+          duration: videoData.duration ?? null,
+          width: dimension?.width ?? null,
+          height: dimension?.height ?? null,
+          author: owner?.name ?? null,
+        };
+      }
       return clone({
         opusPubTs,
         readPubTs,
+        video,
       }) as AnyRecord | null;
     }
   } catch {

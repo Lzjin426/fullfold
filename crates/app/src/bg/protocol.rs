@@ -139,11 +139,17 @@ pub enum Job {
     QuietLoadFolders {
         bin: PathBuf,
         library: String,
+        /// 库唯一标识（优先库根路径，同名库互不串台）。
+        library_key: String,
+        /// 存在同名库时传精确库根给 `--library`，避免 ambiguous。
+        cli_library: Option<PathBuf>,
     },
     /// Quiet CLI：在指定父目录下新建子文件夹。
     QuietCreateFolder {
         bin: PathBuf,
         library: String,
+        library_key: String,
+        cli_library: Option<PathBuf>,
         parent_in: String,
         name: String,
     },
@@ -162,12 +168,15 @@ pub enum Job {
         relink: bool,
     },
     /// 启动扫描：逐个检查已关联文档，变化则存版本，并重试待推批注。
-    QuietSyncScan,
+    QuietSyncScan {
+        sync_gen: u64,
+    },
     /// 单篇轻量检查（窗口重新获得焦点时）：只核对当前文章，不做全库扫描。
     /// `manual` 为 true 表示用户手动点「立即同步」：即使已是最新也刷新同步时间并回执。
     QuietSyncDoc {
         id: ItemId,
         manual: bool,
+        sync_gen: u64,
     },
     /// 应用 Quiet 侧的新改动：把最新正文写回 `files/content.md`（旧正文先备份）。
     QuietApplyRemote {
@@ -395,16 +404,20 @@ pub enum Msg {
         path: std::result::Result<PathBuf, String>,
     },
     QuietFolders {
-        library: String,
+        library_key: String,
         result: std::result::Result<Vec<QuietFolder>, String>,
     },
     QuietFolderCreated {
         library: String,
+        library_key: String,
+        cli_library: Option<PathBuf>,
         result: std::result::Result<String, String>,
     },
     QuietCliDone(std::result::Result<String, String>),
     /// 启动扫描的单项结果：失联标记、新版本、推送计数、错误与刷新后的条目。
     QuietSyncItem {
+        sync_gen: u64,
+        manual: bool,
         id: ItemId,
         lost: bool,
         version: Option<QuietVersion>,
@@ -418,6 +431,8 @@ pub enum Msg {
     },
     /// 启动扫描结束；`error` 为整体不可用原因（如未安装 CLI）。
     QuietScanDone {
+        sync_gen: u64,
+        manual: bool,
         error: Option<String>,
     },
     /// 「更新到本文」结果。
@@ -449,10 +464,10 @@ pub enum Msg {
         file: String,
         result: std::result::Result<String, String>,
     },
-    /// 版本恢复结果。
+    /// 版本恢复结果（Quiet 与 Fullfold 本地正文均已同步写回）。
     QuietVersionRestored {
         id: ItemId,
-        result: std::result::Result<String, String>,
+        result: std::result::Result<QuietApplyOutcome, String>,
     },
     /// Quiet 文档搜索结果。
     QuietDocsFound {

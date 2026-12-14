@@ -348,7 +348,7 @@ impl AppView {
                             if this.quiet.loaded_repo.as_deref() != Some(scan_id.as_str()) || !this.quiet.pending {
                                 this.request_quiet_repo_scan(&scan_id);
                             }
-                            this.show_notice("正在刷新 外部仓库…".into());
+                            this.show_notice("正在刷新外部仓库…".into());
                             cx.notify();
                         }));
                     menu.push(scan, menu_metrics::ROW_H);

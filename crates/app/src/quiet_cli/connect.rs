@@ -110,10 +110,11 @@ pub fn search_docs(
     }
     args.extend([
         "find".to_string(),
-        query.to_string(),
         "--json".to_string(),
         "--limit".to_string(),
         "20".to_string(),
+        "--".to_string(),
+        query.to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;

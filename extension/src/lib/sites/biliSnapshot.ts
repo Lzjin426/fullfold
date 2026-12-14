@@ -10,9 +10,8 @@ import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import {
   absolutizeSnapshotLinks,
-  posterFromMedia,
   removeSnapshotNodes,
-  videoPosterFigure,
+  replaceSnapshotVideoPlayers,
 } from './socialSnapshot';
 
 /** 全站噪音：顶栏、侧栏、推荐、评论、登录、悬浮层、页脚。 */
@@ -95,15 +94,18 @@ function keepSingleDynamicItem(clone: Document): void {
   }
 }
 
-/** 专栏 / 动态里内嵌的视频同样没有可离线播放的源，换成封面或提示，绝不留黑块。 */
+/** 专栏 / 动态 / 视频页里内嵌的视频换成封面卡（播放器壳的撑高留白一并清掉）。 */
 function replaceEmbeddedBiliVideos(clone: Document, base: string): void {
-  for (const video of Array.from(clone.querySelectorAll('video'))) {
-    const poster = posterFromMedia(video, base, (url) => url);
-    video.outerHTML = videoPosterFigure(poster, {
-      caption: '内嵌视频为在线播放，请打开原链接查看',
-      href: base,
-    });
-  }
+  replaceSnapshotVideoPlayers(clone, base, (url) => url, {
+    caption: '内嵌视频为在线播放，请打开原链接查看',
+    href: base,
+    extraSelectors: [
+      '#bilibili-player',
+      '.bpx-player-container',
+      '.bilibili-player',
+      '.bpx-player-video-area',
+    ],
+  });
 }
 
 /**

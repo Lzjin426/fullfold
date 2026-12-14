@@ -119,7 +119,7 @@ impl AppView {
         }
         self.set_nav(NavSel::QuietRepo(id), window, cx);
         self.show_notice(if added {
-            format!("已导入 外部仓库「{label}」")
+            format!("已导入外部仓库「{label}」")
         } else {
             format!("「{label}」已在侧栏")
         });
@@ -159,7 +159,7 @@ impl AppView {
             cx.notify();
         }
         self.show_notice(format!(
-            "已移除 外部仓库「{}」（仅移除引用，Quiet 文件未改动）",
+            "已移除外部仓库「{}」（仅移除引用，Quiet 文件未改动）",
             repo.name
         ));
         #[cfg(feature = "devtools")]
@@ -445,7 +445,7 @@ impl AppView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
-                            .child("导入 外部仓库"),
+                            .child("导入外部仓库"),
                     )
                     .child(
                         div()

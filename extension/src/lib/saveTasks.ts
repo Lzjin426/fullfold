@@ -33,10 +33,12 @@ import { extractArticleFromTab } from './tabExtract';
 import type { CapturePayload, CaptureReport, VideoPlatform } from './types';
 import { VIDEO_SESSION_PLATFORMS } from './types';
 import {
-  buildCookieHeader,
+  buildPrioritizedCookieHeader,
+  buildStructuredCookies,
   buildVideoPayload,
   checkVideoPayloadSize,
   collectPageVideo,
+  collectPlatformCookies,
   isHttpUrl,
   platformFromUrl,
   showVideoCookieConsent,
@@ -141,6 +143,9 @@ interface Delivered {
   error?: string;
   /** 离线暂存的条数（queued 时）。 */
   queuedCount?: number;
+  /** 成功投递使用的端口与令牌（后续一次性登录态转交直接复用，不再二次探活）。 */
+  port?: number;
+  token?: string;
   /** 是否需要提示重新配对 / 打开软件等（由 announce 已发）。 */
 }
 
@@ -201,7 +206,7 @@ async function deliverCapture(
     await hooks.announce(captureFailureNotice(reason), reason, false, task.tabId);
     return { outcome: 'failed', error: reason };
   }
-  return { outcome: 'saved', report: result.report };
+  return { outcome: 'saved', report: result.report, port: probe.port, token };
 }
 
 /* ------------------------------------------------------------------ */
@@ -209,13 +214,14 @@ async function deliverCapture(
 /* ------------------------------------------------------------------ */
 
 async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Promise<SaveFinish> {
-  const video = await collectVideo(task.tabId);
   progress(
     hooks,
     task,
     '正在提取正文与高保真快照…',
     '整页内容会先在本机解析，不会上传到任何服务器。',
   );
+  // 视频采集与正文提取合二为一：不再在提取前盲跑全页 collectPageVideo，
+  // 视频（含纯视频推文）由各站点在正文作用域内原位产出 `extracted.videos`。
   const page = await extractArticleFromTab(
     task.tabId,
     { expandThread: task.expandThread, pageUrl: task.pageUrl, prefs: task.prefs },
@@ -227,7 +233,7 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
       }
     },
   );
-  if (!page.extraction.ok && !video?.hasVideo) {
+  if (!page.extraction.ok) {
     return finish(hooks, task, {
       outcome: 'failed',
       title: '没能提取这篇文章',
@@ -237,20 +243,7 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   }
   if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: '已取消保存', detail: '' });
 
-  const article = page.extraction.ok ? page.extraction.article : {
-    title: page.title || task.pageTitle,
-    author: null,
-    published_at: null,
-    excerpt: null,
-    site: '',
-    cover: video?.poster ?? null,
-    markdown: `[查看原网页](${task.pageUrl})`,
-    html: '',
-    text: task.pageTitle,
-    inlineImages: [],
-    wordCount: 0,
-  };
-  if (!article.cover && video?.hasVideo) article.cover = video.poster;
+  const article = page.extraction.article;
   const siteUrl = page.url || task.pageUrl;
   const siteIcon = await captureBestSiteIcon(
     [...(page.iconCandidates ?? []), defaultSiteIconUrl(siteUrl)],
@@ -261,15 +254,6 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
     ...task.options,
     siteIcon,
   });
-  if (video?.hasVideo) {
-    rawPayload.video = {
-      page_url: task.pageUrl,
-      platform: platformFromUrl(task.pageUrl),
-      ...(video.mediaUrl ? { media_url: video.mediaUrl } : {}),
-      ...(isHttpUrl(video.poster) ? { poster: video.poster } : {}),
-      ...(video.durationMs ? { duration_ms: video.durationMs } : {}),
-    };
-  }
   if (task.refresh) rawPayload.refresh = true;
   const stats = articleImageStats(article);
   const overflow = articleImageOverflowNotice(stats.total, rawPayload.images.length);
@@ -312,12 +296,22 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   }
 
   const report = delivered.report;
-  if (payload.video && VIDEO_SESSION_PLATFORMS.includes(payload.video.platform ?? 'generic')) {
+  // 直接复用刚成功投递的端口与令牌：剪藏成功后不再二次 probeBridge。
+  // 一篇文章可能混排多个平台的视频（例如 B 站 + YouTube），按平台去重后逐个转交登录态。
+  const videoPlatforms = new Set<VideoPlatform>();
+  for (const video of payload.videos ?? []) {
+    if (video.platform) videoPlatforms.add(video.platform);
+  }
+  if (payload.video?.platform) videoPlatforms.add(payload.video.platform);
+  const sessionPlatforms = [...videoPlatforms].filter((platform) =>
+    VIDEO_SESSION_PLATFORMS.includes(platform),
+  );
+  if (sessionPlatforms.length > 0 && delivered.port && delivered.token) {
     const settings = await chrome.storage.local.get(VIDEO_AUTO_SESSION_KEY).catch(() => ({}));
-    const token = await loadToken();
-    const probe = await probeBridge();
-    if ((settings as Record<string, unknown>)[VIDEO_AUTO_SESSION_KEY] !== false && token && probe.ok) {
-      await transferVideoSession(probe.port, token, task.pageUrl, payload.video.platform ?? 'generic');
+    if ((settings as Record<string, unknown>)[VIDEO_AUTO_SESSION_KEY] !== false) {
+      for (const platform of sessionPlatforms) {
+        await transferVideoSession(delivered.port, delivered.token, task.pageUrl, platform);
+      }
     }
   }
   const duplicate = report.accepted === 0 && report.duplicates > 0;
@@ -445,7 +439,11 @@ async function askVideoCookieConsent(tabId: number): Promise<boolean> {
   }
 }
 
-/** 读取当前网站登录标记并一次性交给桌面端；内容不进日志、不落盘。 */
+/**
+ * 读取当前网站登录标记并一次性交给桌面端：
+ * - `cookie_header` 兼容老桥，白名单优先、≤ 8 KiB；
+ * - `cookies` 是结构化清单（≤ 128 条、序列化 ≤ 56 KiB），新桥按 domain/path 精确回放。
+ */
 async function transferVideoSession(
   port: number,
   token: string,
@@ -453,14 +451,14 @@ async function transferVideoSession(
   platform: VideoPlatform,
 ): Promise<boolean> {
   if (!isHttpUrl(pageUrl)) return false;
-  const cookieApi = chrome.cookies;
-  if (!cookieApi?.getAll) return false;
-  const cookies = await cookieApi.getAll({ url: pageUrl }).catch(() => []);
-  const header = buildCookieHeader(cookies);
-  if (!header) return false;
+  const cookies = await collectPlatformCookies(platform, pageUrl);
+  const header = buildPrioritizedCookieHeader(cookies, platform);
+  const structured = buildStructuredCookies(cookies, platform);
+  if (!header && structured.length === 0) return false;
   const result = await sendVideoSession(port, token, {
     platform,
-    cookie_header: header,
+    ...(header ? { cookie_header: header } : {}),
+    ...(structured.length > 0 ? { cookies: structured } : {}),
     expires_at: new Date(Date.now() + VIDEO_SESSION_TTL_MS).toISOString(),
   });
   return result.ok;

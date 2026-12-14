@@ -373,7 +373,9 @@ impl AppView {
                 comment_id: String::new(),
             });
         }
-        // 删除高亮、或把批注文字清空：已推过的线程同步删除。
+        // 删除高亮、或把批注文字清空：已推过的线程同步删除；
+        // 若仍在待推/在途新增（尚未写回 comment_ids），也发出空 comment_id 的 Delete，
+        // 供后台在合并阶段抵消待推 Add 或按最新磁盘 comment_ids 追删，绝不留孤儿批注。
         for old in prev {
             let current = item.highlights.iter().find(|hl| hl.id == old.id);
             let gone = current.is_none();
@@ -383,17 +385,25 @@ impl AppView {
             if !(gone || cleared) {
                 continue;
             }
-            let Some(link) = doc.comment_ids.get(&old.id) else {
-                continue;
-            };
-            ops.push(QuietPendingComment {
-                highlight_id: old.id.clone(),
-                quote: old.quote.clone(),
-                note: String::new(),
-                created_at: old.created_at,
-                op: crate::api::QuietNoteOp::Delete,
-                comment_id: link.comment_id.clone(),
-            });
+            if let Some(link) = doc.comment_ids.get(&old.id) {
+                ops.push(QuietPendingComment {
+                    highlight_id: old.id.clone(),
+                    quote: old.quote.clone(),
+                    note: String::new(),
+                    created_at: old.created_at,
+                    op: crate::api::QuietNoteOp::Delete,
+                    comment_id: link.comment_id.clone(),
+                });
+            } else if !old.note.trim().is_empty() && !excluded(&old.id) {
+                ops.push(QuietPendingComment {
+                    highlight_id: old.id.clone(),
+                    quote: old.quote.clone(),
+                    note: String::new(),
+                    created_at: old.created_at,
+                    op: crate::api::QuietNoteOp::Delete,
+                    comment_id: String::new(),
+                });
+            }
         }
         if ops.is_empty() {
             return;

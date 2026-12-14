@@ -1,14 +1,17 @@
 /**
- * 哔哩哔哩适配：只接管专栏（column）与图文动态（opus），完整离线保存正文与高清配图，
- * 评论区与推荐彻底不读。普通视频页与番剧页不再由本站适配器接管，回退通用网页提取。
+ * 哔哩哔哩适配：专栏（column）、图文动态（opus）与视频页（video）。
+ * 视频页从主世界 `__INITIAL_STATE__.videoData` 精准取标题、UP 主、简介与高清封面，
+ * 正文原位输出 `<video data-ff-id>` + 简介，绝不落入通用 Defuddle 抓出一堆脏导航。
  */
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
+import type { ExtractedVideo } from '../inlineVideo';
+import { isHttpMediaUrl, videoTag } from '../inlineVideo';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildBiliSnapshotDocument } from './biliSnapshot';
 
-export type BiliPageKind = 'column' | 'opus';
+export type BiliPageKind = 'column' | 'opus' | 'video';
 
 export function biliPageKind(url: string): BiliPageKind | null {
   try {
@@ -18,6 +21,7 @@ export function biliPageKind(url: string): BiliPageKind | null {
     if (!/(^|\.)bilibili\.com$/.test(host)) return null;
     if (/^\/read\/cv\d+/i.test(u.pathname)) return 'column';
     if (/^\/opus\//.test(u.pathname)) return 'opus';
+    if (/^\/video\/(?:BV[0-9A-Za-z]+|av\d+)/i.test(u.pathname)) return 'video';
   } catch {
     // ignore
   }
@@ -37,6 +41,32 @@ export function cleanBiliImage(raw: string): string {
   } catch {
     return '';
   }
+}
+
+/** 从 `/video/BV…` 链接里取 bvid（小写归一）；非 BV 链接返回 null。 */
+export function biliBvidFromUrl(url: string): string | null {
+  try {
+    const match = new URL(url).pathname.match(/^\/video\/(BV[0-9A-Za-z]+)/i);
+    return match ? match[1].toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * SPA 在站内切换视频时 `__INITIAL_STATE__.videoData` 可能仍是上一条：
+ * URL 的 bvid 与主世界不一致就整包作废，退回活 DOM，绝不把旧视频写进新剪藏。
+ */
+function freshBiliVideoData(
+  url: string,
+  mainWorld?: Record<string, unknown> | null,
+): Record<string, unknown> | undefined {
+  const data = mainWorld?.video as Record<string, unknown> | undefined;
+  if (!data) return undefined;
+  const expected = biliBvidFromUrl(url);
+  if (!expected) return data;
+  const actual = String(data.bvid ?? '').trim().toLowerCase();
+  return actual === expected ? data : undefined;
 }
 
 function unixDate(value: unknown): string | null {
@@ -243,6 +273,75 @@ function articleMarkdown(scope: Element): { markdown: string; images: string[] }
   return { markdown: blocks.join('\n\n').trim(), images };
 }
 
+/**
+ * 视频页（/video/BV*、/video/av*）：主世界 `videoData` 优先，缺失时退回活 DOM 与 og 元数据。
+ * 正文只放原位视频标签 + 简介，不把导航、推荐与弹幕抓进纯净阅读。
+ */
+function renderVideoPage(
+  doc: Document,
+  url: string,
+  mainWorld?: Record<string, unknown> | null,
+): ExtractedArticle | null {
+  const data = freshBiliVideoData(url, mainWorld);
+  // 兼容两种形状：mainWorld 精简后的扁平字段，或直接注入的原始 videoData。
+  const owner = data?.owner as Record<string, unknown> | undefined;
+  const dimension = data?.dimension as Record<string, unknown> | undefined;
+  const title =
+    String(data?.title ?? '').trim() ||
+    textOf(doc.querySelector('h1.video-title, h1[title], .video-title, h1')) ||
+    (doc.title ?? '').replace(/_哔哩哔哩_bilibili$/i, '').trim();
+  const author =
+    String(data?.author ?? owner?.name ?? '').trim() ||
+    textOf(doc.querySelector('.up-name, .up-info--name, .username, .up-info__name')) ||
+    null;
+  const desc =
+    String(data?.desc ?? '').trim() ||
+    textOf(doc.querySelector('.desc-info-text, .video-desc, .basic-desc-info, .desc-info')) ||
+    (doc.querySelector('meta[name="description"]')?.getAttribute('content') ?? '').trim();
+  const rawPic =
+    String(data?.pic ?? '').trim() ||
+    (doc.querySelector('meta[property="og:image"]')?.getAttribute('content') ?? '').trim();
+  const pic = cleanBiliImage(rawPic);
+  const poster = isHttpMediaUrl(pic) ? pic : null;
+  if (!title && !desc && !poster) return null;
+
+  const durationSeconds = Number(data?.duration);
+  const durationMs =
+    Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? Math.round(durationSeconds * 1000)
+      : null;
+  const width = Number(data?.width ?? dimension?.width);
+  const height = Number(data?.height ?? dimension?.height);
+  const publishedAt =
+    unixDate(data?.pubdate) ?? biliPublishedAt(doc, mainWorld);
+
+  const video: ExtractedVideo = {
+    id: 'v1',
+    pageUrl: cleanCanonical(url),
+    platform: 'bilibili',
+    ...(poster ? { poster } : {}),
+    ...(durationMs ? { durationMs } : {}),
+    ...(Number.isFinite(width) && width > 0 ? { width: Math.round(width) } : {}),
+    ...(Number.isFinite(height) && height > 0 ? { height: Math.round(height) } : {}),
+  };
+  const markdown = [videoTag({ id: 'v1', poster }), desc].filter(Boolean).join('\n\n').trim();
+  return {
+    title: title || '哔哩哔哩视频',
+    author,
+    published_at: publishedAt,
+    excerpt: desc.slice(0, 120) || null,
+    site: 'bilibili.com',
+    cover: poster,
+    markdown,
+    html: '',
+    text: markdown,
+    inlineImages: [],
+    videos: [video],
+    wordCount: markdown.length,
+    sourceUrl: cleanCanonical(url),
+  };
+}
+
 function renderArticlePage(
   doc: Document,
   url: string,
@@ -279,7 +378,10 @@ export function renderBiliArticle(
   kind: BiliPageKind,
   mainWorld?: Record<string, unknown> | null,
 ): ArticleExtraction {
-  const article = renderArticlePage(doc, url, kind, mainWorld);
+  const article =
+    kind === 'video'
+      ? renderVideoPage(doc, url, mainWorld)
+      : renderArticlePage(doc, url, kind, mainWorld);
   if (!article) return { ok: false, error: '没有找到正文，请等待页面加载完成后再保存。' };
   // 快照失败只影响「网页快照」视图，纯净阅读与封面图照旧保存。
   try {
@@ -295,11 +397,21 @@ export const bilibiliSiteAdapter: SiteAdapter = {
   id: 'bilibili',
   siteLabel: '哔哩哔哩',
   matchUrl: (url) => biliPageKind(url) !== null,
-  // 专栏/动态取作者模块的发布时间戳。
+  // 专栏/动态/视频页都取主世界状态（发布时间戳、videoData）。
   needsMainWorldState: (url) => biliPageKind(url) !== null,
   probe: (_doc, url): SiteProbeResult | null => {
     const kind = biliPageKind(url);
     if (!kind) return null;
+    if (kind === 'video') {
+      return {
+        siteId: 'bilibili',
+        siteLabel: '哔哩哔哩',
+        pageKind: kind,
+        badgeText: '已识别：哔哩哔哩视频',
+        description: '保存视频封面、标题与简介，视频在桌面端按需下载。',
+        preferredTab: 'article',
+      };
+    }
     return {
       siteId: 'bilibili',
       siteLabel: '哔哩哔哩',
@@ -316,7 +428,7 @@ export const bilibiliSiteAdapter: SiteAdapter = {
   },
   collectImages: async (doc, _win, url): Promise<SiteCollectedImages | null> => {
     const kind = biliPageKind(url);
-    if (!kind) return null;
+    if (!kind || kind === 'video') return null;
     const author =
       textOf(doc.querySelector('.up-name, .opus-module-author__name, .bili-dyn-item__author')) || null;
     const images: CollectedPageImage[] = articleImages(doc, kind).map((imageUrl) => ({

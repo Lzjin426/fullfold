@@ -82,7 +82,8 @@ impl AppView {
             creating_folder: false,
             error: None,
             libraries: Vec::new(),
-            selected_lib: self.settings.quiet_library.clone().unwrap_or_default(),
+            selected_lib: String::new(),
+            selected_lib_path: self.settings.quiet_library.clone().unwrap_or_default(),
             folders: Vec::new(),
             selected_folder: self.settings.quiet_folder.clone().unwrap_or_default(),
             include_highlights: self.settings.quiet_include_highlights,
@@ -98,6 +99,7 @@ impl AppView {
             link_loading: false,
             link_results: Vec::new(),
             link_error: None,
+            link_ambiguous: None,
             export_done: 0,
             export_total: 0,
             export_current: String::new(),
@@ -282,58 +284,77 @@ impl AppView {
             Ok((bin, libs)) => {
                 q.cli_bin = Some(bin.clone());
                 q.libraries = libs.clone();
+                if q.linked.is_some() {
+                    // 失联重连面板顺带拉取仓库列表：不改写状态卡视图。
+                    return;
+                }
                 if libs.is_empty() {
                     q.error = Some("Quiet 当前没有打开任何库，请先在 Quiet 里添加文件夹。".into());
                     return;
                 }
-                let Some(chosen) =
-                    pick_default_library(&libs, Some(q.selected_lib.as_str()))
-                else {
+                let pref = if !q.selected_lib_path.is_empty() {
+                    Some(q.selected_lib_path.as_str())
+                } else if !q.selected_lib.is_empty() {
+                    Some(q.selected_lib.as_str())
+                } else {
+                    None
+                };
+                let Some(chosen) = pick_default_library_entry(&libs, pref) else {
                     q.error = Some(
                         "Quiet 的库目录当前都不可用（可能已被移动或删除），请先在 Quiet 里确认库位置。"
                             .into(),
                     );
                     return;
                 };
-                q.selected_lib = chosen.clone();
-                if !q.selected_folder.starts_with(&format!("{chosen}/"))
-                    && q.selected_folder != chosen
+                let chosen_name = chosen.name.clone();
+                let chosen_key = library_key(chosen).to_string();
+                let cli_library = has_duplicate_library_name(&libs, &chosen_name)
+                    .then(|| PathBuf::from(&chosen.path))
+                    .filter(|p| !p.as_os_str().is_empty());
+                q.selected_lib = chosen_name.clone();
+                q.selected_lib_path = chosen_key.clone();
+                if !q.selected_folder.starts_with(&format!("{chosen_name}/"))
+                    && q.selected_folder != chosen_name
                 {
-                    q.selected_folder = chosen.clone();
+                    q.selected_folder = chosen_name.clone();
                 }
                 q.error = None;
                 q.loading_folders = true;
                 self.bg.send(Job::QuietLoadFolders {
                     bin,
-                    library: chosen,
+                    library: chosen_name,
+                    library_key: chosen_key,
+                    cli_library,
                 });
             }
             Err(e) => {
                 // CLI 探测失败：再探一次 PATH，决定是「未安装」引导还是库读取错误。
                 q.cli_bin = crate::quiet_cli::find_quiet_bin();
-                q.error = Some(e);
+                if q.linked.is_none() {
+                    q.error = Some(e);
+                }
             }
         }
     }
 
     pub fn handle_quiet_folders(
         &mut self,
-        library: String,
+        library_key: String,
         result: std::result::Result<Vec<QuietFolder>, String>,
     ) {
         let Some(q) = &mut self.quiet_integration.quiet_dialog else {
             return;
         };
-        if q.selected_lib != library {
+        if q.selected_lib_path != library_key {
             return;
         }
         q.loading_folders = false;
         match result {
             Ok(folders) => {
-                let valid = q.selected_folder == library
+                let valid = q.selected_folder == q.selected_lib
                     || folders.iter().any(|f| f.path == q.selected_folder);
                 if !valid {
-                    q.selected_folder = library;
+                    q.selected_folder = q.selected_lib.clone();
                 }
                 q.folders = folders;
             }
@@ -346,11 +367,13 @@ impl AppView {
     pub fn handle_quiet_folder_created(
         &mut self,
         library: String,
+        library_key: String,
+        cli_library: Option<PathBuf>,
         result: std::result::Result<String, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut reload: Option<(PathBuf, String)> = None;
+        let mut reload: Option<(PathBuf, String, String, Option<PathBuf>)> = None;
         let mut clear_search = false;
         {
             let Some(q) = &mut self.quiet_integration.quiet_dialog else {
@@ -367,7 +390,7 @@ impl AppView {
                     clear_search = true;
                     if let Some(bin) = q.cli_bin.clone() {
                         q.loading_folders = true;
-                        reload = Some((bin, library));
+                        reload = Some((bin, library, library_key, cli_library));
                     }
                 }
                 Err(e) => {
@@ -376,8 +399,13 @@ impl AppView {
                 }
             }
         }
-        if let Some((bin, library)) = reload {
-            self.bg.send(Job::QuietLoadFolders { bin, library });
+        if let Some((bin, library, library_key, cli_library)) = reload {
+            self.bg.send(Job::QuietLoadFolders {
+                bin,
+                library,
+                library_key,
+                cli_library,
+            });
         }
         if clear_search {
             if let Some(q) = &self.quiet_integration.quiet_dialog {
@@ -397,7 +425,12 @@ impl AppView {
         match result {
             Ok(msg) => {
                 if let Some(q) = &self.quiet_integration.quiet_dialog {
-                    self.settings.quiet_library = Some(q.selected_lib.clone());
+                    let saved_lib = if !q.selected_lib_path.is_empty() {
+                        q.selected_lib_path.clone()
+                    } else {
+                        q.selected_lib.clone()
+                    };
+                    self.settings.quiet_library = Some(saved_lib);
                     self.settings.quiet_folder = Some(q.selected_folder.clone());
                     // 重新关联成功：清掉运行时失联标记，提示条与状态卡立即恢复。
                     if q.ids.len() == 1 {
@@ -445,10 +478,18 @@ impl AppView {
                 let bin = q.cli_bin.clone()?;
                 q.creating_folder = true;
                 q.error = None;
+                let (_, cli_library, parent_in) = resolve_export_target(
+                    &q.libraries,
+                    &q.selected_lib_path,
+                    &q.selected_lib,
+                    &q.selected_folder,
+                );
                 Some(Job::QuietCreateFolder {
                     bin,
                     library: q.selected_lib.clone(),
-                    parent_in: q.selected_folder.clone(),
+                    library_key: q.selected_lib_path.clone(),
+                    cli_library,
+                    parent_in,
                     name,
                 })
             });
@@ -489,10 +530,18 @@ impl AppView {
             let bin = q.cli_bin.clone()?;
             q.creating_folder = true;
             q.error = None;
+            let (_, cli_library, parent_in) = resolve_export_target(
+                &q.libraries,
+                &q.selected_lib_path,
+                &q.selected_lib,
+                &q.selected_folder,
+            );
             Some(Job::QuietCreateFolder {
                 bin,
                 library: q.selected_lib.clone(),
-                parent_in: q.selected_folder.clone(),
+                library_key: q.selected_lib_path.clone(),
+                cli_library,
+                parent_in,
                 name,
             })
         });
@@ -528,23 +577,23 @@ impl AppView {
             if qd.selected_folder.is_empty() {
                 return None;
             }
+            let (library_root, cli_library, target_in) = resolve_export_target(
+                &qd.libraries,
+                &qd.selected_lib_path,
+                &qd.selected_lib,
+                &qd.selected_folder,
+            );
             qd.exporting = true;
             qd.error = None;
             Some(Job::QuietCliImport {
                 bin,
                 ids: qd.ids.clone(),
-                target_in: qd.selected_folder.clone(),
+                target_in,
                 title_override: if qd.ids.len() == 1 { title_val } else { None },
                 include_highlights: qd.include_highlights && !all_images,
                 open_after: qd.open_after,
-                library_root: qd
-                    .libraries
-                    .iter()
-                    .find(|l| l.name == qd.selected_lib)
-                    .map(|l| PathBuf::from(&l.path))
-                    .filter(|p| !p.as_os_str().is_empty()),
-                // 生产路径不传 --library：target_in 自带顶层库名，单库模式会找不到目录。
-                cli_library: None,
+                library_root,
+                cli_library,
                 relink: qd.relink,
             })
         });
@@ -554,27 +603,38 @@ impl AppView {
         }
     }
 
-    /// 切换 Quiet 库：与旧药丸点击同一条真实切库路径，并收起下拉与内联新建。
-    pub(super) fn select_quiet_library(&mut self, name: String, cx: &mut Context<Self>) {
+    /// 切换 Quiet 库（按唯一路径键切换，同名库互不冲突），并收起下拉与内联新建。
+    pub(super) fn select_quiet_library(&mut self, lib_key: String, cx: &mut Context<Self>) {
         let job = self.quiet_integration.quiet_dialog.as_mut().and_then(|qd| {
             qd.lib_menu_open = false;
-            if qd.exporting || qd.selected_lib == name {
+            if qd.exporting || qd.selected_lib_path == lib_key {
                 return None;
             }
+            let chosen = qd
+                .libraries
+                .iter()
+                .find(|l| library_key(l) == lib_key)
+                .cloned()?;
+            let cli_library = has_duplicate_library_name(&qd.libraries, &chosen.name)
+                .then(|| PathBuf::from(&chosen.path))
+                .filter(|p| !p.as_os_str().is_empty());
+            qd.selected_lib_path = lib_key.clone();
             begin_library_switch(
                 &mut qd.error,
                 &mut qd.folders,
                 &mut qd.loading_folders,
                 &mut qd.selected_lib,
                 &mut qd.selected_folder,
-                &name,
+                &chosen.name,
             );
             // 切库会换掉父目录上下文：未提交的内联新建一并收口。
             qd.new_folder_input = None;
             qd.creating_folder = false;
             qd.cli_bin.clone().map(|bin| Job::QuietLoadFolders {
                 bin,
-                library: name.clone(),
+                library: chosen.name,
+                library_key: lib_key,
+                cli_library,
             })
         });
         if let Some(job) = job {

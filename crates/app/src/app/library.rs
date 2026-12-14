@@ -82,7 +82,8 @@ impl AppView {
         self.request_query(true);
         // 后台检查已关联的 Quiet 文档（不阻塞 UI）；只有假后端不参与。
         if !self.fake_backend {
-            self.bg.send(Job::QuietSyncScan);
+            let sync_gen = self.quiet_integration.begin_sync(false);
+            self.bg.send(Job::QuietSyncScan { sync_gen });
         }
         // Quiet 图库：换库后重置扫描结果；仓库引用来自设置，无需重扫（进入仓库时才扫）。
         self.quiet.reset_for_library();

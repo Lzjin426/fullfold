@@ -10,7 +10,7 @@ impl AppView {
         };
         let p = self.palette;
         let libraries = q.libraries.clone();
-        let selected_lib = q.selected_lib.clone();
+        let selected_key = q.selected_lib_path.clone();
         let exporting = q.exporting;
 
         let menu = v_flex()
@@ -29,11 +29,13 @@ impl AppView {
             .max_h(px(220.))
             .overflow_y_scrollbar();
 
-        for lib in &libraries {
+        for (ix, lib) in libraries.iter().enumerate() {
             let name = lib.name.clone();
+            let lib_key = library_key(lib).to_string();
+            let suffix = short_library_suffix(&libraries, lib);
             let available = lib.available;
-            let active = name == selected_lib;
-            let key = format!("qd:lib-menu:{name}");
+            let active = lib_key == selected_key;
+            let key = format!("qd:lib-menu:{ix}");
             let hover = self.hover_value(&key);
             let mut row = h_flex()
                 .id(key.clone())
@@ -66,13 +68,29 @@ impl AppView {
                     },
                 ))
                 .child(
-                    div()
+                    h_flex()
                         .flex_1()
                         .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(name.clone()),
+                        .gap(px(6.))
+                        .items_baseline()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(name.clone()),
+                        )
+                        .when_some(suffix, |d, tail| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(10.5))
+                                    .text_color(p.text_tertiary)
+                                    .child(tail),
+                            )
+                        }),
                 )
                 .when(lib.is_default, |d| {
                     d.child(
@@ -103,7 +121,7 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.select_quiet_library(name.clone(), cx);
+                        this.select_quiet_library(lib_key.clone(), cx);
                     }));
             }
             menu_list = menu_list.child(row);
@@ -124,6 +142,7 @@ impl AppView {
         let creating = q.creating_folder;
         let libraries = q.libraries.clone();
         let selected_lib = q.selected_lib.clone();
+        let selected_lib_path = q.selected_lib_path.clone();
         let selected_folder = q.selected_folder.clone();
         let folders = q.folders.clone();
         let search_input = q.search_input.clone();
@@ -256,15 +275,21 @@ impl AppView {
                 .child("目标位置"),
         );
 
-        // 库选择：一行下拉，替代旧的彩色药丸与蓝色目标徽章。
-        let selected_meta = libraries.iter().find(|l| l.name == selected_lib);
+        // 库选择：一行下拉，按唯一路径键匹配并在同名库时展示简短路径尾段区分。
+        let selected_meta = libraries
+            .iter()
+            .find(|l| !selected_lib_path.is_empty() && library_key(l) == selected_lib_path)
+            .or_else(|| libraries.iter().find(|l| l.name == selected_lib));
         let selected_default = selected_meta.map(|l| l.is_default).unwrap_or(false);
         let selected_available = selected_meta.map(|l| l.available).unwrap_or(true);
+        let selected_suffix = selected_meta.and_then(|l| short_library_suffix(&libraries, l));
         let lib_hover = self.hover_value("qd:lib-select");
         let lib_label = if loading_libs {
             "正在连接 Quiet…".to_string()
         } else if selected_lib.is_empty() {
             "选择 Quiet 库".to_string()
+        } else if let Some(tail) = selected_suffix {
+            format!("{selected_lib} · {tail}")
         } else {
             selected_lib.clone()
         };

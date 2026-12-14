@@ -175,7 +175,7 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietCliImport { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
-            job @ Job::QuietSyncScan => self.run_desktop_ops(job),
+            job @ Job::QuietSyncScan { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietSyncDoc { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
@@ -419,15 +419,22 @@ impl Worker {
                     .tx
                     .send(Msg::QuietLibraries(Err(WEB_QUIET.into())));
             }
-            Job::QuietLoadFolders { library, .. } => {
+            Job::QuietLoadFolders { library_key, .. } => {
                 let _ = self.tx.send(Msg::QuietFolders {
-                    library: library.clone(),
+                    library_key: library_key.clone(),
                     result: Err(WEB_QUIET.into()),
                 });
             }
-            Job::QuietCreateFolder { library, .. } => {
+            Job::QuietCreateFolder {
+                library,
+                library_key,
+                cli_library,
+                ..
+            } => {
                 let _ = self.tx.send(Msg::QuietFolderCreated {
                     library: library.clone(),
+                    library_key: library_key.clone(),
+                    cli_library: cli_library.clone(),
                     result: Err(WEB_QUIET.into()),
                 });
             }

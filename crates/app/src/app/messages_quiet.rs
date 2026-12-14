@@ -11,6 +11,8 @@ impl AppView {
     ) {
         match msg {
             Msg::QuietSyncItem {
+                sync_gen,
+                manual,
                 id,
                 lost,
                 version,
@@ -32,12 +34,17 @@ impl AppView {
                         self.quiet_integration.quiet_remote_dismissed.remove(&id);
                     }
                 }
+                self.quiet_integration.record_sync_item(
+                    sync_gen,
+                    manual,
+                    version.is_some(),
+                    remote_pending,
+                    pushed,
+                    error.as_deref(),
+                );
                 if let Some(err) = error {
-                    if self.quiet_integration.quiet_scan_failures.len() < 3 {
-                        self.quiet_integration.quiet_scan_failures.push(err.clone());
-                    }
                     if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
-                        if dlg.id == id {
+                        if dlg.id == id && dlg.matches_sync(sync_gen, manual) {
                             dlg.error = Some(err);
                         }
                     }
@@ -51,30 +58,23 @@ impl AppView {
                     if version.is_some() {
                         self.bg.send(Job::QuietVersions(id.clone()));
                     } else if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
-                        // 没有新版本也要结束「读取版本列表」转圈（P0：绝不永久 loading）。
-                        dlg.settle_sync(None);
+                        // 只响应对应手动同步的回包，绝不被并发自动扫描提前关掉转圈。
+                        dlg.settle_sync_for(sync_gen, manual, None);
                     }
                 }
-                if version.is_some() {
-                    self.quiet_integration.quiet_scan_versions += 1;
-                }
-                if remote_pending {
-                    self.quiet_integration.quiet_scan_remote += 1;
-                }
-                self.quiet_integration.quiet_scan_pushed += pushed;
             }
-            Msg::QuietScanDone { error } => {
+            Msg::QuietScanDone {
+                sync_gen,
+                manual,
+                error,
+            } => {
                 self.quiet_integration.quiet_cli_missing =
                     error.as_deref().is_some_and(|e| e.contains("未找到 Quiet 连接组件"));
-                // 版本历史弹窗：无论同步结果如何都必须收掉 loading，出错时显示原因。
+                // 版本历史弹窗：只响应对应手动同步代次，并发自动扫描绝不提前收掉 loading。
                 if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
-                    dlg.settle_sync(error.as_deref());
+                    dlg.settle_sync_for(sync_gen, manual, error.as_deref());
                 }
-                let manual = std::mem::take(&mut self.quiet_integration.quiet_manual_sync);
-                let versions = std::mem::take(&mut self.quiet_integration.quiet_scan_versions);
-                let remote = std::mem::take(&mut self.quiet_integration.quiet_scan_remote);
-                let pushed = std::mem::take(&mut self.quiet_integration.quiet_scan_pushed);
-                let failures = std::mem::take(&mut self.quiet_integration.quiet_scan_failures);
+                let (run, active_manual) = self.quiet_integration.finish_sync(sync_gen, manual);
                 match error {
                     Some(e) => self.notify_important(
                         "quiet-sync",
@@ -83,28 +83,28 @@ impl AppView {
                         true,
                         Some(crate::ui::notifications::NoticeAction::OpenConnections),
                     ),
-                    None if !failures.is_empty() => {
-                        let first = failures.first().cloned().unwrap_or_default();
+                    None if !run.failures.is_empty() => {
+                        let first = run.failures.first().cloned().unwrap_or_default();
                         self.notify_important(
                             "quiet-sync-partial",
-                            format!("{} 项 Quiet 同步未完成", failures.len()),
+                            format!("{} 项 Quiet 同步未完成", run.failures.len()),
                             first,
                             true,
                             Some(crate::ui::notifications::NoticeAction::OpenConnections),
                         );
                     }
                     None => {
-                        if remote > 0 {
-                            if manual {
+                        if run.remote > 0 {
+                            if active_manual {
                                 self.show_notice(
                                     "Quiet 中有新改动，点「更新到本文」应用".to_string(),
                                 );
                             }
-                        } else if versions > 0 {
-                            self.show_notice(format!("已发现 {versions} 篇有 Quiet 新改动"));
-                        } else if manual && pushed > 0 {
-                            self.show_notice(format!("已推送 {pushed} 条批注到 Quiet"));
-                        } else if manual {
+                        } else if run.versions > 0 {
+                            self.show_notice(format!("已发现 {} 篇有 Quiet 新改动", run.versions));
+                        } else if active_manual && run.pushed > 0 {
+                            self.show_notice(format!("已推送 {} 条批注到 Quiet", run.pushed));
+                        } else if active_manual {
                             self.show_notice("Quiet 已是最新".to_string());
                         }
                     }
@@ -159,36 +159,6 @@ impl AppView {
                 self.handle_quiet_version_content(id, file, result);
             }
             Msg::QuietVersionRestored { id, result } => match result {
-                Ok(_) => {
-                    self.show_notice("已用该版本恢复 Quiet 正文".to_string());
-                    // 恢复会清掉待应用标记：重读条目让阅读器顶条与状态卡同步收敛。
-                    self.bg.send(Job::Item {
-                        id: id.clone(),
-                        want_exif: false,
-                    });
-                    if self
-                        .quiet_integration
-                        .quiet_versions
-                        .as_ref()
-                        .is_some_and(|dlg| dlg.id == id)
-                    {
-                        self.bg.send(Job::QuietVersions(id));
-                    }
-                }
-                Err(e) => {
-                    if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
-                        dlg.restoring = false;
-                    }
-                    self.notify_important(
-                        "quiet-version-restore",
-                        "恢复正文失败",
-                        e,
-                        true,
-                        Some(crate::ui::notifications::NoticeAction::OpenConnections),
-                    );
-                }
-            },
-            Msg::QuietRemoteApplied { id, result } => match result {
                 Ok(outcome) => {
                     self.quiet_integration.quiet_remote_dismissed.remove(&id);
                     self.quiet_integration.quiet_lost.remove(&id);
@@ -198,8 +168,14 @@ impl AppView {
                             *item = outcome.item.clone();
                         }
                     }
+                    if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
+                        if dlg.id == id {
+                            dlg.restoring = false;
+                            dlg.confirm_restore = false;
+                        }
+                    }
                     self.show_notice(
-                        "已将 Quiet 最新内容更新到本文（旧正文已备份到版本历史）".to_string(),
+                        "已用该版本恢复 Quiet 与本文正文（旧正文已备份到版本历史）".to_string(),
                     );
                     if self
                         .quiet_integration
@@ -214,19 +190,70 @@ impl AppView {
                         .as_ref()
                         .is_some_and(|clip| clip.id == id)
                     {
-                        // 正文与高亮重锚都已落盘：整篇重读，刷新当前阅读器。
-                        self.bg.send(Job::ArticleFull(id.clone()));
+                        // 两端正文与高亮重锚都已落盘：整篇重读，刷新当前阅读器。
+                        self.bg.send(Job::ArticleFull(id));
                     }
                     let _ = outcome.backup;
                 }
-                Err(e) => self.notify_important(
-                    "quiet-apply-remote",
-                    "更新到本文失败",
-                    e,
-                    true,
-                    Some(crate::ui::notifications::NoticeAction::OpenConnections),
-                ),
+                Err(e) => {
+                    if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
+                        if dlg.id == id {
+                            dlg.restoring = false;
+                        }
+                    }
+                    self.notify_important(
+                        "quiet-version-restore",
+                        "恢复正文失败",
+                        e,
+                        true,
+                        Some(crate::ui::notifications::NoticeAction::OpenConnections),
+                    );
+                }
             },
+            Msg::QuietRemoteApplied { id, result } => {
+                if self.quiet_integration.quiet_applying_id.as_ref() == Some(&id) {
+                    self.quiet_integration.quiet_applying_id = None;
+                }
+                match result {
+                    Ok(outcome) => {
+                        self.quiet_integration.quiet_remote_dismissed.remove(&id);
+                        self.quiet_integration.quiet_lost.remove(&id);
+                        self.apply_quiet_doc(&id, outcome.item.quiet_doc.clone());
+                        if let Some((current, item, _)) = &mut self.collection.sel_item {
+                            if current == &id {
+                                *item = outcome.item.clone();
+                            }
+                        }
+                        self.show_notice(
+                            "已将 Quiet 最新内容更新到本文（旧正文已备份到版本历史）".to_string(),
+                        );
+                        if self
+                            .quiet_integration
+                            .quiet_versions
+                            .as_ref()
+                            .is_some_and(|dlg| dlg.id == id)
+                        {
+                            self.bg.send(Job::QuietVersions(id.clone()));
+                        }
+                        if self
+                            .clip_reader
+                            .as_ref()
+                            .is_some_and(|clip| clip.id == id)
+                        {
+                            // 正文与高亮重锚都已落盘：整篇重读，刷新当前阅读器。
+                            self.bg.send(Job::ArticleFull(id.clone()));
+                        }
+                        let _ = outcome.backup;
+                    }
+                    Err(e) => self.notify_important(
+                        "quiet-apply-remote",
+                        "更新到本文失败",
+                        e,
+                        true,
+                        Some(crate::ui::notifications::NoticeAction::OpenConnections),
+                    ),
+                }
+            }
             _ => unreachable!("message dispatched to wrong handler"),
         }
         let _ = cx;
