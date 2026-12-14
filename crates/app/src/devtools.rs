@@ -29,6 +29,7 @@
 //! - `FULLFOLD_DEVTOOLS_CMD` 指定命令文件，脚本写 `seq=<递增>;move=first:<文件夹>`
 //!   （走真实 `add_items_to_folder` 路径）/ `next=<次数>` / `view=snapshot|clean` /
 //!   `welcome=switch|close` / `theme=light|dark|system` /
+//!   `panel_query=<词>` / `panel_scope=all|images|clips` / `panel_clear=1` /
 //!   `anno=open|close|toggle` / `focus=toggle` / `notice=dismiss` /
 //!   `preview=quicklook|detail|close` /
 //!   `zoom=in|out|reset|double|fit` / `wheel=<dy>[:zoom]` / `pinch=<delta>`
@@ -479,6 +480,14 @@ pub(crate) fn apply_after_list(
             app.open_search_panel(window, cx);
             if let Some(q) = value(&spec, "panel_query") {
                 app.search_panel_set_query(&q, window, cx);
+            }
+            if let Some(scope) = value(&spec, "panel_scope") {
+                let scope = match scope.to_ascii_lowercase().as_str() {
+                    "images" | "image" | "图" => crate::ui::search_panel::PanelScope::Images,
+                    "clips" | "clip" | "集" => crate::ui::search_panel::PanelScope::Clips,
+                    _ => crate::ui::search_panel::PanelScope::All,
+                };
+                app.set_search_panel_scope(scope, window, cx);
             }
             if let Some(n) = value(&spec, "panel_select").and_then(|v| v.parse::<i32>().ok()) {
                 for _ in 0..n.max(0) {

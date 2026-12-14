@@ -31,6 +31,31 @@ pub(super) fn apply_command(
                     }
                 }
             }
+            // 视觉巡检：驱动全局搜索浮层（面板已由启动规格 `panel=open` 打开）。
+            // 查询词 / 范围 / 清空全部走真实面板状态路径，截图脚本无需抢占前台键入。
+            "panel_query" => {
+                if app.navigation.search_panel.is_some() {
+                    app.search_panel_set_query(value, window, cx);
+                    acted = true;
+                }
+            }
+            "panel_scope" => {
+                if app.navigation.search_panel.is_some() {
+                    let scope = match value.to_ascii_lowercase().as_str() {
+                        "images" | "image" | "图" => crate::ui::search_panel::PanelScope::Images,
+                        "clips" | "clip" | "集" => crate::ui::search_panel::PanelScope::Clips,
+                        _ => crate::ui::search_panel::PanelScope::All,
+                    };
+                    app.set_search_panel_scope(scope, window, cx);
+                    acted = true;
+                }
+            }
+            "panel_clear" => {
+                if app.navigation.search_panel.is_some() {
+                    app.clear_search_panel_query(window, cx);
+                    acted = true;
+                }
+            }
             // 视觉巡检：切空间（`space=gallery|clips`），与侧栏分段同一路径。
             "space" => {
                 let next = match value.to_ascii_lowercase().as_str() {
