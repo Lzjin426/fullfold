@@ -188,6 +188,11 @@ impl AppView {
             .quiet_dialog
             .as_ref()
             .and_then(|q| q.link_error.clone());
+        let link_ambiguous = self
+            .quiet_integration
+            .quiet_dialog
+            .as_ref()
+            .and_then(|q| q.link_ambiguous.clone());
         let link_query_empty = self
             .quiet_integration
             .quiet_dialog
@@ -351,6 +356,68 @@ impl AppView {
                                 .child("正在搜索…"),
                         ),
                 );
+            } else if let Some((hit, candidates)) = link_ambiguous {
+                let mut rows = v_flex().w_full().gap(px(4.));
+                if let Some(err) = link_error {
+                    rows = rows.child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.5))
+                            .text_color(p.danger)
+                            .child(err),
+                    );
+                }
+                for (ix, cand) in candidates.iter().enumerate() {
+                    let key = format!("ql:ambig:{ix}");
+                    let hover = self.hover_value(&key);
+                    let hit2 = hit.clone();
+                    let root = cand.path.clone();
+                    let tail = short_library_suffix(&candidates, cand)
+                        .unwrap_or_else(|| cand.path.clone());
+                    rows = rows.child(
+                        h_flex()
+                            .id(key.clone())
+                            .w_full()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .gap(px(8.))
+                            .rounded(px(RADIUS_CHIP))
+                            .bg(alpha_mul(p.hover, hover))
+                            .items_center()
+                            .cursor_pointer()
+                            .child(icon_el(IconName::Folder, 13., p.accent))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text)
+                                            .child(format!("{} · {tail}", cand.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(p.text_tertiary)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(cand.path.clone()),
+                                    ),
+                            )
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.link_quiet_doc_hit_with_root(hit2.clone(), root.clone(), cx);
+                            })),
+                    );
+                }
+                panel = panel.child(rows);
             } else if let Some(err) = link_error {
                 panel = panel.child(
                     div()
@@ -575,10 +642,11 @@ impl AppView {
                                 }));
                             if let (Some(id), true) = (sync_id, has_cli) {
                                 sync.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.quiet_integration.quiet_manual_sync = true;
+                                    let sync_gen = this.quiet_integration.begin_sync(true);
                                     this.bg.send(Job::QuietSyncDoc {
                                         id: id.clone(),
                                         manual: true,
+                                        sync_gen,
                                     });
                                     this.show_notice("正在与 Quiet 同步…".to_string());
                                     cx.notify();

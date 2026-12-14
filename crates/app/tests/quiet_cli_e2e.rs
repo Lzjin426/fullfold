@@ -36,12 +36,26 @@ fn classifies_quiet_errors_for_entry_hints() {
         QuietErrorKind::Timeout
     );
     assert_eq!(classify_error("Quiet CLI 执行失败：permission denied"), QuietErrorKind::Other);
+    // 任意文件缺失报错（os error 2 / no such file）绝不能误判成未安装 CLI。
+    assert_eq!(
+        classify_error("Quiet 连接组件执行失败：/tmp/a.xml: No such file or directory (os error 2)"),
+        QuietErrorKind::Other
+    );
+    assert_eq!(
+        classify_error("未找到 Quiet 连接组件"),
+        QuietErrorKind::NotInstalled
+    );
 }
 
 #[test]
 fn parses_new_rev_from_changes() {
     let out = "{\"changes\":[{\"path\":\"a.xml\",\"rev_before\":\"old\",\"rev\":\"new1\"}]}";
     assert_eq!(parse_new_rev(out), "new1");
+    // 多行美化 JSON 与带前导日志行都必须能解析出 rev。
+    let pretty = "{\n  \"changes\": [\n    {\n      \"path\": \"a.xml\",\n      \"rev\": \"rev-pretty-1\"\n    }\n  ]\n}\n";
+    assert_eq!(parse_new_rev(pretty), "rev-pretty-1");
+    let with_log = "debug line\n{\n  \"changes\": [\n    {\"rev\": \"rev-pretty-2\"}\n  ]\n}";
+    assert_eq!(parse_new_rev(with_log), "rev-pretty-2");
     assert_eq!(parse_new_rev("not json"), "");
     assert_eq!(parse_new_rev("{\"changes\":[{\"path\":\"a.xml\"}]}"), "");
 }
@@ -1099,4 +1113,311 @@ fn parses_comment_thread_and_reply_ids_from_json() {
     assert_eq!(parsed.comment_id, "c0r4");
     assert_eq!(parsed.reply_id, "racmi");
     assert_eq!(parse_comment_added("not json").comment_id, "");
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn real_quiet_cli_handles_leading_dash_args_and_two_same_name_libraries() {
+    use fullfold_app::bg::quiet_sync::{quiet_import, quiet_push_notes_with_bin};
+    use fullfold_core::{
+        CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold, Highlight, Patch,
+        QuietNoteOp, QuietPendingComment,
+    };
+
+    let Some(bin) = find_quiet_bin() else {
+        return;
+    };
+    let base = temp_dir("dash-dup-libs");
+    // 两个同名 Quiet 仓库（都叫 notes），分别在不同父目录。
+    let lib_a = base.join("work/notes");
+    let lib_b = base.join("personal/notes");
+    for (dir, id_str) in [
+        (&lib_a, "aaaaaaaa-1111-2222-3333-444444444444"),
+        (&lib_b, "bbbbbbbb-1111-2222-3333-444444444444"),
+    ] {
+        std::fs::create_dir_all(dir.join(".quiet")).unwrap();
+        std::fs::write(
+            dir.join(".quiet/format.json"),
+            format!("{{\n  \"format\": 6,\n  \"id\": \"{id_str}\"\n}}\n"),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(lib_a.join("only-in-a")).unwrap();
+    std::fs::create_dir_all(lib_b.join("only-in-b")).unwrap();
+
+    // 1) 同名库列表隔离：list_folders_in 传 lib_b 只看到 only-in-b，绝不串到 lib_a。
+    let folders_b = list_folders_in(&bin, "notes", Some(&lib_b)).expect("列出 lib_b 文件夹应成功");
+    assert!(folders_b.iter().any(|f| f.path == "notes/only-in-b"), "{folders_b:?}");
+    assert!(!folders_b.iter().any(|f| f.path.contains("only-in-a")), "{folders_b:?}");
+
+    // 2) 前导 `-` 子目录名与文档标题：在 lib_b 下创建 `- 子目录` 与 `- 标题` 文档。
+    let created_dir = create_folder_in(&bin, Some(&lib_b), "only-in-b", "- 子目录")
+        .expect("前导 - 子目录创建应成功");
+    assert!(created_dir.ends_with("- 子目录"), "{created_dir}");
+    let created_doc = export_rich_doc_impl(
+        &bin,
+        Some(&lib_b),
+        "- 前导短横标题",
+        "正文含 - 重要观点 与 --flag-quote 词句。\n",
+        &created_dir,
+        false,
+    )
+    .expect("前导 - 文档标题导出应成功");
+    assert!(created_doc.contains("- 前导短横标题"), "{created_doc}");
+
+    // 3) 真 CLI 批注前导 `-` / `--`：新增、修改、删除全部成功。
+    let blocks = list_blocks(&bin, &created_doc, Some(&lib_b)).expect("读块应成功");
+    let block_ref = &blocks[0].reference;
+    let added1 = add_comment(
+        &bin,
+        Some(&lib_b),
+        &created_doc,
+        block_ref,
+        "- 重要观点",
+        "- 重要观点",
+        1,
+        "Fullfold",
+    )
+    .expect("前导 `- 重要观点` 批注不得报 unknown option");
+    assert!(!added1.comment_id.is_empty());
+    let added2 = add_comment(
+        &bin,
+        Some(&lib_b),
+        &created_doc,
+        block_ref,
+        "--page",
+        "--flag-quote",
+        1,
+        "Fullfold",
+    )
+    .expect("前导 `--page` 批注与 `--flag-quote` 引文不得被误判为选项");
+    assert!(!added2.comment_id.is_empty());
+    let edit_rev = edit_comment(
+        &bin,
+        Some(&lib_b),
+        &created_doc,
+        &added1.comment_id,
+        &added1.reply_id,
+        "--edited-note",
+    )
+    .expect("前导 `--edited-note` 修改批注应成功");
+    assert!(!edit_rev.is_empty());
+    let comments = list_comments(&bin, Some(&lib_b), &created_doc).unwrap();
+    assert!(comments.iter().any(|c| c.id == added1.comment_id
+        && c.replies.iter().any(|r| r.text.contains("edited-note"))));
+    delete_comment(&bin, Some(&lib_b), &created_doc, &added2.comment_id)
+        .expect("删除批注应成功");
+
+    // 4) 同名库导出 + 实时推批注只落到选中的 lib_b，lib_a 保持零文件。
+    let backend: fullfold_app::bg::SharedBackend =
+        std::sync::Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+    let md = "第一段 精准落库词 校验。\n";
+    let payload = CapturePayload {
+        video: None,
+        refresh: false,
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/same-name-lib".into(),
+            title: "同名库导出验证".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: md.into(),
+            html: "<p>x</p>".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let id = backend.save_capture(&payload, &mut |_| {}).unwrap().items[0].clone();
+    quiet_import(
+        &backend,
+        &bin,
+        std::slice::from_ref(&id),
+        "only-in-b",
+        None,
+        false,
+        false,
+        Some(&lib_b),
+        Some(&lib_b),
+        false,
+        &mut |_, _, _| {},
+    )
+    .expect("导出到第二个同名库 lib_b 应成功");
+    let doc = backend.item(&id).unwrap().quiet_doc.unwrap();
+    assert_eq!(doc.library_path, lib_b.to_string_lossy());
+    assert!(
+        std::fs::read_dir(lib_a.join("only-in-a")).unwrap().count() == 0,
+        "另一个同名库 lib_a 不得被写入"
+    );
+    let pos = md.find("精准落库词").unwrap();
+    backend
+        .patch(
+            &id,
+            &Patch {
+                highlights: Some(vec![Highlight {
+                    id: "hl_dash".into(),
+                    start: pos,
+                    end: pos + "精准落库词".len(),
+                    quote: "精准落库词".into(),
+                    color: "yellow".into(),
+                    note: "- 重要观点".into(),
+                    created_at: 1,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let (_, pushed, pending, err) = quiet_push_notes_with_bin(
+        &backend,
+        &bin,
+        &id,
+        vec![QuietPendingComment {
+            highlight_id: "hl_dash".into(),
+            quote: "精准落库词".into(),
+            note: "- 重要观点".into(),
+            created_at: 1,
+            op: QuietNoteOp::Add,
+            comment_id: String::new(),
+        }],
+    );
+    assert!(err.is_none(), "{err:?}");
+    assert_eq!((pushed, pending), (1, 0));
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn real_quiet_cli_restore_version_converges_both_sides_end_to_end() {
+    use fullfold_app::bg::quiet_sync::{
+        quiet_apply_remote_with_bin, quiet_import, quiet_restore_version_with_bin,
+        quiet_sync_scan_collect_for_test,
+    };
+    use fullfold_app::bg::Msg;
+    use fullfold_core::{CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold};
+
+    let Some(bin) = find_quiet_bin() else {
+        return;
+    };
+    let base = temp_dir("restore-e2e");
+    let lib_dir = base.join("lib");
+    std::fs::create_dir_all(lib_dir.join(".quiet")).unwrap();
+    std::fs::create_dir_all(lib_dir.join("inbox")).unwrap();
+    std::fs::write(
+        lib_dir.join(".quiet/format.json"),
+        "{\n  \"format\": 6,\n  \"id\": \"cccccccc-1111-2222-3333-444444444444\"\n}\n",
+    )
+    .unwrap();
+
+    let backend: fullfold_app::bg::SharedBackend =
+        std::sync::Arc::new(Fullfold::open(&base.join("clip")).unwrap());
+    let payload = CapturePayload {
+        video: None,
+        refresh: false,
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/restore-e2e".into(),
+            title: "版本恢复双端闭环".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "初始正文 零号版本。\n".into(),
+            html: "<p>初始</p>".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let id = backend.save_capture(&payload, &mut |_| {}).unwrap().items[0].clone();
+    quiet_import(
+        &backend,
+        &bin,
+        std::slice::from_ref(&id),
+        "inbox",
+        None,
+        false,
+        false,
+        Some(&lib_dir),
+        Some(&lib_dir),
+        false,
+        &mut |_, _, _| {},
+    )
+    .expect("导出应成功");
+    let rel = backend.item(&id).unwrap().quiet_doc.unwrap().path;
+
+    // 1) Quiet 侧写入版本一 → 扫描存档 v1 → 更新到本文。
+    insert_summary(&bin, Some(&lib_dir), &rel, None, "版本一专属内容。\n").unwrap();
+    let msgs1 = quiet_sync_scan_collect_for_test(&backend, &bin);
+    let v1_file = msgs1
+        .iter()
+        .find_map(|m| match m {
+            Msg::QuietSyncItem {
+                version: Some(v), ..
+            } => Some(v.file.clone()),
+            _ => None,
+        })
+        .expect("应存下版本一快照");
+    quiet_apply_remote_with_bin(&backend, &bin, &id).unwrap();
+
+    // 2) Quiet 侧再写入版本二 → 扫描存档 v2 → 更新到本文。
+    insert_summary(&bin, Some(&lib_dir), &rel, None, "版本二后来追加内容。\n").unwrap();
+    let _ = quiet_sync_scan_collect_for_test(&backend, &bin);
+    quiet_apply_remote_with_bin(&backend, &bin, &id).unwrap();
+
+    // 3) 用版本一快照恢复：Quiet 与 Fullfold 本地 content.md 必须双端一致回到版本一！
+    let outcome = quiet_restore_version_with_bin(&backend, &bin, &id, &v1_file)
+        .expect("真 CLI 版本恢复应成功");
+    let doc = outcome.item.quiet_doc.expect("应保持关联");
+    let quiet_info = info(&bin, Some(&lib_dir), &rel).unwrap();
+    assert_eq!(doc.last_rev, quiet_info.rev, "本地 last_rev 必须等于 Quiet 最新 rev");
+    assert!(doc.pending_remote_rev.is_empty(), "恢复后待应用标记必须清空");
+
+    let quiet_md = read_markdown(&bin, Some(&lib_dir), &rel).unwrap();
+    let local_md_path = {
+        let mut p = backend.original_path(&id).unwrap();
+        while let Some(parent) = p.parent() {
+            if parent.join("item.json").is_file() {
+                p = parent.to_path_buf();
+                break;
+            }
+            p = parent.to_path_buf();
+        }
+        p.join("files/content.md")
+    };
+    let local_md = std::fs::read_to_string(&local_md_path).unwrap();
+    assert!(quiet_md.contains("版本一专属内容"), "Quiet 应回到版本一：{quiet_md}");
+    assert!(!quiet_md.contains("版本二后来追加内容"), "Quiet 不应残留版本二：{quiet_md}");
+    assert!(local_md.contains("版本一专属内容"), "Fullfold 本地正文应回到版本一：{local_md}");
+    assert!(!local_md.contains("版本二后来追加内容"), "Fullfold 本地正文不应残留版本二：{local_md}");
+
+    // 恢复前的本地版本二内容必须已备份。
+    let backup = backend.quiet_version_read(&id, &outcome.backup.file).unwrap();
+    assert!(backup.contains("版本二后来追加内容"), "恢复前旧正文应留备份：{backup}");
+
+    // FTS 检索与当前恢复后的正文一致。
+    let hits_v1 = backend.search_groups("版本一专属内容", None, 10).unwrap();
+    assert!(hits_v1.body_hits.iter().any(|h| h.id == id));
+    let hits_v2 = backend.search_groups("版本二后来追加内容", None, 10).unwrap();
+    assert!(!hits_v2.body_hits.iter().any(|h| h.id == id));
+
+    // 4) 再次扫描：双端完全一致，不得产生新快照或待应用提示！
+    let msgs_after = quiet_sync_scan_collect_for_test(&backend, &bin);
+    for msg in &msgs_after {
+        if let Msg::QuietSyncItem {
+            lost,
+            version,
+            remote_pending,
+            error,
+            ..
+        } = msg
+        {
+            assert!(!lost);
+            assert!(error.is_none(), "{error:?}");
+            assert!(version.is_none(), "双端一致后不得再存快照");
+            assert!(!remote_pending, "双端一致后不得再提示远端改动");
+        }
+    }
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&base);
 }

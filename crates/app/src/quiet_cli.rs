@@ -57,28 +57,97 @@ pub fn list_libraries(bin: &Path) -> Result<Vec<QuietLibrary>, String> {
 /// 列出指定库下的全部多级文件夹（不含库根本身；调用方会把库根作为第一项展示）。
 #[cfg(not(target_family = "wasm"))]
 pub fn list_folders(bin: &Path, library_name: &str) -> Result<Vec<QuietFolder>, String> {
-    let out = run_quiet(
-        bin,
-        &["ls", library_name, "-r", "--kind", "folder", "--json"],
-        None,
-    )?;
-    parse_folders_json(&out, library_name)
+    list_folders_in(bin, library_name, None)
+}
+
+/// 按库名或精确库根列出多级文件夹；存在同名库时传 `library_root` 避免 ambiguous。
+#[cfg(not(target_family = "wasm"))]
+pub fn list_folders_in(
+    bin: &Path,
+    library_name: &str,
+    library_root: Option<&Path>,
+) -> Result<Vec<QuietFolder>, String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(root) = library_root {
+        args.push("--library".to_string());
+        args.push(root.to_string_lossy().into_owned());
+        args.extend([
+            "ls".to_string(),
+            "-r".to_string(),
+            "--kind".to_string(),
+            "folder".to_string(),
+            "--json".to_string(),
+        ]);
+    } else {
+        args.extend([
+            "ls".to_string(),
+            "-r".to_string(),
+            "--kind".to_string(),
+            "folder".to_string(),
+            "--json".to_string(),
+            "--".to_string(),
+            library_name.to_string(),
+        ]);
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_quiet(bin, &refs, None)?;
+    let mut folders = parse_folders_json(&out, library_name)?;
+    if library_root.is_some() && !library_name.is_empty() {
+        let prefix = format!("{library_name}/");
+        for folder in &mut folders {
+            if !folder.path.starts_with(&prefix) {
+                let rel = folder.path.trim_start_matches('/');
+                folder.depth = rel.matches('/').count();
+                folder.path = format!("{prefix}{rel}");
+            }
+        }
+    }
+    Ok(folders)
 }
 
 /// 在指定库/父目录下新建子文件夹，返回新建后的 Quiet 路径。
 #[cfg(not(target_family = "wasm"))]
 pub fn create_folder(bin: &Path, parent_in: &str, name: &str) -> Result<String, String> {
+    create_folder_in(bin, None, parent_in, name)
+}
+
+/// 在指定库根（或全局路径）的父目录下新建子文件夹；用 `--` 防护前导 `-` 目录名。
+#[cfg(not(target_family = "wasm"))]
+pub fn create_folder_in(
+    bin: &Path,
+    library_root: Option<&Path>,
+    parent_in: &str,
+    name: &str,
+) -> Result<String, String> {
     let clean = name.trim();
     if clean.is_empty() {
         return Err("文件夹名不能为空".to_string());
     }
-    let out = run_quiet(bin, &["mkdir", clean, "--in", parent_in, "--json"], None)?;
+    let mut args: Vec<String> = Vec::new();
+    if let Some(root) = library_root {
+        args.push("--library".to_string());
+        args.push(root.to_string_lossy().into_owned());
+    }
+    args.push("mkdir".to_string());
+    if !parent_in.is_empty() {
+        args.push("--in".to_string());
+        args.push(parent_in.to_string());
+    }
+    args.push("--json".to_string());
+    args.push("--".to_string());
+    args.push(clean.to_string());
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = run_quiet(bin, &refs, None)?;
     if let Some(v) = parse_quiet_json(&out) {
         if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
             return Ok(p.to_string());
         }
     }
-    Ok(format!("{parent_in}/{clean}"))
+    if parent_in.is_empty() {
+        Ok(clean.to_string())
+    } else {
+        Ok(format!("{parent_in}/{clean}"))
+    }
 }
 
 /// 通过 `quiet new <title> --kind doc --in <target_in> --md - [--open] --json`
@@ -113,24 +182,29 @@ pub fn export_rich_doc_impl(
     }
     args.extend([
         "new".to_string(),
-        clean_title.clone(),
         "--kind".to_string(),
         "doc".to_string(),
-        "--in".to_string(),
-        target_in.to_string(),
-        "--md".to_string(),
-        "-".to_string(),
-        "--json".to_string(),
     ]);
+    if !(library_override.is_some() && target_in.is_empty()) {
+        args.push("--in".to_string());
+        args.push(target_in.to_string());
+    }
+    args.extend(["--md".to_string(), "-".to_string(), "--json".to_string()]);
     if open_after {
         args.push("--open".to_string());
     }
+    args.push("--".to_string());
+    args.push(clean_title.clone());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &arg_refs, Some(staged_md.as_bytes()))?;
     if let Some(path) = extract_created_path(&out) {
         return Ok(path);
     }
-    Ok(format!("{target_in}/{clean_title}.xml"))
+    if target_in.is_empty() {
+        Ok(format!("{clean_title}.xml"))
+    } else {
+        Ok(format!("{target_in}/{clean_title}.xml"))
+    }
 }
 
 /// 打开指定文档（`quiet open DOC`）：批量导出时最后一篇失败，用它回退打开上一篇成功的。
@@ -142,6 +216,7 @@ pub fn open_doc(bin: &Path, path: &str, library: Option<&Path>) -> Result<(), St
         args.push(lib.to_string_lossy().into_owned());
     }
     args.push("open".to_string());
+    args.push("--".to_string());
     args.push(path.to_string());
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &arg_refs, None).map(|_| ())
@@ -176,6 +251,11 @@ fn parse_quiet_values(out: &str) -> Vec<serde_json::Value> {
         values.push(value);
     }
     if values.is_empty() {
+        if let Some(value) = parse_quiet_json(out) {
+            values.push(value);
+        }
+    }
+    if values.is_empty() {
         for line in out.lines() {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) {
                 values.push(value);
@@ -199,12 +279,15 @@ pub fn import_docxml(
         args.push("--library".to_string());
         args.push(lib.to_string_lossy().into_owned());
     }
+    args.push("import".to_string());
+    if !(library.is_some() && target_in.is_empty()) {
+        args.push("--in".to_string());
+        args.push(target_in.to_string());
+    }
     args.extend([
-        "import".to_string(),
-        xml_path.to_string_lossy().into_owned(),
-        "--in".to_string(),
-        target_in.to_string(),
         "--json".to_string(),
+        "--".to_string(),
+        xml_path.to_string_lossy().into_owned(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;
@@ -217,7 +300,17 @@ pub fn import_docxml(
                 .map(str::to_string);
         }
     }
-    let path = made.unwrap_or_else(|| format!("{target_in}/{}", xml_path.file_stem().and_then(|s| s.to_str()).unwrap_or("未命名")));
+    let path = made.unwrap_or_else(|| {
+        let stem = xml_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("未命名");
+        if target_in.is_empty() {
+            stem.to_string()
+        } else {
+            format!("{target_in}/{stem}")
+        }
+    });
     if open_after {
         let _ = open_doc(bin, &path, library);
     }
@@ -248,7 +341,12 @@ pub fn list_blocks(bin: &Path, doc: &str, library: Option<&Path>) -> Result<Vec<
         args.push("--library".to_string());
         args.push(lib.to_string_lossy().into_owned());
     }
-    args.extend(["blocks".to_string(), doc.to_string(), "--json".to_string()]);
+    args.extend([
+        "blocks".to_string(),
+        "--json".to_string(),
+        "--".to_string(),
+        doc.to_string(),
+    ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;
     let v = parse_quiet_json(&out).ok_or_else(|| format!("解析 Quiet blocks 失败：{out}"))?;
@@ -321,14 +419,19 @@ pub fn insert_summary(
         args.push(lib.to_string_lossy().into_owned());
     }
     args.push("insert".to_string());
-    args.push(doc.to_string());
     if let Some(reference) = before {
         args.push("--before".to_string());
         args.push(reference.to_string());
     } else {
         args.push("--end".to_string());
     }
-    args.extend(["--md".to_string(), "-".to_string(), "--json".to_string()]);
+    args.extend([
+        "--md".to_string(),
+        "-".to_string(),
+        "--json".to_string(),
+        "--".to_string(),
+        doc.to_string(),
+    ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, Some(markdown.as_bytes())).map(|out| parse_new_rev(&out))
 }
@@ -350,9 +453,9 @@ pub enum QuietErrorKind {
 
 pub fn classify_error(error: &str) -> QuietErrorKind {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("无法启动 quiet 连接组件") || lower.contains("无法启动 quiet cli")
-        || lower.contains("os error 2")
-        || lower.contains("no such file")
+    if lower.contains("无法启动 quiet 连接组件")
+        || lower.contains("无法启动 quiet cli")
+        || lower.contains("未找到 quiet 连接组件")
     {
         QuietErrorKind::NotInstalled
     } else if lower.contains("超时") {
@@ -385,7 +488,12 @@ pub fn info(bin: &Path, library: Option<&Path>, doc: &str) -> Result<QuietDocInf
         args.push("--library".to_string());
         args.push(lib.to_string_lossy().into_owned());
     }
-    args.extend(["info".to_string(), doc.to_string(), "--json".to_string()]);
+    args.extend([
+        "info".to_string(),
+        "--json".to_string(),
+        "--".to_string(),
+        doc.to_string(),
+    ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;
     let v = parse_quiet_json(&out).ok_or_else(|| format!("解析 Quiet info 失败：{out}"))?;
@@ -421,24 +529,22 @@ pub fn read_markdown(bin: &Path, library: Option<&Path>, doc: &str) -> Result<St
     }
     args.extend([
         "read".to_string(),
-        doc.to_string(),
         "--as".to_string(),
         "md".to_string(),
         "--max-chars".to_string(),
         "0".to_string(),
+        "--".to_string(),
+        doc.to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, None)
 }
 
-/// 从 Quiet 命令输出里取提交后的新 rev（`changes[*].rev`）。
+/// 从 Quiet 命令输出里取提交后的新 rev（`changes[*].rev`），支持单行、NDJSON 与多行美化 JSON。
 #[doc(hidden)]
 pub fn parse_new_rev(out: &str) -> String {
     let mut latest = String::new();
-    for line in out.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
-            continue;
-        };
+    for v in parse_quiet_values(out) {
         if let Some(changes) = v.get("changes").and_then(|c| c.as_array()) {
             for change in changes {
                 if let Some(rev) = change.get("rev").and_then(|r| r.as_str()) {

@@ -438,7 +438,7 @@ impl AppView {
                     crate::ui::quiet_gallery_view::quiet_refresh_button(self, cx),
                     &p,
                     refresh_hover,
-                    "刷新 外部仓库",
+                    "刷新外部仓库",
                     None,
                 );
                 let group = pill_group(&p)

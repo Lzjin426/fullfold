@@ -21,19 +21,24 @@ pub fn add_comment(
     }
     args.extend([
         "comment".to_string(),
-        format!("{doc}#{}", block_ref.trim_start_matches('#')),
-        note.to_string(),
-        "--quote".to_string(),
-        quote.to_string(),
+        format!("--quote={quote}"),
         "--occurrence".to_string(),
         occurrence.to_string(),
-        "--author".to_string(),
-        author.to_string(),
+        format!("--author={author}"),
         // 不带 --json 时真 CLI 只打人类文本，rev 与批注 ID 都解析不到。
         "--json".to_string(),
+        // `--` 之后一律按位置参数解析，防止前导 `-` 的正文或路径被当成选项报错。
+        "--".to_string(),
+        format!("{doc}#{}", block_ref.trim_start_matches('#')),
+        note.to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_quiet(bin, &refs, None).map(|out| parse_comment_added(&out))
+    let out = run_quiet(bin, &refs, None)?;
+    let added = parse_comment_added(&out);
+    if added.comment_id.trim().is_empty() {
+        return Err("Quiet 未返回批注 ID，同步状态异常".to_string());
+    }
+    Ok(added)
 }
 
 /// 在引用块根节点上挂整块批注（不带 `--quote` / `--occurrence`），返回提交结果。
@@ -55,14 +60,19 @@ pub fn add_block_comment(
     }
     args.extend([
         "comment".to_string(),
+        format!("--author={author}"),
+        "--json".to_string(),
+        "--".to_string(),
         format!("{doc}#{}", block_ref.trim_start_matches('#')),
         note.to_string(),
-        "--author".to_string(),
-        author.to_string(),
-        "--json".to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_quiet(bin, &refs, None).map(|out| parse_comment_added(&out))
+    let out = run_quiet(bin, &refs, None)?;
+    let added = parse_comment_added(&out);
+    if added.comment_id.trim().is_empty() {
+        return Err("Quiet 未返回批注 ID，同步状态异常".to_string());
+    }
+    Ok(added)
 }
 
 /// 修改已推送批注的文字（`quiet comment edit DOC ID --reply RID TEXT`）。
@@ -83,12 +93,13 @@ pub fn edit_comment(
     args.extend([
         "comment".to_string(),
         "edit".to_string(),
-        doc.to_string(),
-        comment_id.to_string(),
         "--reply".to_string(),
         reply_id.to_string(),
-        note.to_string(),
         "--json".to_string(),
+        "--".to_string(),
+        doc.to_string(),
+        comment_id.to_string(),
+        note.to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, None).map(|out| parse_new_rev(&out))
@@ -110,9 +121,10 @@ pub fn delete_comment(
     args.extend([
         "comment".to_string(),
         "delete".to_string(),
+        "--json".to_string(),
+        "--".to_string(),
         doc.to_string(),
         comment_id.to_string(),
-        "--json".to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     run_quiet(bin, &refs, None).map(|out| parse_new_rev(&out))
@@ -213,10 +225,11 @@ pub fn list_comments(
     }
     args.extend([
         "comments".to_string(),
-        doc.to_string(),
         "--status".to_string(),
         "all".to_string(),
         "--json".to_string(),
+        "--".to_string(),
+        doc.to_string(),
     ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_quiet(bin, &refs, None)?;

@@ -36,38 +36,46 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(q) = &mut self.quiet_integration.quiet_dialog else {
-            return;
-        };
-        q.link_existing = true;
-        q.link_error = None;
-        q.relink = true;
-        if q.link_input.is_none() {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder("搜索 Quiet 里的文档标题或正文…")
-            });
-            let sub = cx.subscribe_in(
-                &input,
-                window,
-                |this, ent, ev: &InputEvent, window, cx| {
-                    match ev {
-                        InputEvent::Change => {
-                            if let Some(q) = &mut this.quiet_integration.quiet_dialog {
-                                q.link_query = ent.read(cx).value().to_string();
+        let need_libs = {
+            let Some(q) = &mut self.quiet_integration.quiet_dialog else {
+                return;
+            };
+            q.link_existing = true;
+            q.link_error = None;
+            q.link_ambiguous = None;
+            q.relink = true;
+            let need = q.libraries.is_empty() && q.cli_bin.is_some();
+            if q.link_input.is_none() {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("搜索 Quiet 里的文档标题或正文…")
+                });
+                let sub = cx.subscribe_in(
+                    &input,
+                    window,
+                    |this, ent, ev: &InputEvent, window, cx| {
+                        match ev {
+                            InputEvent::Change => {
+                                if let Some(q) = &mut this.quiet_integration.quiet_dialog {
+                                    q.link_query = ent.read(cx).value().to_string();
+                                }
                             }
+                            InputEvent::PressEnter { .. } => {
+                                this.search_quiet_docs(cx);
+                            }
+                            _ => return,
                         }
-                        InputEvent::PressEnter { .. } => {
-                            this.search_quiet_docs(cx);
-                        }
-                        _ => return,
-                    }
-                    let _ = window;
-                    cx.notify();
-                },
-            );
-            if let Some(q) = &mut self.quiet_integration.quiet_dialog {
-                q.link_input = Some((input, sub));
+                        let _ = window;
+                        cx.notify();
+                    },
+                );
+                if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+                    q.link_input = Some((input, sub));
+                }
             }
+            need
+        };
+        if need_libs {
+            self.bg.send(Job::QuietLoadLibraries);
         }
         cx.notify();
     }
@@ -92,12 +100,17 @@ impl AppView {
                     .or_else(|| {
                         q.libraries
                             .iter()
-                            .find(|l| l.name == q.selected_lib)
+                            .find(|l| {
+                                !q.selected_lib_path.is_empty()
+                                    && library_key(l) == q.selected_lib_path
+                            })
+                            .or_else(|| q.libraries.iter().find(|l| l.name == q.selected_lib))
                             .map(|l| PathBuf::from(&l.path))
                     })
             };
             q.link_loading = true;
             q.link_error = None;
+            q.link_ambiguous = None;
             Some(Job::QuietSearchDocs {
                 bin,
                 library,
@@ -131,9 +144,57 @@ impl AppView {
     }
 
     /// 选中一篇已有文档：直接重绑关联，不动文档内容。
+    /// 若检测到多个同名 Quiet 仓库且缺失已保存库根，先引导用户选择目标仓库，绝不盲绑第一个库。
     pub fn link_quiet_doc_hit(
         &mut self,
         hit: crate::quiet_cli::QuietDocHit,
+        cx: &mut Context<Self>,
+    ) {
+        let resolved = self.quiet_integration.quiet_dialog.as_ref().map(|q| {
+            let path = hit.path.replace('\\', "/");
+            let library = if path.contains('/') {
+                path.split('/').next().unwrap_or_default().to_string()
+            } else {
+                q.selected_lib.clone()
+            };
+            let saved_root = q
+                .linked
+                .as_ref()
+                .filter(|d| d.library == library && !d.library_path.is_empty())
+                .map(|d| d.library_path.as_str());
+            (
+                library.clone(),
+                crate::bg::quiet_sync::resolve_relink_library_root(
+                    &q.libraries,
+                    &library,
+                    saved_root,
+                ),
+            )
+        });
+        let Some((library, outcome)) = resolved else {
+            return;
+        };
+        match outcome {
+            Ok(library_root) => {
+                self.link_quiet_doc_hit_with_root(hit, library_root.unwrap_or_default(), cx);
+            }
+            Err(candidates) => {
+                if let Some(q) = &mut self.quiet_integration.quiet_dialog {
+                    q.link_ambiguous = Some((hit, candidates));
+                    q.link_error = Some(format!(
+                        "检测到多个名为「{library}」的 Quiet 仓库，请选择该文档所在的仓库："
+                    ));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// 明确指定目标仓库路径后执行重绑关联。
+    pub fn link_quiet_doc_hit_with_root(
+        &mut self,
+        hit: crate::quiet_cli::QuietDocHit,
+        library_path: String,
         cx: &mut Context<Self>,
     ) {
         let now = std::time::SystemTime::now()
@@ -177,21 +238,7 @@ impl AppView {
             } else {
                 q.selected_lib.clone()
             };
-            // 始终保存真实库根：优先按 path 首段（库名）匹配当前可用库，
-            // 同名库时也保留路径，CLI 侧才不会因丢 --library 报 ambiguous。
-            let library_path = q
-                .libraries
-                .iter()
-                .find(|l| l.name == library)
-                .map(|l| l.path.clone())
-                .filter(|p| !p.is_empty())
-                .or_else(|| {
-                    q.linked
-                        .as_ref()
-                        .filter(|d| d.library == library && !d.library_path.is_empty())
-                        .map(|d| d.library_path.clone())
-                })
-                .unwrap_or_default();
+            q.link_ambiguous = None;
             q.link_loading = true;
             q.link_error = None;
             Some(Job::QuietLinkDoc {
@@ -231,6 +278,7 @@ impl AppView {
                 q.link_existing = false;
                 q.link_results.clear();
                 q.link_error = None;
+                q.link_ambiguous = None;
                 q.linked = item.quiet_doc.clone();
                 self.quiet_integration.quiet_lost.remove(&id);
                 self.apply_quiet_doc(&id, item.quiet_doc.clone());
@@ -239,5 +287,103 @@ impl AppView {
             Err(e) => q.link_error = Some(e),
         }
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::{
+        has_duplicate_library_name, pick_default_library_entry, resolve_export_target,
+        short_library_suffix, QuietLibrary,
+    };
+
+    fn lib(name: &str, path: &str, available: bool) -> QuietLibrary {
+        QuietLibrary {
+            name: name.to_string(),
+            path: path.to_string(),
+            is_default: false,
+            available,
+        }
+    }
+
+    #[test]
+    fn duplicate_library_names_use_root_key_suffix_and_cli_library() {
+        let libs = vec![
+            lib("notes", "/Users/alice/work/notes", true),
+            lib("notes", "/Users/alice/personal/notes", true),
+            lib("solo", "/Users/alice/solo", true),
+        ];
+        assert!(has_duplicate_library_name(&libs, "notes"));
+        assert!(!has_duplicate_library_name(&libs, "solo"));
+
+        // 下拉后缀区分同名库，非同名库不加后缀。
+        assert_eq!(
+            short_library_suffix(&libs, &libs[0]).as_deref(),
+            Some("work/notes")
+        );
+        assert_eq!(
+            short_library_suffix(&libs, &libs[1]).as_deref(),
+            Some("personal/notes")
+        );
+        assert_eq!(short_library_suffix(&libs, &libs[2]), None);
+
+        // 偏好按物理路径精确选中第二个同名库。
+        let picked = pick_default_library_entry(&libs, Some("/Users/alice/personal/notes"))
+            .expect("应按精确路径选中第二个同名库");
+        assert_eq!(picked.path, "/Users/alice/personal/notes");
+
+        // 同名库导出必须传 cli_library = Some(root) 且把 target_in 折算为库内相对路径。
+        let (root, cli_lib, target_in) = resolve_export_target(
+            &libs,
+            "/Users/alice/personal/notes",
+            "notes",
+            "notes/01-inbox",
+        );
+        assert_eq!(root.as_deref(), Some(std::path::Path::new("/Users/alice/personal/notes")));
+        assert_eq!(cli_lib, root);
+        assert_eq!(target_in, "01-inbox");
+
+        // 选库根时库内相对路径为空串（CLI 省略 --in）。
+        let (_, cli_lib_root, target_root) = resolve_export_target(
+            &libs,
+            "/Users/alice/work/notes",
+            "notes",
+            "notes",
+        );
+        assert_eq!(cli_lib_root.as_deref(), Some(std::path::Path::new("/Users/alice/work/notes")));
+        assert_eq!(target_root, "");
+
+        // 唯一库名走全局模式（不传 cli_library，保留带库名前缀的 target_in）。
+        let (solo_root, solo_cli, solo_target) =
+            resolve_export_target(&libs, "/Users/alice/solo", "solo", "solo/inbox");
+        assert_eq!(solo_root.as_deref(), Some(std::path::Path::new("/Users/alice/solo")));
+        assert!(solo_cli.is_none());
+        assert_eq!(solo_target, "solo/inbox");
+    }
+
+    #[test]
+    fn relink_resolution_matches_saved_root_and_refuses_ambiguous_same_name() {
+        let libs = vec![
+            lib("notes", "/Users/alice/work/notes", true),
+            lib("notes", "/Users/alice/personal/notes", true),
+            lib("solo", "/Users/alice/solo", true),
+        ];
+        // 有已保存 library_root：精确命中，不报错。
+        let exact = crate::bg::quiet_sync::resolve_relink_library_root(
+            &libs,
+            "notes",
+            Some("/Users/alice/personal/notes"),
+        )
+        .expect("已有保存路径应精确匹配");
+        assert_eq!(exact.as_deref(), Some("/Users/alice/personal/notes"));
+
+        // 缺失保存路径且存在多个同名库：必须返回冲突候选，绝不盲取第一个。
+        let err = crate::bg::quiet_sync::resolve_relink_library_root(&libs, "notes", None)
+            .expect_err("缺失路径的同名库必须拒绝盲绑");
+        assert_eq!(err.len(), 2);
+
+        // 唯一库名：自动解析出库根。
+        let unique = crate::bg::quiet_sync::resolve_relink_library_root(&libs, "solo", None)
+            .expect("唯一库名应直接命中");
+        assert_eq!(unique.as_deref(), Some("/Users/alice/solo"));
+    }
 }
