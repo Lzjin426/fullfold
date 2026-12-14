@@ -181,10 +181,12 @@
           if (typeof setDemoVisible === 'function') setDemoVisible(!!data.visible);
         } catch {}
       });
-      const mod = await import('./pkg/fullfold_web.js');
+      const mod = await import('./pkg/fullfold_web.js?v=__FULLFOLD_WEB_VERSION__');
       setDemoVisible = mod.set_demo_visible || null;
       const { default: init } = mod;
-      const wasm = await init({ module_or_path: './pkg/fullfold_web_bg.wasm' });
+      const wasm = await init({
+        module_or_path: './pkg/fullfold_web_bg.wasm?v=__FULLFOLD_WEB_VERSION__',
+      });
       // 真浏览器验收（?perf=1）：暴露 wasm 线性内存大小——解码后的位图与素材
       // 主要驻留在这里，用来核对 28 MB 轻预算下的峰值是否被封顶。
       if (new URLSearchParams(location.search).get('perf') === '1' && wasm?.memory) {

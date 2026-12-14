@@ -90,7 +90,9 @@ if [[ -z "$WASM_OPT_BIN" ]]; then
   done
   shopt -u nullglob
 fi
+WASM_OPT_SKIP=""
 if [[ "$WASM_OPT_BIN" =~ ^(0|none|skip)$ ]]; then
+  WASM_OPT_SKIP="$WASM_OPT_BIN"
   WASM_OPT_BIN=""
 fi
 
@@ -108,13 +110,28 @@ if [[ -n "$WASM_OPT_BIN" && -x "$WASM_OPT_BIN" ]]; then
   AFTER_BYTES="$(wc -c < "$WASM_FILE")"
   echo "wasm-opt: $BEFORE_BYTES -> $AFTER_BYTES bytes" \
     "（$((BEFORE_BYTES / 1024)) -> $((AFTER_BYTES / 1024)) KiB）"
+elif [[ -n "$WASM_OPT_SKIP" ]]; then
+  echo "提示：已按 WASM_OPT=$WASM_OPT_SKIP 跳过 wasm-opt" >&2
+elif [[ -n "${WASM_OPT:-}" ]]; then
+  echo "提示：WASM_OPT=${WASM_OPT} 不可执行，跳过 wasm-opt" >&2
 else
-  if [[ -n "${WASM_OPT:-}" ]]; then
-    echo "提示：WASM_OPT=${WASM_OPT} 不可执行，跳过体积优化" >&2
-  else
-    echo "提示：未找到 wasm-opt（binaryen），跳过体积优化" >&2
-  fi
+  echo "提示：未找到 wasm-opt（binaryen），跳过 wasm-opt" >&2
 fi
+
+# 缓存版本：用最终 wasm 内容哈希替换 demo 页占位符（JS 胶水与 wasm 同版本），
+# 老访客不会命中旧的 23 MB wasm 缓存。官网根页的 preload/iframe 版本串保持同一值。
+WEB_VERSION="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()[:12])' "$WASM_FILE")"
+python3 - "$OUT/index.html" "$WEB_VERSION" <<'PY'
+import pathlib
+import sys
+
+path = pathlib.Path(sys.argv[1])
+path.write_text(
+    path.read_text(encoding="utf-8").replace("__FULLFOLD_WEB_VERSION__", sys.argv[2]),
+    encoding="utf-8",
+)
+PY
+echo "缓存版本：$WEB_VERSION"
 
 echo "==> 完成：$OUT"
 du -sh "$OUT"

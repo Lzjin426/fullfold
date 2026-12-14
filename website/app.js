@@ -136,7 +136,7 @@
 
   function buildDemoUrl(view, embed) {
     const p = new URLSearchParams();
-    p.set('v', '5a02ebb8e5');
+    p.set('v', 'd9804bd2c2de');
     if (embed) p.set('embed', '1');
     p.set('theme', root.dataset.theme === 'dark' ? 'dark' : 'light');
     if (view === 'clips') p.set('scene', 'article');
